@@ -676,6 +676,8 @@ tests:
         values: "1x60"
       - series: 'truenas_task_failed{type="cloudsync",task="Documents",id="2"}'
         values: "0x5 1x20 0x35"
+      - series: 'truenas_task_error{type="cloudsync",task="Documents",id="2",error="Failed to connect to the remote"}'
+        values: "_x5 1x20 _x35"
       - series: 'truenas_task_enabled{type="replication",task="tank to backup",id="10"}'
         values: "0x60"
       - series: 'truenas_task_failed{type="replication",task="tank to backup",id="10"}'
@@ -693,7 +695,7 @@ tests:
               id: "2"
             exp_annotations:
               summary: "TrueNAS cloudsync task Documents failed"
-              description: "The last run of the cloudsync task 'Documents' (id 2) failed. Open Data Protection in the TrueNAS UI for the error, and the TrueNAS dashboard for the history of every task."
+              description: "The last run of the cloudsync task 'Documents' (id 2) failed. Error: Failed to connect to the remote Open Data Protection in the TrueNAS UI for the full log, and the TrueNAS dashboard for the history of every task."
               dashboard_url: https://grafana.smith-simms.family/dashboards?query=TrueNAS
       # it succeeded at minute 25, and the 5 minute window drains by minute 31
       - { eval_time: 45m, alertname: TrueNASTaskFailed, exp_alerts: [] }

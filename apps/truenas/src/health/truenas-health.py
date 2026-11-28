@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import re
 import subprocess
 import sys
 import time
@@ -365,6 +366,39 @@ def task_status(task: dict) -> tuple[str, float | None]:
     return status or "PENDING", seconds(state.get("datetime"))
 
 
+ERROR_MAX_LENGTH = 300
+# Anything that looks like a credential: key=value style assignments, bearer
+# or basic auth headers, and long opaque strings (API keys, tokens, hashes).
+# Paths are left alone: "/" is not part of the opaque string pattern.
+SECRET_ASSIGNMENT = re.compile(
+    r"(?i)\b([\w.-]*(?:key|token|secret|passw(?:or)?d|pass|auth|credential)[\w.-]*)\s*[=:]\s*(?:(?:bearer|basic)\s+)?\S+"
+)
+SECRET_HEADER = re.compile(r"(?i)\b(bearer|basic)\s+\S+")
+SECRET_OPAQUE = re.compile(r"(?<![\w/.-])[A-Za-z0-9_+=-]{20,}(?![\w/.-])")
+
+
+def scrub_error(text: object) -> str:
+    """A task's failure message, safe to publish as a label.
+
+    One line, credentials replaced with <redacted> and cut to ERROR_MAX_LENGTH.
+    """
+    message = " ".join(str(text).split())
+    message = SECRET_ASSIGNMENT.sub(lambda m: m.group(1) + "=<redacted>", message)
+    message = SECRET_HEADER.sub(lambda m: m.group(1) + " <redacted>", message)
+    message = SECRET_OPAQUE.sub("<redacted>", message)
+    if len(message) > ERROR_MAX_LENGTH:
+        message = message[: ERROR_MAX_LENGTH - 3] + "..."
+    return message
+
+
+def task_error(task: dict) -> str | None:
+    """The message of the failed last run, from the task's state or its last job."""
+    for source in (task.get("state") or {}, task.get("job") or {}):
+        if isinstance(source, dict) and source.get("error"):
+            return scrub_error(source["error"])
+    return None
+
+
 def collect_task(out, kind: str, name_fields: tuple[str, ...], task: dict, now: float) -> None:
     name = next((task[field] for field in name_fields if task.get(field)), "#%s" % task["id"])
     labels = {"type": kind, "task": name, "id": task["id"]}
@@ -374,6 +408,12 @@ def collect_task(out, kind: str, name_fields: tuple[str, ...], task: dict, now: 
     out.add("truenas_task_state", 1, state=status, **labels)
     out.add("truenas_task_failed", int(status == "FAILED"), **labels)
     out.add("truenas_task_running", int(status == "RUNNING"), **labels)
+    if status == "FAILED":
+        # Only while the task is failed, so the label changes at most once per
+        # failure and the alert can show why it fired.
+        message = task_error(task)
+        if message:
+            out.add("truenas_task_error", 1, error=message, **labels)
     if ran:
         out.add("truenas_task_last_run_timestamp_seconds", int(ran), **labels)
     schedule = task.get("schedule")
