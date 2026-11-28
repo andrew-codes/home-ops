@@ -1,0 +1,184 @@
+---
+# Converges the Backblaze B2 cloud sync tasks to truenas_cloudsync_tasks
+# (vars/cloudsync.yml), which fully defines them. Ansible owns the tasks:
+#   - a task is identified by its description, which must be unique;
+#   - a missing task is created with every field from the vars;
+#   - an existing task has each managed field compared and only the drifted
+#     fields are updated, so a run on a correct host changes nothing;
+#   - a field whose desired value is null is not managed;
+#   - nothing is ever deleted, and no credential is created or changed.
+# The play fails, before writing anything, when two tasks in the vars claim a
+# path or a description, when two live tasks share a description, when the live
+# task with a description has another path, or when a live task with another
+# description already has the path (adopt or rename it by hand first).
+# A path that matches truenas_cloudsync_pbs_path_regex never gets a snapshot.
+# Credential secrets are returned by cloudsync.query, so every task that
+# handles that output runs with no_log and nothing derived from it but ids,
+# names and the managed fields reaches the output.
+- name: List the cloud sync tasks
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - cloudsync.query
+      - "[]"
+      - '{"select": ["id", "description", "path", "credentials", "attributes", "schedule", "direction", "transfer_mode", "snapshot", "enabled", "transfers", "follow_symlinks", "create_empty_src_dirs", "args"]}'
+  register: truenas_cloudsync_query
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Look up the cloud credential by name
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - cloudsync.credentials.query
+      - "{{ [['name', '=', truenas_cloudsync_credential_name]] | to_json }}"
+      - '{"select": ["id", "name"]}'
+  register: truenas_cloudsync_credential_query
+  changed_when: false
+  check_mode: false
+
+- name: Find the credential id
+  ansible.builtin.set_fact:
+    truenas_cloudsync_credential_id: "{{ ((truenas_cloudsync_credential_query.stdout | from_json) | map(attribute='id') | list | first) | default('') }}"
+
+- name: Require the credential
+  ansible.builtin.assert:
+    that: truenas_cloudsync_credential_id != ''
+    fail_msg: >-
+      No cloud credential named "{{ truenas_cloudsync_credential_name }}" exists.
+      Create it in the UI or set truenas_cloudsync_credential_name in vars/cloudsync.yml.
+
+- name: Decide what each cloud sync task needs
+  no_log: true
+  ansible.builtin.set_fact:
+    truenas_cloudsync_plan: >-
+      {%- set existing = truenas_cloudsync_query.stdout | from_json -%}
+      {%- set ns = namespace(plan=[], problems=[]) -%}
+      {%- for task in truenas_cloudsync_tasks -%}
+      {%- set want = truenas_cloudsync_defaults | combine(task) -%}
+      {%- set schedule = truenas_cloudsync_defaults.schedule | combine(task.schedule) -%}
+      {%- set pbs = task.path is regex(truenas_cloudsync_pbs_path_regex) -%}
+      {%- set snapshot = false if pbs else want.snapshot -%}
+      {%- set by_description = existing | selectattr('description', 'equalto', task.description) | list -%}
+      {%- set by_path = existing | selectattr('path', 'equalto', task.path) | list -%}
+      {%- if truenas_cloudsync_tasks | selectattr('description', 'equalto', task.description) | list | length > 1 -%}
+      {%- set ns.problems = ns.problems + ['description ' ~ task.description ~ ' is in the vars twice'] -%}
+      {%- endif -%}
+      {%- if truenas_cloudsync_tasks | selectattr('path', 'equalto', task.path) | list | length > 1 -%}
+      {%- set ns.problems = ns.problems + ['path ' ~ task.path ~ ' is in the vars twice'] -%}
+      {%- endif -%}
+      {%- if by_description | length > 1 -%}
+      {%- set ns.problems = ns.problems + [by_description | length ~ ' cloud sync tasks are named ' ~ task.description] -%}
+      {%- endif -%}
+      {%- if by_description | length == 1 and by_description[0].path != task.path -%}
+      {%- set ns.problems = ns.problems + [task.description ~ ' exists with the path ' ~ by_description[0].path ~ ', not ' ~ task.path] -%}
+      {%- endif -%}
+      {%- if by_description | length == 0 and by_path | length > 0 -%}
+      {%- set ns.problems = ns.problems + [task.path ~ ' is already used by the task named ' ~ by_path[0].description] -%}
+      {%- endif -%}
+      {%- set current = by_description | first | default(none) -%}
+      {%- set fields = namespace(update={}) -%}
+      {%- if current is not none -%}
+      {%- for name in ['description', 'path', 'direction', 'transfer_mode', 'enabled', 'follow_symlinks', 'create_empty_src_dirs', 'args', 'transfers'] -%}
+      {%- if want[name] is not none and current[name] != want[name] -%}
+      {%- set fields.update = fields.update | combine({name: want[name]}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- if current.snapshot != snapshot -%}
+      {%- set fields.update = fields.update | combine({'snapshot': snapshot}) -%}
+      {%- endif -%}
+      {%- if current.credentials.id | default(none) != truenas_cloudsync_credential_id | int -%}
+      {%- set fields.update = fields.update | combine({'credentials': truenas_cloudsync_credential_id | int}) -%}
+      {%- endif -%}
+      {%- set wanted_attributes = {'bucket': truenas_cloudsync_bucket} -%}
+      {%- if want.folder is not none -%}
+      {%- set wanted_attributes = wanted_attributes | combine({'folder': want.folder}) -%}
+      {%- endif -%}
+      {%- set merged = current.attributes | combine(wanted_attributes) -%}
+      {%- if merged != current.attributes -%}
+      {%- set fields.update = fields.update | combine({'attributes': merged}) -%}
+      {%- endif -%}
+      {%- set live_schedule = {'minute': current.schedule.minute, 'hour': current.schedule.hour, 'dom': current.schedule.dom, 'month': current.schedule.month, 'dow': current.schedule.dow} -%}
+      {%- if live_schedule != schedule -%}
+      {%- set fields.update = fields.update | combine({'schedule': schedule}) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- set create = {
+            'description': task.description,
+            'path': task.path,
+            'credentials': truenas_cloudsync_credential_id | int,
+            'attributes': {'bucket': truenas_cloudsync_bucket, 'folder': want.folder},
+            'schedule': schedule,
+            'direction': want.direction,
+            'transfer_mode': want.transfer_mode,
+            'snapshot': snapshot,
+            'enabled': want.enabled,
+            'follow_symlinks': want.follow_symlinks,
+            'create_empty_src_dirs': want.create_empty_src_dirs,
+            'args': want.args
+          } -%}
+      {%- if want.transfers is not none -%}
+      {%- set create = create | combine({'transfers': want.transfers}) -%}
+      {%- endif -%}
+      {%- if current is none and want.folder is none -%}
+      {%- set ns.problems = ns.problems + [task.description ~ ' has to be created but has no folder in the vars'] -%}
+      {%- endif -%}
+      {%- set ns.plan = ns.plan + [{
+            'description': task.description,
+            'path': task.path,
+            'id': current.id if current is not none else none,
+            'action': 'create' if current is none else ('update' if fields.update | length > 0 else 'unchanged'),
+            'fields': fields.update,
+            'create': create
+          }] -%}
+      {%- endfor -%}
+      {{ {'plan': ns.plan, 'problems': ns.problems} | to_json }}
+
+- name: Set the plan as data
+  no_log: true
+  ansible.builtin.set_fact:
+    truenas_cloudsync_plan: "{{ (truenas_cloudsync_plan | from_json).plan }}"
+    truenas_cloudsync_problems: "{{ (truenas_cloudsync_plan | from_json).problems }}"
+
+- name: Refuse to touch the tasks while the definitions and the host disagree
+  ansible.builtin.assert:
+    that: truenas_cloudsync_problems | length == 0
+    fail_msg: "{{ truenas_cloudsync_problems | join('; ') }}"
+
+- name: Create the missing cloud sync tasks
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - cloudsync.create
+      - "{{ item.create | to_json }}"
+  loop: "{{ truenas_cloudsync_plan | selectattr('action', 'equalto', 'create') | list }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Update the drifted fields of the existing cloud sync tasks
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - cloudsync.update
+      - "{{ item.id | string }}"
+      - "{{ item.fields | to_json }}"
+  loop: "{{ truenas_cloudsync_plan | selectattr('action', 'equalto', 'update') | list }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Report what the cloud sync tasks did
+  ansible.builtin.debug:
+    msg: >-
+      {{ item.path }}: {{
+        'created' if item.action == 'create'
+        else 'updated (' ~ (item.fields.keys() | list | sort | join(', ')) ~ ')' if item.action == 'update'
+        else 'unchanged'
+      }}
+  loop: "{{ truenas_cloudsync_plan }}"
+  loop_control:
+    label: "{{ item.path }}"
