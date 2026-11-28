@@ -121,29 +121,13 @@ describe("dataset tasks", () => {
 })
 
 describe("cloud sync scaffold", () => {
-  it("turns on snapshot and moves only the Home Assistant task to 07:00", () => {
+  it("never updates an existing task, even one with snapshot off", () => {
     const result = runPlay({ tasks: "cloudsync" })
 
     expect(result.status).toBe(0)
-    const updates = writes(result.calls)
-    expect(updates).toHaveLength(5)
-    expect(updates).toContain('cloudsync.update 1 {"snapshot": true}')
-    const homeAssistant = payload(
-      updates.find((call) => call.startsWith("cloudsync.update 4 "))!,
-    )
-    expect(homeAssistant).toEqual({
-      snapshot: true,
-      schedule: {
-        minute: "0",
-        hour: "7",
-        dom: "*",
-        month: "*",
-        dow: "*",
-      },
-    })
-    expect(updates.filter((call) => call.includes("schedule"))).toHaveLength(1)
+    expect(writes(result.calls)).toEqual([])
     expect(result.output).toContain(
-      "/mnt/tank/backups/home-assistant: updated (snapshot, schedule)",
+      "/mnt/tank/backups/home-assistant: unchanged",
     )
   })
 
@@ -213,7 +197,7 @@ describe("cloud sync scaffold", () => {
     expect(result.calls.length).toBeGreaterThan(0)
     expect(writes(result.calls)).toEqual([])
     expect(result.output).toContain(
-      "/mnt/tank/backups/home-assistant: updated (snapshot, schedule)",
+      "/mnt/tank/backups/home-assistant: unchanged",
     )
   })
 })

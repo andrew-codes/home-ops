@@ -41,6 +41,10 @@
       ansible.builtin.import_tasks: tasks/autotrim.yml
       tags: [autotrim]
 
+    - name: Snapshot on every non-PBS cloud sync task
+      ansible.builtin.import_tasks: tasks/cloudsync_snapshot.yml
+      tags: [cloudsync, cloudsync-snapshot]
+
     - name: Datasets for the cloud sync sources
       ansible.builtin.import_tasks: tasks/datasets.yml
       tags: [cloudsync, datasets]
@@ -48,7 +52,3 @@
     - name: Backblaze B2 cloud sync tasks
       ansible.builtin.import_tasks: tasks/cloudsync.yml
       tags: [cloudsync]
-
-    - name: Snapshot on every non-PBS cloud sync task
-      ansible.builtin.import_tasks: tasks/cloudsync_snapshot.yml
-      tags: [cloudsync, cloudsync-snapshot]

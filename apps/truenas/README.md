@@ -38,17 +38,15 @@ Run it as the captain, not from an agent session - see [AGENTS.md](AGENTS.md). [
 
 ## Datasets and cloud sync tasks
 
-[`src/deploy/vars/cloudsync.yml`](src/deploy/vars/cloudsync.yml) declares the datasets (`truenas_datasets`) and the Backblaze B2 cloud sync tasks (`truenas_cloudsync_tasks`). Three task files act on it, each reading the current state first and writing only on drift:
+[`src/deploy/vars/cloudsync.yml`](src/deploy/vars/cloudsync.yml) declares the datasets (`truenas_datasets`) and the Backblaze B2 cloud sync tasks (`truenas_cloudsync_tasks`). Three task files act on it, run in this order (the snapshot sweep first, so the fix never depends on the guessed scaffold below), each reading the current state first and writing only on drift:
 
+- [`tasks/cloudsync_snapshot.yml`](src/deploy/tasks/cloudsync_snapshot.yml) runs first and turns on Take Snapshot for **every** cloud sync task on the NAS, including ones not in the vars file, unless the source is a PBS dataset. A task with the option off uploads live files, so a file that changes during a long upload fails it with `corrupted on transfer: sha1 hashes differ`. It also skips a task that is a pull or a move, which TrueNAS does not allow a snapshot for.
 - [`tasks/datasets.yml`](src/deploy/tasks/datasets.yml) creates a missing dataset (with missing parents, default properties). It never changes or deletes an existing one.
-- [`tasks/cloudsync.yml`](src/deploy/tasks/cloudsync.yml) matches tasks by source path. A missing task is created from the vars file. An existing task gets only the **managed fields**: `snapshot`, and for a task marked `schedule_managed` its hour and minute (day, month and weekday are kept). Everything else set in the UI (bucket, folder, transfers, filters, encryption, enabled) is left alone. Nothing is deleted.
-- [`tasks/cloudsync_snapshot.yml`](src/deploy/tasks/cloudsync_snapshot.yml) turns on Take Snapshot for **every** cloud sync task on the NAS, including ones not in the vars file, unless the source is a PBS dataset. A task with the option off uploads live files, so a file that changes during a long upload fails it with `corrupted on transfer: sha1 hashes differ`. It also skips a task that is a pull or a move, which TrueNAS does not allow a snapshot for.
+- [`tasks/cloudsync.yml`](src/deploy/tasks/cloudsync.yml) matches tasks by source path and creates a missing one from the vars file, with Take Snapshot on unless the source is PBS. An existing task is never changed here, and nothing is deleted.
 
 **The PBS rule.** A source path is a PBS dataset when it matches `truenas_cloudsync_pbs_path_regex` (default: a path segment named `pbs`, as in `resources/pbs`). PBS keeps its datastore on a disk the NAS hands to a VM, so no cloud sync source is expected to match, and the rule exists so a task added later for it is never given a NAS snapshot.
 
 **Credentials.** Tasks reference the existing TrueNAS cloud credential by name (`truenas_cloudsync_credential_name`). The play reads only its id and never selects, prints or writes a secret. It does not create credentials; create one in the UI first.
-
-The Home Assistant task is moved to 07:00 local, away from the 04:00 to 06:00 uploads. Its previous time was 06:00.
 
 ### Values to confirm before the first deploy
 
@@ -62,7 +60,7 @@ midclt call pool.dataset.query '[["id","in",["tank/replicas"]]]' '{"select": ["i
 
 - The five source paths and the dataset names under `tank` come from the task names and are unverified as datasets. If a source is a plain directory, not a dataset, Take Snapshot cannot work for it and `datasets.yml` would try to create a dataset over it, so check first.
 - `truenas_cloudsync_credential_name` (default `Backblaze B2`) and `truenas_cloudsync_bucket` (empty) matter only when a task has to be created. With every task already present they are unused. Creating a task without a bucket or a matching credential stops the play with a message.
-- The creation times are guesses from the last scheduled times, read as `America/Chicago`.
+- The creation times (used only for a task that has to be created) are guesses from the last scheduled times, read as `America/Chicago`.
 - The `cloudsync.create` payload shape (`attributes.bucket` and `folder`, `credentials` as an id) follows the TrueNAS documentation and was not run against the host.
 
 ### Dry run and deploy
