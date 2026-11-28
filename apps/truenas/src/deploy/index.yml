@@ -4,6 +4,8 @@
   become: no
   gather_facts: no
   connection: ssh
+  vars_files:
+    - vars/cloudsync.yml
   vars:
     # Where VictoriaMetrics (Graphite) and VictoriaLogs (syslog) are published
     # on the Kubernetes node. observability_host is passed in by
@@ -38,3 +40,15 @@
     - name: ZFS autotrim on the SSD pools
       ansible.builtin.import_tasks: tasks/autotrim.yml
       tags: [autotrim]
+
+    - name: Datasets for the cloud sync sources
+      ansible.builtin.import_tasks: tasks/datasets.yml
+      tags: [cloudsync, datasets]
+
+    - name: Backblaze B2 cloud sync tasks
+      ansible.builtin.import_tasks: tasks/cloudsync.yml
+      tags: [cloudsync]
+
+    - name: Snapshot on every non-PBS cloud sync task
+      ansible.builtin.import_tasks: tasks/cloudsync_snapshot.yml
+      tags: [cloudsync, cloudsync-snapshot]

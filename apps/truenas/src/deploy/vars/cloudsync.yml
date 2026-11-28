@@ -1,0 +1,67 @@
+---
+# Desired datasets and Backblaze B2 cloud sync tasks, read by
+# tasks/cloudsync.yml and tasks/cloudsync_snapshot.yml.
+#
+# What is derived and what is not. The task paths and the daily times below
+# were read from the live host's health metrics (the truenas_task_* series:
+# task id, name and last scheduled time), not from cloudsync.query, because the
+# agent that wrote this had no SSH access. Everything cloudsync.query holds that
+# metrics do not (bucket, folder, credential name, direction, transfer mode) is
+# unverified. Check it with a read-only call before the first deploy:
+#   midclt call cloudsync.query '[]' '{"select": ["id","description","path","direction","transfer_mode","snapshot","schedule","attributes"]}'
+# Existing tasks are matched by path and only the fields named under "Managed
+# fields" in the README are written. Bucket, folder, direction and transfer mode
+# are used only when a task has to be created.
+
+# Name of the existing TrueNAS cloud credential (Credentials, Backup
+# Credentials) that the tasks use. It is looked up by name, only its id is read,
+# and no secret is ever read, printed or written. Needed only when a task has to
+# be created.
+truenas_cloudsync_credential_name: Backblaze B2
+
+# B2 bucket for tasks that have to be created. Empty on purpose: set it from
+# cloudsync.query (attributes.bucket) before a task is created.
+truenas_cloudsync_bucket: ""
+
+# A source path counts as a PBS dataset, and is never given a snapshot, when it
+# matches this regex. PBS (resources/pbs) keeps its datastore on a disk the
+# NAS gives to a VM, and its chunk store is already consistent on its own, so a
+# NAS-side snapshot of it is not wanted.
+truenas_cloudsync_pbs_path_regex: "(^|/)pbs([-_./]|$)"
+
+# Datasets that must exist. Missing ones are created with their missing parents
+# and default properties; existing ones are never changed or deleted.
+truenas_datasets:
+  - tank/backups/time-machine/mba-13
+  - tank/backups/time-machine/mbp-14
+  - tank/backups/windows/gaming-pc
+  - tank/backups/home-assistant
+  - tank/replicas
+
+# Cloud sync tasks. Every task uploads from a point-in-time ZFS snapshot
+# (snapshot: true), so files that change during a long upload cannot fail it
+# with "corrupted on transfer: sha1 hashes differ".
+#   schedule         Used when the task is created. Hosts local time; inferred
+#                    from the last scheduled times (04:00 America/Chicago and
+#                    so on), so confirm it against the UI.
+#   schedule_managed When true the play also moves an existing task to this
+#                    hour and minute, leaving its day, month and weekday alone.
+truenas_cloudsync_tasks:
+  - description: "Backblaze B2 - /mnt/tank/backups/time-machine/mba-13"
+    path: /mnt/tank/backups/time-machine/mba-13
+    schedule: { minute: "0", hour: "4" }
+  - description: "Backblaze B2 - /mnt/tank/backups/time-machine/mbp-14"
+    path: /mnt/tank/backups/time-machine/mbp-14
+    schedule: { minute: "30", hour: "4" }
+  - description: "Backblaze B2 - /mnt/tank/backups/windows/gaming-pc"
+    path: /mnt/tank/backups/windows/gaming-pc
+    schedule: { minute: "0", hour: "5" }
+  - description: "Backblaze B2 - /mnt/tank/replicas"
+    path: /mnt/tank/replicas
+    schedule: { minute: "15", hour: "5" }
+  # Moved from about 06:00 to about 07:00 local so it no longer overlaps the
+  # other uploads.
+  - description: "Backblaze B2 - /mnt/tank/backups/home-assistant"
+    path: /mnt/tank/backups/home-assistant
+    schedule: { minute: "0", hour: "7" }
+    schedule_managed: true

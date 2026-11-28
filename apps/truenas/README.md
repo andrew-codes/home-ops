@@ -1,17 +1,18 @@
 # truenas
 
-Sends the TrueNAS host's metrics, health and logs to the cluster and keeps ZFS autotrim on for its SSD pools, so nothing is typed into the TrueNAS UI. It is an idempotent Ansible play ([`src/deploy/index.yml`](src/deploy/index.yml)) that connects over SSH and calls TrueNAS's own middleware with `midclt`. It does not install TrueNAS, create pools or shares, or manage anything else on the NAS.
+Sends the TrueNAS host's metrics, health and logs to the cluster and keeps ZFS autotrim on for its SSD pools and scaffolds the datasets and Backblaze B2 cloud sync tasks that back up the NAS, so nothing is typed into the TrueNAS UI. It is an idempotent Ansible play ([`src/deploy/index.yml`](src/deploy/index.yml)) that connects over SSH and calls TrueNAS's own middleware with `midclt`. It does not install TrueNAS, create pools or shares or cloud credentials, or manage anything else on the NAS.
 
 ## What it manages
 
-| Concern                                                                           | Middleware call                                                                  |
-| --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| A `victoriametrics` Graphite reporting exporter, pointed at port 30003            | `reporting.exporters.query`, `reporting.exporters.create` and `.update`          |
-| A remote syslog server over TCP, pointed at port 30514                            | `system.advanced.config` and `system.advanced.update` (the `syslogservers` list) |
-| A cron job that pushes ZFS pool, vdev and SMART health to port 30080 every minute | `cronjob.query`, `cronjob.create` and `.update`                                  |
-| ZFS autotrim on every pool whose disks are all SSD or NVMe                        | `pool.query`, `disk.query` and `pool.update`                                     |
+| Concern                                                                                    | Middleware call                                                                                               |
+| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| A `victoriametrics` Graphite reporting exporter, pointed at port 30003                     | `reporting.exporters.query`, `reporting.exporters.create` and `.update`                                       |
+| A remote syslog server over TCP, pointed at port 30514                                     | `system.advanced.config` and `system.advanced.update` (the `syslogservers` list)                              |
+| A cron job that pushes ZFS pool, vdev and SMART health to port 30080 every minute          | `cronjob.query`, `cronjob.create` and `.update`                                                               |
+| ZFS autotrim on every pool whose disks are all SSD or NVMe                                 | `pool.query`, `disk.query` and `pool.update`                                                                  |
+| The datasets and Backblaze B2 cloud sync tasks that back up the NAS, with Take Snapshot on | `pool.dataset.query` and `.create`, `cloudsync.credentials.query`, `cloudsync.query`, `.create` and `.update` |
 
-The destination is the Kubernetes node (`k8s/ip`), on the NodePorts the `metrics` and `logs` deployments publish. All four tasks read the current state first and write only on drift, so a second run changes nothing.
+The destination is the Kubernetes node (`k8s/ip`), on the NodePorts the `metrics` and `logs` deployments publish. All the tasks read the current state first and write only on drift, so a second run changes nothing.
 
 - **Exporter.** Created when missing. When it exists, the play compares the exporter type, destination, port, prefix, namespace and enabled flag, and updates only on drift. Other attributes (`update_every`, `buffer_on_failures` and so on) keep whatever they are. The prefix is `truenas` and the namespace is `nas`; both are play variables. Confirm the resulting metric names in VictoriaMetrics after the first run.
 - **Syslog.** `system.advanced.update` replaces the whole list and allows two servers. The play keeps every server that is not for the cluster node, replaces an entry for the node on another port or transport, and appends one when there is none. If both slots belong to other hosts, it fails with a message instead of removing one.
@@ -34,6 +35,45 @@ Run it as the captain, not from an agent session - see [AGENTS.md](AGENTS.md). [
 | `truenas/health-dir` | Directory on a pool dataset, under `/mnt/<pool>/`, that the play creates and installs the health collector into |
 
 `truenas/ip` and `truenas/username` do not exist in 1Password yet. They are optional: when either is missing, `deploy` logs a warning and does nothing, like `proxmox2/ip` for [`pve`](../pve/README.md). Create a `truenas` item in the infra vault with `ip` and `username` fields to enable it. Once those are set, the item also needs a `health-dir` field; `deploy` fails without it. The play creates that directory (root, mode `0700`) when its parent exists, so the parent dataset must exist already. The older `nas/ip` is not used here, because it can still point at the previous NAS.
+
+## Datasets and cloud sync tasks
+
+[`src/deploy/vars/cloudsync.yml`](src/deploy/vars/cloudsync.yml) declares the datasets (`truenas_datasets`) and the Backblaze B2 cloud sync tasks (`truenas_cloudsync_tasks`). Three task files act on it, each reading the current state first and writing only on drift:
+
+- [`tasks/datasets.yml`](src/deploy/tasks/datasets.yml) creates a missing dataset (with missing parents, default properties). It never changes or deletes an existing one.
+- [`tasks/cloudsync.yml`](src/deploy/tasks/cloudsync.yml) matches tasks by source path. A missing task is created from the vars file. An existing task gets only the **managed fields**: `snapshot`, and for a task marked `schedule_managed` its hour and minute (day, month and weekday are kept). Everything else set in the UI (bucket, folder, transfers, filters, encryption, enabled) is left alone. Nothing is deleted.
+- [`tasks/cloudsync_snapshot.yml`](src/deploy/tasks/cloudsync_snapshot.yml) turns on Take Snapshot for **every** cloud sync task on the NAS, including ones not in the vars file, unless the source is a PBS dataset. A task with the option off uploads live files, so a file that changes during a long upload fails it with `corrupted on transfer: sha1 hashes differ`. It also skips a task that is a pull or a move, which TrueNAS does not allow a snapshot for.
+
+**The PBS rule.** A source path is a PBS dataset when it matches `truenas_cloudsync_pbs_path_regex` (default: a path segment named `pbs`, as in `resources/pbs`). PBS keeps its datastore on a disk the NAS hands to a VM, so no cloud sync source is expected to match, and the rule exists so a task added later for it is never given a NAS snapshot.
+
+**Credentials.** Tasks reference the existing TrueNAS cloud credential by name (`truenas_cloudsync_credential_name`). The play reads only its id and never selects, prints or writes a secret. It does not create credentials; create one in the UI first.
+
+The Home Assistant task is moved to 07:00 local, away from the 04:00 to 06:00 uploads. Its previous time was 06:00.
+
+### Values to confirm before the first deploy
+
+The author had no SSH access to the NAS, so the vars file was derived from the `truenas_task_*` health metrics (task ids, names, last scheduled times), not from `cloudsync.query`. Confirm these read-only, then correct the vars file:
+
+```bash
+midclt call cloudsync.query '[]' '{"select": ["id","description","path","direction","transfer_mode","snapshot","schedule","attributes"]}'
+midclt call cloudsync.credentials.query '[]' '{"select": ["id","name"]}'
+midclt call pool.dataset.query '[["id","in",["tank/replicas"]]]' '{"select": ["id"], "extra": {"flat": true}}'
+```
+
+- The five source paths and the dataset names under `tank` come from the task names and are unverified as datasets. If a source is a plain directory, not a dataset, Take Snapshot cannot work for it and `datasets.yml` would try to create a dataset over it, so check first.
+- `truenas_cloudsync_credential_name` (default `Backblaze B2`) and `truenas_cloudsync_bucket` (empty) matter only when a task has to be created. With every task already present they are unused. Creating a task without a bucket or a matching credential stops the play with a message.
+- The creation times are guesses from the last scheduled times, read as `America/Chicago`.
+- The `cloudsync.create` payload shape (`attributes.bucket` and `folder`, `credentials` as an id) follows the TrueNAS documentation and was not run against the host.
+
+### Dry run and deploy
+
+Everything runs from the existing play, and `--check` reads the host and writes nothing. From a workstation with the play's inventory, the captain runs:
+
+```bash
+OP_VAULT=<vault-name> nx run truenas:deploy             # the whole play
+```
+
+To check the cloud sync tasks alone before writing, run the playbook directly with `--check --tags cloudsync` (the play's inventory and `-e ansible_user=...` as in [`scripts/deploy.ts`](scripts/deploy.ts)). The debug lines list what each task would create, update or leave. Override a variable with `-e truenas_cloudsync_bucket=<bucket>`. Run only the snapshot sweep, the minimal fix for the failing Time Machine sync, with `--tags cloudsync-snapshot`.
 
 ## Dashboard and alerts
 
@@ -123,11 +163,11 @@ For the health job, the `pool.query`, `boot.get_state` and `disk.query` output a
 
 ## Nx targets
 
-| Target   | What it does                                                                                                                                                                                                                                                                                                                                                                              |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `lint`   | `ansible-playbook --syntax-check` against the playbook - no host contact, safe to run anytime.                                                                                                                                                                                                                                                                                            |
-| `test`   | Jest tests for the autotrim tasks (recorded `pool.query` and `disk.query` output through a stand-in `midclt`, needs `ansible-playbook`) and the health collector (recorded `midclt` and `smartctl` output, needs `python3`), then the `vmalert-tool` tests for the `truenas` alert rules in `tests/` and the `truenas-health` alert rules in `src/health/rules/` (needs Docker and `yq`). |
-| `deploy` | Runs the play against the NAS over SSH. Not from an agent session - see [AGENTS.md](AGENTS.md).                                                                                                                                                                                                                                                                                           |
+| Target   | What it does                                                                                                                                                                                                                                                                                                                                                                                                      |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lint`   | `ansible-playbook --syntax-check` against the playbook - no host contact, safe to run anytime.                                                                                                                                                                                                                                                                                                                    |
+| `test`   | Jest tests for the autotrim, dataset and cloud sync tasks (recorded `pool.query` and `disk.query` output through a stand-in `midclt`, needs `ansible-playbook`) and the health collector (recorded `midclt` and `smartctl` output, needs `python3`), then the `vmalert-tool` tests for the `truenas` alert rules in `tests/` and the `truenas-health` alert rules in `src/health/rules/` (needs Docker and `yq`). |
+| `deploy` | Runs the play against the NAS over SSH. Not from an agent session - see [AGENTS.md](AGENTS.md).                                                                                                                                                                                                                                                                                                                   |
 
 The `truenas-health` alert rules have their own unit tests, [`src/health/rules/truenas-health.test.yaml`](src/health/rules/truenas-health.test.yaml), which `test` runs through `vmalert-tool`. To run only those:
 

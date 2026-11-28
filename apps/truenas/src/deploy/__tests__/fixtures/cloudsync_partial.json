@@ -1,0 +1,18 @@
+[
+  {
+    "id": 1,
+    "description": "Backblaze B2 - /mnt/tank/backups/time-machine/mba-13",
+    "path": "/mnt/tank/backups/time-machine/mba-13",
+    "direction": "PUSH",
+    "transfer_mode": "SYNC",
+    "snapshot": false,
+    "enabled": true,
+    "schedule": {
+      "minute": "0",
+      "hour": "4",
+      "dom": "*",
+      "month": "*",
+      "dow": "*"
+    }
+  }
+]

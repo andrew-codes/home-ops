@@ -1,0 +1,125 @@
+---
+# Scaffolds the Backblaze B2 cloud sync tasks in truenas_cloudsync_tasks
+# (vars/cloudsync.yml). It reads cloudsync.query first and matches tasks by
+# source path:
+#   - a missing task is created, from the task's description, path, schedule and
+#     the shared bucket and credential name;
+#   - an existing task gets only the fields the repo manages: snapshot, and the
+#     hour and minute when schedule_managed is set. Anything else set in the UI
+#     is left alone;
+#   - nothing is ever deleted, and no credential is created or changed.
+# The credential is looked up by name and only its id is read. Credential
+# secrets are never selected, so they cannot reach the output.
+- name: List the cloud sync tasks
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - cloudsync.query
+      - "[]"
+      - '{"select": ["id", "description", "path", "direction", "transfer_mode", "snapshot", "schedule", "enabled"]}'
+  register: truenas_cloudsync_query
+  changed_when: false
+  check_mode: false
+
+- name: Look up the cloud credential by name
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - cloudsync.credentials.query
+      - "{{ [['name', '=', truenas_cloudsync_credential_name]] | to_json }}"
+      - '{"select": ["id", "name"]}'
+  register: truenas_cloudsync_credential_query
+  changed_when: false
+  check_mode: false
+
+- name: Decide what each cloud sync task needs
+  ansible.builtin.set_fact:
+    truenas_cloudsync_plan: >-
+      {%- set existing = truenas_cloudsync_query.stdout | from_json -%}
+      {%- set ns = namespace(plan=[]) -%}
+      {%- for task in truenas_cloudsync_tasks -%}
+      {%- set current = existing | selectattr('path', 'equalto', task.path) | list | first | default(none) -%}
+      {%- set pbs = task.path is regex(truenas_cloudsync_pbs_path_regex) -%}
+      {%- set update = namespace(fields={}) -%}
+      {%- if current is not none -%}
+      {%- if not pbs and not current.snapshot and current.direction | default('PUSH') == 'PUSH' and current.transfer_mode | default('SYNC') != 'MOVE' -%}
+      {%- set update.fields = update.fields | combine({'snapshot': true}) -%}
+      {%- endif -%}
+      {%- if task.schedule_managed | default(false) and (current.schedule.hour != task.schedule.hour or current.schedule.minute != task.schedule.minute) -%}
+      {%- set update.fields = update.fields | combine({'schedule': current.schedule | combine({'hour': task.schedule.hour, 'minute': task.schedule.minute})}) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- set ns.plan = ns.plan + [{
+            'description': task.description,
+            'path': task.path,
+            'id': current.id if current is not none else none,
+            'action': 'create' if current is none else ('update' if update.fields | length > 0 else 'unchanged'),
+            'fields': update.fields,
+            'schedule': task.schedule,
+            'pbs': pbs
+          }] -%}
+      {%- endfor -%}
+      {{ ns.plan | to_json }}
+
+- name: Set the plan as data
+  ansible.builtin.set_fact:
+    truenas_cloudsync_plan: "{{ truenas_cloudsync_plan | from_json }}"
+    truenas_cloudsync_credential_id: "{{ ((truenas_cloudsync_credential_query.stdout | from_json) | map(attribute='id') | list | first) | default('') }}"
+
+- name: Refuse to create a task without a bucket and a credential
+  ansible.builtin.fail:
+    msg: >-
+      {{ truenas_cloudsync_plan | selectattr('action', 'equalto', 'create') | map(attribute='path') | join(', ') }}
+      has no cloud sync task yet. Set truenas_cloudsync_bucket in vars/cloudsync.yml
+      and make sure a cloud credential named "{{ truenas_cloudsync_credential_name }}" exists.
+  when:
+    - truenas_cloudsync_plan | selectattr('action', 'equalto', 'create') | list | length > 0
+    - truenas_cloudsync_bucket == '' or truenas_cloudsync_credential_id == ''
+
+- name: Create the missing cloud sync tasks
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - cloudsync.create
+      - >-
+        {{ {
+          'description': item.description,
+          'path': item.path,
+          'credentials': truenas_cloudsync_credential_id | int,
+          'attributes': {'bucket': truenas_cloudsync_bucket, 'folder': item.path | regex_replace('^/mnt/[^/]+/', '')},
+          'schedule': item.schedule | combine({'dom': '*', 'month': '*', 'dow': '*'}),
+          'direction': 'PUSH',
+          'transfer_mode': 'SYNC',
+          'snapshot': not item.pbs,
+          'enabled': true
+        } | to_json }}
+  loop: "{{ truenas_cloudsync_plan | selectattr('action', 'equalto', 'create') | list }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Update the managed fields of the existing cloud sync tasks
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - cloudsync.update
+      - "{{ item.id | string }}"
+      - "{{ item.fields | to_json }}"
+  loop: "{{ truenas_cloudsync_plan | selectattr('action', 'equalto', 'update') | list }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Report what the cloud sync scaffold did
+  ansible.builtin.debug:
+    msg: >-
+      {{ item.path }}: {{
+        'created' if item.action == 'create'
+        else 'updated (' ~ (item.fields.keys() | list | join(', ')) ~ ')' if item.action == 'update'
+        else 'unchanged'
+      }}
+  loop: "{{ truenas_cloudsync_plan }}"
+  loop_control:
+    label: "{{ item.path }}"
