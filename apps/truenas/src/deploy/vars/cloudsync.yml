@@ -1,27 +1,30 @@
 ---
-# Desired datasets and Backblaze B2 cloud sync tasks, read by
-# tasks/cloudsync.yml and tasks/cloudsync_snapshot.yml.
+# The single source of truth for the Backblaze B2 cloud sync tasks and the
+# datasets under them, read by tasks/datasets.yml and tasks/cloudsync.yml.
+# Ansible owns these tasks: every field listed here is converged on each run
+# (a missing task is created, a drifted field is updated, an already correct
+# task is left alone), whatever the UI says. Nothing is adopted from the live
+# host and nothing is deleted. A field whose value is null is not managed.
 #
-# What is derived and what is not. The task paths and the daily times below
-# were read from the live host's health metrics (the truenas_task_* series:
-# task id, name and last scheduled time), not from cloudsync.query, because the
-# agent that wrote this had no SSH access. Everything cloudsync.query holds that
-# metrics do not (bucket, folder, credential name, direction, transfer mode) is
-# unverified. Check it with a read-only call before the first deploy:
-#   midclt call cloudsync.query '[]' '{"select": ["id","description","path","direction","transfer_mode","snapshot","schedule","attributes"]}'
-# Existing tasks are matched by path and never changed by tasks/cloudsync.yml.
-# Bucket, folder, direction, transfer mode and schedule are used only when a
-# task has to be created.
+# TODO for the captain, before the first deploy. This was written without SSH
+# access, so some values are unverified. Check them with one read-only call and
+# correct the file:
+#   midclt call cloudsync.query '[]' '{"select": ["id","description","path","direction","transfer_mode","snapshot","schedule","attributes","transfers","follow_symlinks","create_empty_src_dirs","args","enabled"]}'
+# Known: the bucket and the folder of the mba-13 task (from the failed task's
+# error), the task names and paths and the daily start times (from the
+# truenas_task_* health metrics). Unverified: the credential name, the folders
+# of the other four tasks (null, so they are not compared and cannot be
+# created), transfers (null), the day, month and weekday of every schedule, and
+# whether args or the symlink and empty-directory flags are set in the UI.
 
 # Name of the existing TrueNAS cloud credential (Credentials, Backup
 # Credentials) that the tasks use. It is looked up by name, only its id is read,
-# and no secret is ever read, printed or written. Needed only when a task has to
-# be created.
+# and no secret is ever read, printed or written. The play never creates or
+# changes a credential, and fails when this one does not exist.
 truenas_cloudsync_credential_name: Backblaze B2
 
-# B2 bucket for tasks that have to be created. Empty on purpose: set it from
-# cloudsync.query (attributes.bucket) before a task is created.
-truenas_cloudsync_bucket: ""
+# B2 bucket of every task.
+truenas_cloudsync_bucket: smith-simms-family-truenas
 
 # A source path counts as a PBS dataset, and is never given a snapshot, when it
 # matches this regex. PBS (resources/pbs) keeps its datastore on a disk the
@@ -38,25 +41,48 @@ truenas_datasets:
   - tank/backups/home-assistant
   - tank/replicas
 
-# Cloud sync tasks. Every task uploads from a point-in-time ZFS snapshot
-# (snapshot: true), so files that change during a long upload cannot fail it
-# with "corrupted on transfer: sha1 hashes differ".
-#   schedule         Used only when the task is created. Hosts local time;
-#                    inferred from the last scheduled times (04:00
-#                    America/Chicago and so on), so confirm it against the UI.
+# Values every task gets unless it sets its own. snapshot is what stops a task
+# failing with "corrupted on transfer: sha1 hashes differ" when files change
+# during a long upload: it uploads from a point-in-time ZFS snapshot.
+truenas_cloudsync_defaults:
+  direction: PUSH
+  transfer_mode: SYNC
+  snapshot: true
+  enabled: true
+  follow_symlinks: false
+  create_empty_src_dirs: false
+  args: ""
+  # TODO: not managed until set. Read it from cloudsync.query.
+  transfers: null
+  # Every field of the cron schedule; a task sets only hour and minute.
+  schedule: { minute: "0", hour: "0", dom: "*", month: "*", dow: "*" }
+
+# The tasks. description is the stable identity (unique), path the source.
+# folder is the folder inside the bucket; null means unknown and unmanaged.
 truenas_cloudsync_tasks:
   - description: "Backblaze B2 - /mnt/tank/backups/time-machine/mba-13"
     path: /mnt/tank/backups/time-machine/mba-13
+    folder: tm-mba-13
     schedule: { minute: "0", hour: "4" }
   - description: "Backblaze B2 - /mnt/tank/backups/time-machine/mbp-14"
     path: /mnt/tank/backups/time-machine/mbp-14
+    # TODO: assumed from the tm-<name> pattern of mba-13.
+    folder: tm-mbp-14
     schedule: { minute: "30", hour: "4" }
   - description: "Backblaze B2 - /mnt/tank/backups/windows/gaming-pc"
     path: /mnt/tank/backups/windows/gaming-pc
+    # TODO: unknown.
+    folder: null
     schedule: { minute: "0", hour: "5" }
   - description: "Backblaze B2 - /mnt/tank/replicas"
     path: /mnt/tank/replicas
+    # TODO: unknown.
+    folder: null
     schedule: { minute: "15", hour: "5" }
+  # Moved from about 06:00 to about 07:00 local so it no longer overlaps the
+  # other uploads.
   - description: "Backblaze B2 - /mnt/tank/backups/home-assistant"
     path: /mnt/tank/backups/home-assistant
+    # TODO: unknown.
+    folder: null
     schedule: { minute: "0", hour: "7" }

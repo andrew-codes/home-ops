@@ -12,6 +12,8 @@ afterAll(() => {
   tmpDirs.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true }))
 })
 
+type Task = Record<string, any>
+
 type Result = {
   status: number | null
   output: string
@@ -20,12 +22,20 @@ type Result = {
 }
 
 type Options = {
-  tasks: "datasets" | "cloudsync" | "cloudsync_snapshot"
-  cloudsync?: string
+  tasks: "datasets" | "cloudsync"
+  // what cloudsync.query returns; defaults to the converged host
+  live?: Task[]
   credentials?: string
   datasets?: string
+  // extra vars for the play, e.g. a different task list
+  vars?: Record<string, unknown>
   extraArgs?: string[]
 }
+
+const converged = (): Task[] =>
+  JSON.parse(
+    fs.readFileSync(path.join(fixtures, "cloudsync_converged.json"), "utf8"),
+  )
 
 // Runs one of the cloud sync task files against a stand-in midclt that prints
 // the recorded fixtures and logs every call, so the play runs as it does on the
@@ -36,7 +46,11 @@ const runPlay = (options: Options): Result => {
   const bin = path.join(dir, "bin")
   fs.mkdirSync(bin)
   const log = path.join(dir, "calls.log")
-  const fixture = (name = "") => path.join(fixtures, `${name}.json`)
+  const live = path.join(dir, "cloudsync.json")
+  fs.writeFileSync(live, JSON.stringify(options.live ?? converged()))
+  const vars = path.join(dir, "vars.json")
+  fs.writeFileSync(vars, JSON.stringify(options.vars ?? {}))
+  const fixture = (name: string) => path.join(fixtures, `${name}.json`)
   fs.writeFileSync(
     path.join(bin, "midclt"),
     `#!/bin/sh
@@ -44,7 +58,7 @@ const runPlay = (options: Options): Result => {
 shift
 echo "$*" >> '${log}'
 case "$1" in
-  cloudsync.query) cat '${fixture(options.cloudsync ?? "cloudsync_off")}' ;;
+  cloudsync.query) cat '${live}' ;;
   cloudsync.credentials.query) cat '${fixture(options.credentials ?? "cloudsync_credentials")}' ;;
   pool.dataset.query) cat '${fixture(options.datasets ?? "datasets_all")}' ;;
   cloudsync.create|cloudsync.update|pool.dataset.create) echo '{}' ;;
@@ -68,7 +82,7 @@ esac
   )
   const result = spawnSync(
     "ansible-playbook",
-    [playbook, ...(options.extraArgs ?? [])],
+    [playbook, "-e", `@${vars}`, ...(options.extraArgs ?? [])],
     {
       encoding: "utf8",
       env: {
@@ -120,120 +134,291 @@ describe("dataset tasks", () => {
   })
 })
 
-describe("cloud sync scaffold", () => {
-  it("never updates an existing task, even one with snapshot off", () => {
+describe("cloud sync convergence", () => {
+  it("is a no-op on a host that already matches the definitions", () => {
     const result = runPlay({ tasks: "cloudsync" })
 
     expect(result.status).toBe(0)
     expect(writes(result.calls)).toEqual([])
+    expect(result.output).toMatch(/changed=0\b/)
     expect(result.output).toContain(
       "/mnt/tank/backups/home-assistant: unchanged",
     )
   })
 
-  it("changes nothing when the tasks already match", () => {
+  it("never prints the credential secrets cloudsync.query returns", () => {
+    const drifted = converged()
+    drifted[0].direction = "PULL"
+    const result = runPlay({ tasks: "cloudsync", live: drifted })
+
+    expect(result.status).toBe(0)
+    expect(result.output).not.toContain("fake-secret-key-do-not-print")
+    expect(result.output).not.toContain("fake-account-id")
+  })
+
+  // each managed field of the mba-13 task, drifted on the host: exactly one
+  // update that carries only that field
+  const drift: [string, (task: Task) => void, Record<string, unknown>][] = [
+    ["direction", (t) => (t.direction = "PULL"), { direction: "PUSH" }],
+    [
+      "transfer_mode",
+      (t) => (t.transfer_mode = "COPY"),
+      { transfer_mode: "SYNC" },
+    ],
+    ["snapshot", (t) => (t.snapshot = false), { snapshot: true }],
+    ["enabled", (t) => (t.enabled = false), { enabled: true }],
+    [
+      "follow_symlinks",
+      (t) => (t.follow_symlinks = true),
+      { follow_symlinks: false },
+    ],
+    [
+      "create_empty_src_dirs",
+      (t) => (t.create_empty_src_dirs = true),
+      { create_empty_src_dirs: false },
+    ],
+    ["args", (t) => (t.args = "--fast-list"), { args: "" }],
+    ["credentials", (t) => (t.credentials.id = 99), { credentials: 3 }],
+    [
+      "bucket",
+      (t) => (t.attributes.bucket = "old-bucket"),
+      {
+        attributes: {
+          bucket: "smith-simms-family-truenas",
+          folder: "tm-mba-13",
+        },
+      },
+    ],
+    [
+      "folder",
+      (t) => (t.attributes.folder = "old-folder"),
+      {
+        attributes: {
+          bucket: "smith-simms-family-truenas",
+          folder: "tm-mba-13",
+        },
+      },
+    ],
+    [
+      "schedule hour",
+      (t) => (t.schedule.hour = "6"),
+      {
+        schedule: { minute: "0", hour: "4", dom: "*", month: "*", dow: "*" },
+      },
+    ],
+    [
+      "schedule weekday",
+      (t) => (t.schedule.dow = "1"),
+      {
+        schedule: { minute: "0", hour: "4", dom: "*", month: "*", dow: "*" },
+      },
+    ],
+  ]
+
+  it.each(drift)(
+    "corrects drift in %s with one update",
+    (_name, mutate, fix) => {
+      const live = converged()
+      mutate(live[0])
+      const result = runPlay({ tasks: "cloudsync", live })
+
+      expect(result.status).toBe(0)
+      const calls = writes(result.calls)
+      expect(calls).toHaveLength(1)
+      expect(calls[0].startsWith("cloudsync.update 1 ")).toBe(true)
+      expect(payload(calls[0])).toEqual(fix)
+      expect(result.output).toMatch(/changed=1\b/)
+
+      // the second run, on the corrected host, changes nothing
+      const corrected = converged()
+      expect(
+        writes(runPlay({ tasks: "cloudsync", live: corrected }).calls),
+      ).toEqual([])
+    },
+  )
+
+  it("moves the Home Assistant task from 06:00 to 07:00", () => {
+    const live = converged()
+    live[4].schedule.hour = "6"
+    const result = runPlay({ tasks: "cloudsync", live })
+
+    expect(result.status).toBe(0)
+    expect(writes(result.calls).map(payload)).toEqual([
+      { schedule: { minute: "0", hour: "7", dom: "*", month: "*", dow: "*" } },
+    ])
+  })
+
+  it("manages transfers once the vars set them", () => {
     const result = runPlay({
       tasks: "cloudsync",
-      cloudsync: "cloudsync_current",
+      vars: {
+        truenas_cloudsync_defaults: {
+          direction: "PUSH",
+          transfer_mode: "SYNC",
+          snapshot: true,
+          enabled: true,
+          follow_symlinks: false,
+          create_empty_src_dirs: false,
+          args: "",
+          transfers: 8,
+          schedule: { minute: "0", hour: "0", dom: "*", month: "*", dow: "*" },
+        },
+      },
     })
+
+    expect(result.status).toBe(0)
+    const updates = writes(result.calls)
+    expect(updates).toHaveLength(5)
+    expect(updates.map(payload)).toEqual(Array(5).fill({ transfers: 8 }))
+  })
+
+  it("leaves a folder alone when the vars do not know it", () => {
+    const live = converged()
+    live[2].attributes.folder = "whatever-the-ui-says"
+    const result = runPlay({ tasks: "cloudsync", live })
 
     expect(result.status).toBe(0)
     expect(writes(result.calls)).toEqual([])
-    expect(result.output).toMatch(/changed=0\b/)
   })
 
-  it("creates a missing task from the bucket and the named credential", () => {
-    const result = runPlay({
-      tasks: "cloudsync",
-      cloudsync: "cloudsync_partial",
-      extraArgs: ["-e", "truenas_cloudsync_bucket=my-bucket"],
-    })
+  it("creates a missing task with every field from the vars", () => {
+    const live = converged().filter((task) => task.id !== 1)
+    const result = runPlay({ tasks: "cloudsync", live })
 
     expect(result.status).toBe(0)
-    const creates = writes(result.calls).filter((call) =>
-      call.startsWith("cloudsync.create"),
-    )
-    expect(creates).toHaveLength(4)
-    const homeAssistant = payload(
-      creates.find((call) => call.includes("home-assistant"))!,
-    )
-    expect(homeAssistant).toMatchObject({
+    const calls = writes(result.calls)
+    expect(calls).toHaveLength(1)
+    expect(calls[0].startsWith("cloudsync.create ")).toBe(true)
+    expect(payload(calls[0])).toEqual({
+      description: "Backblaze B2 - /mnt/tank/backups/time-machine/mba-13",
+      path: "/mnt/tank/backups/time-machine/mba-13",
       credentials: 3,
-      attributes: { bucket: "my-bucket", folder: "backups/home-assistant" },
+      attributes: {
+        bucket: "smith-simms-family-truenas",
+        folder: "tm-mba-13",
+      },
+      schedule: { minute: "0", hour: "4", dom: "*", month: "*", dow: "*" },
       direction: "PUSH",
       transfer_mode: "SYNC",
       snapshot: true,
-      schedule: { minute: "0", hour: "7", dom: "*", month: "*", dow: "*" },
+      enabled: true,
+      follow_symlinks: false,
+      create_empty_src_dirs: false,
+      args: "",
     })
+    expect(result.output).toContain("time-machine/mba-13: created")
   })
 
-  it("refuses to create a task without a bucket", () => {
-    const result = runPlay({
-      tasks: "cloudsync",
-      cloudsync: "cloudsync_partial",
-    })
+  it("refuses to create a task whose folder is not known", () => {
+    const live = converged().filter((task) => task.id !== 5)
+    const result = runPlay({ tasks: "cloudsync", live })
 
     expect(result.status).not.toBe(0)
-    expect(result.output).toContain("Set truenas_cloudsync_bucket")
+    expect(result.output).toContain("has no folder in the vars")
     expect(writes(result.calls)).toEqual([])
   })
 
-  it("refuses to create a task when the credential does not exist", () => {
+  it("never gives a PBS path a snapshot", () => {
+    const pbs = {
+      description: "Backblaze B2 - /mnt/tank/pbs/datastore",
+      path: "/mnt/tank/pbs/datastore",
+      folder: "pbs",
+      schedule: { minute: "0", hour: "3" },
+    }
     const result = runPlay({
       tasks: "cloudsync",
-      cloudsync: "cloudsync_partial",
+      vars: { truenas_cloudsync_tasks: [pbs] },
+      live: [],
+    })
+
+    expect(result.status).toBe(0)
+    const calls = writes(result.calls)
+    expect(calls).toHaveLength(1)
+    expect(payload(calls[0])).toMatchObject({ snapshot: false })
+  })
+
+  it("stops when the credential does not exist", () => {
+    const result = runPlay({
+      tasks: "cloudsync",
       credentials: "cloudsync_credentials_none",
-      extraArgs: ["-e", "truenas_cloudsync_bucket=my-bucket"],
     })
 
     expect(result.status).not.toBe(0)
+    expect(result.output).toContain("No cloud credential named")
     expect(writes(result.calls)).toEqual([])
   })
 
   it("reads state and writes nothing under --check", () => {
-    const result = runPlay({ tasks: "cloudsync", extraArgs: ["--check"] })
+    const live = converged()
+    live[0].snapshot = false
+    const result = runPlay({
+      tasks: "cloudsync",
+      live,
+      extraArgs: ["--check"],
+    })
 
     expect(result.status).toBe(0)
     expect(result.calls.length).toBeGreaterThan(0)
     expect(writes(result.calls)).toEqual([])
     expect(result.output).toContain(
-      "/mnt/tank/backups/home-assistant: unchanged",
+      "/mnt/tank/backups/time-machine/mba-13: updated (snapshot)",
     )
   })
 })
 
-describe("cloud sync snapshot sweep", () => {
-  it("enables snapshot on every non-PBS push task and skips the rest", () => {
-    const result = runPlay({
-      tasks: "cloudsync_snapshot",
-      cloudsync: "cloudsync_mixed",
-    })
+describe("cloud sync duplicate guards", () => {
+  it("fails when two live tasks share a description", () => {
+    const live = converged()
+    live.push({ ...live[0], id: 9 })
+    const result = runPlay({ tasks: "cloudsync", live })
 
-    expect(result.status).toBe(0)
-    expect(writes(result.calls).sort()).toEqual([
-      'cloudsync.update 1 {"snapshot": true}',
-      'cloudsync.update 2 {"snapshot": true}',
-      'cloudsync.update 3 {"snapshot": true}',
-      'cloudsync.update 4 {"snapshot": true}',
-      'cloudsync.update 5 {"snapshot": true}',
-    ])
-    expect(result.output).toContain("/mnt/tank/pbs/datastore: skip (PBS)")
-    expect(result.output).toContain(
-      "/mnt/tank/media: skip (not a push copy or sync)",
-    )
-    expect(result.output).toContain(
-      "/mnt/tank/restore: skip (not a push copy or sync)",
-    )
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("2 cloud sync tasks are named")
+    expect(writes(result.calls)).toEqual([])
   })
 
-  it("changes nothing when every task already takes a snapshot", () => {
+  it("fails when the task with a description has another path", () => {
+    const live = converged()
+    live[0].path = "/mnt/tank/elsewhere"
+    const result = runPlay({ tasks: "cloudsync", live })
+
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("exists with the path /mnt/tank/elsewhere")
+    expect(writes(result.calls)).toEqual([])
+  })
+
+  it("fails when another description already claims the path", () => {
+    const live = converged()
+    live[0].description = "Time Machine, renamed in the UI"
+    const result = runPlay({ tasks: "cloudsync", live })
+
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain(
+      "is already used by the task named Time Machine, renamed in the UI",
+    )
+    expect(writes(result.calls)).toEqual([])
+  })
+
+  it("fails when the vars list a path twice", () => {
+    const task = {
+      description: "Backblaze B2 - one",
+      path: "/mnt/tank/a",
+      folder: "a",
+      schedule: { minute: "0", hour: "1" },
+    }
     const result = runPlay({
-      tasks: "cloudsync_snapshot",
-      cloudsync: "cloudsync_current",
+      tasks: "cloudsync",
+      live: [],
+      vars: {
+        truenas_cloudsync_tasks: [
+          task,
+          { ...task, description: "Backblaze B2 - two" },
+        ],
+      },
     })
 
-    expect(result.status).toBe(0)
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("path /mnt/tank/a is in the vars twice")
     expect(writes(result.calls)).toEqual([])
-    expect(result.output).toContain("/mnt/tank/replicas: already on, unchanged")
   })
 })
