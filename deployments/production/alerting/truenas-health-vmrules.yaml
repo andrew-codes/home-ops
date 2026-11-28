@@ -337,7 +337,7 @@ spec:
             severity: warning
           annotations:
             summary: "TrueNAS {{ $labels.type }} task {{ $labels.task }} failed"
-            description: "The last run of the {{ $labels.type }} task '{{ $labels.task }}' (id {{ $labels.id }}) failed. Open Data Protection in the TrueNAS UI for the error, and the TrueNAS dashboard for the history of every task."
+            description: 'The last run of the {{ $labels.type }} task ''{{ $labels.task }}'' (id {{ $labels.id }}) failed.{{ with query (printf "last_over_time(truenas_task_error{type=%q,task=%q,id=%q}[10m])" $labels.type $labels.task $labels.id) }} Error: {{ . | first | label "error" }}{{ end }} Open Data Protection in the TrueNAS UI for the full log, and the TrueNAS dashboard for the history of every task.'
             dashboard_url: https://grafana.smith-simms.family/dashboards?query=TrueNAS
         # last_scheduled is the newest time the task's schedule should have
         # started it, in the NAS's time zone. A task that has not started since

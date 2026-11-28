@@ -553,6 +553,42 @@ describe("truenas-health.py", () => {
       }
     })
 
+    it("publishes the error of a failed task, and nothing for tasks that did not fail", () => {
+      const samples = collect()
+      expect(
+        valueOf(samples, "truenas_task_error", {
+          ...task("cloudsync", "Documents offsite"),
+          error: "Failed to connect to the remote",
+        }),
+      ).toBe(1)
+      expect(
+        valueOf(samples, "truenas_task_error", {
+          ...task("replication", "tank to backup"),
+          error: "cannot receive: destination is busy",
+        }),
+      ).toBe(1)
+      expect(find(samples, "truenas_task_error")).toHaveLength(2)
+    })
+
+    it("scrubs credentials from a task error, keeps it to one line and cuts it short", () => {
+      const samples = collect({ cloudsync: "tasks/cloudsync_secret_error" })
+      const [leaky] = find(
+        samples,
+        "truenas_task_error",
+        task("cloudsync", "Leaky"),
+      )
+      expect(leaky.labels.error).toBe(
+        "Failed to create file system for b2:bucket/time-machine/mba-13: application_key=<redacted> rejected Authorization=<redacted> and <redacted>",
+      )
+      const [wordy] = find(
+        samples,
+        "truenas_task_error",
+        task("cloudsync", "Wordy"),
+      )
+      expect(wordy.labels.error).toHaveLength(300)
+      expect(wordy.labels.error.endsWith("...")).toBe(true)
+    })
+
     it("reads replication and snapshot state, and names tasks by dataset or path", () => {
       const samples = collect()
       expect(
