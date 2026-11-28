@@ -45,6 +45,10 @@
       ansible.builtin.import_tasks: tasks/datasets.yml
       tags: [cloudsync, datasets]
 
+    - name: Backblaze B2 cloud credential, owned by 1Password
+      ansible.builtin.import_tasks: tasks/credentials.yml
+      tags: [cloudsync, credentials]
+
     - name: Backblaze B2 cloud sync tasks
       ansible.builtin.import_tasks: tasks/cloudsync.yml
       tags: [cloudsync]

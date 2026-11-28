@@ -17,13 +17,21 @@
 # created), transfers (null), the day, month and weekday of every schedule, and
 # whether args or the symlink and empty-directory flags are set in the UI.
 
-# Name of the existing TrueNAS cloud credential (Credentials, Backup
-# Credentials) that the tasks use. It is looked up by name, only its id is read,
-# and no secret is ever read, printed or written. The play never creates or
-# changes a credential, and fails when this one does not exist.
+# Name of the TrueNAS cloud credential (Credentials, Backup Credentials) that
+# the tasks use. It is looked up by name and only its id is read by the tasks.
+# When 1Password holds the Backblaze application key (truenas/b2-key-id and
+# truenas/b2-key), tasks/credentials.yml creates or updates this credential from
+# it; otherwise the credential must already exist, or the play fails.
 truenas_cloudsync_credential_name: Backblaze B2
 
-# B2 bucket of every task.
+# The Backblaze B2 application key id and key, from the environment so they are
+# never on a command line. scripts/deploy.ts sets them from 1Password. Empty
+# means 1Password has no key and tasks/credentials.yml is skipped.
+truenas_b2_key_id: "{{ lookup('env', 'TRUENAS_B2_KEY_ID') }}"
+truenas_b2_key: "{{ lookup('env', 'TRUENAS_B2_KEY') }}"
+
+# B2 bucket of every task. scripts/deploy.ts overrides it with truenas/b2-bucket
+# from 1Password when that is set.
 truenas_cloudsync_bucket: smith-simms-family-truenas
 
 # A source path counts as a PBS dataset, and is never given a snapshot, when it

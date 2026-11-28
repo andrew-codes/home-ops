@@ -6,7 +6,8 @@
 #   - an existing task has each managed field compared and only the drifted
 #     fields are updated, so a run on a correct host changes nothing;
 #   - a field whose desired value is null is not managed;
-#   - nothing is ever deleted, and no credential is created or changed.
+#   - nothing is ever deleted; the credential itself is converged earlier, by
+#     tasks/credentials.yml, when 1Password holds the B2 key.
 # The play fails, before writing anything, when two tasks in the vars claim a
 # path or a description, when two live tasks share a description, when the live
 # task with a description has another path, or when a live task with another
@@ -45,11 +46,14 @@
     truenas_cloudsync_credential_id: "{{ ((truenas_cloudsync_credential_query.stdout | from_json) | map(attribute='id') | list | first) | default('') }}"
 
 - name: Require the credential
+  # A check run cannot have created it yet, so only a real run requires it.
+  when: not (ansible_check_mode and truenas_b2_action | default('none') == 'create')
   ansible.builtin.assert:
     that: truenas_cloudsync_credential_id != ''
     fail_msg: >-
       No cloud credential named "{{ truenas_cloudsync_credential_name }}" exists.
-      Create it in the UI or set truenas_cloudsync_credential_name in vars/cloudsync.yml.
+      Add truenas/b2-key-id and truenas/b2-key to 1Password so the play creates it,
+      or create it in the UI, or set truenas_cloudsync_credential_name in vars/cloudsync.yml.
 
 - name: Decide what each cloud sync task needs
   no_log: true
