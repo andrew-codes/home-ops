@@ -125,6 +125,11 @@ const secretNames = [
   "truenas/ip",
   "truenas/username",
   "truenas/health-dir",
+  // Backblaze B2 application key id, application key and bucket for the cloud
+  // sync credential apps/truenas creates. Optional: absent until created.
+  "truenas/b2-key-id",
+  "truenas/b2-key",
+  "truenas/b2-bucket",
   "unifi/ip",
   "gaming-pc/ip",
   // The Tailscale address of the home gateway (the tailnet-only entry point for

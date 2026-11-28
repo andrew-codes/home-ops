@@ -1,16 +1,16 @@
 # truenas
 
-Sends the TrueNAS host's metrics, health and logs to the cluster and keeps ZFS autotrim on for its SSD pools and scaffolds the datasets and Backblaze B2 cloud sync tasks that back up the NAS, so nothing is typed into the TrueNAS UI. It is an idempotent Ansible play ([`src/deploy/index.yml`](src/deploy/index.yml)) that connects over SSH and calls TrueNAS's own middleware with `midclt`. It does not install TrueNAS, create pools or shares or cloud credentials, or manage anything else on the NAS.
+Sends the TrueNAS host's metrics, health and logs to the cluster and keeps ZFS autotrim on for its SSD pools and scaffolds the datasets and Backblaze B2 cloud sync tasks that back up the NAS, so nothing is typed into the TrueNAS UI. It is an idempotent Ansible play ([`src/deploy/index.yml`](src/deploy/index.yml)) that connects over SSH and calls TrueNAS's own middleware with `midclt`. It does not install TrueNAS, create pools or shares, or manage anything else on the NAS.
 
 ## What it manages
 
-| Concern                                                                                                      | Middleware call                                                                                               |
-| ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
-| A `victoriametrics` Graphite reporting exporter, pointed at port 30003                                       | `reporting.exporters.query`, `reporting.exporters.create` and `.update`                                       |
-| A remote syslog server over TCP, pointed at port 30514                                                       | `system.advanced.config` and `system.advanced.update` (the `syslogservers` list)                              |
-| A cron job that pushes ZFS pool, vdev and SMART health to port 30080 every minute                            | `cronjob.query`, `cronjob.create` and `.update`                                                               |
-| ZFS autotrim on every pool whose disks are all SSD or NVMe                                                   | `pool.query`, `disk.query` and `pool.update`                                                                  |
-| The datasets and Backblaze B2 cloud sync tasks that back up the NAS, owned by Ansible, with Take Snapshot on | `pool.dataset.query` and `.create`, `cloudsync.credentials.query`, `cloudsync.query`, `.create` and `.update` |
+| Concern                                                                                                      | Middleware call                                                                                                                        |
+| ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| A `victoriametrics` Graphite reporting exporter, pointed at port 30003                                       | `reporting.exporters.query`, `reporting.exporters.create` and `.update`                                                                |
+| A remote syslog server over TCP, pointed at port 30514                                                       | `system.advanced.config` and `system.advanced.update` (the `syslogservers` list)                                                       |
+| A cron job that pushes ZFS pool, vdev and SMART health to port 30080 every minute                            | `cronjob.query`, `cronjob.create` and `.update`                                                                                        |
+| ZFS autotrim on every pool whose disks are all SSD or NVMe                                                   | `pool.query`, `disk.query` and `pool.update`                                                                                           |
+| The datasets and Backblaze B2 cloud sync tasks that back up the NAS, owned by Ansible, with Take Snapshot on | `pool.dataset.query` and `.create`, `cloudsync.credentials.query`, `.create` and `.update`, `cloudsync.query`, `.create` and `.update` |
 
 The destination is the Kubernetes node (`k8s/ip`), on the NodePorts the `metrics` and `logs` deployments publish. All the tasks read the current state first and write only on drift, so a second run changes nothing.
 
@@ -33,6 +33,9 @@ Run it as the captain, not from an agent session - see [AGENTS.md](AGENTS.md). [
 | `truenas/username`   | The SSH user                                                                                                    |
 | `k8s/ip`             | The Kubernetes node that receives metrics and logs (already exists)                                             |
 | `truenas/health-dir` | Directory on a pool dataset, under `/mnt/<pool>/`, that the play creates and installs the health collector into |
+| `truenas/b2-key-id`  | Backblaze B2 application key id, applied as the account of the TrueNAS cloud credential (optional)              |
+| `truenas/b2-key`     | Backblaze B2 application key, applied as the key of the cloud credential (optional)                             |
+| `truenas/b2-bucket`  | B2 bucket of every cloud sync task, replacing `truenas_cloudsync_bucket` in the vars (optional)                 |
 
 `truenas/ip` and `truenas/username` do not exist in 1Password yet. They are optional: when either is missing, `deploy` logs a warning and does nothing, like `proxmox2/ip` for [`pve`](../pve/README.md). Create a `truenas` item in the infra vault with `ip` and `username` fields to enable it. Once those are set, the item also needs a `health-dir` field; `deploy` fails without it. The play creates that directory (root, mode `0700`) when its parent exists, so the parent dataset must exist already. The older `nas/ip` is not used here, because it can still point at the previous NAS.
 
@@ -48,7 +51,11 @@ Ansible owns the Backblaze B2 cloud sync tasks. [`src/deploy/vars/cloudsync.yml`
 
 **The PBS rule.** A source path is a PBS dataset when it matches `truenas_cloudsync_pbs_path_regex` (default: a path segment named `pbs`, as in `resources/pbs`). Such a task is never given a snapshot, whatever its vars say. PBS keeps its datastore on a disk the NAS hands to a VM, so none of the current tasks match.
 
-**Credentials.** Tasks reference the existing TrueNAS cloud credential by name. The play reads only its id and never prints or writes a secret. `cloudsync.query` does return the provider secrets with each task, so the tasks that handle it run with `no_log` and only the managed fields are kept. The play fails when the credential does not exist; it never creates or changes one.
+**Credentials.** 1Password owns the TrueNAS cloud credential (default name `Backblaze B2`) and [`tasks/credentials.yml`](src/deploy/tasks/credentials.yml) applies it before the cloud sync tasks, which then reference it by name. The play reads the credential: when it is missing it is created (provider `B2`, account = `truenas/b2-key-id`, key = `truenas/b2-key`), when its account or key differ from 1Password it is updated, and when they match nothing is written. A UI edit of the key is reverted on the next deploy. The captain must create the three fields (`b2-key-id`, `b2-key`, `b2-bucket`) in the `truenas` item of the infra vault; until `b2-key-id` and `b2-key` exist, `deploy` logs a warning, skips the credential and the tasks keep using the credential that already exists by name (the play fails if there is none). `truenas/b2-bucket` is optional on its own and overrides `truenas_cloudsync_bucket` when set.
+
+How the secrets are kept out of sight: `deploy` passes the key id and key to Ansible in the `TRUENAS_B2_KEY_ID` and `TRUENAS_B2_KEY` environment variables, never on the `ansible-playbook` command line; every task that touches them (and `cloudsync.query`, which returns provider secrets with each task) runs with `no_log`; and the comparison leaves only `create`, `update` or `none` behind. `midclt` takes JSON as an argument, so the payload is written to a mode `0600` temp file on the NAS (owned by the SSH user, since the play does not become root), `midclt` gets it through `"$(cat file)"` in one `no_log` command, and the file is removed in an `always` block. What remains: the key is in `midclt`'s argument list, visible in the NAS process list to root and the SSH user for the fraction of a second the call runs, and the module arguments sit briefly in Ansible's remote temp directory. `--check` reads the credential and reports what it would do without writing.
+
+The `provider` payload shape (`{"type": "B2", "account": ..., "key": ...}`) is the TrueNAS 25.04+ one and was tested only against a stand-in `midclt`. Confirm it with `midclt call core.get_methods` and a read-only `cloudsync.credentials.query` before the first deploy.
 
 **Schedule.** The Home Assistant task runs at 07:00 local, after the 04:00 to 05:15 uploads. It used to run at 06:00.
 
@@ -61,7 +68,7 @@ midclt call cloudsync.query '[]' '{"select": ["id","description","path","directi
 midclt call cloudsync.credentials.query '[]' '{"select": ["id","name"]}'
 ```
 
-- The credential name (default `Backblaze B2`).
+- The credential name (default `Backblaze B2`). If the NAS already has one by that name it is updated from 1Password.
 - The folders of the other four tasks. `tm-mbp-14` is assumed from the mba-13 pattern; the gaming-pc, replicas and home-assistant folders are `null`, so they are not compared and such a task cannot be created until they are set.
 - `transfers` is `null` (not managed) until set, and the defaults for args and the symlink and empty-directory flags are TrueNAS's own, so confirm none is set in the UI, or the play will reset it.
 - The day of month, month and weekday of every schedule are `*` (daily), as the health metrics suggest.

@@ -19,10 +19,12 @@ type Result = {
   output: string
   // every `midclt call` the play made, one line per call
   calls: string[]
+  // files left in the TMPDIR the play ran with
+  leftovers: string[]
 }
 
 type Options = {
-  tasks: "datasets" | "cloudsync"
+  tasks: "datasets" | "cloudsync" | "credentials"
   // what cloudsync.query returns; defaults to the converged host
   live?: Task[]
   credentials?: string
@@ -30,6 +32,10 @@ type Options = {
   // extra vars for the play, e.g. a different task list
   vars?: Record<string, unknown>
   extraArgs?: string[]
+  // environment for the play, e.g. the B2 key from 1Password
+  env?: Record<string, string>
+  // make the credential create and update calls fail, printing the payload
+  failWrites?: boolean
 }
 
 const converged = (): Task[] =>
@@ -62,6 +68,8 @@ case "$1" in
   cloudsync.credentials.query) cat '${fixture(options.credentials ?? "cloudsync_credentials")}' ;;
   pool.dataset.query) cat '${fixture(options.datasets ?? "datasets_all")}' ;;
   cloudsync.create|cloudsync.update|pool.dataset.create) echo '{}' ;;
+  cloudsync.credentials.create|cloudsync.credentials.update)
+    ${options.failWrites ? `echo "failed: $*" >&2; exit 1` : "echo '{}'"} ;;
   *) echo "unexpected midclt call: $*" >&2; exit 1 ;;
 esac
 `,
@@ -80,13 +88,20 @@ esac
     - ansible.builtin.import_tasks: ${path.join(deploy, "tasks", `${options.tasks}.yml`)}
 `,
   )
+  const tmpdir = path.join(dir, "tmpdir")
+  fs.mkdirSync(tmpdir)
+  const baseEnv = { ...process.env }
+  delete baseEnv.TRUENAS_B2_KEY_ID
+  delete baseEnv.TRUENAS_B2_KEY
   const result = spawnSync(
     "ansible-playbook",
     [playbook, "-e", `@${vars}`, ...(options.extraArgs ?? [])],
     {
       encoding: "utf8",
       env: {
-        ...process.env,
+        ...baseEnv,
+        ...options.env,
+        TMPDIR: tmpdir,
         PATH: `${bin}:${process.env.PATH}`,
         ANSIBLE_NOCOLOR: "1",
         ANSIBLE_HOME: path.join(dir, "ansible-home"),
@@ -101,6 +116,7 @@ esac
     status: result.status,
     output: `${result.stdout}${result.stderr}`,
     calls,
+    leftovers: fs.readdirSync(tmpdir),
   }
 }
 
@@ -420,5 +436,133 @@ describe("cloud sync duplicate guards", () => {
     expect(result.status).not.toBe(0)
     expect(result.output).toContain("path /mnt/tank/a is in the vars twice")
     expect(writes(result.calls)).toEqual([])
+  })
+})
+
+describe("cloud credential from 1Password", () => {
+  const b2 = {
+    TRUENAS_B2_KEY_ID: "fake-key-id-0001",
+    TRUENAS_B2_KEY: "fake-app-key-0001-do-not-print",
+  }
+  const secrets = [
+    "fake-key-id-0001",
+    "fake-app-key-0001-do-not-print",
+    "fake-key-id-0002",
+    "fake-app-key-0002-do-not-print",
+  ]
+  const expectNoSecrets = (result: Result) =>
+    secrets.forEach((secret) => expect(result.output).not.toContain(secret))
+
+  it("creates the credential when it does not exist", () => {
+    const result = runPlay({
+      tasks: "credentials",
+      credentials: "cloudsync_credentials_none",
+      env: b2,
+    })
+
+    expect(result.status).toBe(0)
+    const calls = writes(result.calls)
+    expect(calls).toHaveLength(1)
+    expect(calls[0].startsWith("cloudsync.credentials.create {")).toBe(true)
+    expect(payload(calls[0])).toEqual({
+      name: "Backblaze B2",
+      provider: {
+        type: "B2",
+        account: "fake-key-id-0001",
+        key: "fake-app-key-0001-do-not-print",
+      },
+    })
+    expect(result.output).toContain("Backblaze B2: created")
+    expectNoSecrets(result)
+    expect(result.leftovers).toEqual([])
+  })
+
+  it("changes nothing when the credential matches 1Password", () => {
+    const result = runPlay({
+      tasks: "credentials",
+      credentials: "cloudsync_credentials_b2",
+      env: b2,
+    })
+
+    expect(result.status).toBe(0)
+    expect(writes(result.calls)).toEqual([])
+    expect(result.output).toContain("Backblaze B2: unchanged")
+    expect(result.output).toMatch(/changed=0\b/)
+    expectNoSecrets(result)
+  })
+
+  it.each([
+    [
+      "key",
+      {
+        TRUENAS_B2_KEY_ID: "fake-key-id-0001",
+        TRUENAS_B2_KEY: "fake-app-key-0002-do-not-print",
+      },
+    ],
+    [
+      "account",
+      {
+        TRUENAS_B2_KEY_ID: "fake-key-id-0002",
+        TRUENAS_B2_KEY: "fake-app-key-0001-do-not-print",
+      },
+    ],
+  ])("updates the credential when the %s drifted", (_name, env) => {
+    const result = runPlay({
+      tasks: "credentials",
+      credentials: "cloudsync_credentials_b2",
+      env,
+    })
+
+    expect(result.status).toBe(0)
+    const calls = writes(result.calls)
+    expect(calls).toHaveLength(1)
+    expect(calls[0].startsWith("cloudsync.credentials.update 3 {")).toBe(true)
+    expect(payload(calls[0])).toEqual({
+      name: "Backblaze B2",
+      provider: {
+        type: "B2",
+        account: env.TRUENAS_B2_KEY_ID,
+        key: env.TRUENAS_B2_KEY,
+      },
+    })
+    expect(result.output).toContain("Backblaze B2: updated")
+    expectNoSecrets(result)
+    expect(result.leftovers).toEqual([])
+  })
+
+  it("removes the temp file and hides the secrets when midclt fails", () => {
+    const result = runPlay({
+      tasks: "credentials",
+      credentials: "cloudsync_credentials_none",
+      env: b2,
+      failWrites: true,
+    })
+
+    expect(result.status).not.toBe(0)
+    expectNoSecrets(result)
+    expect(result.leftovers).toEqual([])
+  })
+
+  it("skips with a message when 1Password has no key", () => {
+    const result = runPlay({ tasks: "credentials" })
+
+    expect(result.status).toBe(0)
+    expect(result.calls).toEqual([])
+    expect(result.output).toContain("Skipping the cloud credential")
+  })
+
+  it("only reads under --check", () => {
+    const result = runPlay({
+      tasks: "credentials",
+      credentials: "cloudsync_credentials_none",
+      env: b2,
+      extraArgs: ["--check"],
+    })
+
+    expect(result.status).toBe(0)
+    expect(result.calls).toHaveLength(1)
+    expect(writes(result.calls)).toEqual([])
+    expect(result.output).toContain("Backblaze B2: created")
+    expectNoSecrets(result)
   })
 })

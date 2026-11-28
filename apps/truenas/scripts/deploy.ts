@@ -4,11 +4,28 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import path from "path"
 
+const readOptional = async (
+  configurationApi: ConfigurationApi<Configuration>,
+  name: "truenas/b2-key-id" | "truenas/b2-key" | "truenas/b2-bucket",
+): Promise<string | undefined> => {
+  try {
+    const value = await configurationApi.get(name)
+    return value ? value : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Sends TrueNAS metrics (Graphite exporter) and logs (remote syslog) to the
  * cluster. The TrueNAS address and SSH user are optional: when either is not
  * in 1Password yet, this logs a warning and does nothing. truenas/health-dir
  * is required once those two are set.
+ *
+ * 1Password also owns the Backblaze B2 cloud credential: truenas/b2-key-id and
+ * truenas/b2-key (and optionally truenas/b2-bucket) are applied by the
+ * playbook. They are optional; without the key the play uses the credential
+ * that already exists on the NAS by name.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -33,11 +50,34 @@ const run = async (
   // cannot carry the script.
   const healthDir = await configurationApi.get("truenas/health-dir")
 
+  const b2KeyId = await readOptional(configurationApi, "truenas/b2-key-id")
+  const b2Key = await readOptional(configurationApi, "truenas/b2-key")
+  const b2Bucket = await readOptional(configurationApi, "truenas/b2-bucket")
+  const extraVars: Record<string, string> = {}
+  if (b2KeyId && b2Key) {
+    // Environment variables, not extra vars: the playbook command line is
+    // visible in the process list and in logs. The playbook reads them with
+    // lookup('env', ...) and never prints them.
+    process.env.TRUENAS_B2_KEY_ID = b2KeyId
+    process.env.TRUENAS_B2_KEY = b2Key
+  } else {
+    logger.warn(
+      "truenas/b2-key-id or truenas/b2-key is not set in 1Password; skipping the cloud credential. The cloud sync tasks use the existing credential by name.",
+    )
+    delete process.env.TRUENAS_B2_KEY_ID
+    delete process.env.TRUENAS_B2_KEY
+  }
+  if (b2Bucket) {
+    // Not a secret.
+    extraVars.truenas_cloudsync_bucket = b2Bucket
+  }
+
   const playbook = path.join(__dirname, "..", "src", "deploy", "index.yml")
   await runPlaybook(playbook, [truenasIp], {
     ansible_user: truenasUsername,
     observability_host: observabilityHost,
     health_dir: healthDir,
+    ...extraVars,
   })
 }
 
