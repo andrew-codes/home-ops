@@ -9,3 +9,4 @@ resources:
   - gaming-pc-vmrules.yaml
   - pihole-vmrules.yaml
   - pve-vmrules.yaml
+  - exitnode-vmrules.yaml

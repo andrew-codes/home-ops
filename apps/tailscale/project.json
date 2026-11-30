@@ -17,6 +17,34 @@
         "module": "scripts/provision.ts",
         "cwd": "{projectRoot}"
       }
+    },
+    "deploy-observability": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/deploy-observability.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "test": {
+      "executor": "nx:run-commands",
+      "options": {
+        "commands": [
+          "python3 -I -m unittest discover -s tests -p 'test_*.py'",
+          "scripts/test-rules.sh"
+        ],
+        "parallel": false,
+        "cwd": "{projectRoot}"
+      }
+    },
+    "lint": {
+      "executor": "nx:run-commands",
+      "options": {
+        "commands": [
+          "ansible-playbook --syntax-check --inventory localhost, src/observability/index.yml"
+        ],
+        "parallel": false,
+        "cwd": "{projectRoot}"
+      }
     }
   },
   "tags": [],

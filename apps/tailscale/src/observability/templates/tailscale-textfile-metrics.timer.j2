@@ -1,0 +1,11 @@
+# Managed by Ansible (apps/tailscale, src/observability).
+[Unit]
+Description=Write the Tailscale exit node metrics every 30 seconds
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

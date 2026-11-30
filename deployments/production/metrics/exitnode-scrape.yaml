@@ -1,0 +1,105 @@
+# Scrapes the Tailscale exit node (apps/tailscale, the `tailscale` LXC), the path
+# the phone's traffic and DNS take. Two jobs, both read from the LXC's own address:
+#
+#   exitnode-host  node_exporter on the LXC (:9100): load, memory, disk, network,
+#                  plus the tunnel series the textfile timer writes
+#                  (apps/tailscale/src/observability): tailscaled's client metrics
+#                  (`tailscaled_*`: bytes and packets by path direct or derp, dropped
+#                  packets, home DERP region), the per-peer path (`tailscale_peer_*`),
+#                  and the DNS forward errors and DERP route removals tailscaled
+#                  logged in the last five minutes.
+#   exitnode-dns   a real DNS question asked FROM the exit node, through the blackbox
+#                  exporter that runs on it (:9115): `probe_success` and
+#                  `probe_duration_seconds`. Three resolvers, told apart by the
+#                  `resolver` label:
+#                    tailscaled  100.100.100.100, tailscaled's own DNS proxy, which
+#                                forwards with the same resolvers as the phone's
+#                                queries (the LXC's OS resolver, pihole-1 only)
+#                    pihole-1    10.2.0.130 directly from the exit node
+#                    pihole-2    10.2.0.131 directly from the exit node
+#                  The cluster's own probe of the Pi-holes (pihole-scrape.yaml) stays
+#                  green when only the exit node's path is broken, which is what these
+#                  add. The probe does not leave the LXC, so it sees the LXC's network
+#                  and tailscaled, not the phone's tunnel; the tunnel is what the
+#                  `tailscale_peer_*` and `tailscaled_*` series show.
+#
+# The address is not in the repo. It comes from the `tailscale` sealed secret (key
+# `ip`, from 1Password tailscale/ip) through the EXITNODE_IP environment variable,
+# and vmagent expands `%{EXITNODE_IP}` in the scrape config. The secret is optional:
+# until it exists vmagent keeps running every other job and skips these targets, and
+# it picks the address up only when the pod is recreated after the secret exists
+# (the variable is read at startup).
+#
+# This patch appends to the env and extraScrapeConfigs lists that gaming-pc-scrape.yaml
+# creates and reads PIHOLE_1_IP and PIHOLE_2_IP from pihole-scrape.yaml, so it must
+# stay after both in kustomization.yaml.
+- op: add
+  path: /spec/values/env/-
+  value:
+    name: EXITNODE_IP
+    valueFrom:
+      secretKeyRef:
+        name: tailscale
+        key: ip
+        optional: true
+- op: add
+  path: /spec/values/extraScrapeConfigs/-
+  value:
+    job_name: "exitnode-host"
+    scrape_interval: "15s"
+    scrape_timeout: "10s"
+    static_configs:
+      - targets:
+          - "%{EXITNODE_IP}:9100"
+        labels:
+          host: "tailscale"
+    relabel_configs:
+      # Without the secret the address is just ":9100". Scraping that would fail and
+      # page as an exit node outage, so it is dropped instead.
+      - source_labels: ["__address__"]
+        regex: "[^:]+:9100"
+        action: "keep"
+- op: add
+  path: /spec/values/extraScrapeConfigs/-
+  value:
+    job_name: "exitnode-dns"
+    scrape_interval: "15s"
+    scrape_timeout: "10s"
+    metrics_path: "/probe"
+    params:
+      module: ["dns_udp"]
+    static_configs:
+      - targets:
+          - "100.100.100.100:53"
+        labels:
+          resolver: "tailscaled"
+          __exitnode: "%{EXITNODE_IP}"
+      - targets:
+          - "%{PIHOLE_1_IP}:53"
+        labels:
+          resolver: "pihole-1"
+          __exitnode: "%{EXITNODE_IP}"
+      - targets:
+          - "%{PIHOLE_2_IP}:53"
+        labels:
+          resolver: "pihole-2"
+          __exitnode: "%{EXITNODE_IP}"
+    relabel_configs:
+      # Skip a target whose address is missing: the exit node's (it is the prober)
+      # or a Pi-hole's. Without them the strings are the literal "%{...}" or ":53",
+      # and a probe of those would fail and warn as a DNS outage.
+      - source_labels: ["__exitnode"]
+        regex: "[0-9.]+"
+        action: "keep"
+      - source_labels: ["__address__"]
+        regex: "[0-9.]+:53"
+        action: "keep"
+      - source_labels: ["__address__"]
+        target_label: "__param_target"
+      - source_labels: ["__param_target"]
+        target_label: "instance"
+      # The blackbox exporter that probes is the one on the exit node, not the one
+      # in the cluster.
+      - source_labels: ["__exitnode"]
+        target_label: "__address__"
+        replacement: "${1}:9115"

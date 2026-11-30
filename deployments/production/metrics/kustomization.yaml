@@ -20,3 +20,12 @@ patches:
       kind: HelmRelease
       name: vmagent
     path: pihole-scrape.yaml
+  # The Tailscale exit node's tunnel metrics and a DNS probe run from it
+  # (apps/tailscale). It reads the Pi-hole addresses the patch above sets up, so it
+  # must come after it.
+  - target:
+      group: helm.toolkit.fluxcd.io
+      version: v2
+      kind: HelmRelease
+      name: vmagent
+    path: exitnode-scrape.yaml
