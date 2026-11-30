@@ -42,7 +42,6 @@ $script:Warnings = New-Object System.Collections.Generic.List[string]
 # since that installs fine through winget in this same session.
 $MachinePackages = @(
     @{ Name = 'Steam'; Id = 'Valve.Steam' }
-    @{ Name = 'Apollo'; Id = 'ClassicOldSong.Apollo' }
     @{ Name = 'Microsoft Visual C++ Redistributable'; Id = 'Microsoft.VCRedist.2015+.x64' }
     @{ Name = 'Tailscale'; Id = 'Tailscale.Tailscale' }
     @{ Name = 'Zed'; Id = 'ZedIndustries.Zed' }
@@ -511,6 +510,144 @@ function Install-MoonDeckBuddy {
 }
 
 # ---------------------------------------------------------------------------
+# Rubylight (game-streaming host, replaces Apollo)
+# ---------------------------------------------------------------------------
+
+# Not on winget or Chocolatey, so the release installer is run directly, as
+# for MoonDeck Buddy. The version is pinned, and the installer is checked
+# against the SHA256SUMS the same release publishes. Bump it deliberately.
+# Rubylight also updates itself from its console, so an installed version at or
+# above the pin is left alone (its installer refuses downgrades anyway).
+$script:RubylightVersion = '7.0.2'
+$script:RubylightReleaseUrl = "https://github.com/RamazanKara/Rubylight/releases/download/v$($script:RubylightVersion)"
+
+# The installer registers itself under this HKLM uninstall key. The product was
+# called Butterpollo until October 2026 and the key, butterpollo.exe and the
+# profile folder keep that name.
+$script:RubylightUninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Butterpollo'
+
+function Get-RubylightInstalledVersion {
+    $entry = Get-ItemProperty -Path $script:RubylightUninstallKey -ErrorAction SilentlyContinue
+    if ($entry -and $entry.DisplayVersion) {
+        return $entry.DisplayVersion
+    }
+    return $null
+}
+
+function Install-Rubylight {
+    <#
+    .SYNOPSIS
+        Installs Rubylight from its pinned release installer.
+    .DESCRIPTION
+        `--quiet` installs without the setup window. When Apollo is on the PC, a
+        quiet install replaces it by default: it imports Apollo's settings and
+        paired devices (so clients stay paired) and uninstalls it. That is why
+        this runs before Remove-Apollo. It sets up the Windows service, the
+        virtual display and gamepad drivers and the Windows Firewall rule for
+        butterpollo.exe, and serves the same default ports Apollo did (base
+        port 47989, console 47990), so nothing else is opened here. It refuses
+        to end a running stream, which fails the step rather than the stream.
+        Exit code 3010 only means a restart is wanted.
+    .OUTPUTS
+        'Present' when already installed at the pinned version or later,
+        'Installed' otherwise.
+    #>
+    $installedRaw = Get-RubylightInstalledVersion
+    $installed = ConvertTo-ComparableVersion $installedRaw
+    $wanted = ConvertTo-ComparableVersion $script:RubylightVersion
+
+    if ($installed -and $installed -ge $wanted) {
+        Write-Log "  Rubylight: already on $installedRaw (pinned $($script:RubylightVersion))"
+        return 'Present'
+    }
+
+    if ($installedRaw) {
+        Write-Log "  Rubylight: $installedRaw installed, $($script:RubylightVersion) wanted; updating..."
+    }
+    else {
+        Write-Log "  Rubylight: not installed; installing $($script:RubylightVersion)..."
+    }
+
+    $name = "rubylight-setup-$($script:RubylightVersion).exe"
+    $downloadDir = Join-Path $env:TEMP 'gaming-pc-software'
+    New-Item -ItemType Directory -Path $downloadDir -Force | Out-Null
+    $installer = Join-Path $downloadDir $name
+
+    try {
+        $headers = @{ 'User-Agent' = 'home-ops-gaming-pc' }
+        Invoke-WebRequest -Uri "$($script:RubylightReleaseUrl)/$name" -OutFile $installer -Headers $headers
+
+        $sums = (Invoke-WebRequest -Uri "$($script:RubylightReleaseUrl)/SHA256SUMS" -Headers $headers).Content
+        $line = @($sums -split "`r?`n" | Where-Object { $_ -match "\s\*?$([regex]::Escape($name))\s*$" }) | Select-Object -First 1
+        if (-not $line) {
+            throw "SHA256SUMS lists no checksum for $name"
+        }
+        $expected = ($line -split '\s+')[0]
+        $actual = (Get-FileHash -Path $installer -Algorithm SHA256).Hash
+        if ($actual -ne $expected) {
+            throw "$name has SHA256 $actual, expected $expected"
+        }
+
+        $process = Start-Process -FilePath $installer -ArgumentList '--quiet' -Wait -PassThru
+        if ($process.ExitCode -notin @(0, 3010)) {
+            throw "the installer exited with code $($process.ExitCode)"
+        }
+        if ($process.ExitCode -eq 3010) {
+            Write-Log '  Rubylight: the installer asks for a restart to finish'
+        }
+    }
+    finally {
+        Remove-Item $installer -Force -ErrorAction SilentlyContinue
+    }
+
+    Write-Log "  Rubylight: installed $($script:RubylightVersion)"
+    return 'Installed'
+}
+
+function Remove-Apollo {
+    <#
+    .SYNOPSIS
+        Makes sure Apollo is gone, including its service.
+    .DESCRIPTION
+        Rubylight's installer already replaces Apollo, so on the first deploy
+        this is a backstop for what it left. It refuses to run until Rubylight is
+        installed, so a failed install never leaves the PC with no streaming
+        host (Apollo's settings and paired devices stay put until Rubylight has
+        imported them). Rubylight's own Windows service is also called
+        ApolloService, so the service is only removed when it does not run
+        butterpollo.exe.
+    .OUTPUTS
+        'Absent' when nothing was done, 'Removed' otherwise.
+    #>
+    if (-not (Get-RubylightInstalledVersion)) {
+        throw 'Rubylight is not installed, so Apollo is left in place'
+    }
+
+    $removed = $false
+
+    if ((Uninstall-WingetPackage -Id 'ClassicOldSong.Apollo' -Name 'Apollo') -eq 'Removed') {
+        $removed = $true
+    }
+
+    $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='ApolloService'" -ErrorAction SilentlyContinue
+    if ($service -and $service.PathName -notmatch 'butterpollo\.exe') {
+        Write-Log "  Apollo: removing its leftover ApolloService ($($service.PathName))"
+        if ($service.State -ne 'Stopped') {
+            Stop-Service -Name 'ApolloService' -Force -ErrorAction SilentlyContinue
+        }
+        & sc.exe delete ApolloService | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "sc.exe delete ApolloService failed with exit code $LASTEXITCODE"
+        }
+        $removed = $true
+    }
+
+    if ($removed) { return 'Removed' }
+    Write-Log '  Apollo: already absent'
+    return 'Absent'
+}
+
+# ---------------------------------------------------------------------------
 # Logi Options+
 # ---------------------------------------------------------------------------
 
@@ -519,7 +656,7 @@ function Install-MoonDeckBuddy {
 # ShellExecuteEx, which needs a real interactive desktop/token to elevate -
 # unavailable in this non-interactive `become`/`runas`-over-SSH session, so it
 # fails with APPINSTALLER_CLI_ERROR_SHELLEXEC_INSTALL_FAILED (Win32 1008,
-# ERROR_NO_TOKEN, surfaced by winget as exit code -1978335226). Steam, Apollo,
+# ERROR_NO_TOKEN, surfaced by winget as exit code -1978335226). Steam,
 # Tailscale and Zed above do not hit this: winget installs those installer
 # types through a CreateProcess-based path that never needs ShellExecute.
 # Bypassing winget and invoking the installer directly (no `-Verb RunAs`, so
@@ -586,6 +723,12 @@ function Invoke-MachinePhase {
             Install-WingetPackage -Id $package.Id -Name $package.Name -Scope machine -InstallerType $package.InstallerType
         }.GetNewClosure()
     }
+
+    Write-Log 'Installing Rubylight (replaces Apollo - see comment above Install-Rubylight)...'
+    Invoke-Step -Name 'Rubylight' -Action { Install-Rubylight }
+
+    Write-Log 'Ensuring Apollo is absent...'
+    Invoke-Step -Name 'Apollo' -Action { Remove-Apollo }
 
     Write-Log 'Installing Logi Options+ (bypasses winget - see comment above Install-LogiOptionsPlus)...'
     Invoke-Step -Name 'Logi Options+' -Action { Install-LogiOptionsPlus }
