@@ -78,11 +78,13 @@ variable "gateway" {
   }
 }
 
+# Two resolvers, space-separated (Proxmox's format for the container's
+# nameserver setting), so the exit node's DNS fails over between the Pi-holes.
 variable "nameserver" {
   type = string
   validation {
-    condition     = length(var.nameserver) > 0
-    error_message = "Nameserver is required."
+    condition     = can(regex("^[0-9]{1,3}(\\.[0-9]{1,3}){3} [0-9]{1,3}(\\.[0-9]{1,3}){3}$", var.nameserver))
+    error_message = "Nameserver must be two IPv4 addresses separated by one space, e.g. \"10.2.0.130 10.2.0.131\"."
   }
 }
 

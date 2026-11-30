@@ -17,7 +17,12 @@ const run = async (
   const pmUsername = await configurationApi.get("proxmox/username")
   const pmPassword = await configurationApi.get("proxmox/password")
   const hostname = `tailscale-${uuid()}`
-  const nameserver = await configurationApi.get("proxmox/nameserver")
+  // Both Pi-holes, so the exit node's tailscaled (which forwards DNS through the
+  // OS resolver) fails over when one is down. Proxmox takes the two addresses
+  // space-separated in a single nameserver setting.
+  const pihole1 = await configurationApi.get("pihole/ip")
+  const pihole2 = await configurationApi.get("pihole2/ip")
+  const nameserver = `${pihole1} ${pihole2}`
 
   const proxmoxSshKey = await configurationApi.get("proxmox/ssh-key/public")
   const devSshKey = await configurationApi.get("dev/ssh-key/public")

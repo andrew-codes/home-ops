@@ -13,7 +13,9 @@
 # exporter pod itself, and so does the probe job (the blackbox exporter). The host
 # job is left out of TargetDown there because PiholeHostDown covers it.
 #
-# Both Pi-holes are handed to clients at once, so one down is a warning-sized
+# Both Pi-holes are handed to clients at once (DHCP for LAN clients, and the
+# Tailscale exit node LXC in apps/tailscale resolves through both, so the phone's
+# DNS fails over too), so one down is a warning-sized
 # problem for the household but a critical one for the lab: nothing is left to
 # fail over to. The DNS and host rules are critical (a push and a Jira work item,
 # see base/alerting/vmalertmanager.yaml); load, memory, latency and query rate are
