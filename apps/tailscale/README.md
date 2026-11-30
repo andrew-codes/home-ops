@@ -2,9 +2,31 @@
 
 The `tailscale` LXC on Proxmox (`tailscale/ip`) is the tailnet's exit node and subnet router. The phone uses it as its exit
 node, so its traffic and its DNS go phone -> tunnel -> this LXC. Provisioning is `nx run tailscale:provision` (Terraform for
-the LXC, then Ansible for Tailscale and its sysctls). The LXC resolves DNS through the single nameserver in 1Password
-`proxmox/nameserver` (the `nameserver` variable in `src/provision/provision.tf`), which is pihole-1; tailscaled's DNS proxy
-forwards the exit node's queries with that resolver.
+the LXC, then Ansible for Tailscale and its sysctls). Provision only creates a new container: its hostname carries a fresh
+uuid on every run and no Terraform state of the existing container is kept, so running it against the live exit node fails
+with `CT 20170 already exists on node pve`. It cannot modify the existing container. Use it for a new exit node, and change
+the existing one in place (below).
+
+A freshly provisioned exit node resolves DNS through both Pi-holes: the `nameserver` variable in `src/provision/provision.tf`
+holds `pihole/ip` and `pihole2/ip` space-separated. tailscaled's DNS proxy forwards the exit node's queries with that
+resolver.
+
+### Changing the resolvers of the existing exit node
+
+Run on the Proxmox node `pve` (the existing container is CT 20170, 10.2.0.170):
+
+```sh
+pct set 20170 --nameserver '10.2.0.130 10.2.0.131'   # space-separated list, one setting
+pct reboot 20170                                     # restart so the container picks it up
+pct exec 20170 -- cat /etc/resolv.conf               # expect a nameserver line for each Pi-hole
+pct exec 20170 -- dig +short @10.2.0.130 example.com # each Pi-hole answers from inside the container
+pct exec 20170 -- dig +short @10.2.0.131 example.com
+```
+
+`pct set` writes the setting to the container's config. Proxmox writes the container's `/etc/resolv.conf` when the container
+starts, so do not rely on a running container picking the change up without the reboot (Proxmox's documentation does not
+promise a live update for this setting). The `dig` checks need `dnsutils` in the container; if `dig` is missing, use
+`pct exec 20170 -- getent hosts example.com` for the first check only.
 
 ## Observability
 
@@ -82,7 +104,8 @@ alert rule tests (`scripts/test-rules.sh`, needs Docker). `nx lint tailscale` sy
 
 ### Limits
 
-- The exit node's resolver is still pihole-1 only. These metrics show when that matters; they do not change it.
+- These metrics do not change the exit node's resolvers. To change them on the existing container, see
+  [Changing the resolvers of the existing exit node](#changing-the-resolvers-of-the-existing-exit-node).
 - Whether `100.100.100.100:53` answers on the LXC depends on the client's DNS settings (the exit node runs with
   `--accept-dns=false`). If it does not, the `tailscaled` probe fails and `ExitNodeDnsProxyNotAnswering` fires; the play warns
   about it when it runs.
