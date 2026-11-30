@@ -231,7 +231,7 @@ settings and extensions (`%APPDATA%\Code`, `~\.vscode`, and the Insiders
 equivalents) are deliberately left behind. The removal logic is tested against
 fakes by `tests/software-vscode.test.ps1`.
 
-Four of those rows are not plain winget, and each for its own reason:
+Five of those rows are not plain winget, and each for its own reason:
 
 - **Rubylight** ([`RamazanKara/Rubylight`](https://github.com/RamazanKara/Rubylight))
   has no manifest in the community winget source, so `Install-Rubylight` in
