@@ -186,6 +186,11 @@ def main(textfile_dir=TEXTFILE_DIR):
         lines += status_metrics(json.loads(run(["tailscale", "status", "--json"])))
         results["status"] = True
     except (OSError, subprocess.SubprocessError, ValueError):
+        lines += [
+            "# HELP tailscale_backend_running 1 when tailscaled's backend state is Running.",
+            "# TYPE tailscale_backend_running gauge",
+            "tailscale_backend_running 0",
+        ]
         results["status"] = False
 
     try:
@@ -206,6 +211,11 @@ def main(textfile_dir=TEXTFILE_DIR):
         os.replace(metrics_temp, metrics_target)
         results["metrics"] = True
     except (OSError, subprocess.SubprocessError):
+        for stale in (metrics_temp, metrics_target):
+            try:
+                os.remove(stale)
+            except FileNotFoundError:
+                pass
         results["metrics"] = False
 
     lines += [

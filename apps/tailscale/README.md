@@ -86,3 +86,4 @@ alert rule tests (`scripts/test-rules.sh`, needs Docker). `nx lint tailscale` sy
 - Whether `100.100.100.100:53` answers on the LXC depends on the client's DNS settings (the exit node runs with
   `--accept-dns=false`). If it does not, the `tailscaled` probe fails and `ExitNodeDnsProxyNotAnswering` fires; the play warns
   about it when it runs.
+- A probe from a real tailnet client using the exit node, which crosses the phone's tunnel, is a follow-up.

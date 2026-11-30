@@ -1,6 +1,10 @@
 import importlib.util
+import os
 import pathlib
+import subprocess
+import tempfile
 import unittest
+from unittest import mock
 
 SCRIPT = (
     pathlib.Path(__file__).resolve().parent.parent
@@ -120,6 +124,24 @@ class JournalMetrics(unittest.TestCase):
         text = "\n".join(metrics.journal_metrics(""))
         self.assertIn("tailscale_dns_forward_errors_5m 0", text)
         self.assertIn("tailscale_derp_route_removals_5m 0", text)
+
+
+class DaemonDown(unittest.TestCase):
+    def test_down_reports_not_running_and_drops_stale_metrics(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stale = os.path.join(directory, "tailscaled.prom")
+            with open(stale, "w") as handle:
+                handle.write("tailscaled_old 1\n")
+            with mock.patch.object(
+                metrics, "run", side_effect=subprocess.CalledProcessError(1, "tailscale")
+            ):
+                code = metrics.main(directory)
+            with open(os.path.join(directory, "tailscale-exitnode.prom")) as handle:
+                text = handle.read()
+            self.assertEqual(code, 1)
+            self.assertIn("\ntailscale_backend_running 0\n", "\n" + text)
+            self.assertIn('tailscale_textfile_source_ok{source="status"} 0', text)
+            self.assertFalse(os.path.exists(stale))
 
 
 class Labels(unittest.TestCase):
