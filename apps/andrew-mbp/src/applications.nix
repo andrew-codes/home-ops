@@ -15,9 +15,58 @@
 #
 # Mac App Store apps are not here either; see mas-apps.nix for why they
 # cannot be installed from inside activation.
-_:
+{ config, pkgs, ... }:
+
+let
+  # Nightjar (https://github.com/RamazanKara/nightjar), the Rubylight streaming
+  # client. Neither a Homebrew cask nor a nixpkgs package exists for it, so the
+  # macOS arm64 desktop build from the GitHub release is packaged here, pinned by
+  # version and sha256 (the asset digest from the release, re-checked against a
+  # real download). The bundle is ad-hoc signed and fetchurl adds no quarantine
+  # attribute, so Gatekeeper does not block it. To upgrade, bump `version` and
+  # `hash`:
+  #   gh release view v<version> -R RamazanKara/nightjar --json assets
+  nightjar = pkgs.stdenvNoCC.mkDerivation rec {
+    pname = "nightjar";
+    version = "7.0.4";
+
+    src = pkgs.fetchurl {
+      url = "https://github.com/RamazanKara/nightjar/releases/download/v${version}/nightjar-desktop-${version}-macos-arm64.zip";
+      hash = "sha256-6h0g14UxG+zj4wHBDHd4noZYEHteXr2gyyi7TC5DEVs=";
+    };
+
+    nativeBuildInputs = [ pkgs.unzip ];
+    sourceRoot = ".";
+    # Copying (not unpacking in place) keeps the ad-hoc code signature intact.
+    installPhase = ''
+      runHook preInstall
+      mkdir -p $out/Applications
+      cp -R Nightjar.app $out/Applications/
+      runHook postInstall
+    '';
+    dontFixup = true;
+  };
+in
 
 {
+  # nix-darwin links the .app bundles of systemPackages into /Applications/Nix Apps.
+  environment.systemPackages = [ nightjar ];
+
+  # Moonlight was replaced by Nightjar. devtools sets
+  # `homebrew.onActivation.cleanup = "none"`, so dropping the cask from the list
+  # below would leave it installed; uninstall it explicitly instead of turning
+  # cleanup on for every other unlisted package. `--zap` also removes its
+  # preferences and caches. Runs brew as the primary user because Homebrew
+  # refuses root. Idempotent: a no-op once the cask is absent.
+  system.activationScripts.preActivation.text = ''
+    brew() {
+      sudo --user=${config.system.primaryUser} --set-home /opt/homebrew/bin/brew "$@"
+    }
+    if brew list --cask moonlight &>/dev/null; then
+      brew uninstall --cask --zap moonlight
+    fi
+  '';
+
   homebrew.casks = [
     "discord"
     "loom" # Atlassian Loom
@@ -28,7 +77,6 @@ _:
     "microsoft-excel"
     "microsoft-powerpoint"
     "microsoft-word"
-    "moonlight"
     "onedrive"
     "snagit"
     "steam"
