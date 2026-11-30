@@ -80,6 +80,8 @@ variable "gateway" {
 
 # Two resolvers, space-separated (Proxmox's format for the container's
 # nameserver setting), so the exit node's DNS fails over between the Pi-holes.
+# Applies only to a newly created container: this config cannot change the
+# existing exit node (see apps/tailscale/README.md for the in-place pct commands).
 variable "nameserver" {
   type = string
   validation {

@@ -3,10 +3,11 @@
 Two Pi-hole v6 instances (`pihole/ip`, `pihole2/ip`, LXC containers on Proxmox) serve the household's DNS. Provisioning is
 `nx run pihole:provision`, configuration `nx run pihole:deploy`, DNS records `nx run pihole:dns-records`.
 
-The Tailscale exit node LXC (`apps/tailscale`, 10.2.0.170) resolves through both Pi-holes: `nx run tailscale:provision` builds its
-nameserver setting from `pihole/ip` and `pihole2/ip`. tailscaled forwards exit node clients' DNS through that OS resolver, so the
-phone keeps DNS when one Pi-hole is down. Check on the LXC with `cat /etc/resolv.conf` (two `nameserver` lines) and
-`dig +short example.com @10.2.0.130` / `@10.2.0.131`.
+The Tailscale exit node LXC (`apps/tailscale`, 10.2.0.170, CT 20170 on node `pve`) resolves through both Pi-holes, so the phone
+keeps DNS when one Pi-hole is down: tailscaled forwards exit node clients' DNS through the LXC's OS resolver. A freshly
+provisioned exit node gets both resolvers from the `nameserver` variable, which `nx run tailscale:provision` builds from
+`pihole/ip` and `pihole2/ip`. Provision only creates a new container, so it cannot change the existing one. Change the
+existing exit node in place, with the commands in [apps/tailscale/README.md](../tailscale/README.md#changing-the-resolvers-of-the-existing-exit-node).
 
 ## Observability
 

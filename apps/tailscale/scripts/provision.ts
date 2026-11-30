@@ -19,7 +19,9 @@ const run = async (
   const hostname = `tailscale-${uuid()}`
   // Both Pi-holes, so the exit node's tailscaled (which forwards DNS through the
   // OS resolver) fails over when one is down. Proxmox takes the two addresses
-  // space-separated in a single nameserver setting.
+  // space-separated in a single nameserver setting. This applies only to a newly
+  // created container; provision cannot modify the existing exit node (see
+  // apps/tailscale/README.md for the in-place pct commands).
   const pihole1 = await configurationApi.get("pihole/ip")
   const pihole2 = await configurationApi.get("pihole2/ip")
   const nameserver = `${pihole1} ${pihole2}`
