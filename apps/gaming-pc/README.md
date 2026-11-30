@@ -167,7 +167,7 @@ before acting, so a second deploy installs nothing.
 | Software                                                         | Source                            | Package                        |
 | ---------------------------------------------------------------- | --------------------------------- | ------------------------------ |
 | Steam                                                            | winget                            | `Valve.Steam`                  |
-| Apollo (streaming server)                                        | winget                            | `ClassicOldSong.Apollo`        |
+| Rubylight (streaming server, see below)                          | GitHub release                    | `RamazanKara/Rubylight`        |
 | Logi Options+                                                    | direct download                   | see below                      |
 | Microsoft Visual C++ Redistributable (Logi Options+ dependency)  | winget                            | `Microsoft.VCRedist.2015+.x64` |
 | 1Password                                                        | winget (user scope)               | `AgileBits.1Password`          |
@@ -199,6 +199,13 @@ removed via Chocolatey, in `scripts/deploy.yml`, rather than through
 `software.ps1`'s winget-based `$UnwantedPackages` - it was installed through
 Chocolatey originally, so removal uses the same package manager.
 
+**Apollo was removed in favour of Rubylight.** `software.ps1` installs Rubylight
+first, and only then removes Apollo (`winget uninstall` of
+`ClassicOldSong.Apollo`, plus its `ApolloService` service if it is still
+registered and does not run `butterpollo.exe`). It refuses to remove Apollo
+while Rubylight is missing, so a failed install never leaves the PC with no
+streaming host. Both steps are no-ops on a PC that is already switched over.
+
 VS Code (and its Insiders edition) is kept absent whichever way it got there,
 trying each method in turn and only moving on if the one before left something
 behind:
@@ -224,8 +231,27 @@ settings and extensions (`%APPDATA%\Code`, `~\.vscode`, and the Insiders
 equivalents) are deliberately left behind. The removal logic is tested against
 fakes by `tests/software-vscode.test.ps1`.
 
-Four of those rows are not plain winget, and each for its own reason:
+Five of those rows are not plain winget, and each for its own reason:
 
+- **Rubylight** ([`RamazanKara/Rubylight`](https://github.com/RamazanKara/Rubylight))
+  has no manifest in the community winget source, so `Install-Rubylight` in
+  `src/software.ps1` downloads the release installer
+  (`rubylight-setup-<version>.exe`), checks it against the release's
+  `SHA256SUMS`, and runs it with `--quiet`. The version is pinned in
+  `$script:RubylightVersion` and is bumped by editing it; an installed version at
+  or above the pin is left alone, because Rubylight updates itself from its
+  console and its installer refuses downgrades. Idempotency comes from the
+  `DisplayVersion` of the `Butterpollo` uninstall key (Rubylight's former name,
+  which the key, `butterpollo.exe` and the `%ProgramData%\Butterpollo` profile
+  keep). A quiet install replaces Apollo on its own: it imports Apollo's settings
+  and paired devices, so clients stay paired, and uninstalls it. It installs the
+  Windows service (named `ApolloService`, as Apollo's was), the virtual display and
+  gamepad drivers and a Windows Firewall rule for `butterpollo.exe`, and serves
+  the same default ports as Apollo (base port 47989, console
+  `https://localhost:47990`), so the deploy opens nothing itself. The console's
+  first administrator account is created in a browser on the PC once; an imported
+  Apollo sign-in carries over. If a stream is running the installer refuses
+  rather than ending it, which fails the step: re-run the deploy afterwards.
 - **NVIDIA App** has no manifest in the community winget source (the `Nvidia`
   publisher there carries CUDA, FrameView, PhysX and so on, but not the app), so
   Chocolatey stays for it alone.
@@ -238,7 +264,7 @@ Four of those rows are not plain winget, and each for its own reason:
   unavailable in this deploy's non-interactive `become`/`runas`-over-SSH
   session, so it fails with
   `APPINSTALLER_CLI_ERROR_SHELLEXEC_INSTALL_FAILED` (Win32 error 1008,
-  `ERROR_NO_TOKEN`). Steam, Apollo, Tailscale and Zed do not hit this because
+  `ERROR_NO_TOKEN`). Steam, Tailscale and Zed do not hit this because
   winget installs those installer types through a `CreateProcess`-based path
   that never needs `ShellExecute`. Running the installer directly - without
   `-Verb RunAs`, so it also goes through `CreateProcess` - sidesteps it the

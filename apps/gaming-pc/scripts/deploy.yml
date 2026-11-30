@@ -658,8 +658,9 @@
         ansible_become_user: "{{ ansible_user }}"
         ansible_become_password: "{{ windows_password }}"
 
-    # Apollo, 1Password, Logi Options+, Tailscale, Zed and Steam are installed
-    # by src/software.ps1 via winget, and Raycast, Windows HDR Calibration and
+    # 1Password, Tailscale, Zed and Steam are installed by src/software.ps1 via
+    # winget, Rubylight (which replaced Apollo, now removed) and Logi Options+
+    # from their own installers, and Raycast, Windows HDR Calibration and
     # Dolby Access from the Microsoft Store by the same script.
 
     - name: Ensure rsync is installed

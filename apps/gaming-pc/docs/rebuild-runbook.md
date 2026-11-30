@@ -180,8 +180,11 @@ time. What it does, in order (the full list is in [the README](../README.md)):
 4. **Build the games drive** (`storage.ps1`). On the rebuilt machine it finds
    exactly two empty NVMe drives, creates the pool `GamesPool`, a Simple (striped,
    no redundancy) virtual disk `Games` with 2 columns, and formats it NTFS as `G:`.
-5. Installs software with winget (Steam, Apollo, Tailscale, Zed, smartmontools,
-   and the rest), the NVIDIA app, Logi Options+ and MoonDeck Buddy.
+5. Installs software with winget (Steam, Tailscale, Zed, smartmontools,
+   and the rest), Rubylight (the streaming host, from its release installer), the
+   NVIDIA app, Logi Options+ and MoonDeck Buddy. On a PC that still has Apollo,
+   Rubylight's installer imports its settings and paired devices, then Apollo is
+   removed.
 6. **Register the Steam library** (`steam-library.ps1`): creates `G:\SteamLibrary` and
    adds it to Steam's `libraryfolders.vdf`, keeping a backup of that file.
 7. Installs the FanControl profiles (`fancontrol.ps1`): both profiles into FanControl, `balance`
