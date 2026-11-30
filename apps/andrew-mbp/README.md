@@ -22,13 +22,16 @@ Installed as Homebrew casks, declared in [`src/applications.nix`](src/applicatio
 | Microsoft Excel      | `microsoft-excel`       |
 | Microsoft PowerPoint | `microsoft-powerpoint`  |
 | Microsoft Word       | `microsoft-word`        |
-| Moonlight            | `moonlight`             |
 | OneDrive             | `onedrive`              |
 | Snagit               | `snagit`                |
 | Steam                | `steam`                 |
 | Tailscale            | `tailscale-app`         |
 | Zed                  | `zed`                   |
 | Zoom                 | `zoom`                  |
+
+**Nightjar is not a cask.** It is the [Rubylight streaming client](https://github.com/RamazanKara/nightjar) and replaces Moonlight. Neither Homebrew nor nixpkgs packages it, so `src/applications.nix` builds the pinned macOS arm64 release zip (`nightjar-desktop-<version>-macos-arm64.zip`, sha256-checked) into a Nix package that nix-darwin links into `/Applications/Nix Apps`. To upgrade, bump `version` and `hash` there.
+
+**Moonlight is removed on activation.** devtools keeps `homebrew.onActivation.cleanup = "none"`, so just dropping the cask would leave it installed. A `preActivation` step runs `brew uninstall --cask --zap moonlight` when the cask is present and does nothing when it is absent.
 
 Installed from the Mac App Store, declared in [`src/mas-apps.nix`](src/mas-apps.nix):
 
