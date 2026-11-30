@@ -15,7 +15,7 @@
 #
 # Mac App Store apps are not here either; see mas-apps.nix for why they
 # cannot be installed from inside activation.
-{ pkgs, ... }:
+{ config, pkgs, ... }:
 
 let
   # Nightjar (https://github.com/RamazanKara/nightjar), the Rubylight streaming
@@ -56,10 +56,13 @@ in
   # `homebrew.onActivation.cleanup = "none"`, so dropping the cask from the list
   # below would leave it installed; uninstall it explicitly instead of turning
   # cleanup on for every other unlisted package. `--zap` also removes its
-  # preferences and caches. Idempotent: a no-op once the cask is absent.
+  # preferences and caches. Runs brew as the primary user because Homebrew refuses root. Idempotent: a no-op once the cask is absent.
   system.activationScripts.preActivation.text = ''
-    if /opt/homebrew/bin/brew list --cask moonlight &>/dev/null; then
-      /opt/homebrew/bin/brew uninstall --cask --zap moonlight || true
+    brew() {
+      sudo --user=${config.system.primaryUser} --set-home /opt/homebrew/bin/brew "$@"
+    }
+    if brew list --cask moonlight &>/dev/null; then
+      brew uninstall --cask --zap moonlight
     fi
   '';
 
