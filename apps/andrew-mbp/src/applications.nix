@@ -56,7 +56,8 @@ in
   # `homebrew.onActivation.cleanup = "none"`, so dropping the cask from the list
   # below would leave it installed; uninstall it explicitly instead of turning
   # cleanup on for every other unlisted package. `--zap` also removes its
-  # preferences and caches. Runs brew as the primary user because Homebrew refuses root. Idempotent: a no-op once the cask is absent.
+  # preferences and caches. Runs brew as the primary user because Homebrew
+  # refuses root. Idempotent: a no-op once the cask is absent.
   system.activationScripts.preActivation.text = ''
     brew() {
       sudo --user=${config.system.primaryUser} --set-home /opt/homebrew/bin/brew "$@"
