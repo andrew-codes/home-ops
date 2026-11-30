@@ -14,7 +14,7 @@
 #                  `resolver` label:
 #                    tailscaled  100.100.100.100, tailscaled's own DNS proxy, which
 #                                forwards with the same resolvers as the phone's
-#                                queries (the LXC's OS resolver, pihole-1 only)
+#                                queries (the LXC's OS resolver, both Pi-holes)
 #                    pihole-1    10.2.0.130 directly from the exit node
 #                    pihole-2    10.2.0.131 directly from the exit node
 #                  The cluster's own probe of the Pi-holes (pihole-scrape.yaml) stays

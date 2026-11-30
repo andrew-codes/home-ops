@@ -9,7 +9,7 @@
 #                  timer writes (`tailscale_*`, `tailscaled_*`)
 #
 # The phone's DNS goes phone -> tunnel -> tailscaled's DNS proxy on the LXC ->
-# the LXC's OS resolver (pihole-1 only). A Pi-hole that answers the cluster's probe
+# the LXC's OS resolver (both Pi-holes). A Pi-hole that answers the cluster's probe
 # (pihole-vmrules.yaml) can still be out of reach of this path, which is what the
 # `exitnode-dns` rules catch. The host job stays out of TargetDown in
 # base/vmrules.yaml because ExitNodeDown covers it with the exit node's name and a

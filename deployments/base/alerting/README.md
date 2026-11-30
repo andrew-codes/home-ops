@@ -241,7 +241,7 @@ The Tailscale exit node (`apps/tailscale`, the `tailscale` LXC, see its [README]
 | `ExitNodeMetricsSourceFailing` | warning  | the textfile writer could not read its status, journal or metrics source for 10 minutes                    |
 
 - **This is the exit node's view, not the phone's.** The probes run on the LXC. They catch the LXC's network, tailscaled's DNS proxy and the Pi-holes as the exit node reaches them, which the cluster's Pi-hole probe cannot. They do not cross the phone's tunnel; the `Peer path` panel and the route removal and forward error rules show that side.
-- **The DNS proxy resolves through the LXC's OS resolver, pihole-1 only.** `ExitNodeDnsProxyNotAnswering` is therefore also a pihole-1 failure as the phone sees it, while `PiholeDnsNotAnswering` is the cluster's view.
+- **The DNS proxy resolves through the LXC's OS resolver, which lists both Pi-holes.** `ExitNodeDnsProxyNotAnswering` is therefore also a failure of the resolver path as the phone sees it, while `PiholeDnsNotAnswering` is the cluster's view.
 - **The route removal and forward error rules read counts of tailscaled journal lines over a fixed five minutes**, written as gauges (`tailscale_derp_route_removals_5m`, `tailscale_dns_forward_errors_5m`), because tailscaled reports these two events only in its log. The thresholds come from a week of the exit node's logs and are expected to be tuned.
 - **`TargetDown` still covers the DNS probe job** (`exitnode-dns`: a down target means the blackbox exporter on the LXC broke). It skips `exitnode-host`, which `ExitNodeDown` covers with a critical severity.
 - **Before the `tailscale` secret exists there are no targets**, so no alert fires: both jobs drop a target with no address.
