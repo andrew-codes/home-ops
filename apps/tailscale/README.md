@@ -1,0 +1,89 @@
+# Tailscale exit node
+
+The `tailscale` LXC on Proxmox (`tailscale/ip`) is the tailnet's exit node and subnet router. The phone uses it as its exit
+node, so its traffic and its DNS go phone -> tunnel -> this LXC. Provisioning is `nx run tailscale:provision` (Terraform for
+the LXC, then Ansible for Tailscale and its sysctls). The LXC resolves DNS through the single nameserver in 1Password
+`proxmox/nameserver` (the `nameserver` variable in `src/provision/provision.tf`), which is pihole-1; tailscaled's DNS proxy
+forwards the exit node's queries with that resolver.
+
+## Observability
+
+Everything lands in Grafana through the cluster's VictoriaMetrics. The `Tailscale exit node` dashboard
+(`deployments/base/grafana/dashboards/tailscale-exit-node.json`, uid `tailscale-exit-node`) shows whether DNS answers through
+the exit node, the path each peer takes (direct or DERP), DNS forward errors, DERP route removals, traffic and dropped packets
+by path, the host's load and tailscaled's log.
+
+```text
+LXC: tailscale status --json, journal, `tailscale metrics write`
+     -- tailscale-textfile-metrics.timer (30 s) --> /var/lib/prometheus/node-exporter/*.prom
+LXC: node_exporter :9100 (textfile + host) <------ vmagent job exitnode-host ---+
+LXC: blackbox exporter :9115 -- dig-like probe --> 100.100.100.100, pihole-1, pihole-2
+                            <---------------------- vmagent job exitnode-dns ----+--> VictoriaMetrics --> Grafana, vmalert
+LXC: tailscaled journal and OS logs -- rsyslog (apps/pve) --> VictoriaLogs --> Grafana (dashboard log panel)
+```
+
+| Signal                                                                                                                                                   | Source                                                             | Configured in                                                                                                                             |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `tailscaled_*`: bytes and packets by `path` (direct_ipv4, direct_ipv6, derp, peer relay), dropped packets by `reason`, home DERP region, health messages | `tailscale metrics write`, run by the timer                        | `src/observability/files/tailscale-textfile-metrics.py`                                                                                   |
+| `tailscale_peer_*`: per peer online, current path (`direct`, `derp`, `idle`, `offline`) with its DERP region, bytes, last handshake                      | `tailscale status --json`                                          | the same script                                                                                                                           |
+| `tailscale_dns_forward_errors_5m`, `tailscale_derp_route_removals_5m`: lines tailscaled logged in the last five minutes                                  | tailscaled's journal (`handleDNS fwd error`, `removing route`)     | the same script                                                                                                                           |
+| Host load, memory, disk, network                                                                                                                         | `prometheus-node-exporter` with the textfile collector             | `src/observability/index.yml`                                                                                                             |
+| DNS answered (`probe_success`) and answer time, per `resolver` (`tailscaled`, `pihole-1`, `pihole-2`)                                                    | `prometheus-blackbox-exporter` on the LXC asking for `example.com` | `src/observability/index.yml`, `src/observability/templates/blackbox.yml.j2`                                                              |
+| Scrape and probe jobs                                                                                                                                    | vmagent                                                            | `deployments/production/metrics/exitnode-scrape.yaml`                                                                                     |
+| Alerts                                                                                                                                                   | vmalert                                                            | `deployments/production/alerting/exitnode-vmrules.yaml`, [alerting README](../../deployments/base/alerting/README.md#tailscale-exit-node) |
+
+Per-peer path is not a tailscaled client metric (those are totals by path), which is why the script derives it from
+`tailscale status --json`. The two journal counts are gauges over a fixed five minute window because tailscaled reports those
+events only in its log. Peers are named by their tailnet device name.
+
+The probes run on the LXC. They see the LXC's network, tailscaled's DNS proxy (the same forwarder the phone's queries use,
+resolving through the LXC's OS resolver) and the Pi-holes as the exit node reaches them. They do not cross the phone's tunnel.
+
+### One-time setup
+
+1. **Seal the exit node's address** (the captain, signed in to 1Password). The vmagent jobs read the `tailscale` secret
+   (`ip`, from 1Password `tailscale/ip`), which is in the sealed list of `packages/configuration-1password`:
+
+   ```bash
+   yarn nx g @ha/nx-secrets-generators:seal --env production
+   ```
+
+   This reseals every secret in the list. It writes `infrastructure/production/secrets/tailscale-sealed.yaml` and adds it to
+   that directory's `kustomization.yaml`. Commit the new file and the kustomization change.
+
+2. **Deploy to the LXC.** `nx run tailscale:deploy-observability` installs `prometheus-node-exporter` (with its textfile
+   directory), `prometheus-blackbox-exporter` and the metrics writer timer. It does not change tailscaled's configuration and
+   is safe to run again. It stops before changing anything if the installed Tailscale client has no `tailscale metrics`
+   (needs 1.78 or later), and it reports at the end whether `100.100.100.100` answers DNS on the host.
+   `nx run tailscale:provision` runs it as its last step for a new LXC.
+3. **Restart vmagent** (delete its pod in the `default` namespace and let the Deployment recreate it) after the secret exists.
+   vmagent reads `EXITNODE_IP` from its environment at startup, and the secret reference is optional, so a pod started
+   before the secret existed has no address and skips the exit node targets.
+
+### Check it
+
+On the LXC:
+
+```bash
+tailscale metrics print | head                      # tailscaled client metrics
+dig +short @100.100.100.100 example.com             # the DNS proxy the phone's queries use
+curl -s localhost:9100/metrics | grep -E '^tailscale_(peer_path|dns_forward|derp_route|textfile)'
+curl -s 'localhost:9115/probe?module=dns_udp&target=10.2.0.130:53' | grep probe_success
+systemctl list-timers tailscale-textfile-metrics.timer
+```
+
+In Grafana, the `Tailscale exit node` dashboard's `Now` row should show the DNS proxy, both Pi-holes, the exit node and
+tailscaled green, and the `Peer path` panel should list the tailnet's peers.
+
+### Tests
+
+`nx test tailscale` runs the unit tests of the metrics script (`tests/test_textfile_metrics.py`, `python3 -m unittest`) and the
+alert rule tests (`scripts/test-rules.sh`, needs Docker). `nx lint tailscale` syntax-checks the observability playbook.
+
+### Limits
+
+- The exit node's resolver is still pihole-1 only. These metrics show when that matters; they do not change it.
+- Whether `100.100.100.100:53` answers on the LXC depends on the client's DNS settings (the exit node runs with
+  `--accept-dns=false`). If it does not, the `tailscaled` probe fails and `ExitNodeDnsProxyNotAnswering` fires; the play warns
+  about it when it runs.
+- A probe from a real tailnet client using the exit node, which crosses the phone's tunnel, is a follow-up.

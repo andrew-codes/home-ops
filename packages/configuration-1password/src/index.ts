@@ -76,6 +76,10 @@ const sealedSecretNames = [
   "pihole/ip",
   "pihole/password",
   "pihole2/ip",
+  // The Tailscale exit node's address, for the vmagent scrape and probe jobs in
+  // deployments/production/metrics/exitnode-scrape.yaml. apps/tailscale reads it
+  // directly too.
+  "tailscale/ip",
   "voice-agent/home-assistant-token",
   "voice-agent/anthropic-api-key",
   "voice-agent/langsmith-api-key",

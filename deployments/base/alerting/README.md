@@ -226,6 +226,27 @@ The two Pi-holes (`apps/pihole`, see its [README](../../../apps/pihole/README.md
 - **Before the secrets exist there are no targets**, so no alert fires: the probe job drops a target with no address instead of probing `:53`.
 - **Unit tests.** `apps/pihole/tests/pihole-rules.test.yaml` runs the rules through `vmalert-tool` (`apps/pihole/scripts/test-rules.sh`, or `yarn nx test pihole`; needs Docker).
 
+## Tailscale exit node
+
+The Tailscale exit node (`apps/tailscale`, the `tailscale` LXC, see its [README](../../../apps/tailscale/README.md#observability)) is the path the phone's traffic and DNS take. Two vmagent jobs watch it, both read from the LXC itself: `exitnode-host` (node_exporter, with tailscaled's client metrics, the per-peer path, DNS forward errors and DERP route removals the textfile timer writes) and `exitnode-dns` (a DNS query for `example.com` asked from the exit node by a blackbox exporter on it, labelled `resolver`: `tailscaled` for its own DNS proxy at 100.100.100.100, `pihole-1`, `pihole-2`). The `Tailscale exit node` dashboard in Grafana shows them next to tailscaled's log. The rules are the `exitnode` VMRule in `deployments/production/alerting/exitnode-vmrules.yaml`.
+
+| Rule                           | Severity | Fires when                                                                                                 |
+| ------------------------------ | -------- | ---------------------------------------------------------------------------------------------------------- |
+| `ExitNodeDnsProxyNotAnswering` | critical | tailscaled's DNS proxy on the exit node fails or returns no answer to the probe for 2 minutes              |
+| `ExitNodeDown`                 | critical | the exit node's host metrics have not been scraped for 3 minutes                                           |
+| `ExitNodeTailscaledNotRunning` | critical | tailscaled's backend state is not Running for 2 minutes                                                    |
+| `ExitNodePiholeUnreachable`    | warning  | the exit node's own query straight to a Pi-hole fails for 2 minutes                                        |
+| `ExitNodeRouteRemovalsHigh`    | warning  | tailscaled removed more than 10 DERP routes a minute (five minute average) for 10 minutes, a flapping peer |
+| `ExitNodeDnsForwardErrors`     | warning  | more than 10 DNS queries per five minutes could not be forwarded for 10 minutes                            |
+| `ExitNodeMetricsSourceFailing` | warning  | the textfile writer could not read its status, journal or metrics source for 10 minutes                    |
+
+- **This is the exit node's view, not the phone's.** The probes run on the LXC. They catch the LXC's network, tailscaled's DNS proxy and the Pi-holes as the exit node reaches them, which the cluster's Pi-hole probe cannot. They do not cross the phone's tunnel; the `Peer path` panel and the route removal and forward error rules show that side.
+- **The DNS proxy resolves through the LXC's OS resolver, pihole-1 only.** `ExitNodeDnsProxyNotAnswering` is therefore also a pihole-1 failure as the phone sees it, while `PiholeDnsNotAnswering` is the cluster's view.
+- **The route removal and forward error rules read counts of tailscaled journal lines over a fixed five minutes**, written as gauges (`tailscale_derp_route_removals_5m`, `tailscale_dns_forward_errors_5m`), because tailscaled reports these two events only in its log. The thresholds come from a week of the exit node's logs and are expected to be tuned.
+- **`TargetDown` still covers the DNS probe job** (`exitnode-dns`: a down target means the blackbox exporter on the LXC broke). It skips `exitnode-host`, which `ExitNodeDown` covers with a critical severity.
+- **Before the `tailscale` secret exists there are no targets**, so no alert fires: both jobs drop a target with no address.
+- **Unit tests.** `apps/tailscale/tests/exitnode-rules.test.yaml` runs the rules through `vmalert-tool` (`apps/tailscale/scripts/test-rules.sh`, or `yarn nx test tailscale`; needs Docker).
+
 ## Incidents in Jira
 
 A push says something is wrong. It does not say who is on it or whether it is fixed. So a critical alert, and

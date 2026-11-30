@@ -1,0 +1,184 @@
+# vmalert-tool unit tests for deployments/production/alerting/exitnode-vmrules.yaml.
+# scripts/test-rules.sh extracts the rule groups into exitnode-rules.yaml next to
+# this file's copy and runs `vmalert-tool unittest`. Series carry the labels
+# vmagent adds (job, instance, resolver or host), see
+# deployments/production/metrics/exitnode-scrape.yaml.
+rule_files:
+  - exitnode-rules.yaml
+
+evaluation_interval: 15s
+
+tests:
+  # The proxy fails for 3 minutes in the middle. One failed minute does not alert; two do.
+  # The Pi-hole probes from the same exit node keep answering, so only the proxy rule fires.
+  - name: tailscaled's DNS proxy not answering goes critical after two minutes
+    interval: 15s
+    input_series:
+      - series: 'probe_success{job="exitnode-dns",resolver="tailscaled",instance="100.100.100.100:53"}'
+        # 5 min up (20), 3 min down (12), 2 min up (8)
+        values: "1x20 0x12 1x8"
+      - series: 'probe_success{job="exitnode-dns",resolver="pihole-1",instance="10.2.0.130:53"}'
+        values: "1x40"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ExitNodeDnsProxyNotAnswering
+        exp_alerts: []
+      - eval_time: 450s
+        alertname: ExitNodeDnsProxyNotAnswering
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: exitnode-dns
+              resolver: tailscaled
+              instance: "100.100.100.100:53"
+            exp_annotations:
+              summary: "The exit node's DNS proxy is not answering"
+              description: "A DNS query for example.com sent to tailscaled's DNS proxy (100.100.100.100) on the exit node has failed or returned no answer for 2 minutes. Phones using the exit node get no DNS. Check on the LXC: `dig @100.100.100.100 example.com`, `systemctl status tailscaled`, the resolver in /etc/resolv.conf (it is pihole-1 only), and `journalctl -u tailscaled | grep -i dns`. The Pi-hole probes on the Tailscale exit node dashboard say whether the Pi-holes are reachable from it."
+              dashboard_url: https://grafana.smith-simms.family/d/tailscale-exit-node/tailscale-exit-node
+      - eval_time: 9m
+        alertname: ExitNodeDnsProxyNotAnswering
+        exp_alerts: []
+      - eval_time: 450s
+        alertname: ExitNodePiholeUnreachable
+        exp_alerts: []
+
+  - name: a Pi-hole unreachable from the exit node warns, and the proxy rule stays quiet
+    interval: 15s
+    input_series:
+      - series: 'probe_success{job="exitnode-dns",resolver="pihole-2",instance="10.2.0.131:53"}'
+        values: "1x8 0x24"
+      - series: 'probe_success{job="exitnode-dns",resolver="tailscaled",instance="100.100.100.100:53"}'
+        values: "1x32"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ExitNodePiholeUnreachable
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ExitNodePiholeUnreachable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: exitnode-dns
+              resolver: pihole-2
+              instance: "10.2.0.131:53"
+            exp_annotations:
+              summary: "The exit node cannot get DNS from pihole-2"
+              description: "A DNS query for example.com sent from the exit node straight to pihole-2 (10.2.0.131:53) has failed for 2 minutes. If the Pi-hole dashboard shows it answering the cluster, the LXC's network path to it is the problem. The exit node's own resolver is pihole-1 only, so a pihole-1 failure takes the phone's DNS down (ExitNodeDnsProxyNotAnswering)."
+              dashboard_url: https://grafana.smith-simms.family/d/tailscale-exit-node/tailscale-exit-node
+      - eval_time: 6m
+        alertname: ExitNodeDnsProxyNotAnswering
+        exp_alerts: []
+
+  - name: an exit node that stops answering metrics scrapes goes critical after three minutes
+    interval: 15s
+    input_series:
+      - series: 'up{job="exitnode-host",instance="10.2.0.170:9100",host="tailscale"}'
+        values: "1x8 0x24"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ExitNodeDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ExitNodeDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: exitnode-host
+              instance: "10.2.0.170:9100"
+              host: tailscale
+            exp_annotations:
+              summary: "The Tailscale exit node is unreachable"
+              description: "The host metrics of the exit node (10.2.0.170:9100) have not been scraped for 3 minutes. The LXC or its network is down, or node_exporter stopped. Phones using it as their exit node have no internet through it. Check the LXC in Proxmox (`pct status`) and the Tailscale exit node dashboard."
+              dashboard_url: https://grafana.smith-simms.family/d/tailscale-exit-node/tailscale-exit-node
+
+  - name: tailscaled leaving the Running state goes critical after two minutes
+    interval: 15s
+    input_series:
+      - series: 'tailscale_backend_running{job="exitnode-host",instance="10.2.0.170:9100"}'
+        values: "1x8 0x16"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ExitNodeTailscaledNotRunning
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ExitNodeTailscaledNotRunning
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: exitnode-host
+              instance: "10.2.0.170:9100"
+            exp_annotations:
+              summary: "tailscaled on the exit node is not connected"
+              description: "tailscaled on the exit node (10.2.0.170:9100) reports a backend state other than Running for 2 minutes, so it relays nothing. Check `tailscale status` and `systemctl status tailscaled` on the LXC."
+              dashboard_url: https://grafana.smith-simms.family/d/tailscale-exit-node/tailscale-exit-node
+
+  - name: a metrics source that keeps failing warns after ten minutes
+    interval: 30s
+    input_series:
+      - series: 'tailscale_textfile_source_ok{job="exitnode-host",instance="10.2.0.170:9100",source="journal"}'
+        values: "1x4 0x40"
+      - series: 'tailscale_textfile_source_ok{job="exitnode-host",instance="10.2.0.170:9100",source="status"}'
+        values: "1x44"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: ExitNodeMetricsSourceFailing
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: ExitNodeMetricsSourceFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: exitnode-host
+              instance: "10.2.0.170:9100"
+              source: journal
+            exp_annotations:
+              summary: "The exit node metrics writer cannot read its journal source"
+              description: "The tailscale-textfile-metrics timer on the exit node (10.2.0.170:9100) has failed to read `journal` (status is `tailscale status --json`, journal is tailscaled's journal, metrics is `tailscale metrics write`) for 10 minutes. The tunnel panels and rules that depend on it have no data. Run `systemctl status tailscale-textfile-metrics.service` on the LXC."
+              dashboard_url: https://grafana.smith-simms.family/d/tailscale-exit-node/tailscale-exit-node
+
+  # Background of about 14 removals per five minutes does not alert. 80 per five
+  # minutes (16 a minute) for more than ten minutes does.
+  - name: a flapping peer warns on the route removal rate
+    interval: 30s
+    input_series:
+      - series: 'tailscale_derp_route_removals_5m{job="exitnode-host",instance="10.2.0.170:9100"}'
+        values: "14x20 80x40"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ExitNodeRouteRemovalsHigh
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: ExitNodeRouteRemovalsHigh
+        exp_alerts: []
+      - eval_time: 22m
+        alertname: ExitNodeRouteRemovalsHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: exitnode-host
+              instance: "10.2.0.170:9100"
+            exp_annotations:
+              summary: "16 DERP route removals per minute on the exit node"
+              description: "tailscaled on the exit node (10.2.0.170:9100) has removed DERP routes at more than 10 a minute for 10 minutes (now 16 a minute). A peer is flapping between paths, typically a phone moving between Wi-Fi and cellular. The peer path panel on the Tailscale exit node dashboard shows which one; the journal lines are `magicsock: derp-N does not know about peer`."
+              dashboard_url: https://grafana.smith-simms.family/d/tailscale-exit-node/tailscale-exit-node
+
+  - name: sustained DNS forward errors warn after ten minutes
+    interval: 30s
+    input_series:
+      - series: 'tailscale_dns_forward_errors_5m{job="exitnode-host",instance="10.2.0.170:9100"}'
+        values: "2x10 25x40"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: ExitNodeDnsForwardErrors
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: ExitNodeDnsForwardErrors
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: exitnode-host
+              instance: "10.2.0.170:9100"
+            exp_annotations:
+              summary: "25 DNS forward errors in 5 minutes on the exit node"
+              description: "tailscaled on the exit node (10.2.0.170:9100) has failed to forward more than 10 DNS queries in every 5 minute window for 10 minutes (now 25). `context canceled` means the phone gave up waiting, so look at its path first (the peer path panel). If the DNS proxy probe is also failing the resolver is the problem."
+              dashboard_url: https://grafana.smith-simms.family/d/tailscale-exit-node/tailscale-exit-node

@@ -1,0 +1,8 @@
+# Managed by Ansible (apps/tailscale, src/observability).
+[Unit]
+Description=Write the Tailscale exit node metrics for node_exporter
+After=tailscaled.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/bin/tailscale-textfile-metrics {{ tailscale_textfile_dir }}

@@ -1,0 +1,209 @@
+---
+# Metrics for the Tailscale exit node (the `tailscale` LXC, apps/tailscale), which
+# is the path the phone's traffic and DNS take. Everything is expressed here and
+# is safe to run again; it does not touch tailscaled's own configuration. See
+# scripts/deploy-observability.ts.
+#
+#   node_exporter    :9100  host metrics plus the textfile directory below. vmagent
+#                           scrapes it as job exitnode-host.
+#   textfile timer          every 30 seconds writes tailscaled's client metrics
+#                           (`tailscale metrics write`) and the per-peer path, the
+#                           DNS forward errors and the DERP route removals
+#                           (files/tailscale-textfile-metrics.py).
+#   blackbox         :9115  a DNS probe run from the exit node, so a failure is the
+#                           exit node's own view: through tailscaled's DNS proxy
+#                           (100.100.100.100, the same forwarder the phone's queries
+#                           use) and straight to each Pi-hole. vmagent drives it as
+#                           job exitnode-dns.
+#
+# The OS logs of the LXC (including tailscaled's) already reach VictoriaLogs through
+# apps/pve (deploy-guest-observability).
+- name: Tailscale exit node metrics
+  hosts: all
+  become: yes
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: yes
+  connection: ssh
+  remote_user: root
+  vars:
+    tailscale_textfile_dir: /var/lib/prometheus/node-exporter
+  handlers:
+    - name: restart node exporter
+      ansible.builtin.systemd:
+        name: prometheus-node-exporter
+        state: restarted
+      listen: restart node exporter
+
+    - name: restart blackbox exporter
+      ansible.builtin.systemd:
+        name: prometheus-blackbox-exporter
+        state: restarted
+      listen: restart blackbox exporter
+
+    - name: reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: yes
+      listen: reload systemd
+
+  tasks:
+    # `tailscale metrics` exists from Tailscale 1.78. The play stops here, before
+    # changing anything, when the installed client is older or has no metrics.
+    - name: Check that this Tailscale client can write metrics
+      ansible.builtin.command: tailscale metrics print
+      register: tailscale_metrics_print
+      changed_when: false
+      failed_when: tailscale_metrics_print.rc != 0 or 'tailscaled_' not in tailscale_metrics_print.stdout
+      tags: [metrics]
+
+    - name: Install the exporters and the DNS client
+      ansible.builtin.apt:
+        name:
+          - prometheus-node-exporter
+          - prometheus-blackbox-exporter
+          - bind9-dnsutils
+          - python3
+        state: present
+        update_cache: yes
+        cache_valid_time: 3600
+      tags: [metrics]
+
+    - name: Create the node exporter textfile directory
+      ansible.builtin.file:
+        path: "{{ tailscale_textfile_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      tags: [metrics]
+
+    - name: Point node exporter at the textfile directory
+      ansible.builtin.copy:
+        dest: /etc/default/prometheus-node-exporter
+        content: |
+          # Managed by Ansible (apps/tailscale, src/observability).
+          ARGS="--collector.textfile.directory={{ tailscale_textfile_dir }}"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: restart node exporter
+      tags: [metrics]
+
+    - name: Install the blackbox exporter configuration
+      ansible.builtin.template:
+        src: blackbox.yml.j2
+        dest: /etc/prometheus/blackbox.yml
+        owner: root
+        group: root
+        mode: "0644"
+      notify: restart blackbox exporter
+      tags: [metrics]
+
+    - name: Run the blackbox exporter with that configuration
+      ansible.builtin.copy:
+        dest: /etc/default/prometheus-blackbox-exporter
+        content: |
+          # Managed by Ansible (apps/tailscale, src/observability).
+          ARGS="--config.file=/etc/prometheus/blackbox.yml --web.listen-address=:9115"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: restart blackbox exporter
+      tags: [metrics]
+
+    - name: Install the Tailscale metrics writer
+      ansible.builtin.copy:
+        src: tailscale-textfile-metrics.py
+        dest: /usr/local/bin/tailscale-textfile-metrics
+        owner: root
+        group: root
+        mode: "0755"
+      tags: [metrics]
+
+    - name: Install the metrics writer service
+      ansible.builtin.template:
+        src: tailscale-textfile-metrics.service.j2
+        dest: /etc/systemd/system/tailscale-textfile-metrics.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: reload systemd
+      tags: [metrics]
+
+    - name: Install the metrics writer timer
+      ansible.builtin.template:
+        src: tailscale-textfile-metrics.timer.j2
+        dest: /etc/systemd/system/tailscale-textfile-metrics.timer
+        owner: root
+        group: root
+        mode: "0644"
+      notify: reload systemd
+      tags: [metrics]
+
+    - name: Apply pending handlers before starting the services
+      ansible.builtin.meta: flush_handlers
+      tags: [metrics]
+
+    - name: Ensure node exporter and the blackbox exporter are enabled and running
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        enabled: yes
+        state: started
+      loop:
+        - prometheus-node-exporter
+        - prometheus-blackbox-exporter
+      tags: [metrics]
+
+    - name: Ensure the metrics writer timer is enabled and running
+      ansible.builtin.systemd:
+        name: tailscale-textfile-metrics.timer
+        enabled: yes
+        state: started
+      tags: [metrics]
+
+    - name: Write the metrics once now
+      ansible.builtin.systemd:
+        name: tailscale-textfile-metrics.service
+        state: started
+      tags: [metrics]
+
+    - name: Wait for node exporter to serve the Tailscale metrics
+      ansible.builtin.uri:
+        url: http://127.0.0.1:9100/metrics
+        return_content: yes
+      register: exitnode_node_exporter
+      retries: 6
+      delay: 5
+      until: exitnode_node_exporter.status == 200 and 'tailscale_peer_online' in exitnode_node_exporter.content and 'tailscaled_' in exitnode_node_exporter.content
+      changed_when: false
+      tags: [metrics]
+
+    - name: Wait for the blackbox exporter to answer
+      ansible.builtin.uri:
+        url: http://127.0.0.1:9115/-/healthy
+        return_content: no
+      register: exitnode_blackbox
+      retries: 6
+      delay: 5
+      until: exitnode_blackbox.status == 200
+      changed_when: false
+      tags: [metrics]
+
+    # The DNS probe through tailscaled's proxy only means something if
+    # 100.100.100.100 answers on this host. That depends on the client's DNS
+    # settings (the exit node runs with --accept-dns=false), so it is checked and
+    # reported but does not fail the play.
+    - name: Ask tailscaled's DNS proxy for example.com
+      ansible.builtin.command: dig +short +time=3 +tries=1 @100.100.100.100 example.com A
+      register: exitnode_proxy_dns
+      changed_when: false
+      failed_when: false
+      tags: [metrics]
+
+    - name: Report whether tailscaled's DNS proxy answers on this host
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'tailscaled DNS proxy (100.100.100.100) answered: ' ~ (exitnode_proxy_dns.stdout_lines | join(' '))
+          if exitnode_proxy_dns.rc == 0 and exitnode_proxy_dns.stdout_lines | length > 0
+          else 'WARNING: 100.100.100.100 did not answer example.com on this host, so the exitnode-dns probe with resolver="tailscaled" will fail. See apps/tailscale/README.md.' }}
+      tags: [metrics]
