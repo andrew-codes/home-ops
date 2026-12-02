@@ -10,13 +10,17 @@
 #                  logged in the last five minutes.
 #   exitnode-dns   a real DNS question asked FROM the exit node, through the blackbox
 #                  exporter that runs on it (:9115): `probe_success` and
-#                  `probe_duration_seconds`. Three resolvers, told apart by the
+#                  `probe_duration_seconds`. Two resolvers, told apart by the
 #                  `resolver` label:
-#                    tailscaled  100.100.100.100, tailscaled's own DNS proxy, which
-#                                forwards with the same resolvers as the phone's
-#                                queries (the LXC's OS resolver, both Pi-holes)
 #                    pihole-1    10.2.0.130 directly from the exit node
 #                    pihole-2    10.2.0.131 directly from the exit node
+#                  These are the resolvers the phone's DNS really reaches. A phone
+#                  using the exit node sends its DNS over the tunnel to tailscaled's
+#                  peerapi, which forwards each query to the LXC's OS resolvers (both
+#                  Pi-holes, from /etc/resolv.conf). It never goes through
+#                  tailscaled's 100.100.100.100 proxy on the LXC, which answers
+#                  nothing there because the exit node runs --accept-dns=false, so
+#                  that address is not probed.
 #                  The cluster's own probe of the Pi-holes (pihole-scrape.yaml) stays
 #                  green when only the exit node's path is broken, which is what these
 #                  add. The probe does not leave the LXC, so it sees the LXC's network
@@ -69,11 +73,6 @@
     params:
       module: ["dns_udp"]
     static_configs:
-      - targets:
-          - "100.100.100.100:53"
-        labels:
-          resolver: "tailscaled"
-          __exitnode: "%{EXITNODE_IP}"
       - targets:
           - "%{PIHOLE_1_IP}:53"
         labels:

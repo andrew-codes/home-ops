@@ -8,10 +8,13 @@ with `CT 20170 already exists on node pve`. It cannot modify the existing contai
 the existing one in place (below).
 
 A freshly provisioned exit node resolves DNS through both Pi-holes: the `nameserver` variable in `src/provision/provision.tf`
-holds `pihole/ip` and `pihole2/ip` space-separated. tailscaled's DNS proxy forwards the exit node's queries with that
-resolver.
+holds `pihole/ip` and `pihole2/ip` space-separated. tailscaled's peerapi forwards the phone's DNS queries with that
+resolver (the LXC's OS resolver, `/etc/resolv.conf`).
 
 ### Changing the resolvers of the existing exit node
+
+Required for the critical alert to match the phone's path: until the live LXC's `/etc/resolv.conf` lists both Pi-holes, a
+pihole-1 outage only raises the `ExitNodePiholeUnreachable` warning.
 
 Run on the Proxmox node `pve` (the existing container is CT 20170, 10.2.0.170):
 
@@ -39,7 +42,7 @@ by path, the host's load and tailscaled's log.
 LXC: tailscale status --json, journal, `tailscale metrics write`
      -- tailscale-textfile-metrics.timer (30 s) --> /var/lib/prometheus/node-exporter/*.prom
 LXC: node_exporter :9100 (textfile + host) <------ vmagent job exitnode-host ---+
-LXC: blackbox exporter :9115 -- dig-like probe --> 100.100.100.100, pihole-1, pihole-2
+LXC: blackbox exporter :9115 -- dig-like probe --> pihole-1, pihole-2
                             <---------------------- vmagent job exitnode-dns ----+--> VictoriaMetrics --> Grafana, vmalert
 LXC: tailscaled journal and OS logs -- rsyslog (apps/pve) --> VictoriaLogs --> Grafana (dashboard log panel)
 ```
@@ -50,7 +53,7 @@ LXC: tailscaled journal and OS logs -- rsyslog (apps/pve) --> VictoriaLogs --> G
 | `tailscale_peer_*`: per peer online, current path (`direct`, `derp`, `idle`, `offline`) with its DERP region, bytes, last handshake                      | `tailscale status --json`                                          | the same script                                                                                                                           |
 | `tailscale_dns_forward_errors_5m`, `tailscale_derp_route_removals_5m`: lines tailscaled logged in the last five minutes                                  | tailscaled's journal (`handleDNS fwd error`, `removing route`)     | the same script                                                                                                                           |
 | Host load, memory, disk, network                                                                                                                         | `prometheus-node-exporter` with the textfile collector             | `src/observability/index.yml`                                                                                                             |
-| DNS answered (`probe_success`) and answer time, per `resolver` (`tailscaled`, `pihole-1`, `pihole-2`)                                                    | `prometheus-blackbox-exporter` on the LXC asking for `example.com` | `src/observability/index.yml`, `src/observability/templates/blackbox.yml.j2`                                                              |
+| DNS answered (`probe_success`) and answer time, per `resolver` (`pihole-1`, `pihole-2`)                                                                  | `prometheus-blackbox-exporter` on the LXC asking for `example.com` | `src/observability/index.yml`, `src/observability/templates/blackbox.yml.j2`                                                              |
 | Scrape and probe jobs                                                                                                                                    | vmagent                                                            | `deployments/production/metrics/exitnode-scrape.yaml`                                                                                     |
 | Alerts                                                                                                                                                   | vmalert                                                            | `deployments/production/alerting/exitnode-vmrules.yaml`, [alerting README](../../deployments/base/alerting/README.md#tailscale-exit-node) |
 
@@ -58,8 +61,20 @@ Per-peer path is not a tailscaled client metric (those are totals by path), whic
 `tailscale status --json`. The two journal counts are gauges over a fixed five minute window because tailscaled reports those
 events only in its log. Peers are named by their tailnet device name.
 
-The probes run on the LXC. They see the LXC's network, tailscaled's DNS proxy (the same forwarder the phone's queries use,
-resolving through the LXC's OS resolver) and the Pi-holes as the exit node reaches them. They do not cross the phone's tunnel.
+The probes run on the LXC. They see the LXC's network and the Pi-holes as the exit node reaches them, which is the last hop of
+the phone's DNS. They do not cross the phone's tunnel.
+
+**How the phone's DNS flows.** A phone using the exit node sends each DNS query over the tunnel to tailscaled's peerapi on the
+LXC (tailscaled logs these as `peerapi: handleDNS fwd error: waiting for response or error from [10.2.0.130:53]`), and tailscaled
+forwards it to the resolvers in the LXC's `/etc/resolv.conf`, the Pi-holes. It does not go through `100.100.100.100` on the LXC.
+That address is not probed: the exit node runs with `--accept-dns=false`, so a query sent to it from the LXC itself gets a reply
+with no records (the old probe failed with a 2 ms answer and zero answer records, never a timeout). Over seven days every
+`handleDNS fwd error` in the exit node's journal named `10.2.0.130` and none named `10.2.0.131`, so the live LXC's resolv.conf
+probably lists pihole-1 only. If so the phone has no failover to pihole-2; see
+[Changing the resolvers of the existing exit node](#changing-the-resolvers-of-the-existing-exit-node).
+
+The critical `ExitNodeDnsUnavailable` alert fires only when both Pi-holes fail, so it matches the phone's real path only once
+the live LXC's `/etc/resolv.conf` lists both Pi-holes; see the section above for the commands.
 
 ### One-time setup
 
@@ -76,7 +91,7 @@ resolving through the LXC's OS resolver) and the Pi-holes as the exit node reach
 2. **Deploy to the LXC.** `nx run tailscale:deploy-observability` installs `prometheus-node-exporter` (with its textfile
    directory), `prometheus-blackbox-exporter` and the metrics writer timer. It does not change tailscaled's configuration and
    is safe to run again. It stops before changing anything if the installed Tailscale client has no `tailscale metrics`
-   (needs 1.78 or later), and it reports at the end whether `100.100.100.100` answers DNS on the host.
+   (needs 1.78 or later).
    `nx run tailscale:provision` runs it as its last step for a new LXC.
 3. **Restart vmagent** (delete its pod in the `default` namespace and let the Deployment recreate it) after the secret exists.
    vmagent reads `EXITNODE_IP` from its environment at startup, and the secret reference is optional, so a pod started
@@ -88,13 +103,14 @@ On the LXC:
 
 ```bash
 tailscale metrics print | head                      # tailscaled client metrics
-dig +short @100.100.100.100 example.com             # the DNS proxy the phone's queries use
+cat /etc/resolv.conf                                 # expect a nameserver line for each Pi-hole
+dig +short @10.2.0.130 example.com                  # the resolvers the phone's queries are forwarded to
 curl -s localhost:9100/metrics | grep -E '^tailscale_(peer_path|dns_forward|derp_route|textfile)'
 curl -s 'localhost:9115/probe?module=dns_udp&target=10.2.0.130:53' | grep probe_success
 systemctl list-timers tailscale-textfile-metrics.timer
 ```
 
-In Grafana, the `Tailscale exit node` dashboard's `Now` row should show the DNS proxy, both Pi-holes, the exit node and
+In Grafana, the `Tailscale exit node` dashboard's `Now` row should show the phone's DNS (at least one Pi-hole answering), both Pi-holes, the exit node and
 tailscaled green, and the `Peer path` panel should list the tailnet's peers.
 
 ### Tests
@@ -106,7 +122,4 @@ alert rule tests (`scripts/test-rules.sh`, needs Docker). `nx lint tailscale` sy
 
 - These metrics do not change the exit node's resolvers. To change them on the existing container, see
   [Changing the resolvers of the existing exit node](#changing-the-resolvers-of-the-existing-exit-node).
-- Whether `100.100.100.100:53` answers on the LXC depends on the client's DNS settings (the exit node runs with
-  `--accept-dns=false`). If it does not, the `tailscaled` probe fails and `ExitNodeDnsProxyNotAnswering` fires; the play warns
-  about it when it runs.
 - A probe from a real tailnet client using the exit node, which crosses the phone's tunnel, is a follow-up.
