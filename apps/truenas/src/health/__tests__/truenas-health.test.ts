@@ -99,7 +99,9 @@ const parse = (output: string): Sample[] =>
       for (const pair of (match[2] ?? "").matchAll(
         /([a-z_]+)="((?:[^"\\]|\\.)*)"/g,
       )) {
-        labels[pair[1]] = pair[2]
+        labels[pair[1]] = pair[2].replace(/\\(.)/g, (_, c) =>
+          c === "n" ? "\n" : c,
+        )
       }
       return { name: match[1], labels, value: Number(match[3]) }
     })
@@ -587,6 +589,18 @@ describe("truenas-health.py", () => {
       )
       expect(wordy.labels.error).toHaveLength(300)
       expect(wordy.labels.error.endsWith("...")).toBe(true)
+    })
+
+    it("publishes the cause rclone reports, not the progress block in front of it", () => {
+      const samples = collect({ cloudsync: "tasks/cloudsync_secret_error" })
+      const [rclone] = find(
+        samples,
+        "truenas_task_error",
+        task("cloudsync", "Rclone"),
+      )
+      expect(rclone.labels.error).toBe(
+        'corrupted on transfer: sha1 hashes differ src(Local file system at /mnt/tank/backups/time-machine/mbp-14) "<redacted>" vs dst(B2 bucket smith-simms-family-truenas path tm-mbp-14) "<redacted>"',
+      )
     })
 
     it("reads replication and snapshot state, and names tasks by dataset or path", () => {

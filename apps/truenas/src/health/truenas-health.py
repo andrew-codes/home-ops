@@ -368,13 +368,40 @@ def task_status(task: dict) -> tuple[str, float | None]:
 
 ERROR_MAX_LENGTH = 300
 # Anything that looks like a credential: key=value style assignments, bearer
-# or basic auth headers, and long opaque strings (API keys, tokens, hashes).
+# or basic auth headers, and long opaque strings with a digit in them (API
+# keys, tokens, hashes; a long all-letter word such as a bucket name is kept).
 # Paths are left alone: "/" is not part of the opaque string pattern.
 SECRET_ASSIGNMENT = re.compile(
     r"(?i)\b([\w.-]*(?:key|token|secret|passw(?:or)?d|pass|auth|credential)[\w.-]*)\s*[=:]\s*(?:(?:bearer|basic)\s+)?\S+"
 )
 SECRET_HEADER = re.compile(r"(?i)\b(bearer|basic)\s+\S+")
-SECRET_OPAQUE = re.compile(r"(?<![\w/.-])[A-Za-z0-9_+=-]{20,}(?![\w/.-])")
+SECRET_OPAQUE = re.compile(r"(?<![\w/.-])(?=[A-Za-z0-9_+=-]*\d)[A-Za-z0-9_+=-]{20,}(?![\w/.-])")
+
+
+# rclone's progress report, which cloud sync puts in front of the real error.
+RCLONE_PROGRESS = re.compile(
+    r"^(checks|transferred|errors|deleted|renamed|elapsed time|server side \w+)\s*:", re.I
+)
+RCLONE_PREFIX = re.compile(r"^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d (?:NOTICE|ERROR|CRITICAL)\s*:\s*", re.I)
+RCLONE_CAUSE = re.compile(r"last error was:\s*(.+)", re.I)
+
+
+def error_summary(text: object) -> str:
+    """The part of a failure message that says what went wrong.
+
+    A failed cloud sync reports rclone's whole output: a progress block
+    (Checks, Transferred, Elapsed time) and then the error, so the start of the
+    message says nothing. When that block is there, keep the last line after it
+    without rclone's timestamp, and the cause when rclone summarises ("Failed
+    to sync with 3 errors: last error was: ..."). Other messages are unchanged.
+    """
+    lines = [line.strip() for line in str(text).splitlines() if line.strip()]
+    kept = [line for line in lines if not RCLONE_PROGRESS.match(line)]
+    if not kept or len(kept) == len(lines):
+        return str(text)
+    message = RCLONE_PREFIX.sub("", kept[-1])
+    cause = RCLONE_CAUSE.search(message)
+    return cause.group(1) if cause else message
 
 
 def scrub_error(text: object) -> str:
@@ -382,7 +409,7 @@ def scrub_error(text: object) -> str:
 
     One line, credentials replaced with <redacted> and cut to ERROR_MAX_LENGTH.
     """
-    message = " ".join(str(text).split())
+    message = " ".join(error_summary(text).split())
     message = SECRET_ASSIGNMENT.sub(lambda m: m.group(1) + "=<redacted>", message)
     message = SECRET_HEADER.sub(lambda m: m.group(1) + " <redacted>", message)
     message = SECRET_OPAQUE.sub("<redacted>", message)
