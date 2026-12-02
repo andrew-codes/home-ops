@@ -10,7 +10,7 @@ Sends the TrueNAS host's metrics, health and logs to the cluster and keeps ZFS a
 | A remote syslog server over TCP, pointed at port 30514                                                       | `system.advanced.config` and `system.advanced.update` (the `syslogservers` list)                                                       |
 | A cron job that pushes ZFS pool, vdev and SMART health to port 30080 every minute                            | `cronjob.query`, `cronjob.create` and `.update`                                                                                        |
 | ZFS autotrim on every pool whose disks are all SSD or NVMe                                                   | `pool.query`, `disk.query` and `pool.update`                                                                                           |
-| The datasets and Backblaze B2 cloud sync tasks that back up the NAS, owned by Ansible, with Take Snapshot on | `pool.dataset.query` and `.create`, `cloudsync.credentials.query`, `.create` and `.update`, `cloudsync.query`, `.create` and `.update` |
+| The datasets and Backblaze B2 cloud sync tasks that back up the NAS, owned by Ansible, with Take Snapshot on except for `tank/replicas` | `pool.dataset.query` and `.create`, `cloudsync.credentials.query`, `.create` and `.update`, `cloudsync.query`, `.create` and `.update` |
 
 The destination is the Kubernetes node (`k8s/ip`), on the NodePorts the `metrics` and `logs` deployments publish. All the tasks read the current state first and write only on drift, so a second run changes nothing.
 
