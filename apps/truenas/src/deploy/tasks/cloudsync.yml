@@ -12,7 +12,12 @@
 # path or a description, when two live tasks share a description, when the live
 # task with a description has another path, or when a live task with another
 # description already has the path (adopt or rename it by hand first).
-# A path that matches truenas_cloudsync_pbs_path_regex never gets a snapshot.
+# A task's snapshot value is its own snapshot var when it sets one, else the
+# default; TrueNAS refuses a snapshot on a path whose dataset has child
+# datasets, so such a task sets snapshot: false in the vars. A path that
+# matches truenas_cloudsync_pbs_path_regex never gets a snapshot.
+# One task failing to be written does not stop the others: the writes are all
+# tried and the play fails at the end, naming every task that failed.
 # Credential secrets are returned by cloudsync.query, so every task that
 # handles that output runs with no_log and nothing derived from it but ids,
 # names and the managed fields reaches the output.
@@ -162,6 +167,8 @@
   loop: "{{ truenas_cloudsync_plan | selectattr('action', 'equalto', 'create') | list }}"
   loop_control:
     label: "{{ item.path }}"
+  register: truenas_cloudsync_created
+  ignore_errors: true
 
 - name: Update the drifted fields of the existing cloud sync tasks
   ansible.builtin.command:
@@ -174,6 +181,8 @@
   loop: "{{ truenas_cloudsync_plan | selectattr('action', 'equalto', 'update') | list }}"
   loop_control:
     label: "{{ item.path }}"
+  register: truenas_cloudsync_updated
+  ignore_errors: true
 
 - name: Report what the cloud sync tasks did
   ansible.builtin.debug:
@@ -186,3 +195,16 @@
   loop: "{{ truenas_cloudsync_plan }}"
   loop_control:
     label: "{{ item.path }}"
+
+- name: Fail when any cloud sync task could not be written
+  vars:
+    truenas_cloudsync_failed: >-
+      {{ (truenas_cloudsync_created.results | default([]) + truenas_cloudsync_updated.results | default([]))
+         | selectattr('failed', 'defined') | selectattr('failed') | list }}
+  ansible.builtin.assert:
+    that: truenas_cloudsync_failed | length == 0
+    fail_msg: >-
+      {{ truenas_cloudsync_failed | length }} cloud sync task(s) could not be written, the rest were:
+      {% for result in truenas_cloudsync_failed %}
+      {{ result.item.path }}: {{ (result.stderr | default(result.msg | default('failed'))) | trim }};
+      {% endfor %}

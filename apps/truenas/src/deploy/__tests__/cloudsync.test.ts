@@ -36,6 +36,9 @@ type Options = {
   env?: Record<string, string>
   // make the credential create and update calls fail, printing the payload
   failWrites?: boolean
+  // make cloudsync.update fail for this task id, as TrueNAS does when it
+  // refuses a payload
+  failUpdateId?: number
 }
 
 const converged = (): Task[] =>
@@ -67,7 +70,10 @@ case "$1" in
   cloudsync.query) cat '${live}' ;;
   cloudsync.credentials.query) cat '${fixture(options.credentials ?? "cloudsync_credentials")}' ;;
   pool.dataset.query) cat '${fixture(options.datasets ?? "datasets_all")}' ;;
-  cloudsync.create|cloudsync.update|pool.dataset.create) echo '{}' ;;
+  cloudsync.update)
+    ${options.failUpdateId !== undefined ? `[ "$2" = '${options.failUpdateId}' ] && { echo "[EINVAL] refused" >&2; exit 1; }` : ":"}
+    echo '{}' ;;
+  cloudsync.create|pool.dataset.create) echo '{}' ;;
   cloudsync.credentials.create|cloudsync.credentials.update)
     ${options.failWrites ? `echo "failed: $*" >&2; exit 1` : "echo '{}'"} ;;
   *) echo "unexpected midclt call: $*" >&2; exit 1 ;;
@@ -351,6 +357,57 @@ describe("cloud sync convergence", () => {
     const calls = writes(result.calls)
     expect(calls).toHaveLength(1)
     expect(payload(calls[0])).toMatchObject({ snapshot: false })
+  })
+
+  it("keeps snapshot off for the replicas task and does not force it on", () => {
+    const result = runPlay({ tasks: "cloudsync" })
+
+    expect(result.status).toBe(0)
+    expect(writes(result.calls)).toEqual([])
+  })
+
+  it("reverts a snapshot the UI turned on for the replicas task", () => {
+    const live = converged()
+    live[3].snapshot = true
+    const result = runPlay({ tasks: "cloudsync", live })
+
+    expect(result.status).toBe(0)
+    expect(writes(result.calls).map(payload)).toEqual([{ snapshot: false }])
+  })
+
+  it("creates the replicas task without a snapshot", () => {
+    const live = converged().filter((task) => task.id !== 4)
+    const result = runPlay({
+      tasks: "cloudsync",
+      live,
+      vars: {
+        truenas_cloudsync_tasks: [
+          {
+            description: "Backblaze B2 - /mnt/tank/replicas",
+            path: "/mnt/tank/replicas",
+            folder: "replicas",
+            snapshot: false,
+            schedule: { minute: "15", hour: "5" },
+          },
+        ],
+      },
+    })
+
+    expect(result.status).toBe(0)
+    expect(payload(writes(result.calls)[0])).toMatchObject({ snapshot: false })
+  })
+
+  it("tries every task when one update fails, then fails the play", () => {
+    const live = converged()
+    live.forEach((task) => (task.enabled = false))
+    const result = runPlay({ tasks: "cloudsync", live, failUpdateId: 4 })
+
+    expect(result.status).not.toBe(0)
+    // all five were attempted, not just the ones before the failure
+    expect(writes(result.calls)).toHaveLength(5)
+    expect(result.output).toContain("could not be written")
+    expect(result.output).toContain("/mnt/tank/replicas")
+    expect(result.output).toContain("[EINVAL] refused")
   })
 
   it("stops when the credential does not exist", () => {

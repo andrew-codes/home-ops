@@ -10,7 +10,7 @@ Sends the TrueNAS host's metrics, health and logs to the cluster and keeps ZFS a
 | A remote syslog server over TCP, pointed at port 30514                                                       | `system.advanced.config` and `system.advanced.update` (the `syslogservers` list)                                                       |
 | A cron job that pushes ZFS pool, vdev and SMART health to port 30080 every minute                            | `cronjob.query`, `cronjob.create` and `.update`                                                                                        |
 | ZFS autotrim on every pool whose disks are all SSD or NVMe                                                   | `pool.query`, `disk.query` and `pool.update`                                                                                           |
-| The datasets and Backblaze B2 cloud sync tasks that back up the NAS, owned by Ansible, with Take Snapshot on | `pool.dataset.query` and `.create`, `cloudsync.credentials.query`, `.create` and `.update`, `cloudsync.query`, `.create` and `.update` |
+| The datasets and Backblaze B2 cloud sync tasks that back up the NAS, owned by Ansible, with Take Snapshot on except for `tank/replicas` | `pool.dataset.query` and `.create`, `cloudsync.credentials.query`, `.create` and `.update`, `cloudsync.query`, `.create` and `.update` |
 
 The destination is the Kubernetes node (`k8s/ip`), on the NodePorts the `metrics` and `logs` deployments publish. All the tasks read the current state first and write only on drift, so a second run changes nothing.
 
@@ -47,7 +47,9 @@ Ansible owns the Backblaze B2 cloud sync tasks. [`src/deploy/vars/cloudsync.yml`
 - [`tasks/cloudsync.yml`](src/deploy/tasks/cloudsync.yml) identifies a task by its description (unique, `Backblaze B2 - <path>`). A missing task is created with every field from the vars. For an existing task each managed field is compared and only the drifted fields are updated, so a run on a correct host changes nothing and a UI edit is reverted. The managed fields are description, path, credential, bucket, folder, direction, transfer mode, Take Snapshot, the whole schedule (minute, hour, day of month, month, weekday), enabled, follow symlinks, create empty source directories, args and transfers. A field set to `null` in the vars is not managed. Nothing is deleted.
 - **Duplicate guards.** The play fails before writing anything when two tasks in the vars share a path or description, when two live tasks share a description, when the live task with a description has another path, or when a live task with another description already has the path. Rename or fix the task by hand and rerun.
 
-**Take Snapshot.** Every task uploads from a point-in-time ZFS snapshot. Without it a long upload fails with `corrupted on transfer: sha1 hashes differ` when files change during it, as the Time Machine task did.
+**Take Snapshot.** Tasks upload from a point-in-time ZFS snapshot by default (`truenas_cloudsync_defaults.snapshot: true`). Without it a long upload fails with `corrupted on transfer: sha1 hashes differ` when files change during it, as the Time Machine task did. A task can set its own `snapshot` in the vars, and the create, the update and the drift check all use that value. TrueNAS refuses Take Snapshot for a path whose dataset has child datasets (`This option is only available for datasets that have no further nesting`), so the `/mnt/tank/replicas` task sets `snapshot: false`. That is acceptable because the children of `tank/replicas` are replication targets, which change only when a replication run lands. The repo does not define those replication tasks, so confirm on the NAS that no client writes into `tank/replicas`.
+
+**Failures.** The create and update calls are all tried even when one fails, so a refused task cannot hide the rest. The play then fails after the report, naming each task that failed and TrueNAS's error. Steps after the cloud sync tasks, such as installing the health collector, only run once every task was written.
 
 **The PBS rule.** A source path is a PBS dataset when it matches `truenas_cloudsync_pbs_path_regex` (default: a path segment named `pbs`, as in `resources/pbs`). Such a task is never given a snapshot, whatever its vars say. PBS keeps its datastore on a disk the NAS hands to a VM, so none of the current tasks match.
 
@@ -72,7 +74,7 @@ midclt call cloudsync.credentials.query '[]' '{"select": ["id","name"]}'
 - The folders of the other four tasks. `tm-mbp-14` is assumed from the mba-13 pattern; the gaming-pc, replicas and home-assistant folders are `null`, so they are not compared and such a task cannot be created until they are set.
 - `transfers` is `null` (not managed) until set, and the defaults for args and the symlink and empty-directory flags are TrueNAS's own, so confirm none is set in the UI, or the play will reset it.
 - The day of month, month and weekday of every schedule are `*` (daily), as the health metrics suggest.
-- The five sources must be ZFS datasets for Take Snapshot to work, and `datasets.yml` would try to create a dataset where a plain directory is. Check with `midclt call pool.dataset.query '[["id","in",["tank/replicas"]]]' '{"select": ["id"], "extra": {"flat": true}}'`.
+- The sources of the tasks with a snapshot must be ZFS datasets without children for Take Snapshot to work, and `datasets.yml` would try to create a dataset where a plain directory is. Check with `midclt call pool.dataset.query '[["id","in",["tank/replicas"]]]' '{"select": ["id"], "extra": {"flat": true}}'`.
 - The `cloudsync.create` and `.update` payload shapes follow the TrueNAS documentation and were tested only against a stand-in `midclt`.
 
 ### Dry run and deploy
