@@ -124,7 +124,7 @@
     },
     "direction": "PUSH",
     "transfer_mode": "SYNC",
-    "snapshot": true,
+    "snapshot": false,
     "enabled": true,
     "transfers": 4,
     "follow_symlinks": false,

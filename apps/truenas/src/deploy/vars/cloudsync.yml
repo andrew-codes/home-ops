@@ -51,7 +51,8 @@ truenas_datasets:
 
 # Values every task gets unless it sets its own. snapshot is what stops a task
 # failing with "corrupted on transfer: sha1 hashes differ" when files change
-# during a long upload: it uploads from a point-in-time ZFS snapshot.
+# during a long upload: it uploads from a point-in-time ZFS snapshot. A task
+# overrides it with its own snapshot value; see the replicas task.
 truenas_cloudsync_defaults:
   direction: PUSH
   transfer_mode: SYNC
@@ -86,6 +87,16 @@ truenas_cloudsync_tasks:
     path: /mnt/tank/replicas
     # TODO: unknown.
     folder: null
+    # No snapshot: TrueNAS refuses Take Snapshot for a path whose dataset has
+    # child datasets ("This option is only available for datasets that have no
+    # further nesting"), and tank/replicas holds one child dataset per
+    # replicated source. Skipping it is acceptable because, by the name and by
+    # how ZFS replication works, the children are replication targets that only
+    # change when a replication run lands, not live data written by clients, so
+    # there is no long-lived writer to cause "sha1 hashes differ". The repo does
+    # not define the replication tasks, so this was not verified here; confirm
+    # on the NAS that no client writes into tank/replicas.
+    snapshot: false
     schedule: { minute: "15", hour: "5" }
   # Moved from about 06:00 to about 07:00 local so it no longer overlaps the
   # other uploads.
