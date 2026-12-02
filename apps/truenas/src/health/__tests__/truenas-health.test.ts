@@ -599,7 +599,7 @@ describe("truenas-health.py", () => {
         task("cloudsync", "Rclone"),
       )
       expect(rclone.labels.error).toBe(
-        'corrupted on transfer: sha1 hashes differ src(Local file system at /mnt/tank/backups/time-machine/mbp-14) "<redacted>" vs dst(B2 bucket smith-simms-family-truenas path tm-mbp-14) "<redacted>"',
+        'corrupted on transfer: sha1 hashes differ src(Local file system at /mnt/tank/backups/time-machine/mbp-14) "<redacted>" vs dst(B2 bucket <redacted> path tm-mbp-14) "<redacted>"',
       )
     })
 

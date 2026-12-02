@@ -368,14 +368,13 @@ def task_status(task: dict) -> tuple[str, float | None]:
 
 ERROR_MAX_LENGTH = 300
 # Anything that looks like a credential: key=value style assignments, bearer
-# or basic auth headers, and long opaque strings with a digit in them (API
-# keys, tokens, hashes; a long all-letter word such as a bucket name is kept).
+# or basic auth headers, and long opaque strings (API keys, tokens, hashes).
 # Paths are left alone: "/" is not part of the opaque string pattern.
 SECRET_ASSIGNMENT = re.compile(
     r"(?i)\b([\w.-]*(?:key|token|secret|passw(?:or)?d|pass|auth|credential)[\w.-]*)\s*[=:]\s*(?:(?:bearer|basic)\s+)?\S+"
 )
 SECRET_HEADER = re.compile(r"(?i)\b(bearer|basic)\s+\S+")
-SECRET_OPAQUE = re.compile(r"(?<![\w/.-])(?=[A-Za-z0-9_+=-]*\d)[A-Za-z0-9_+=-]{20,}(?![\w/.-])")
+SECRET_OPAQUE = re.compile(r"(?<![\w/.-])[A-Za-z0-9_+=-]{20,}(?![\w/.-])")
 
 
 # rclone's progress report, which cloud sync puts in front of the real error.
