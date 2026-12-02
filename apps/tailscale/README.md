@@ -13,6 +13,9 @@ resolver (the LXC's OS resolver, `/etc/resolv.conf`).
 
 ### Changing the resolvers of the existing exit node
 
+Required for the critical alert to match the phone's path: until the live LXC's `/etc/resolv.conf` lists both Pi-holes, a
+pihole-1 outage only raises the `ExitNodePiholeUnreachable` warning.
+
 Run on the Proxmox node `pve` (the existing container is CT 20170, 10.2.0.170):
 
 ```sh
@@ -69,6 +72,12 @@ with no records (the old probe failed with a 2 ms answer and zero answer records
 `handleDNS fwd error` in the exit node's journal named `10.2.0.130` and none named `10.2.0.131`, so the live LXC's resolv.conf
 probably lists pihole-1 only. If so the phone has no failover to pihole-2; see
 [Changing the resolvers of the existing exit node](#changing-the-resolvers-of-the-existing-exit-node).
+
+**Required companion step.** The critical `ExitNodeDnsUnavailable` alert fires only when both Pi-holes fail, so it matches the
+phone's real path only once the live LXC's `/etc/resolv.conf` lists both Pi-holes. Until then a pihole-1 outage breaks the
+phone's DNS while pihole-2 still answers the probe, and only the `ExitNodePiholeUnreachable` warning fires. Run on `pve`:
+`pct set 20170 --nameserver '10.2.0.130 10.2.0.131'`, then `pct reboot 20170`, and verify with
+`pct exec 20170 -- cat /etc/resolv.conf` and `dig +short @10.2.0.130 example.com` / `dig +short @10.2.0.131 example.com`.
 
 ### One-time setup
 
