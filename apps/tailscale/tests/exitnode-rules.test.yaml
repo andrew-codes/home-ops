@@ -9,45 +9,43 @@ rule_files:
 evaluation_interval: 15s
 
 tests:
-  # The proxy fails for 3 minutes in the middle. One failed minute does not alert; two do.
-  # The Pi-hole probes from the same exit node keep answering, so only the proxy rule fires.
-  - name: tailscaled's DNS proxy not answering goes critical after two minutes
+  # Both Pi-holes fail for 3 minutes in the middle. One failed minute does not alert; two do.
+  # tailscaled's 100.100.100.100 proxy answers nothing on this host (--accept-dns=false)
+  # and is not part of the rule, so its failing probe, if a stale series still exists,
+  # changes nothing.
+  - name: no Pi-hole answering the exit node goes critical after two minutes
     interval: 15s
     input_series:
-      - series: 'probe_success{job="exitnode-dns",resolver="tailscaled",instance="100.100.100.100:53"}'
+      - series: 'probe_success{job="exitnode-dns",resolver="pihole-1",instance="10.2.0.130:53"}'
         # 5 min up (20), 3 min down (12), 2 min up (8)
         values: "1x20 0x12 1x8"
-      - series: 'probe_success{job="exitnode-dns",resolver="pihole-1",instance="10.2.0.130:53"}'
-        values: "1x40"
+      - series: 'probe_success{job="exitnode-dns",resolver="pihole-2",instance="10.2.0.131:53"}'
+        values: "1x20 0x12 1x8"
+      - series: 'probe_success{job="exitnode-dns",resolver="tailscaled",instance="100.100.100.100:53"}'
+        values: "0x40"
     alert_rule_test:
       - eval_time: 6m
-        alertname: ExitNodeDnsProxyNotAnswering
+        alertname: ExitNodeDnsUnavailable
         exp_alerts: []
       - eval_time: 450s
-        alertname: ExitNodeDnsProxyNotAnswering
+        alertname: ExitNodeDnsUnavailable
         exp_alerts:
           - exp_labels:
               severity: critical
-              job: exitnode-dns
-              resolver: tailscaled
-              instance: "100.100.100.100:53"
             exp_annotations:
-              summary: "The exit node's DNS proxy is not answering"
-              description: "A DNS query for example.com sent to tailscaled's DNS proxy (100.100.100.100) on the exit node has failed or returned no answer for 2 minutes. Phones using the exit node get no DNS. Check on the LXC: `dig @100.100.100.100 example.com`, `systemctl status tailscaled`, the resolvers in /etc/resolv.conf (pihole-1 and pihole-2), and `journalctl -u tailscaled | grep -i dns`. The Pi-hole probes on the Tailscale exit node dashboard say whether the Pi-holes are reachable from it."
+              summary: "The exit node cannot get DNS from either Pi-hole"
+              description: "A DNS query for example.com sent from the exit node straight to each Pi-hole (10.2.0.130 and 10.2.0.131) has failed or returned no answer for 2 minutes. Phones using the exit node get no DNS: tailscaled forwards their queries to the LXC's OS resolvers. Check on the LXC: `dig @10.2.0.130 example.com`, `dig @10.2.0.131 example.com`, the nameserver lines in /etc/resolv.conf, and `journalctl -u tailscaled | grep -i 'handleDNS'`. The Pi-hole probes on the Tailscale exit node dashboard say which one fails."
               dashboard_url: https://grafana.smith-simms.family/d/tailscale-exit-node/tailscale-exit-node
       - eval_time: 9m
-        alertname: ExitNodeDnsProxyNotAnswering
-        exp_alerts: []
-      - eval_time: 450s
-        alertname: ExitNodePiholeUnreachable
+        alertname: ExitNodeDnsUnavailable
         exp_alerts: []
 
-  - name: a Pi-hole unreachable from the exit node warns, and the proxy rule stays quiet
+  - name: a Pi-hole unreachable from the exit node warns, and the critical rule stays quiet
     interval: 15s
     input_series:
       - series: 'probe_success{job="exitnode-dns",resolver="pihole-2",instance="10.2.0.131:53"}'
         values: "1x8 0x24"
-      - series: 'probe_success{job="exitnode-dns",resolver="tailscaled",instance="100.100.100.100:53"}'
+      - series: 'probe_success{job="exitnode-dns",resolver="pihole-1",instance="10.2.0.130:53"}'
         values: "1x32"
     alert_rule_test:
       - eval_time: 4m
@@ -63,10 +61,10 @@ tests:
               instance: "10.2.0.131:53"
             exp_annotations:
               summary: "The exit node cannot get DNS from pihole-2"
-              description: "A DNS query for example.com sent from the exit node straight to pihole-2 (10.2.0.131:53) has failed for 2 minutes. If the Pi-hole dashboard shows it answering the cluster, the LXC's network path to it is the problem. The exit node resolves through both Pi-holes, so DNS only fails for phones when both are unreachable (ExitNodeDnsProxyNotAnswering)."
+              description: "A DNS query for example.com sent from the exit node straight to pihole-2 (10.2.0.131:53) has failed for 2 minutes. If the Pi-hole dashboard shows it answering the cluster, the LXC's network path to it is the problem. The exit node resolves through both Pi-holes, so DNS only fails for phones when both are unreachable (ExitNodeDnsUnavailable)."
               dashboard_url: https://grafana.smith-simms.family/d/tailscale-exit-node/tailscale-exit-node
       - eval_time: 6m
-        alertname: ExitNodeDnsProxyNotAnswering
+        alertname: ExitNodeDnsUnavailable
         exp_alerts: []
 
   - name: an exit node that stops answering metrics scrapes goes critical after three minutes
@@ -180,5 +178,5 @@ tests:
               instance: "10.2.0.170:9100"
             exp_annotations:
               summary: "25 DNS forward errors in 5 minutes on the exit node"
-              description: "tailscaled on the exit node (10.2.0.170:9100) has failed to forward more than 10 DNS queries in every 5 minute window for 10 minutes (now 25). `context canceled` means the phone gave up waiting, so look at its path first (the peer path panel). If the DNS proxy probe is also failing the resolver is the problem."
+              description: "tailscaled on the exit node (10.2.0.170:9100) has failed to forward more than 10 DNS queries in every 5 minute window for 10 minutes (now 25). `context canceled` means the phone gave up waiting, so look at its path first (the peer path panel). If ExitNodePiholeUnreachable is also firing the resolver is the problem."
               dashboard_url: https://grafana.smith-simms.family/d/tailscale-exit-node/tailscale-exit-node

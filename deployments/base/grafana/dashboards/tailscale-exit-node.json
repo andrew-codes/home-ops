@@ -87,8 +87,8 @@
     },
     {
       "type": "stat",
-      "title": "DNS proxy answering",
-      "description": "A DNS query for example.com sent from the exit node to tailscaled's own DNS proxy (100.100.100.100), the forwarder the phone's queries go through, every 15 s. Red means phones using the exit node get no DNS.",
+      "title": "Phone DNS answering",
+      "description": "1 while at least one Pi-hole answers a DNS query for example.com sent from the exit node, every 15 s. Phones using the exit node reach the Pi-holes through tailscaled's peerapi forwarder, which resolves with the LXC's OS resolver, so this is the phone's DNS path as far as the LXC can see. Red means both Pi-holes are out of reach and phones get no DNS.",
       "id": 2,
       "datasource": {
         "type": "prometheus",
@@ -107,8 +107,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "probe_success{job=\"exitnode-dns\",resolver=\"tailscaled\"}",
-          "legendFormat": "tailscaled",
+          "expr": "max(probe_success{job=\"exitnode-dns\",resolver=~\"pihole-.*\"})",
+          "legendFormat": "any Pi-hole",
           "refId": "A",
           "range": false,
           "instant": true
@@ -443,8 +443,8 @@
     },
     {
       "type": "stat",
-      "title": "DNS proxy answer time",
-      "description": "How long tailscaled's DNS proxy took to answer the probe. A cached answer from a Pi-hole takes milliseconds; the phone gives up much later.",
+      "title": "Pi-hole answer time",
+      "description": "How long the fastest Pi-hole took to answer the probe from the exit node. A cached answer takes milliseconds; the phone gives up much later.",
       "id": 6,
       "datasource": {
         "type": "prometheus",
@@ -463,8 +463,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "probe_duration_seconds{job=\"exitnode-dns\",resolver=\"tailscaled\"}",
-          "legendFormat": "tailscaled",
+          "expr": "min(probe_duration_seconds{job=\"exitnode-dns\",resolver=~\"pihole-.*\"})",
+          "legendFormat": "fastest Pi-hole",
           "refId": "A",
           "range": false,
           "instant": true
@@ -1078,7 +1078,7 @@
     {
       "type": "state-timeline",
       "title": "Up and answering",
-      "description": "History of the DNS probes sent from the exit node and the host scrape. Red is a resolver that did not answer. The tailscaled row is the phone's path.",
+      "description": "History of the DNS probes sent from the exit node and the host scrape. Red is a resolver that did not answer. The phone's DNS needs at least one Pi-hole row green.",
       "id": 15,
       "datasource": {
         "type": "prometheus",

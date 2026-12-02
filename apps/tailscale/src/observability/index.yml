@@ -11,10 +11,12 @@
 #                           DNS forward errors and the DERP route removals
 #                           (files/tailscale-textfile-metrics.py).
 #   blackbox         :9115  a DNS probe run from the exit node, so a failure is the
-#                           exit node's own view: through tailscaled's DNS proxy
-#                           (100.100.100.100, the same forwarder the phone's queries
-#                           use) and straight to each Pi-hole. vmagent drives it as
-#                           job exitnode-dns.
+#                           exit node's own view: straight to each Pi-hole, the
+#                           resolvers tailscaled's peerapi forwards the phone's
+#                           queries to. 100.100.100.100 is not probed: with
+#                           --accept-dns=false it answers no records on this host,
+#                           and the phone's DNS does not go through it. vmagent
+#                           drives it as job exitnode-dns.
 #
 # The OS logs of the LXC (including tailscaled's) already reach VictoriaLogs through
 # apps/pve (deploy-guest-observability).
@@ -187,23 +189,4 @@
       delay: 5
       until: exitnode_blackbox.status == 200
       changed_when: false
-      tags: [metrics]
-
-    # The DNS probe through tailscaled's proxy only means something if
-    # 100.100.100.100 answers on this host. That depends on the client's DNS
-    # settings (the exit node runs with --accept-dns=false), so it is checked and
-    # reported but does not fail the play.
-    - name: Ask tailscaled's DNS proxy for example.com
-      ansible.builtin.command: dig +short +time=3 +tries=1 @100.100.100.100 example.com A
-      register: exitnode_proxy_dns
-      changed_when: false
-      failed_when: false
-      tags: [metrics]
-
-    - name: Report whether tailscaled's DNS proxy answers on this host
-      ansible.builtin.debug:
-        msg: >-
-          {{ 'tailscaled DNS proxy (100.100.100.100) answered: ' ~ (exitnode_proxy_dns.stdout_lines | join(' '))
-          if exitnode_proxy_dns.rc == 0 and exitnode_proxy_dns.stdout_lines | length > 0
-          else 'WARNING: 100.100.100.100 did not answer example.com on this host, so the exitnode-dns probe with resolver="tailscaled" will fail. See apps/tailscale/README.md.' }}
       tags: [metrics]

@@ -3,13 +3,14 @@
 # deployments/production/metrics/exitnode-scrape.yaml:
 #
 #   exitnode-dns   a DNS question asked from the exit node (blackbox on the LXC),
-#                  labelled `resolver`: tailscaled (100.100.100.100, tailscaled's
-#                  own DNS proxy), pihole-1 and pihole-2
+#                  labelled `resolver`: pihole-1 and pihole-2
 #   exitnode-host  node_exporter on the LXC, with the tunnel series its textfile
 #                  timer writes (`tailscale_*`, `tailscaled_*`)
 #
-# The phone's DNS goes phone -> tunnel -> tailscaled's DNS proxy on the LXC ->
-# the LXC's OS resolver (both Pi-holes). A Pi-hole that answers the cluster's probe
+# The phone's DNS goes phone -> tunnel -> tailscaled's peerapi on the LXC -> the
+# LXC's OS resolver (both Pi-holes). It does not use tailscaled's 100.100.100.100
+# proxy on the LXC: the exit node runs --accept-dns=false, so that address answers
+# with no records, and it is not probed. A Pi-hole that answers the cluster's probe
 # (pihole-vmrules.yaml) can still be out of reach of this path, which is what the
 # `exitnode-dns` rules catch. The host job stays out of TargetDown in
 # base/vmrules.yaml because ExitNodeDown covers it with the exit node's name and a
@@ -30,17 +31,18 @@ spec:
   groups:
     - name: exitnode-availability
       rules:
-        # Two minutes is eight failed probes at 15 seconds. This is the phone's DNS
-        # path: tailscaled answers it with the LXC's resolver, so it fails when
-        # that resolver (pihole-1), the LXC's network or tailscaled is broken.
-        - alert: ExitNodeDnsProxyNotAnswering
-          expr: probe_success{job="exitnode-dns", resolver="tailscaled"} == 0
+        # Two minutes is eight failed probes at 15 seconds. The phone's DNS ends at
+        # the Pi-holes the LXC's OS resolver lists, asked from the LXC, so this is
+        # the probe of that path: it fires when no Pi-hole answers the exit node.
+        # A single Pi-hole down is the warning below.
+        - alert: ExitNodeDnsUnavailable
+          expr: max(probe_success{job="exitnode-dns", resolver=~"pihole-.*"}) == 0
           for: 2m
           labels:
             severity: critical
           annotations:
-            summary: "The exit node's DNS proxy is not answering"
-            description: "A DNS query for example.com sent to tailscaled's DNS proxy (100.100.100.100) on the exit node has failed or returned no answer for 2 minutes. Phones using the exit node get no DNS. Check on the LXC: `dig @100.100.100.100 example.com`, `systemctl status tailscaled`, the resolvers in /etc/resolv.conf (pihole-1 and pihole-2), and `journalctl -u tailscaled | grep -i dns`. The Pi-hole probes on the Tailscale exit node dashboard say whether the Pi-holes are reachable from it."
+            summary: "The exit node cannot get DNS from either Pi-hole"
+            description: "A DNS query for example.com sent from the exit node straight to each Pi-hole (10.2.0.130 and 10.2.0.131) has failed or returned no answer for 2 minutes. Phones using the exit node get no DNS: tailscaled forwards their queries to the LXC's OS resolvers. Check on the LXC: `dig @10.2.0.130 example.com`, `dig @10.2.0.131 example.com`, the nameserver lines in /etc/resolv.conf, and `journalctl -u tailscaled | grep -i 'handleDNS'`. The Pi-hole probes on the Tailscale exit node dashboard say which one fails."
             dashboard_url: https://grafana.smith-simms.family/d/tailscale-exit-node/tailscale-exit-node
         - alert: ExitNodePiholeUnreachable
           expr: probe_success{job="exitnode-dns", resolver=~"pihole-.*"} == 0
@@ -49,7 +51,7 @@ spec:
             severity: warning
           annotations:
             summary: "The exit node cannot get DNS from {{ $labels.resolver }}"
-            description: "A DNS query for example.com sent from the exit node straight to {{ $labels.resolver }} ({{ $labels.instance }}) has failed for 2 minutes. If the Pi-hole dashboard shows it answering the cluster, the LXC's network path to it is the problem. The exit node resolves through both Pi-holes, so DNS only fails for phones when both are unreachable (ExitNodeDnsProxyNotAnswering)."
+            description: "A DNS query for example.com sent from the exit node straight to {{ $labels.resolver }} ({{ $labels.instance }}) has failed for 2 minutes. If the Pi-hole dashboard shows it answering the cluster, the LXC's network path to it is the problem. The exit node resolves through both Pi-holes, so DNS only fails for phones when both are unreachable (ExitNodeDnsUnavailable)."
             dashboard_url: https://grafana.smith-simms.family/d/tailscale-exit-node/tailscale-exit-node
         - alert: ExitNodeDown
           expr: up{job="exitnode-host"} == 0
@@ -108,5 +110,5 @@ spec:
             severity: warning
           annotations:
             summary: '{{ $value | printf "%.0f" }} DNS forward errors in 5 minutes on the exit node'
-            description: 'tailscaled on the exit node ({{ $labels.instance }}) has failed to forward more than 10 DNS queries in every 5 minute window for 10 minutes (now {{ $value | printf "%.0f" }}). `context canceled` means the phone gave up waiting, so look at its path first (the peer path panel). If the DNS proxy probe is also failing the resolver is the problem.'
+            description: 'tailscaled on the exit node ({{ $labels.instance }}) has failed to forward more than 10 DNS queries in every 5 minute window for 10 minutes (now {{ $value | printf "%.0f" }}). `context canceled` means the phone gave up waiting, so look at its path first (the peer path panel). If ExitNodePiholeUnreachable is also firing the resolver is the problem.'
             dashboard_url: https://grafana.smith-simms.family/d/tailscale-exit-node/tailscale-exit-node
