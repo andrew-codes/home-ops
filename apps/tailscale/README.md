@@ -73,11 +73,8 @@ with no records (the old probe failed with a 2 ms answer and zero answer records
 probably lists pihole-1 only. If so the phone has no failover to pihole-2; see
 [Changing the resolvers of the existing exit node](#changing-the-resolvers-of-the-existing-exit-node).
 
-**Required companion step.** The critical `ExitNodeDnsUnavailable` alert fires only when both Pi-holes fail, so it matches the
-phone's real path only once the live LXC's `/etc/resolv.conf` lists both Pi-holes. Until then a pihole-1 outage breaks the
-phone's DNS while pihole-2 still answers the probe, and only the `ExitNodePiholeUnreachable` warning fires. Run on `pve`:
-`pct set 20170 --nameserver '10.2.0.130 10.2.0.131'`, then `pct reboot 20170`, and verify with
-`pct exec 20170 -- cat /etc/resolv.conf` and `dig +short @10.2.0.130 example.com` / `dig +short @10.2.0.131 example.com`.
+The critical `ExitNodeDnsUnavailable` alert fires only when both Pi-holes fail, so it matches the phone's real path only once
+the live LXC's `/etc/resolv.conf` lists both Pi-holes; see the section above for the commands.
 
 ### One-time setup
 
