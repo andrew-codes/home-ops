@@ -134,21 +134,25 @@ tests:
               description: "The tailscale-textfile-metrics timer on the exit node (10.2.0.170:9100) has failed to read `journal` (status is `tailscale status --json`, journal is tailscaled's journal, metrics is `tailscale metrics write`) for 10 minutes. The tunnel panels and rules that depend on it have no data. Run `systemctl status tailscale-textfile-metrics.service` on the LXC."
               dashboard_url: https://grafana.smith-simms.family/d/tailscale-exit-node/tailscale-exit-node
 
-  # Background of about 14 removals per five minutes does not alert. 80 per five
-  # minutes (16 a minute) for more than ten minutes does.
-  - name: a flapping peer warns on the route removal rate
+  # Background of about 14 removals per five minutes does not alert, and neither
+  # does one peer stuck retrying (60 per five minutes, 12 a minute) for an hour.
+  # 130 per five minutes (26 a minute) for more than ten minutes does.
+  - name: several peers losing their relay warn on the route removal rate
     interval: 30s
     input_series:
       - series: 'tailscale_derp_route_removals_5m{job="exitnode-host",instance="10.2.0.170:9100"}'
-        values: "14x20 80x40"
+        values: "14x20 60x120 130x40"
     alert_rule_test:
       - eval_time: 10m
         alertname: ExitNodeRouteRemovalsHigh
         exp_alerts: []
-      - eval_time: 15m
+      - eval_time: 50m
         alertname: ExitNodeRouteRemovalsHigh
         exp_alerts: []
-      - eval_time: 22m
+      - eval_time: 75m
+        alertname: ExitNodeRouteRemovalsHigh
+        exp_alerts: []
+      - eval_time: 82m
         alertname: ExitNodeRouteRemovalsHigh
         exp_alerts:
           - exp_labels:
@@ -156,8 +160,8 @@ tests:
               job: exitnode-host
               instance: "10.2.0.170:9100"
             exp_annotations:
-              summary: "16 DERP route removals per minute on the exit node"
-              description: "tailscaled on the exit node (10.2.0.170:9100) has removed DERP routes at more than 10 a minute for 10 minutes (now 16 a minute). A peer is flapping between paths, typically a phone moving between Wi-Fi and cellular. The peer path panel on the Tailscale exit node dashboard shows which one; the journal lines are `magicsock: derp-N does not know about peer`."
+              summary: "26 DERP route removals per minute on the exit node"
+              description: "tailscaled on the exit node (10.2.0.170:9100) has removed DERP routes at more than 20 a minute for 10 minutes (now 26 a minute). One peer alone tops out near 12 a minute, so several peers are losing their DERP relay together: look at the exit node's own connection to its home DERP region (tailscaled log lines `derp-N`) and the peer path panel on the Tailscale exit node dashboard. The journal lines are `magicsock: derp-N does not know about peer`."
               dashboard_url: https://grafana.smith-simms.family/d/tailscale-exit-node/tailscale-exit-node
 
   - name: sustained DNS forward errors warn after ten minutes

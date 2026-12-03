@@ -822,7 +822,7 @@
     {
       "type": "stat",
       "title": "DERP route removals per minute",
-      "description": "DERP route removals tailscaled logged, averaged over five minutes. A phone moving between Wi-Fi and cellular does this repeatedly. The alert is more than 10 a minute for 10 minutes.",
+      "description": "DERP route removals tailscaled logged, averaged over five minutes. A phone moving between Wi-Fi and cellular does this repeatedly. The alert is more than 20 a minute for 10 minutes (one peer alone tops out near 12).",
       "id": 11,
       "datasource": {
         "type": "prometheus",
@@ -867,7 +867,7 @@
               },
               {
                 "color": "red",
-                "value": 10
+                "value": 20
               }
             ]
           },

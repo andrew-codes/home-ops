@@ -85,19 +85,23 @@ spec:
             dashboard_url: https://grafana.smith-simms.family/d/tailscale-exit-node/tailscale-exit-node
     - name: exitnode-tunnel
       rules:
-        # tailscaled logs `magicsock: derpN does not know about peer [...], removing
-        # route` each time a DERP server has lost a peer: a device that moves
-        # between Wi-Fi and cellular, or whose path flaps, does this over and over.
-        # More than 50 in five minutes (10 a minute) for ten minutes is a flapping
-        # peer, not the usual background.
+        # tailscaled logs `magicsock: derp-N does not know about peer [...], removing
+        # route` each time a DERP server has lost a peer. One peer in that state
+        # retries about every 5 seconds (about 60 a five minutes, 12 a minute) for as
+        # long as it lasts, usually while the peer already has a direct path, so a
+        # single such peer is background noise: it ran for hours on end in the week
+        # of logs this was tuned on and nothing broke. The threshold sits above that
+        # ceiling: more than 100 in five minutes (20 a minute) means several peers
+        # are losing their relay at once, which is the exit node's own DERP
+        # connection or path misbehaving.
         - alert: ExitNodeRouteRemovalsHigh
-          expr: tailscale_derp_route_removals_5m / 5 > 10
+          expr: tailscale_derp_route_removals_5m / 5 > 20
           for: 10m
           labels:
             severity: warning
           annotations:
             summary: '{{ $value | printf "%.0f" }} DERP route removals per minute on the exit node'
-            description: 'tailscaled on the exit node ({{ $labels.instance }}) has removed DERP routes at more than 10 a minute for 10 minutes (now {{ $value | printf "%.0f" }} a minute). A peer is flapping between paths, typically a phone moving between Wi-Fi and cellular. The peer path panel on the Tailscale exit node dashboard shows which one; the journal lines are `magicsock: derp-N does not know about peer`.'
+            description: 'tailscaled on the exit node ({{ $labels.instance }}) has removed DERP routes at more than 20 a minute for 10 minutes (now {{ $value | printf "%.0f" }} a minute). One peer alone tops out near 12 a minute, so several peers are losing their DERP relay together: look at the exit node''s own connection to its home DERP region (tailscaled log lines `derp-N`) and the peer path panel on the Tailscale exit node dashboard. The journal lines are `magicsock: derp-N does not know about peer`.'
             dashboard_url: https://grafana.smith-simms.family/d/tailscale-exit-node/tailscale-exit-node
         # `peerapi: handleDNS fwd error` is a DNS query the exit node could not
         # forward before the client gave up (usually `context canceled`: the phone
