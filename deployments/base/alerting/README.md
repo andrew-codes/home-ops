@@ -230,15 +230,15 @@ The two Pi-holes (`apps/pihole`, see its [README](../../../apps/pihole/README.md
 
 The Tailscale exit node (`apps/tailscale`, the `tailscale` LXC, see its [README](../../../apps/tailscale/README.md#observability)) is the path the phone's traffic and DNS take. Two vmagent jobs watch it, both read from the LXC itself: `exitnode-host` (node_exporter, with tailscaled's client metrics, the per-peer path, DNS forward errors and DERP route removals the textfile timer writes) and `exitnode-dns` (a DNS query for `example.com` asked from the exit node by a blackbox exporter on it, labelled `resolver`: `pihole-1`, `pihole-2`, the resolvers tailscaled's peerapi forwards the phone's queries to). The `Tailscale exit node` dashboard in Grafana shows them next to tailscaled's log. The rules are the `exitnode` VMRule in `deployments/production/alerting/exitnode-vmrules.yaml`.
 
-| Rule                           | Severity | Fires when                                                                                                 |
-| ------------------------------ | -------- | ---------------------------------------------------------------------------------------------------------- |
-| `ExitNodeDnsUnavailable`       | critical | neither Pi-hole answers the exit node's own query for 2 minutes, so phones get no DNS                      |
-| `ExitNodeDown`                 | critical | the exit node's host metrics have not been scraped for 3 minutes                                           |
-| `ExitNodeTailscaledNotRunning` | critical | tailscaled's backend state is not Running for 2 minutes                                                    |
-| `ExitNodePiholeUnreachable`    | warning  | the exit node's own query straight to a Pi-hole fails for 2 minutes                                        |
+| Rule                           | Severity | Fires when                                                                                                                  |
+| ------------------------------ | -------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `ExitNodeDnsUnavailable`       | critical | neither Pi-hole answers the exit node's own query for 2 minutes, so phones get no DNS                                       |
+| `ExitNodeDown`                 | critical | the exit node's host metrics have not been scraped for 3 minutes                                                            |
+| `ExitNodeTailscaledNotRunning` | critical | tailscaled's backend state is not Running for 2 minutes                                                                     |
+| `ExitNodePiholeUnreachable`    | warning  | the exit node's own query straight to a Pi-hole fails for 2 minutes                                                         |
 | `ExitNodeRouteRemovalsHigh`    | warning  | tailscaled removed more than 20 DERP routes a minute (five minute average) for 10 minutes, several peers losing their relay |
-| `ExitNodeDnsForwardErrors`     | warning  | more than 10 DNS queries per five minutes could not be forwarded for 10 minutes                            |
-| `ExitNodeMetricsSourceFailing` | warning  | the textfile writer could not read its status, journal or metrics source for 10 minutes                    |
+| `ExitNodeDnsForwardErrors`     | warning  | more than 10 DNS queries per five minutes could not be forwarded for 10 minutes                                             |
+| `ExitNodeMetricsSourceFailing` | warning  | the textfile writer could not read its status, journal or metrics source for 10 minutes                                     |
 
 - **This is the exit node's view, not the phone's.** The probes run on the LXC. They catch the LXC's network and the Pi-holes as the exit node reaches them, which the cluster's Pi-hole probe cannot. They do not cross the phone's tunnel; the `Peer path` panel and the route removal and forward error rules show that side.
 - **The phone's DNS does not use tailscaled's 100.100.100.100 proxy.** It goes through tailscaled's peerapi, which forwards to the LXC's OS resolvers (the Pi-holes). With `--accept-dns=false` 100.100.100.100 answers no records on the LXC, so it is not probed. `ExitNodeDnsUnavailable` is the resolver path as the phone sees it, while `PiholeDnsNotAnswering` is the cluster's view. It fires only when both Pi-holes fail, so it matches the phone's real path only once the live LXC's `/etc/resolv.conf` lists both Pi-holes. Until then a pihole-1 outage raises only the `ExitNodePiholeUnreachable` warning. The fix, run on `pve`, is in the [exit node README](../../../apps/tailscale/README.md#changing-the-resolvers-of-the-existing-exit-node).
