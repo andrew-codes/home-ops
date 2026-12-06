@@ -96,7 +96,7 @@ The Graphite exporter has no pool health, vdev state or SMART result, and its po
 
 ## Pool and disk health
 
-A cron job on the NAS pushes ZFS pool, vdev and SMART health, and the state of its scheduled tasks, into VictoriaMetrics every minute. The `truenas-health` VMRule ([`deployments/production/alerting/truenas-health-vmrules.yaml`](../../deployments/production/alerting/truenas-health-vmrules.yaml)) alerts on it, and the `Pool and disk health` row of the TrueNAS dashboard shows it. The alert thresholds and what each rule does are in the [alerting README](../../deployments/base/alerting/README.md#truenas-health).
+A cron job on the NAS pushes ZFS pool, vdev and SMART health, and the state of its scheduled tasks, into VictoriaMetrics every minute. The `truenas-health` VMRule ([`deployments/production/alerting/truenas-health-vmrules.yaml`](../../deployments/production/alerting/truenas-health-vmrules.yaml)) alerts on it, and the `Pool and disk health` row of the TrueNAS dashboard shows it. The Hardware health dashboard keeps one series per disk serial (the newest `truenas_disk_info`), so a reboot that renumbers `sda`, `sdb` and the rest does not count the same disk twice for 15 minutes. The alert thresholds and what each rule does are in the [alerting README](../../deployments/base/alerting/README.md#truenas-health).
 
 ### Why a cron job on the NAS
 
