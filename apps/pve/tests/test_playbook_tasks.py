@@ -231,9 +231,10 @@ class PlaybookTaskTests(unittest.TestCase):
         "nas_iso_share": "isos",
         "nas_iso_username": "pve",
         "nas_iso_password": SECRET,
+        "nas_iso_content": "iso,vztmpl",
     }
 
-    def test_iso_storage_is_a_cifs_share_with_iso_content_only(self):
+    def test_iso_storage_is_a_cifs_share_with_iso_and_vztmpl_content(self):
         self.answer("pvesm status", rc=255)
         result = self.run_tasks("storage-nas-iso.yml", self.iso_vars)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -244,7 +245,7 @@ class PlaybookTaskTests(unittest.TestCase):
                     "pvesm", "add", "cifs", "nas-iso",
                     "--server", "truenas.example", "--share", "isos",
                     "--username", "pve", "--password", SECRET,
-                    "--content", "iso",
+                    "--content", "iso,vztmpl",
                 ]
             ],
         )
@@ -252,12 +253,29 @@ class PlaybookTaskTests(unittest.TestCase):
 
     def test_iso_storage_already_there_is_reconciled_with_mutable_fields_only(self):
         self.answer("pvesm status", "Name Type Status\nnas-iso cifs active\n")
-        self.answer("pvesh get", json.dumps({"server": "truenas.example", "share": "isos"}))
+        self.answer(
+            "pvesh get",
+            json.dumps({"server": "truenas.example", "share": "isos", "content": "iso,vztmpl"}),
+        )
         result = self.run_tasks("storage-nas-iso.yml", self.iso_vars)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         (write,) = self.writes()
         self.assertEqual(write[:3], ["pvesm", "set", "nas-iso"])
         self.assertIn("changed=0", result.stdout)
+        self.assertNotIn(SECRET, result.stdout + result.stderr)
+
+    def test_iso_storage_registered_with_iso_content_only_gets_vztmpl_added(self):
+        self.answer("pvesm status", "Name Type Status\nnas-iso cifs active\n")
+        self.answer(
+            "pvesh get",
+            json.dumps({"server": "truenas.example", "share": "isos", "content": "iso"}),
+        )
+        result = self.run_tasks("storage-nas-iso.yml", self.iso_vars)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        (write,) = self.writes()
+        self.assertEqual(write[:3], ["pvesm", "set", "nas-iso"])
+        self.assertEqual(write[write.index("--content") + 1], "iso,vztmpl")
+        self.assertIn("changed=1", result.stdout)
         self.assertNotIn(SECRET, result.stdout + result.stderr)
 
     def test_iso_storage_registered_for_another_share_is_not_silently_changed(self):

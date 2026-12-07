@@ -98,7 +98,11 @@
   when: nas_iso_status.rc == 0
   register: nas_iso_set
   failed_when: false
-  changed_when: false
+  # Username and password are write-only to Proxmox, so only a content change counts.
+  changed_when:
+    - nas_iso_set.rc == 0
+    - (nas_iso_config.stdout | from_json).content | default('') | split(',') | sort
+      != nas_iso_content | split(',') | sort
   no_log: true
 
 - name: Hide the credentials in the pvesm set error

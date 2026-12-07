@@ -97,8 +97,9 @@ touched.
 ### 4. ISO storage ([`tasks/storage-nas-iso.yml`](src/deploy/tasks/storage-nas-iso.yml))
 
 Registers a CIFS storage `nas-iso` for the TrueNAS SMB share that holds the `isos`
-dataset, with content type `iso` (the ISO images Proxmox installs from), mounted at
-`/mnt/pve/nas-iso`. The server is `truenas/ip`.
+dataset, with content types `iso` (the ISO images Proxmox installs from, under `template/iso`)
+and `vztmpl` (container templates, under `template/cache`), mounted at
+`/mnt/pve/nas-iso`. The share is write-enabled, so downloads and uploads from Proxmox land on it. The server is `truenas/ip`.
 
 **The share and the account are not defined anywhere in this repo.** `apps/truenas`
 does not create the dataset, the share or an SMB user, so their names come from the
@@ -108,7 +109,8 @@ does not create the dataset, the share or an SMB user, so their names come from 
 
 `pvesm status --storage nas-iso` is checked first; `pvesm add cifs` runs only if it is
 absent. If it is already there, `pvesm set` reconciles only the settings Proxmox lets
-change (username, password, content). The server and share cannot be changed in place,
+change (username, password, content); the task reports a change only when the registered
+content differs from `nas_iso_content`. The server and share cannot be changed in place,
 so the play fails with the `pvesm remove` command to run if they differ. The password is an
 argument of one `pvesm` command on the host, and every task that carries it has
 `no_log: true`.
@@ -126,11 +128,9 @@ stops with the `pvesm` message. Work through the causes in this order:
 5. The password has characters such as quotes, spaces or `$` that differ between 1Password and
    TrueNAS. The play passes it as one argument, so quoting is not the cause.
 
-The storage keeps the id `nas-iso`, but the old `iso,vztmpl` content is now `iso`
-only. The Pi-hole and Tailscale `provision.tf` files still ask for the container
-template `nas-iso:vztmpl/...`, so a `provision` against pve-next needs `vztmpl` added
-to this storage (`nas_iso_content` in `vars/pve-next.yml`) first. Restoring guests from
-PBS does not.
+The storage keeps the id `nas-iso` and the old host's `iso,vztmpl` content, so the Pi-hole and
+Tailscale `provision.tf` files can keep asking for the container template
+`nas-iso:vztmpl/...`. Restoring guests from PBS does not need it.
 
 ### 5. Proxmox Backup Server storage ([`tasks/storage-pbs.yml`](src/deploy/tasks/storage-pbs.yml))
 
