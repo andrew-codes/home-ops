@@ -115,7 +115,7 @@ resource "proxmox_lxc" "pihole1" {
   vmid         = var.vmId
   count        = 1
   hostname     = var.hostname
-  target_node  = "pve"
+  target_node  = "pve-next"
   ostemplate   = "nas-iso:vztmpl/ubuntu-24.04-standard_24.04-2_amd64.tar.zst"
   unprivileged = true
   start        = false
@@ -148,7 +148,7 @@ resource "proxmox_lxc" "pihole2" {
   vmid         = var.vmId2
   count        = 1
   hostname     = var.hostname2
-  target_node  = "pve"
+  target_node  = "pve-next"
   ostemplate   = "nas-iso:vztmpl/ubuntu-24.04-standard_24.04-2_amd64.tar.zst"
   unprivileged = true
   start        = false

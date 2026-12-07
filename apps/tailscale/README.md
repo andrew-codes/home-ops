@@ -4,7 +4,7 @@ The `tailscale` LXC on Proxmox (`tailscale/ip`) is the tailnet's exit node and s
 node, so its traffic and its DNS go phone -> tunnel -> this LXC. Provisioning is `nx run tailscale:provision` (Terraform for
 the LXC, then Ansible for Tailscale and its sysctls). Provision only creates a new container: its hostname carries a fresh
 uuid on every run and no Terraform state of the existing container is kept, so running it against the live exit node fails
-with `CT 20170 already exists on node pve`. It cannot modify the existing container. Use it for a new exit node, and change
+with `CT 20170 already exists on node pve-next`. It cannot modify the existing container. Use it for a new exit node, and change
 the existing one in place (below).
 
 A freshly provisioned exit node resolves DNS through both Pi-holes: the `nameserver` variable in `src/provision/provision.tf`
@@ -16,7 +16,7 @@ resolver (the LXC's OS resolver, `/etc/resolv.conf`).
 Required for the critical alert to match the phone's path: until the live LXC's `/etc/resolv.conf` lists both Pi-holes, a
 pihole-1 outage only raises the `ExitNodePiholeUnreachable` warning.
 
-Run on the Proxmox node `pve` (the existing container is CT 20170, 10.2.0.170):
+Run on the Proxmox node `pve-next` (the existing container is CT 20170, 10.2.0.170):
 
 ```sh
 pct set 20170 --nameserver '10.2.0.130 10.2.0.131'   # space-separated list, one setting

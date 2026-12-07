@@ -109,8 +109,11 @@ spec:
         # random delay. The rule is true for a host that wrote the series within the
         # last 90 days but not within the last 10, so it keeps the host label, does not
         # depend on the sample's value and cannot fire before the first clean run.
+        # The old host reported as host="pve" and is retired when its guests move to
+        # pve-next. Its series would otherwise go stale and fire this alert for 80 days
+        # after the cutover, so that one host name is left out.
         - alert: PVETrimStale
-          expr: last_over_time(pve_trim_last_success_timestamp_seconds[90d]) unless last_over_time(pve_trim_last_success_timestamp_seconds[10d])
+          expr: last_over_time(pve_trim_last_success_timestamp_seconds{host!="pve"}[90d]) unless last_over_time(pve_trim_last_success_timestamp_seconds[10d])
           for: 30m
           labels:
             severity: warning

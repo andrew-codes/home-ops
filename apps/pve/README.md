@@ -3,8 +3,8 @@
 Provisions `pve-next`, the physical Proxmox VE 9.3 hypervisor that replaces the old
 `pve` host and, once the guests are restored onto it, underpins the whole home lab.
 This app configures `pve-next` only. The old host's 1Password entries (`proxmox/*`,
-`proxmox2/ip`, `pve-nas-iso/*`) are still read by other apps and by
-`deploy-observability`, and are not changed here - see [Secrets](#secrets).
+`proxmox2/ip`, `pve-nas-iso/*`) are still read by other apps, and are not changed here -
+see [Secrets](#secrets).
 
 **This automation has never been run against the real host.** The decisions are unit
 tested, the tasks are run against stand-in commands and in a Debian trixie container,
@@ -30,8 +30,10 @@ and the playbooks are syntax-checked, but no task has run on a Proxmox VE host -
    [verify the GPU binding](#verify-after-the-reboot).
 7. **Restore the guests** from the PBS storage this automation registers, the k8s-main VM
    among them.
-8. **Run `nx run pve:deploy-metrics`** once k8s-main is up, so the host's metrics reach its
-   VictoriaMetrics - see [Metrics](#9-metrics-metricsyml).
+8. **Run `nx run pve:deploy-observability`** once k8s-main is up, so the host's logs, NVMe
+   health, trim and metrics reach the cluster - see
+   [Observability](#10-observability-tasksobservabilityyml). `nx run pve:deploy-metrics`
+   runs the metric server step alone - see [Metrics](#11-metrics-metricsyml).
 
 ## What the automation does
 
@@ -354,10 +356,10 @@ If `ifreload` applies a bad config and SSH drops:
 Sends a Proxmox host's logs and metrics to the cluster, so nothing is typed into the Proxmox UI.
 `nx run pve:deploy` does **not** run these for pve-next: they need the Kubernetes node
 (`k8s/ip`), which is not there until k8s-main is restored, and the log check fails the play
-while it is missing. For pve-next, the metric server is set up by
-[`deploy-metrics`](#11-metrics-metricsyml). The log forwarding, NVMe health and trim tasks
-below still target the old hosts through `deploy-observability` and are not wired to
-pve-next yet.
+while it is missing. Run `nx run pve:deploy-observability` after k8s-main is up. It targets
+pve-next (`pve-next/host`) and logs in as the admin user `deploy` created, with the
+operator's SSH key and sudo. The metric server step alone is
+[`deploy-metrics`](#11-metrics-metricsyml).
 The destination is the Kubernetes node (`k8s/ip`) on the NodePorts the `logs` and `metrics`
 deployments publish. The log half is [`tasks/logs.yml`](src/deploy/tasks/logs.yml), which the
 [guests](#proxmox-guests) run too, so the host and every guest send the same stream.
@@ -384,9 +386,13 @@ deployments publish. The log half is [`tasks/logs.yml`](src/deploy/tasks/logs.ym
 - Does not touch the network, GRUB or any guest, so it is safe to run on its own:
   `--tags observability`, or the `deploy-observability` target below.
 
-[`src/deploy/observability.yml`](src/deploy/observability.yml) runs only these tasks. Use
-`nx run pve:deploy-observability` for a Proxmox host the full playbook does not manage. It
-configures `proxmox/ip` and, when set, `proxmox2/ip`: the old hosts.
+[`src/deploy/observability.yml`](src/deploy/observability.yml) runs only these tasks, and
+`nx run pve:deploy-observability` runs it against pve-next. It no longer reads `proxmox/ip` or
+`proxmox2/ip`: the old host is not configured by this app any more. The ports are in
+[`vars/pve-next.yml`](src/deploy/vars/pve-next.yml). Logs, NVMe series and trim series carry
+the host name `pve-next`; the old host reported as `pve`. The `PVETrimStale` alert leaves the
+`pve` host name out so the retired host does not fire it, and the Logs dashboard lists both
+names.
 
 Metric servers are cluster-wide (`/cluster/metrics/server`), so the playbook detects cluster
 membership on every host: a host is clustered when `/etc/pve/corosync.conf` exists, and its
@@ -468,7 +474,8 @@ metric server, so nothing else is installed or changed. Each guest's logs carry 
 (`pihole-1`, `pihole-2`, `tailscale`, `k8s-node`) from `guestNames` in
 `scripts/deploy-guest-observability.ts` as their `hostname`, through rsyslog's `localHostname`, so a
 guest whose OS hostname is `localhost` or blank still shows as a distinct host. OS hostnames are not
-changed, and the Proxmox host's logs keep its own hostname.
+changed, and the Proxmox host's logs keep its own hostname. The target reaches each guest
+directly by its address and does not use the Proxmox host, so it needs no change for pve-next.
 
 The Pi-hole query log and FTL log are plain files, not syslog, so they are not in this stream. [`apps/pihole`](../pihole/README.md#observability) forwards them with rsyslog `imfile` under the same `pihole-1` and `pihole-2` host names.
 
@@ -516,9 +523,10 @@ These need a human at the machine (or its console), not this playbook:
   the GPU changes, so a stacked failure doesn't leave two things to debug at the console.
 - **Confirming an out-of-band management interface** (IPMI/iDRAC or equivalent) exists
   for this hardware, or that physical console access is the only fallback.
-- **Pointing the rest of the repo at pve-next** once the guests are on it: the
-  `proxmox/*` 1Password entries that the `provision` targets read, and the
-  `target_node = "pve"` lines in the Terraform files, which name the old node.
+- **Pointing the `provision` targets at pve-next's API** once the guests are on it. The
+  Terraform files and `resources/k8s/scripts/provision.ts` already name the node
+  `pve-next`, but the `proxmox/*` 1Password entries they read still hold the old host:
+  update them as listed in [Secrets](#secrets) before running any `provision` target.
 
 ## Secrets
 
@@ -528,8 +536,8 @@ secret `item/field` is the field `field` of the item `item`.
 
 **The old host's entries are not reused for pve-next.** `proxmox/ip`, `proxmox/password`,
 `proxmox/ssh-key/public`, `proxmox2/ip` and `pve-nas-iso/*` still hold the old host's
-values, and `apps/pihole`, `apps/tailscale`, `resources/k8s` and `deploy-observability`
-still read them. pve-next has entries of its own.
+values, and `apps/pihole`, `apps/tailscale` and `resources/k8s` still read them for their
+`provision` targets. pve-next has entries of its own.
 
 **Create these (new):**
 
@@ -552,10 +560,11 @@ still read them. pve-next has entries of its own.
 | `nut/monitor-username`, `nut/monitor-password`         | The NUT monitor account, shared with [`pbs`](../../resources/pbs/README.md#nut-ups-monitoring) and [`gaming-pc`](../gaming-pc/README.md#nut-ups-monitoring).      |
 | `k8s/ip`                                               | The k8s-main VM, for `deploy-metrics` (and the observability tasks). It must be the address k8s-main has once it runs on pve-next.                                |
 
-**Update when the old host is retired, not before:** `proxmox/ip`, `proxmox/host/pve`,
-`proxmox/password`, `proxmox/username`, `proxmox/ssh-key/public`, `proxmox/gpu/pci` and
-`proxmox/gpu/audio-pci` (the PCI addresses of the 5080 on pve-next), which the `provision`
-targets read.
+**Update before the first `provision` run against pve-next, and not before the guests have
+moved:** `proxmox/ip`, `proxmox/host/pve`, `proxmox/password`, `proxmox/username`,
+`proxmox/ssh-key/public`, `proxmox/gpu/pci` and `proxmox/gpu/audio-pci` (the PCI addresses of
+the 5080 on pve-next), which the `provision` targets read. Those targets now name the node
+`pve-next`, so they fail against the old host.
 
 `nx run pve:deploy` fails fast with `op`'s own "item not found" error if a secret is
 missing - it does not silently skip a step.
@@ -601,7 +610,8 @@ was written. What was run:
 | Syntax of all four playbooks                                                                          | `nx run pve:lint`                                                                                                                                                                                                             |
 
 **Not run, and still to check on the host:** a login with the root password through
-`sshpass`; `apt update` against the real `pve-no-subscription` repository on PVE's own
+`sshpass`; the key login as the admin user with sudo that `deploy-observability` and
+`deploy-metrics` use; `apt update` against the real `pve-no-subscription` repository on PVE's own
 sources; `pveum`/`pvesh` calls for notifications and the backup job on PVE 9.3 (the
 argument names follow the 9.3 documentation); the network task's `ifreload` and `post-up`
 behaviour with DHCP; the GPU binding and the VM start with the real RTX 5080; mail leaving
@@ -617,7 +627,7 @@ supervised actions with console access available as a fallback per
 | `lint`                       | `ansible-playbook --syntax-check` against all four playbooks - no host contact, safe to run anytime.                                                                                                                                                                              |
 | `deploy`                     | Runs the full playbook against pve-next over SSH, as root with the password from 1Password. Not from an agent session - see [AGENTS.md](AGENTS.md).                                                                                                                               |
 | `deploy-metrics`             | Points pve-next's metric server at VictoriaMetrics on k8s-main, as the admin user with your SSH key. Run it after k8s-main is up.                                                                                                                                                 |
-| `deploy-observability`       | Runs only the [observability](#10-observability-tasksobservabilityyml) tasks against `proxmox/ip` and, when set, `proxmox2/ip` - the old hosts. Not from an agent session.                                                                                                        |
+| `deploy-observability`       | Runs only the [observability](#10-observability-tasksobservabilityyml) tasks against pve-next, as the admin user with your SSH key. Run it after k8s-main is up. Not from an agent session.                                                                                       |
 | `deploy-guest-observability` | Runs only the log forwarding against the [Proxmox guests](#proxmox-guests) this repo manages. Not from an agent session.                                                                                                                                                          |
 
 `deploy` is deliberately excluded from `yarn deploy/all` in the root `package.json`,

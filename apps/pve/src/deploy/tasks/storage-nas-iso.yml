@@ -12,7 +12,8 @@
 
 - name: Read the registered ISO storage config
   ansible.builtin.command:
-    argv: [pvesh, get, "/storage/{{ nas_iso_storage_id }}", --output-format, json]
+    argv:
+      [pvesh, get, "/storage/{{ nas_iso_storage_id }}", --output-format, json]
   register: nas_iso_config
   when: nas_iso_status.rc == 0
   changed_when: false

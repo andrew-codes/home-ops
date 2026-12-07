@@ -40,7 +40,7 @@ const run = async (
       sshKey,
       nameserver,
       vmId,
-      targetNode: "pve",
+      targetNode: "pve-next",
       sourceTemplateId,
       gpuPci,
       gpuAudioPci,

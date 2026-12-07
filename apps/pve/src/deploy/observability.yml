@@ -1,23 +1,19 @@
 ---
-# Observability only: the same tasks index.yml runs, without the host-specific
-# network, storage, GPU and NUT steps. Use it for a Proxmox host that the full
-# playbook does not manage (yet). See scripts/deploy-observability.ts.
-- name: Send Proxmox VE logs and metrics to the cluster
+# Sends pve-next's logs and metrics to the cluster: rsyslog to VictoriaLogs, the
+# NVMe health and trim timers, and the metric server. Run it once k8s-main is
+# restored onto pve-next, because the log check needs the Kubernetes node to answer.
+# It connects as the admin user that index.yml created, with the operator's SSH key.
+# See scripts/deploy-observability.ts. metrics.yml runs the metric server step alone.
+- name: Send pve-next logs and metrics to the cluster
   hosts: all
   become: yes
   become_method: ansible.builtin.sudo
   become_user: root
   gather_facts: yes
   connection: ssh
-  remote_user: root
-  vars:
-    observability_influx_port: 30080
-    observability_syslog_port: 30514
-    observability_metric_server_id: victoriametrics
-    observability_influx_organization: proxmox
-    observability_influx_bucket: proxmox
-    # LVM-thin pool that backs the containers; tasks/trim.yml checks it passes discards down.
-    pve_trim_thin_pool: pve/data
+  remote_user: "{{ pve_admin_user }}"
+  vars_files:
+    - vars/pve-next.yml
   handlers:
     - import_tasks: handlers/main.yml
 

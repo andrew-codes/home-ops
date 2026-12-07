@@ -394,6 +394,17 @@ class PlaybookModelTests(unittest.TestCase):
         self.assertNotIn("metric server", index.lower())
         self.assertNotIn("observability", index.lower())
 
+    def test_observability_playbook_runs_logs_drive_health_trim_and_metrics_on_pve_next(self):
+        tasks = self.list_tasks("observability.yml")
+        for expected in (
+            "Install rsyslog",
+            "Check that rsyslog holds a connection to VictoriaLogs",
+            "Install nvme-cli",
+            "Enable the distro fstrim timer",
+            "Reconcile the VictoriaMetrics metric server",
+        ):
+            self.assertIn(expected, tasks)
+
 
 if __name__ == "__main__":
     unittest.main()

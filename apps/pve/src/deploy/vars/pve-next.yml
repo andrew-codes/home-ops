@@ -31,8 +31,14 @@ backup_notify_email: notify@smith-simms.family
 backup_notify_target: backup-failures-mail
 backup_notify_matcher: backup-failures
 
-# Where VictoriaMetrics (InfluxDB write) is published on the Kubernetes node.
+# Where VictoriaLogs (syslog) and VictoriaMetrics (InfluxDB write) are published
+# on the Kubernetes node.
+observability_syslog_port: 30514
 observability_influx_port: 30080
 observability_metric_server_id: victoriametrics
 observability_influx_organization: proxmox
 observability_influx_bucket: proxmox
+
+# LVM-thin pool that backs the containers; tasks/trim.yml checks it passes
+# discards down, and skips the check when the pool does not exist.
+pve_trim_thin_pool: pve/data

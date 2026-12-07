@@ -1054,11 +1054,16 @@
             "selected": false,
             "text": "pve",
             "value": "pve"
+          },
+          {
+            "selected": false,
+            "text": "pve-next",
+            "value": "pve-next"
           }
         ],
         "hide": 0,
         "skipUrlSync": false,
-        "query": "k8s-node,truenas,pbs,tailscale,pihole-1,pihole-2,pihole1,pihole2,localhost,grafana,pve"
+        "query": "k8s-node,truenas,pbs,tailscale,pihole-1,pihole-2,pihole1,pihole2,localhost,grafana,pve,pve-next"
       },
       {
         "name": "app",
