@@ -103,7 +103,9 @@ does not create the dataset, the share or an SMB user, so their names come from 
 `isos`.
 
 `pvesm status --storage nas-iso` is checked first; `pvesm add cifs` runs only if it is
-absent, `pvesm set` reconciles settings if it is already there. The password is an
+absent. If it is already there, `pvesm set` reconciles only the settings Proxmox lets
+change (username, password, content). The server and share cannot be changed in place,
+so the play fails with the `pvesm remove` command to run if they differ. The password is an
 argument of one `pvesm` command on the host, and every task that carries it has
 `no_log: true`.
 
@@ -118,7 +120,8 @@ PBS does not.
 Registers a PBS storage entry (id `pbs-nas`) against the PBS that runs as a VM on
 TrueNAS (`pbs/ip`), datastore `main`, authenticating as the `pbs/backup-username`
 account. Same check-then-add-or-reconcile idempotency as the ISO storage: an existing
-entry is updated in place with `pvesm set`, never duplicated.
+entry is updated with `pvesm set` (username, password, fingerprint), never duplicated.
+A different server or datastore fails the play, because those need `pvesm remove` first.
 
 > [!IMPORTANT]
 > The **TLS fingerprint** must be in 1Password first - see
@@ -129,7 +132,7 @@ entry is updated in place with `pvesm set`, never duplicated.
 The PBS certificate is self-signed, so Proxmox needs its fingerprint. The playbook reads it
 from the `fingerprint` field of the `pbs` 1Password item (`pbs/fingerprint`) and passes it
 as `--fingerprint`. The play fails before touching the storage if the storage is being
-created or repointed to a different server and that field is empty.
+created and that field is empty.
 
 Get the value on the PBS itself:
 
