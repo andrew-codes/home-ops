@@ -81,7 +81,8 @@ job's `21:00` is in this time zone.
 The root password is used once, to create the account every later run uses:
 
 - Installs `sudo` if it is missing (a fresh install does not always have it).
-- Creates the admin user (`pve_admin_user`, `andrew`) with a locked password.
+- Creates the admin user `andrew` (`pve_admin_user` in `vars/pve-next.yml`) with a locked password.
+  This is the login name every later run uses (`ssh andrew@<host>`); `deploy` is only the nx target.
 - Gives it passwordless sudo through `/etc/sudoers.d/90-andrew`, checked with
   `visudo -cf` before it is installed. Passwordless, because the account has no password
   to ask for.
@@ -347,7 +348,14 @@ DHCP. The task sets the DNS servers to `1.1.1.1` and `8.8.8.8` (search domain
   and the warning is tolerated. Drop it from
   [`templates/interfaces.j2`](src/deploy/templates/interfaces.j2) once a host shows the bridge
   behaves the same without it.
-- Applied with `ifreload --all`, not a reboot, and only when the templated file changed.
+- Applied with `ifreload --all`, not a reboot, and only when the templated file changed. The play
+  then waits for SSH to answer again ([`tasks/wait-for-ssh.yml`](src/deploy/tasks/wait-for-ssh.yml)),
+  probing the address the play connected to (`pve-next/host`, or its `ansible_host`). The wait runs
+  on your machine, so the host is named explicitly; `ansible_host` inside a task delegated to
+  localhost is localhost's own. The address is not guessed: if DHCP gave the host a new one, the
+  play stops after 60 seconds saying so. The reload is already applied then. Find the address
+  with `ip -br addr show vmbr0` on the console, put it in `pve-next/host`, and run `deploy` again.
+  A DHCP reservation on the router avoids it.
 - **`/etc/hosts` and `/etc/resolv.conf`** are written by
   [`files/pve-host-network.py`](src/deploy/files/pve-host-network.py), installed in
   `/usr/local/lib/pve-host-network/`. It reads the bridge's current address, points the
@@ -389,7 +397,8 @@ Sends a Proxmox host's logs and metrics to the cluster, so nothing is typed into
 `nx run pve:deploy` does **not** run these for pve-next: they need the Kubernetes node
 (`k8s/ip`), which is not there until k8s-main is restored, and the log check fails the play
 while it is missing. Run `nx run pve:deploy-observability` after k8s-main is up. It targets
-pve-next (`pve-next/host`) and logs in as the admin user `deploy` created, with the
+pve-next (`pve-next/host`) and logs in as the admin user `andrew` (`pve_admin_user` in
+[`vars/pve-next.yml`](src/deploy/vars/pve-next.yml)), which the `deploy` target creates, with the
 operator's SSH key and sudo. The metric server step alone is
 [`deploy-metrics`](#11-metrics-metricsyml).
 The destination is the Kubernetes node (`k8s/ip`) on the NodePorts the `logs` and `metrics`
@@ -487,7 +496,7 @@ when `deploy` runs.
 - Before it saves anything it checks `http://<k8s/ip>:30080/health` from pve-next, so it
   stops with a clear message while k8s-main is not up, instead of saving a metric server
   that sends nothing.
-- It connects as the admin user `deploy` created, with the operator's SSH key and sudo,
+- It connects as the admin user `andrew` (`pve_admin_user`), which the `deploy` target creates, with the operator's SSH key and sudo,
   so it handles no secret. Run `deploy` first.
 - The ports, server id, organization and bucket are in
   [`vars/pve-next.yml`](src/deploy/vars/pve-next.yml).
@@ -626,8 +635,9 @@ OP_VAULT=home-ops nx run pve:deploy-metrics    # once k8s-main is restored and r
 > iterating on the playbook.
 
 `deploy` needs `sshpass` on the machine that runs it, for the one password login. It is
-re-runnable: after the first run the admin user exists, and a re-run still connects as root
-with the password. `deploy-metrics` connects as the admin user with your SSH key.
+re-runnable: after the first run the admin user `andrew` exists, and a re-run still connects as root
+with the password. `deploy-metrics` and `deploy-observability` connect as `andrew` with your SSH key
+(`ssh andrew@<pve-next/host>`). `deploy` is the name of the nx target, not a login.
 
 ### Status: not yet applied
 
@@ -642,7 +652,7 @@ was written. What was run:
 | Syntax of all four playbooks                                                                          | `nx run pve:lint`                                                                                                                                                                                                             |
 
 **Not run, and still to check on the host:** a login with the root password through
-`sshpass`; the key login as the admin user with sudo that `deploy-observability` and
+`sshpass`; the key login as the admin user `andrew` with sudo that `deploy-observability` and
 `deploy-metrics` use; `apt update` against the real `pve-no-subscription` repository on PVE's own
 sources; `pveum`/`pvesh` calls for notifications and the backup job on PVE 9.3 (the
 argument names follow the 9.3 documentation); the network task's `ifreload` and `post-up`
@@ -658,8 +668,8 @@ supervised actions with console access available as a fallback per
 | `test`                       | Python unit tests (`python3 -m unittest`): the NVMe health and trim scripts, the playbook filters, `pve-host-network.py`, and the task files run against stand-in commands (needs `ansible-playbook`); then the `pve` alert rules with `vmalert-tool` in docker. No host contact. |
 | `lint`                       | `ansible-playbook --syntax-check` against all four playbooks - no host contact, safe to run anytime.                                                                                                                                                                              |
 | `deploy`                     | Runs the full playbook against pve-next over SSH, as root with the password from 1Password. Not from an agent session - see [AGENTS.md](AGENTS.md).                                                                                                                               |
-| `deploy-metrics`             | Points pve-next's metric server at VictoriaMetrics on k8s-main, as the admin user with your SSH key. Run it after k8s-main is up.                                                                                                                                                 |
-| `deploy-observability`       | Runs only the [observability](#10-observability-tasksobservabilityyml) tasks against pve-next, as the admin user with your SSH key. Run it after k8s-main is up. Not from an agent session.                                                                                       |
+| `deploy-metrics`             | Points pve-next's metric server at VictoriaMetrics on k8s-main, as the admin user `andrew` with your SSH key. Run it after k8s-main is up.                                                                                                                                        |
+| `deploy-observability`       | Runs only the [observability](#10-observability-tasksobservabilityyml) tasks against pve-next, as the admin user `andrew` with your SSH key. Run it after k8s-main is up. Not from an agent session.                                                                              |
 | `deploy-guest-observability` | Runs only the log forwarding against the [Proxmox guests](#proxmox-guests) this repo manages. Not from an agent session.                                                                                                                                                          |
 
 `deploy` is deliberately excluded from `yarn deploy/all` in the root `package.json`,

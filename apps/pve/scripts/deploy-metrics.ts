@@ -7,7 +7,8 @@ import path from "path"
 /**
  * Points pve-next's Proxmox metric server at the VictoriaMetrics on the k8s-main
  * VM. Run it after k8s-main has been restored onto pve-next and `deploy` has created
- * the admin user. It logs in with the operator's SSH key, not a password, so it
+ * the admin user `andrew` (`pve_admin_user` in vars/pve-next.yml). It logs in as that
+ * user with the operator's SSH key, not a password, so it
  * handles no secret.
  */
 const run = async (

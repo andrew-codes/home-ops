@@ -2,7 +2,8 @@
 # Sends pve-next's logs and metrics to the cluster: rsyslog to VictoriaLogs, the
 # NVMe health and trim timers, and the metric server. Run it once k8s-main is
 # restored onto pve-next, because the log check needs the Kubernetes node to answer.
-# It connects as the admin user that index.yml created, with the operator's SSH key.
+# It connects as the admin user pve_admin_user (andrew, in vars/pve-next.yml) that
+# index.yml created, with the operator's SSH key.
 # See scripts/deploy-observability.ts. metrics.yml runs the metric server step alone.
 - name: Send pve-next logs and metrics to the cluster
   hosts: all

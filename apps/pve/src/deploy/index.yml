@@ -2,7 +2,7 @@
 # Sets up pve-next, the Proxmox VE 9.3 host that replaces the old host. It connects
 # as root with the root password, which scripts/deploy.ts reads from 1Password at
 # run time and hands to ansible-playbook in a private file, never on the command
-# line. Every later run uses the admin user this play creates, with the operator's
+# line. Every later run uses the admin user this play creates (pve_admin_user, andrew), with the operator's
 # SSH key. See README.md.
 - name: Provision pve-next, the Proxmox VE 9.3 host
   hosts: all

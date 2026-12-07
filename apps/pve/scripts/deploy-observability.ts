@@ -8,7 +8,8 @@ import path from "path"
  * Sends logs and metrics from pve-next to the cluster, without running the
  * host-specific steps of `deploy` (network, storage, GPU, NUT). Run it after the
  * k8s-main VM is restored onto pve-next: the log forwarding check needs the
- * Kubernetes node to answer. It logs in as the admin user `deploy` created, with
+ * Kubernetes node to answer. It logs in as the admin user `andrew` (`pve_admin_user` in
+ * vars/pve-next.yml), which the `deploy` target creates, with
  * the operator's SSH key, so it handles no secret.
  */
 const run = async (
