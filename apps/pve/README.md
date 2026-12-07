@@ -134,9 +134,17 @@ PBS does not.
 
 Registers a PBS storage entry (id `pbs-nas`) against the PBS that runs as a VM on
 TrueNAS (`pbs/ip`), datastore `main`, authenticating as the `pbs/backup-username`
-account. Same check-then-add-or-reconcile idempotency as the ISO storage: an existing
+account in the PBS realm: `resources/pbs` creates the user as `<name>@pbs`, and the secret
+holds the bare name, which stays bare. This task sends `<name>@pbs` to `pvesm` and adds the
+realm only when the value has no `@` already. Same check-then-add-or-reconcile idempotency as the ISO storage: an existing
 entry is updated with `pvesm set` (username, password, fingerprint), never duplicated.
 A different server or datastore fails the play, because those need `pvesm remove` first.
+
+When `pvesm` fails, `no_log` hides the command, so the play reads its exit code and error text,
+hides the password and the user id in them, and stops with the `pvesm` message and a list of
+causes: the PBS not answering on port 8007, a fingerprint that does not match
+`proxmox-backup-manager cert info`, a user that does not exist in the `pbs` realm or has no
+access to the datastore, or a password that differs between 1Password and the PBS.
 
 > [!IMPORTANT]
 > The **TLS fingerprint** must be in 1Password first - see

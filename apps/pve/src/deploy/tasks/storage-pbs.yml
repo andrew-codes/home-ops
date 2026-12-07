@@ -2,7 +2,16 @@
 # Storage connection to the Proxmox Backup Server that runs as a VM on TrueNAS.
 # The server, datastore user and TLS fingerprint come from 1Password (the pbs
 # item, owned by resources/pbs). The password never reaches a log: every task
-# that carries it has no_log.
+# that carries it has no_log, and a failure of pvesm shows its error with the
+# credentials hidden.
+#
+# resources/pbs creates the backup user as "<pbs/backup-username>@pbs", and the
+# secret holds the bare name. Proxmox needs the realm, so it is added here, unless
+# the value already has one.
+- name: Build the PBS user id with its realm
+  ansible.builtin.set_fact:
+    pbs_userid: "{{ pbs_username if '@' in pbs_username else pbs_username ~ '@pbs' }}"
+
 - name: Check whether the PBS storage is already registered
   ansible.builtin.command:
     argv: [pvesm, status, --storage, "{{ pbs_storage_id }}"]
@@ -45,22 +54,71 @@
       {{ ['pvesm', 'add', 'pbs', pbs_storage_id,
           '--server', pbs_host,
           '--datastore', pbs_datastore,
-          '--username', pbs_username,
+          '--username', pbs_userid,
           '--password', pbs_password]
          + (['--fingerprint', pbs_fingerprint] if pbs_fingerprint | default('') | length > 0 else []) }}
   when: pbs_status.rc != 0
+  register: pbs_add
+  failed_when: false
+  changed_when: pbs_add.rc == 0
   no_log: true
+
+- name: Hide the credentials in the pvesm add error
+  ansible.builtin.set_fact:
+    pbs_error: >-
+      {{ (pbs_add.stderr ~ ' ' ~ pbs_add.stdout)
+         | redact([pbs_password], [pbs_userid, pbs_username]) }}
+  when:
+    - pbs_add is not skipped
+    - pbs_add.rc != 0
+  no_log: true
+
+- name: Stop with a safe message when pvesm cannot add the PBS storage
+  ansible.builtin.fail:
+    msg: >-
+      pvesm add pbs {{ pbs_storage_id }} failed (exit code {{ pbs_add.rc }}).
+      pvesm said: {{ pbs_error }}
+      Check, in this order: that the PBS answers on port 8007 from this host; that the
+      TLS fingerprint in pbs/fingerprint matches `proxmox-backup-manager cert info`;
+      that the user exists on the PBS in the realm pbs (the user id sent is the
+      pbs/backup-username value with "@pbs" added when it has no realm) and has access
+      to the datastore "{{ pbs_datastore }}"; and that the password reads the same in
+      1Password and on the PBS.
+  when:
+    - pbs_add is not skipped
+    - pbs_add.rc != 0
 
 - name: Reconcile the PBS storage settings if it already exists
   ansible.builtin.command:
     argv: >-
       {{ ['pvesm', 'set', pbs_storage_id,
-          '--username', pbs_username,
+          '--username', pbs_userid,
           '--password', pbs_password]
          + (['--fingerprint', pbs_fingerprint] if pbs_fingerprint | default('') | length > 0 else []) }}
   when: pbs_status.rc == 0
-  no_log: true
+  register: pbs_set
+  failed_when: false
   changed_when: false
+  no_log: true
+
+- name: Hide the credentials in the pvesm set error
+  ansible.builtin.set_fact:
+    pbs_set_error: >-
+      {{ (pbs_set.stderr ~ ' ' ~ pbs_set.stdout)
+         | redact([pbs_password], [pbs_userid, pbs_username]) }}
+  when:
+    - pbs_set is not skipped
+    - pbs_set.rc != 0
+  no_log: true
+
+- name: Stop with a safe message when pvesm cannot update the PBS storage
+  ansible.builtin.fail:
+    msg: >-
+      pvesm set {{ pbs_storage_id }} failed (exit code {{ pbs_set.rc }}).
+      pvesm said: {{ pbs_set_error }}
+  when:
+    - pbs_set is not skipped
+    - pbs_set.rc != 0
 
 - name: Report the PBS storage state
   ansible.builtin.debug:

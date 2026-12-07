@@ -135,7 +135,8 @@ class PlaybookTaskTests(unittest.TestCase):
 
     pbs_vars = {
         "pbs_host": "pbs.example",
-        "pbs_username": "backup@pbs",
+        # The secret holds the bare name; resources/pbs creates the user as <name>@pbs.
+        "pbs_username": "backup",
         "pbs_password": SECRET,
         "pbs_fingerprint": "AA:BB",
     }
@@ -156,6 +157,36 @@ class PlaybookTaskTests(unittest.TestCase):
             ],
         )
         self.assertNotIn(SECRET, result.stdout + result.stderr)
+
+    def test_pbs_user_that_already_has_a_realm_is_sent_as_it_is(self):
+        self.answer("pvesm status", rc=255)
+        result = self.run_tasks("storage-pbs.yml", {**self.pbs_vars, "pbs_username": "backup@pam"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        (add,) = self.writes()
+        self.assertEqual(add[add.index("--username") + 1], "backup@pam")
+
+    def test_pbs_user_without_a_realm_is_updated_with_the_pbs_realm_too(self):
+        self.answer("pvesm status", "Name Type Status\npbs-nas pbs active\n")
+        self.answer("pvesh get", json.dumps({"server": "pbs.example", "datastore": "main"}))
+        result = self.run_tasks("storage-pbs.yml", self.pbs_vars)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        (update,) = self.writes()
+        self.assertEqual(update[update.index("--username") + 1], "backup@pbs")
+
+    def test_a_failed_pbs_storage_add_shows_the_pvesm_error_without_the_credentials(self):
+        self.answer("pvesm status", rc=255)
+        self.answer(
+            "pvesm add",
+            rc=255,
+            stderr=f"unable to authenticate backup@pbs with {SECRET}: authentication failed",
+        )
+        result = self.run_tasks("storage-pbs.yml", self.pbs_vars)
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("authentication failed", output)
+        self.assertIn("exit code 255", output)
+        self.assertNotIn(SECRET, output)
+        self.assertNotIn("backup@pbs with", output)  # the user id is hidden too
 
     def test_pbs_storage_already_there_is_reconciled_without_a_change(self):
         self.answer("pvesm status", "Name Type Status\npbs-nas pbs active\n")
