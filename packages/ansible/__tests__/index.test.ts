@@ -1,5 +1,7 @@
 import { describe, expect, test } from "@jest/globals"
-import { buildPlaybookCommand } from "../src/index"
+import { readFile, stat } from "node:fs/promises"
+import { dirname } from "node:path"
+import { buildPlaybookCommand, writeSecretVarsFile } from "../src/index"
 
 describe("buildPlaybookCommand", () => {
   test("pins the python interpreter when no vars are given", () => {
@@ -36,5 +38,42 @@ describe("buildPlaybookCommand", () => {
     expect(buildPlaybookCommand("play.yml", ["a"], {}, "/k")).toContain(
       "--private-key /k",
     )
+  })
+})
+
+describe("secret variables", () => {
+  test("loads them from a file, so the values stay off the command line", () => {
+    const command = buildPlaybookCommand(
+      "play.yml",
+      ["a"],
+      { ssh_public_key: "ssh-ed25519 AAAA" },
+      undefined,
+      "/tmp/ansible-secrets-x/secret-vars.json",
+    )
+
+    expect(command).toContain(
+      `--extra-vars '@/tmp/ansible-secrets-x/secret-vars.json'`,
+    )
+    expect(command).not.toContain("ansible_password")
+  })
+
+  test("adds no secrets argument when there is no secrets file", () => {
+    expect(buildPlaybookCommand("play.yml", ["a"])).not.toContain("@")
+  })
+
+  test("writes the file readable by its owner only and removes it afterwards", async () => {
+    const secret = `pa'ss"word $(touch /tmp/pwned)`
+    const { path, cleanup } = await writeSecretVarsFile({
+      ansible_password: secret,
+    })
+
+    expect(JSON.parse(await readFile(path, "utf8"))).toEqual({
+      ansible_password: secret,
+    })
+    expect((await stat(path)).mode & 0o777).toBe(0o600)
+    expect((await stat(dirname(path))).mode & 0o777).toBe(0o700)
+
+    await cleanup()
+    await expect(stat(dirname(path))).rejects.toThrow()
   })
 })
