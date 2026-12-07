@@ -1,0 +1,11 @@
+# A plain HTTP Helm repository served from the master branch of the driver's
+# GitHub repository. It is neither signed nor OCI, and its index changes with any
+# push, so the HelmRelease pins the chart version.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: truenas-csi
+  namespace: default
+spec:
+  interval: 1h
+  url: https://raw.githubusercontent.com/truenas/truenas-csi/master/charts

@@ -92,6 +92,11 @@ const sealedSecretNames = [
   // see tools/nx-secrets-generators/src/generators/secrets-seal.ts.
   "tailscale-operator-oauth/client-id",
   "tailscale-operator-oauth/client-secret",
+  // The API key of the TrueNAS CSI driver's dedicated k8s-csi user, a field on
+  // the truenas item (infrastructure/base/truenas-csi). Sealed into the
+  // truenas-csi namespace as the Secret truenas, see
+  // tools/nx-secrets-generators/src/generators/secrets-seal.ts.
+  "truenas/csi-api-key",
   // The Cloudflare API token cert-manager uses for DNS-01 challenges, scoped to
   // the smith-simms.family zone. Sealed into the cert-manager namespace, see
   // tools/nx-secrets-generators/src/generators/secrets-seal.ts.
@@ -193,6 +198,7 @@ const secretNames = [
   "alertmanager-receivers/jira-api-token",
   "tailscale-operator-oauth/client-id",
   "tailscale-operator-oauth/client-secret",
+  "truenas/csi-api-key",
   "cloudflare-dns/api-token",
   // The owner token for the couch-colors vote collector's /results endpoint
   // (deployments/production/couch-colors). Sealed into the default namespace.
