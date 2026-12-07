@@ -120,14 +120,9 @@
   when: interfaces_file.changed
   changed_when: true
 
-- name: Wait for SSH to answer again after the reload
-  ansible.builtin.wait_for:
-    host: "{{ ansible_host | default(inventory_hostname) }}"
-    port: 22
-    timeout: 60
+- name: Wait for pve-next to answer SSH again after the reload
+  ansible.builtin.import_tasks: wait-for-ssh.yml
   when: interfaces_file.changed
-  delegate_to: localhost
-  become: false
 
 # Runs the same helper the post-up line runs, so the first run does not wait for
 # the next ifup. It rewrites /etc/hosts and /etc/resolv.conf from the bridge's

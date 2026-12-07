@@ -1,0 +1,36 @@
+---
+# Waits, from the machine running the play, until pve-next answers SSH again after
+# the network reload. The wait runs on localhost, because the host itself cannot
+# watch its own port from outside, so the host to probe must be named explicitly.
+# Under `delegate_to: localhost`, `ansible_host` is the variable of localhost (the
+# delegate), not of pve-next, so it falls back to "localhost" and the wait probes the
+# operator's own port 22. The host's own variables are read from hostvars instead.
+#
+# The address is not guessed: it is the one the play connected to. If DHCP hands
+# pve-next another address after the reload, nothing at the old address answers, and
+# the play stops with a message that says what to do. The network change itself is
+# applied by then.
+- name: Work out the address to probe, as the play connected to it
+  ansible.builtin.set_fact:
+    pve_ssh_wait_host: "{{ hostvars[inventory_hostname]['ansible_host'] | default(inventory_hostname) }}"
+
+- name: Wait for SSH to answer again after the reload
+  ansible.builtin.wait_for:
+    host: "{{ pve_ssh_wait_host }}"
+    port: "{{ pve_ssh_port | default(22) }}"
+    timeout: "{{ pve_ssh_wait_timeout | default(60) }}"
+  delegate_to: localhost
+  become: false
+  register: pve_ssh_wait
+  ignore_errors: true
+
+- name: Stop with a message when the host does not answer at the same address
+  ansible.builtin.fail:
+    msg: >-
+      Nothing answered SSH at {{ pve_ssh_wait_host }}:{{ pve_ssh_port | default(22) }}
+      within {{ pve_ssh_wait_timeout | default(60) }} seconds after the network reload.
+      The reload was applied. If DHCP gave pve-next a different address, find it on
+      the console (`ip -br addr show vmbr0`) or the router, put it in the pve-next/host
+      1Password field, and run the deploy again. A DHCP reservation on the router keeps
+      the address from changing.
+  when: pve_ssh_wait is failed

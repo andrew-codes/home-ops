@@ -18,6 +18,7 @@ import os
 import pathlib
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -92,10 +93,20 @@ class PlaybookTaskTests(unittest.TestCase):
         """Calls that change something (create, set, add), not reads."""
         return [c for c in self.calls() if c[1] in ("create", "set", "add")]
 
-    def run_tasks(self, task_file, variables=None):
+    def run_tasks(self, task_file, variables=None, inventory=None):
+        """Run a task file on localhost, or on the hosts of `inventory` (INI lines).
+
+        A host from `inventory` runs its tasks locally (ansible_connection=local) but
+        keeps its own name and variables, like pve-next does in the real play.
+        """
         playbook = self.root / "play.yml"
+        inventory_args = ["-i", "localhost,"]
+        if inventory:
+            inventory_file = self.root / "inventory.ini"
+            inventory_file.write_text("\n".join(f"{line} ansible_connection=local" for line in inventory) + "\n")
+            inventory_args = ["-i", str(inventory_file)]
         playbook.write_text(
-            "- hosts: localhost\n"
+            f"- hosts: {'all' if inventory else 'localhost'}\n"
             "  connection: local\n"
             "  gather_facts: no\n"
             f"  vars_files: ['{DEPLOY / 'vars' / 'pve-next.yml'}']\n"
@@ -110,7 +121,7 @@ class PlaybookTaskTests(unittest.TestCase):
         if self.calls_file.exists():
             self.calls_file.unlink()
         return subprocess.run(
-            [ANSIBLE, "-i", "localhost,", "-e", f"@{extra}", str(playbook)],
+            [ANSIBLE, *inventory_args, "-e", f"@{extra}", str(playbook)],
             env=self.env,
             capture_output=True,
             text=True,
@@ -308,6 +319,55 @@ class PlaybookTaskTests(unittest.TestCase):
         self.answer("ifreload", rc=0)
         result = self.run_tasks("interfaces-syntax-check.yml")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    # wait-for-ssh.yml (used by network.yml)
+
+    def listen_on_localhost(self):
+        listener = socket.socket()
+        self.addCleanup(listener.close)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(5)
+        return listener.getsockname()[1]
+
+    def test_the_ssh_wait_probes_the_host_it_connected_to_not_localhost(self):
+        # Something listens on localhost. A wait that probed the operator's own
+        # machine, as the delegated task once did, would pass here. The play host is
+        # 192.0.2.1 (an unroutable test address), so the right wait must time out.
+        port = self.listen_on_localhost()
+        result = self.run_tasks(
+            "wait-for-ssh.yml",
+            {"pve_ssh_port": port, "pve_ssh_wait_timeout": 2},
+            inventory=["192.0.2.1"],
+        )
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn(f"192.0.2.1:{port}", output)
+        self.assertIn("DHCP gave pve-next a different address", output)
+
+    def test_the_ssh_wait_passes_when_the_host_answers(self):
+        port = self.listen_on_localhost()
+        result = self.run_tasks(
+            "wait-for-ssh.yml",
+            {"pve_ssh_port": port, "pve_ssh_wait_timeout": 5},
+            inventory=["127.0.0.1"],
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_the_ssh_wait_uses_the_ansible_host_of_the_play_host(self):
+        port = self.listen_on_localhost()
+        answers = self.run_tasks(
+            "wait-for-ssh.yml",
+            {"pve_ssh_port": port, "pve_ssh_wait_timeout": 5},
+            inventory=["pve-test ansible_host=127.0.0.1"],
+        )
+        self.assertEqual(answers.returncode, 0, answers.stdout + answers.stderr)
+        wrong = self.run_tasks(
+            "wait-for-ssh.yml",
+            {"pve_ssh_port": port, "pve_ssh_wait_timeout": 2},
+            inventory=["pve-test ansible_host=192.0.2.1"],
+        )
+        self.assertNotEqual(wrong.returncode, 0)
+        self.assertIn(f"192.0.2.1:{port}", wrong.stdout + wrong.stderr)
 
     # backup-job.yml
 
