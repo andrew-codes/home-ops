@@ -332,10 +332,21 @@ DHCP. The task sets the DNS servers to `1.1.1.1` and `8.8.8.8` (search domain
 - `/etc/network/interfaces` is backed up to `/etc/network/interfaces.pre-pve-automation.bak`
   **once**, before the first change - re-running never overwrites that backup. The file
   from just before each run is kept as `interfaces.previous-run`.
-- The new file is templated, then checked with `ifreload --all --syntax-check`. If the
-  check fails, the previous file is put back and the play stops before anything is
-  reloaded. (The old `ifup --syntax-check` validation passed a temporary file where
-  `ifupdown2` expects an interface name.)
+- The new file is templated, then checked with `ifreload --all --syntax-check`
+  ([`tasks/interfaces-syntax-check.yml`](src/deploy/tasks/interfaces-syntax-check.yml)).
+  ifupdown2 exits 1 for a warning as well as an error, and the stock Proxmox installer file
+  carries `bridge-fd 0`, which it warns about (`warning: vmbr0: bridge-fd: value of out range
+"0": valid attribute range: 2-255`). So a nonzero exit counts as passed only when every
+  non-empty line of stderr starts with `warning:` and stdout has no error text; the warning is
+  printed and the play goes on. Any other output, or a nonzero exit with no output, fails the
+  check: the previous file is put back and the play stops before anything is reloaded. (The
+  old `ifup --syntax-check` validation passed a temporary file where `ifupdown2` expects an
+  interface name.)
+- The template keeps `bridge-fd 0`, as the installer writes it. With `bridge-stp off` the
+  forward delay should not matter, but that was not confirmed on this host, so the line stays
+  and the warning is tolerated. Drop it from
+  [`templates/interfaces.j2`](src/deploy/templates/interfaces.j2) once a host shows the bridge
+  behaves the same without it.
 - Applied with `ifreload --all`, not a reboot, and only when the templated file changed.
 - **`/etc/hosts` and `/etc/resolv.conf`** are written by
   [`files/pve-host-network.py`](src/deploy/files/pve-host-network.py), installed in

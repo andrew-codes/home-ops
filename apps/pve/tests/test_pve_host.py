@@ -162,6 +162,7 @@ class NvidiaPciIdsTests(unittest.TestCase):
             "pve_boot_loader",
             "nvidia_pci_ids",
             "redact",
+            "ifreload_check_passed",
         ):
             self.assertIn(name, filters)
 
@@ -199,6 +200,33 @@ class RedactTests(unittest.TestCase):
 
     def test_does_not_change_text_without_secrets(self):
         self.assertEqual(pve_host.redact("mount error(13): Permission denied", ["zzz"], ["nobody"]), "mount error(13): Permission denied")
+
+
+class IfreloadCheckTests(unittest.TestCase):
+    # The line a stock Proxmox VE install produces, as reported from a real host.
+    WARNING = 'warning: vmbr0: bridge-fd: value of out range "0": valid attribute range: 2-255'
+
+    def test_a_clean_check_passes(self):
+        self.assertTrue(pve_host.ifreload_check_passed(0, "", ""))
+
+    def test_warning_only_stderr_with_exit_1_passes(self):
+        self.assertTrue(pve_host.ifreload_check_passed(1, "", self.WARNING + "\n"))
+
+    def test_several_warnings_pass(self):
+        self.assertTrue(pve_host.ifreload_check_passed(1, "", self.WARNING + "\n\nwarning: nic0: something\n"))
+
+    def test_an_error_line_on_stderr_fails_even_beside_a_warning(self):
+        self.assertFalse(pve_host.ifreload_check_passed(1, "", self.WARNING + "\nerror: /etc/network/interfaces: line 9: unknown attribute\n"))
+
+    def test_an_error_on_stdout_fails_even_with_warning_only_stderr(self):
+        self.assertFalse(pve_host.ifreload_check_passed(1, "error: vmbr0: bad config\n", self.WARNING))
+
+    def test_a_failure_with_no_output_fails(self):
+        self.assertFalse(pve_host.ifreload_check_passed(1, "", ""))
+        self.assertFalse(pve_host.ifreload_check_passed(2, "", "\n  \n"))
+
+    def test_text_that_only_mentions_warning_later_in_a_line_fails(self):
+        self.assertFalse(pve_host.ifreload_check_passed(1, "", "fatal: not parsed, warning: x"))
 
 
 if __name__ == "__main__":

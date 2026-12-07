@@ -151,6 +151,24 @@ def redact(text, secrets=(), names=()):
     return out
 
 
+def ifreload_check_passed(rc, stdout, stderr):
+    """True when `ifreload --all --syntax-check` found nothing wrong.
+
+    ifupdown2 exits 1 for a warning too. The stock Proxmox VE installer writes
+    `bridge-fd 0`, which it reports as `warning: vmbr0: bridge-fd: value of out
+    range "0": valid attribute range: 2-255`, so a normal host fails the check on a
+    warning alone. A nonzero exit counts as passed only when stderr holds at least
+    one line and every non-empty line starts with "warning:", and stdout has no
+    error text. Anything else, including a nonzero exit with no output at all, fails.
+    """
+    if int(rc) == 0:
+        return True
+    if re.search(r"\berror\b", stdout or "", re.IGNORECASE):
+        return False
+    lines = [line.strip() for line in (stderr or "").splitlines() if line.strip()]
+    return bool(lines) and all(line.startswith("warning:") for line in lines)
+
+
 class FilterModule:
     def filters(self):
         return {
@@ -161,4 +179,5 @@ class FilterModule:
             "pve_boot_loader": pve_boot_loader,
             "nvidia_pci_ids": nvidia_pci_ids,
             "redact": redact,
+            "ifreload_check_passed": ifreload_check_passed,
         }

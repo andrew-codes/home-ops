@@ -84,9 +84,8 @@
         mode: "0644"
       register: interfaces_file
 
-    - name: Check the interfaces file with ifupdown2's parser
-      ansible.builtin.command: ifreload --all --syntax-check
-      changed_when: false
+    - name: Check the interfaces file with ifupdown2's parser (warnings do not fail it)
+      ansible.builtin.import_tasks: interfaces-syntax-check.yml
   rescue:
     - name: Put the previous /etc/network/interfaces back
       ansible.builtin.copy:

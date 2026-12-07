@@ -60,7 +60,7 @@ class PlaybookTaskTests(unittest.TestCase):
         self.root = pathlib.Path(self.dir.name)
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
-        for command in ("pveversion", "pvesh", "pvesm"):
+        for command in ("pveversion", "pvesh", "pvesm", "ifreload"):
             stub = bin_dir / command
             stub.write_text(STUB)
             stub.chmod(0o755)
@@ -287,6 +287,27 @@ class PlaybookTaskTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("update failed for ***", output)
         self.assertNotIn(SECRET, output)
+
+    # interfaces-syntax-check.yml (used by network.yml)
+
+    WARNING = 'warning: vmbr0: bridge-fd: value of out range "0": valid attribute range: 2-255'
+
+    def test_an_ifupdown2_warning_does_not_fail_the_interfaces_check(self):
+        self.answer("ifreload", rc=1, stderr=self.WARNING + "\n")
+        result = self.run_tasks("interfaces-syntax-check.yml")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("bridge-fd", result.stdout)  # the warning is still shown
+
+    def test_an_ifupdown2_error_fails_the_interfaces_check_with_its_message(self):
+        self.answer("ifreload", rc=1, stderr=self.WARNING + "\nerror: /etc/network/interfaces: line 9: unknown attribute foo\n")
+        result = self.run_tasks("interfaces-syntax-check.yml")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unknown attribute foo", result.stdout + result.stderr)
+
+    def test_a_clean_interfaces_check_passes(self):
+        self.answer("ifreload", rc=0)
+        result = self.run_tasks("interfaces-syntax-check.yml")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     # backup-job.yml
 

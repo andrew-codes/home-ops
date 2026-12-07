@@ -1,0 +1,25 @@
+---
+# Checks /etc/network/interfaces with ifupdown2's own parser. ifreload exits 1 for a
+# warning as well as for an error, and the stock Proxmox VE installer file carries
+# `bridge-fd 0`, which it warns about, so the exit code alone cannot be the verdict.
+# The `ifreload_check_passed` filter accepts a warning-only result and nothing else.
+# Used inside the rescue block of network.yml: failing here puts the previous file back.
+- name: Check the interfaces file with ifupdown2's parser
+  ansible.builtin.command: ifreload --all --syntax-check
+  register: interfaces_syntax_check
+  failed_when: false
+  changed_when: false
+
+- name: Report the warnings ifupdown2 printed
+  ansible.builtin.debug:
+    msg: "ifupdown2 warned but found no error: {{ interfaces_syntax_check.stderr | trim }}"
+  when:
+    - interfaces_syntax_check.rc != 0
+    - interfaces_syntax_check.rc | ifreload_check_passed(interfaces_syntax_check.stdout, interfaces_syntax_check.stderr)
+
+- name: Fail when ifupdown2 reports more than warnings
+  ansible.builtin.fail:
+    msg: >-
+      ifreload --all --syntax-check exited {{ interfaces_syntax_check.rc }}:
+      {{ (interfaces_syntax_check.stderr ~ ' ' ~ interfaces_syntax_check.stdout) | redact }}
+  when: not (interfaces_syntax_check.rc | ifreload_check_passed(interfaces_syntax_check.stdout, interfaces_syntax_check.stderr))
