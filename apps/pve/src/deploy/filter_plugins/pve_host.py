@@ -5,7 +5,9 @@ The decisions that are easy to get wrong live here, as plain functions, so
 Ansible loads any module in `filter_plugins/` next to the playbook.
 """
 
+import json
 import re
+import shlex
 
 # The Proxmox VE series this automation is written and tested for.
 PVE_SERIES_PATTERN = re.compile(r"pve-manager/(\d+)\.(\d+)")
@@ -112,6 +114,43 @@ def nvidia_pci_ids(lspci_output):
     return sorted(ids)
 
 
+REDACTION = "***"
+# A command's error text can run long; the first part holds the cause.
+MAX_ERROR_LENGTH = 600
+
+
+def _spellings(secret):
+    """The forms a secret can take inside another program's error text."""
+    forms = {secret, shlex.quote(secret), json.dumps(secret)[1:-1]}
+    return sorted((f for f in forms if f), key=len, reverse=True)
+
+
+def redact(text, secrets=(), names=()):
+    """Return `text` with every secret and account name hidden, cut to a safe length.
+
+    `secrets` (passwords) are replaced wherever they appear, in the raw, shell-quoted
+    and JSON-escaped spellings. `names` (account names, which can be a short common
+    word) are replaced only as whole words, so a user called "pve" does not turn
+    "pvesm" into "***sm". Empty values are ignored. Use it to show a failing
+    command's error without exposing the credentials it was given.
+    """
+    out = text or ""
+    for secret in secrets or ():
+        for form in _spellings(secret or ""):
+            out = out.replace(form, REDACTION)
+    for name in names or ():
+        if name:
+            out = re.sub(
+                r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])",
+                REDACTION,
+                out,
+            )
+    out = " ".join(out.split())
+    if len(out) > MAX_ERROR_LENGTH:
+        out = out[:MAX_ERROR_LENGTH] + "..."
+    return out
+
+
 class FilterModule:
     def filters(self):
         return {
@@ -121,4 +160,5 @@ class FilterModule:
             "iommu_kernel_flag": iommu_kernel_flag,
             "pve_boot_loader": pve_boot_loader,
             "nvidia_pci_ids": nvidia_pci_ids,
+            "redact": redact,
         }

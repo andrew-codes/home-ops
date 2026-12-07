@@ -161,8 +161,44 @@ class NvidiaPciIdsTests(unittest.TestCase):
             "iommu_kernel_flag",
             "pve_boot_loader",
             "nvidia_pci_ids",
+            "redact",
         ):
             self.assertIn(name, filters)
+
+
+class RedactTests(unittest.TestCase):
+    PASSWORD = "s3cret pass'word"
+
+    def test_hides_a_shell_quoted_password(self):
+        import shlex
+        quoted = shlex.quote(self.PASSWORD)
+        self.assertNotEqual(quoted, self.PASSWORD)
+        out = pve_host.redact(f"command: pvesm add --password {quoted}", [self.PASSWORD])
+        self.assertEqual(out, "command: pvesm add --password ***")
+
+    def test_hides_a_json_escaped_password(self):
+        import json
+        password = 'a"b\\c'
+        escaped = json.dumps(password)[1:-1]
+        self.assertNotEqual(escaped, password)
+        out = pve_host.redact('{"password": "' + escaped + '"}', [password])
+        self.assertEqual(out, '{"password": "***"}')
+
+    def test_hides_the_user_name_as_a_whole_word_only(self):
+        out = pve_host.redact("denied for pve on pvesm share", [], ["pve"])
+        self.assertEqual(out, "denied for *** on pvesm share")
+
+    def test_ignores_empty_secrets_and_names(self):
+        self.assertEqual(pve_host.redact("plain text", ["", None], ["", None]), "plain text")
+
+    def test_joins_lines_and_cuts_a_long_message(self):
+        out = pve_host.redact("a\n\n  b\t" + "x" * 1000)
+        self.assertTrue(out.startswith("a b "))
+        self.assertLessEqual(len(out), pve_host.MAX_ERROR_LENGTH + 3)
+        self.assertTrue(out.endswith("..."))
+
+    def test_does_not_change_text_without_secrets(self):
+        self.assertEqual(pve_host.redact("mount error(13): Permission denied", ["zzz"], ["nobody"]), "mount error(13): Permission denied")
 
 
 if __name__ == "__main__":

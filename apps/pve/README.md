@@ -111,6 +111,19 @@ so the play fails with the `pvesm remove` command to run if they differ. The pas
 argument of one `pvesm` command on the host, and every task that carries it has
 `no_log: true`.
 
+**When the add fails.** `no_log` hides the command, so the play reads its exit code and error text
+itself, hides the password (raw, shell-quoted and JSON-escaped) and the user name in them, and
+stops with the `pvesm` message. Work through the causes in this order:
+
+1. The server does not answer on SMB port 445 from pve-next (firewall, wrong `truenas/ip`).
+2. The `share` field is the SMB **share** name on TrueNAS, which is not always the dataset name
+   (`isos`).
+3. The account is refused or cannot read that share (the `username` field, a TrueNAS user
+   without access to the share).
+4. The share needs another SMB version: add `--smbversion 3` (or `2.1`) to the add task.
+5. The password has characters such as quotes, spaces or `$` that differ between 1Password and
+   TrueNAS. The play passes it as one argument, so quoting is not the cause.
+
 The storage keeps the id `nas-iso`, but the old `iso,vztmpl` content is now `iso`
 only. The Pi-hole and Tailscale `provision.tf` files still ask for the container
 template `nas-iso:vztmpl/...`, so a `provision` against pve-next needs `vztmpl` added

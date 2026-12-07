@@ -45,6 +45,7 @@ for length in range(len(argv), -1, -1):
         break
 answer = answer or {{}}
 sys.stdout.write(answer.get("stdout", ""))
+sys.stderr.write(answer.get("stderr", ""))
 sys.exit(answer.get("rc", 0))
 """
 
@@ -79,8 +80,8 @@ class PlaybookTaskTests(unittest.TestCase):
             ANSIBLE_INVENTORY_UNPARSED_WARNING="False",
         )
 
-    def answer(self, command, stdout="", rc=0):
-        self.answers[command] = {"stdout": stdout, "rc": rc}
+    def answer(self, command, stdout="", rc=0, stderr=""):
+        self.answers[command] = {"stdout": stdout, "rc": rc, "stderr": stderr}
 
     def calls(self):
         if not self.calls_file.exists():
@@ -224,6 +225,37 @@ class PlaybookTaskTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("pvesm remove nas-iso", result.stdout)
         self.assertEqual(self.writes(), [])
+
+    def test_a_failed_iso_storage_add_shows_the_pvesm_error_without_the_credentials(self):
+        self.answer("pvesm status", rc=255)
+        # What mount.cifs and pvesm print when the account is refused. The error text
+        # repeats the user name and, in a worse case, the password.
+        self.answer(
+            "pvesm add",
+            rc=255,
+            stderr=f"mount error(13): Permission denied for pve on //truenas.example/isos "
+            f"(password {SECRET}) ; pvesm add cifs failed",
+        )
+        result = self.run_tasks("storage-nas-iso.yml", self.iso_vars)
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("mount error(13): Permission denied", output)
+        self.assertIn("exit code 255", output)
+        self.assertIn("Check, in this order", output)
+        self.assertNotIn(SECRET, output)
+        self.assertNotIn("password s3cret", output)
+        self.assertNotRegex(output, r"\bfor pve on\b")  # the user name is hidden too
+        self.assertIn("pvesm add cifs failed", output)  # the tool's own word "pvesm" survives
+
+    def test_a_failed_iso_storage_update_shows_the_pvesm_error_without_the_credentials(self):
+        self.answer("pvesm status", "Name Type Status\nnas-iso cifs active\n")
+        self.answer("pvesh get", json.dumps({"server": "truenas.example", "share": "isos"}))
+        self.answer("pvesm set", rc=255, stderr=f"update failed for {SECRET}")
+        result = self.run_tasks("storage-nas-iso.yml", self.iso_vars)
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("update failed for ***", output)
+        self.assertNotIn(SECRET, output)
 
     # backup-job.yml
 
