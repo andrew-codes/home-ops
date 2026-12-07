@@ -1,0 +1,38 @@
+---
+# Settings of pve-next that are not secrets and do not change per run. Both
+# playbooks read this file. Secrets and the addresses held in 1Password are
+# passed in by scripts/deploy.ts and scripts/deploy-metrics.ts.
+
+# Proxmox VE series this automation is written for (9.3 or a later 9.x).
+pve_minimum_series: "9.3"
+
+# The non-root account the operator's SSH key is installed for. It has
+# passwordless sudo and is the login of every playbook after the first.
+pve_admin_user: andrew
+
+# The host takes its address from DHCP; only DNS is fixed.
+dns_servers:
+  - 1.1.1.1
+  - 8.8.8.8
+search_domain: smith-simms.family
+
+# TrueNAS SMB share holding the ISO images Proxmox installs from.
+nas_iso_storage_id: nas-iso
+nas_iso_content: iso
+
+# Proxmox Backup Server on TrueNAS.
+pbs_storage_id: pbs-nas
+pbs_datastore: main
+
+# Daily backup of every guest to the PBS storage.
+backup_job_id: daily-pbs
+backup_job_schedule: "21:00"
+backup_notify_email: notify@smith-simms.family
+backup_notify_target: backup-failures-mail
+backup_notify_matcher: backup-failures
+
+# Where VictoriaMetrics (InfluxDB write) is published on the Kubernetes node.
+observability_influx_port: 30080
+observability_metric_server_id: victoriametrics
+observability_influx_organization: proxmox
+observability_influx_bucket: proxmox

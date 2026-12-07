@@ -1,27 +1,124 @@
 ---
-# AMD IOMMU on the kernel command line
-- name: Read current GRUB_CMDLINE_LINUX_DEFAULT
-  ansible.builtin.shell: |
-    set -o pipefail
-    grep -oP '^GRUB_CMDLINE_LINUX_DEFAULT="\K[^"]*' /etc/default/grub
-  args:
-    executable: /bin/bash
-  changed_when: false
-  register: current_grub_cmdline
+# Gets the RTX 5080 ready to be passed through to a VM and keeps the host off it:
+# IOMMU on, the vfio modules loaded, the card and its audio function bound to
+# vfio-pci, and every host driver that could claim a NVIDIA card kept out. It adds
+# no `hostpci` line to any VM; that is done per VM when the VM is created.
+#
+# Nothing takes effect until the host reboots, which this playbook never does.
+# The PCI ids are read from lspci at run time and are never written into the repo.
+# `iommu=pt` is deliberately not added: reports of RTX 50 cards failing to start
+# with "1:1 IOMMU mapping" tie it to the failure. See README.md#6-nvidia-rtx-5080-gpu-passthrough.
 
-- name: Ensure amd_iommu=on and iommu=pt are on the kernel command line
+# 1. Find the card.
+- name: Read the NVIDIA PCI functions
+  ansible.builtin.command:
+    argv: [lspci, -nn, -d, "10de:"]
+  changed_when: false
+  register: nvidia_lspci
+
+- name: Record the NVIDIA vendor:device ids
+  ansible.builtin.set_fact:
+    nvidia_pci_ids: "{{ nvidia_lspci.stdout | nvidia_pci_ids }}"
+
+- name: Fail if no NVIDIA device is installed
+  ansible.builtin.fail:
+    msg: >-
+      No NVIDIA device found by `lspci -nn -d 10de:`. Install the RTX 5080 and check
+      that the BIOS lists it, then run this again with --tags gpu.
+  when: nvidia_pci_ids | length == 0
+
+- name: List the NVIDIA devices and their current drivers
+  ansible.builtin.command:
+    argv: [lspci, -nnk, -d, "10de:"]
+  changed_when: false
+  register: nvidia_lspci_drivers
+
+- name: Report the NVIDIA devices that will be bound to vfio-pci
+  ansible.builtin.debug:
+    msg: "{{ nvidia_lspci_drivers.stdout_lines }}"
+
+# 2. Kernel command line. IOMMU is on by default on Proxmox VE kernels for AMD, and
+#    for Intel from kernel 6.8, so the vendor flag is only added when the running
+#    kernel has no IOMMU groups. vfio-pci.disable_idle_d3=1 stops the card entering
+#    the D3 power state that Blackwell cards are reported not to leave again.
+# The directory does not exist while the IOMMU is off; find reports that as zero
+# matches instead of failing.
+- name: Count the IOMMU groups of the running kernel
+  ansible.builtin.find:
+    paths: /sys/kernel/iommu_groups
+    file_type: directory
+    recurse: no
+    follow: yes
+  register: iommu_groups_found
+
+- name: Choose the kernel parameters to add
+  ansible.builtin.set_fact:
+    gpu_kernel_parameters: >-
+      {{ ['vfio-pci.disable_idle_d3=1']
+         + ([ansible_facts['processor'] | iommu_kernel_flag]
+            if (iommu_groups_found.matched == 0 and (ansible_facts['processor'] | iommu_kernel_flag) != '')
+            else []) }}
+
+- name: Warn when the IOMMU is off and the CPU vendor is unknown
+  ansible.builtin.debug:
+    msg: >-
+      The running kernel has no IOMMU groups and the CPU vendor is not Intel or AMD,
+      so no IOMMU flag was added. Enable VT-d or AMD-Vi in the BIOS.
+  when:
+    - iommu_groups_found.matched == 0
+    - (ansible_facts['processor'] | iommu_kernel_flag) == ''
+
+- name: Find out how this host boots
+  ansible.builtin.stat:
+    path: /etc/kernel/cmdline
+  register: kernel_cmdline_file
+
+- name: Read the Proxmox boot tool status
+  ansible.builtin.command: proxmox-boot-tool status
+  changed_when: false
+  failed_when: false
+  register: boot_tool_status
+
+- name: Record the boot loader
+  ansible.builtin.set_fact:
+    pve_boot_loader: "{{ kernel_cmdline_file.stat.exists | pve_boot_loader(boot_tool_status.stdout ~ boot_tool_status.stderr) }}"
+
+- name: Read /etc/default/grub
+  ansible.builtin.slurp:
+    src: /etc/default/grub
+  register: grub_defaults
+  when: pve_boot_loader == 'grub'
+
+- name: Add the kernel parameters to the GRUB command line
   ansible.builtin.lineinfile:
     path: /etc/default/grub
-    regexp: '^GRUB_CMDLINE_LINUX_DEFAULT='
+    regexp: "^GRUB_CMDLINE_LINUX_DEFAULT="
     line: >-
       GRUB_CMDLINE_LINUX_DEFAULT="{{
-        (current_grub_cmdline.stdout.split() + ['amd_iommu=on', 'iommu=pt']) | unique | join(' ')
+        (((grub_defaults.content | b64decode | regex_search('(?m)^GRUB_CMDLINE_LINUX_DEFAULT="([^"]*)"', '\1')) | default(['quiet'], true) | first)
+          | kernel_cmdline_with(gpu_kernel_parameters))
       }}"
-  register: grub_cmdline_updated
+  when: pve_boot_loader == 'grub'
   notify: update grub
 
-# vfio modules loaded at boot
-- name: Ensure vfio modules load at boot
+- name: Read /etc/kernel/cmdline
+  ansible.builtin.slurp:
+    src: /etc/kernel/cmdline
+  register: kernel_cmdline
+  when: pve_boot_loader == 'systemd-boot'
+
+- name: Add the kernel parameters to the systemd-boot command line
+  ansible.builtin.copy:
+    dest: /etc/kernel/cmdline
+    owner: root
+    group: root
+    mode: "0644"
+    content: "{{ (kernel_cmdline.content | b64decode | trim) | kernel_cmdline_with(gpu_kernel_parameters) }}\n"
+  when: pve_boot_loader == 'systemd-boot'
+  notify: refresh boot entries
+
+# 3. Modules, driver blacklist and the binding itself.
+- name: Load the vfio modules at boot
   ansible.builtin.copy:
     dest: /etc/modules-load.d/vfio.conf
     owner: root
@@ -31,12 +128,10 @@
       vfio
       vfio_iommu_type1
       vfio_pci
-      vfio_virqfd
-  register: vfio_modules_conf
   notify: update initramfs
 
-# Keep nouveau/nvidia off the host so the cards stay unclaimed for passthrough
-- name: Blacklist nouveau and the in-box nvidia driver on the host
+# nova_core and nvidiafb exist in the 7.x kernels next to nouveau.
+- name: Keep every host NVIDIA driver off the card
   ansible.builtin.copy:
     dest: /etc/modprobe.d/blacklist-nvidia-host.conf
     owner: root
@@ -44,60 +139,36 @@
     mode: "0644"
     content: |
       blacklist nouveau
+      blacklist nova_core
+      blacklist nvidiafb
       blacklist nvidia
+      blacklist nvidia_drm
       options nouveau modeset=0
-  register: nvidia_blacklist_conf
   notify: update initramfs
 
-# Discover NVIDIA PCI vendor:device ids at runtime rather than hardcoding them
-- name: Enumerate NVIDIA PCI vendor:device ids (VGA + audio functions)
-  ansible.builtin.shell: |
-    set -o pipefail
-    lspci -nn | grep -i nvidia | grep -oP '\[\K[0-9a-f]{4}:[0-9a-f]{4}(?=\])' | sort -u | paste -sd, -
-  args:
-    executable: /bin/bash
-  changed_when: false
-  register: nvidia_pci_ids
-
-- name: Fail if no NVIDIA devices were found
-  ansible.builtin.fail:
-    msg: >-
-      No NVIDIA devices found via `lspci -nn`. Both GPUs must be physically
-      installed before this playbook can bind them to vfio-pci - see the
-      "Manual steps" section of the README.
-  when: nvidia_pci_ids.stdout | trim | length == 0
-
-- name: List the discovered NVIDIA PCI devices for review
-  ansible.builtin.shell: |
-    set -o pipefail
-    lspci -nnk | grep -i nvidia -A 2 | grep -E 'VGA|Audio|Subsystem|Kernel driver'
-  args:
-    executable: /bin/bash
-  changed_when: false
-  register: nvidia_pci_devices
-
-- name: Report the discovered NVIDIA PCI devices
-  ansible.builtin.debug:
-    msg: "{{ nvidia_pci_devices.stdout_lines }}"
-
-- name: Bind the discovered NVIDIA ids to vfio-pci
+# softdep makes vfio-pci load before any driver that could still claim the card or
+# its audio function.
+- name: Bind the card and its audio function to vfio-pci
   ansible.builtin.copy:
     dest: /etc/modprobe.d/vfio-pci-nvidia.conf
     owner: root
     group: root
     mode: "0644"
     content: |
-      options vfio-pci ids={{ nvidia_pci_ids.stdout }}
-  register: vfio_pci_ids_conf
+      options vfio-pci ids={{ nvidia_pci_ids | join(',') }} disable_idle_d3=1
+      softdep nouveau pre: vfio-pci
+      softdep nova_core pre: vfio-pci
+      softdep nvidiafb pre: vfio-pci
+      softdep snd_hda_intel pre: vfio-pci
   notify: update initramfs
 
-# Report IOMMU grouping so it can be verified (after reboot) that the two
-# cards actually landed in separate groups - this cannot be fixed in software
-# beyond the ACS-override workaround documented in the README.
-- name: Enumerate IOMMU groups containing an NVIDIA device
+# 4. Report. IOMMU groups of the running kernel say whether the card can be
+#    passed through alone; they are checked again after the reboot.
+- name: Enumerate the IOMMU groups that hold an NVIDIA device
   ansible.builtin.shell: |
     set -o pipefail
     for group in /sys/kernel/iommu_groups/*; do
+      [ -d "$group" ] || continue
       gid=$(basename "$group")
       for device in "$group"/devices/*; do
         addr=$(basename "$device")
@@ -112,9 +183,10 @@
   failed_when: false
   register: nvidia_iommu_groups
 
-- name: Report IOMMU groups for the NVIDIA devices
+- name: Report the IOMMU groups and the reboot this needs
   ansible.builtin.debug:
     msg: >-
-      {{ nvidia_iommu_groups.stdout_lines
-         if nvidia_iommu_groups.stdout_lines | length > 0
-         else ['No IOMMU groups reported - IOMMU is likely not active yet; this is expected before the first reboot that applies amd_iommu=on.'] }}
+      {{ (nvidia_iommu_groups.stdout_lines
+          if nvidia_iommu_groups.stdout_lines | length > 0
+          else ['No IOMMU groups yet: the IOMMU is off in the running kernel.'])
+         + ['Reboot the host from the console for the binding to take effect, then check README.md#verify-after-the-reboot.'] }}

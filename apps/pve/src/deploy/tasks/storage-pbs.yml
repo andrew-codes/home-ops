@@ -1,12 +1,18 @@
 ---
-- name: Check whether the pbs-nas storage is already registered
-  ansible.builtin.command: pvesm status --storage pbs-nas
+# Storage connection to the Proxmox Backup Server that runs as a VM on TrueNAS.
+# The server, datastore user and TLS fingerprint come from 1Password (the pbs
+# item, owned by resources/pbs). The password never reaches a log: every task
+# that carries it has no_log.
+- name: Check whether the PBS storage is already registered
+  ansible.builtin.command:
+    argv: [pvesm, status, --storage, "{{ pbs_storage_id }}"]
   register: pbs_status
   ignore_errors: true
   changed_when: false
 
-- name: Read the registered pbs-nas storage config
-  ansible.builtin.command: pvesh get /storage/pbs-nas --output-format json
+- name: Read the registered PBS storage config
+  ansible.builtin.command:
+    argv: [pvesh, get, "/storage/{{ pbs_storage_id }}", --output-format, json]
   register: pbs_config
   when: pbs_status.rc == 0
   changed_when: false
@@ -16,39 +22,41 @@
     that:
       - pbs_fingerprint | default('') | length > 0
     fail_msg: >-
-      pbs-nas is being created or repointed to {{ pbs_host }} but pbs/fingerprint
-      is empty in 1Password. Get it on the PBS with `proxmox-backup-manager cert info`
-      and add it as the `fingerprint` field of the `pbs` item.
+      {{ pbs_storage_id }} is being created or repointed to {{ pbs_host }} but
+      pbs/fingerprint is empty in 1Password. Get it on the PBS with
+      `proxmox-backup-manager cert info` and add it as the `fingerprint` field of
+      the `pbs` item.
   when: >-
     pbs_status.rc != 0 or
     (pbs_config.stdout | from_json).server | default('') != pbs_host
 
-- name: Add the Proxmox Backup Server storage (storage id pbs-nas, datastore from pbs_datastore)
-  ansible.builtin.command: >
-    pvesm add pbs pbs-nas
-    --server {{ pbs_host }}
-    --datastore {{ pbs_datastore }}
-    --username {{ pbs_username }}
-    --password {{ pbs_password }}
-    {{ ('--fingerprint ' ~ pbs_fingerprint) if pbs_fingerprint | default('') | length > 0 else '' }}
+- name: Add the Proxmox Backup Server storage
+  ansible.builtin.command:
+    argv: >-
+      {{ ['pvesm', 'add', 'pbs', pbs_storage_id,
+          '--server', pbs_host,
+          '--datastore', pbs_datastore,
+          '--username', pbs_username,
+          '--password', pbs_password]
+         + (['--fingerprint', pbs_fingerprint] if pbs_fingerprint | default('') | length > 0 else []) }}
   when: pbs_status.rc != 0
   no_log: true
-  register: pbs_add
 
-- name: Reconcile pbs-nas storage settings if it already exists
-  ansible.builtin.command: >
-    pvesm set pbs-nas
-    --server {{ pbs_host }}
-    --datastore {{ pbs_datastore }}
-    --username {{ pbs_username }}
-    --password {{ pbs_password }}
-    {{ ('--fingerprint ' ~ pbs_fingerprint) if pbs_fingerprint | default('') | length > 0 else '' }}
+- name: Reconcile the PBS storage settings if it already exists
+  ansible.builtin.command:
+    argv: >-
+      {{ ['pvesm', 'set', pbs_storage_id,
+          '--server', pbs_host,
+          '--datastore', pbs_datastore,
+          '--username', pbs_username,
+          '--password', pbs_password]
+         + (['--fingerprint', pbs_fingerprint] if pbs_fingerprint | default('') | length > 0 else []) }}
   when: pbs_status.rc == 0
   no_log: true
   changed_when: false
 
-- name: Report pbs-nas storage state
+- name: Report the PBS storage state
   ansible.builtin.debug:
     msg: >-
-      {{ 'Registered pbs-nas storage' if pbs_status.rc != 0
-         else 'pbs-nas storage already registered, settings reconciled' }}
+      {{ 'Registered ' ~ pbs_storage_id if pbs_status.rc != 0
+         else pbs_storage_id ~ ' already registered, settings reconciled' }}

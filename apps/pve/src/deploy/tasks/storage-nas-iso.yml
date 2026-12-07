@@ -1,35 +1,57 @@
 ---
-- name: Check whether the nas-iso storage is already registered
-  ansible.builtin.command: pvesm status --storage nas-iso
+# CIFS storage for the ISO images Proxmox installs from: the isos dataset that
+# TrueNAS shares over SMB. The server comes from truenas/ip, the share name and the
+# account from the pve-next-iso 1Password item (the share is not defined in this
+# repo). The password never reaches a log: every task that carries it has no_log.
+- name: Check whether the ISO storage is already registered
+  ansible.builtin.command:
+    argv: [pvesm, status, --storage, "{{ nas_iso_storage_id }}"]
   register: nas_iso_status
   ignore_errors: true
   changed_when: false
 
-- name: Add the nas-iso CIFS storage (mounted at /mnt/pve/nas-iso)
-  ansible.builtin.command: >
-    pvesm add cifs nas-iso
-    --server {{ nas_iso_host }}
-    --share ISO
-    --username {{ nas_iso_username }}
-    --password {{ nas_iso_password }}
-    --content iso,vztmpl
+- name: Add the ISO CIFS storage (mounted at /mnt/pve/{{ nas_iso_storage_id }})
+  ansible.builtin.command:
+    argv:
+      - pvesm
+      - add
+      - cifs
+      - "{{ nas_iso_storage_id }}"
+      - --server
+      - "{{ nas_iso_host }}"
+      - --share
+      - "{{ nas_iso_share }}"
+      - --username
+      - "{{ nas_iso_username }}"
+      - --password
+      - "{{ nas_iso_password }}"
+      - --content
+      - "{{ nas_iso_content }}"
   when: nas_iso_status.rc != 0
   no_log: true
-  register: nas_iso_add
 
-- name: Reconcile nas-iso storage settings if it already exists
-  ansible.builtin.command: >
-    pvesm set nas-iso
-    --server {{ nas_iso_host }}
-    --username {{ nas_iso_username }}
-    --password {{ nas_iso_password }}
-    --content iso,vztmpl
+- name: Reconcile the ISO storage settings if it already exists
+  ansible.builtin.command:
+    argv:
+      - pvesm
+      - set
+      - "{{ nas_iso_storage_id }}"
+      - --server
+      - "{{ nas_iso_host }}"
+      - --share
+      - "{{ nas_iso_share }}"
+      - --username
+      - "{{ nas_iso_username }}"
+      - --password
+      - "{{ nas_iso_password }}"
+      - --content
+      - "{{ nas_iso_content }}"
   when: nas_iso_status.rc == 0
   no_log: true
   changed_when: false
 
-- name: Report nas-iso storage state
+- name: Report the ISO storage state
   ansible.builtin.debug:
     msg: >-
-      {{ 'Registered nas-iso storage' if nas_iso_status.rc != 0
-         else 'nas-iso storage already registered, settings reconciled' }}
+      {{ 'Registered ' ~ nas_iso_storage_id if nas_iso_status.rc != 0
+         else nas_iso_storage_id ~ ' already registered, settings reconciled' }}

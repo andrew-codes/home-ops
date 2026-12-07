@@ -1,11 +1,17 @@
 ---
+# Handlers run in this order, so the initramfs is rebuilt before the boot
+# entries that point at it are refreshed.
+- name: update initramfs
+  ansible.builtin.command: update-initramfs -u -k all
+  listen: update initramfs
+
 - name: update grub
   ansible.builtin.command: update-grub
   listen: update grub
 
-- name: update initramfs
-  ansible.builtin.command: update-initramfs -u -k all
-  listen: update initramfs
+- name: refresh boot entries
+  ansible.builtin.command: proxmox-boot-tool refresh
+  listen: refresh boot entries
 
 - name: restart rsyslog
   ansible.builtin.systemd:

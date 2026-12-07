@@ -1,0 +1,178 @@
+---
+# The daily backup of every guest to the PBS storage, and the notification that
+# mails backup failures (and only failures) to backup_notify_email. Both are
+# cluster-wide objects, kept with pvesh, so the play can run again without
+# creating a second copy:
+#
+#   job      daily at backup_job_schedule, selection mode "all", mode snapshot,
+#            enabled, notification through the Proxmox notification system
+#   target   a "sendmail" endpoint that mails backup_notify_email
+#   matcher  type=vzdump AND severity error -> that target
+#
+# The sendmail target hands the mail to the host's local mail system (postfix). This
+# repo holds no SMTP relay settings, so the relay is not configured here; see
+# README.md#backup-job. Run after storage-pbs.yml, which creates the storage the job
+# writes to.
+- name: Read the notification targets
+  ansible.builtin.command:
+    argv:
+      [
+        pvesh,
+        get,
+        /cluster/notifications/endpoints/sendmail,
+        --output-format,
+        json,
+      ]
+  register: backup_notify_targets
+  changed_when: false
+
+- name: Create the failure mail target
+  ansible.builtin.command:
+    argv:
+      - pvesh
+      - create
+      - /cluster/notifications/endpoints/sendmail
+      - --name
+      - "{{ backup_notify_target }}"
+      - --mailto
+      - "{{ backup_notify_email }}"
+      - --comment
+      - "Backup failures, managed by apps/pve"
+  when: backup_notify_target not in (backup_notify_targets.stdout | from_json | map(attribute='name') | list)
+
+- name: Reconcile the failure mail target if it drifted
+  ansible.builtin.command:
+    argv:
+      - pvesh
+      - set
+      - "/cluster/notifications/endpoints/sendmail/{{ backup_notify_target }}"
+      - --mailto
+      - "{{ backup_notify_email }}"
+      - --disable
+      - "0"
+  when:
+    - backup_notify_target in (backup_notify_targets.stdout | from_json | map(attribute='name') | list)
+    - >-
+      (backup_notify_targets.stdout | from_json
+       | selectattr('name', 'equalto', backup_notify_target) | list | first).mailto | default([]) != [backup_notify_email]
+      or ((backup_notify_targets.stdout | from_json
+           | selectattr('name', 'equalto', backup_notify_target) | list | first).disable | default(false) | bool)
+
+- name: Read the notification matchers
+  ansible.builtin.command:
+    argv: [pvesh, get, /cluster/notifications/matchers, --output-format, json]
+  register: backup_notify_matchers
+  changed_when: false
+
+- name: Create the matcher that sends backup failures to the target
+  ansible.builtin.command:
+    argv:
+      - pvesh
+      - create
+      - /cluster/notifications/matchers
+      - --name
+      - "{{ backup_notify_matcher }}"
+      - --mode
+      - all
+      - --match-field
+      - exact:type=vzdump
+      - --match-severity
+      - error
+      - --target
+      - "{{ backup_notify_target }}"
+      - --comment
+      - "Mail failed backups only, managed by apps/pve"
+  when: backup_notify_matcher not in (backup_notify_matchers.stdout | from_json | map(attribute='name') | list)
+
+- name: Reconcile the backup failure matcher if it drifted
+  ansible.builtin.command:
+    argv:
+      - pvesh
+      - set
+      - "/cluster/notifications/matchers/{{ backup_notify_matcher }}"
+      - --mode
+      - all
+      - --match-field
+      - exact:type=vzdump
+      - --match-severity
+      - error
+      - --target
+      - "{{ backup_notify_target }}"
+      - --invert-match
+      - "0"
+      - --disable
+      - "0"
+  vars:
+    backup_current_matcher: >-
+      {{ backup_notify_matchers.stdout | from_json
+         | selectattr('name', 'equalto', backup_notify_matcher) | list | first | default({}) }}
+  when:
+    - backup_notify_matcher in (backup_notify_matchers.stdout | from_json | map(attribute='name') | list)
+    - >-
+      backup_current_matcher['match-field'] | default([]) != ['exact:type=vzdump']
+      or backup_current_matcher['match-severity'] | default([]) != ['error']
+      or backup_current_matcher.target | default([]) != [backup_notify_target]
+      or (backup_current_matcher.mode | default('all')) != 'all'
+      or (backup_current_matcher['invert-match'] | default(false) | bool)
+      or (backup_current_matcher.disable | default(false) | bool)
+
+- name: Read the backup jobs
+  ansible.builtin.command:
+    argv: [pvesh, get, /cluster/backup, --output-format, json]
+  register: backup_jobs
+  changed_when: false
+
+- name: Create the daily backup job
+  ansible.builtin.command:
+    argv:
+      - pvesh
+      - create
+      - /cluster/backup
+      - --id
+      - "{{ backup_job_id }}"
+      - --schedule
+      - "{{ backup_job_schedule }}"
+      - --storage
+      - "{{ pbs_storage_id }}"
+      - --all
+      - "1"
+      - --mode
+      - snapshot
+      - --enabled
+      - "1"
+      - --notification-mode
+      - notification-system
+      - --comment
+      - "Every guest to PBS, managed by apps/pve"
+  when: backup_job_id not in (backup_jobs.stdout | from_json | map(attribute='id') | list)
+
+- name: Reconcile the daily backup job if it drifted
+  ansible.builtin.command:
+    argv:
+      - pvesh
+      - set
+      - "/cluster/backup/{{ backup_job_id }}"
+      - --schedule
+      - "{{ backup_job_schedule }}"
+      - --storage
+      - "{{ pbs_storage_id }}"
+      - --all
+      - "1"
+      - --mode
+      - snapshot
+      - --enabled
+      - "1"
+      - --notification-mode
+      - notification-system
+  vars:
+    backup_current_job: >-
+      {{ backup_jobs.stdout | from_json | selectattr('id', 'equalto', backup_job_id) | list | first | default({}) }}
+  when:
+    - backup_job_id in (backup_jobs.stdout | from_json | map(attribute='id') | list)
+    - >-
+      (backup_current_job.schedule | default('')) != backup_job_schedule
+      or (backup_current_job.storage | default('')) != pbs_storage_id
+      or not (backup_current_job.all | default(0) | bool)
+      or (backup_current_job.mode | default('')) != 'snapshot'
+      or not (backup_current_job.enabled | default(1) | bool)
+      or (backup_current_job['notification-mode'] | default('auto')) != 'notification-system'

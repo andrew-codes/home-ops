@@ -1,41 +1,40 @@
 ---
-- name: Provision the pve Proxmox host
+# Sets up pve-next, the Proxmox VE 9.3 host that replaces the old host. It connects
+# as root with the root password, which scripts/deploy.ts reads from 1Password at
+# run time and hands to ansible-playbook in a private file, never on the command
+# line. Every later run uses the admin user this play creates, with the operator's
+# SSH key. See README.md.
+- name: Provision pve-next, the Proxmox VE 9.3 host
   hosts: all
-  become: yes
-  become_method: ansible.builtin.sudo
-  become_user: root
+  become: no
   gather_facts: yes
   connection: ssh
   remote_user: root
-  vars:
-    pinned_pve_version: "8.3.4"
-    # Where VictoriaMetrics (InfluxDB write) and VictoriaLogs (syslog) are
-    # published on the Kubernetes node. observability_host is passed in by
-    # scripts/deploy.ts.
-    observability_influx_port: 30080
-    observability_syslog_port: 30514
-    observability_metric_server_id: victoriametrics
-    observability_influx_organization: proxmox
-    observability_influx_bucket: proxmox
-    # LVM-thin pool that backs the containers; tasks/trim.yml checks it passes discards down.
-    pve_trim_thin_pool: pve/data
+  vars_files:
+    - vars/pve-next.yml
   handlers:
     - import_tasks: handlers/main.yml
 
   tasks:
-    - name: Proxmox version pin
+    - name: Proxmox version check
       ansible.builtin.import_tasks: tasks/version.yml
       tags: [version]
+
+    # Before any apt task: a fresh install ships the enterprise sources, which fail
+    # `apt update` without a subscription.
+    - name: Package repositories (no-subscription, enterprise off)
+      ansible.builtin.import_tasks: tasks/repositories.yml
+      tags: [repositories]
 
     - name: Time zone
       ansible.builtin.import_tasks: tasks/timezone.yml
       tags: [timezone]
 
-    - name: SSH access
+    - name: SSH access (admin user with the operator's key and sudo)
       ansible.builtin.import_tasks: tasks/ssh.yml
       tags: [ssh]
 
-    - name: nas-iso storage
+    - name: ISO storage (TrueNAS SMB share)
       ansible.builtin.import_tasks: tasks/storage-nas-iso.yml
       tags: [storage, nas-iso]
 
@@ -43,23 +42,23 @@
       ansible.builtin.import_tasks: tasks/storage-pbs.yml
       tags: [storage, pbs]
 
-    - name: NVIDIA GPU passthrough
+    - name: Daily backup job to PBS and the failure mail
+      ansible.builtin.import_tasks: tasks/backup-job.yml
+      tags: [backup]
+
+    - name: NVIDIA RTX 5080 passthrough preparation
       ansible.builtin.import_tasks: tasks/gpu-passthrough.yml
       tags: [gpu]
 
     # A misconfigured NUT client can shut this host down unexpectedly - see
-    # README.md#nut-ups-monitoring before merging changes here.
-    - name: NUT client (UPS monitoring via the TrueNAS NUT server, auto-shutdown on FSD/low battery)
+    # README.md#7-nut-ups-monitoring before merging changes here.
+    - name: NUT client (UPS monitoring, auto-shutdown on FSD/low battery)
       ansible.builtin.import_tasks: tasks/nut-client.yml
       tags: [nut]
-
-    - name: Observability (logs to VictoriaLogs, metrics to VictoriaMetrics)
-      ansible.builtin.import_tasks: tasks/observability.yml
-      tags: [observability]
 
     # Network is deliberately last: it can cut the SSH connection running the
     # rest of this play, and every other step is safe to have already applied
     # if this one needs to be re-run or rolled back by hand.
-    - name: Network (static IP, gateway, DNS - risks SSH access, see README)
+    - name: Network (DHCP bridge, DNS servers, /etc/hosts - risks SSH access, see README)
       ansible.builtin.import_tasks: tasks/network.yml
       tags: [network]

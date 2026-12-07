@@ -1,8 +1,12 @@
 {{ ansible_managed | comment }}
-# Managed by apps/pve (home-ops). Physical NIC binding on {{ primary_bridge }}
-# was discovered at apply time and is preserved below - do not hand-edit
-# bridge-ports here, change it in /etc/network/interfaces on the host and
-# re-run the playbook to pick it up.
+# Managed by apps/pve (home-ops). The address comes from DHCP. The physical NIC
+# binding on {{ primary_bridge }} was discovered at apply time and is preserved
+# below - do not hand-edit bridge-ports here, change it in /etc/network/interfaces
+# on the host and re-run the playbook to pick it up.
+#
+# The post-up line keeps /etc/hosts and /etc/resolv.conf in step with the lease
+# each time the bridge comes up. Proxmox needs the host name to resolve to the
+# host's own address, and this host uses its own DNS servers, not DHCP's.
 
 auto lo
 iface lo inet loopback
@@ -10,13 +14,10 @@ iface lo inet loopback
 iface {{ bridge_ports_lookup.stdout | trim }} inet manual
 
 auto {{ primary_bridge }}
-iface {{ primary_bridge }} inet static
-    address {{ ip }}
-    gateway {{ gateway }}
+iface {{ primary_bridge }} inet dhcp
     bridge-ports {{ bridge_ports_lookup.stdout | trim }}
     bridge-stp off
     bridge-fd 0
-    dns-nameservers {{ dns_servers | join(' ') }}
-    dns-search {{ search_domain }}
+    post-up /usr/local/lib/pve-host-network/pve-host-network.py refresh --bridge {{ primary_bridge }} --domain {{ search_domain }}{% for server in dns_servers %} --nameserver {{ server }}{% endfor %} || true
 
 source /etc/network/interfaces.d/*
