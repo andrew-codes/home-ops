@@ -2,7 +2,7 @@ terraform {
   required_providers {
     proxmox = {
       source  = "telmate/proxmox"
-      version = "3.0.1-rc6"
+      version = "3.0.2-rc10"
     }
   }
 }
@@ -124,15 +124,17 @@ resource "proxmox_vm_qemu" "k8s-main-node" {
   name                   = var.hostname
   target_node            = var.targetNode
 
-  clone_id   = var.sourceTemplateId
-  full_clone = true
-  agent      = 1
-  onboot     = true
+  clone_id           = var.sourceTemplateId
+  full_clone         = true
+  agent              = 1
+  start_at_node_boot = true
 
-  cpu_type = "host"
-  sockets  = 1
-  cores    = 16
-  memory   = 65536
+  cpu {
+    type    = "host"
+    sockets = 1
+    cores   = 16
+  }
+  memory = 65536
 
   scsihw = "virtio-scsi-pci"
 
