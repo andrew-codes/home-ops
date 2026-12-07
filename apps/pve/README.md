@@ -1,138 +1,155 @@
 # pve
 
-Provisions `pve`, the physical Proxmox VE hypervisor host - the machine that
-underpins the whole home lab. Pinned to Proxmox VE 8.3.4 (see
-[Proxmox version pin](#0-proxmox-version-pin-tasksversionyml)).
+Provisions `pve-next`, the physical Proxmox VE 9.3 hypervisor that replaces the old
+`pve` host and, once the guests are restored onto it, underpins the whole home lab.
+This app configures `pve-next` only. The old host's 1Password entries (`proxmox/*`,
+`proxmox2/ip`, `pve-nas-iso/*`) are still read by other apps, and are not changed here -
+see [Secrets](#secrets).
 
-**This automation has never been run against the real host.** It was implemented,
-lint/syntax-checked, and reviewed, but never executed - see
+**This automation has never been run against the real host.** The decisions are unit
+tested, the tasks are run against stand-in commands and in a Debian trixie container,
+and the playbooks are syntax-checked, but no task has run on a Proxmox VE host - see
 [Status: not yet applied](#status-not-yet-applied) below.
 
 ## Start-to-finish guide
 
-1. **Bare-metal ISO install** (out of scope for this automation - do it by hand
-   following [Proxmox's own installer docs](https://pve.proxmox.com/pve-docs/pve-admin-guide.html#chapter_installation)).
-2. **Manual steps that must happen before this playbook runs** - see
-   [Manual steps](#manual-steps-that-cannot-be-automated) below. Several of these
-   (BIOS settings, physically installing the GPUs) can only be done with hands on the
-   machine.
-3. **Populate the 1Password secrets this automation reads** - see
-   [Secrets](#secrets).
-4. **Run this playbook** - see [Deploying](#deploying). Not from an agent session, see
-   [AGENTS.md](AGENTS.md).
-5. **Reboot** - required for the IOMMU/GRUB/vfio changes to take effect. A manually
-   supervised step, with console access available - see
+1. **Bare-metal ISO install of Proxmox VE 9.3** (out of scope for this automation - do
+   it by hand following [Proxmox's own installer docs](https://pve.proxmox.com/pve-docs/pve-admin-guide.html#chapter_installation)).
+   Choose DHCP, set the host name to `pve-next`, and note the root password for
+   1Password. Nothing here sets an IP address.
+2. **BIOS and hardware.** Install the RTX 5080 and enable the IOMMU (VT-d or AMD-Vi) and
+   Above 4G Decoding, with CSM off - see
    [Manual steps](#manual-steps-that-cannot-be-automated).
-6. **Verify IOMMU grouping post-reboot** - see
-   [GPU passthrough](#nvidia-gpu-passthrough-two-cards-two-vms).
+3. **Create the 1Password entries this automation reads** - see [Secrets](#secrets).
+4. **Install `sshpass`** on the machine that runs the deploy. Ansible needs it to log in
+   with the root password, once, to create the admin user.
+5. **Run `nx run pve:deploy`** - see [Deploying](#deploying). Not from an agent session,
+   see [AGENTS.md](AGENTS.md).
+6. **Reboot from the console** - required for the IOMMU, vfio and kernel command line
+   changes to take effect, and a manually supervised step. Then
+   [verify the GPU binding](#verify-after-the-reboot).
+7. **Restore the guests** from the PBS storage this automation registers, the k8s-main VM
+   among them. The old backups are encrypted: copy the key first, see
+   [Restoring guests from the old backups](#restoring-guests-from-the-old-backups).
+8. **Run `nx run pve:deploy-observability`** once k8s-main is up, so the host's logs, NVMe
+   health, trim and metrics reach the cluster - see
+   [Observability](#10-observability-tasksobservabilityyml). `nx run pve:deploy-metrics`
+   runs the metric server step alone - see [Metrics](#11-metrics-metricsyml).
 
 ## What the automation does
 
-Everything below is implemented as one Ansible playbook
-([`src/deploy/index.yml`](src/deploy/index.yml)) run over SSH against the host, wired
-into `nx run pve:deploy`. Every task checks current state before changing it and is
-safe to re-run - see each section for exactly how.
+[`src/deploy/index.yml`](src/deploy/index.yml) is one Ansible playbook, wired into
+`nx run pve:deploy`. It connects as `root` with the root password, which
+[`scripts/deploy.ts`](scripts/deploy.ts) reads from 1Password at run time. Every task
+checks current state before changing it and is safe to re-run - see each section for
+exactly how. Settings that are not secret and do not change per run are in
+[`src/deploy/vars/pve-next.yml`](src/deploy/vars/pve-next.yml).
 
-### 0. Proxmox version pin ([`tasks/version.yml`](src/deploy/tasks/version.yml))
+The order is: version check, repositories, time zone, SSH access, ISO storage, PBS
+storage, backup job, GPU, NUT, and the network last.
 
-Runs first, before anything else, and fails the whole playbook closed if the host
-isn't on exactly the pinned version.
+### 0. Proxmox version check ([`tasks/version.yml`](src/deploy/tasks/version.yml))
 
-- Reads `pveversion` and extracts the `pve-manager` version.
-- **Fails loudly** if it isn't exactly `8.3.4` - this automation never upgrades or
-  downgrades Proxmox itself; that's the separate, manually run
-  [Upgrading Proxmox](#upgrading-proxmox) runbook.
-- Enumerates the installed `pve-kernel-*` packages and holds them, along with
-  `pve-manager`, via `apt-mark hold` - checking `apt-mark showhold` first and only
-  holding whatever isn't already held. This means a stray `apt full-upgrade` run
-  outside this playbook can't silently move the host off `8.3.4`; moving to a new
-  pinned version requires deliberately running `apt-mark unhold` first (the
-  [Upgrading Proxmox](#upgrading-proxmox) runbook covers this).
+Runs first and fails the play unless `pveversion` reports Proxmox VE `9.3` or a later
+`9.x` (`pve_minimum_series` in `vars/pve-next.yml`). A host on 8.x, or on a later major
+release this automation has not been checked against, is refused. The check compares
+the numbers, so `9.10` passes and `9.2` does not.
 
-### 1. Network ([`tasks/network.yml`](src/deploy/tasks/network.yml))
+Nothing is held with `apt-mark`: `pve-manager` and the kernel keep receiving updates
+through `apt full-upgrade`.
 
-> [!WARNING]
-> **This step can lock out SSH access to `pve` and everything it hosts.** Read
-> [Network rollback](#network-rollback-if-this-goes-wrong) before running it.
+### 1. Package repositories ([`tasks/repositories.yml`](src/deploy/tasks/repositories.yml))
 
-Sets the host to static IP `10.1.0.100/24`, gateway `10.1.0.1`, DNS `1.1.1.1` and
-`1.0.0.1`, search domain `smith-simms.family`.
+A fresh Proxmox VE 9 install enables the enterprise repositories, which need a
+subscription, so `apt update` returns `401 Unauthorized` and every apt task after it
+fails. This task runs before any of them:
 
-- The primary bridge is **detected, not assumed**: the playbook reads
-  `ansible_default_ipv4.interface` (the interface currently holding the default
-  route) and fails closed if it doesn't look like a Proxmox bridge (`vmbr*`).
-- The bridge's existing `bridge-ports` (the physical NIC(s) it's attached to) is read
-  out of the current `/etc/network/interfaces` and preserved in the new config, so the
-  physical NIC binding is never guessed.
-- `/etc/network/interfaces` is backed up to `/etc/network/interfaces.pre-pve-automation.bak`
-  **once**, before the first change - re-running never overwrites that backup.
-- The new config is written via `ansible.builtin.template`, which is a no-op when the
-  rendered file already matches - so re-running with unchanged inputs makes no
-  network change at all. `ifup --syntax-check` validates the rendered file before it's
-  installed.
-- Applied with `ifreload -a` (Proxmox ships `ifupdown2`, which supports this) - **not**
-  a reboot. `ifreload` only runs when the templated file actually changed.
-- `/etc/resolv.conf` is templated directly as a second, independent step (in case
-  resolvconf integration isn't wiring DNS through from `/etc/network/interfaces` on
-  this install).
-
-#### Network rollback (if this goes wrong)
-
-If `ifreload` applies a bad config and SSH drops:
-
-1. **Physical console.** This automation does not currently know whether this
-   hardware has IPMI, iDRAC, or an equivalent out-of-band management interface -
-   **check for one and document it here** before running this playbook for the first
-   time. Until then, assume physical console access (keyboard + monitor, or a KVM) is
-   the only fallback.
-2. At the console, log in as root and restore the backup:
-   ```bash
-   cp /etc/network/interfaces.pre-pve-automation.bak /etc/network/interfaces
-   ifreload -a
-   ```
-3. If `ifreload` itself is unresponsive, a reboot will pick up the restored
-   `/etc/network/interfaces` on the next boot.
-4. Confirm SSH access is back (`ssh root@10.1.0.100` from a machine on that subnet)
-   before re-attempting the playbook.
+- Finds every file in `/etc/apt/sources.list.d` that mentions `enterprise.proxmox.com`.
+  In deb822 `.sources` files (`pve-enterprise.sources`, `ceph.sources`) it sets
+  `Enabled: no`. A one-line `.list` file has the line commented out.
+- Writes `/etc/apt/sources.list.d/proxmox.sources` for `pve-no-subscription` on `trixie`.
+  It fails if the host is not on Debian 13.
+- Runs `apt update`, which fails the play if a source is still unreachable.
 
 ### 2. Time zone ([`tasks/timezone.yml`](src/deploy/tasks/timezone.yml))
 
 Sets `America/New_York` via `timedatectl set-timezone`, only when it isn't already
-set - `timedatectl show --property=Timezone --value` is checked first.
+set - `timedatectl show --property=Timezone --value` is checked first. The backup
+job's `21:00` is in this time zone.
 
 ### 3. SSH access ([`tasks/ssh.yml`](src/deploy/tasks/ssh.yml))
 
-Installs the operator's SSH public key into `root`'s `authorized_keys`, the same way
-other host apps in this repo install `dev/ssh-key/public` - see
-[Secrets](#secrets) for where the key comes from. Idempotent via
-`ansible.builtin.lineinfile`: the exact key line is added once and left alone on
-every subsequent run.
+The root password is used once, to create the account every later run uses:
 
-### 4. `nas-iso` storage ([`tasks/storage-nas-iso.yml`](src/deploy/tasks/storage-nas-iso.yml))
+- Installs `sudo` if it is missing (a fresh install does not always have it).
+- Creates the admin user `andrew` (`pve_admin_user` in `vars/pve-next.yml`) with a locked password.
+  This is the login name every later run uses (`ssh andrew@<host>`); `deploy` is only the nx target.
+- Gives it passwordless sudo through `/etc/sudoers.d/90-andrew`, checked with
+  `visudo -cf` before it is installed. Passwordless, because the account has no password
+  to ask for.
+- Adds the public key from 1Password (`pve-next/public-key`) to the user's
+  `authorized_keys`, once, with `lineinfile`. The play stops if the value is not a public
+  key (`ssh-`, `ecdsa-` or `sk-`).
 
-Registers a Proxmox storage entry named `nas-iso`, backed by the SMB share `ISO` on
-the home-ops NAS, mounted at `/mnt/pve/nas-iso` (Proxmox's own convention for
-storage-id `nas-iso` - not a literal `/pve/mnt/...` path). Content types `iso,vztmpl`.
+Root's own login is neither enabled nor disabled here, and root's `authorized_keys` is not
+touched.
 
-`pvesm status --storage nas-iso` is checked first; `pvesm add cifs` runs only if it's
-absent, `pvesm set` reconciles settings if it's already there (a cheap no-op when
-nothing changed).
+### 4. ISO storage ([`tasks/storage-nas-iso.yml`](src/deploy/tasks/storage-nas-iso.yml))
 
-> [!IMPORTANT]
-> **The NAS credentials for this share do not exist in 1Password yet.** See
-> [Secrets](#secrets-that-do-not-exist-yet).
+Registers a CIFS storage `nas-iso` for the TrueNAS SMB share that holds the `isos`
+dataset, with content type `iso` (the ISO images Proxmox installs from), mounted at
+`/mnt/pve/nas-iso`. The server is `truenas/ip`.
+
+**The share and the account are not defined anywhere in this repo.** `apps/truenas`
+does not create the dataset, the share or an SMB user, so their names come from the
+`pve-next-iso` 1Password item (`share`, `username`, `password`) - see
+[Secrets](#secrets). Set `share` to the name the share has on TrueNAS, which may not be
+`isos`.
+
+`pvesm status --storage nas-iso` is checked first; `pvesm add cifs` runs only if it is
+absent. If it is already there, `pvesm set` reconciles only the settings Proxmox lets
+change (username, password, content). The server and share cannot be changed in place,
+so the play fails with the `pvesm remove` command to run if they differ. The password is an
+argument of one `pvesm` command on the host, and every task that carries it has
+`no_log: true`.
+
+**When the add fails.** `no_log` hides the command, so the play reads its exit code and error text
+itself, hides the password (raw, shell-quoted and JSON-escaped) and the user name in them, and
+stops with the `pvesm` message. Work through the causes in this order:
+
+1. The server does not answer on SMB port 445 from pve-next (firewall, wrong `truenas/ip`).
+2. The `share` field is the SMB **share** name on TrueNAS, which is not always the dataset name
+   (`isos`).
+3. The account is refused or cannot read that share (the `username` field, a TrueNAS user
+   without access to the share).
+4. The share needs another SMB version: add `--smbversion 3` (or `2.1`) to the add task.
+5. The password has characters such as quotes, spaces or `$` that differ between 1Password and
+   TrueNAS. The play passes it as one argument, so quoting is not the cause.
+
+The storage keeps the id `nas-iso`, but the old `iso,vztmpl` content is now `iso`
+only. The Pi-hole and Tailscale `provision.tf` files still ask for the container
+template `nas-iso:vztmpl/...`, so a `provision` against pve-next needs `vztmpl` added
+to this storage (`nas_iso_content` in `vars/pve-next.yml`) first. Restoring guests from
+PBS does not.
 
 ### 5. Proxmox Backup Server storage ([`tasks/storage-pbs.yml`](src/deploy/tasks/storage-pbs.yml))
 
-Registers a PBS storage entry (Proxmox storage id `pbs-nas`) against the PBS host in
-1Password (`pbs/ip`), datastore `main`, authenticating as the `pbs/backup-username`
-account. The storage id stays `pbs-nas` so existing backup jobs keep resolving it.
-Same check-then-add-or-reconcile idempotency as `nas-iso`, via
-`pvesm status --storage pbs-nas`: an existing entry is updated in place with
-`pvesm set`, never duplicated. Backup jobs and existing backups are not touched.
+Registers a PBS storage entry (id `pbs-nas`) against the PBS that runs as a VM on
+TrueNAS (`pbs/ip`), datastore `main`, authenticating as the `pbs/backup-username`
+account in the PBS realm: `resources/pbs` creates the user as `<name>@pbs`, and the secret
+holds the bare name, which stays bare. This task sends `<name>@pbs` to `pvesm` and adds the
+realm only when the value has no `@` already. Same check-then-add-or-reconcile idempotency as the ISO storage: an existing
+entry is updated with `pvesm set` (username, password, fingerprint), never duplicated.
+A different server or datastore fails the play, because those need `pvesm remove` first.
+
+When `pvesm` fails, `no_log` hides the command, so the play reads its exit code and error text,
+hides the password and the user id in them, and stops with the `pvesm` message and a list of
+causes: the PBS not answering on port 8007, a fingerprint that does not match
+`proxmox-backup-manager cert info`, a user that does not exist in the `pbs` realm or has no
+access to the datastore, or a password that differs between 1Password and the PBS.
 
 > [!IMPORTANT]
-> The **TLS fingerprint may need manual approval on first connect** - see
+> The **TLS fingerprint** must be in 1Password first - see
 > [PBS TLS fingerprint](#pbs-tls-fingerprint).
 
 #### PBS TLS fingerprint
@@ -140,80 +157,157 @@ Same check-then-add-or-reconcile idempotency as `nas-iso`, via
 The PBS certificate is self-signed, so Proxmox needs its fingerprint. The playbook reads it
 from the `fingerprint` field of the `pbs` 1Password item (`pbs/fingerprint`) and passes it
 as `--fingerprint`. The play fails before touching the storage if the storage is being
-created or repointed to a different server and that field is empty. An unchanged server
-with an empty field keeps working.
+created and that field is empty.
 
-The captain must add the field. Get the value on the PBS itself:
+Get the value on the PBS itself:
 
 ```bash
 proxmox-backup-manager cert info
 ```
 
-### 6. NVIDIA GPU passthrough, two cards, two VMs ([`tasks/gpu-passthrough.yml`](src/deploy/tasks/gpu-passthrough.yml))
+#### Restoring guests from the old backups
 
-Host CPU is AMD EPYC, so this uses AMD-V/AMD-Vi (IOMMU), not Intel VT-d.
+The backups the old host made are encrypted on the client side. The key is a file on the old
+host, `/etc/pve/priv/storage/truenas-pbs.enc` (named after the old storage id). Without it the
+backups cannot be restored: the PBS holds only ciphertext. On pve-next the storage id is
+`pbs-nas`, so the same key must be at `/etc/pve/priv/storage/pbs-nas.enc`.
 
-- Adds `amd_iommu=on iommu=pt` to `GRUB_CMDLINE_LINUX_DEFAULT` in `/etc/default/grub`
-  - additively (existing params are read first and only the two missing tokens are
-    appended), so re-running never duplicates them.
-- Loads `vfio`, `vfio_iommu_type1`, `vfio_pci`, `vfio_virqfd` at boot via
-  `/etc/modules-load.d/vfio.conf`.
-- Blacklists `nouveau` and the in-box `nvidia` driver on the **host** via
-  `/etc/modprobe.d/blacklist-nvidia-host.conf`, so both cards stay unclaimed and are
-  available to hand to VMs.
-- **Discovers both cards' PCI vendor:device ids at runtime** with `lspci -nn` -
-  nothing hardware-specific is hardcoded. It enumerates every NVIDIA VGA and
-  audio/HDMI function, and writes the combined `ids=` line to
-  `/etc/modprobe.d/vfio-pci-nvidia.conf`. Fails loudly if no NVIDIA device is found
-  (most likely: the cards aren't installed yet).
-- Runs `update-initramfs -u -k all` and `update-grub` - but only when something
-  actually changed (Ansible handlers, one per file that can change).
-- **Reports** each NVIDIA device's IOMMU group (`/sys/kernel/iommu_groups`) as an
-  informational step. It does **not** and cannot guarantee the two cards land in
-  separate groups - see [IOMMU grouping](#verifying-iommu-grouping-after-reboot).
+1. Copy the key from the old host to pve-next, renaming it, before the first restore. It is
+   a secret: do not paste it into chat or commit it.
+   ```bash
+   scp root@<old host>:/etc/pve/priv/storage/truenas-pbs.enc root@<pve-next>:/etc/pve/priv/storage/pbs-nas.enc
+   ssh root@<pve-next> 'chmod 600 /etc/pve/priv/storage/pbs-nas.enc && ls -l /etc/pve/priv/storage/'
+   ```
+2. Restore a guest from the `pbs-nas` storage as usual. Proxmox uses the key when it is there.
+3. **Never generate a new key** (`--encryption-key autogen`) for this storage. A new key cannot
+   read the old backups, and the old key is the only copy of them.
+4. New backups made on pve-next, including the `daily-pbs` job, are then encrypted with the
+   same key, so one key covers old and new backups.
+5. **Keep a copy of the key in 1Password** (vault `home-ops`, as a file attachment or a secure
+   note), and check it opens, before the old host is wiped. A host that loses
+   `/etc/pve/priv/storage/pbs-nas.enc` cannot read its own backups either.
 
-None of this takes effect until the host reboots - see
-[Manual steps](#manual-steps-that-cannot-be-automated).
+The playbook never touches this file: nothing in `apps/pve` creates, copies, replaces or
+deletes it, and the storage is added without `--encryption-key`. The key is also not read from
+1Password by any task. This is a manual step, and it is not run or verified here.
 
-**Downstream consumer:** `resources/k8s/src/provision/provision.tf` already takes
-`gpuPci` / `gpuAudioPci` Terraform variables (PCI addresses like `01:00.0`) for
-`k8s-main`'s passthrough config (one card's VGA+audio pair). Once GPUs are bound to
-`vfio-pci` here, read their PCI addresses back out with `lspci -nnk | grep -i
-nvidia`. The second card is enabled for passthrough by this playbook but currently
-has no Terraform consumer - the dedicated GPU worker node that previously used it
-was decommissioned and its provisioning resource removed from the repo.
+### 6. Backup job ([`tasks/backup-job.yml`](src/deploy/tasks/backup-job.yml))
 
-#### Verifying IOMMU grouping after reboot
+Creates the daily backup of every guest to PBS, and the notification that mails
+failures. All of it is cluster-wide state kept with `pvesh`, checked first and changed
+only when it differs, so a second run changes nothing.
 
-After the reboot, check that each card's VGA and audio function share a group with
-**only each other** (or nothing at all) - not with the other card's functions, and
-ideally not with unrelated devices:
+| Object  | Id                     | Setting                                                                                        |
+| ------- | ---------------------- | ---------------------------------------------------------------------------------------------- |
+| Job     | `daily-pbs`            | schedule `21:00` daily, selection mode all guests, mode `snapshot`, enabled, storage `pbs-nas` |
+| Target  | `backup-failures-mail` | a `sendmail` target that mails `notify@smith-simms.family`                                     |
+| Matcher | `backup-failures`      | field `type` is `vzdump` and severity is `error`, sent to `backup-failures-mail`               |
+
+The job uses the Proxmox notification system (`notification-mode notification-system`),
+so the matcher decides who hears about it: a successful backup mails nobody at that
+address.
+
+> [!IMPORTANT]
+> **Mail does not leave the host until it has an SMTP relay.** A `sendmail` target hands
+> the message to the host's own postfix, and this repo holds no relay settings, so none
+> are configured. Set one up by hand on pve-next, then test it:
+>
+> - In `/etc/postfix/main.cf`: `relayhost = [<relay host>]:<port>`, and when the relay
+>   needs a login, the SASL settings (`smtp_sasl_auth_enable`, `smtp_sasl_password_maps`,
+>   `smtp_tls_security_level`) and an allowed sender address.
+> - Or replace the target with an SMTP one (`pvesh create
+/cluster/notifications/endpoints/smtp`) with the relay's server, port, mode,
+>   username, password and from-address, and point the matcher's `--target` at it.
+> - Test with `pvesh create /cluster/notifications/targets/backup-failures-mail/test`.
+
+The play disables Proxmox's built-in `default-matcher`, which mails every notification
+to root through the `mail-to-root` target, so a successful backup sends no mail. The
+`mail-to-root` target itself stays. Other Proxmox notifications that relied on the default
+matcher (updates, replication, fencing) send no mail either.
+
+Left alone on purpose: the retention of the backups. Retention is set where the snapshots live, in the prune
+job of the PBS datastore (see [`resources/pbs`](../../resources/pbs/README.md)).
+
+### 7. NVIDIA RTX 5080 GPU passthrough ([`tasks/gpu-passthrough.yml`](src/deploy/tasks/gpu-passthrough.yml))
+
+Makes the RTX 5080 ready to pass through to a VM (a future Windows VM) and keeps the
+host off it. It adds **no** `hostpci` line to any VM: that is done when the VM is made.
+
+- **IOMMU.** Counts the IOMMU groups of the running kernel. Proxmox VE kernels turn the
+  IOMMU on by default for AMD and, from kernel 6.8, for Intel, so when there are groups
+  nothing is added. When there are none it adds `intel_iommu=on` or `amd_iommu=on`,
+  picked from the CPU vendor.
+- **Kernel command line.** Adds `vfio-pci.disable_idle_d3=1`, which stops the card going
+  into the D3 power state that Blackwell cards are reported not to leave again.
+  `iommu=pt` is deliberately **not** added: reports of RTX 50 cards failing to start with
+  `1:1 IOMMU mapping` tie it to the failure. An `iommu=pt` already on the line is left alone.
+- **GRUB or systemd-boot.** A host whose `/etc/kernel/cmdline` exists and that
+  `proxmox-boot-tool status` reports as configured with `uefi` is a systemd-boot host: the
+  words are appended to that one line and `proxmox-boot-tool refresh` runs. Any other host
+  is edited in `/etc/default/grub` and runs `update-grub`. Existing parameters are kept
+  and re-running changes nothing.
+- **Modules.** Loads `vfio`, `vfio_iommu_type1` and `vfio_pci` at boot
+  (`/etc/modules-load.d/vfio.conf`; `vfio_virqfd` no longer exists).
+- **Host drivers off.** Blacklists `nouveau`, `nova_core`, `nvidiafb`, `nvidia` and
+  `nvidia_drm` in `/etc/modprobe.d/blacklist-nvidia-host.conf`.
+- **The binding.** Reads the NVIDIA vendor:device ids from `lspci -nn -d 10de:` **at run
+  time** - nothing is hardcoded, so the same task binds whatever card is installed - and
+  writes `options vfio-pci ids=<the card and its audio function> disable_idle_d3=1`, plus
+  `softdep` lines so `vfio-pci` loads before `nouveau`, `nova_core`, `nvidiafb` and
+  `snd_hda_intel`, to `/etc/modprobe.d/vfio-pci-nvidia.conf`. The play fails if there is no
+  NVIDIA device.
+- Rebuilds the initramfs and refreshes the boot entries, only when a file changed.
+
+None of this takes effect until the host reboots, which this playbook never does.
+
+The `softdep` lines and the exact blacklist set are common practice, not something
+Proxmox documents, and the whole task is **not run on a host with the card** - see
+[Status](#status-not-yet-applied).
+
+#### Verify after the reboot
 
 ```bash
-find /sys/kernel/iommu_groups -type l | sort -t/ -k5 -n
+cat /proc/cmdline                                     # vfio-pci.disable_idle_d3=1, no iommu=pt
+BDF=$(lspci -D -d 10de: | awk 'NR==1{print $1}')
+lspci -nnk -s "${BDF%.*}"                             # both functions: Kernel driver in use: vfio-pci
+cat /sys/bus/pci/devices/$BDF/reset_method            # reports describe "flr bus" for Blackwell
+dmesg | grep -i -E 'DMAR|IOMMU|AMD-Vi|1:1|FLR'
 for g in /sys/kernel/iommu_groups/*/devices/*; do
   echo "$(basename "$(dirname "$(dirname "$g")")"): $(lspci -nns "$(basename "$g")")"
 done | grep -i nvidia
 ```
 
-If both cards' functions land in one shared group, or share a group with an unrelated
-device, they cannot be split across two VMs as-is. This is a motherboard/PCIe
-topology property this playbook cannot fix. The fallback is the ACS-override kernel
-workaround (`pcie_acs_override=downstream,multifunction` on the kernel command line),
-which forces the kernel to treat downstream/multifunction devices as isolated even
-when the hardware doesn't guarantee real isolation. **Tradeoff:** it's explicitly a
-correctness override, not a fix - it can allow DMA between devices the hardware would
-otherwise have kept apart, which is a real (if narrow, for a home lab) security and
-stability concession. Only reach for it after confirming, via the grouping check
-above, that the topology genuinely doesn't separate the two cards; try a different
-PCIe slot for one card first if that's an option on this board.
+The card and its audio function must share a group with nothing but each other and
+bridges. If the group holds other devices, try another PCIe slot. This is a
+motherboard/PCIe topology property this playbook cannot fix; the ACS-override kernel
+workaround (`pcie_acs_override=downstream,multifunction`) is a correctness override, not a
+fix, and only worth reaching for after trying another slot.
 
-### 7. NUT UPS monitoring ([`tasks/nut-client.yml`](src/deploy/tasks/nut-client.yml))
+#### If a VM will not start with the card
+
+Blackwell passthrough on Proxmox VE 9 has open upstream reports. Try them in this order,
+rebooting between steps:
+
+1. `error getting device from group N: No such device` ([Proxmox bug
+   7374](https://bugzilla.proxmox.com/show_bug.cgi?id=7374)): turn off "Kernel DMA
+   Protection" and "Pre-boot DMA Protection" in the BIOS (the kernel log line is `Firmware
+has requested this device have a 1:1 IOMMU mapping`), then try another kernel
+   (`apt install proxmox-kernel-6.17`, then `proxmox-boot-tool kernel pin <version>`).
+2. `not ready ... after FLR; giving up`: the reset never completed. Power the host off
+   completely, not a reboot, before the next try.
+
+Inside the VM, use the NVIDIA **open** kernel modules (driver branch 570 or later); the
+closed modules cannot drive a Blackwell card.
+
+### 8. NUT UPS monitoring ([`tasks/nut-client.yml`](src/deploy/tasks/nut-client.yml))
 
 > [!WARNING]
 > **A misconfigured client here can shut this host down unexpectedly.** Verify the
-> NUT server address, UPS name and thresholds below against the real TrueNAS NUT server
-> before relying on this, or before merging a change to it.
+> NUT server address, UPS name and thresholds below against the real NUT server before
+> relying on this, or before merging a change to it. The server address and UPS name in
+> [`scripts/deploy.ts`](scripts/deploy.ts) are carried over from the old host's setup and
+> have not been confirmed for pve-next. Check them from pve-next with `upsc -l <server>:3493`
+> and `upsc ups@<server>:3493` before the first deploy.
 
 Installs `nut-client` (client-only - no local `upsd`) and configures `upsmon` to
 monitor the TrueNAS box's NUT server (its UPS service, out of scope for
@@ -245,9 +339,95 @@ against the TrueNAS UPS service settings before the first run, and populate `nut
 have this host's IP allow-listed as a permitted client, the same as
 [gaming-pc's equivalent step](../gaming-pc/README.md#nut-ups-monitoring).
 
-### 8. Observability ([`tasks/observability.yml`](src/deploy/tasks/observability.yml), [`tasks/logs.yml`](src/deploy/tasks/logs.yml))
+### 9. Network ([`tasks/network.yml`](src/deploy/tasks/network.yml))
 
-Sends this host's logs and metrics to the cluster, so nothing is typed into the Proxmox UI.
+> [!WARNING]
+> **This step can lock out SSH access to `pve-next` and everything it hosts.** Read
+> [Network rollback](#network-rollback-if-this-goes-wrong) before running it.
+
+The address is **never set here**: the host takes it from DHCP, and the bridge stays on
+DHCP. The task sets the DNS servers to `1.1.1.1` and `8.8.8.8` (search domain
+`smith-simms.family`) and makes the node name resolve to the DHCP address.
+
+- The primary bridge is **detected, not assumed**: the playbook reads
+  `ansible_default_ipv4.interface` (the interface currently holding the default
+  route) and fails closed if it doesn't look like a Proxmox bridge (`vmbr*`).
+- The bridge's existing `bridge-ports` (the physical NIC(s) it's attached to) is read
+  out of the current `/etc/network/interfaces` and preserved in the new config, so the
+  physical NIC binding is never guessed. Other bridge options the installer wrote (for
+  example `bridge-vlan-aware`) are not carried over; add them to
+  [`templates/interfaces.j2`](src/deploy/templates/interfaces.j2) if this host needs them.
+- `/etc/network/interfaces` is backed up to `/etc/network/interfaces.pre-pve-automation.bak`
+  **once**, before the first change - re-running never overwrites that backup. The file
+  from just before each run is kept as `interfaces.previous-run`.
+- The new file is templated, then checked with `ifreload --all --syntax-check`
+  ([`tasks/interfaces-syntax-check.yml`](src/deploy/tasks/interfaces-syntax-check.yml)).
+  ifupdown2 exits 1 for a warning as well as an error, and the stock Proxmox installer file
+  carries `bridge-fd 0`, which it warns about (`warning: vmbr0: bridge-fd: value of out range
+"0": valid attribute range: 2-255`). So a nonzero exit counts as passed only when every
+  non-empty line of stderr starts with `warning:` and stdout has no error text; the warning is
+  printed and the play goes on. Any other output, or a nonzero exit with no output, fails the
+  check: the previous file is put back and the play stops before anything is reloaded. (The
+  old `ifup --syntax-check` validation passed a temporary file where `ifupdown2` expects an
+  interface name.)
+- The template keeps `bridge-fd 0`, as the installer writes it. With `bridge-stp off` the
+  forward delay should not matter, but that was not confirmed on this host, so the line stays
+  and the warning is tolerated. Drop it from
+  [`templates/interfaces.j2`](src/deploy/templates/interfaces.j2) once a host shows the bridge
+  behaves the same without it.
+- Applied with `ifreload --all`, not a reboot, and only when the templated file changed. The play
+  then waits for SSH to answer again ([`tasks/wait-for-ssh.yml`](src/deploy/tasks/wait-for-ssh.yml)),
+  probing the address the play connected to (`pve-next/host`, or its `ansible_host`). The wait runs
+  on your machine, so the host is named explicitly; `ansible_host` inside a task delegated to
+  localhost is localhost's own. The address is not guessed: if DHCP gave the host a new one, the
+  play stops after 60 seconds saying so. The reload is already applied then. Find the address
+  with `ip -br addr show vmbr0` on the console, put it in `pve-next/host`, and run `deploy` again.
+  A DHCP reservation on the router avoids it.
+- **`/etc/hosts` and `/etc/resolv.conf`** are written by
+  [`files/pve-host-network.py`](src/deploy/files/pve-host-network.py), installed in
+  `/usr/local/lib/pve-host-network/`. It reads the bridge's current address, points the
+  node name at it in `/etc/hosts` (Proxmox needs the host name to resolve to the host's own
+  address), writes the two DNS servers to `/etc/resolv.conf`, and, when the address in
+  `/etc/hosts` changed, runs `pvecm updatecerts --force` and restarts `pveproxy` and
+  `pvedaemon` so the web certificate matches. The bridge's `post-up` line runs it on
+  every boot and every `ifreload`, so the entry follows a new lease; the task runs it
+  once itself. It prints `changed` or `unchanged`.
+- When `/etc/dhcp/dhclient.conf` exists, the task adds `supersede domain-name-servers
+1.1.1.1, 8.8.8.8;`, so a lease renewal does not put the DHCP server's DNS back.
+
+Not run on a Proxmox VE host: whether PVE 9 uses `dhclient` for `inet dhcp`, how
+`ifupdown2` orders `post-up` against the lease, and the certificate refresh. A lease that
+changes the address while the host is up is not noticed until the next `ifreload` or
+boot, so give the host a DHCP reservation.
+
+#### Network rollback (if this goes wrong)
+
+If `ifreload` applies a bad config and SSH drops:
+
+1. **Physical console.** This automation does not know whether this hardware has IPMI,
+   iDRAC, or an equivalent out-of-band management interface - **check for one and
+   document it here** before running this playbook for the first time. Until then, assume
+   physical console access (keyboard + monitor, or a KVM) is the only fallback.
+2. At the console, log in as root and restore the backup:
+   ```bash
+   cp /etc/network/interfaces.pre-pve-automation.bak /etc/network/interfaces
+   ifreload -a
+   ```
+3. If `ifreload` itself is unresponsive, a reboot will pick up the restored
+   `/etc/network/interfaces` on the next boot.
+4. Confirm SSH access is back (`ip -br addr show vmbr0` on the console gives the address
+   to try) before re-attempting the playbook.
+
+### 10. Observability ([`tasks/observability.yml`](src/deploy/tasks/observability.yml), [`tasks/logs.yml`](src/deploy/tasks/logs.yml))
+
+Sends a Proxmox host's logs and metrics to the cluster, so nothing is typed into the Proxmox UI.
+`nx run pve:deploy` does **not** run these for pve-next: they need the Kubernetes node
+(`k8s/ip`), which is not there until k8s-main is restored, and the log check fails the play
+while it is missing. Run `nx run pve:deploy-observability` after k8s-main is up. It targets
+pve-next (`pve-next/host`) and logs in as the admin user `andrew` (`pve_admin_user` in
+[`vars/pve-next.yml`](src/deploy/vars/pve-next.yml)), which the `deploy` target creates, with the
+operator's SSH key and sudo. The metric server step alone is
+[`deploy-metrics`](#11-metrics-metricsyml).
 The destination is the Kubernetes node (`k8s/ip`) on the NodePorts the `logs` and `metrics`
 deployments publish. The log half is [`tasks/logs.yml`](src/deploy/tasks/logs.yml), which the
 [guests](#proxmox-guests) run too, so the host and every guest send the same stream.
@@ -274,9 +454,13 @@ deployments publish. The log half is [`tasks/logs.yml`](src/deploy/tasks/logs.ym
 - Does not touch the network, GRUB or any guest, so it is safe to run on its own:
   `--tags observability`, or the `deploy-observability` target below.
 
-[`src/deploy/observability.yml`](src/deploy/observability.yml) runs only these tasks. Use
-`nx run pve:deploy-observability` for a Proxmox host the full playbook does not manage (for
-example a second host). It configures `proxmox/ip` and, when set, `proxmox2/ip`.
+[`src/deploy/observability.yml`](src/deploy/observability.yml) runs only these tasks, and
+`nx run pve:deploy-observability` runs it against pve-next. It no longer reads `proxmox/ip` or
+`proxmox2/ip`: the old host is not configured by this app any more. The ports are in
+[`vars/pve-next.yml`](src/deploy/vars/pve-next.yml). Logs, NVMe series and trim series carry
+the host name `pve-next`; the old host reported as `pve`. The `PVETrimStale` alert leaves the
+`pve` host name out so the retired host does not fire it, and the Logs dashboard lists both
+names.
 
 Metric servers are cluster-wide (`/cluster/metrics/server`), so the playbook detects cluster
 membership on every host: a host is clustered when `/etc/pve/corosync.conf` exists, and its
@@ -324,6 +508,26 @@ The containers (cluster node, Pi-holes, subnet router) live on the LVM-thin pool
 
 The deploy does not run a trim itself, so the first one is the next Sunday slot. To trim now, run `systemctl start pve-trim.service` on the host, which can take minutes and loads the drive. Check the schedule with `systemctl list-timers fstrim.timer pve-trim.timer`.
 
+### 11. Metrics ([`metrics.yml`](src/deploy/metrics.yml))
+
+A separate playbook, `nx run pve:deploy-metrics`, points pve-next's Proxmox metric server
+at the VictoriaMetrics on the k8s-main VM. It is separate from `deploy` because k8s-main
+is restored onto pve-next after the host is set up, so VictoriaMetrics is not there yet
+when `deploy` runs.
+
+- It reuses [`tasks/metrics-server.yml`](src/deploy/tasks/metrics-server.yml), the same
+  tasks the [observability](#10-observability-tasksobservabilityyml) bundle runs: an
+  InfluxDB metric server `victoriametrics` over HTTP to `k8s/ip` port `30080` (the
+  `vmsingle` NodePort), reconciled only on drift. The tasks were moved out of
+  `observability.yml` unchanged.
+- Before it saves anything it checks `http://<k8s/ip>:30080/health` from pve-next, so it
+  stops with a clear message while k8s-main is not up, instead of saving a metric server
+  that sends nothing.
+- It connects as the admin user `andrew` (`pve_admin_user`), which the `deploy` target creates, with the operator's SSH key and sudo,
+  so it handles no secret. Run `deploy` first.
+- The ports, server id, organization and bucket are in
+  [`vars/pve-next.yml`](src/deploy/vars/pve-next.yml).
+
 ### Proxmox guests
 
 [`src/deploy/guest-observability.yml`](src/deploy/guest-observability.yml) sends the logs of the
@@ -338,7 +542,8 @@ metric server, so nothing else is installed or changed. Each guest's logs carry 
 (`pihole-1`, `pihole-2`, `tailscale`, `k8s-node`) from `guestNames` in
 `scripts/deploy-guest-observability.ts` as their `hostname`, through rsyslog's `localHostname`, so a
 guest whose OS hostname is `localhost` or blank still shows as a distinct host. OS hostnames are not
-changed, and the Proxmox host's logs keep its own hostname.
+changed, and the Proxmox host's logs keep its own hostname. The target reaches each guest
+directly by its address and does not use the Proxmox host, so it needs no change for pve-next.
 
 The Pi-hole query log and FTL log are plain files, not syslog, so they are not in this stream. [`apps/pihole`](../pihole/README.md#observability) forwards them with rsyslog `imfile` under the same `pihole-1` and `pihole-2` host names.
 
@@ -368,102 +573,90 @@ rsyslog or syslog forwarder, pointed at the same node and port.
 
 These need a human at the machine (or its console), not this playbook:
 
-- **Physically installing both NVIDIA GPUs** in the server.
-- **Enabling virtualization/IOMMU in BIOS/UEFI** (AMD-V/SVM and AMD-Vi) - no script
-  can reach firmware settings.
-- **Verifying PCIe slot placement gives each GPU its own IOMMU group** once both cards
-  are installed, and applying the ACS-override workaround if not - see
-  [Verifying IOMMU grouping](#verifying-iommu-grouping-after-reboot). Board-specific,
-  cannot be resolved in software beyond that documented workaround.
-- **The bare-metal Proxmox 8.3.4 ISO install itself**, if starting from nothing - see
-  [Proxmox's installer docs](https://pve.proxmox.com/pve-docs/pve-admin-guide.html#chapter_installation).
-- **Creating the NAS-share service account** and putting its real
-  credentials into the 1Password item this automation reads - see
-  [Secrets that do not exist yet](#secrets-that-do-not-exist-yet).
-- **Confirming the NUT monitor account and UPS name** against the TrueNAS
-  UPS service settings, and allow-listing this host as a permitted client -
-  see [NUT monitor account and UPS name](#nut-monitor-account-and-ups-name).
-- **Approving the PBS TLS fingerprint** on first connect, by adding `pbs/fingerprint` to
-  1Password first - see
-  [PBS TLS fingerprint](#pbs-tls-fingerprint).
-- **The reboot(s)** needed after the network, GRUB/IOMMU, and blacklist changes -
-  a manually supervised step, with console access available as a fallback. Confirm SSH access
-  survives the network change (step 1) before rebooting for the GPU changes (step 6),
-  so a stacked failure doesn't leave two things to debug through a console at once.
+- **The bare-metal Proxmox VE 9.3 ISO install itself**, with DHCP and the host name
+  `pve-next` - see [Proxmox's installer docs](https://pve.proxmox.com/pve-docs/pve-admin-guide.html#chapter_installation).
+- **Physically installing the RTX 5080** and, in the BIOS/UEFI, enabling the IOMMU (VT-d or
+  AMD-Vi) and Above 4G Decoding, with CSM off. If a VM fails with `1:1 IOMMU mapping`, also
+  turn off "Kernel DMA Protection" and "Pre-boot DMA Protection". No script can reach
+  firmware settings.
+- **A DHCP reservation** for pve-next on the router, so its address stays put.
+- **Copying the encryption key of the old backups** from the old host
+  (`/etc/pve/priv/storage/truenas-pbs.enc`) to `/etc/pve/priv/storage/pbs-nas.enc` on pve-next, and
+  keeping a copy in 1Password - see
+  [Restoring guests from the old backups](#restoring-guests-from-the-old-backups).
+- **The SMTP relay** for the backup failure mail - see [Backup job](#6-backup-job-tasksbackup-jobyml).
+- **Creating the TrueNAS SMB share and its user** for the `isos` dataset, if they do not
+  exist, and putting their names and password into the `pve-next-iso` 1Password item. The
+  repo does not define them.
+- **Confirming the NUT server and UPS name**, and allow-listing pve-next as a permitted
+  client - see [NUT monitor account and UPS name](#nut-monitor-account-and-ups-name).
+- **The reboot(s)** needed after the GPU and network changes - a manually supervised step
+  with console access. Confirm SSH access survives the network step before rebooting for
+  the GPU changes, so a stacked failure doesn't leave two things to debug at the console.
 - **Confirming an out-of-band management interface** (IPMI/iDRAC or equivalent) exists
-  for this hardware, or confirming physical console access is the only fallback -
-  needed before the [network step](#network-rollback-if-this-goes-wrong) is ever run
-  for real.
+  for this hardware, or that physical console access is the only fallback.
+- **Pointing the `provision` targets at pve-next's API** once the guests are on it. The
+  Terraform files and `resources/k8s/scripts/provision.ts` already name the node
+  `pve-next`, but the `proxmox/*` 1Password entries they read still hold the old host:
+  update them as listed in [Secrets](#secrets) before running any `provision` target.
 
 ## Secrets
 
 Read through [`packages/configuration-1password`](../../packages/configuration-1password),
-the same as every other host app in this repo.
+the same as every other host app in this repo, from the 1Password vault `home-ops`. A
+secret `item/field` is the field `field` of the item `item`.
 
-| Secret                  | Used for                                                                                                           |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `proxmox/ip`            | The host to run the playbook against (the Ansible inventory target)                                                |
-| `andrew-mbp/public-key` | The operator's SSH public key, installed into `root`'s `authorized_keys`                                           |
-| `nas/ip`                | The NAS host backing the `nas-iso` SMB share                                                                       |
-| `pve-nas-iso/username`  | NAS `ISO` share username (see [below](#secrets-that-do-not-exist-yet))                                             |
-| `pve-nas-iso/password`  | NAS `ISO` share password (see [below](#secrets-that-do-not-exist-yet))                                             |
-| `pbs/ip`                | The Proxmox Backup Server host                                                                                     |
-| `pbs/backup-username`   | PBS backup user the `pbs-nas` storage authenticates as (owned by [`resources/pbs`](../../resources/pbs/README.md)) |
-| `pbs/backup-password`   | PBS backup user password                                                                                           |
-| `nut/monitor-username`  | NUT monitor account username (see [below](#secrets-that-do-not-exist-yet))                                         |
-| `nut/monitor-password`  | NUT monitor account password (see [below](#secrets-that-do-not-exist-yet))                                         |
-| `k8s/ip`                | The Kubernetes node that receives logs and metrics (see [Observability](#8-observability-tasksobservabilityyml))   |
-| `proxmox2/ip`           | Optional second Proxmox host, used only by `deploy-observability`                                                  |
+**The old host's entries are not reused for pve-next.** `proxmox/ip`, `proxmox/password`,
+`proxmox/ssh-key/public`, `proxmox2/ip` and `pve-nas-iso/*` still hold the old host's
+values, and `apps/pihole`, `apps/tailscale` and `resources/k8s` still read them for their
+`provision` targets. pve-next has entries of its own.
 
-`pbs/fingerprint` must be added to the `pbs` item by hand - see
-[PBS TLS fingerprint](#pbs-tls-fingerprint).
+**Create these (new):**
 
-### `andrew-mbp/public-key`: confirm the field name
+| Item           | Field        | Value                                                                                                                      |
+| -------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| `pve-next`     | `host`       | The DNS name or DHCP address the deploy connects to. Not an address this automation sets.                                  |
+| `pve-next`     | `password`   | The root password chosen in the installer. Read at run time, handed to `ansible-playbook` in a private file, never logged. |
+| `pve-next`     | `public-key` | The operator's SSH **public** key, one line, installed for the admin user.                                                 |
+| `pve-next-iso` | `share`      | The SMB share name of the TrueNAS `isos` dataset.                                                                          |
+| `pve-next-iso` | `username`   | The TrueNAS SMB account for that share.                                                                                    |
+| `pve-next-iso` | `password`   | Its password.                                                                                                              |
 
-`andrew-mbp/public-key` is registered assuming the 1Password item is literally named
-`andrew-mbp`, of the native **SSH Key** item type, with its public key in a field
-labeled `public-key`. That assumption has **not** been verified against the real
-item - confirm it before the first run:
+**Reused as they are (check, do not change):**
 
-```bash
-op item get andrew-mbp --format json
-```
+| Secret                                                 | Used for                                                                                                                                                          |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `truenas/ip`                                           | The TrueNAS server of the ISO share. Optional for [`apps/truenas`](../truenas/README.md), required here. Not `nas/ip`, which can still point at the previous NAS. |
+| `pbs/ip`, `pbs/backup-username`, `pbs/backup-password` | The Proxmox Backup Server on TrueNAS and the datastore account (owned by [`resources/pbs`](../../resources/pbs/README.md)).                                       |
+| `pbs/fingerprint`                                      | The PBS TLS fingerprint - see [PBS TLS fingerprint](#pbs-tls-fingerprint). Add it to the `pbs` item if it is missing.                                             |
+| `nut/monitor-username`, `nut/monitor-password`         | The NUT monitor account, shared with [`pbs`](../../resources/pbs/README.md#nut-ups-monitoring) and [`gaming-pc`](../gaming-pc/README.md#nut-ups-monitoring).      |
+| `k8s/ip`                                               | The k8s-main VM, for `deploy-metrics` (and the observability tasks). It must be the address k8s-main has once it runs on pve-next.                                |
 
-1Password's native SSH Key item type typically labels this field `public key` (with
-a space), not `public-key`. If that's what the real item shows, update the secret
-name in [`packages/configuration-1password/src/index.ts`](../../packages/configuration-1password/src/index.ts)
-from `andrew-mbp/public-key` to `andrew-mbp/public key` (and in
-[`scripts/deploy.ts`](scripts/deploy.ts)) to match.
+**Update before the first `provision` run against pve-next, and not before the guests have
+moved:** `proxmox/ip`, `proxmox/host/pve`, `proxmox/password`, `proxmox/username`,
+`proxmox/ssh-key/public`, `proxmox/gpu/pci` and `proxmox/gpu/audio-pci` (the PCI addresses of
+the 5080 on pve-next), which the `provision` targets read. Those targets now name the node
+`pve-next`, so they fail against the old host.
 
-### Secrets that do not exist yet
+`nx run pve:deploy` fails fast with `op`'s own "item not found" error if a secret is
+missing - it does not silently skip a step.
 
-Per [`apps/andrew-mbp/README.md`](../andrew-mbp/README.md#time-machine-backups-to-the-nas)
-and [`apps/dorri-mbp/README.md`](../dorri-mbp/README.md), only `nas/ip` exists in
-1Password today - there is no NAS username/password.
+### Keeping secrets out of logs
 
-**These three 1Password items must be created with real values before
-`nx run pve:deploy` can run non-interactively:**
-
-- `pve-nas-iso` (fields `username`, `password`) - a service account for the NAS's
-  `ISO` SMB share.
-- `nut` (fields `monitor-username`, `monitor-password`) - the account the TrueNAS
-  UPS service authenticates NUT clients with. Shared with
-  [`pbs`](../../resources/pbs/README.md#nut-ups-monitoring) and
-  [`gaming-pc`](../gaming-pc/README.md#nut-ups-monitoring), which read the same two
-  fields - one monitor account for every client, matching how the NAS itself models
-  it. See [NUT monitor account and UPS name](#nut-monitor-account-and-ups-name).
-
-`nx run pve:deploy` fails fast with `op`'s own "item not found" error if these are
-missing - it does not silently skip storage configuration.
-
-`proxmox2/ip` (the second Proxmox host) is optional: `nx run pve:deploy-observability`
-logs a warning and configures only `proxmox/ip` when the item is missing. `k8s/ip`
-already exists, since the Kubernetes provisioning reads it.
+- The root password is read in [`scripts/deploy.ts`](scripts/deploy.ts) and passed to
+  `runPlaybook` as `secretVars`, which writes them to a file only the current user can read
+  (`--extra-vars @file`), in a private temporary directory removed when the run ends. They
+  are not on the `ansible-playbook` command line, so `ps` and shell history never show them.
+- Every task that carries a password (`pvesm add` and `set` with the ISO and PBS passwords,
+  the NUT config) has `no_log: true`. A test fails if one is added without it.
+- `ansible_ssh_common_args` makes ssh use the password only, so the SSH agent does not offer
+  every key first.
 
 ## Deploying
 
 ```bash
-nx run pve:deploy
+OP_VAULT=home-ops nx run pve:deploy            # set up pve-next, as root with the password
+OP_VAULT=home-ops nx run pve:deploy-metrics    # once k8s-main is restored and running
 ```
 
 > [!CAUTION]
@@ -472,25 +665,43 @@ nx run pve:deploy
 > after this automation has been reviewed - not something to run casually while
 > iterating on the playbook.
 
+`deploy` needs `sshpass` on the machine that runs it, for the one password login. It is
+re-runnable: after the first run the admin user `andrew` exists, and a re-run still connects as root
+with the password. `deploy-metrics` and `deploy-observability` connect as `andrew` with your SSH key
+(`ssh andrew@<pve-next/host>`). `deploy` is the name of the nx target, not a login.
+
 ### Status: not yet applied
 
-This automation has been implemented and syntax-checked (`nx run pve:lint`), but has
-**never been run against the real `pve` host** - not even in Ansible's `--check`
-(dry-run) mode, since exercising `--check` still requires live SSH connectivity to the
-host this automation is deliberately not touching yet. Applying it for the first time,
-and the reboot(s) that follow, are manually supervised actions to take after review,
-with console access available as a fallback per
+Nothing here has run on a Proxmox VE host, and the host itself was not reachable while this
+was written. What was run:
+
+| What                                                                                                  | How                                                                                                                                                                                                                           |
+| ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The version, storage, backup job and metric server tasks, and the no-secret-in-output check           | `nx run pve:test`, with stand-in `pveversion`, `pvesh` and `pvesm` commands, on localhost                                                                                                                                     |
+| Version, kernel command line, boot loader, PCI id and `/etc/hosts` and DNS decisions                  | `nx run pve:test`, unit tests of the filters and of `pve-host-network.py`                                                                                                                                                     |
+| The repositories, ssh, gpu-passthrough and network tasks, twice each (the second run changes nothing) | By hand, in a Debian 13 container with stand-in `lspci`, `proxmox-boot-tool`, `update-grub` and `ifreload`, a dummy `vmbr0`, and the real Proxmox no-subscription repository. The GPU task ran for GRUB and for systemd-boot. |
+| Syntax of all four playbooks                                                                          | `nx run pve:lint`                                                                                                                                                                                                             |
+
+**Not run, and still to check on the host:** a login with the root password through
+`sshpass`; the key login as the admin user `andrew` with sudo that `deploy-observability` and
+`deploy-metrics` use; `apt update` against the real `pve-no-subscription` repository on PVE's own
+sources; `pveum`/`pvesh` calls for notifications and the backup job on PVE 9.3 (the
+argument names follow the 9.3 documentation); the network task's `ifreload` and `post-up`
+behaviour with DHCP; the GPU binding and the VM start with the real RTX 5080; mail leaving
+the host. Applying it for the first time, and the reboot that follows, are manually
+supervised actions with console access available as a fallback per
 [Network rollback](#network-rollback-if-this-goes-wrong).
 
 ## Nx targets
 
-| Target                       | What it does                                                                                                                                               |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `test`                       | Unit tests of the NVMe health and container trim scripts (`python3 -m unittest`) and of the `pve` alert rules (`vmalert-tool` in docker). No host contact. |
-| `lint`                       | `ansible-playbook --syntax-check` against all three playbooks - no host contact, safe to run anytime.                                                      |
-| `deploy`                     | Runs the full playbook against `pve` over SSH. Not from an agent session - see [AGENTS.md](AGENTS.md).                                                     |
-| `deploy-observability`       | Runs only the [observability](#8-observability-tasksobservabilityyml) tasks against `proxmox/ip` and, when set, `proxmox2/ip`. Not from an agent session.  |
-| `deploy-guest-observability` | Runs only the log forwarding against the [Proxmox guests](#proxmox-guests) this repo manages. Not from an agent session.                                   |
+| Target                       | What it does                                                                                                                                                                                                                                                                      |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `test`                       | Python unit tests (`python3 -m unittest`): the NVMe health and trim scripts, the playbook filters, `pve-host-network.py`, and the task files run against stand-in commands (needs `ansible-playbook`); then the `pve` alert rules with `vmalert-tool` in docker. No host contact. |
+| `lint`                       | `ansible-playbook --syntax-check` against all four playbooks - no host contact, safe to run anytime.                                                                                                                                                                              |
+| `deploy`                     | Runs the full playbook against pve-next over SSH, as root with the password from 1Password. Not from an agent session - see [AGENTS.md](AGENTS.md).                                                                                                                               |
+| `deploy-metrics`             | Points pve-next's metric server at VictoriaMetrics on k8s-main, as the admin user `andrew` with your SSH key. Run it after k8s-main is up.                                                                                                                                        |
+| `deploy-observability`       | Runs only the [observability](#10-observability-tasksobservabilityyml) tasks against pve-next, as the admin user `andrew` with your SSH key. Run it after k8s-main is up. Not from an agent session.                                                                              |
+| `deploy-guest-observability` | Runs only the log forwarding against the [Proxmox guests](#proxmox-guests) this repo manages. Not from an agent session.                                                                                                                                                          |
 
 `deploy` is deliberately excluded from `yarn deploy/all` in the root `package.json`,
 alongside `andrew-mbp`, `dorri-mbp` and `gaming-pc` - see
@@ -498,55 +709,45 @@ alongside `andrew-mbp`, `dorri-mbp` and `gaming-pc` - see
 because it is a one-at-a-time, manually supervised action with real lockout risk, not a
 fleet deploy target.
 
-There is no `provision` target - `pve` is the physical machine everything else is
+There is no `provision` target - pve-next is the physical machine everything else is
 provisioned onto, not something provisioned itself by Terraform.
 
 ## Upgrading Proxmox
 
-A runbook for later use - **this task does not run any of this.**
+A runbook for later use - **this task does not run any of this.** Nothing is held with
+`apt-mark`, so Proxmox VE updates normally.
 
 1. **Check the current version.**
    ```bash
    pveversion
    ```
-2. **Release the version pin.** [Proxmox version pin](#0-proxmox-version-pin-tasksversionyml)
-   holds `pve-manager` and the installed `pve-kernel-*` packages via `apt-mark` so they
-   can't drift by accident - an upgrade must release that hold deliberately first:
+2. **Back up first.** Every VM and container should have a current backup (the daily
+   `daily-pbs` job writes to the `pbs-nas` storage, or take a manual one) before upgrading.
+3. **Confirm the repository configuration** - `nx run pve:deploy` leaves the enterprise
+   sources disabled and `pve-no-subscription` enabled:
    ```bash
-   apt-mark unhold pve-manager $(dpkg-query -W -f='${Package}\n' 'pve-kernel-*')
+   grep -H '^Enabled' /etc/apt/sources.list.d/*.sources   # enterprise files: Enabled: no
+   cat /etc/apt/sources.list.d/proxmox.sources            # pve-no-subscription present
    ```
-3. **Snapshot/back up VMs first.** Every VM and container on this host should have a
-   current backup (via the `pbs-nas` storage this automation registers, or a manual
-   snapshot) before upgrading - an upgrade that goes wrong is much cheaper to recover
-   from with a recent restore point.
-4. **Confirm the repository configuration.** A subscription-less Proxmox host should
-   be on the no-subscription repo, not the enterprise repo it doesn't have a license
-   for:
-   ```bash
-   cat /etc/apt/sources.list.d/pve-enterprise.list 2>/dev/null       # should be absent or commented out
-   cat /etc/apt/sources.list.d/pve-no-subscription.list 2>/dev/null  # should be present
-   ```
-   Proxmox's own docs cover switching between them:
-   [Package Repositories](https://pve.proxmox.com/pve-docs/pve-admin-guide.html#sysadmin_package_repositories).
-5. **Update and upgrade.**
+4. **Update and upgrade** within the 9.x series:
    ```bash
    apt update
    apt full-upgrade
    ```
-6. **Reboot** if the upgrade included a new kernel (it usually does) - check
-   `apt list --upgradable` output or just reboot after any `full-upgrade` that touched
-   `pve-kernel-*` or `proxmox-kernel-*`.
-7. **Re-verify everything this automation configured survived the upgrade:**
+   A move to a new major release follows Proxmox's own upgrade guide, and the series in
+   [`vars/pve-next.yml`](src/deploy/vars/pve-next.yml) and the tasks need checking against it.
+5. **Reboot** if the upgrade installed a new kernel.
+6. **Re-verify everything this automation configured survived the upgrade:**
    ```bash
-   pveversion                                    # confirm the new version
-   pvesm status --storage nas-iso                # NAS ISO storage still registered
-   pvesm status --storage pbs-nas                # PBS storage still registered
-   cat /proc/cmdline | grep -o 'amd_iommu=on\|iommu=pt'  # IOMMU flags survived
-   lspci -nnk | grep -A2 -i nvidia | grep 'Kernel driver'  # both cards still bound to vfio-pci, not nouveau/nvidia
-   ip -br addr show                              # static IP/bridge config intact
+   pveversion                                           # confirm the new version
+   pvesm status                                         # nas-iso and pbs-nas still registered
+   pvesh get /cluster/backup                            # daily-pbs still there
+   cat /proc/cmdline | grep -o 'vfio-pci.disable_idle_d3=1'   # kernel parameter survived
+   lspci -nnk -d 10de: | grep 'Kernel driver'           # both functions on vfio-pci, not nouveau/nvidia
+   ip -br addr show                                     # bridge address from DHCP
+   getent hosts "$(hostname)"                           # the node name resolves to it
    ```
-8. **Update the pinned version** in
-   [`src/deploy/index.yml`](src/deploy/index.yml)'s `pinned_pve_version` to match the
-   new `pveversion` output, so the version pin task re-holds the new packages instead
-   of failing on every future run. Then re-run `nx run pve:deploy` - every step here is
-   idempotent, so it only touches what actually drifted.
+   A new kernel can rename the NIC under the bridge and cut the host off. Proxmox's
+   `pve-network-interface-pinning generate` pins the names; run it once from the console.
+7. **Re-run `nx run pve:deploy`** if anything drifted - every step is idempotent, so it
+   only touches what changed.

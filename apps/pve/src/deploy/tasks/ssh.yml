@@ -1,27 +1,58 @@
 ---
-- name: Ensure /root/.ssh exists with correct permissions
-  ansible.builtin.file:
-    path: /root/.ssh
-    state: directory
+# The setup connects as root with the root password, once. This task creates the
+# account every later run uses: a non-root admin user with the operator's key and
+# passwordless sudo (the account has no password, so sudo cannot ask for one).
+# Root keeps its password login; this task neither enables nor removes it.
+- name: Check that the operator's public key looks like an SSH public key
+  ansible.builtin.assert:
+    that:
+      - ssh_public_key is defined
+      - ssh_public_key | trim is match('^(ssh-|ecdsa-|sk-)')
+    fail_msg: >-
+      ssh_public_key is empty or is not a public key. The pve-next/public-key
+      secret must hold the one-line public key, not a private key.
+    quiet: true
+
+- name: Install sudo (a fresh Proxmox VE install does not always include it)
+  ansible.builtin.apt:
+    name: sudo
+    state: present
+    update_cache: yes
+    cache_valid_time: 3600
+
+- name: Create the admin user
+  ansible.builtin.user:
+    name: "{{ pve_admin_user }}"
+    shell: /bin/bash
+    create_home: yes
+    password_lock: yes
+    state: present
+
+- name: Give the admin user passwordless sudo
+  ansible.builtin.copy:
+    dest: "/etc/sudoers.d/90-{{ pve_admin_user }}"
     owner: root
     group: root
+    mode: "0440"
+    content: |
+      {{ pve_admin_user }} ALL=(ALL) NOPASSWD:ALL
+    # A broken sudoers file locks sudo out for everyone, so it is checked first.
+    validate: /usr/sbin/visudo -cf %s
+
+- name: Ensure the admin user's ~/.ssh exists with correct permissions
+  ansible.builtin.file:
+    path: "/home/{{ pve_admin_user }}/.ssh"
+    state: directory
+    owner: "{{ pve_admin_user }}"
+    group: "{{ pve_admin_user }}"
     mode: "0700"
 
-- name: Ensure /root/.ssh/authorized_keys exists
-  ansible.builtin.file:
-    path: /root/.ssh/authorized_keys
-    state: touch
-    owner: root
-    group: root
-    mode: "0600"
-    modification_time: preserve
-    access_time: preserve
-
-- name: Ensure the operator's SSH public key is authorized for root
+- name: Ensure the operator's SSH public key is authorized for the admin user
   ansible.builtin.lineinfile:
-    path: /root/.ssh/authorized_keys
-    line: "{{ ssh_public_key }}"
+    path: "/home/{{ pve_admin_user }}/.ssh/authorized_keys"
+    line: "{{ ssh_public_key | trim }}"
+    create: yes
     state: present
-    owner: root
-    group: root
+    owner: "{{ pve_admin_user }}"
+    group: "{{ pve_admin_user }}"
     mode: "0600"

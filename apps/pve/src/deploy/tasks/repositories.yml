@@ -1,0 +1,64 @@
+---
+# A fresh Proxmox VE 9 install enables the enterprise repositories, which need a
+# subscription: `apt update` fails with 401 and every apt task after it fails too.
+# This task turns every enterprise source off, adds pve-no-subscription, and runs
+# `apt update` to prove it works. Proxmox VE 9 describes sources in deb822 `.sources`
+# files; a leftover one-line `.list` file is handled too.
+- name: Check that this is Debian 13 (trixie), which Proxmox VE 9 is built on
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution_release'] == 'trixie'
+    fail_msg: >-
+      The Debian release is {{ ansible_facts['distribution_release'] }}, not
+      trixie. The pve-no-subscription repository of Proxmox VE 9 is published
+      for trixie only.
+    quiet: true
+
+- name: Find the apt source files that point at the enterprise repositories
+  ansible.builtin.find:
+    paths: /etc/apt/sources.list.d
+    patterns:
+      - "*.sources"
+      - "*.list"
+    # find matches this against the start of each line, hence the leading ".*".
+    contains: ".*enterprise\\.proxmox\\.com.*"
+  register: pve_enterprise_sources
+
+- name: Disable the enterprise sources in deb822 files (pve-enterprise, ceph enterprise)
+  ansible.builtin.lineinfile:
+    path: "{{ item.path }}"
+    regexp: "^Enabled:"
+    line: "Enabled: no"
+    # First line, so it belongs to the file's stanza even when the file ends in a blank line.
+    insertbefore: BOF
+  loop: "{{ pve_enterprise_sources.files | selectattr('path', 'match', '.*\\.sources$') | list }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Comment out the enterprise sources in one-line files
+  ansible.builtin.replace:
+    path: "{{ item.path }}"
+    regexp: "^(deb\\s+\\S*enterprise\\.proxmox\\.com.*)$"
+    replace: "# \\1"
+  loop: "{{ pve_enterprise_sources.files | selectattr('path', 'match', '.*\\.list$') | list }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Enable the pve-no-subscription repository
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/proxmox.sources
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      Types: deb
+      URIs: http://download.proxmox.com/debian/pve
+      Suites: {{ ansible_facts['distribution_release'] }}
+      Components: pve-no-subscription
+      Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
+
+# The apt module fails when `apt update` returns an error, so a source that is
+# still unreachable stops the play here rather than in a later install.
+- name: Refresh the package index
+  ansible.builtin.apt:
+    update_cache: yes

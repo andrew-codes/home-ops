@@ -1,7 +1,10 @@
 ---
+# The address comes from DHCP and stays there. This task keeps the bridge on DHCP,
+# pins the DNS servers to dns_servers, and makes the node name resolve to the
+# current address in /etc/hosts. See README.md#1-network.
 - name: Detect the bridge holding the default route (Proxmox's primary bridge)
   ansible.builtin.set_fact:
-    primary_bridge: "{{ ansible_default_ipv4.interface }}"
+    primary_bridge: "{{ ansible_facts['default_ipv4']['interface'] }}"
 
 - name: Fail if the detected primary interface is not a Proxmox bridge
   ansible.builtin.fail:
@@ -42,35 +45,94 @@
       {{ 'Created /etc/network/interfaces.pre-pve-automation.bak' if interfaces_backup.changed
          else '/etc/network/interfaces.pre-pve-automation.bak already exists, left untouched' }}
 
-- name: Template /etc/network/interfaces with the static IP, gateway and DNS config
-  ansible.builtin.template:
-    src: interfaces.j2
-    dest: /etc/network/interfaces
+- name: Create the helper directory
+  ansible.builtin.file:
+    path: /usr/local/lib/pve-host-network
+    state: directory
     owner: root
     group: root
-    mode: "0644"
-    validate: "ifup --syntax-check %s"
-  register: interfaces_file
+    mode: "0755"
 
-- name: Template /etc/resolv.conf directly, in case resolvconf integration is not active
-  ansible.builtin.template:
-    src: resolv.conf.j2
-    dest: /etc/resolv.conf
+- name: Install the helper that keeps /etc/hosts and /etc/resolv.conf in step with the lease
+  ansible.builtin.copy:
+    src: pve-host-network.py
+    dest: /usr/local/lib/pve-host-network/pve-host-network.py
     owner: root
     group: root
-    mode: "0644"
+    mode: "0755"
+
+# The new file is checked with ifreload's parser before it is kept. ifupdown2 does
+# not accept the temp-file path that Ansible's `validate:` passes, so the check runs
+# on the installed file and the previous version is put back when it fails.
+- name: Template /etc/network/interfaces (DHCP on the bridge)
+  block:
+    - name: Keep the previous /etc/network/interfaces for this run
+      ansible.builtin.copy:
+        src: /etc/network/interfaces
+        dest: /etc/network/interfaces.previous-run
+        remote_src: yes
+        force: yes
+        mode: "0644"
+      changed_when: false
+
+    - name: Template /etc/network/interfaces
+      ansible.builtin.template:
+        src: interfaces.j2
+        dest: /etc/network/interfaces
+        owner: root
+        group: root
+        mode: "0644"
+      register: interfaces_file
+
+    - name: Check the interfaces file with ifupdown2's parser (warnings do not fail it)
+      ansible.builtin.import_tasks: interfaces-syntax-check.yml
+  rescue:
+    - name: Put the previous /etc/network/interfaces back
+      ansible.builtin.copy:
+        src: /etc/network/interfaces.previous-run
+        dest: /etc/network/interfaces
+        remote_src: yes
+        mode: "0644"
+
+    - name: Stop, because the new interfaces file did not pass the syntax check
+      ansible.builtin.fail:
+        msg: >-
+          The templated /etc/network/interfaces failed `ifreload --all --syntax-check`
+          and the previous file was put back. Nothing was reloaded.
+
+# dhclient overwrites /etc/resolv.conf with the DHCP server's DNS on every lease
+# renewal. Superseding the option keeps dns_servers in force between ifup runs.
+- name: Check whether dhclient is installed
+  ansible.builtin.stat:
+    path: /etc/dhcp/dhclient.conf
+  register: dhclient_conf
+
+- name: Keep DHCP from replacing the DNS servers
+  ansible.builtin.blockinfile:
+    path: /etc/dhcp/dhclient.conf
+    marker: "# {mark} apps/pve DNS servers"
+    block: |
+      supersede domain-name-servers {{ dns_servers | join(', ') }};
+  when: dhclient_conf.stat.exists
 
 - name: Reload networking with ifreload instead of rebooting
-  ansible.builtin.command: ifreload -a
+  ansible.builtin.command: ifreload --all
   when: interfaces_file.changed
-  register: ifreload_result
   changed_when: true
 
-- name: Verify the new address is live after ifreload
-  ansible.builtin.wait_for:
-    host: "{{ ip.split('/')[0] }}"
-    port: 22
-    timeout: 30
+- name: Wait for pve-next to answer SSH again after the reload
+  ansible.builtin.import_tasks: wait-for-ssh.yml
   when: interfaces_file.changed
-  delegate_to: localhost
-  become: false
+
+# Runs the same helper the post-up line runs, so the first run does not wait for
+# the next ifup. It rewrites /etc/hosts and /etc/resolv.conf from the bridge's
+# current address and, when the address in /etc/hosts changed, reissues the node
+# certificate for it.
+- name: Point the node name at the DHCP address and pin the DNS servers
+  ansible.builtin.command:
+    argv: >-
+      {{ ['/usr/local/lib/pve-host-network/pve-host-network.py', 'refresh',
+          '--bridge', primary_bridge, '--domain', search_domain]
+         + (['--nameserver'] | product(dns_servers) | map('list') | flatten | list) }}
+  register: host_network_refresh
+  changed_when: "'changed' == host_network_refresh.stdout | trim"

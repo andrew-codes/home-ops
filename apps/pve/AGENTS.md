@@ -1,8 +1,8 @@
-This project configures `pve`, the physical Proxmox VE hypervisor - the machine every VM and container in the home lab runs on. Read [README.md](README.md) before changing anything here.
+This project configures `pve-next`, the physical Proxmox VE 9.3 hypervisor - the machine every VM and container in the home lab runs on once it replaces the old host. Read [README.md](README.md) before changing anything here.
 
 # Never Run `nx run pve:deploy` From An Agent Session
 
-This is not a lab machine with a snapshot to roll back to - it is the host underneath everything else. `nx run pve:deploy` rewrites `/etc/network/interfaces` and `/etc/resolv.conf` and reloads networking with `ifreload`, which can cut SSH access to `pve` (and therefore to every VM/LXC behind it) if the static IP, gateway or bridge name is wrong. It also edits GRUB and initramfs for IOMMU/vfio, which only take effect after a reboot - a reboot this playbook never performs itself.
+This is not a lab machine with a snapshot to roll back to - it is the host underneath everything else. `nx run pve:deploy` rewrites `/etc/network/interfaces`, `/etc/hosts` and `/etc/resolv.conf` and reloads networking with `ifreload`, which can cut SSH access to `pve-next` (and therefore to every VM/LXC behind it) if the bridge name is wrong. It also edits the kernel command line (GRUB or systemd-boot) and initramfs for IOMMU/vfio, which only take effect after a reboot - a reboot this playbook never performs itself.
 
 Only run this deliberately, with physical console or IPMI/iDRAC access available as a fallback (see the README's rollback procedure). Validate with non-mutating commands only:
 
@@ -15,11 +15,11 @@ ansible-playbook --syntax-check src/deploy/index.yml
 
 # The GPU PCI Ids Are Discovered, Never Hardcoded
 
-`tasks/gpu-passthrough.yml` enumerates NVIDIA vendor:device ids via `lspci -nn` at apply time and writes them into `/etc/modprobe.d/vfio-pci-nvidia.conf`. Do not hardcode a PCI id here - it belongs to one specific machine's hardware and would silently do nothing (or bind the wrong device) on any other host.
+`tasks/gpu-passthrough.yml` enumerates NVIDIA vendor:device ids via `lspci -nn -d 10de:` at apply time and writes them into `/etc/modprobe.d/vfio-pci-nvidia.conf`. Do not hardcode a PCI id here - it belongs to one specific machine's hardware and would silently do nothing (or bind the wrong device) on any other host.
 
 # IOMMU Grouping Is Reported, Not Guaranteed
 
-Whether the two NVIDIA cards land in separate IOMMU groups (required to pass each to a different VM) is a motherboard/PCIe-topology property this playbook cannot control. `tasks/gpu-passthrough.yml` only reports the groups it finds; verifying isolation after the required reboot, and applying the ACS-override workaround if needed, is a documented manual step - do not "fix" this by writing IOMMU group assumptions into the playbook.
+Whether the RTX 5080 and its audio function land in an IOMMU group of their own (required to pass the card to a VM) is a motherboard/PCIe-topology property this playbook cannot control. `tasks/gpu-passthrough.yml` only reports the groups it finds; verifying isolation after the required reboot, and applying the ACS-override workaround if needed, is a documented manual step - do not "fix" this by writing IOMMU group assumptions into the playbook. It also never adds `iommu=pt` or a `hostpci` line.
 
 # Maintaining this file
 

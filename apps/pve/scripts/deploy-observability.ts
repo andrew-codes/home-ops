@@ -5,27 +5,20 @@ import { logger } from "@ha/logger"
 import path from "path"
 
 /**
- * Sends logs and metrics from every Proxmox VE host to the cluster, without
- * running the host-specific steps of `deploy` (network, storage, GPU, NUT).
- * `deploy` runs the same tasks for the first host; use this target for a host
- * the full playbook does not manage.
+ * Sends logs and metrics from pve-next to the cluster, without running the
+ * host-specific steps of `deploy` (network, storage, GPU, NUT). Run it after the
+ * k8s-main VM is restored onto pve-next: the log forwarding check needs the
+ * Kubernetes node to answer. It logs in as the admin user `andrew` (`pve_admin_user` in
+ * vars/pve-next.yml), which the `deploy` target creates, with
+ * the operator's SSH key, so it handles no secret.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
-  logger.info("Deploying pve observability configuration")
+  logger.info("Deploying pve-next observability configuration")
 
   const observabilityHost = await configurationApi.get("k8s/ip")
-  const hosts = [await configurationApi.get("proxmox/ip")]
-
-  try {
-    hosts.push(await configurationApi.get("proxmox2/ip"))
-  } catch (error) {
-    logger.warn(
-      "proxmox2/ip is not set in 1Password; configuring the first host only.",
-    )
-    logger.warn(error)
-  }
+  const pveNextHost = await configurationApi.get("pve-next/host")
 
   const playbook = path.join(
     __dirname,
@@ -34,7 +27,7 @@ const run = async (
     "deploy",
     "observability.yml",
   )
-  await runPlaybook(playbook, hosts, {
+  await runPlaybook(playbook, [pveNextHost], {
     observability_host: observabilityHost,
   })
 }

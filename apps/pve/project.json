@@ -9,6 +9,7 @@
       "options": {
         "commands": [
           "ansible-playbook --syntax-check src/deploy/index.yml",
+          "ansible-playbook --syntax-check src/deploy/metrics.yml",
           "ansible-playbook --syntax-check src/deploy/observability.yml",
           "ansible-playbook --syntax-check src/deploy/guest-observability.yml"
         ],
@@ -31,6 +32,14 @@
       "executor": "@ha/nx-executors:invoke",
       "options": {
         "module": "scripts/deploy.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "deploy-metrics": {
+      "executor": "@ha/nx-executors:invoke",
+      "dependsOn": ["^prepare", "prepare"],
+      "options": {
+        "module": "scripts/deploy-metrics.ts",
         "cwd": "{projectRoot}"
       }
     },

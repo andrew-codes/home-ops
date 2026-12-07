@@ -2,7 +2,7 @@ terraform {
   required_providers {
     proxmox = {
       source  = "telmate/proxmox"
-      version = "3.0.1-rc6"
+      version = "3.0.2-rc10"
     }
   }
 }
@@ -94,7 +94,7 @@ resource "proxmox_lxc" "tailscale" {
   vmid         = var.vmId
   count        = 1
   hostname     = var.hostname
-  target_node  = "pve"
+  target_node  = "pve-next"
   ostemplate   = "nas-iso:vztmpl/ubuntu-24.04-standard_24.04-2_amd64.tar.zst"
   unprivileged = true
   start        = false

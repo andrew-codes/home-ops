@@ -1,35 +1,127 @@
 ---
-- name: Check whether the nas-iso storage is already registered
-  ansible.builtin.command: pvesm status --storage nas-iso
+# CIFS storage for the ISO images Proxmox installs from: the isos dataset that
+# TrueNAS shares over SMB. The server comes from truenas/ip, the share name and the
+# account from the pve-next-iso 1Password item (the share is not defined in this
+# repo). The password never reaches a log: every task that carries it has no_log.
+- name: Check whether the ISO storage is already registered
+  ansible.builtin.command:
+    argv: [pvesm, status, --storage, "{{ nas_iso_storage_id }}"]
   register: nas_iso_status
   ignore_errors: true
   changed_when: false
 
-- name: Add the nas-iso CIFS storage (mounted at /mnt/pve/nas-iso)
-  ansible.builtin.command: >
-    pvesm add cifs nas-iso
-    --server {{ nas_iso_host }}
-    --share ISO
-    --username {{ nas_iso_username }}
-    --password {{ nas_iso_password }}
-    --content iso,vztmpl
-  when: nas_iso_status.rc != 0
-  no_log: true
-  register: nas_iso_add
-
-- name: Reconcile nas-iso storage settings if it already exists
-  ansible.builtin.command: >
-    pvesm set nas-iso
-    --server {{ nas_iso_host }}
-    --username {{ nas_iso_username }}
-    --password {{ nas_iso_password }}
-    --content iso,vztmpl
+- name: Read the registered ISO storage config
+  ansible.builtin.command:
+    argv:
+      [pvesh, get, "/storage/{{ nas_iso_storage_id }}", --output-format, json]
+  register: nas_iso_config
   when: nas_iso_status.rc == 0
-  no_log: true
   changed_when: false
 
-- name: Report nas-iso storage state
+- name: Refuse to change the fixed settings of the registered ISO storage
+  ansible.builtin.assert:
+    that:
+      - (nas_iso_config.stdout | from_json).server | default('') == nas_iso_host
+      - (nas_iso_config.stdout | from_json).share | default('') == nas_iso_share
+    fail_msg: >-
+      {{ nas_iso_storage_id }} is registered with a different server or share than
+      {{ nas_iso_host }}/{{ nas_iso_share }}. Proxmox cannot change those in place:
+      run `pvesm remove {{ nas_iso_storage_id }}` and deploy again.
+  when: nas_iso_status.rc == 0
+
+# The password and the user name stay out of the output (no_log), but a failure that
+# says nothing cannot be fixed. So the add does not fail by itself: the next task
+# reads its return code and error text, hides the credentials in them, and stops
+# with the pvesm message.
+- name: Add the ISO CIFS storage (mounted at /mnt/pve/{{ nas_iso_storage_id }})
+  ansible.builtin.command:
+    argv:
+      - pvesm
+      - add
+      - cifs
+      - "{{ nas_iso_storage_id }}"
+      - --server
+      - "{{ nas_iso_host }}"
+      - --share
+      - "{{ nas_iso_share }}"
+      - --username
+      - "{{ nas_iso_username }}"
+      - --password
+      - "{{ nas_iso_password }}"
+      - --content
+      - "{{ nas_iso_content }}"
+  when: nas_iso_status.rc != 0
+  register: nas_iso_add
+  failed_when: false
+  changed_when: nas_iso_add.rc == 0
+  no_log: true
+
+# The scrubbed text is built in a no_log task, because that task reads the password.
+# The task that fails reads only the scrubbed text.
+- name: Hide the credentials in the pvesm add error
+  ansible.builtin.set_fact:
+    nas_iso_error: >-
+      {{ (nas_iso_add.stderr ~ ' ' ~ nas_iso_add.stdout)
+         | redact([nas_iso_password], [nas_iso_username]) }}
+  when:
+    - nas_iso_add is not skipped
+    - nas_iso_add.rc != 0
+  no_log: true
+
+- name: Stop with a safe message when pvesm cannot add the ISO storage
+  ansible.builtin.fail:
+    msg: >-
+      pvesm add cifs {{ nas_iso_storage_id }} failed (exit code {{ nas_iso_add.rc }}).
+      pvesm said: {{ nas_iso_error }}
+      Check, in this order: that the server answers on SMB port 445 from this host;
+      that the share name is the SMB share name on TrueNAS (nas-iso uses
+      "{{ nas_iso_share }}"), which is not always the dataset name; that the account
+      can read that share; whether the share needs another SMB version (add
+      --smbversion 3 or 2.1); and, if the password holds characters such as
+      quotes, spaces or $, that it reads the same in 1Password and on TrueNAS.
+  when:
+    - nas_iso_add is not skipped
+    - nas_iso_add.rc != 0
+
+- name: Reconcile the ISO storage settings if it already exists
+  ansible.builtin.command:
+    argv:
+      - pvesm
+      - set
+      - "{{ nas_iso_storage_id }}"
+      - --username
+      - "{{ nas_iso_username }}"
+      - --password
+      - "{{ nas_iso_password }}"
+      - --content
+      - "{{ nas_iso_content }}"
+  when: nas_iso_status.rc == 0
+  register: nas_iso_set
+  failed_when: false
+  changed_when: false
+  no_log: true
+
+- name: Hide the credentials in the pvesm set error
+  ansible.builtin.set_fact:
+    nas_iso_set_error: >-
+      {{ (nas_iso_set.stderr ~ ' ' ~ nas_iso_set.stdout)
+         | redact([nas_iso_password], [nas_iso_username]) }}
+  when:
+    - nas_iso_set is not skipped
+    - nas_iso_set.rc != 0
+  no_log: true
+
+- name: Stop with a safe message when pvesm cannot update the ISO storage
+  ansible.builtin.fail:
+    msg: >-
+      pvesm set {{ nas_iso_storage_id }} failed (exit code {{ nas_iso_set.rc }}).
+      pvesm said: {{ nas_iso_set_error }}
+  when:
+    - nas_iso_set is not skipped
+    - nas_iso_set.rc != 0
+
+- name: Report the ISO storage state
   ansible.builtin.debug:
     msg: >-
-      {{ 'Registered nas-iso storage' if nas_iso_status.rc != 0
-         else 'nas-iso storage already registered, settings reconciled' }}
+      {{ 'Registered ' ~ nas_iso_storage_id if nas_iso_status.rc != 0
+         else nas_iso_storage_id ~ ' already registered, settings reconciled' }}
