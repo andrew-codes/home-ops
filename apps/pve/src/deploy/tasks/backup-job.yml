@@ -116,6 +116,22 @@
       or (backup_current_matcher['invert-match'] | default(false) | bool)
       or (backup_current_matcher.disable | default(false) | bool)
 
+- name: Turn off the built-in default matcher so only failures are mailed
+  ansible.builtin.command:
+    argv:
+      - pvesh
+      - set
+      - /cluster/notifications/matchers/default-matcher
+      - --disable
+      - "1"
+  vars:
+    backup_default_matcher: >-
+      {{ backup_notify_matchers.stdout | from_json
+         | selectattr('name', 'equalto', 'default-matcher') | list | first | default({}) }}
+  when:
+    - backup_default_matcher | length > 0
+    - not (backup_default_matcher.disable | default(false) | bool)
+
 - name: Read the backup jobs
   ansible.builtin.command:
     argv: [pvesh, get, /cluster/backup, --output-format, json]

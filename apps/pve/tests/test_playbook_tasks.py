@@ -260,6 +260,7 @@ class PlaybookTaskTests(unittest.TestCase):
             "pvesh get /cluster/notifications/matchers",
             json.dumps(
                 [
+                    {"name": "default-matcher", "disable": 1},
                     {
                         "name": "backup-failures",
                         "mode": "all",
@@ -285,6 +286,18 @@ class PlaybookTaskTests(unittest.TestCase):
                     }
                 ]
             ),
+        )
+
+    def test_default_matcher_is_disabled_once(self):
+        self.converged_answers()
+        matchers = json.loads(self.answers["pvesh get /cluster/notifications/matchers"]["stdout"])
+        matchers[0] = {"name": "default-matcher", "mode": "all", "target": ["mail-to-root"]}
+        self.answer("pvesh get /cluster/notifications/matchers", json.dumps(matchers))
+        result = self.run_tasks("backup-job.yml")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            self.writes(),
+            [["pvesh", "set", "/cluster/notifications/matchers/default-matcher", "--disable", "1"]],
         )
 
     def test_backup_job_second_run_changes_nothing(self):

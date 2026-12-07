@@ -166,9 +166,12 @@ address.
 >   username, password and from-address, and point the matcher's `--target` at it.
 > - Test with `pvesh create /cluster/notifications/targets/backup-failures-mail/test`.
 
-Left alone on purpose: Proxmox's built-in `default-matcher` and `mail-to-root` target
-(the install's root address still receives everything they match, success included), and
-the retention of the backups. Retention is set where the snapshots live, in the prune
+The play disables Proxmox's built-in `default-matcher`, which mails every notification
+to root through the `mail-to-root` target, so a successful backup sends no mail. The
+`mail-to-root` target itself stays. Other Proxmox notifications that relied on the default
+matcher (updates, replication, fencing) send no mail either.
+
+Left alone on purpose: the retention of the backups. Retention is set where the snapshots live, in the prune
 job of the PBS datastore (see [`resources/pbs`](../../resources/pbs/README.md)).
 
 ### 7. NVIDIA RTX 5080 GPU passthrough ([`tasks/gpu-passthrough.yml`](src/deploy/tasks/gpu-passthrough.yml))
