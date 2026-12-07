@@ -37,7 +37,7 @@ Run it as the captain, not from an agent session - see [AGENTS.md](AGENTS.md). [
 | `truenas/b2-key`     | Backblaze B2 application key, applied as the key of the cloud credential (optional)                             |
 | `truenas/b2-bucket`  | B2 bucket of every cloud sync task, replacing `truenas_cloudsync_bucket` in the vars (optional)                 |
 
-`truenas/ip` and `truenas/username` do not exist in 1Password yet. They are optional: when either is missing, `deploy` logs a warning and does nothing, like `proxmox2/ip` for [`pve`](../pve/README.md). Create a `truenas` item in the infra vault with `ip` and `username` fields to enable it. Once those are set, the item also needs a `health-dir` field; `deploy` fails without it. The play creates that directory (root, mode `0700`) when its parent exists, so the parent dataset must exist already. The older `nas/ip` is not used here, because it can still point at the previous NAS.
+`truenas/ip` and `truenas/username` do not exist in 1Password yet. They are optional: when either is missing, `deploy` logs a warning and does nothing. Create a `truenas` item in the infra vault with `ip` and `username` fields to enable it. Once those are set, the item also needs a `health-dir` field; `deploy` fails without it. The play creates that directory (root, mode `0700`) when its parent exists, so the parent dataset must exist already. The older `nas/ip` is not used here, because it can still point at the previous NAS.
 
 ## Datasets and cloud sync tasks
 

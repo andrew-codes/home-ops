@@ -1,6 +1,6 @@
 # pbs
 
-Ansible-driven configuration for the [Proxmox Backup Server](https://www.proxmox.com/en/proxmox-backup-server) host, run remotely over SSH. It is the backup target for the sibling `pve` Proxmox VE host. This app configures a host that already runs PBS and already has its datastore. It adopts what is there and does not create or move storage.
+Ansible-driven configuration for the [Proxmox Backup Server](https://www.proxmox.com/en/proxmox-backup-server) host, run remotely over SSH. It is the backup target for the sibling `pve` app's Proxmox VE host (`pve-next`). This app configures a host that already runs PBS and already has its datastore. It adopts what is there and does not create or move storage.
 
 ## Prerequisites - not automated
 
