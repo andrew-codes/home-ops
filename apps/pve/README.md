@@ -29,7 +29,8 @@ and the playbooks are syntax-checked, but no task has run on a Proxmox VE host -
    changes to take effect, and a manually supervised step. Then
    [verify the GPU binding](#verify-after-the-reboot).
 7. **Restore the guests** from the PBS storage this automation registers, the k8s-main VM
-   among them.
+   among them. The old backups are encrypted: copy the key first, see
+   [Restoring guests from the old backups](#restoring-guests-from-the-old-backups).
 8. **Run `nx run pve:deploy-observability`** once k8s-main is up, so the host's logs, NVMe
    health, trim and metrics reach the cluster - see
    [Observability](#10-observability-tasksobservabilityyml). `nx run pve:deploy-metrics`
@@ -163,6 +164,32 @@ Get the value on the PBS itself:
 ```bash
 proxmox-backup-manager cert info
 ```
+
+#### Restoring guests from the old backups
+
+The backups the old host made are encrypted on the client side. The key is a file on the old
+host, `/etc/pve/priv/storage/truenas-pbs.enc` (named after the old storage id). Without it the
+backups cannot be restored: the PBS holds only ciphertext. On pve-next the storage id is
+`pbs-nas`, so the same key must be at `/etc/pve/priv/storage/pbs-nas.enc`.
+
+1. Copy the key from the old host to pve-next, renaming it, before the first restore. It is
+   a secret: do not paste it into chat or commit it.
+   ```bash
+   scp root@<old host>:/etc/pve/priv/storage/truenas-pbs.enc root@<pve-next>:/etc/pve/priv/storage/pbs-nas.enc
+   ssh root@<pve-next> 'chmod 600 /etc/pve/priv/storage/pbs-nas.enc && ls -l /etc/pve/priv/storage/'
+   ```
+2. Restore a guest from the `pbs-nas` storage as usual. Proxmox uses the key when it is there.
+3. **Never generate a new key** (`--encryption-key autogen`) for this storage. A new key cannot
+   read the old backups, and the old key is the only copy of them.
+4. New backups made on pve-next, including the `daily-pbs` job, are then encrypted with the
+   same key, so one key covers old and new backups.
+5. **Keep a copy of the key in 1Password** (vault `home-ops`, as a file attachment or a secure
+   note), and check it opens, before the old host is wiped. A host that loses
+   `/etc/pve/priv/storage/pbs-nas.enc` cannot read its own backups either.
+
+The playbook never touches this file: nothing in `apps/pve` creates, copies, replaces or
+deletes it, and the storage is added without `--encryption-key`. The key is also not read from
+1Password by any task. This is a manual step, and it is not run or verified here.
 
 ### 6. Backup job ([`tasks/backup-job.yml`](src/deploy/tasks/backup-job.yml))
 
@@ -553,6 +580,10 @@ These need a human at the machine (or its console), not this playbook:
   turn off "Kernel DMA Protection" and "Pre-boot DMA Protection". No script can reach
   firmware settings.
 - **A DHCP reservation** for pve-next on the router, so its address stays put.
+- **Copying the encryption key of the old backups** from the old host
+  (`/etc/pve/priv/storage/truenas-pbs.enc`) to `/etc/pve/priv/storage/pbs-nas.enc` on pve-next, and
+  keeping a copy in 1Password - see
+  [Restoring guests from the old backups](#restoring-guests-from-the-old-backups).
 - **The SMTP relay** for the backup failure mail - see [Backup job](#6-backup-job-tasksbackup-jobyml).
 - **Creating the TrueNAS SMB share and its user** for the `isos` dataset, if they do not
   exist, and putting their names and password into the `pve-next-iso` 1Password item. The
