@@ -17,18 +17,27 @@
   when: pbs_status.rc == 0
   changed_when: false
 
-- name: Require a TLS fingerprint when the PBS server is new or changing
+- name: Require a TLS fingerprint when the PBS storage is new
   ansible.builtin.assert:
     that:
       - pbs_fingerprint | default('') | length > 0
     fail_msg: >-
-      {{ pbs_storage_id }} is being created or repointed to {{ pbs_host }} but
+      {{ pbs_storage_id }} is being created for {{ pbs_host }} but
       pbs/fingerprint is empty in 1Password. Get it on the PBS with
       `proxmox-backup-manager cert info` and add it as the `fingerprint` field of
       the `pbs` item.
-  when: >-
-    pbs_status.rc != 0 or
-    (pbs_config.stdout | from_json).server | default('') != pbs_host
+  when: pbs_status.rc != 0
+
+- name: Refuse to change the fixed settings of the registered PBS storage
+  ansible.builtin.assert:
+    that:
+      - (pbs_config.stdout | from_json).server | default('') == pbs_host
+      - (pbs_config.stdout | from_json).datastore | default('') == pbs_datastore
+    fail_msg: >-
+      {{ pbs_storage_id }} is registered with a different server or datastore than
+      {{ pbs_host }}/{{ pbs_datastore }}. Proxmox cannot change those in place:
+      run `pvesm remove {{ pbs_storage_id }}` and deploy again.
+  when: pbs_status.rc == 0
 
 - name: Add the Proxmox Backup Server storage
   ansible.builtin.command:
@@ -46,8 +55,6 @@
   ansible.builtin.command:
     argv: >-
       {{ ['pvesm', 'set', pbs_storage_id,
-          '--server', pbs_host,
-          '--datastore', pbs_datastore,
           '--username', pbs_username,
           '--password', pbs_password]
          + (['--fingerprint', pbs_fingerprint] if pbs_fingerprint | default('') | length > 0 else []) }}

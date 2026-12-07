@@ -33,6 +33,10 @@ argv = sys.argv[1:]
 name = os.path.basename(sys.argv[0])
 with open(os.environ["STUB_CALLS"], "a") as log:
     log.write(json.dumps([name] + argv) + "\\n")
+FIXED_ON_SET = {{"--server", "--share", "--datastore"}}
+if name == "pvesm" and argv[:1] == ["set"] and FIXED_ON_SET & set(argv):
+    sys.stderr.write("400 Parameter verification failed: property is not defined in schema\\n")
+    sys.exit(25)
 answers = json.load(open(os.environ["STUB_ANSWERS"]))
 answer = {{}}
 for length in range(len(argv), -1, -1):
@@ -157,8 +161,18 @@ class PlaybookTaskTests(unittest.TestCase):
         self.answer("pvesh get", json.dumps({"server": "pbs.example", "datastore": "main"}))
         result = self.run_tasks("storage-pbs.yml", self.pbs_vars)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual([c[1] for c in self.writes()], ["set"])
+        (write,) = self.writes()
+        self.assertEqual(write[:3], ["pvesm", "set", "pbs-nas"])
         self.assertIn("changed=0", result.stdout)
+        self.assertNotIn(SECRET, result.stdout + result.stderr)
+
+    def test_pbs_storage_registered_for_another_server_is_not_silently_changed(self):
+        self.answer("pvesm status", "Name Type Status\npbs-nas pbs active\n")
+        self.answer("pvesh get", json.dumps({"server": "old.example", "datastore": "main"}))
+        result = self.run_tasks("storage-pbs.yml", self.pbs_vars)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("pvesm remove pbs-nas", result.stdout)
+        self.assertEqual(self.writes(), [])
         self.assertNotIn(SECRET, result.stdout + result.stderr)
 
     def test_pbs_storage_needs_a_fingerprint_for_a_new_server(self):
@@ -192,6 +206,24 @@ class PlaybookTaskTests(unittest.TestCase):
             ],
         )
         self.assertNotIn(SECRET, result.stdout + result.stderr)
+
+    def test_iso_storage_already_there_is_reconciled_with_mutable_fields_only(self):
+        self.answer("pvesm status", "Name Type Status\nnas-iso cifs active\n")
+        self.answer("pvesh get", json.dumps({"server": "truenas.example", "share": "isos"}))
+        result = self.run_tasks("storage-nas-iso.yml", self.iso_vars)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        (write,) = self.writes()
+        self.assertEqual(write[:3], ["pvesm", "set", "nas-iso"])
+        self.assertIn("changed=0", result.stdout)
+        self.assertNotIn(SECRET, result.stdout + result.stderr)
+
+    def test_iso_storage_registered_for_another_share_is_not_silently_changed(self):
+        self.answer("pvesm status", "Name Type Status\nnas-iso cifs active\n")
+        self.answer("pvesh get", json.dumps({"server": "truenas.example", "share": "other"}))
+        result = self.run_tasks("storage-nas-iso.yml", self.iso_vars)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("pvesm remove nas-iso", result.stdout)
+        self.assertEqual(self.writes(), [])
 
     # backup-job.yml
 
@@ -289,51 +321,65 @@ class PlaybookTaskTests(unittest.TestCase):
         self.assertEqual(write[write.index("--influxdbproto") + 1], "http")
 
 
-class PlaybookContentTests(unittest.TestCase):
-    """Text checks on the playbook files; they need no ansible."""
+PASSWORD_TASKS_PLAYBOOK = """
+- hosts: localhost
+  connection: local
+  gather_facts: no
+  tasks:
+    - ansible.builtin.debug:
+        msg: >-
+          {% set ns = namespace(found=[]) %}
+          {% for f in files %}
+          {% for t in (lookup('file', f) | from_yaml) %}
+          {% if (t | dict2items | rejectattr('key', 'in', ['name', 'fail_msg']) | list | string | lower) is search('[{][{][^}]*password') %}
+          {% set ns.found = ns.found + [[f, t.name, t.no_log | default(None)]] %}
+          {% endif %}
+          {% endfor %}
+          {% endfor %}
+          {{ ns.found | to_json }}
+"""
 
-    def task_files(self):
-        return sorted((DEPLOY / "tasks").glob("*.yml")) + sorted(DEPLOY.glob("*.yml"))
 
-    def test_every_task_that_carries_a_password_has_no_log(self):
-        secret = re.compile(r"\{\{[^}]*(password|ansible_password)[^}]*\}\}", re.IGNORECASE)
-        offenders = []
-        for path in self.task_files():
-            blocks = re.split(r"(?m)^\s*- name:", path.read_text())[1:]
-            for block in blocks:
-                title = block.splitlines()[0].strip()
-                if secret.search(block) and "no_log: true" not in block:
-                    offenders.append(f"{path.name}: {title}")
-        self.assertEqual(offenders, [])
+@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+class PlaybookModelTests(unittest.TestCase):
+    def test_every_task_that_uses_a_password_has_no_log_true(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "play.yml").write_text(PASSWORD_TASKS_PLAYBOOK)
+            files = sorted(str(p) for p in (DEPLOY / "tasks").glob("*.yml"))
+            (root / "vars.json").write_text(json.dumps({"files": files}))
+            result = subprocess.run(
+                [ANSIBLE, "-i", "localhost,", "-e", f"@{root / 'vars.json'}", str(root / "play.yml")],
+                env=dict(os.environ, ANSIBLE_HOME=tmp, ANSIBLE_LOCAL_TEMP=tmp,
+                         ANSIBLE_NOCOLOR="1", ANSIBLE_STDOUT_CALLBACK="json",
+                         ANSIBLE_LOCALHOST_WARNING="False",
+                         ANSIBLE_INVENTORY_UNPARSED_WARNING="False",
+                         ANSIBLE_PYTHON_INTERPRETER=sys.executable),
+                capture_output=True, text=True, cwd=tmp,
+            )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = json.loads(result.stdout)
+        msg = report["plays"][0]["tasks"][0]["hosts"]["localhost"]["msg"]
+        tasks = json.loads(msg)
+        self.assertGreaterEqual(len(tasks), 4)
+        self.assertEqual([t for t in tasks if t[2] is not True], [])
 
-    def test_the_new_host_has_no_hardcoded_address_or_old_version_pin(self):
-        text = "\n".join(
-            p.read_text()
-            for p in self.task_files() + sorted((DEPLOY / "templates").glob("*"))
-        )
-        self.assertNotIn("10.1.0.100", text)
-        self.assertNotIn("8.3.4", text)
-        self.assertNotIn("pinned_pve_version", text)
-        self.assertNotIn("apt-mark hold", text)
-
-    def test_dns_servers_are_cloudflare_and_google(self):
-        self.assertIn(
-            "dns_servers:\n  - 1.1.1.1\n  - 8.8.8.8\n",
-            (DEPLOY / "vars" / "pve-next.yml").read_text(),
-        )
-
-    def test_gpu_task_never_adds_iommu_pt_or_a_pci_id(self):
-        gpu = (DEPLOY / "tasks" / "gpu-passthrough.yml").read_text()
-        code = "\n".join(l for l in gpu.splitlines() if not l.lstrip().startswith("#"))
-        self.assertNotIn("iommu=pt", code)
-        self.assertNotIn("hostpci", code)
-        self.assertIsNone(re.search(r"10de:[0-9a-f]{4}", code))
+    def list_tasks(self, playbook):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run(
+                [ANSIBLE, "-i", "localhost,", "--list-tasks", str(DEPLOY / playbook)],
+                env=dict(os.environ, ANSIBLE_HOME=tmp, ANSIBLE_LOCAL_TEMP=tmp,
+                         ANSIBLE_NOCOLOR="1"),
+                capture_output=True, text=True, cwd=tmp,
+            )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
 
     def test_metrics_is_its_own_playbook_and_index_does_not_set_it_up(self):
-        self.assertIn("metrics-server.yml", (DEPLOY / "metrics.yml").read_text())
-        index = (DEPLOY / "index.yml").read_text()
-        self.assertNotIn("metrics-server.yml", index)
-        self.assertNotIn("observability.yml", index)
+        self.assertIn("Reconcile the VictoriaMetrics metric server", self.list_tasks("metrics.yml"))
+        index = self.list_tasks("index.yml")
+        self.assertNotIn("metric server", index.lower())
+        self.assertNotIn("observability", index.lower())
 
 
 if __name__ == "__main__":

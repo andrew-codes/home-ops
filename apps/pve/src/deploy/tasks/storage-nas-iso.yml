@@ -10,6 +10,24 @@
   ignore_errors: true
   changed_when: false
 
+- name: Read the registered ISO storage config
+  ansible.builtin.command:
+    argv: [pvesh, get, "/storage/{{ nas_iso_storage_id }}", --output-format, json]
+  register: nas_iso_config
+  when: nas_iso_status.rc == 0
+  changed_when: false
+
+- name: Refuse to change the fixed settings of the registered ISO storage
+  ansible.builtin.assert:
+    that:
+      - (nas_iso_config.stdout | from_json).server | default('') == nas_iso_host
+      - (nas_iso_config.stdout | from_json).share | default('') == nas_iso_share
+    fail_msg: >-
+      {{ nas_iso_storage_id }} is registered with a different server or share than
+      {{ nas_iso_host }}/{{ nas_iso_share }}. Proxmox cannot change those in place:
+      run `pvesm remove {{ nas_iso_storage_id }}` and deploy again.
+  when: nas_iso_status.rc == 0
+
 - name: Add the ISO CIFS storage (mounted at /mnt/pve/{{ nas_iso_storage_id }})
   ansible.builtin.command:
     argv:
@@ -36,10 +54,6 @@
       - pvesm
       - set
       - "{{ nas_iso_storage_id }}"
-      - --server
-      - "{{ nas_iso_host }}"
-      - --share
-      - "{{ nas_iso_share }}"
       - --username
       - "{{ nas_iso_username }}"
       - --password
