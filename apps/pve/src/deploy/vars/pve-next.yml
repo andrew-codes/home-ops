@@ -16,9 +16,10 @@ dns_servers:
   - 8.8.8.8
 search_domain: smith-simms.family
 
-# TrueNAS SMB share holding the ISO images Proxmox installs from.
+# TrueNAS SMB share holding the ISO images Proxmox installs from (template/iso)
+# and the container templates guests are created from (template/cache).
 nas_iso_storage_id: nas-iso
-nas_iso_content: iso
+nas_iso_content: iso,vztmpl
 
 # Proxmox Backup Server on TrueNAS.
 pbs_storage_id: pbs-nas
