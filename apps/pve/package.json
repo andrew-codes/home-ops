@@ -1,7 +1,7 @@
 {
   "private": true,
   "name": "@ha/pve",
-  "description": "Provisions the pve Proxmox VE hypervisor host (network, time zone, SSH access, NAS/PBS storage, NVIDIA GPU passthrough).",
+  "description": "Provisions the pve-next Proxmox VE hypervisor host (network, SSH access, repositories, NAS/PBS storage, backup job, NVIDIA GPU passthrough).",
   "version": "0.0.1",
   "devDependencies": {
     "@ha/ansible": "workspace:^0.0.1",
