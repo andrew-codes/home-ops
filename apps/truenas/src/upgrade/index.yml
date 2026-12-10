@@ -4,8 +4,12 @@
 # README.md ("Upgrading TrueNAS") for the supported path and the rollback.
 #
 # truenas_upgrade_mode:
-#   check    - run the pre-checks only. Reads state, writes nothing.
-#   upgrade  - pre-checks, config backup, update.run, reboot, post-checks.
+#   check    - run the pre-checks only. Reads state, writes nothing. If the
+#              target is not offered because of the update profile, reports
+#              that the profile would be switched and does not fail for it.
+#   upgrade  - pre-checks (switching the update profile with update.update when
+#              the target is not offered), config backup, update.run, reboot,
+#              post-checks.
 #
 # Idempotent: when the host already runs the target version or later, every
 # step is skipped and the play changes nothing.
@@ -20,6 +24,15 @@
     # supports the path from the latest 25.10 maintenance release, 25.10.8.
     truenas_upgrade_target_version: "27.0.0"
     truenas_upgrade_min_source_version: "25.10.8"
+    # Update profile the NAS must be on for the target to be offered.
+    # 27.0.0 (December 8 2026) is only on EARLY_ADOPTER; General offers 25.10.8.
+    # Change this to GENERAL once General offers the target. Switching is a
+    # decision for the captain, see README.md ("Upgrading TrueNAS").
+    truenas_upgrade_update_profile: EARLY_ADOPTER
+    # After switching the profile, wait this many tries x seconds for the
+    # update catalog to refresh and offer the target.
+    truenas_upgrade_catalog_retries: 30
+    truenas_upgrade_catalog_delay: 10
     # How long to wait for the NAS to come back after the reboot.
     truenas_upgrade_reboot_timeout: 1800
     # Directory on a pool dataset (under /mnt) that receives the config backup.

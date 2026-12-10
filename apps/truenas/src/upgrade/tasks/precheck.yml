@@ -32,9 +32,9 @@
           {{ truenas_upgrade_target_version }}).
         quiet: true
 
-    - name: Read the update status
-      ansible.builtin.command: midclt call update.status
-      register: truenas_upgrade_status_raw
+    - name: Read the update configuration
+      ansible.builtin.command: midclt call update.config
+      register: truenas_upgrade_config_raw
       changed_when: false
 
     - name: Read the versions the update service offers
@@ -49,17 +49,96 @@
              | map(attribute='version.version') | select('search', truenas_upgrade_target_version | regex_escape)
              | list }}
 
+    # The profile only matters when the target is not offered. A NAS that is
+    # offered the target on another profile is left alone.
+    - name: Work out whether the update profile has to change
+      ansible.builtin.set_fact:
+        truenas_upgrade_profile_current: "{{ (truenas_upgrade_config_raw.stdout | from_json).profile }}"
+        truenas_upgrade_profile_switch: >-
+          {{ truenas_upgrade_offered | length == 0
+             and (truenas_upgrade_config_raw.stdout | from_json).profile != truenas_upgrade_update_profile }}
+
+    - name: Read the update profiles the middleware offers
+      ansible.builtin.command: midclt call update.profile_choices
+      register: truenas_upgrade_profile_choices_raw
+      changed_when: false
+      when: truenas_upgrade_profile_switch | bool
+
+    - name: The wanted update profile exists and can be selected
+      ansible.builtin.assert:
+        that:
+          - truenas_upgrade_update_profile in (truenas_upgrade_profile_choices_raw.stdout | from_json)
+          - (truenas_upgrade_profile_choices_raw.stdout | from_json)[truenas_upgrade_update_profile].available
+        fail_msg: >-
+          The update profile {{ truenas_upgrade_update_profile }} is not a
+          selectable choice. update.profile_choices returned
+          {{ truenas_upgrade_profile_choices_raw.stdout | from_json }}.
+        quiet: true
+      when: truenas_upgrade_profile_switch | bool
+
+    - name: Dry run - report the update profile switch without making it
+      ansible.builtin.debug:
+        msg: >-
+          Dry run. The NAS is on the {{ truenas_upgrade_profile_current }}
+          update profile and does not offer {{ truenas_upgrade_target_version }}.
+          Mode upgrade would switch it to {{ truenas_upgrade_update_profile }}
+          with update.update, then wait up to
+          {{ truenas_upgrade_catalog_retries * truenas_upgrade_catalog_delay }}
+          seconds for {{ truenas_upgrade_target_version }} to be offered.
+          Nothing was changed. TrueNAS may not allow returning to
+          {{ truenas_upgrade_profile_current }} afterwards (see README).
+      when: truenas_upgrade_profile_switch | bool and truenas_upgrade_mode == 'check'
+
+    - name: Switch the update profile and wait for the catalog to refresh
+      when: truenas_upgrade_profile_switch | bool and truenas_upgrade_mode == 'upgrade'
+      block:
+        - name: Set the update profile
+          ansible.builtin.command:
+            argv:
+              - midclt
+              - call
+              - update.update
+              - '{{ {"profile": truenas_upgrade_update_profile} | to_json }}'
+          changed_when: true
+
+        - name: Wait for the update service to offer the target
+          ansible.builtin.command: midclt call update.available_versions
+          register: truenas_upgrade_available_raw
+          changed_when: false
+          failed_when: false
+          until: >-
+            truenas_upgrade_available_raw.rc == 0
+            and (truenas_upgrade_available_raw.stdout | from_json
+                 | map(attribute='version.version') | select('search', truenas_upgrade_target_version | regex_escape)
+                 | list | length > 0)
+          retries: "{{ truenas_upgrade_catalog_retries }}"
+          delay: "{{ truenas_upgrade_catalog_delay }}"
+
+        - name: Pick the target release from the refreshed list
+          ansible.builtin.set_fact:
+            truenas_upgrade_offered: >-
+              {{ (truenas_upgrade_available_raw.stdout | from_json)
+                 | map(attribute='version.version') | select('search', truenas_upgrade_target_version | regex_escape)
+                 | list }}
+
+    - name: Read the update status
+      ansible.builtin.command: midclt call update.status
+      register: truenas_upgrade_status_raw
+      changed_when: false
+
     - name: The update service is healthy and offers the target
       ansible.builtin.assert:
         that:
           - (truenas_upgrade_status_raw.stdout | from_json).code == 'NORMAL'
-          - truenas_upgrade_offered | length > 0
+          - truenas_upgrade_offered | length > 0 or (truenas_upgrade_profile_switch | bool and truenas_upgrade_mode == 'check')
         fail_msg: >-
           The update service reports
           {{ (truenas_upgrade_status_raw.stdout | from_json).code }} and offers
           {{ truenas_upgrade_offered | length }} version(s) matching
-          {{ truenas_upgrade_target_version }}. Check the update profile
-          (update.config) and the NAS's internet access.
+          {{ truenas_upgrade_target_version }} on the
+          {{ truenas_upgrade_update_profile if truenas_upgrade_profile_switch | bool else truenas_upgrade_profile_current }}
+          profile. Check the update profile (update.config) and the NAS's
+          internet access.
         quiet: true
 
     - name: Read the pools
@@ -131,5 +210,5 @@
       ansible.builtin.debug:
         msg: >-
           Pre-checks passed for {{ truenas_upgrade_current_version }} to
-          {{ truenas_upgrade_offered | first }}.
+          {{ truenas_upgrade_offered | first | default(truenas_upgrade_target_version + ' (once the profile is switched)') }}.
           {{ 'Run with mode upgrade to apply it.' if truenas_upgrade_mode == 'check' else 'Continuing.' }}

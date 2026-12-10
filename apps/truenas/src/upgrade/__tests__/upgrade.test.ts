@@ -21,6 +21,7 @@ const pool = (name: string, overrides: Record<string, unknown> = {}) => ({
 // A healthy 25.10.8 host that is offered 27.0.0. Each test overrides one reply.
 const healthy: Record<string, unknown> = {
   "system.version": "TrueNAS-25.10.8",
+  "update.config": { id: 1, autocheck: true, profile: "EARLY_ADOPTER" },
   "update.status": { code: "NORMAL", status: {} },
   "update.available_versions": [
     { train: "TrueNAS-27.0", version: { version: "27.0.0" } },
@@ -32,6 +33,13 @@ const healthy: Record<string, unknown> = {
   "vm.query": [],
 }
 
+type Options = {
+  tasksFile?: string
+  mode?: "check" | "upgrade"
+  // Replies used once update.update has been called.
+  afterSwitch?: Record<string, unknown>
+}
+
 type Result = { status: number | null; output: string; calls: string[] }
 
 // Runs the play in check mode against a stand-in midclt that answers with the
@@ -39,22 +47,45 @@ type Result = { status: number | null; output: string; calls: string[] }
 // ansible-playbook.
 const runCheck = (
   replies: Record<string, unknown>,
-  tasksFile?: string,
+  options: Options | string = {},
 ): Result => {
+  const {
+    tasksFile,
+    mode = "check",
+    afterSwitch = {},
+  } = typeof options === "string" ? { tasksFile: options } : options
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "truenas-upgrade-"))
   tmpDirs.push(dir)
   const bin = path.join(dir, "bin")
   fs.mkdirSync(bin)
   const log = path.join(dir, "calls.log")
-  const cases = Object.entries({ ...healthy, ...replies })
+  const marker = path.join(dir, "switched")
+  const write = (name: string, reply: unknown) => {
+    const file = path.join(dir, name)
+    // Like the real midclt: a string result prints raw, anything else as JSON.
+    fs.writeFileSync(
+      file,
+      typeof reply === "string" ? `${reply}\n` : JSON.stringify(reply),
+    )
+    return file
+  }
+  const cases = Object.entries({
+    "update.update": { id: 1, autocheck: true, profile: "EARLY_ADOPTER" },
+    "update.profile_choices": {
+      GENERAL: { name: "General", available: true },
+      EARLY_ADOPTER: { name: "Early Adopter", available: true },
+    },
+    ...healthy,
+    ...replies,
+  })
     .map(([method, reply]) => {
-      const file = path.join(dir, `${method}.json`)
-      // Like the real midclt: a string result prints raw, anything else as JSON.
-      fs.writeFileSync(
-        file,
-        typeof reply === "string" ? `${reply}\n` : JSON.stringify(reply),
-      )
-      return `  ${method}) cat '${file}' ;;`
+      const file = write(`${method}.json`, reply)
+      const after =
+        method in afterSwitch
+          ? write(`${method}.after.json`, afterSwitch[method])
+          : file
+      const touch = method === "update.update" ? `touch '${marker}'; ` : ""
+      return `  ${method}) ${touch}if [ -e '${marker}' ]; then cat '${after}'; else cat '${file}'; fi ;;`
     })
     .join("\n")
   fs.writeFileSync(
@@ -82,6 +113,10 @@ esac
   gather_facts: no
   vars:
     truenas_upgrade_target_version: "27.0.0"
+    truenas_upgrade_min_source_version: "25.10.8"
+    truenas_upgrade_update_profile: EARLY_ADOPTER
+    truenas_upgrade_catalog_retries: 3
+    truenas_upgrade_catalog_delay: 0
     truenas_upgrade_smb_shares: [isos]
     truenas_upgrade_pools: [fast, tank]
   tasks:
@@ -95,7 +130,7 @@ esac
       "--inventory",
       "localhost,",
       "-e",
-      "ansible_connection=local truenas_upgrade_mode=check",
+      `ansible_connection=local truenas_upgrade_mode=${mode}`,
       play,
     ],
     {
@@ -206,6 +241,110 @@ describe("upgrade pre-checks", () => {
     })
     expect(result.status).not.toBe(0)
     expect(result.output).toContain("disk failing")
+  })
+})
+
+describe("update profile", () => {
+  const general = { id: 1, autocheck: true, profile: "GENERAL" }
+  const generalOnly = [
+    { train: "TrueNAS-25.10", version: { version: "25.10.8" } },
+  ]
+  const offered27 = [{ train: "TrueNAS-27.0", version: { version: "27.0.0" } }]
+  // The real host output from the first dry run.
+  const onGeneral = {
+    "update.config": general,
+    "update.available_versions": [],
+  }
+  const wrote = (calls: string[]) =>
+    calls.filter((c) => /^update\.update/.test(c))
+
+  it("check mode reports the switch, writes nothing and does not fail", () => {
+    const result = runCheck(onGeneral, { tasksFile: "precheck.yml" })
+    expect(result.status).toBe(0)
+    expect(result.output).toContain("Dry run")
+    expect(result.output).toContain("would switch it to EARLY_ADOPTER")
+    expect(wrote(result.calls)).toEqual([])
+  })
+
+  it("check mode in the full play does not fail for the profile alone", () => {
+    const result = runCheck(onGeneral)
+    expect(result.status).toBe(0)
+    expect(wrote(result.calls)).toEqual([])
+  })
+
+  it("check mode still fails when the wanted profile is not selectable", () => {
+    const result = runCheck(
+      {
+        ...onGeneral,
+        "update.profile_choices": {
+          GENERAL: { name: "General", available: true },
+        },
+      },
+      { tasksFile: "precheck.yml" },
+    )
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("not a selectable choice")
+  })
+
+  it("check mode still fails other checks while the profile is pending", () => {
+    const result = runCheck(
+      { ...onGeneral, "alert.list": [{ level: "CRITICAL", formatted: "x" }] },
+      { tasksFile: "precheck.yml" },
+    )
+    expect(result.status).not.toBe(0)
+  })
+
+  it("upgrade mode switches the profile and then sees 27.0.0 offered", () => {
+    const result = runCheck(onGeneral, {
+      tasksFile: "precheck.yml",
+      mode: "upgrade",
+      afterSwitch: { "update.available_versions": offered27 },
+    })
+    expect(result.status).toBe(0)
+    expect(wrote(result.calls)).toEqual([
+      'update.update {"profile": "EARLY_ADOPTER"}',
+    ])
+    expect(result.output).toContain("Pre-checks passed")
+  })
+
+  it("upgrade mode fails when the target is still not offered after the switch", () => {
+    const result = runCheck(
+      { ...onGeneral, "update.available_versions": generalOnly },
+      { tasksFile: "precheck.yml", mode: "upgrade" },
+    )
+    expect(result.status).not.toBe(0)
+    expect(wrote(result.calls)).toHaveLength(1)
+    expect(result.output).toContain("offers")
+  })
+
+  it("leaves the profile alone when already on the wanted one", () => {
+    const result = runCheck(
+      { "update.config": { ...general, profile: "EARLY_ADOPTER" } },
+      { tasksFile: "precheck.yml", mode: "upgrade" },
+    )
+    expect(result.status).toBe(0)
+    expect(wrote(result.calls)).toEqual([])
+  })
+
+  it("fails on the wanted profile when it is not offered the target", () => {
+    const result = runCheck(
+      {
+        "update.config": { ...general, profile: "EARLY_ADOPTER" },
+        "update.available_versions": generalOnly,
+      },
+      { tasksFile: "precheck.yml", mode: "upgrade" },
+    )
+    expect(result.status).not.toBe(0)
+    expect(wrote(result.calls)).toEqual([])
+  })
+
+  it("does not switch when the target is already offered on another profile", () => {
+    const result = runCheck(
+      { "update.config": general, "update.available_versions": offered27 },
+      { tasksFile: "precheck.yml", mode: "upgrade" },
+    )
+    expect(result.status).toBe(0)
+    expect(wrote(result.calls)).toEqual([])
   })
 })
 
