@@ -3,6 +3,11 @@
 # `kubeadm init` runs. Skipped unless restoreDir is set (`provision --restore`).
 # kubeadm init then finds the PKI and an existing etcd data directory and
 # starts the control plane on them, so the cluster comes back with its objects.
+#
+# The restore runs in the etcd image kubeadm pins. etcdutl ships in it from etcd
+# 3.5.24 on and is the only tool with `snapshot restore` from 3.6; older 3.5
+# images only have the deprecated `etcdctl snapshot restore`. The play uses
+# whichever the image really contains and fails early if it has neither.
 - name: Restore the cluster state onto the new node
   hosts: all
   become: true
@@ -11,6 +16,13 @@
   gather_facts: false
   connection: ssh
   remote_user: root
+
+  vars:
+    # Overridable so the tests can run the play against a scratch directory.
+    kubeDir: /etc/kubernetes
+    etcdDataDir: /var/lib/etcd
+    etcdRestoreDir: /var/lib/etcd-restore
+    pkiArchive: /root/pki.tar.gz
 
   vars_files:
     - "{{ playbook_dir }}/../vars/kube-version.yml"
@@ -21,12 +33,12 @@
       block:
         - name: Refuse to overwrite a running control plane
           stat:
-            path: /etc/kubernetes/admin.conf
+            path: "{{ kubeDir }}/admin.conf"
           register: restore_admin_conf
 
         - name: Stop if the node already has a control plane
           fail:
-            msg: /etc/kubernetes/admin.conf exists. Restore only onto a node that has not run kubeadm init.
+            msg: "{{ kubeDir }}/admin.conf exists. Restore only onto a node that has not run kubeadm init."
           when: restore_admin_conf.stat.exists
 
         - name: Create the working directories
@@ -35,25 +47,25 @@
             state: directory
             mode: "0700"
           loop:
-            - /etc/kubernetes
-            - /var/lib/etcd-restore
+            - "{{ kubeDir }}"
+            - "{{ etcdRestoreDir }}"
 
         - name: Copy the PKI archive
           copy:
             src: "{{ restoreDir }}/pki.tar.gz"
-            dest: /root/pki.tar.gz
+            dest: "{{ pkiArchive }}"
             mode: "0600"
 
         - name: Unpack the PKI
           unarchive:
-            src: /root/pki.tar.gz
-            dest: /etc/kubernetes
+            src: "{{ pkiArchive }}"
+            dest: "{{ kubeDir }}"
             remote_src: true
 
         - name: Copy the etcd snapshot
           copy:
             src: "{{ restoreDir }}/etcd-snapshot.db"
-            dest: /var/lib/etcd-restore/snapshot.db
+            dest: "{{ etcdRestoreDir }}/snapshot.db"
             mode: "0600"
 
         - name: Name the etcd image kubeadm will run
@@ -64,23 +76,37 @@
         - name: Pull the etcd image
           command: ctr -n k8s.io images pull {{ restore_etcd_image.stdout }}
 
-        - name: Restore the snapshot into /var/lib/etcd
+        - name: Pick the snapshot restore tool the etcd image contains
           shell: |
-            rm -rf /var/lib/etcd-restore/data /var/lib/etcd
+            for tool in etcdutl etcdctl; do
+              if ctr -n k8s.io run --rm {{ restore_etcd_image.stdout }} etcd-probe-$$ "$tool" version >/dev/null 2>&1; then
+                echo "$tool"
+                exit 0
+              fi
+            done
+            exit 1
+          register: restore_tool
+          failed_when: restore_tool.rc != 0
+          changed_when: false
+
+        - name: Restore the snapshot into the etcd data directory
+          shell: |
+            rm -rf {{ etcdRestoreDir }}/data {{ etcdDataDir }}
             ctr -n k8s.io run --rm --net-host \
-              --mount type=bind,src=/var/lib/etcd-restore,dst=/restore,options=rbind:rw \
+              --mount type=bind,src={{ etcdRestoreDir }},dst=/restore,options=rbind:rw \
               {{ restore_etcd_image.stdout }} etcd-restore \
-              etcdutl snapshot restore /restore/snapshot.db \
+              {{ restore_tool.stdout }} snapshot restore /restore/snapshot.db \
               --name {{ hostname }} \
               --initial-cluster {{ hostname }}=https://{{ ansible_host | default(inventory_hostname) }}:2380 \
               --initial-advertise-peer-urls https://{{ ansible_host | default(inventory_hostname) }}:2380 \
               --data-dir /restore/data
-            mv /var/lib/etcd-restore/data /var/lib/etcd
+            mv {{ etcdRestoreDir }}/data {{ etcdDataDir }}
 
+      always:
         - name: Remove the snapshot and PKI archive
           file:
             path: "{{ item }}"
             state: absent
           loop:
-            - /var/lib/etcd-restore
-            - /root/pki.tar.gz
+            - "{{ etcdRestoreDir }}"
+            - "{{ pkiArchive }}"

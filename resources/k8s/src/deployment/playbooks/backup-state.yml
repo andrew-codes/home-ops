@@ -4,7 +4,13 @@
 # PVs, Secrets, Flux state), so the NFS volumes stay bound to their data. The
 # PKI is kept so the restored etcd keeps trusting the same CA and the
 # service-account signing key. Both are fetched to backupDir (git-ignored) and
-# contain private keys: never print or commit them.
+# contain private keys: never print or commit them. The copies left on the node
+# are removed even when a step fails.
+#
+# The etcd image the node runs decides which tools exist: etcdutl ships from
+# etcd 3.5.24 (the image kubeadm 1.32 pins) but not in older 3.5 images, where
+# only the deprecated `etcdctl snapshot status` can read a snapshot. Etcd 3.6
+# moves it to etcdutl only. So the check tries etcdutl, then etcdctl.
 - name: Back up the cluster state of the running node
   hosts: all
   become: true
@@ -14,46 +20,66 @@
   connection: ssh
   remote_user: root
 
+  vars:
+    # Overridable so the tests can run the play against a scratch directory.
+    snapshotPath: /var/lib/etcd/backup-snapshot.db
+    pkiDir: /etc/kubernetes/pki
+    pkiArchive: /root/pki.tar.gz
+    etcdExec: >-
+      kubectl --kubeconfig=/etc/kubernetes/admin.conf -n kube-system exec etcd-{{ hostname }} --
+
   tasks:
-    - name: Save an etcd snapshot
-      shell: >-
-        kubectl --kubeconfig=/etc/kubernetes/admin.conf -n kube-system exec etcd-{{ hostname }} --
-        etcdctl --endpoints=https://127.0.0.1:2379
-        --cacert=/etc/kubernetes/pki/etcd/ca.crt
-        --cert=/etc/kubernetes/pki/etcd/server.crt
-        --key=/etc/kubernetes/pki/etcd/server.key
-        snapshot save /var/lib/etcd/backup-snapshot.db
-      changed_when: true
+    - name: Back up and fetch the cluster state
+      block:
+        - name: Save an etcd snapshot
+          shell: >-
+            {{ etcdExec }}
+            etcdctl --endpoints=https://127.0.0.1:2379
+            --cacert=/etc/kubernetes/pki/etcd/ca.crt
+            --cert=/etc/kubernetes/pki/etcd/server.crt
+            --key=/etc/kubernetes/pki/etcd/server.key
+            snapshot save {{ snapshotPath }}
+          changed_when: true
 
-    - name: Check the snapshot is readable
-      shell: >-
-        kubectl --kubeconfig=/etc/kubernetes/admin.conf -n kube-system exec etcd-{{ hostname }} --
-        etcdutl snapshot status /var/lib/etcd/backup-snapshot.db
-      changed_when: false
+        - name: Check the snapshot is readable
+          shell: |
+            for tool in etcdutl etcdctl; do
+              if out=$({{ etcdExec }} "$tool" snapshot status {{ snapshotPath }} 2>&1); then
+                echo "$tool: $out"
+                exit 0
+              fi
+              echo "$tool: $out" >&2
+            done
+            echo "no tool in the etcd image could read the snapshot" >&2
+            exit 1
+          args:
+            executable: /bin/bash
+          changed_when: false
 
-    - name: Archive the PKI
-      archive:
-        path: /etc/kubernetes/pki
-        dest: /root/pki.tar.gz
-        format: gz
-        mode: "0600"
+        - name: Archive the PKI
+          archive:
+            path: "{{ pkiDir }}"
+            dest: "{{ pkiArchive }}"
+            format: gz
+            mode: "0600"
 
-    - name: Fetch the snapshot
-      fetch:
-        src: /var/lib/etcd/backup-snapshot.db
-        dest: "{{ backupDir }}/etcd-snapshot.db"
-        flat: true
+        - name: Fetch the snapshot
+          fetch:
+            src: "{{ snapshotPath }}"
+            dest: "{{ backupDir }}/etcd-snapshot.db"
+            flat: true
 
-    - name: Fetch the PKI archive
-      fetch:
-        src: /root/pki.tar.gz
-        dest: "{{ backupDir }}/pki.tar.gz"
-        flat: true
+        - name: Fetch the PKI archive
+          fetch:
+            src: "{{ pkiArchive }}"
+            dest: "{{ backupDir }}/pki.tar.gz"
+            flat: true
 
-    - name: Remove the copies left on the node
-      file:
-        path: "{{ item }}"
-        state: absent
-      loop:
-        - /var/lib/etcd/backup-snapshot.db
-        - /root/pki.tar.gz
+      always:
+        - name: Remove the copies left on the node
+          file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - "{{ snapshotPath }}"
+            - "{{ pkiArchive }}"
