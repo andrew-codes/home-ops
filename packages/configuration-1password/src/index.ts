@@ -129,6 +129,10 @@ const secretNames = [
   "truenas/ip",
   "truenas/username",
   "truenas/health-dir",
+  // The TrueNAS bridge or interface that is on the Pi-holes' layer 2 network,
+  // which the Pi-hole 2 container attaches to (apps/truenas src/containers,
+  // apps/pihole scripts/provision.ts). Required there: no default.
+  "truenas/pihole2-nic",
   // Backblaze B2 application key id, application key and bucket for the cloud
   // sync credential apps/truenas creates. Optional: absent until created.
   "truenas/b2-key-id",

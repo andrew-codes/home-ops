@@ -1,0 +1,118 @@
+---
+# Creates the container, sizes its root dataset and attaches the NIC. Each step
+# reads first and writes only on a gap. An existing container is never
+# updated here: only the missing quota and NIC are added.
+- name: Create the container
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - --job
+      - container.create
+      - >-
+        {{ {
+          'name': container_name,
+          'description': 'Managed by home-ops apps/pihole. Do not edit by hand.',
+          'pool': container_pool,
+          'image': {'name': container_image_name, 'version': container_image_version},
+          'memory': container_memory_mib | int,
+          'autostart': true
+        } | to_json }}
+  when: container_existing is none
+  register: container_create
+
+- name: Read the container back
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - container.query
+      - "{{ [['name', '=', container_name]] | to_json }}"
+  register: container_after
+  changed_when: false
+  check_mode: false
+
+- name: Remember the container
+  ansible.builtin.set_fact:
+    container_entry: "{{ (container_after.stdout | from_json) | first | default(none) }}"
+
+- name: Stop here in check mode when the container does not exist yet
+  ansible.builtin.meta: end_play
+  when: container_entry is none
+
+- name: Read the root dataset's quota
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - pool.dataset.query
+      - "{{ [['id', '=', container_entry.dataset]] | to_json }}"
+      - '{"select": ["id", "mountpoint", "refquota"], "extra": {"flat": true, "retrieve_children": false}}'
+  register: container_dataset_raw
+  changed_when: false
+  check_mode: false
+
+- name: Work out the dataset's quota and mount point
+  ansible.builtin.set_fact:
+    container_dataset: "{{ (container_dataset_raw.stdout | from_json) | first }}"
+
+- name: Work out whether the quota is right
+  ansible.builtin.set_fact:
+    container_disk_bytes: "{{ (container_disk_gib | int) * 1024 * 1024 * 1024 }}"
+    container_quota_now: >-
+      {{ (container_dataset.refquota.parsed if container_dataset.refquota is mapping else container_dataset.refquota)
+         | default(0, true) | int }}
+
+- name: Cap the root dataset at the wanted size
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - pool.dataset.update
+      - "{{ container_entry.dataset }}"
+      - "{{ {'refquota': container_disk_bytes | int} | to_json }}"
+  when: container_quota_now | int != container_disk_bytes | int
+
+- name: List the container's devices
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - container.device.query
+      - "{{ [['container', '=', container_entry.id]] | to_json }}"
+  register: container_devices_raw
+  changed_when: false
+  check_mode: false
+
+- name: Find the container's NIC
+  ansible.builtin.set_fact:
+    container_nics: >-
+      {{ (container_devices_raw.stdout | from_json)
+         | selectattr('attributes.dtype', 'equalto', 'NIC') | list }}
+
+# Changing a NIC is not done here: the attach target of a NIC the play did not
+# create is a decision for the captain, not for a rerun.
+- name: Fail when the NIC is attached somewhere else
+  ansible.builtin.fail:
+    msg: >-
+      {{ container_name }} has a NIC attached to
+      "{{ container_nics[0].attributes.nic_attach }}", not
+      "{{ container_nic_attach }}". Stop the container and change the NIC in the
+      web interface (Containers, {{ container_name }}, Devices), or delete the
+      container and run this again. The play does not change an existing NIC.
+  when:
+    - container_nics | length > 0
+    - container_nics[0].attributes.nic_attach != container_nic_attach
+
+- name: Attach the NIC
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - container.device.create
+      - >-
+        {{ {
+          'container': container_entry.id,
+          'attributes': {'dtype': 'NIC', 'type': container_nic_type, 'nic_attach': container_nic_attach}
+        } | to_json }}
+  when: container_nics | length == 0

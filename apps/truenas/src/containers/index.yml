@@ -1,0 +1,58 @@
+---
+# Provisions one TrueNAS 27 container (LXC) through the middleware, for
+# Pi-hole 2: it is called by apps/pihole (scripts/provision.ts), which passes
+# the container's name, address, gateway, SSH keys and network attachment from
+# 1Password. Like the other plays here it reads the current state with `midclt`
+# first and writes only what is missing, so a rerun changes nothing.
+#
+# Never run from an agent session: it creates a container on the live NAS. Check
+# mode (`--check`) is read-only: it runs every precondition and read, reports
+# what it would create, and writes nothing.
+#
+# What it never does: stop, restart, update, delete or move an existing
+# container, and never write into the root filesystem of a running container.
+- name: Provision a container on TrueNAS
+  hosts: all
+  become: no
+  gather_facts: no
+  connection: ssh
+  vars:
+    # The oldest TrueNAS release with the container.* API this play is written
+    # against (the Incus-based virt.* API of 25.04 to 26 is gone in 27).
+    truenas_deploy_min_version: "27.0"
+    # Pool whose hidden .truenas_containers dataset holds the container.
+    container_pool: fast
+    # Image from the TrueNAS image registry (container.image.query_registry).
+    # The play fails, listing what the registry offers, when this is not in it.
+    container_image_name: debian
+    container_image_version: trixie
+    container_memory_mib: 4096
+    # Quota (refquota) on the container's root dataset.
+    container_disk_gib: 10
+    container_nic_type: VIRTIO
+    container_ip_prefix: 8
+    container_dns: ["1.1.1.1"]
+    # Writes the guest's static address, SSH keys and hostname into the stopped
+    # root filesystem, because the middleware has no way to run a command in a
+    # container or to pass cloud-init data. See tasks/guest.yml. False only
+    # creates and starts the container, for a guest set up by hand.
+    container_seed_guest: true
+    # Required, passed in by the caller (scripts/provision.ts of apps/pihole):
+    #   container_name, container_ip, container_gateway, container_ssh_keys,
+    #   container_nic_attach
+    container_ssh_port: 22
+    container_ssh_wait_timeout: 300
+  tasks:
+    - name: TrueNAS release this play supports
+      ansible.builtin.import_tasks: ../deploy/tasks/version.yml
+      tags: [always]
+
+    - name: Inputs and host preconditions
+      ansible.builtin.import_tasks: tasks/preconditions.yml
+      tags: [always]
+
+    - name: Container, root dataset quota and NIC
+      ansible.builtin.import_tasks: tasks/container.yml
+
+    - name: Guest network, SSH access, then start
+      ansible.builtin.import_tasks: tasks/guest.yml

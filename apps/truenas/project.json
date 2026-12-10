@@ -7,7 +7,7 @@
     "lint": {
       "executor": "nx:run-commands",
       "options": {
-        "command": "ansible-playbook --syntax-check src/deploy/index.yml && ansible-playbook --syntax-check src/upgrade/index.yml",
+        "command": "ansible-playbook --syntax-check src/deploy/index.yml && ansible-playbook --syntax-check src/upgrade/index.yml && ansible-playbook --syntax-check src/containers/index.yml",
         "cwd": "{projectRoot}"
       }
     },

@@ -565,7 +565,8 @@ restarts `systemd-networkd` only when the drop-in changes; the netplan addresses
 `Unmanaged=yes` on the veth links does not help, because they are already unmanaged and the dispatcher still fires.
 
 `nx run pve:deploy-guest-observability` targets the guests this repo manages: the two Pi-hole
-containers (`pihole/ip`, `pihole2/ip`), the Tailscale container (`tailscale/ip`) and the Kubernetes
+containers (`pihole/ip` on this host, `pihole2/ip` on the TrueNAS NAS, which it reaches by address, see
+[`apps/pihole`](../pihole/README.md#pi-hole-2-on-truenas)), the Tailscale container (`tailscale/ip`) and the Kubernetes
 node VM (`k8s/ip`). It is safe to run any time and again after provisioning a guest. Not from an agent
 session. These guests need a manual step:
 
@@ -615,7 +616,7 @@ secret `item/field` is the field `field` of the item `item`.
 
 **The old host's entries are not reused for pve-next.** `proxmox/ip`, `proxmox/password`,
 `proxmox/ssh-key/public`, `proxmox2/ip` and `pve-nas-iso/*` still hold the old host's
-values, and `apps/pihole`, `apps/tailscale` and `resources/k8s` still read them for their
+values, and `apps/pihole` (Pi-hole 1; Pi-hole 2 is on TrueNAS, not here), `apps/tailscale` and `resources/k8s` still read them for their
 `provision` targets. pve-next has entries of its own.
 
 **Create these (new):**

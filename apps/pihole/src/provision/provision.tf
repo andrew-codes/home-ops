@@ -1,4 +1,6 @@
 terraform {
+  # `removed` blocks, below, need 1.7.
+  required_version = ">= 1.7"
   required_providers {
     proxmox = {
       source  = "telmate/proxmox"
@@ -47,14 +49,6 @@ variable "hostname" {
   }
 }
 
-variable "hostname2" {
-  type = string
-  validation {
-    condition     = length(var.hostname2) > 0
-    error_message = "Name is required."
-  }
-}
-
 variable "sshKey" {
   type = string
   validation {
@@ -67,14 +61,6 @@ variable "ip" {
   type = string
   validation {
     condition     = length(var.ip) > 0
-    error_message = "Ip is required."
-  }
-}
-
-variable "ip2" {
-  type = string
-  validation {
-    condition     = length(var.ip2) > 0
     error_message = "Ip is required."
   }
 }
@@ -99,14 +85,6 @@ variable "vmId" {
   type = string
   validation {
     condition     = length(var.vmId) > 0
-    error_message = "Nameserver is required."
-  }
-}
-
-variable "vmId2" {
-  type = string
-  validation {
-    condition     = length(var.vmId2) > 0
     error_message = "Nameserver is required."
   }
 }
@@ -144,38 +122,17 @@ resource "proxmox_lxc" "pihole1" {
     firewall = false
   }
 }
-resource "proxmox_lxc" "pihole2" {
-  vmid         = var.vmId2
-  count        = 1
-  hostname     = var.hostname2
-  target_node  = "pve-next"
-  ostemplate   = "nas-iso:vztmpl/ubuntu-24.04-standard_24.04-2_amd64.tar.zst"
-  unprivileged = true
-  start        = false
-  onboot       = true
-  cores        = 3
-  memory       = 4096
-  swap         = 1024
-  nameserver   = var.nameserver
-  startup      = "order=1"
+# Pi-hole 2 now runs on TrueNAS (apps/truenas src/containers, driven by
+# scripts/provision.ts), not on pve-next. This block only drops the old Proxmox
+# container from Terraform's state: `destroy = false` means Terraform never
+# stops or deletes it, so the old Pi-hole 2 container stays on pve-next,
+# stopped, as the rollback. Delete it by hand in Proxmox once Pi-hole 2 on
+# TrueNAS has proven itself. Without this block, removing the resource would
+# make the next apply destroy that container.
+removed {
+  from = proxmox_lxc.pihole2
 
-  rootfs {
-    storage = "local-lvm"
-    size    = "10G"
+  lifecycle {
+    destroy = false
   }
-
-  ssh_public_keys = <<-EOT
-    ${var.sshKey}
-  EOT
-
-  network {
-    name     = "eth0"
-    bridge   = "vmbr0"
-    ip       = var.ip2
-    ip6      = "auto"
-    gw       = var.gateway
-    firewall = false
-  }
-
 }
-
