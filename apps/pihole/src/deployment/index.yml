@@ -70,13 +70,15 @@
     pihole_settle_seconds: 10
     pihole_gravity_poll_seconds: 15
     # FTL settings this play owns: key, the value it wants. Keys are the leaf
-    # settings of Pi-hole v6: dns.domain is a table (dns.domain.name and
-    # dns.domain.local), which pihole-FTL --config cannot set. An empty
-    # dns.domain.name means no local domain.
-    pihole_ftl_settings:
-      - { key: misc.etc_dnsmasq_d, value: "true" }
-      - { key: dns.domain.name, value: "" }
-      - { key: ntp.sync.active, value: "false" }
+    # settings of Pi-hole v6 (pihole-FTL --config cannot set a table such as
+    # dns.domain). The DNS domain, dns.domain.name, is the caller's: it is set
+    # only when the caller passes pihole_dns_domain ("" for no local domain),
+    # so a host keeps the domain it has, "lan" by default.
+    pihole_ftl_settings: >-
+      {{ [
+        { 'key': 'misc.etc_dnsmasq_d', 'value': 'true' },
+        { 'key': 'ntp.sync.active', 'value': 'false' },
+      ] + ([{ 'key': 'dns.domain.name', 'value': pihole_dns_domain | string }] if pihole_dns_domain is defined else []) }}
     pihole_blocklists:
       - "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt"
       - "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.txt"

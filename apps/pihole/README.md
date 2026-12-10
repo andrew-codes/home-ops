@@ -23,7 +23,7 @@ existing exit node in place, with the commands in [apps/tailscale/README.md](../
 It reads each setting first and writes only what differs, so a second run on a working host changes almost nothing:
 
 - The web password (`pihole setpassword`, from `pihole/password`; `no_log`, and passed in the environment, not on the command line).
-- The FTL settings `misc.etc_dnsmasq_d=true`, `dns.domain.name=''` (no local domain; `dns.domain` itself is a table that `pihole-FTL --config` cannot set), `ntp.sync.active=false`, each set only when `pihole-FTL --config <key>` says it differs. **A changed DNS setting makes FTL restart its resolver in process**, for about a second; a host that already has the settings is not touched.
+- The FTL settings `misc.etc_dnsmasq_d=true` and `ntp.sync.active=false`, each set only when `pihole-FTL --config <key>` says it differs. The DNS domain (`dns.domain.name`; `dns.domain` itself is a table that `pihole-FTL --config` cannot set) is left as the host has it, `lan` by default, unless `pihole_dns_domain` is given. **A changed DNS setting makes FTL restart its resolver in process**, for about a second; a host that already has the settings is not touched.
 - The four block lists, added with `INSERT OR IGNORE`. **Gravity (`pihole -g`) runs only on a fresh install or when a list was added.** It builds the new lists beside the old ones and swaps them in with a reload, so DNS keeps answering. Pi-hole's own weekly cron job updates the lists otherwise.
 - `pihole reloaddns` reloads the lists and flushes the cache without stopping the resolver. It runs only when the run changed something.
 - OS packages: `apt update` and the five packages the play needs always; a full `apt upgrade` only on a fresh host (or `-e pihole_upgrade_os_packages=true`), because a full upgrade on a live DNS host can pull a kernel.
@@ -58,13 +58,14 @@ The current `setupVars.conf` is saved first as `setupVars.conf.<id>.<date>~`. If
 
 ### Variables
 
-| Variable                     | Default                         | Meaning                                                                                                    |
-| ---------------------------- | ------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `pihole_password`            | required (`pihole/password`)    | The web password.                                                                                          |
-| `pihole_reinstall`           | `false`                         | Run the installer on a host that already has Pi-hole (or is half installed). Never set by `deploy.ts`.     |
-| `pihole_skip_os_check`       | `false` (`deploy.ts` sets true) | Allows `PIHOLE_SKIP_OS_CHECK=true`, only for a fresh install on Debian 13.                                 |
-| `pihole_upgrade_os_packages` | `false`                         | Full `apt upgrade` on a host that already has Pi-hole. A fresh host is always upgraded.                    |
-| `pihole_installer_version`   | `v6.0.4`                        | The `pi-hole/pi-hole` tag that provides `basic-install.sh`. The installer fetches the latest core and FTL. |
+| Variable                     | Default                             | Meaning                                                                                                        |
+| ---------------------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `pihole_password`            | required (`pihole/password`)        | The web password.                                                                                              |
+| `pihole_reinstall`           | `false`                             | Run the installer on a host that already has Pi-hole (or is half installed). Never set by `deploy.ts`.         |
+| `pihole_skip_os_check`       | `false` (`deploy.ts` sets true)     | Allows `PIHOLE_SKIP_OS_CHECK=true`, only for a fresh install on Debian 13.                                     |
+| `pihole_upgrade_os_packages` | `false`                             | Full `apt upgrade` on a host that already has Pi-hole. A fresh host is always upgraded.                        |
+| `pihole_dns_domain`          | not set (the host keeps its domain) | The value of `dns.domain.name`, applied when it differs. `''` means no local domain. Never set by `deploy.ts`. |
+| `pihole_installer_version`   | `v6.0.4`                            | The `pi-hole/pi-hole` tag that provides `basic-install.sh`. The installer fetches the latest core and FTL.     |
 
 ### Recovering a host a failed run left without DNS
 

@@ -332,12 +332,39 @@ describe("a host that already has a working Pi-hole", () => {
         "dns.domain.name": "",
         "ntp.sync.active": "false",
       },
+      vars: { pihole_dns_domain: "" },
     })
 
     expect(result.status).toBe(0)
     expect(
       result.calls.filter((c) => /pihole-FTL --config \S+ /.test(c)),
     ).toEqual([])
+  })
+
+  it("leaves the host's DNS domain alone unless pihole_dns_domain is given", () => {
+    const result = runPlay({ host: "installed" })
+
+    expect(result.status).toBe(0)
+    expect(result.calls.some((c) => c.includes("dns.domain"))).toBe(false)
+    expect(result.calls).toContain("pihole-FTL --config ntp.sync.active false")
+  })
+
+  it("sets the DNS domain, even to nothing, when pihole_dns_domain is given", () => {
+    const empty = runPlay({
+      host: "installed",
+      vars: { pihole_dns_domain: "" },
+    })
+    expect(empty.status).toBe(0)
+    expect(empty.calls).toContain("pihole-FTL --config dns.domain.name ")
+
+    const named = runPlay({
+      host: "installed",
+      vars: { pihole_dns_domain: "home.arpa" },
+    })
+    expect(named.status).toBe(0)
+    expect(named.calls).toContain(
+      "pihole-FTL --config dns.domain.name home.arpa",
+    )
   })
 
   it("reads the value out of a key = value line", () => {
@@ -349,6 +376,7 @@ describe("a host that already has a working Pi-hole", () => {
         "dns.domain.name": "",
         "ntp.sync.active": "false",
       },
+      vars: { pihole_dns_domain: "" },
     })
 
     expect(result.status).toBe(0)
@@ -368,7 +396,15 @@ describe("a host that already has a working Pi-hole", () => {
       /^pihole-FTL --config \S+ ./.test(c),
     )
     expect(sets).toEqual(["pihole-FTL --config ntp.sync.active false"])
-    // the domain is set to the empty string, through its real key
+  })
+
+  it("sets a differing DNS domain through its leaf key, not the dns.domain table", () => {
+    const result = runPlay({
+      host: "installed",
+      vars: { pihole_dns_domain: "" },
+    })
+
+    expect(result.status).toBe(0)
     expect(result.calls).toContain("pihole-FTL --config dns.domain.name ")
     expect(result.calls.some((c) => /--config dns\.domain( |$)/.test(c))).toBe(
       false,
