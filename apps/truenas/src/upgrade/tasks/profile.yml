@@ -1,0 +1,49 @@
+---
+# Runs after every pre-check has passed and the backup is taken, so a NAS that
+# fails a pre-check is never moved to another update profile. Writes the
+# profile with update.update, which TrueNAS may not allow undoing.
+- name: Switch the update profile and wait for the catalog to refresh
+  when: truenas_upgrade_profile_switch | bool and truenas_upgrade_mode == 'upgrade'
+  block:
+    - name: Set the update profile
+      ansible.builtin.command:
+        argv:
+          - midclt
+          - call
+          - update.update
+          - '{{ {"profile": truenas_upgrade_update_profile} | to_json }}'
+      changed_when: true
+
+    - name: Wait for the update service to offer the target
+      ansible.builtin.command: midclt call update.available_versions
+      register: truenas_upgrade_available_raw
+      changed_when: false
+      failed_when: false
+      until: >-
+        truenas_upgrade_available_raw.rc == 0
+        and (truenas_upgrade_available_raw.stdout | from_json
+             | map(attribute='version.version') | select('search', truenas_upgrade_target_version | regex_escape)
+             | list | length > 0)
+      retries: "{{ truenas_upgrade_catalog_retries }}"
+      delay: "{{ truenas_upgrade_catalog_delay }}"
+
+    - name: The update service offers the target after the switch
+      ansible.builtin.assert:
+        that:
+          - truenas_upgrade_available_raw.rc == 0
+          - truenas_upgrade_available_raw.stdout | from_json
+            | map(attribute='version.version') | select('search', truenas_upgrade_target_version | regex_escape)
+            | list | length > 0
+        fail_msg: >-
+          The NAS is on the {{ truenas_upgrade_update_profile }} update profile
+          but still does not offer {{ truenas_upgrade_target_version }} after
+          {{ truenas_upgrade_catalog_retries * truenas_upgrade_catalog_delay }}
+          seconds. Check the NAS's internet access and update.available_versions.
+        quiet: true
+
+    - name: Pick the target release from the refreshed list
+      ansible.builtin.set_fact:
+        truenas_upgrade_offered: >-
+          {{ (truenas_upgrade_available_raw.stdout | from_json)
+             | map(attribute='version.version') | select('search', truenas_upgrade_target_version | regex_escape)
+             | list }}
