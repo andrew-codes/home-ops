@@ -323,9 +323,7 @@ describe("upgrade pre-checks", () => {
 
   it("fails when the update service does not offer the target", () => {
     const result = runCheck({
-      "update.available_versions": [
-        offer("TrueNAS-25.10", "25.10.8"),
-      ],
+      "update.available_versions": [offer("TrueNAS-25.10", "25.10.8")],
     })
     expect(result.status).not.toBe(0)
     expect(result.output).toContain("offers")
