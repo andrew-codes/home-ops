@@ -76,7 +76,7 @@
           - (truenas_upgrade_pools_raw.stdout | from_json | map(attribute='name') | list) is superset(truenas_upgrade_pools)
           - truenas_upgrade_pools_raw.stdout | from_json | rejectattr('status', 'equalto', 'ONLINE') | list | length == 0
           - truenas_upgrade_pools_raw.stdout | from_json | rejectattr('healthy') | list | length == 0
-          - truenas_upgrade_pools_raw.stdout | from_json | map(attribute='scan.state') | select('equalto', 'SCANNING') | list | length == 0
+          - truenas_upgrade_pools_raw.stdout | from_json | selectattr('scan', 'mapping') | map(attribute='scan.state') | select('equalto', 'SCANNING') | list | length == 0
           - (truenas_upgrade_boot_raw.stdout | from_json).status == 'ONLINE'
           - (truenas_upgrade_boot_raw.stdout | from_json).healthy
         fail_msg: >-

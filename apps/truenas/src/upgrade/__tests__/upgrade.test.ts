@@ -160,6 +160,13 @@ describe("upgrade pre-checks", () => {
     expect(result.output).toContain("scanning")
   })
 
+  it("passes when a pool has never been scanned", () => {
+    const result = runCheck({
+      "pool.query": [pool("fast", { scan: null }), pool("tank")],
+    })
+    expect(result.status).toBe(0)
+  })
+
   it("fails when a pool is degraded", () => {
     const result = runCheck({
       "pool.query": [
