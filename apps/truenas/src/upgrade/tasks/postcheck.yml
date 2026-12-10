@@ -29,14 +29,14 @@
 - name: The upgrade landed and storage is healthy
   ansible.builtin.assert:
     that:
-      - (truenas_upgrade_post_version_raw.stdout | from_json | regex_search('[0-9]+(\.[0-9]+)+')) is version(truenas_upgrade_target_version, '>=')
+      - (truenas_upgrade_post_version_raw.stdout | regex_search('[0-9]+(\.[0-9]+)+')) is version(truenas_upgrade_target_version, '>=')
       - (truenas_upgrade_post_pools_raw.stdout | from_json | map(attribute='name') | list) is superset(truenas_upgrade_pools)
       - truenas_upgrade_post_pools_raw.stdout | from_json | rejectattr('status', 'equalto', 'ONLINE') | list | length == 0
       - truenas_upgrade_post_pools_raw.stdout | from_json | rejectattr('healthy') | list | length == 0
       - (truenas_upgrade_post_shares_raw.stdout | from_json | selectattr('enabled') | map(attribute='name') | list) is superset(truenas_upgrade_smb_shares)
       - (truenas_upgrade_post_smb_raw.stdout | from_json | first).state == 'RUNNING'
     fail_msg: >-
-      Post-check failed on {{ truenas_upgrade_post_version_raw.stdout | from_json }}.
+      Post-check failed on {{ truenas_upgrade_post_version_raw.stdout | trim | regex_replace('^"|"$', '') }}.
       Pools: {{ truenas_upgrade_post_pools_raw.stdout | from_json | map(attribute='name') | list }}.
       See README.md for the rollback.
     quiet: true
@@ -44,7 +44,7 @@
 - name: Report
   ansible.builtin.debug:
     msg: >-
-      Now on {{ truenas_upgrade_post_version_raw.stdout | from_json }}. Boot environments:
+      Now on {{ truenas_upgrade_post_version_raw.stdout | trim | regex_replace('^"|"$', '') }}. Boot environments:
       {{ truenas_upgrade_post_be_raw.stdout | from_json | map(attribute='id') | list }}.
       Do not upgrade the pool feature flags yet (irreversible). Rerun
       nx run truenas:deploy to confirm the health job and exporters still work.
