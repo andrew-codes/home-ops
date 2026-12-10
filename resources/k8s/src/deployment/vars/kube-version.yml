@@ -5,4 +5,5 @@
 # version instead of drifting to whatever patch the apt minor-line
 # channel currently serves.
 kube_version: "1.32.13"
+# Minor line without the leading "v"; pkgs.k8s.io paths are v{{ kube_minor }}.
 kube_minor: "1.32"

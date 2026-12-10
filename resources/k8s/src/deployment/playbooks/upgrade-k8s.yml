@@ -19,13 +19,13 @@
   tasks:
     - name: Add k8s GPG key
       apt_key:
-        url: "https://pkgs.k8s.io/core:/stable:/{{ kube_minor }}/deb/Release.key"
+        url: "https://pkgs.k8s.io/core:/stable:/v{{ kube_minor }}/deb/Release.key"
         keyring: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
         state: present
 
     - name: Add Kubernetes Repository
       apt_repository:
-        repo: "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/{{ kube_minor }}/deb/ /"
+        repo: "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v{{ kube_minor }}/deb/ /"
         state: present
         filename: kubernetes
         mode: "0600"

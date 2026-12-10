@@ -3272,6 +3272,7 @@ __metadata:
     shelljs: "npm:^0.8.5"
     ts-jest: "npm:^29.2.5"
     typescript: "npm:^5.7.3"
+    yaml: "npm:^2.8.3"
   languageName: unknown
   linkType: soft
 
