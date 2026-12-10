@@ -1,0 +1,37 @@
+# Runs once, at the first logon after the unattended install of windows-dev. It
+# installs what the rest of the setup needs: the virtio guest tools (the guest
+# agent and the remaining drivers) from the virtio-win ISO, and the OpenSSH server
+# that deployment/deploy.yml connects to. It holds no password. The log is in
+# C:\Windows\Temp\windows-dev-firstlogon.log.
+$ErrorActionPreference = 'Stop'
+Start-Transcript -Path 'C:\Windows\Temp\windows-dev-firstlogon.log' -Append
+
+# 1. virtio guest tools: the drivers setup did not need, plus qemu-ga.
+$virtio = Get-Volume | Where-Object { $_.FileSystemLabel -like 'virtio-win*' } | Select-Object -First 1
+if ($virtio) {
+  $installer = $virtio.DriveLetter + ':\virtio-win-guest-tools.exe'
+  Start-Process -FilePath $installer -ArgumentList '/install', '/quiet', '/norestart' -Wait
+} else {
+  Write-Warning 'The virtio-win ISO is not attached: the guest tools are not installed.'
+}
+
+# 2. OpenSSH server, with PowerShell as the shell, as on the gaming PC.
+$capability = Get-WindowsCapability -Online -Name 'OpenSSH.Server*' | Select-Object -First 1
+if ($capability.State -ne 'Installed') {
+  Add-WindowsCapability -Online -Name $capability.Name | Out-Null
+}
+Set-Service -Name sshd -StartupType Automatic
+Start-Service -Name sshd
+New-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name DefaultShell -PropertyType String -Force `
+  -Value 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' | Out-Null
+if (-not (Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue)) {
+  New-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -DisplayName 'OpenSSH Server (sshd)' `
+    -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 | Out-Null
+}
+
+# 3. The operator's key, for an administrator account (sshd reads this file for them).
+$keys = 'C:\ProgramData\ssh\administrators_authorized_keys'
+Set-Content -Path $keys -Value '{{ authorized_ssh_key | replace("'", "''") }}' -Encoding ascii
+icacls.exe $keys /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' | Out-Null
+
+Stop-Transcript

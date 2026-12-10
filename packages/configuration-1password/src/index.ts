@@ -163,6 +163,14 @@ const secretNames = [
   "pve-next-iso/share",
   "pve-next-iso/username",
   "pve-next-iso/password",
+  // The windows-dev VM (resources/windows-dev). The address is the DHCP
+  // reservation of the VM. The account is the local administrator the
+  // unattended install creates. The product key is optional: absent until
+  // created, Windows then installs unactivated.
+  "windows-dev/ip",
+  "windows-dev/username",
+  "windows-dev/password",
+  "windows-dev/product-key",
   "nut/monitor-username",
   "nut/monitor-password",
   "grafana-admin/admin-password",

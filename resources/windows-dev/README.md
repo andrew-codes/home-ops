@@ -1,0 +1,223 @@
+# windows-dev
+
+A Windows 11 development VM on `pve-next` with the RTX 5080 passed through: 16 cores
+(CPU type `host`), 48 GiB of memory, a 400 GiB SSD-emulated system disk. Windows installs
+itself from the Windows 11 and virtio-win ISOs that are already on the `nas-iso` storage.
+
+**Nothing here has been applied.** The VM does not exist, the host is not changed, and the
+parts that need the real host are listed in [Not verified](#not-verified).
+
+## How it is built
+
+It follows `resources/k8s`: Ansible prepares the host, Terraform (Telmate `proxmox`
+provider, same pinned version, local state) defines the VM, Ansible sets up the guest.
+
+| Step | Tool      | File                                               | What it does                                                                                                                                                                                                           |
+| ---- | --------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml) | Checks the card is bound to `vfio-pci` in an IOMMU group of its own, creates the two PCI resource mappings, finds the two ISOs on `nas-iso`, builds the autounattend ISO, writes the volume ids for Terraform.         |
+| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Defines the VM: q35, OVMF with an EFI disk and TPM 2.0 state, VirtIO SCSI disk (discard, SSD emulation, I/O thread), virtio NIC, the three ISOs, the two GPU functions. The VM starts and Windows installs unattended. |
+| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Over OpenSSH: guest agent running, time zone, and a check that Windows sees the card.                                                                                                                                  |
+
+The split follows what each tool can do:
+
+- **The autounattend ISO is built by Ansible, before Terraform.** Terraform attaches an ISO by
+  volume id, so it has to exist first, and building it needs a tool on the host (`xorriso`).
+  Terraform gets the ids from `windows-dev.auto.tfvars.json`, which step 1 writes next to
+  `provision.tf` (Terraform loads `*.auto.tfvars.json` itself; the file is gitignored). That
+  also means a new virtio-win release needs no edit: the ISOs are found by name pattern, and
+  the play stops, listing the candidates, if it cannot pick exactly one of each.
+- **The PCI mappings are created by Ansible, referenced by Terraform.** The Telmate provider
+  can use a mapping (`pcis.pciN.mapping`) but cannot create one. The play reads the card's
+  ids from sysfs at run time (nothing hardcoded, as in `apps/pve`), makes one mapping per PCI
+  function (`rtx5080-gpu`, `rtx5080-audio`) and **never changes an existing one**.
+- **The Windows password never reaches Terraform.** It goes only into the autounattend ISO,
+  through a private file (`runPlaybook`'s `secretVars`). The Proxmox API password reaches
+  Terraform as a `TF_VAR` variable, as for `resources/k8s`.
+
+## The VM
+
+| Setting           | Value                                                                                     | Why                                                                                                       |
+| ----------------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Machine, firmware | `q35`, OVMF (UEFI) with pre-enrolled keys                                                 | Windows 11 needs UEFI; the PCIe GPU needs q35.                                                            |
+| TPM               | v2.0 state disk on `local-lvm`                                                            | Windows 11 needs a TPM. Real, not bypassed.                                                               |
+| CPU, memory       | `host`, 1 socket x 16 cores, 49152 MiB                                                    |                                                                                                           |
+| System disk       | 400 GiB on `local-lvm`, `scsi0`, `virtio-scsi-single`, discard, SSD emulation, I/O thread |                                                                                                           |
+| Network           | virtio on `vmbr0`                                                                         | The driver loads from the virtio ISO during setup.                                                        |
+| ISOs              | Windows 11 on `sata0`, virtio-win on `sata1`, autounattend on `sata2`                     | q35 is AHCI based, with room for all three. Windows setup reads SATA CD drives with its built-in driver.  |
+| Boot order        | `scsi0`, then `sata0`                                                                     | The empty disk is skipped on the first start, so the installer boots; afterwards the installed disk wins. |
+| GPU               | `hostpci0` graphics function and `hostpci1` audio function, both `pcie=1`, `x-vga` off    | The emulated display stays, so the Proxmox console works during the install.                              |
+| Guest agent       | off while the install media is attached, on after `finish-install`                        | The provider waits for an address from the agent, which cannot exist before Windows is in.                |
+| Guard             | `prevent_destroy`                                                                         | A plan that would destroy 400 GiB of work stops instead.                                                  |
+
+The VM id is `30000` ([`scripts/vm.ts`](scripts/vm.ts)), outside the ranges the containers
+(`2<ip>`) and k8s-main (`1<ip>`) use.
+
+## The unattended install
+
+[`autounattend.xml.j2`](src/provision/templates/autounattend.xml.j2) is built into an ISO
+labelled `AUTOUNATTEND`; Windows setup finds the answer file on any attached drive.
+
+- **Drivers.** `PnpCustomizationsWinPE` loads `vioscsi`, `NetKVM`, `Balloon`, `vioserial`,
+  `viorng` and `vioinput` from the virtio ISO (`<dir>\w11\amd64`). The drive letter depends on
+  how setup numbers the CD drives, so `D:` to `H:` are all listed; a path that does not exist
+  is skipped.
+- **Disk.** Disk 0 is wiped and gets a GPT layout: 300 MB EFI (FAT32), 16 MB MSR, and Windows
+  (NTFS, `C:`) on the rest.
+- **Windows 11 requirements.** Met by the VM (UEFI and a TPM 2.0), not bypassed: there is no
+  `LabConfig` key and no `BypassNRO`. A local account in the answer file is what lets setup
+  skip the network and Microsoft account screens.
+- **First logon.** One automatic logon runs [`firstlogon.ps1`](src/provision/templates/firstlogon.ps1.j2)
+  from the same ISO: it installs the virtio guest tools (the guest agent and the remaining
+  drivers) from the virtio ISO, then the OpenSSH server with PowerShell as its shell, a
+  firewall rule, and the operator's key (`dev/ssh-key/public`) for administrators.
+- **Edition.** `Windows 11 Pro` is picked by image name. With no product key Windows installs
+  unactivated; a key in `windows-dev/product-key` is written to the answer file.
+
+The answer file holds the account password. It is staged in a root-only directory on
+`pve-next`, the ISO is mode `0600`, every task that handles either has `no_log`, and
+[`finish-install`](#nx-targets) deletes both once Windows is in.
+
+## Secrets
+
+Read through [`packages/configuration-1password`](../../packages/configuration-1password)
+from the vault `home-ops`, like every other app. Create the item **`windows-dev`**:
+
+| Field         | Value                                                                |
+| ------------- | -------------------------------------------------------------------- |
+| `username`    | The local administrator the install creates.                         |
+| `password`    | Its password. Goes only into the autounattend ISO.                   |
+| `ip`          | The VM's address (a DHCP reservation for its MAC). Used by `deploy`. |
+| `product-key` | Optional. Without it Windows installs unactivated.                   |
+
+Already there and reused: `pve-next/host` and `pve-next/password` (the Proxmox API login is
+`root@pam`, the same account `nx run pve:deploy` uses; the old host's `proxmox/*` entries are
+not used), `dev/ssh-key/public`.
+
+## Using it
+
+Not from an agent session: see [AGENTS.md](AGENTS.md). Needs `terraform` and `ansible` on
+the machine that runs it, and the host prepared as below.
+
+1. **Prepare the host** (`nx run pve:deploy`, tag `gpu`, then reboot from the console and
+   verify the binding) - see [apps/pve](../pve/README.md#7-nvidia-rtx-5080-gpu-passthrough)
+   and its [verification steps](../pve/README.md#verify-after-the-reboot). `provision`
+   refuses to go on until the card is bound to `vfio-pci` in a group of its own.
+2. **Create the `windows-dev` 1Password item.**
+3. `OP_VAULT=home-ops nx run windows-dev:provision` creates the VM and starts the install.
+4. Watch the install in the Proxmox console. It restarts a few times and ends on the desktop.
+5. `OP_VAULT=home-ops nx run windows-dev:finish-install` detaches the ISOs, turns the guest
+   agent on and deletes the autounattend ISO.
+6. Reserve an address for the VM, put it in `windows-dev/ip`, and run
+   `OP_VAULT=home-ops nx run windows-dev:deploy`.
+7. Install the NVIDIA driver (570 or later) in Windows. The play reports what Windows sees.
+
+### Nx targets
+
+| Target            | What it does                                                                                                                                                                     |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `test`            | Python unit tests (the card discovery, and the prepare playbook against stand-in `pvesh`, `xorriso` and `apt-get` and a fake sysfs), then Jest for the scripts. No host contact. |
+| `lint`            | `ansible-playbook --syntax-check` of both playbooks and `terraform fmt -check`. No host contact.                                                                                 |
+| `provision`       | Steps 1 and 2 above. Creates the VM.                                                                                                                                             |
+| `finish-install`  | `provision` with the install media detached; removes the autounattend ISO.                                                                                                       |
+| `deploy`          | Step 3 above.                                                                                                                                                                    |
+| `clean/provision` | Removes the local Terraform state and working files.                                                                                                                             |
+
+`deploy` is excluded from `yarn deploy/all` (see the `--exclude` flag in the root
+[`package.json`](../../package.json) and [Deploy exclusions](../../README.md#deploy-exclusions)):
+it configures one VM that may not exist, which would fail the whole fan-out.
+
+### State
+
+Terraform state is local and gitignored (`src/provision/terraform.tfstate`), as for
+`resources/k8s`. Losing it does not lose the VM, but Terraform would then try to create it
+again, which fails on the guest id: import it with
+`terraform -chdir=src/provision import proxmox_vm_qemu.windows_dev pve-next/qemu/30000`.
+
+## Host readiness plan
+
+**A plan only. Nothing below has been done.** The repo already has the host side:
+[`apps/pve/src/deploy/tasks/gpu-passthrough.yml`](../../apps/pve/src/deploy/tasks/gpu-passthrough.yml)
+(never run from an agent session, see [apps/pve/AGENTS.md](../../apps/pve/AGENTS.md)). This
+project adds no host change of its own beyond the PCI mappings and the autounattend ISO,
+which happen only at `provision`.
+
+**Current state of the card and the host: not inspected.** The lane that wrote this had no
+login to `pve-next` (its 1Password vault holds only the cluster's read-only kubeconfig), and
+`pve-next` forwards no kernel IOMMU or vfio lines to VictoriaLogs. So whether the IOMMU is on,
+the card is bound to `vfio-pci`, and the card shares a group with other devices is unknown.
+Check it first, read-only, on the host:
+
+```bash
+pveversion; uname -r; cat /proc/cmdline
+ls /sys/kernel/iommu_groups | wc -l            # 0 = IOMMU off in the running kernel
+lspci -nnk -d 10de:                            # both functions: "Kernel driver in use: vfio-pci"?
+for g in /sys/kernel/iommu_groups/*/devices/*; do echo "$(basename "$(dirname "$(dirname "$g")")"): $(lspci -nns "$(basename "$g")")"; done | grep -i nvidia
+cat /etc/modprobe.d/vfio-pci-nvidia.conf /etc/modules-load.d/vfio.conf 2>&1   # written by the gpu task?
+pvesm status; pvesm list nas-iso --content iso  # local-lvm and nas-iso present, the two ISO names
+pvesh get /cluster/mapping/pci                  # existing mappings
+```
+
+**If the gpu task has not run, what it changes** (the exact list is in
+[apps/pve](../pve/README.md#7-nvidia-rtx-5080-gpu-passthrough)):
+
+1. BIOS: VT-d or AMD-Vi on, Above 4G Decoding on, CSM off (and, only if the VM later fails
+   with `1:1 IOMMU mapping`, Kernel DMA Protection and Pre-boot DMA Protection off).
+2. Kernel command line: `vfio-pci.disable_idle_d3=1`, plus `intel_iommu=on` or `amd_iommu=on`
+   only when the running kernel has no IOMMU groups. Never `iommu=pt`.
+3. `/etc/modules-load.d/vfio.conf`, `/etc/modprobe.d/blacklist-nvidia-host.conf` and
+   `/etc/modprobe.d/vfio-pci-nvidia.conf` (the card's and its audio function's ids, read
+   from `lspci` at run time), then `update-initramfs -u -k all` and the boot entries refreshed.
+4. A reboot, from the console.
+
+`nx run pve:deploy` has no tag option and also rewrites the network configuration, so run only the
+GPU part by hand, with console access: `ansible-playbook --tags gpu` against `src/deploy/index.yml`
+with the same variables `scripts/deploy.ts` passes.
+
+**Risks**
+
+- **The reboot takes down every guest on `pve-next`**: k8s-main (so the whole cluster and
+  monitoring), Pi-hole 1 (Pi-hole 2 on TrueNAS keeps DNS), Tailscale. Pick a quiet time.
+- **Host display.** Binding the card to `vfio-pci` blanks anything the host shows on it. If
+  it is the only GPU, the host console is gone after the reboot: keep SSH or IPMI as the way in.
+- **IOMMU group sharing.** If the card shares a group with another device, passing it through
+  hands that device to the VM too. `provision` refuses in that case. The fix is another PCIe
+  slot; the ACS override is a last resort and a correctness trade.
+- **Blackwell reset bugs.** A VM that will not start after a guest reboot may need a full host
+  power-off, not a reboot ([apps/pve](../pve/README.md#if-a-vm-will-not-start-with-the-card)).
+- **Boot.** A bad initramfs or command line is fixed from the console by choosing the previous
+  kernel entry.
+
+**Rollback.** Remove the three files above and the `vfio-pci.disable_idle_d3=1` (and any
+IOMMU) word from `/etc/default/grub` or `/etc/kernel/cmdline`; run `update-initramfs -u -k all`
+and `update-grub` or `proxmox-boot-tool refresh`; reboot. The VM and its mappings are
+removed as described under [If it goes wrong](#if-it-goes-wrong).
+
+## If it goes wrong
+
+- **`provision` stops at the card check.** It lists why: a host driver on the card, another
+  device in its IOMMU group, or no IOMMU. See [apps/pve](../pve/README.md#7-nvidia-rtx-5080-gpu-passthrough).
+- **The VM will not start with the card.** Blackwell passthrough has open upstream reports;
+  see [If a VM will not start with the card](../pve/README.md#if-a-vm-will-not-start-with-the-card).
+- **Setup cannot find a disk or the network.** The drive letter of the virtio ISO is none of
+  `D:` to `H:`, or the virtio-win release has no `w11` directory. Check the ISO's layout.
+- **Remove it.** Stop the VM, remove the `prevent_destroy` guard, `terraform destroy`, then
+  remove the mappings with `pvesh delete /cluster/mapping/pci/rtx5080-gpu` (and `-audio`).
+
+## Not verified
+
+Nothing here has run on `pve-next`. What was run: `terraform validate` against the pinned
+provider (the schema, including the EFI, TPM, SATA CD-ROM and PCI mapping blocks), `terraform
+fmt`, `ansible-playbook --syntax-check`, and `nx run windows-dev:test` (stand-in commands, a fake
+sysfs, and a check that the generated answer file is well-formed XML). **Not run, and to check
+at the first apply:**
+
+- `terraform plan` and `apply` (the provider needs the live API): the provider is a release
+  candidate, and the `pcis` mapping, `tpm_state` and SATA CD-ROM blocks are validated by
+  schema only.
+- `pvesh create /cluster/mapping/pci` argument names, on PVE 9.3.
+- That a start with two separately mapped functions works on the real board, and the IOMMU
+  group the card lands in.
+- The answer file and `firstlogon.ps1` against a real Windows 11 setup (the PowerShell was
+  not parsed: there is no `pwsh` here), including the drive letter of the virtio ISO.
+- That the `local-lvm` storage exists on `pve-next` and `nas-iso` lists both ISOs with names
+  the patterns in `pve-prepare.yml` match.

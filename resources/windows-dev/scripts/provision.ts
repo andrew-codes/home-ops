@@ -1,0 +1,115 @@
+import { runPlaybook } from "@ha/ansible"
+import type { ConfigurationApi } from "@ha/configuration-api"
+import type { Configuration } from "@ha/configuration-workspace"
+import { logger } from "@ha/logger"
+import * as terraform from "@ha/terraform"
+import path from "path"
+import { readOptional, requireConfig } from "./config"
+import {
+  apiUsername,
+  diskStorage,
+  gpuAudioMappingId,
+  gpuMappingId,
+  nodeName,
+  vmId,
+} from "./vm"
+
+const provisionDir = path.join(__dirname, "..", "src", "provision")
+const terraformDataDir = path.join(__dirname, "..", ".terraform")
+
+/**
+ * Creates the windows-dev VM, or with `installMedia: "false"` (the
+ * `finish-install` target) detaches the install media after Windows is in.
+ *
+ * Creating: pve-prepare.yml checks the card and the ISOs on pve-next, makes the
+ * PCI mappings and builds the autounattend ISO; then Terraform defines the VM,
+ * which starts and installs Windows by itself.
+ *
+ * Finishing: Terraform detaches the ISOs and turns the guest agent on first, and
+ * only then does the playbook delete the autounattend ISO, so the Windows
+ * password does not stay on the host.
+ *
+ * The Windows password and product key go to the playbook through a private
+ * file (runPlaybook's secretVars), never on a command line. They do not reach
+ * Terraform at all. The Proxmox API password reaches it as a TF_VAR environment
+ * variable, as for resources/k8s.
+ */
+const run = async (
+  configurationApi: ConfigurationApi<Configuration>,
+  _context?: unknown,
+  options?: Record<string, unknown>,
+): Promise<void> => {
+  const installMedia = String(options?.installMedia) !== "false"
+
+  const pveHost = await requireConfig(configurationApi, "pve-next/host")
+  const pmPassword = await requireConfig(configurationApi, "pve-next/password")
+  const windowsUsername = await requireConfig(
+    configurationApi,
+    "windows-dev/username",
+  )
+  const windowsPassword = await requireConfig(
+    configurationApi,
+    "windows-dev/password",
+  )
+  const sshKey = await requireConfig(configurationApi, "dev/ssh-key/public")
+  // Optional: without a key Windows installs unactivated.
+  const productKey = await readOptional(
+    configurationApi,
+    "windows-dev/product-key",
+  )
+
+  const prepare = async (): Promise<void> => {
+    await runPlaybook(
+      path.join(provisionDir, "pve-prepare.yml"),
+      [pveHost],
+      {
+        install_media: installMedia,
+        pve_node: nodeName,
+        gpu_mapping_id: gpuMappingId,
+        gpu_audio_mapping_id: gpuAudioMappingId,
+        windows_username: windowsUsername,
+        authorized_ssh_key: sshKey.trim(),
+      },
+      undefined,
+      {
+        windows_password: windowsPassword,
+        windows_product_key: productKey,
+      },
+    )
+  }
+
+  const applyVm = async (): Promise<void> => {
+    await terraform.apply(
+      {
+        pmApiUrl: `https://${pveHost}:8006/api2/json`,
+        pmUsername: apiUsername,
+        pmPassword,
+        targetNode: nodeName,
+        vmId,
+        diskStorage,
+        gpuMappingId,
+        gpuAudioMappingId,
+        installMedia,
+      },
+      provisionDir,
+      terraformDataDir,
+    )
+  }
+
+  if (installMedia) {
+    await prepare()
+    await applyVm()
+    logger.info(
+      "windows-dev is created and Windows installs by itself. Watch it in the Proxmox console. When the desktop is up, run `nx run windows-dev:finish-install`, then `nx run windows-dev:deploy`.",
+    )
+    return
+  }
+
+  await applyVm()
+  await prepare()
+  logger.info(
+    "The install media is detached and the autounattend ISO is gone from pve-next.",
+  )
+}
+
+export default run

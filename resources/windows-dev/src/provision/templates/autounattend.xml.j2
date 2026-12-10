@@ -1,0 +1,165 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Unattended Windows 11 install for the windows-dev VM, built into an ISO by
+  pve-prepare.yml. Windows setup finds autounattend.xml at the root of any
+  attached drive. It holds the Windows account password, so the ISO is readable
+  by root only and is removed once Windows is installed (see README.md).
+
+  Windows 11's requirements are met by the VM (UEFI firmware and a TPM 2.0), so
+  no setup check is switched off here. The local account below is what lets setup
+  skip the network and Microsoft account screens.
+-->
+<unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <settings pass="windowsPE">
+    <!-- The virtio drivers setup needs to see the disk and the network. The
+         virtio ISO's drive letter depends on the order setup enumerates the
+         CD drives, so every likely letter is listed; a path that does not exist
+         is skipped. -->
+    <component name="Microsoft-Windows-PnpCustomizationsWinPE" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <DriverPaths>
+{% set order = namespace(value=0) %}
+{% for letter in virtio_drive_letters %}
+{% for directory in virtio_driver_directories %}
+{% set order.value = order.value + 1 %}
+        <PathAndCredentials wcm:action="add" wcm:keyValue="{{ order.value }}">
+          <Path>{{ letter }}:\{{ directory }}\{{ virtio_driver_windows }}\amd64</Path>
+        </PathAndCredentials>
+{% endfor %}
+{% endfor %}
+      </DriverPaths>
+    </component>
+    <component name="Microsoft-Windows-International-Core-WinPE" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <SetupUILanguage>
+        <UILanguage>{{ windows_locale | e }}</UILanguage>
+      </SetupUILanguage>
+      <InputLocale>{{ windows_locale | e }}</InputLocale>
+      <SystemLocale>{{ windows_locale | e }}</SystemLocale>
+      <UILanguage>{{ windows_locale | e }}</UILanguage>
+      <UserLocale>{{ windows_locale | e }}</UserLocale>
+    </component>
+    <component name="Microsoft-Windows-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <!-- The only disk is the empty virtio disk (the ISOs are CD drives). GPT:
+           EFI system partition, MSR, then Windows on the rest. -->
+      <DiskConfiguration>
+        <WillShowUI>OnError</WillShowUI>
+        <Disk wcm:action="add">
+          <DiskID>0</DiskID>
+          <WillWipeDisk>true</WillWipeDisk>
+          <CreatePartitions>
+            <CreatePartition wcm:action="add">
+              <Order>1</Order>
+              <Type>EFI</Type>
+              <Size>300</Size>
+            </CreatePartition>
+            <CreatePartition wcm:action="add">
+              <Order>2</Order>
+              <Type>MSR</Type>
+              <Size>16</Size>
+            </CreatePartition>
+            <CreatePartition wcm:action="add">
+              <Order>3</Order>
+              <Type>Primary</Type>
+              <Extend>true</Extend>
+            </CreatePartition>
+          </CreatePartitions>
+          <ModifyPartitions>
+            <ModifyPartition wcm:action="add">
+              <Order>1</Order>
+              <PartitionID>1</PartitionID>
+              <Label>System</Label>
+              <Format>FAT32</Format>
+            </ModifyPartition>
+            <ModifyPartition wcm:action="add">
+              <Order>2</Order>
+              <PartitionID>2</PartitionID>
+            </ModifyPartition>
+            <ModifyPartition wcm:action="add">
+              <Order>3</Order>
+              <PartitionID>3</PartitionID>
+              <Label>Windows</Label>
+              <Letter>C</Letter>
+              <Format>NTFS</Format>
+            </ModifyPartition>
+          </ModifyPartitions>
+        </Disk>
+      </DiskConfiguration>
+      <ImageInstall>
+        <OSImage>
+          <InstallTo>
+            <DiskID>0</DiskID>
+            <PartitionID>3</PartitionID>
+          </InstallTo>
+          <InstallFrom>
+            <MetaData wcm:action="add">
+              <Key>/IMAGE/NAME</Key>
+              <Value>{{ windows_image_name | e }}</Value>
+            </MetaData>
+          </InstallFrom>
+        </OSImage>
+      </ImageInstall>
+      <UserData>
+        <AcceptEula>true</AcceptEula>
+{% if windows_product_key | length > 0 %}
+        <ProductKey>
+          <Key>{{ windows_product_key | e }}</Key>
+        </ProductKey>
+{% endif %}
+      </UserData>
+    </component>
+  </settings>
+  <settings pass="specialize">
+    <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <ComputerName>{{ windows_computer_name | e }}</ComputerName>
+      <TimeZone>{{ windows_timezone | e }}</TimeZone>
+    </component>
+  </settings>
+  <settings pass="oobeSystem">
+    <component name="Microsoft-Windows-International-Core" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <InputLocale>{{ windows_locale | e }}</InputLocale>
+      <SystemLocale>{{ windows_locale | e }}</SystemLocale>
+      <UILanguage>{{ windows_locale | e }}</UILanguage>
+      <UserLocale>{{ windows_locale | e }}</UserLocale>
+    </component>
+    <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <OOBE>
+        <HideEULAPage>true</HideEULAPage>
+        <HideOEMRegistrationScreen>true</HideOEMRegistrationScreen>
+        <HideOnlineAccountScreens>true</HideOnlineAccountScreens>
+        <HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>
+        <ProtectYourPC>3</ProtectYourPC>
+        <SkipMachineOOBE>true</SkipMachineOOBE>
+        <SkipUserOOBE>true</SkipUserOOBE>
+      </OOBE>
+      <UserAccounts>
+        <LocalAccounts>
+          <LocalAccount wcm:action="add">
+            <Name>{{ windows_username | e }}</Name>
+            <DisplayName>{{ windows_username | e }}</DisplayName>
+            <Group>Administrators</Group>
+            <Password>
+              <Value>{{ windows_password | e }}</Value>
+              <PlainText>true</PlainText>
+            </Password>
+          </LocalAccount>
+        </LocalAccounts>
+      </UserAccounts>
+      <!-- One automatic logon, so the first-logon commands below run. -->
+      <AutoLogon>
+        <Enabled>true</Enabled>
+        <LogonCount>1</LogonCount>
+        <Username>{{ windows_username | e }}</Username>
+        <Password>
+          <Value>{{ windows_password | e }}</Value>
+          <PlainText>true</PlainText>
+        </Password>
+      </AutoLogon>
+      <FirstLogonCommands>
+        <SynchronousCommand wcm:action="add">
+          <Order>1</Order>
+          <Description>Install the virtio guest tools and OpenSSH from the unattend ISO</Description>
+          <CommandLine>powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "foreach ($volume in Get-Volume) { if ($volume.FileSystemLabel -eq 'AUTOUNATTEND') { . ($volume.DriveLetter + ':\firstlogon.ps1') } }"</CommandLine>
+        </SynchronousCommand>
+      </FirstLogonCommands>
+    </component>
+  </settings>
+</unattend>

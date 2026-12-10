@@ -219,6 +219,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:resources/sealed-secrets"\
     },\
     {\
+      "name": "@ha/windows-dev",\
+      "reference": "workspace:resources/windows-dev"\
+    },\
+    {\
       "name": "@ha/secrets",\
       "reference": "workspace:tools/nx-secrets-generators"\
     }\
@@ -279,7 +283,8 @@ const RAW_RUNTIME_STATE =
     ["@ha/themes-slate", ["workspace:packages/themes/slate"]],\
     ["@ha/truenas", ["workspace:apps/truenas"]],\
     ["@ha/unifi-client", ["workspace:packages/unifi-client"]],\
-    ["@ha/voice-agent", ["workspace:apps/voice-agent"]]\
+    ["@ha/voice-agent", ["workspace:apps/voice-agent"]],\
+    ["@ha/windows-dev", ["workspace:resources/windows-dev"]]\
   ],\
   "fallbackPool": [\
   ],\
@@ -5540,6 +5545,28 @@ const RAW_RUNTIME_STATE =
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.0.6"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"],\
           ["zod", "npm:4.6.7"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
+    ["@ha/windows-dev", [\
+      ["workspace:resources/windows-dev", {\
+        "packageLocation": "./resources/windows-dev/",\
+        "packageDependencies": [\
+          ["@ha/ansible", "workspace:packages/ansible"],\
+          ["@ha/configuration-api", "workspace:packages/configuration-api"],\
+          ["@ha/configuration-workspace", "workspace:packages/configuration-workspace"],\
+          ["@ha/configure-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest"],\
+          ["@ha/logger", "workspace:packages/logger"],\
+          ["@ha/nx-executors", "workspace:packages/nx-executors"],\
+          ["@ha/terraform", "workspace:packages/terraform"],\
+          ["@ha/windows-dev", "workspace:resources/windows-dev"],\
+          ["@types/jest", "npm:29.5.14"],\
+          ["@types/node", "npm:18.19.76"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.0.6"],\
+          ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.2.6"],\
+          ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"]\
         ],\
         "linkType": "SOFT"\
       }]\

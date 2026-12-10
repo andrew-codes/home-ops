@@ -1,0 +1,47 @@
+---
+# Guest setup of windows-dev once Windows is installed. It runs over the OpenSSH
+# server the autounattend first-logon script installs, with the operator's key;
+# transport settings (user, ssh, powershell shell) come from scripts/deploy.ts, as
+# for apps/gaming-pc, so this stays connection agnostic. It never touches the
+# Proxmox host. Every task is safe to re-run.
+- name: Set up the windows-dev guest
+  hosts: all
+  gather_facts: false
+
+  tasks:
+    - name: Wait for the guest to answer over SSH
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+
+    # qemu-ga comes with the virtio guest tools the first-logon script installs.
+    # With the agent up, Proxmox can shut the guest down cleanly and read its address.
+    - name: Keep the QEMU guest agent running
+      ansible.windows.win_service:
+        name: QEMU-GA
+        start_mode: auto
+        state: started
+
+    - name: Set the time zone
+      ansible.windows.win_timezone:
+        timezone: "{{ windows_timezone }}"
+
+    # The card is passed through; its driver is not installed here. This reports
+    # what Windows sees, and fails only when the card is not there at all, which
+    # means the passthrough itself is wrong.
+    - name: Check that Windows sees the RTX 5080
+      ansible.windows.win_powershell:
+        script: |
+          $Ansible.Changed = $false
+          $cards = @(Get-PnpDevice -Class Display -ErrorAction SilentlyContinue |
+            Where-Object { $_.FriendlyName -like '*NVIDIA*' -or $_.InstanceId -like 'PCI\VEN_10DE*' })
+          if ($cards.Count -eq 0) {
+            throw 'Windows lists no NVIDIA display adapter: the passthrough did not reach the guest. Check the VM has hostpci0 and hostpci1 and the host binding, see resources/windows-dev/README.md.'
+          }
+          $cards | ForEach-Object { $Ansible.Result.Add($_.FriendlyName + ' (' + $_.Status + ')') }
+      register: gpu_check
+
+    - name: Report the display adapters and the driver step that is left
+      ansible.builtin.debug:
+        msg: >-
+          {{ gpu_check.result }}. A status other than OK means the NVIDIA driver is not installed
+          yet: install the current Game Ready or Studio driver (570 or later for the RTX 5080).
