@@ -28,9 +28,7 @@ const run = async (
   const proxmoxSshKey = await configurationApi.get("proxmox/ssh-key/public")
   const devSshKey = await configurationApi.get("dev/ssh-key/public")
   const haSshKey = await configurationApi.get("home-assistant/ssh-key-public")
-  const sshKeys = [proxmoxSshKey, devSshKey, haSshKey].map((key) =>
-    key.trim(),
-  )
+  const sshKeys = [proxmoxSshKey, devSshKey, haSshKey].map((key) => key.trim())
 
   const vmId = ip1.split(".").slice(1).join("")
 
@@ -68,7 +66,7 @@ const run = async (
 
 /**
  * Creates Pi-hole 2 as a TrueNAS container. truenas/ip and truenas/username are
- * the same values apps/truenas reads. truenas/pihole2-nic is required: it names
+ * the same values apps/truenas reads. pihole2/nic is required: it names
  * the NAS bridge or interface on the Pi-holes' layer 2 network, which nothing in
  * the repo can tell, so the play fails without it rather than guess.
  */
@@ -80,7 +78,7 @@ const provisionOnTrueNAS = async (
 ): Promise<void> => {
   const truenasIp = await configurationApi.get("truenas/ip")
   const truenasUsername = await configurationApi.get("truenas/username")
-  const nic = await configurationApi.get("truenas/pihole2-nic")
+  const nic = await configurationApi.get("pihole2/nic")
 
   await runPlaybook(
     path.join(

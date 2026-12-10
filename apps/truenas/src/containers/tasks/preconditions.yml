@@ -37,7 +37,7 @@
       the same layer 2 network (and VLAN) as {{ container_ip }}, and it is
       "{{ container_nic_attach | default('') }}". The host offers:
       {{ container_nic_choices | join(', ') or '(nothing)' }}.
-      Set 1Password truenas/pihole2-nic to one of them. See apps/pihole README,
+      Set 1Password pihole2/nic to one of them. See apps/pihole README,
       "Pi-hole 2 on TrueNAS".
     quiet: true
 
