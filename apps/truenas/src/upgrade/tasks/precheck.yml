@@ -140,11 +140,37 @@
       register: truenas_upgrade_jobs_raw
       changed_when: false
 
+    # The health cron job runs every minute and each run is a RUNNING
+    # cronjob.run job whose first argument is the cron job's id. Ignore those
+    # runs, and only those: any other cron job still blocks.
+    - name: Read the cron jobs
+      ansible.builtin.command: midclt call cronjob.query
+      register: truenas_upgrade_cron_raw
+      changed_when: false
+
+    - name: Find the health cron job
+      ansible.builtin.set_fact:
+        truenas_upgrade_health_cron_ids: >-
+          {{ truenas_upgrade_cron_raw.stdout | from_json
+             | selectattr('description', 'equalto', health_cron_description)
+             | map(attribute='id') | list }}
+
+    - name: Find the jobs that block the upgrade
+      ansible.builtin.set_fact:
+        truenas_upgrade_blocking_jobs: >-
+          {{ truenas_upgrade_jobs_raw.stdout | from_json
+             | rejectattr('method', 'equalto', 'cronjob.run')
+             | list
+             + truenas_upgrade_jobs_raw.stdout | from_json
+               | selectattr('method', 'equalto', 'cronjob.run')
+               | rejectattr('arguments.0', 'in', truenas_upgrade_health_cron_ids)
+               | list }}
+
     - name: No replication, cloud sync, rsync, scrub or other job is running
       ansible.builtin.assert:
-        that: truenas_upgrade_jobs_raw.stdout | from_json | length == 0
+        that: truenas_upgrade_blocking_jobs | length == 0
         fail_msg: >-
-          Jobs are running: {{ truenas_upgrade_jobs_raw.stdout | from_json | map(attribute='method') | list }}.
+          Jobs are running: {{ truenas_upgrade_blocking_jobs | map(attribute='method') | list }}.
           Wait for them to finish. The Backblaze B2 uploads run 04:00 to
           05:15, so upgrade outside that window.
         quiet: true

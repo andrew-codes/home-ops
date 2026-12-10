@@ -29,6 +29,14 @@ const healthy: Record<string, unknown> = {
   "pool.query": [pool("fast"), pool("tank")],
   "boot.get_state": { status: "ONLINE", healthy: true },
   "core.get_jobs": [],
+  // The deploy play's health cron job, id 7, plus another cron job, id 9.
+  "cronjob.query": [
+    {
+      id: 7,
+      description: "Report ZFS pool and SMART health to VictoriaMetrics",
+    },
+    { id: 9, description: "Something else" },
+  ],
   "alert.list": [],
   "vm.query": [],
 }
@@ -150,6 +158,8 @@ sys.stdout.write(open(use).read())
       `---
 - hosts: all
   gather_facts: no
+  vars_files:
+    - ${path.join(__dirname, "..", "..", "vars", "health-cron.yml")}
   vars:
     truenas_upgrade_target_version: "27.0.0"
     truenas_upgrade_min_source_version: "25.10.8"
@@ -292,6 +302,38 @@ describe("upgrade pre-checks", () => {
   it("fails when a job such as a replication is running", () => {
     const result = runCheck({
       "core.get_jobs": [{ id: 1, method: "replication.run" }],
+    })
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("replication.run")
+  })
+
+  // core.get_jobs reports each cron run as method cronjob.run with the cron
+  // job's id as the first argument (cronjob.run(id, skip_disabled)). The shape
+  // follows the API reference and was not read from the host.
+  const cronRun = (id: number) => ({
+    id: 100 + id,
+    method: "cronjob.run",
+    arguments: [id, false],
+    state: "RUNNING",
+  })
+
+  it("passes when only the health cron job is running", () => {
+    const result = runCheck({ "core.get_jobs": [cronRun(7)] })
+    expect(result.status).toBe(0)
+  })
+
+  it("fails when another cron job is running", () => {
+    const result = runCheck({ "core.get_jobs": [cronRun(9)] })
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("cronjob.run")
+  })
+
+  it("fails when another job runs next to the health cron job", () => {
+    const result = runCheck({
+      "core.get_jobs": [
+        cronRun(7),
+        { id: 2, method: "replication.run", arguments: [3] },
+      ],
     })
     expect(result.status).not.toBe(0)
     expect(result.output).toContain("replication.run")
