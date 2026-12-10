@@ -351,33 +351,41 @@ describe("update profile", () => {
     expect(result.status).not.toBe(0)
   })
 
+  const upgrade = { mode: "upgrade", tags: "precheck,profile" } as const
+
   it("upgrade mode switches the profile and then sees 27.0.0 offered", () => {
     const result = runCheck(onGeneral, {
-      tasksFile: "precheck.yml",
-      mode: "upgrade",
+      ...upgrade,
       afterSwitch: { "update.available_versions": offered27 },
     })
     expect(result.status).toBe(0)
     expect(wrote(result.calls)).toEqual([
       'update.update {"profile": "EARLY_ADOPTER"}',
     ])
-    expect(result.output).toContain("Pre-checks passed")
+  })
+
+  it("upgrade mode does not switch the profile when a later pre-check fails", () => {
+    const result = runCheck(
+      { ...onGeneral, "alert.list": [{ level: "CRITICAL", formatted: "x" }] },
+      { ...upgrade, afterSwitch: { "update.available_versions": offered27 } },
+    )
+    expect(result.status).not.toBe(0)
+    expect(wrote(result.calls)).toEqual([])
   })
 
   it("upgrade mode fails when the target is still not offered after the switch", () => {
     const result = runCheck(
       { ...onGeneral, "update.available_versions": generalOnly },
-      { tasksFile: "precheck.yml", mode: "upgrade" },
+      upgrade,
     )
     expect(result.status).not.toBe(0)
     expect(wrote(result.calls)).toHaveLength(1)
-    expect(result.output).toContain("offers")
   })
 
   it("leaves the profile alone when already on the wanted one", () => {
     const result = runCheck(
       { "update.config": { ...general, profile: "EARLY_ADOPTER" } },
-      { tasksFile: "precheck.yml", mode: "upgrade" },
+      upgrade,
     )
     expect(result.status).toBe(0)
     expect(wrote(result.calls)).toEqual([])
@@ -389,7 +397,7 @@ describe("update profile", () => {
         "update.config": { ...general, profile: "EARLY_ADOPTER" },
         "update.available_versions": generalOnly,
       },
-      { tasksFile: "precheck.yml", mode: "upgrade" },
+      upgrade,
     )
     expect(result.status).not.toBe(0)
     expect(wrote(result.calls)).toEqual([])
@@ -398,7 +406,7 @@ describe("update profile", () => {
   it("does not switch when the target is already offered on another profile", () => {
     const result = runCheck(
       { "update.config": general, "update.available_versions": offered27 },
-      { tasksFile: "precheck.yml", mode: "upgrade" },
+      upgrade,
     )
     expect(result.status).toBe(0)
     expect(wrote(result.calls)).toEqual([])

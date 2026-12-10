@@ -1,6 +1,7 @@
 ---
 # Read-only. Decides whether the upgrade is needed and safe, and fails before
-# anything is written when it is not.
+# anything is written when it is not. The update profile switch is not here: it
+# runs in profile.yml, after every check in this file has passed.
 # midclt prints a string result raw and everything else as JSON, so the version
 # is matched straight from stdout and never parsed as JSON.
 - name: Read the running version
@@ -89,38 +90,6 @@
           {{ truenas_upgrade_profile_current }} afterwards (see README).
       when: truenas_upgrade_profile_switch | bool and truenas_upgrade_mode == 'check'
 
-    - name: Switch the update profile and wait for the catalog to refresh
-      when: truenas_upgrade_profile_switch | bool and truenas_upgrade_mode == 'upgrade'
-      block:
-        - name: Set the update profile
-          ansible.builtin.command:
-            argv:
-              - midclt
-              - call
-              - update.update
-              - '{{ {"profile": truenas_upgrade_update_profile} | to_json }}'
-          changed_when: true
-
-        - name: Wait for the update service to offer the target
-          ansible.builtin.command: midclt call update.available_versions
-          register: truenas_upgrade_available_raw
-          changed_when: false
-          failed_when: false
-          until: >-
-            truenas_upgrade_available_raw.rc == 0
-            and (truenas_upgrade_available_raw.stdout | from_json
-                 | map(attribute='version.version') | select('search', truenas_upgrade_target_version | regex_escape)
-                 | list | length > 0)
-          retries: "{{ truenas_upgrade_catalog_retries }}"
-          delay: "{{ truenas_upgrade_catalog_delay }}"
-
-        - name: Pick the target release from the refreshed list
-          ansible.builtin.set_fact:
-            truenas_upgrade_offered: >-
-              {{ (truenas_upgrade_available_raw.stdout | from_json)
-                 | map(attribute='version.version') | select('search', truenas_upgrade_target_version | regex_escape)
-                 | list }}
-
     - name: Read the update status
       ansible.builtin.command: midclt call update.status
       register: truenas_upgrade_status_raw
@@ -130,7 +99,7 @@
       ansible.builtin.assert:
         that:
           - (truenas_upgrade_status_raw.stdout | from_json).code == 'NORMAL'
-          - truenas_upgrade_offered | length > 0 or (truenas_upgrade_profile_switch | bool and truenas_upgrade_mode == 'check')
+          - truenas_upgrade_offered | length > 0 or (truenas_upgrade_profile_switch | bool)
         fail_msg: >-
           The update service reports
           {{ (truenas_upgrade_status_raw.stdout | from_json).code }} and offers

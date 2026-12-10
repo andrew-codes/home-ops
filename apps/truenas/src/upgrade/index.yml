@@ -7,9 +7,9 @@
 #   check    - run the pre-checks only. Reads state, writes nothing. If the
 #              target is not offered because of the update profile, reports
 #              that the profile would be switched and does not fail for it.
-#   upgrade  - pre-checks (switching the update profile with update.update when
-#              the target is not offered), config backup, update.run, reboot,
-#              post-checks.
+#   upgrade  - pre-checks, config backup, switching the update profile with
+#              update.update when the target is not offered (only after every
+#              pre-check passed), update.run, reboot, post-checks.
 #
 # Idempotent: when the host already runs the target version or later, every
 # step is skipped and the play changes nothing.
@@ -51,6 +51,11 @@
       ansible.builtin.import_tasks: tasks/backup.yml
       when: truenas_upgrade_mode == 'upgrade' and not truenas_upgrade_done
       tags: [backup]
+
+    - name: Switch the update profile when the target is not offered
+      ansible.builtin.import_tasks: tasks/profile.yml
+      when: truenas_upgrade_mode == 'upgrade' and not truenas_upgrade_done
+      tags: [profile]
 
     - name: Update and reboot
       ansible.builtin.import_tasks: tasks/run.yml
