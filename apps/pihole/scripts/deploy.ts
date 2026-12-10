@@ -20,6 +20,14 @@ const run = async (
     pihole_password: password,
     dhcpIp,
     cidr,
+    // Pi-hole 2 is a fresh Debian 13 (trixie) container, and the pinned Pi-hole
+    // installer only lists Debian 11 and 12 as supported, so it stops. The play
+    // passes PIHOLE_SKIP_OS_CHECK to the installer only for a fresh install on
+    // Debian 13; a host that already has Pi-hole never runs the installer. See
+    // the comments in src/deployment/index.yml.
+    pihole_skip_os_check: true,
+    // pihole_reinstall is never set here: reinstalling a live Pi-hole is a
+    // manual, one host decision (README, "Reinstall").
   })
   await deployObservability(configurationApi)
 }

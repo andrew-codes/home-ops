@@ -1,4 +1,31 @@
 ---
+# Deploys Pi-hole v6 to a Pi-hole host (apps/pihole/scripts/deploy.ts runs it on
+# both). It must be safe to run against a live Pi-hole, because the household's
+# DNS is the Pi-hole:
+#
+#   - It first looks at the host (pre-flight) and says what it found: a fresh
+#     host, a working Pi-hole, or a half installed one (it stops on that one).
+#   - It runs Pi-hole's installer only on a fresh host, or when the caller asks
+#     for a reinstall with `-e pihole_reinstall=true`. On a host that already
+#     has Pi-hole it never runs basic-install.sh and never writes
+#     /etc/pihole/setupVars.conf.
+#   - It never stops or disables pihole-FTL. If pihole-FTL is stopped or
+#     disabled on a host that has Pi-hole, the play enables and starts it first.
+#     If any later step fails on such a host, the rescue leaves pihole-FTL
+#     enabled and running, and says so.
+#   - Every setting is read first and written only when it differs.
+#
+# Steps that can touch the running resolver (the only ones that can):
+#   - pihole-FTL --config <key> <value>: FTL restarts its resolver in process
+#     when a DNS setting changes. Written only when the value differs, so a
+#     host that already has the settings is not touched.
+#   - pihole -g (gravity): builds the new block lists beside the old ones and
+#     swaps them in with a reload, so DNS keeps answering. Runs only when this
+#     run installed Pi-hole or added a block list.
+#   - pihole reloaddns: reloads the lists and flushes the DNS cache without
+#     stopping the resolver. Runs only when this run changed something.
+#
+# Never run it from an agent session: it writes to the live Pi-holes.
 - hosts: all
   become: yes
   become_method: ansible.builtin.sudo
@@ -7,138 +34,339 @@
   connection: ssh
   remote_user: root
 
+  vars:
+    # Run Pi-hole's installer again on a host that already has Pi-hole. Off by
+    # default, and off in deploy.ts: a reinstall can fail and leave the host
+    # without DNS. Use it by hand, on one host: `ansible-playbook -e
+    # pihole_reinstall=true ...`. The current setupVars.conf is backed up first.
+    pihole_reinstall: false
+    # Pass PIHOLE_SKIP_OS_CHECK=true to the installer, only on a fresh install
+    # on Debian 13 (trixie). The installer pinned below (v6.0.4) asks
+    # versions.pi-hole.net for the supported releases, and that record lists
+    # `Debian=11,12`, so it stops with "Unsupported OS detected: Debian 13" and
+    # itself suggests this variable. Pi-hole removed that check from the
+    # installer in v6.1 (pi-hole/pi-hole commit 40da3a40, "Remove os_check from
+    # install script") and tests Debian 13 in its CI since v6.2 (commit
+    # ea274073, test/_debian_13.Dockerfile), so Pi-hole may not officially
+    # support trixie in v6.0.4, but its later releases are tested on it. Any
+    # other OS keeps the installer's own check.
+    pihole_skip_os_check: false
+    # Upgrade every OS package on a host that already has Pi-hole. Off by
+    # default: a full upgrade on a live DNS host can pull a kernel and restart
+    # services. A fresh host is always upgraded.
+    pihole_upgrade_os_packages: false
+    # Where the installer comes from. The installer fetches Pi-hole's own core
+    # and FTL itself; this repository only provides basic-install.sh.
+    pihole_installer_repo: "https://github.com/pi-hole/pi-hole.git"
+    pihole_installer_version: v6.0.4
+    pihole_installer_dir: /etc/pi-hole
+    pihole_config_dir: /etc/pihole
+    # The file the installer itself reads the OS from.
+    pihole_os_release_file: /etc/os-release
+    pihole_dns_port: 53
+    pihole_web_port: 80
+    # Seconds to let a fresh install settle before the port checks, and how
+    # often to look at the gravity run.
+    pihole_settle_seconds: 10
+    pihole_gravity_poll_seconds: 15
+    # FTL settings this play owns: key, the value it wants.
+    pihole_ftl_settings:
+      - { key: misc.etc_dnsmasq_d, value: "true" }
+      - { key: dns.domain, value: "" }
+      - { key: ntp.sync.active, value: "false" }
+    pihole_blocklists:
+      - "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt"
+      - "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.txt"
+      - "https://raw.githubusercontent.com/Perflyst/PiHoleBlocklist/master/SmartTV.txt"
+      - "https://phishing.army/download/phishing_army_blocklist.txt"
+
   tasks:
-    - name: Gather service facts
-      ansible.builtin.service_facts:
+    # Pre-flight: reads only, and runs in check mode too.
+    - name: Look for an existing Pi-hole (the pihole and pihole-FTL commands)
+      ansible.builtin.shell: |
+        PATH="$PATH:/usr/local/bin:/usr/local/sbin:/usr/sbin:/sbin"
+        command -v pihole >/dev/null 2>&1 && echo pihole
+        command -v pihole-FTL >/dev/null 2>&1 && echo pihole-FTL
+        true
+      register: pihole_commands
+      changed_when: false
+      check_mode: false
 
-    - name: Disable password SSH access
-      lineinfile:
-        dest: /etc/ssh/sshd_config
-        regexp: "PasswordAuthentication .*"
-        line: "PasswordAuthentication no"
-        state: present
+    - name: Look for Pi-hole's configuration
+      ansible.builtin.stat:
+        path: "{{ pihole_config_dir }}/pihole.toml"
+      register: pihole_toml
 
-    - name: Update APT package cache
-      ansible.builtin.apt:
-        update_cache: yes
-        upgrade: full
+    - name: Read the OS release the installer will check
+      ansible.builtin.slurp:
+        src: "{{ pihole_os_release_file }}"
+      register: pihole_os_release
+      failed_when: false
 
-    - name: Install packages
-      apt:
-        name:
-          - curl
-          - qemu-guest-agent
-          - sqlite3
-          - net-tools
-          - git
-        state: present
+    - name: Decide what this host is
+      ansible.builtin.set_fact:
+        pihole_installed: "{{ 'pihole' in pihole_commands.stdout_lines and 'pihole-FTL' in pihole_commands.stdout_lines }}"
+        pihole_fresh: "{{ pihole_commands.stdout_lines | length == 0 and not pihole_toml.stat.exists }}"
+        pihole_os_id: >-
+          {{ (pihole_os_release.content | default('') | b64decode)
+          | regex_findall('^ID="?([A-Za-z0-9._-]+)', multiline=True)
+          | first | default('unknown') | lower }}
+        pihole_os_version: >-
+          {{ (pihole_os_release.content | default('') | b64decode)
+          | regex_findall('^VERSION_ID="?([0-9.]+)', multiline=True)
+          | first | default('unknown') }}
 
-    - name: Stop and disable the pi-hole service if it exists
-      ansible.builtin.systemd:
-        name: pihole-FTL
-        state: stopped
-        enabled: no
-      when: "'pihole-FTL.service' in ansible_facts.services"
+    - name: Decide whether the installer runs
+      ansible.builtin.set_fact:
+        pihole_needs_install: "{{ pihole_fresh or (pihole_reinstall | bool) }}"
+        pihole_apply_skip_os_check: >-
+          {{ (pihole_fresh or (pihole_reinstall | bool))
+          and (pihole_skip_os_check | bool)
+          and pihole_os_id == 'debian'
+          and pihole_os_version.split('.')[0] == '13' }}
 
-    - name: Clone pihole
-      ansible.builtin.git:
-        repo: "https://github.com/pi-hole/pi-hole.git"
-        dest: /etc/pi-hole
-        version: v6.0.4
-        update: yes
-        force: yes
+    - name: Stop when Pi-hole is half installed
+      ansible.builtin.fail:
+        msg: >-
+          Pi-hole is half installed on {{ inventory_hostname }} (commands found:
+          {{ pihole_commands.stdout_lines | join(', ') | default('none', true) }};
+          {{ pihole_config_dir }}/pihole.toml exists: {{ pihole_toml.stat.exists }}).
+          Nothing was changed. Fix it by hand, or run this play once with
+          -e pihole_reinstall=true to run Pi-hole's installer on this host.
+      when: not pihole_installed and not pihole_fresh and not (pihole_reinstall | bool)
 
-    - name: Ensure /etc/pihole directory is present
-      become_user: root
-      become_method: ansible.builtin.sudo
-      become: yes
-      ansible.builtin.file:
-        path: /etc/pihole
-        state: directory
+    - name: Stop when the installer would refuse this OS
+      ansible.builtin.fail:
+        msg: >-
+          {{ inventory_hostname }} has no Pi-hole yet and runs {{ pihole_os_id }}
+          {{ pihole_os_version }}. This play installs with apt, so it needs Debian
+          or Ubuntu. Nothing was changed.
+      when:
+        - pihole_needs_install
+        - pihole_os_id not in ['debian', 'ubuntu', 'raspbian']
 
-    - name: Pihole configuration file
-      become_user: root
-      become_method: ansible.builtin.sudo
-      become: yes
-      ansible.builtin.copy:
-        dest: "/etc/pihole/setupVars.conf"
-        content: |-
-          WEBSERVER_PORT=80
-          PIHOLE_INTERFACE={{ ansible_default_ipv4.interface | default("eth0") }}
-          IPV4_ADDRESS={{ ansible_host }}/8
-          IPV6_ADDRESS=
-          QUERY_LOGGING=true
-          INSTALL_WEB_SERVER=true
-          INSTALL_WEB_INTERFACE=true
-          PIHOLE_DNS_1=1.1.1.1
-          PIHOLE_DNS_2=1.0.0.1
-        owner: root
-        mode: "0644"
+    - name: Stop when a fresh Debian 13 host has not been allowed to skip the OS check
+      ansible.builtin.fail:
+        msg: >-
+          {{ inventory_hostname }} has no Pi-hole yet and runs Debian 13. The
+          Pi-hole installer pinned here ({{ pihole_installer_version }}) lists only
+          Debian 11 and 12 as supported and stops with "Unsupported OS detected:
+          Debian 13". Nothing was changed. To install anyway (Pi-hole's later
+          releases test Debian 13, but this one does not), set
+          pihole_skip_os_check=true; apps/pihole/scripts/deploy.ts does. Or
+          create the container from a Debian 12 (bookworm) image.
+      when:
+        - pihole_needs_install
+        - pihole_os_id == 'debian'
+        - pihole_os_version.split('.')[0] | int >= 13
+        - not (pihole_skip_os_check | bool)
 
-    - name: Install pihole
-      become_user: root
-      become_method: ansible.builtin.sudo
-      become: yes
-      shell: ./basic-install.sh --unattended
-      args:
-        chdir: "/etc/pi-hole/automated\ install"
+    - name: Say what the play found
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}:
+          {% if pihole_installed and not (pihole_reinstall | bool) %}Pi-hole is already installed, so the installer and setupVars.conf are left alone and pihole-FTL is kept enabled and running.
+          {% elif pihole_installed %}Pi-hole is installed and pihole_reinstall is set, so the installer runs again.
+          {% elif pihole_fresh %}no Pi-hole yet ({{ pihole_os_id }} {{ pihole_os_version }}), so Pi-hole is installed.
+          {% else %}half installed Pi-hole, pihole_reinstall is set, so the installer runs.
+          {% endif %}
 
-    - name: Reconfigure pihole
-      become_user: root
-      become_method: ansible.builtin.sudo
-      become: yes
-      shell: ./basic-install.sh --unattended --reconfigure
-      args:
-        chdir: "/etc/pi-hole/automated\ install"
+    - name: Configure the host and Pi-hole
+      block:
+        # Before anything that can fail: a host that has Pi-hole but whose FTL is
+        # stopped or disabled (for example after a failed earlier run) gets its
+        # DNS back at once. Nothing here ever stops FTL.
+        - name: Make sure pihole-FTL is enabled and running
+          ansible.builtin.systemd:
+            name: pihole-FTL
+            state: started
+            enabled: yes
+          when: pihole_installed
+          # A reinstall may be the fix for an FTL that cannot start.
+          ignore_errors: "{{ pihole_reinstall | bool }}"
 
-    - name: Set password
-      become_user: root
-      become_method: ansible.builtin.sudo
-      become: yes
-      shell: pihole setpassword "{{ pihole_password }}"
+        - name: Disable password SSH access
+          ansible.builtin.lineinfile:
+            dest: /etc/ssh/sshd_config
+            regexp: "PasswordAuthentication .*"
+            line: "PasswordAuthentication no"
+            state: present
+          tags: [os]
 
-    - name: Ensure dnsmasq entries are enabled
-      shell: pihole-FTL --config misc.etc_dnsmasq_d true
+        - name: Update APT package cache
+          ansible.builtin.apt:
+            update_cache: yes
+          tags: [os]
 
-    - name: Domain for pihole
-      shell: "pihole-FTL --config dns.domain ''"
+        - name: Upgrade OS packages (a fresh host, or when asked)
+          ansible.builtin.apt:
+            upgrade: full
+          when: pihole_needs_install or (pihole_upgrade_os_packages | bool)
+          tags: [os]
 
-    - name: Ensure ntp sync configuration
-      shell: "pihole-FTL --config ntp.sync.active false"
+        - name: Install packages
+          ansible.builtin.apt:
+            name:
+              - curl
+              - qemu-guest-agent
+              - sqlite3
+              - net-tools
+              - git
+            state: present
+          tags: [os]
 
-    - name: Add pihole blocklists
-      ansible.builtin.shell: >
-        sqlite3 /etc/pihole/gravity.db
-        "INSERT OR IGNORE INTO adlist (address, enabled, comment) VALUES ('{{ item }}', 1, 'Added by Ansible');"
-      loop:
-        - "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt"
-        - "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.txt"
-        - "https://raw.githubusercontent.com/Perflyst/PiHoleBlocklist/master/SmartTV.txt"
-        - "https://phishing.army/download/phishing_army_blocklist.txt"
+        # The installer is the part that can take DNS down, so it is only here.
+        - name: Install Pi-hole
+          when: pihole_needs_install
+          # Only a fresh install on Debian 13 gets the skip, see pihole_skip_os_check.
+          environment: "{{ {'PIHOLE_SKIP_OS_CHECK': 'true'} if pihole_apply_skip_os_check | bool else {} }}"
+          block:
+            - name: Clone pihole
+              ansible.builtin.git:
+                repo: "{{ pihole_installer_repo }}"
+                dest: "{{ pihole_installer_dir }}"
+                version: "{{ pihole_installer_version }}"
+                update: yes
+                force: yes
 
-    - name: Update pihole gravity
-      ansible.builtin.shell: pihole -g
-      async: 600
-      poll: 15
+            - name: Ensure the Pi-hole configuration directory is present
+              ansible.builtin.file:
+                path: "{{ pihole_config_dir }}"
+                state: directory
 
-    - name: Restart and enable the pi-hole service if it exists
-      ansible.builtin.systemd:
-        name: pihole-FTL
-        state: started
-        enabled: yes
-      when: "'pihole-FTL.service' in ansible_facts.services"
+            # The installer reads this on a fresh host. On a reinstall the
+            # current file is kept as setupVars.conf.<timestamp>~ first.
+            - name: Pihole configuration file
+              ansible.builtin.copy:
+                dest: "{{ pihole_config_dir }}/setupVars.conf"
+                content: |-
+                  WEBSERVER_PORT={{ pihole_web_port }}
+                  PIHOLE_INTERFACE={{ (ansible_facts['default_ipv4'] | default({})).get('interface', 'eth0') }}
+                  IPV4_ADDRESS={{ ansible_host }}/8
+                  IPV6_ADDRESS=
+                  QUERY_LOGGING=true
+                  INSTALL_WEB_SERVER=true
+                  INSTALL_WEB_INTERFACE=true
+                  PIHOLE_DNS_1=1.1.1.1
+                  PIHOLE_DNS_2=1.0.0.1
+                owner: root
+                mode: "0644"
+                backup: yes
 
-    - name: Restart pihole DNS resolver
-      shell: pihole reloaddns
+            - name: Install pihole
+              ansible.builtin.shell: ./basic-install.sh --unattended
+              args:
+                chdir: "{{ pihole_installer_dir }}/automated install"
+              changed_when: true
 
-    - name: Wait for pihole web UI to be available
-      wait_for:
-        port: 80
-        delay: 10
-        timeout: 300
+            - name: Reconfigure pihole
+              ansible.builtin.shell: ./basic-install.sh --unattended --reconfigure
+              args:
+                chdir: "{{ pihole_installer_dir }}/automated install"
+              changed_when: true
 
-    - name: Wait for pihole DNS server to be available
-      wait_for:
-        port: 53
-        delay: 10
-        timeout: 300
+        - name: Set password
+          ansible.builtin.shell: pihole setpassword "$PIHOLE_PASSWORD"
+          environment:
+            PIHOLE_PASSWORD: "{{ pihole_password }}"
+          no_log: true
+          changed_when: true
+
+        - name: Read the FTL settings this play owns
+          ansible.builtin.command:
+            argv: [pihole-FTL, --config, "{{ item.key }}"]
+          loop: "{{ pihole_ftl_settings }}"
+          register: pihole_ftl_current
+          changed_when: false
+          check_mode: false
+
+        - name: Set the FTL settings that differ
+          ansible.builtin.command:
+            argv:
+              [
+                pihole-FTL,
+                --config,
+                "{{ item.item.key }}",
+                "{{ item.item.value }}",
+              ]
+          loop: "{{ pihole_ftl_current.results }}"
+          loop_control:
+            label: "{{ item.item.key }}"
+          when: (item.stdout | trim | lower) != item.item.value
+          register: pihole_ftl_set
+
+        - name: Add pihole blocklists
+          ansible.builtin.shell: >
+            sqlite3 {{ pihole_config_dir }}/gravity.db
+            "INSERT OR IGNORE INTO adlist (address, enabled, comment) VALUES ('{{ item }}', 1, 'Added by Ansible'); SELECT changes();"
+          loop: "{{ pihole_blocklists }}"
+          register: pihole_adlists
+          changed_when: (pihole_adlists.stdout | trim) == '1'
+
+        - name: Note what this run changed
+          ansible.builtin.set_fact:
+            pihole_added_blocklist: "{{ pihole_adlists.results | selectattr('stdout', 'defined') | map(attribute='stdout') | map('trim') | select('equalto', '1') | list | length > 0 }}"
+            pihole_changed_ftl_setting: "{{ pihole_ftl_set.results | selectattr('changed', 'defined') | selectattr('changed') | list | length > 0 }}"
+
+        - name: Update pihole gravity
+          ansible.builtin.shell: pihole -g
+          async: 600
+          poll: "{{ pihole_gravity_poll_seconds }}"
+          when: pihole_needs_install or pihole_added_blocklist
+          changed_when: true
+
+        # The state the play promises: FTL enabled and running. On a fresh host
+        # the installer enabled it already.
+        - name: Make sure pihole-FTL is enabled and running
+          ansible.builtin.systemd:
+            name: pihole-FTL
+            state: started
+            enabled: yes
+
+        - name: Reload pihole DNS lists and flush its cache, without stopping it
+          ansible.builtin.shell: pihole reloaddns
+          when: pihole_needs_install or pihole_added_blocklist or pihole_changed_ftl_setting
+          changed_when: true
+
+        - name: Wait for pihole web UI to be available
+          ansible.builtin.wait_for:
+            port: "{{ pihole_web_port }}"
+            delay: "{{ pihole_settle_seconds if pihole_needs_install else 0 }}"
+            timeout: 300
+
+        - name: Wait for pihole DNS server to be available
+          ansible.builtin.wait_for:
+            port: "{{ pihole_dns_port }}"
+            delay: "{{ pihole_settle_seconds if pihole_needs_install else 0 }}"
+            timeout: 300
+
+      rescue:
+        # A step failed. If the host had a Pi-hole before this run, its DNS is
+        # the thing to protect: leave pihole-FTL enabled and running.
+        - name: Leave pihole-FTL enabled and running on a host that had Pi-hole
+          ansible.builtin.systemd:
+            name: pihole-FTL
+            state: started
+            enabled: yes
+          when: pihole_installed
+          register: pihole_rescue_ftl
+          ignore_errors: true
+
+        - name: Check the DNS port still answers
+          ansible.builtin.wait_for:
+            port: "{{ pihole_dns_port }}"
+            timeout: 30
+          when: pihole_installed
+          register: pihole_rescue_dns
+          ignore_errors: true
+
+        - name: Report the failure
+          ansible.builtin.fail:
+            msg: >-
+              {{ inventory_hostname }}: the step "{{ ansible_failed_task.name }}" failed:
+              {{ ansible_failed_result.msg | default('see the output above') }}.
+              {% if not pihole_installed %}This host had no working Pi-hole before this run, so there was no DNS to protect.
+              {% elif pihole_rescue_ftl is failed %}pihole-FTL could NOT be enabled and started afterwards: {{ pihole_rescue_ftl.msg | default('') }}. DNS on this host is down; fix pihole-FTL by hand.
+              {% elif pihole_rescue_dns is failed %}pihole-FTL was left enabled and started, but port {{ pihole_dns_port }} is not answering yet.
+              {% else %}pihole-FTL was left enabled and running, and port {{ pihole_dns_port }} answers.
+              {% endif %}
