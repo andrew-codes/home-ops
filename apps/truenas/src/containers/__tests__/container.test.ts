@@ -81,7 +81,8 @@ const runPlay = (options: Options = {}): Result => {
   fs.mkdirSync(bin)
   const log = path.join(dir, "calls.log")
   const mount = path.join(dir, "mnt")
-  const rootfs = path.join(mount, "rootfs")
+  // the real NAS has the guest root directly at the dataset mount point
+  const rootfs = mount
   fs.mkdirSync(path.join(rootfs, "etc"), { recursive: true })
   fs.mkdirSync(path.join(rootfs, "root"), { recursive: true })
   fs.writeFileSync(path.join(rootfs, "etc", "os-release"), "ID=debian\n")
