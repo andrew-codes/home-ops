@@ -51,7 +51,7 @@ OP_VAULT=<vault-name> nx run truenas:upgrade         # pre-checks, backup, updat
 OP_VAULT=<vault-name> nx run truenas:upgrade-postcheck # post-checks only, read-only, on an already upgraded NAS
 ```
 
-Both use the same 1Password values as `deploy` (`truenas/ip`, `truenas/username`, `truenas/health-dir`). The target is `truenas_upgrade_target_version` (default `27.0.0`) in the play's vars.
+All three use the same 1Password values as `deploy` (`truenas/ip`, `truenas/username`, `truenas/health-dir`). The target is `truenas_upgrade_target_version` (default `27.0.0`) in the play's vars.
 
 **Release and path (checked December 10 2026).** TrueNAS 27.0.0 was released on December 8 2026. It has no fish code name, since iXsystems moved to annual releases, and it is the build previously tested as TrueNAS 26. The supported path is 25.10 after updating to its latest maintenance release, 25.10.8, which is what the NAS runs. The play refuses to start from anything older. From a version older than 25.10 you must step through 25.10 first. Source: the [TrueNAS 27 version notes](https://www.truenas.com/docs/scale/27/gettingstarted/versionnotes/).
 
