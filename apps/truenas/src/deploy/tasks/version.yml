@@ -1,0 +1,29 @@
+---
+# Fails before anything is written unless the host runs the TrueNAS release this
+# play is written and checked against (truenas_deploy_min_version, vars in
+# index.yml). The middleware method and field shapes the other tasks use were
+# compared with the 27.0 API reference; an older release is not supported here,
+# so run `nx run truenas:upgrade` first. midclt prints the string
+# `system.version` returns raw (TrueNAS-27.0.0), not as JSON, so strip any
+# quotes before reading it.
+- name: Read the running TrueNAS version
+  ansible.builtin.command: midclt call system.version
+  register: truenas_deploy_version_raw
+  changed_when: false
+  check_mode: false
+
+- name: Work out the running version number
+  ansible.builtin.set_fact:
+    truenas_deploy_version: "{{ truenas_deploy_version_raw.stdout | regex_search('[0-9]+(\\.[0-9]+)+') | default('', true) }}"
+
+- name: Check that the host runs a supported TrueNAS release
+  ansible.builtin.assert:
+    that:
+      - truenas_deploy_version != ''
+      - truenas_deploy_version is version(truenas_deploy_min_version, '>=')
+    fail_msg: >-
+      This play needs TrueNAS {{ truenas_deploy_min_version }} or later and the
+      host reports "{{ truenas_deploy_version_raw.stdout | trim }}". Upgrade it
+      with `nx run truenas:upgrade`, or reinstall 27.0 and restore the
+      configuration (README, Reinstalling TrueNAS on 27.0).
+    success_msg: "TrueNAS {{ truenas_deploy_version }}"
