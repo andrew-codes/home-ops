@@ -23,7 +23,7 @@ the deploy paths.
    `qemu-guest-agent`), and builds the template from the Ubuntu cloud image if the template ID does not exist yet.
 2. Terraform (`src/provision/provision.tf`): clones the template into the VM with the GPU passed through.
 3. `src/provision/provision.yml`: waits for SSH.
-4. `nx run resource-k8s:deploy` (`scripts/deploy.ts`): `reset-k8s`, `prepare` (packages, containerd, kubeadm, iSCSI,
+4. `nx run resource-k8s:deploy` (`scripts/deploy.ts`): `reset-k8s` (skipped on a fresh VM with no kubeadm), `prepare` (packages, containerd, kubeadm, iSCSI,
    multipath), `gpu-node` (NVIDIA driver and toolkit), `restore-state` (only with `--restore`), `setup-k8s` (kubeadm init,
    Flannel, GPU label). It then saves the kubeconfig to `k8s/config`.
 
