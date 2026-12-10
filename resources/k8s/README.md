@@ -21,9 +21,9 @@ the deploy paths.
 1. `src/provision/pve-prepare.yml` on pve-next (as the admin user `pve:deploy` created, with your SSH key): enables
    `snippets` on the `local` storage, creates the storage's `snippets` directory (Proxmox does not), writes
    `k8s-main-user.yaml` into it (hostname, SSH keys, root login, `qemu-guest-agent`), and builds the template from the
-   Ubuntu cloud image if the template ID does not exist yet. A half-built template VM is destroyed and rebuilt.
+   Ubuntu cloud image if the template ID does not exist yet.
 2. Terraform (`src/provision/provision.tf`): clones the template into the VM.
-3. `src/provision/provision.yml`: waits for SSH, then for first-boot cloud-init to finish and the guest agent to run.
+3. `src/provision/provision.yml`: waits for SSH.
 4. `nx run resource-k8s:deploy` (`scripts/deploy.ts`): `reset-k8s` (skipped on a fresh VM with no kubeadm), `prepare` (packages, containerd, kubeadm, iSCSI,
    multipath), `restore-state` (only with `--restore`), `setup-k8s` (kubeadm init,
    Flannel). It then saves the kubeconfig to `k8s/config`.

@@ -61,30 +61,19 @@
       failed_when: false
       changed_when: false
 
-    - name: Refuse to use a guest that is not a template and is not an unfinished build of it
+    - name: Refuse to use a guest that is not a template
       fail:
-        msg: Guest {{ template_id }} exists and is not the {{ template_name }} template. Point proxmox/vm-template-id at a free ID.
-      when: >-
-        template_config.rc == 0 and 'template: 1' not in template_config.stdout_lines
-        and ('name: ' ~ template_name) not in template_config.stdout_lines
-
-    # A build that stopped half way leaves the VM behind, still named like the
-    # template. Remove it so the re-run starts clean instead of wedging.
-    - name: Remove an unfinished template build
-      command: qm destroy {{ template_id }} --purge
-      when: >-
-        template_config.rc == 0 and 'template: 1' not in template_config.stdout_lines
-        and ('name: ' ~ template_name) in template_config.stdout_lines
+        msg: Guest {{ template_id }} exists and is not a template. Point proxmox/vm-template-id at a free ID.
+      when: "template_config.rc == 0 and 'template: 1' not in template_config.stdout"
 
     - name: Build the template
-      when: "template_config.rc != 0 or 'template: 1' not in template_config.stdout_lines"
+      when: template_config.rc != 0
       block:
         - name: Download the Ubuntu 24.04 cloud image
           get_url:
             url: "{{ template_image_url }}"
             dest: "{{ template_image_path }}"
             mode: "0644"
-            timeout: 300
 
         - name: Create the template VM
           command: >-

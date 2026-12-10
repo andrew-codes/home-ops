@@ -32,8 +32,6 @@ if args[0] == "config":
         sys.stderr.write("Configuration file 'nodes/pve-next/qemu-server/9000.conf' does not exist\\n")
         sys.exit(2)
     print(open(state).read(), end="")
-elif args[0] == "destroy":
-    os.remove(state)
 elif args[0] == "template":
     open(state, "a").write("template: 1\\n")
 else:
@@ -144,33 +142,6 @@ describe("pve-prepare.yml", () => {
     })
 
     expect(result.output).toContain("failed=0")
-    expect(result.calls.filter((call) => call.startsWith("qm "))).toEqual([
-      "qm config 9000",
-    ])
-  })
-
-  it("rebuilds a template build that stopped half way", () => {
-    const result = run((_dir, vmState) => {
-      fs.writeFileSync(vmState, "name: ubuntu-2404-cloud\n")
-    })
-
-    expect(result.output).toContain("failed=0")
-    expect(result.calls.filter((call) => call.startsWith("qm "))).toEqual([
-      "qm config 9000",
-      "qm destroy 9000 --purge",
-      expect.stringMatching(/^qm create 9000 /),
-      expect.stringMatching(/^qm set 9000 /),
-      "qm template 9000",
-    ])
-  })
-
-  it("refuses to touch a guest that is not the template", () => {
-    const result = run((_dir, vmState) => {
-      fs.writeFileSync(vmState, "name: something-else\n")
-    })
-
-    expect(result.status).not.toBe(0)
-    expect(result.output).toContain("is not the ubuntu-2404-cloud template")
     expect(result.calls.filter((call) => call.startsWith("qm "))).toEqual([
       "qm config 9000",
     ])
