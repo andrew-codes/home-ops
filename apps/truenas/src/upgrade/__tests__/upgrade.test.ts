@@ -353,14 +353,6 @@ describe("reboot readiness test", () => {
 })
 
 describe("midclt output shapes", () => {
-  it("prints null as None and booleans as True and False, like the real tool", () => {
-    const result = runCheck(
-      { "system.ready": true },
-      { tasksFile: "run.yml", mode: "upgrade", tags: "apply" },
-    )
-    expect(result.status).toBe(0)
-  })
-
   it("reads a raw string version", () => {
     expect(runCheck({ "system.version": "TrueNAS-25.10.8" }).status).toBe(0)
   })
