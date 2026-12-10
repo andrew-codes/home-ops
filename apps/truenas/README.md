@@ -39,6 +39,39 @@ Run it as the captain, not from an agent session - see [AGENTS.md](AGENTS.md). [
 
 `truenas/ip` and `truenas/username` do not exist in 1Password yet. They are optional: when either is missing, `deploy` logs a warning and does nothing. Create a `truenas` item in the infra vault with `ip` and `username` fields to enable it. Once those are set, the item also needs a `health-dir` field; `deploy` fails without it. The play creates that directory (root, mode `0700`) when its parent exists, so the parent dataset must exist already. The older `nas/ip` is not used here, because it can still point at the previous NAS.
 
+## Upgrading TrueNAS
+
+[`src/upgrade/index.yml`](src/upgrade/index.yml) upgrades the NAS through the middleware's own update API (`update.run`), the same call the web interface makes. The captain runs it, never an agent session - see [AGENTS.md](AGENTS.md).
+
+```bash
+OP_VAULT=<vault-name> nx run truenas:upgrade-check   # pre-checks only, writes nothing
+OP_VAULT=<vault-name> nx run truenas:upgrade         # pre-checks, backup, update, reboot, post-checks
+```
+
+Both use the same 1Password values as `deploy` (`truenas/ip`, `truenas/username`, `truenas/health-dir`). The target is `truenas_upgrade_target_version` (default `27.0.0`) in the play's vars.
+
+**Release and path (checked December 10 2026).** TrueNAS 27.0.0 was released on December 8 2026. It has no fish code name, since iXsystems moved to annual releases, and it is the build previously tested as TrueNAS 26. The supported path is 25.10 after updating to its latest maintenance release, 25.10.8, which is what the NAS runs. The play refuses to start from anything older. From a version older than 25.10 you must step through 25.10 first. Source: the [TrueNAS 27 version notes](https://www.truenas.com/docs/scale/27/gettingstarted/versionnotes/).
+
+**Pre-checks** (`tasks/precheck.yml`, read-only). It fails before writing anything unless: the running version is 25.10.8 or later; `update.status` is `NORMAL` and `update.available_versions` offers the target; every pool in `truenas_upgrade_pools` (`fast`, `tank`) and the boot pool is `ONLINE` and healthy; no pool is scrubbing or resilvering; no job is running (replication, cloud sync, rsync, scrub); and no critical alert is open. It also lists any legacy VM, which 27 does not migrate. When the host already runs the target, every step is skipped and nothing changes, so a rerun is safe.
+
+**Upgrade** (`tasks/backup.yml`, `tasks/run.yml`). It saves `/data/freenas-v1.db` and `/data/pwenc_secret` to `<truenas/health-dir>/upgrade-backups` on a pool (mode 0700, root), records the boot environments, runs `update.run` with the target version and `reboot: false`, then reboots with `system.reboot` and waits for `system.ready`. The config backup sits on the NAS it protects. Before relying on it, also download the configuration from the web interface (System, General, Manage Configuration, with the secret seed) to another machine.
+
+**Post-checks** (`tasks/postcheck.yml`). The version is the target or later, the pools are `ONLINE` and healthy, the `isos` SMB share is enabled and the SMB service runs.
+
+**Rollback.** `update.run` installs the release into a new boot environment and keeps the previous one. To go back, activate the 25.10.8 boot environment in the web interface (System, Boot) or with `midclt call boot.environment.activate`, and reboot. Rolling back does not undo a pool feature upgrade, so do not run one until 27 has been stable for a while. The pool upgrade cannot be undone and is not part of this play.
+
+**Before you run it, confirm by hand** (the play cannot):
+
+- Nothing still calls the REST API, which is removed in 27. `truenas-csi` (the `fast/k8s` storage plan) must use the WebSocket API. Check its release notes and logs first.
+- The Proxmox Backup Server workload (app, VM or container) is compatible with 27. The release notes do not mention it. Check how it runs on this NAS and its release notes.
+- Two-factor secrets with an interval other than 30 or 60 seconds are cleared by the upgrade.
+- Any legacy VM is recorded (configuration and zvol name) and a recursive snapshot of its pool exists.
+- Run it outside 04:00 to 05:15, when the Backblaze B2 uploads run, and with a console or IPMI to hand in case the NAS does not come back.
+
+**After it.** Run `nx run truenas:deploy` to confirm the exporter, syslog and health job still work (see [After a TrueNAS upgrade](#after-a-truenas-upgrade)). Check the health job's metrics still arrive after the reboot.
+
+The upgrade has not been run against a live NAS. The play was tested against a stand-in `midclt` (`src/upgrade/__tests__`) for the pre-checks and post-checks, and the middleware method names come from the [25.10 API reference](https://api.truenas.com/v25.10/) and the [27.0 one](https://api.truenas.com/v27.0/), which list the same nine `update.*` methods. The `update.run` and `system.reboot` parameters and the `boot.environment.*` shapes were not confirmed on the host; run `upgrade-check` first: it reads `update.status`, `update.available_versions` and the pre-check state, so it confirms the version string format.
+
 ## Datasets and cloud sync tasks
 
 Ansible owns the Backblaze B2 cloud sync tasks. [`src/deploy/vars/cloudsync.yml`](src/deploy/vars/cloudsync.yml) is the single source of truth: it defines the datasets (`truenas_datasets`) and every cloud sync task (`truenas_cloudsync_tasks`, plus the shared `truenas_cloudsync_bucket`, `truenas_cloudsync_credential_name` and `truenas_cloudsync_defaults`). Nothing is adopted from what exists on the NAS, and each run converges the host to the vars:
@@ -169,11 +202,13 @@ For the health job, the `pool.query`, `boot.get_state` and `disk.query` output a
 
 ## Nx targets
 
-| Target   | What it does                                                                                                                                                                                                                                                                                                                                                                                                      |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `lint`   | `ansible-playbook --syntax-check` against the playbook - no host contact, safe to run anytime.                                                                                                                                                                                                                                                                                                                    |
-| `test`   | Jest tests for the autotrim, dataset and cloud sync tasks (recorded `pool.query` and `disk.query` output through a stand-in `midclt`, needs `ansible-playbook`) and the health collector (recorded `midclt` and `smartctl` output, needs `python3`), then the `vmalert-tool` tests for the `truenas` alert rules in `tests/` and the `truenas-health` alert rules in `src/health/rules/` (needs Docker and `yq`). |
-| `deploy` | Runs the play against the NAS over SSH. Not from an agent session - see [AGENTS.md](AGENTS.md).                                                                                                                                                                                                                                                                                                                   |
+| Target          | What it does                                                                                                                                                                                                                                                                                                                                                                                                      |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lint`          | `ansible-playbook --syntax-check` against the playbook - no host contact, safe to run anytime.                                                                                                                                                                                                                                                                                                                    |
+| `test`          | Jest tests for the autotrim, dataset and cloud sync tasks (recorded `pool.query` and `disk.query` output through a stand-in `midclt`, needs `ansible-playbook`) and the health collector (recorded `midclt` and `smartctl` output, needs `python3`), then the `vmalert-tool` tests for the `truenas` alert rules in `tests/` and the `truenas-health` alert rules in `src/health/rules/` (needs Docker and `yq`). |
+| `deploy`        | Runs the play against the NAS over SSH. Not from an agent session - see [AGENTS.md](AGENTS.md).                                                                                                                                                                                                                                                                                                                   |
+| `upgrade-check` | Pre-checks for the TrueNAS upgrade. Reads the host, writes nothing. Not from an agent session.                                                                                                                                                                                                                                                                                                                    |
+| `upgrade`       | Upgrades TrueNAS to the target release and reboots it. Not from an agent session.                                                                                                                                                                                                                                                                                                                                 |
 
 The `truenas-health` alert rules have their own unit tests, [`src/health/rules/truenas-health.test.yaml`](src/health/rules/truenas-health.test.yaml), which `test` runs through `vmalert-tool`. To run only those:
 

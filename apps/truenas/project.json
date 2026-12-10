@@ -7,7 +7,7 @@
     "lint": {
       "executor": "nx:run-commands",
       "options": {
-        "command": "ansible-playbook --syntax-check src/deploy/index.yml",
+        "command": "ansible-playbook --syntax-check src/deploy/index.yml && ansible-playbook --syntax-check src/upgrade/index.yml",
         "cwd": "{projectRoot}"
       }
     },
@@ -31,6 +31,22 @@
       "options": {
         "command": "rm -rf dist .test-runs",
         "cwd": "apps/truenas"
+      }
+    },
+    "upgrade-check": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/upgrade.ts",
+        "cwd": "{projectRoot}",
+        "mode": "check"
+      }
+    },
+    "upgrade": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/upgrade.ts",
+        "cwd": "{projectRoot}",
+        "mode": "upgrade"
       }
     },
     "deploy": {
