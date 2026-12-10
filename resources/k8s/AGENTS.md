@@ -1,7 +1,7 @@
 # resources/k8s
 
 Provisions and manages the `k8s-main` node (currently the cluster's only node - both
-control plane and the sole worker, with GPU passthrough).
+control plane and the sole worker, with no GPU: the RTX 5080 on pve-next is reserved for a future Windows VM).
 
 ## Kubernetes version
 
@@ -43,9 +43,8 @@ before each:
 3. 1.34.6 -> 1.35.3
 4. 1.35.3 -> 1.36.3
 
-At the final hop (1.36.3), also bump Flannel v0.26.4 -> v0.28.x and the NVIDIA device plugin
-v0.16.2 -> v0.17.1 (both compatible with every intermediate line, so no rush to move them
-earlier). Confirm each target's exact latest patch again at hop time - these drift.
+At the final hop (1.36.3), also bump Flannel v0.26.4 -> v0.28.x (compatible with every
+intermediate line, so no rush to move it earlier). Confirm each target's exact latest patch again at hop time - these drift.
 
 ## Maintaining this file
 

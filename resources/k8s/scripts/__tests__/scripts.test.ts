@@ -37,8 +37,6 @@ const values: Record<string, string> = {
   "dev/ssh-key/public": "ssh-ed25519 BBB dev",
   "proxmox/nameserver": "10.0.0.2",
   "proxmox/vm-template-id": "9000",
-  "proxmox/gpu/pci": "0000:01:00.0",
-  "proxmox/gpu/audio-pci": "0000:01:00.1",
 }
 
 // Returns plain strings, like the 1Password and workspace readers do.
@@ -95,8 +93,6 @@ describe("k8s scripts read configuration values as strings", () => {
       vmId: "120144",
       targetNode: "pve-next",
       sourceTemplateId: "9000",
-      gpuPci: "0000:01:00.0",
-      gpuAudioPci: "0000:01:00.1",
     })
     expect((runPlaybook as jest.Mock).mock.calls[0][1]).toEqual([
       "pve-next.local",
@@ -111,8 +107,6 @@ describe("k8s scripts fail fast on a missing configuration value", () => {
     ["reset", reset, "k8s/ip"],
     ["deploy", deploy, "k8s/pod-network-cidr"],
     ["provision", provision, "proxmox/nameserver"],
-    ["provision", provision, "proxmox/gpu/pci"],
-    ["provision", provision, "proxmox/gpu/audio-pci"],
     ["provision", provision, "proxmox/vm-template-id"],
     ["provision", provision, "dev/ssh-key/public"],
     ["provision", provision, "unifi/ip"],

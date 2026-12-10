@@ -7,6 +7,5 @@
 # upgrade in place - see deploy-upgrade.yml for that.
 - import_playbook: playbooks/reset-k8s.yml
 - import_playbook: playbooks/prepare.yml
-- import_playbook: playbooks/gpu-node.yml
 - import_playbook: playbooks/restore-state.yml
 - import_playbook: playbooks/setup-k8s.yml

@@ -99,23 +99,6 @@ variable "sourceTemplateId" {
   type = number
 }
 
-# GPU passthrough PCI addresses on the Proxmox host (e.g. 0000:01:00.0)
-variable "gpuPci" {
-  type = string
-  validation {
-    condition     = length(var.gpuPci) > 0
-    error_message = "GPU PCI address is required."
-  }
-}
-
-variable "gpuAudioPci" {
-  type = string
-  validation {
-    condition     = length(var.gpuAudioPci) > 0
-    error_message = "GPU audio PCI address is required."
-  }
-}
-
 resource "proxmox_vm_qemu" "k8s-main-node" {
   # QoL runtime settings
   define_connection_info = false
@@ -128,7 +111,7 @@ resource "proxmox_vm_qemu" "k8s-main-node" {
   full_clone         = true
   agent              = 1
   start_at_node_boot = true
-  description        = "Kubernetes control plane and GPU node. Managed by Terraform (resources/k8s)."
+  description        = "Kubernetes control plane and worker. Managed by Terraform (resources/k8s)."
   tags               = "k8s"
 
   cpu {
@@ -181,20 +164,6 @@ resource "proxmox_vm_qemu" "k8s-main-node" {
     shutdown_timeout = -1
   }
 
-  # Machine type for better PCIe support
+  # q35 is kept from the original definition; the VM has no passthrough devices.
   machine = "q35"
-
-  # GPU passthrough (graphics + audio)
-  pci {
-    id     = 0
-    raw_id = var.gpuPci
-    rombar = false
-    pcie   = true
-  }
-  pci {
-    id     = 1
-    raw_id = var.gpuAudioPci
-    rombar = false
-    pcie   = true
-  }
 }
