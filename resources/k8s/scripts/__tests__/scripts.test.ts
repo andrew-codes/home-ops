@@ -4,6 +4,8 @@ import fs from "fs/promises"
 import backup from "../backup"
 import deploy from "../deploy"
 import deployUpgrade from "../deploy-upgrade"
+import iscsi from "../iscsi"
+import iscsiVerify from "../iscsi-verify"
 import provision from "../provision"
 import reset from "../reset"
 
@@ -27,6 +29,7 @@ jest.mock("fs/promises")
 const values: Record<string, string> = {
   env: "production",
   "k8s/ip": "10.2.0.144",
+  "truenas/ip": "10.5.90.74",
   "k8s/pod-network-cidr": "10.244.0.0/16",
   "unifi/ip": "10.0.0.1",
   "proxmox/host/pve": "pve.local",
@@ -62,10 +65,20 @@ describe("k8s scripts read configuration values as strings", () => {
     ["deploy-upgrade", deployUpgrade],
     ["reset", reset],
     ["deploy", deploy],
+    ["iscsi", iscsi],
+    ["iscsi-verify", iscsiVerify],
   ])("%s runs its playbook against the k8s/ip host", async (_name, script) => {
     await (script as any)(createApi(), {}, {})
 
     expect((runPlaybook as jest.Mock).mock.calls[0][1]).toEqual(["10.2.0.144"])
+  })
+
+  it("iscsi-verify passes the TrueNAS address from truenas/ip", async () => {
+    await iscsiVerify(createApi())
+
+    expect((runPlaybook as jest.Mock).mock.calls[0][2]).toEqual({
+      truenasIp: "10.5.90.74",
+    })
   })
 
   it("deploy passes the pod network from k8s/pod-network-cidr", async () => {
@@ -106,6 +119,9 @@ describe("k8s scripts fail fast on a missing configuration value", () => {
     ["deploy-upgrade", deployUpgrade, "k8s/ip"],
     ["reset", reset, "k8s/ip"],
     ["deploy", deploy, "k8s/pod-network-cidr"],
+    ["iscsi", iscsi, "k8s/ip"],
+    ["iscsi-verify", iscsiVerify, "k8s/ip"],
+    ["iscsi-verify", iscsiVerify, "truenas/ip"],
     ["provision", provision, "proxmox/nameserver"],
     ["provision", provision, "proxmox/vm-template-id"],
     ["provision", provision, "dev/ssh-key/public"],

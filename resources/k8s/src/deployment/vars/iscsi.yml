@@ -1,0 +1,7 @@
+---
+# Single source of truth for the iSCSI initiator name of k8s-main. The TrueNAS
+# CSI StorageClass allows only this IQN (`iscsi.initiators` in
+# infrastructure/base/truenas-csi/helm-release.yaml), so the two must stay in
+# sync: a rebuilt VM has to get the same name back. A unit test
+# (playbooks/__tests__/iscsi.test.ts) fails when they differ.
+iscsi_initiator_name: "iqn.2026-12.family.smith-simms:k8s-main"

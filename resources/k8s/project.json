@@ -45,6 +45,20 @@
         "module": "scripts/deploy-upgrade.ts"
       }
     },
+    "iscsi": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "cwd": "{projectRoot}",
+        "module": "scripts/iscsi.ts"
+      }
+    },
+    "iscsi/verify": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "cwd": "{projectRoot}",
+        "module": "scripts/iscsi-verify.ts"
+      }
+    },
     "lint": {
       "executor": "nx:run-commands",
       "options": {
@@ -52,6 +66,8 @@
           "ansible-playbook --syntax-check src/provision/pve-prepare.yml",
           "ansible-playbook --syntax-check src/provision/provision.yml",
           "ansible-playbook --syntax-check src/deployment/deploy.yml",
+          "ansible-playbook --syntax-check src/deployment/playbooks/iscsi.yml",
+          "ansible-playbook --syntax-check src/deployment/playbooks/verify-iscsi.yml",
           "ansible-playbook --syntax-check src/deployment/playbooks/backup-state.yml",
           "ansible-playbook --syntax-check src/deployment/playbooks/restore-state.yml",
           "terraform -chdir=src/provision fmt -check"

@@ -1,0 +1,132 @@
+---
+# Read-only check that k8s-main can take iSCSI block volumes from TrueNAS. It
+# changes nothing on the node. Every item reports PASS or FAIL, then the play
+# fails when any item failed. Run it with `nx run resource-k8s:iscsi/verify`,
+# which passes truenasIp from the truenas/ip configuration value.
+- name: Verify the iSCSI initiator prerequisites
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: root
+
+  vars_files:
+    - "{{ playbook_dir }}/../vars/iscsi.yml"
+
+  vars:
+    # Overridable so the tests can run the play against stand-ins.
+    iscsi_initiator_file: /etc/iscsi/initiatorname.iscsi
+    proc_modules_file: /proc/modules
+    truenas_iscsi_port: 3260
+    truenas_api_port: 443
+    connect_timeout: 5
+
+  tasks:
+    - name: Require the TrueNAS address
+      ansible.builtin.assert:
+        that:
+          - truenasIp is defined
+          - truenasIp | length > 0
+        fail_msg: truenasIp is not set. Pass the truenas/ip configuration value.
+        quiet: true
+
+    - name: Check that iscsiadm is installed
+      ansible.builtin.command: iscsiadm --version
+      register: iscsiadm_version
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Check that iscsid is installed
+      ansible.builtin.command: iscsid --version
+      register: iscsid_version
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Check that iscsid is running
+      ansible.builtin.command: systemctl is-active iscsid
+      register: iscsid_active
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Read the loaded kernel modules
+      ansible.builtin.slurp:
+        src: "{{ proc_modules_file }}"
+      register: loaded_modules
+      failed_when: false
+      check_mode: false
+
+    - name: Read the initiator name file
+      ansible.builtin.slurp:
+        src: "{{ iscsi_initiator_file }}"
+      register: initiator_file
+      failed_when: false
+      check_mode: false
+
+    - name: Reach TrueNAS on the iSCSI port
+      ansible.builtin.wait_for:
+        host: "{{ truenasIp }}"
+        port: "{{ truenas_iscsi_port }}"
+        timeout: "{{ connect_timeout }}"
+      register: reach_iscsi
+      # Kept as failed on a timeout: the result is read below.
+      ignore_errors: true
+      check_mode: false
+
+    - name: Reach TrueNAS on the API port
+      ansible.builtin.wait_for:
+        host: "{{ truenasIp }}"
+        port: "{{ truenas_api_port }}"
+        timeout: "{{ connect_timeout }}"
+      register: reach_api
+      # Kept as failed on a timeout: the result is read below.
+      ignore_errors: true
+      check_mode: false
+
+    - name: Collect the results
+      ansible.builtin.set_fact:
+        found_initiator_names: >-
+          {{ (initiator_file.content | default('') | b64decode)
+             | regex_findall('(?m)^InitiatorName=(\S+)\s*$') }}
+        results:
+          - name: iscsiadm is installed
+            ok: "{{ (iscsiadm_version.rc | default(1)) == 0 }}"
+          - name: iscsid is installed
+            ok: "{{ (iscsid_version.rc | default(1)) == 0 }}"
+          - name: iscsid is running
+            ok: "{{ (iscsid_active.rc | default(1)) == 0 }}"
+          - name: iscsi_tcp kernel module is loaded
+            ok: >-
+              {{ (loaded_modules.content | default('') | b64decode)
+                 | regex_search('(?m)^iscsi_tcp\s') is not none }}
+          - name: "TCP {{ truenas_iscsi_port }} on {{ truenasIp }} is reachable"
+            ok: "{{ not (reach_iscsi.failed | default(true)) }}"
+          - name: "TCP {{ truenas_api_port }} on {{ truenasIp }} is reachable"
+            ok: "{{ not (reach_api.failed | default(true)) }}"
+
+    - name: Add the initiator name result
+      ansible.builtin.set_fact:
+        results: >-
+          {{ results + [{
+            'name': 'initiator name is ' ~ iscsi_initiator_name
+                    ~ ' (found: ' ~ (found_initiator_names | join(', ') | default('none', true)) ~ ')',
+            'ok': found_initiator_names == [iscsi_initiator_name]
+          }] }}
+
+    - name: Report each check
+      ansible.builtin.debug:
+        msg: "{{ 'PASS' if item.ok else 'FAIL' }} - {{ item.name }}"
+      loop: "{{ results }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Fail when a check failed
+      ansible.builtin.fail:
+        msg: >-
+          {{ results | rejectattr('ok') | list | length }} of {{ results | length }}
+          iSCSI checks failed.
+      when: results | rejectattr('ok') | list | length > 0

@@ -1,0 +1,325 @@
+import { ChildProcess, spawn, spawnSync } from "node:child_process"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { parse } from "yaml"
+
+const playbooks = path.join(__dirname, "..")
+const deployment = path.join(playbooks, "..")
+const repo = path.join(deployment, "..", "..", "..", "..")
+const tmpDirs: string[] = []
+
+type Task = { name: string; when?: string; [module: string]: unknown }
+
+const readYaml = <T>(file: string): T =>
+  parse(fs.readFileSync(file, "utf8")) as T
+
+const iqn = (
+  readYaml<{ iscsi_initiator_name: string }>(
+    path.join(deployment, "vars", "iscsi.yml"),
+  ) as { iscsi_initiator_name: string }
+).iscsi_initiator_name
+
+afterAll(() => {
+  tmpDirs.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true }))
+})
+
+const scratch = (): string => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "k8s-iscsi-"))
+  tmpDirs.push(dir)
+  return dir
+}
+
+describe("the initiator name", () => {
+  it("is the one the TrueNAS CSI StorageClass allows", () => {
+    // The two cannot share a file: one is an Ansible vars file and the other
+    // a Helm value. A rebuilt VM must get back the IQN the StorageClass allows.
+    const release = fs.readFileSync(
+      path.join(
+        repo,
+        "infrastructure",
+        "base",
+        "truenas-csi",
+        "helm-release.yaml",
+      ),
+      "utf8",
+    )
+    expect(release).toContain(`iscsi.initiators: ${iqn}`)
+  })
+
+  it("is set once, in vars/iscsi.yml", () => {
+    const files = [
+      "tasks/iscsi-initiator.yml",
+      "playbooks/iscsi.yml",
+      "playbooks/verify-iscsi.yml",
+      "playbooks/prepare.yml",
+    ]
+    for (const file of files) {
+      expect(
+        fs.readFileSync(path.join(deployment, file), "utf8"),
+      ).not.toContain("iqn.")
+    }
+  })
+})
+
+describe("iscsi-initiator.yml", () => {
+  const tasks = readYaml<Task[]>(
+    path.join(deployment, "tasks", "iscsi-initiator.yml"),
+  )
+  const find = (name: string) => {
+    const found = tasks.find((t) => t.name === name)
+    if (!found) throw new Error(`no task named "${name}"`)
+    return found
+  }
+
+  // Runs the real initiator-name task and a restart task with the real
+  // `when`, with systemctl swapped for a logging stand-in, against a scratch
+  // file. The apt and systemd modules never touch the host running the test.
+  const apply = (dir: string): string[] => {
+    const bin = path.join(dir, "bin")
+    fs.mkdirSync(bin, { recursive: true })
+    fs.writeFileSync(
+      path.join(bin, "systemctl"),
+      '#!/bin/sh\necho "systemctl $@" >> "$STANDIN_LOG"\n',
+      { mode: 0o755 },
+    )
+    const write = find("Set the iSCSI initiator name")
+    const restart = find("Restart iscsid after the initiator name changed")
+    const play = [
+      {
+        hosts: "localhost",
+        connection: "local",
+        gather_facts: false,
+        vars_files: [path.join(deployment, "vars", "iscsi.yml")],
+        vars: { iscsi_initiator_file: path.join(dir, "initiatorname.iscsi") },
+        tasks: [
+          write,
+          {
+            name: restart.name,
+            command: "systemctl restart iscsid",
+            when: restart.when,
+          },
+        ],
+      },
+    ]
+    const file = path.join(dir, "play.yml")
+    fs.writeFileSync(file, JSON.stringify(play))
+    const log = path.join(dir, "calls.log")
+    const result = spawnSync("ansible-playbook", ["-i", "localhost,", file], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        ANSIBLE_NOCOLOR: "1",
+        ANSIBLE_LOCALHOST_WARNING: "false",
+        ANSIBLE_LOCAL_TEMP: path.join(dir, "ansible"),
+        STANDIN_LOG: log,
+      },
+    })
+    expect(result.status).toBe(0)
+    return fs.existsSync(log)
+      ? fs.readFileSync(log, "utf8").trim().split("\n")
+      : []
+  }
+
+  it("writes the name and restarts iscsid once, then changes nothing", () => {
+    const dir = scratch()
+    const nameFile = path.join(dir, "initiatorname.iscsi")
+    fs.writeFileSync(
+      nameFile,
+      "## stock\nInitiatorName=iqn.1993-08.org.debian:01:random\n",
+    )
+
+    expect(apply(dir)).toEqual(["systemctl restart iscsid"])
+    expect(fs.readFileSync(nameFile, "utf8")).toBe(`InitiatorName=${iqn}\n`)
+
+    // A second run finds the name in place: no write, no restart.
+    fs.rmSync(path.join(dir, "calls.log"))
+    expect(apply(dir)).toEqual([])
+    expect(fs.readFileSync(nameFile, "utf8")).toBe(`InitiatorName=${iqn}\n`)
+  })
+
+  it("loads iscsi_tcp at boot from /etc/modules-load.d", () => {
+    const task = find(
+      "Load the iSCSI TCP kernel module on boot",
+    ) as unknown as {
+      "ansible.builtin.copy": { dest: string; content: string }
+    }
+    expect(task["ansible.builtin.copy"].dest).toMatch(
+      /^\/etc\/modules-load\.d\/.+\.conf$/,
+    )
+    expect(task["ansible.builtin.copy"].content).toBe("iscsi_tcp\n")
+  })
+
+  it("is used by the standalone playbook and by prepare.yml", () => {
+    for (const playbook of ["iscsi.yml", "prepare.yml"]) {
+      expect(fs.readFileSync(path.join(playbooks, playbook), "utf8")).toContain(
+        "../tasks/iscsi-initiator.yml",
+      )
+    }
+  })
+})
+
+describe("verify-iscsi.yml", () => {
+  let server: ChildProcess
+  let port: number
+  let closedPort = 0
+
+  beforeAll(async () => {
+    // One listening port stands in for both TrueNAS ports; a bound-then-closed
+    // port stands in for an unreachable one.
+    server = spawn("python3", [
+      "-c",
+      [
+        "import socket,sys",
+        "a=socket.socket();a.bind(('127.0.0.1',0));a.listen()",
+        "b=socket.socket();b.bind(('127.0.0.1',0));closed=b.getsockname()[1];b.close()",
+        "print(a.getsockname()[1],closed,flush=True)",
+        "sys.stdin.read()",
+      ].join(";"),
+    ])
+    const line: string = await new Promise((resolve) =>
+      server.stdout!.once("data", (d) => resolve(String(d))),
+    )
+    ;[port, closedPort] = line.trim().split(" ").map(Number)
+  })
+
+  afterAll(() => {
+    server.kill()
+  })
+
+  type Options = {
+    tools?: string[]
+    active?: boolean
+    modules?: string
+    name?: string | null
+    apiPort?: () => number
+    vars?: Record<string, string>
+  }
+
+  const verify = (options: Options = {}) => {
+    const dir = scratch()
+    const bin = path.join(dir, "bin")
+    fs.mkdirSync(bin)
+    const tools = options.tools ?? ["iscsiadm", "iscsid"]
+    for (const tool of tools) {
+      fs.writeFileSync(path.join(bin, tool), "#!/bin/sh\nexit 0\n", {
+        mode: 0o755,
+      })
+    }
+    fs.writeFileSync(
+      path.join(bin, "systemctl"),
+      `#!/bin/sh\n[ "$STANDIN_ACTIVE" = 1 ]\n`,
+      { mode: 0o755 },
+    )
+    const modules = path.join(dir, "modules")
+    fs.writeFileSync(
+      modules,
+      options.modules ??
+        "iscsi_tcp 28672 0 - Live 0x0\nlibiscsi 77824 1 iscsi_tcp - Live 0x0\n",
+    )
+    const nameFile = path.join(dir, "initiatorname.iscsi")
+    if (options.name !== null) {
+      fs.writeFileSync(
+        nameFile,
+        `## comment\nInitiatorName=${options.name ?? iqn}\n`,
+      )
+    }
+    const extra: Record<string, string> = {
+      truenasIp: "127.0.0.1",
+      ansible_connection: "local",
+      ansible_become: "false",
+      iscsi_initiator_file: nameFile,
+      proc_modules_file: modules,
+      truenas_iscsi_port: String(port),
+      truenas_api_port: String(options.apiPort ? options.apiPort() : port),
+      connect_timeout: "1",
+      ...options.vars,
+    }
+    const before = fs.readFileSync(nameFile, { flag: "a+" }).toString()
+    const result = spawnSync(
+      "ansible-playbook",
+      [
+        "-i",
+        "localhost,",
+        path.join(playbooks, "verify-iscsi.yml"),
+        ...Object.entries(extra).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          ANSIBLE_NOCOLOR: "1",
+          ANSIBLE_LOCALHOST_WARNING: "false",
+          ANSIBLE_LOCAL_TEMP: path.join(dir, "ansible"),
+          STANDIN_ACTIVE: options.active === false ? "0" : "1",
+        },
+      },
+    )
+    const output = `${result.stdout}${result.stderr}`
+    return {
+      status: result.status,
+      output,
+      nameFileUnchanged:
+        options.name === null || fs.readFileSync(nameFile, "utf8") === before,
+    }
+  }
+
+  it("reports PASS for every item and exits 0 when the node is ready", () => {
+    const run = verify()
+    expect(run.status).toBe(0)
+    expect(run.output.match(/PASS - /g)).toHaveLength(7)
+    expect(run.output).not.toContain("FAIL - ")
+    expect(run.nameFileUnchanged).toBe(true)
+  })
+
+  it.each([
+    [
+      "iscsiadm is missing",
+      { tools: ["iscsid"] },
+      "FAIL - iscsiadm is installed",
+    ],
+    [
+      "iscsid is missing",
+      { tools: ["iscsiadm"] },
+      "FAIL - iscsid is installed",
+    ],
+    ["iscsid is not running", { active: false }, "FAIL - iscsid is running"],
+    [
+      "iscsi_tcp is not loaded",
+      { modules: "libiscsi 77824 0 - Live 0x0\n" },
+      "FAIL - iscsi_tcp kernel module is loaded",
+    ],
+    [
+      "the initiator name differs",
+      { name: "iqn.1993-08.org.debian:01:random" },
+      "FAIL - initiator name is",
+    ],
+    [
+      "the initiator file is missing",
+      { name: null },
+      "FAIL - initiator name is",
+    ],
+    [
+      "TCP 443 is unreachable",
+      { apiPort: () => closedPort },
+      "on 127.0.0.1 is reachable",
+    ],
+  ] as [string, Options, string][])(
+    "fails with one FAIL line when %s",
+    (_name, options, expected) => {
+      const run = verify(options)
+      expect(run.status).not.toBe(0)
+      expect(run.output).toContain(expected)
+      expect(run.output.match(/FAIL - /g)).toHaveLength(1)
+      expect(run.output.match(/PASS - /g)).toHaveLength(6)
+    },
+  )
+
+  it("stops when the TrueNAS address is not passed", () => {
+    const run = verify({ vars: { truenasIp: "" } })
+    expect(run.status).not.toBe(0)
+    expect(run.output).toContain("truenasIp is not set")
+  })
+})
