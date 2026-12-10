@@ -68,7 +68,7 @@ const healthy: Record<string, unknown> = {
 
 type Options = {
   tasksFile?: string
-  mode?: "check" | "upgrade"
+  mode?: "check" | "upgrade" | "postcheck"
   // Ansible tags to run, to reach one task without its neighbours.
   tags?: string
   // Replies used once update.update has been called.
@@ -102,11 +102,20 @@ const runCheck = (
   const log = path.join(dir, "calls.log")
   const write = (name: string, reply: unknown) => {
     const file = path.join(dir, name)
-    // Like the real midclt: a string result prints raw, anything else as JSON.
-    fs.writeFileSync(
-      file,
-      typeof reply === "string" ? `${reply}\n` : JSON.stringify(reply),
-    )
+    // Like the real midclt (seen on the NAS: system.ready prints True): a
+    // string prints raw, a boolean or null prints Python-style, a number as
+    // is, and a list or object as JSON.
+    const printed =
+      typeof reply === "string"
+        ? reply
+        : reply === null
+          ? "None"
+          : typeof reply === "boolean"
+            ? reply
+              ? "True"
+              : "False"
+            : JSON.stringify(reply)
+    fs.writeFileSync(file, `${printed}\n`)
     return file
   }
   const manifest = Object.entries({
@@ -296,7 +305,62 @@ describe("midclt invocations", () => {
   })
 })
 
+describe("reboot readiness test", () => {
+  // Runs the reboot task's test_command, read from run.yml, in a shell with the
+  // stand-in midclt, so a wrong comparison fails here instead of hanging the
+  // reboot wait on the NAS.
+  const readyExit = (reply: unknown, fail = false): number | null => {
+    const text = fs.readFileSync(
+      path.join(__dirname, "..", "tasks", "run.yml"),
+      "utf8",
+    )
+    const match = text.match(/test_command: \|-\n((?: {6}.*\n?)+)/)
+    expect(match).not.toBeNull()
+    const command = (match as RegExpMatchArray)[1]
+      .split("\n")
+      .map((line) => line.replace(/^ {6}/, ""))
+      .join("\n")
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "truenas-ready-"))
+    tmpDirs.push(dir)
+    const printed =
+      typeof reply === "boolean" ? (reply ? "True" : "False") : String(reply)
+    fs.writeFileSync(
+      path.join(dir, "midclt"),
+      fail
+        ? "#!/bin/sh\necho boom >&2\nexit 1\n"
+        : `#!/bin/sh\nprintf '%s\\n' '${printed}'\n`,
+      { mode: 0o755 },
+    )
+    return spawnSync("sh", ["-c", command], {
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
+    }).status
+  }
+
+  it("succeeds on the Python-style True the NAS prints", () => {
+    expect(readyExit(true)).toBe(0)
+  })
+  it("succeeds on lower case true", () => {
+    expect(readyExit("true")).toBe(0)
+  })
+  it("fails on False, false and empty output", () => {
+    expect(readyExit(false)).not.toBe(0)
+    expect(readyExit("false")).not.toBe(0)
+    expect(readyExit("")).not.toBe(0)
+  })
+  it("fails when midclt errors", () => {
+    expect(readyExit("", true)).not.toBe(0)
+  })
+})
+
 describe("midclt output shapes", () => {
+  it("prints null as None and booleans as True and False, like the real tool", () => {
+    const result = runCheck(
+      { "system.ready": true },
+      { tasksFile: "run.yml", mode: "upgrade", tags: "apply" },
+    )
+    expect(result.status).toBe(0)
+  })
+
   it("reads a raw string version", () => {
     expect(runCheck({ "system.version": "TrueNAS-25.10.8" }).status).toBe(0)
   })
@@ -533,6 +597,32 @@ describe("update profile", () => {
     )
     expect(result.status).toBe(0)
     expect(wrote(result.calls)).toEqual([])
+  })
+})
+
+describe("postcheck mode", () => {
+  const upgraded = {
+    "system.version": "TrueNAS-27.0.0",
+    "sharing.smb.query": [{ name: "isos", enabled: true }],
+    "service.query": [{ service: "cifs", state: "RUNNING" }],
+    "boot.environment.query": [{ id: "27.0.0" }],
+  }
+
+  it("runs only the read-only post-checks", () => {
+    const result = runCheck(upgraded, { mode: "postcheck" })
+    expect(result.status).toBe(0)
+    expect(result.output).toContain("Now on TrueNAS-27.0.0")
+    expect(
+      result.calls.some((c) => /update\.|reboot|cronjob|alert/.test(c)),
+    ).toBe(false)
+  })
+
+  it("fails when the host is not on the target", () => {
+    const result = runCheck(
+      { ...upgraded, "system.version": "TrueNAS-25.10.8" },
+      { mode: "postcheck" },
+    )
+    expect(result.status).not.toBe(0)
   })
 })
 

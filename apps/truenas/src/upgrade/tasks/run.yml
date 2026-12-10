@@ -36,6 +36,10 @@
   ansible.builtin.reboot:
     reboot_command: midclt call system.reboot 'HO-356 TrueNAS upgrade'
     boot_time_command: cat /proc/sys/kernel/random/boot_id
-    test_command: test "$(midclt call system.ready)" = true
+    # midclt prints a boolean the Python way (True, False), seen on the NAS, so
+    # compare in lower case. An error or empty output fails the test, which
+    # keeps the module waiting until the middleware really is ready.
+    test_command: |-
+      out=$(midclt call system.ready) && [ "$(printf %s "$out" | tr '[:upper:]' '[:lower:]')" = true ]
     reboot_timeout: "{{ truenas_upgrade_reboot_timeout }}"
   become: true

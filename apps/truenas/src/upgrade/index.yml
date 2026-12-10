@@ -10,6 +10,8 @@
 #   upgrade  - pre-checks, config backup, switching the update profile with
 #              update.update when the target is not offered (only after every
 #              pre-check passed), update.run, reboot, post-checks.
+#   postcheck - run only the post-checks, read-only, against a host that is
+#              already upgraded (for example after an interrupted run).
 #
 # Idempotent: when the host already runs the target version or later, every
 # step is skipped and the play changes nothing.
@@ -47,6 +49,7 @@
   tasks:
     - name: Pre-checks (read-only)
       ansible.builtin.import_tasks: tasks/precheck.yml
+      when: truenas_upgrade_mode != 'postcheck'
       tags: [precheck]
 
     - name: Configuration backup and boot environment record
@@ -66,5 +69,5 @@
 
     - name: Post-checks (read-only)
       ansible.builtin.import_tasks: tasks/postcheck.yml
-      when: truenas_upgrade_mode == 'upgrade'
+      when: truenas_upgrade_mode in ['upgrade', 'postcheck']
       tags: [postcheck]
