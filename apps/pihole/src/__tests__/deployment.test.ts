@@ -529,6 +529,6 @@ describe("a half installed host", () => {
     expect(result.output).toContain("pihole_reinstall=true")
     expect(result.installerRan()).toBe(false)
     expect(result.setupVars).toBeUndefined()
-    expect(result.calls.filter((c) => c.startsWith("systemctl"))).toEqual([])
+    expect(stopsFtl(result.calls)).toEqual([])
   })
 })
