@@ -11,7 +11,7 @@ const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
   const backups = JSON.parse(
-    (await configurationApi.get("backup/config")).value ?? "[]",
+    (await configurationApi.get("backup/config")) ?? "[]",
   )
 
   const secretsPath = path.join(__dirname, "..", ".secrets")

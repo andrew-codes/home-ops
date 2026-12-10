@@ -9,11 +9,9 @@ const run = async (
   const secretsPath = path.join(__dirname, "..", ".secrets")
   await fs.mkdir(secretsPath, { recursive: true })
 
-  const sshKey = (await configurationApi.get("backup/ssh-key/private")).value
-  const sshKeyPublic = (await configurationApi.get("backup/ssh-key/public"))
-    .value
-  const nasKey = (await configurationApi.get("backup/nas/ssh-key/private"))
-    .value
+  const sshKey = await configurationApi.get("backup/ssh-key/private")
+  const sshKeyPublic = await configurationApi.get("backup/ssh-key/public")
+  const nasKey = await configurationApi.get("backup/nas/ssh-key/private")
   if (!sshKey || !sshKeyPublic || !nasKey) {
     throw new Error("SSH key not found")
   }

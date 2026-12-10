@@ -7,10 +7,8 @@ import path from "path"
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
-  const coderDbUsername = (await configurationApi.get("coder/db/username"))
-    .value
-  const coderDbPassword = (await configurationApi.get("coder/db/password"))
-    .value
+  const coderDbUsername = await configurationApi.get("coder/db/username")
+  const coderDbPassword = await configurationApi.get("coder/db/password")
   const env = await configurationApi.get("env")
   const kube = kubectl(env)
 

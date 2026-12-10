@@ -5,6 +5,7 @@ import { kubectl } from "@ha/kubectl"
 import { logger } from "@ha/logger"
 import fs from "fs/promises"
 import path from "path"
+import { requireConfig } from "./config"
 import { nodeHostname } from "./node"
 
 const run = async (
@@ -12,9 +13,12 @@ const run = async (
   context,
   options?: Record<string, string>,
 ): Promise<void> => {
-  const env = await configurationApi.get("env")
-  const ip = (await configurationApi.get("k8s/ip")).value
-  const networkCIDR = (await configurationApi.get("k8s/pod-network-cidr")).value
+  const env = await requireConfig(configurationApi, "env")
+  const ip = await requireConfig(configurationApi, "k8s/ip")
+  const networkCIDR = await requireConfig(
+    configurationApi,
+    "k8s/pod-network-cidr",
+  )
   const hostname = nodeHostname
 
   const secretsPath = path.join(__dirname, "..", "._secrets", env)

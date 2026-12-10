@@ -58,6 +58,14 @@
         "parallel": false,
         "cwd": "{projectRoot}"
       }
+    },
+    "test": {
+      "executor": "nx:run-commands",
+      "outputs": ["{projectRoot}/.test-runs/unit"],
+      "options": {
+        "command": "jest",
+        "cwd": "{projectRoot}"
+      }
     }
   },
   "tags": [],
