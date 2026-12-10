@@ -2,13 +2,73 @@
 
 Two Pi-hole v6 instances serve the household's DNS: Pi-hole 1 (`pihole/ip`) is an LXC on Proxmox (`pve-next`) and
 Pi-hole 2 (`pihole2/ip`) is a container on the TrueNAS NAS, so losing `pve-next` does not take all DNS down. Provisioning Pi-hole 2 is
-`nx run pihole:provision-pihole2` (`pihole:provision` is [not safe to run yet](#pi-hole-1-terraform-piholeprovision)), configuration `nx run pihole:deploy`, DNS records `nx run pihole:dns-records`.
+`nx run pihole:provision-pihole2` (`pihole:provision` is [not safe to run yet](#pi-hole-1-terraform-piholeprovision)), configuration [`nx run pihole:deploy`](#deploy-nx-run-piholedeploy), DNS records `nx run pihole:dns-records`.
 
 The Tailscale exit node LXC (`apps/tailscale`, 10.2.0.170, CT 20170 on node `pve-next`) resolves through both Pi-holes, so the phone
 keeps DNS when one Pi-hole is down: tailscaled forwards exit node clients' DNS through the LXC's OS resolver. A freshly
 provisioned exit node gets both resolvers from the `nameserver` variable, which `nx run tailscale:provision` builds from
 `pihole/ip` and `pihole2/ip`. Provision only creates a new container, so it cannot change the existing one. Change the
 existing exit node in place, with the commands in [apps/tailscale/README.md](../tailscale/README.md#changing-the-resolvers-of-the-existing-exit-node).
+
+## Deploy (`nx run pihole:deploy`)
+
+`nx run pihole:deploy` runs [`src/deployment/index.yml`](src/deployment/index.yml) on both Pi-holes (`pihole/ip`, `pihole2/ip`), then `pihole:deploy-observability`. The play is safe to run against a live Pi-hole, because the household's DNS is the Pi-hole. It first looks at each host (pre-flight) and prints what it found:
+
+| The host has                                                                           | The play                                                                                                                                                                |
+| -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Both the `pihole` and `pihole-FTL` commands (a working Pi-hole, even with FTL stopped) | **Never** runs `basic-install.sh` and never writes `/etc/pihole/setupVars.conf`. Starts and enables `pihole-FTL` if it is not, then applies the settings below.         |
+| Neither command and no `/etc/pihole/pihole.toml` (a fresh host)                        | Writes `setupVars.conf`, runs the installer (`--unattended`, then `--reconfigure`), then applies the settings below. A `setupVars.conf` left by an old run is replaced. |
+| One of the two commands, or `pihole.toml` without the commands (half installed)        | Stops with a message and changes nothing. Fix the host by hand, or run the [reinstall](#reinstall).                                                                     |
+
+It reads each setting first and writes only what differs, so a second run on a working host changes almost nothing:
+
+- The web password (`pihole setpassword`, from `pihole/password`; `no_log`, and passed in the environment, not on the command line).
+- The FTL settings `misc.etc_dnsmasq_d=true`, `dns.domain=''`, `ntp.sync.active=false`, each set only when `pihole-FTL --config <key>` says it differs. **A changed DNS setting makes FTL restart its resolver in process**, for about a second; a host that already has the settings is not touched.
+- The four block lists, added with `INSERT OR IGNORE`. **Gravity (`pihole -g`) runs only on a fresh install or when a list was added.** It builds the new lists beside the old ones and swaps them in with a reload, so DNS keeps answering. Pi-hole's own weekly cron job updates the lists otherwise.
+- `pihole reloaddns` reloads the lists and flushes the cache without stopping the resolver. It runs only when the run changed something.
+- OS packages: `apt update` and the five packages the play needs always; a full `apt upgrade` only on a fresh host (or `-e pihole_upgrade_os_packages=true`), because a full upgrade on a live DNS host can pull a kernel.
+
+**The play never stops, disables or restarts `pihole-FTL`.** (The old play stopped and disabled it first, on every host, and a failed run left it that way: stopped across container restarts until someone enabled it by hand.) It makes `pihole-FTL` enabled and running as its first step on a host that has Pi-hole, so a host left stopped by an earlier failed run gets its DNS back at once, and again as its last step.
+
+**If a step fails on a host that already had Pi-hole,** the play's rescue enables and starts `pihole-FTL`, checks the DNS port answers, and then fails with a message that says which step failed and whether `pihole-FTL` is running (`pihole-FTL was left enabled and running, and port 53 answers`). On a fresh host there was no DNS to protect, and the message says so.
+
+### Installing on Debian 13 (trixie)
+
+Pi-hole 2 is a Debian 13 container. The installer the play pins (`pihole_installer_version`, `v6.0.4`) asks `versions.pi-hole.net` which releases are supported, and the answer today is `Debian=11,12` (`dig +short TXT versions.pi-hole.net @ns1.pi-hole.net`). It stops with `Unsupported OS detected: Debian 13` and suggests `PIHOLE_SKIP_OS_CHECK=true`. Pi-hole's own [prerequisites](https://docs.pi-hole.net/main/prerequisites/#supported-operating-systems) say only that Debian is supported and that "Pi-hole only supports actively maintained versions". Debian 13 is the current stable release, but **v6.0.4 does not list it, so Pi-hole may not officially support it**. What Pi-hole's own source shows:
+
+- Pi-hole removed the OS check from `basic-install.sh` in v6.1 (commit `40da3a40`, "Remove os_check from install script").
+- Its CI tests Debian 13 since v6.2 (commit `ea274073`, `test/_debian_13.Dockerfile`; v6.6 is the latest release).
+- The installer pinned here fetches the latest Pi-hole core and FTL itself, so the pin only picks `basic-install.sh`.
+
+So the play passes `PIHOLE_SKIP_OS_CHECK=true` to the installer only when **all** of these hold: `pihole_skip_os_check` is true (`scripts/deploy.ts` sets it), the host is fresh (or a reinstall was asked for), and `/etc/os-release` says Debian 13. Without the variable, the pre-flight stops a fresh Debian 13 host with a message that names it, before anything is written. Any other OS keeps the installer's own check. Nothing changes on a host that already has Pi-hole.
+
+**Recommendation: keep the `trixie` image and the skip.** The container exists and the installer's dependency step already succeeded on it (the captain's run); the check is the only thing in the way, and it is stale rather than a known incompatibility, because Pi-hole tests Debian 13. Bookworm is the alternative that needs no skip, because it is on the installer's supported list. To use it: delete the trixie container by hand (the container play never changes or deletes an existing container), then run the container play with `-e container_image_name=debian:bookworm:amd64:default` (see the [dry run command](#runbook), which takes the same `-e`) and `pihole_skip_os_check` stays unused. Move the pin to `v6.1` or later (`pihole_installer_version`) to drop the check without the skip; that has not been tried on a host.
+
+### Reinstall
+
+Reinstalling a live Pi-hole can fail and leave the host without DNS, so it is a manual decision for one host, and `deploy.ts` never asks for it. From the captain's machine:
+
+```bash
+ansible-playbook --inventory "<pihole ip>," -e pihole_reinstall=true -e pihole_skip_os_check=true \
+  -e @<a vars file with pihole_password, deleted afterwards> \
+  apps/pihole/src/deployment/index.yml
+```
+
+The current `setupVars.conf` is saved first as `setupVars.conf.<id>.<date>~`. If the installer fails, the rescue still leaves `pihole-FTL` running. Use it for a half installed host.
+
+### Variables
+
+| Variable                     | Default                         | Meaning                                                                                                    |
+| ---------------------------- | ------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `pihole_password`            | required (`pihole/password`)    | The web password.                                                                                          |
+| `pihole_reinstall`           | `false`                         | Run the installer on a host that already has Pi-hole (or is half installed). Never set by `deploy.ts`.     |
+| `pihole_skip_os_check`       | `false` (`deploy.ts` sets true) | Allows `PIHOLE_SKIP_OS_CHECK=true`, only for a fresh install on Debian 13.                                 |
+| `pihole_upgrade_os_packages` | `false`                         | Full `apt upgrade` on a host that already has Pi-hole. A fresh host is always upgraded.                    |
+| `pihole_installer_version`   | `v6.0.4`                        | The `pi-hole/pi-hole` tag that provides `basic-install.sh`. The installer fetches the latest core and FTL. |
+
+### Recovering a host a failed run left without DNS
+
+Run `nx run pihole:deploy` again: on a host with the `pihole` and `pihole-FTL` commands its first step enables and starts `pihole-FTL`. By hand, on the host: `systemctl enable --now pihole-FTL`, then `dig @127.0.0.1 example.com`. A `setupVars.conf` that a failed run of the old play rewrote is harmless once `pihole.toml` exists, and the play leaves it alone.
 
 ## Pi-hole 2 on TrueNAS
 
@@ -39,13 +99,13 @@ The container lives on the `fast` pool (`container_pool` in the play), in the da
 
 ### Settings
 
-| Setting                                                                                                           | Where                                                   | Meaning                                                                                                                                                                                                                                                                                                                             |
-| ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `truenas/ip`, `truenas/username`                                                                                  | 1Password, the same as `apps/truenas`                   | The NAS and the user the play connects as. The user needs `sudo`, because writing the guest files needs root on the host.                                                                                                                                                                                                           |
-| `pihole2/nic`                                                                                                     | 1Password, **required**, no default                     | The NAS bridge or interface the container attaches to. It must be on the same layer 2 network (and VLAN) as `pihole2/ip`. The play fails and lists what the NAS offers when it is empty or unknown.                                                                                                                                 |
-| `pihole2/ip`                                                                                                      | 1Password                                               | The container's address. Same value as the old container.                                                                                                                                                                                                                                                                           |
-| `unifi/ip`                                                                                                        | 1Password                                               | The gateway, as for Pi-hole 1.                                                                                                                                                                                                                                                                                                      |
-| `container_pool`, `container_image_name`, `container_image_version`, `container_memory_mib`, `container_disk_gib` | [`index.yml`](../truenas/src/containers/index.yml) vars | `fast`, `debian:trixie:amd64:default`, `auto`, `4096`, `10`. The registry names an image `release:arch:variant` and versions it by build timestamp (for example `20261210_05:24`); `auto` takes the newest, or set a timestamp to pin one. The play fails and lists the Debian images the registry has when the image is not there. |
+| Setting                                                                                                           | Where                                                   | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `truenas/ip`, `truenas/username`                                                                                  | 1Password, the same as `apps/truenas`                   | The NAS and the user the play connects as. The user needs `sudo`, because writing the guest files needs root on the host.                                                                                                                                                                                                                                                                                                                |
+| `pihole2/nic`                                                                                                     | 1Password, **required**, no default                     | The NAS bridge or interface the container attaches to. It must be on the same layer 2 network (and VLAN) as `pihole2/ip`. The play fails and lists what the NAS offers when it is empty or unknown.                                                                                                                                                                                                                                      |
+| `pihole2/ip`                                                                                                      | 1Password                                               | The container's address. Same value as the old container.                                                                                                                                                                                                                                                                                                                                                                                |
+| `unifi/ip`                                                                                                        | 1Password                                               | The gateway, as for Pi-hole 1.                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `container_pool`, `container_image_name`, `container_image_version`, `container_memory_mib`, `container_disk_gib` | [`index.yml`](../truenas/src/containers/index.yml) vars | `fast`, `debian:trixie:amd64:default` (or `debian:bookworm:amd64:default`, see [Installing on Debian 13](#installing-on-debian-13-trixie)), `auto`, `4096`, `10`. The registry names an image `release:arch:variant` and versions it by build timestamp (for example `20261210_05:24`); `auto` takes the newest, or set a timestamp to pin one. The play fails and lists the Debian images the registry has when the image is not there. |
 
 The old container had 3 cores and 1 GiB swap. The 27.0 API has no core count (only `cpuset`, which pins to named CPUs) and no
 swap setting, so the container is not limited on either. Pi-hole needs neither.
@@ -67,7 +127,7 @@ Do this from the captain's machine, not an agent session. Everything below write
 1. **Set `pihole2/nic`** in 1Password (see above), and check the NAS runs 27.0 (`nx run truenas:upgrade-check`).
 2. **Stop the old Pi-hole 2 on Proxmox and stop it autostarting**, so the address is free: `pct stop <vmid>` on `pve-next` (the vmid is `pihole2/ip` without its first octet, dots removed), or Stop in the web interface. Do not destroy it. Then run `pct set <vmid> --onboot 0` on `pve-next`. Without this, the old container autostarts when `pve-next` reboots (or if anyone starts it), and it would share `pihole2/ip` with the NAS container: a duplicate address that takes out half of DNS. Pi-hole 1 now answers all DNS alone. The alerts are per Pi-hole, so `PiholeDnsNotAnswering` and `PiholeHostDown` for `pihole-2` fire (critical) once it has been down for 2 and 3 minutes; silence them in Alertmanager first, or expect them until step 4 finishes.
 3. **Dry run (optional, read-only):** `ansible-playbook --check -i "<truenas/ip>," -e ansible_user=<user> -e container_name=pihole2 -e container_ip=<pihole2/ip> -e container_gateway=<unifi/ip> -e '{"container_ssh_keys":["<a public key>"]}' -e container_nic_attach=<nic> apps/truenas/src/containers/index.yml`.
-4. **Provision and deploy:** `OP_VAULT=<vault> nx run pihole:provision-pihole2`. It creates the container, waits for SSH, and runs the full deploy on both Pi-holes. Do not use `pihole:provision` for this, see below. To deploy again without provisioning: `nx run pihole:deploy`.
+4. **Provision and deploy:** `OP_VAULT=<vault> nx run pihole:provision-pihole2`. It creates the container, waits for SSH, and runs the [deploy](#deploy-nx-run-piholedeploy) on both Pi-holes: it installs Pi-hole on the fresh Pi-hole 2 and leaves the working Pi-hole 1 as it is (no installer, no `setupVars.conf`, `pihole-FTL` kept running). Do not use `pihole:provision` for this, see below. To deploy again without provisioning: `nx run pihole:deploy`. Before the first run, check Pi-hole 1 answers (`dig @<pihole/ip> example.com`).
 5. **Verify DNS from a client** (replace `<pihole2/ip>`):
    ```bash
    dig @<pihole2/ip> example.com +short       # answers
@@ -108,6 +168,8 @@ Not confirmed on the host, so check these on the first run:
 - The container's dataset is internal (for example `fast/.truenas_containers/containers/pihole2`, mounted at `/mnt/.truenas_containers/fast/containers/pihole2`), and `pool.dataset.query` returns nothing for it on 27.0.0 (confirmed on the real NAS). The play takes the dataset name from `container.query`, reads `refquota` and `mountpoint` with `zfs get -H -p`, and sets the cap with `zfs set refquota=<bytes>` (only when it differs), both through sudo. It does not call `pool.dataset.update` on the internal dataset. The guest root is directly at the mount point (confirmed on the real NAS, no `rootfs/` subdirectory, files owned by `root:root`); the play still also accepts a `rootfs/` subdirectory.
 - That `ansible_virtualization_type` is `lxc` in the guest, which the OS-log forwarding in `apps/pve` uses to switch off the `imklog` module. If not, `imklog` logs a permission error on start; it does not stop anything.
 - Whether `PIHOLE_INTERFACE` is `eth0` in the guest. The deploy now uses the guest's default interface.
+
+Not confirmed for the deploy play, because nothing has run on the Pi-holes (the stand-in tests use the commands' documented behaviour): that `pihole-FTL --config <key>` prints the bare value the play compares against (when it prints it differently the play sets the value again, which restarts FTL's resolver once, but it does not fail), that `/usr/local/bin` is on the `PATH` of the SSH session (the play adds it), and that the v6.0.4 installer finishes on Debian 13 after the OS check is skipped (its dependency step did, in the captain's run).
 
 **Manual fallback** when the host cannot seed the guest: in the NAS web interface open Containers, Pi-hole 2, Shell, and give the guest the address `pihole2/ip`, the gateway, and `/root/.ssh/authorized_keys` with the public keys of `proxmox/ssh-key/public`, `dev/ssh-key/public` and `home-assistant/ssh-key-public`; enable `ssh`; then run `nx run pihole:deploy`. When only the packages are the problem, install them by hand in the same shell: `apt-get update && apt-get install -y openssh-server python3 sudo ca-certificates iproute2` (the container needs working DNS first), then `systemctl enable --now ssh`. Run the play with `-e container_seed_guest=false` so it only creates the container and NIC.
 
@@ -174,5 +236,5 @@ Pi-hole web password, which the exporter holds only in its pod environment.
 
 ### Tests
 
-`nx test pihole` runs Jest for the DNS records and, through `scripts/test-rules.sh`, the `vmalert-tool` tests for the alert
+`nx test pihole` runs Jest for the DNS records, the deploy play (`src/__tests__/deployment.test.ts` runs the real `src/deployment/index.yml` against stand-in `pihole`, `pihole-FTL`, `systemctl`, `sqlite3` and installer commands: the installer is not run and `setupVars.conf` is not written on a host that has Pi-hole, `pihole-FTL` is left running when a step fails, a fresh Debian 13 host needs the skip variable; needs `ansible-playbook`) and, through `scripts/test-rules.sh`, the `vmalert-tool` tests for the alert
 rules in `tests/pihole-rules.test.yaml` (needs Docker). `nx lint pihole` checks every playbook's syntax.
