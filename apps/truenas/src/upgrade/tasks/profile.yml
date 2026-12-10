@@ -22,7 +22,7 @@
       until: >-
         truenas_upgrade_available_raw.rc == 0
         and (truenas_upgrade_available_raw.stdout | from_json
-             | map(attribute='version.version') | select('search', truenas_upgrade_target_version | regex_escape)
+             | selectattr('version.version', 'equalto', truenas_upgrade_target_version)
              | list | length > 0)
       retries: "{{ truenas_upgrade_catalog_retries }}"
       delay: "{{ truenas_upgrade_catalog_delay }}"
@@ -32,7 +32,7 @@
         that:
           - truenas_upgrade_available_raw.rc == 0
           - truenas_upgrade_available_raw.stdout | from_json
-            | map(attribute='version.version') | select('search', truenas_upgrade_target_version | regex_escape)
+            | selectattr('version.version', 'equalto', truenas_upgrade_target_version)
             | list | length > 0
         fail_msg: >-
           The NAS is on the {{ truenas_upgrade_update_profile }} update profile
@@ -45,5 +45,4 @@
       ansible.builtin.set_fact:
         truenas_upgrade_offered: >-
           {{ (truenas_upgrade_available_raw.stdout | from_json)
-             | map(attribute='version.version') | select('search', truenas_upgrade_target_version | regex_escape)
-             | list }}
+             | selectattr('version.version', 'equalto', truenas_upgrade_target_version) | list }}

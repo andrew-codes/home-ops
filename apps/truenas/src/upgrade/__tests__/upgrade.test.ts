@@ -18,14 +18,39 @@ const pool = (name: string, overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 })
 
+// An update.available_versions entry in the shape the real middleware returns
+// (seen on the NAS): the train beside a nested version object.
+const offer = (train: string, version: string) => ({
+  train,
+  version: {
+    version,
+    manifest: { filename: `TrueNAS-${version}.update`, version, train },
+    release_notes: null,
+    release_notes_url: null,
+  },
+})
+const offered27 = [
+  offer("TrueNAS-27-RC", "27.0.0-RC.1"),
+  offer("TrueNAS-26-BETA", "26.0.0-BETA.1"),
+  offer("TrueNAS-26-BETA", "26.0.0-BETA.3"),
+  offer("TrueNAS-27", "27.0.0"),
+]
+const generalOnly = [offer("TrueNAS-25.10", "25.10.8")]
+
 // A healthy 25.10.8 host that is offered 27.0.0. Each test overrides one reply.
 const healthy: Record<string, unknown> = {
   "system.version": "TrueNAS-25.10.8",
   "update.config": { id: 1, autocheck: true, profile: "EARLY_ADOPTER" },
-  "update.status": { code: "NORMAL", status: {} },
-  "update.available_versions": [
-    { train: "TrueNAS-27.0", version: { version: "27.0.0" } },
-  ],
+  "update.status": {
+    code: "NORMAL",
+    status: {
+      current_version: { train: "TrueNAS-SCALE-Goldeye", profile: "GENERAL" },
+      new_version: offered27[3].version,
+    },
+    error: null,
+    update_download_progress: null,
+  },
+  "update.available_versions": offered27,
   "pool.query": [pool("fast"), pool("tank")],
   "boot.get_state": { status: "ONLINE", healthy: true },
   "core.get_jobs": [],
@@ -141,6 +166,19 @@ if method not in manifest:
     sys.stderr.write("unexpected midclt call: %s\\n" % method)
     sys.exit(1)
 entry = manifest[method]
+if method == "update.run":
+    # Like the real middleware: train and version both set, and a pair that
+    # update.available_versions actually offers.
+    opts = json.loads(params[0]) if params else {}
+    if (opts.get("train") is None) != (opts.get("version") is None):
+        sys.stderr.write("[EFAULT] \`train\` and \`version\` must either both be \`null\` or both be non-\`null\`\\n")
+        sys.exit(1)
+    offered = json.load(open(manifest["update.available_versions"]["file"]))
+    if opts.get("version") is not None and not any(
+        o["train"] == opts["train"] and o["version"]["version"] == opts["version"] for o in offered
+    ):
+        sys.stderr.write("[EFAULT] %s is not offered on train %s\\n" % (opts["version"], opts["train"]))
+        sys.exit(1)
 if method == "update.update":
     open(os.path.join(d, "switched"), "w").close()
 use = entry["after"] if entry["after"] and os.path.exists(os.path.join(d, "switched")) else entry["file"]
@@ -163,7 +201,7 @@ sys.stdout.write(open(use).read())
   vars:
     truenas_upgrade_target_version: "27.0.0"
     truenas_upgrade_min_source_version: "25.10.8"
-    truenas_upgrade_offered: ["27.0.0"]
+    truenas_upgrade_offered: ${JSON.stringify(offered27.filter((o) => o.version.version === "27.0.0"))}
     truenas_upgrade_update_profile: EARLY_ADOPTER
     truenas_upgrade_catalog_retries: 3
     truenas_upgrade_catalog_delay: 0
@@ -221,8 +259,40 @@ describe("midclt invocations", () => {
     )
     expect(result.status).toBe(0)
     expect(result.argv).toEqual([
-      'call --job --job-print description update.run {"version": "27.0.0", "reboot": false}',
+      'call --job --job-print description update.run {"train": "TrueNAS-27", "version": "27.0.0", "reboot": false}',
     ])
+  })
+
+  const full = { mode: "upgrade", tags: "precheck,apply" } as const
+
+  it("derives the train from the exactly matching offered entry", () => {
+    const result = runCheck(
+      {
+        "update.available_versions": [
+          offer("TrueNAS-27-RC", "27.0.0-RC.1"),
+          offer("TrueNAS-27-moved", "27.0.0"),
+        ],
+      },
+      full,
+    )
+    expect(result.status).toBe(0)
+    expect(result.argv.filter((a) => a.includes("update.run"))).toEqual([
+      'call --job --job-print description update.run {"train": "TrueNAS-27-moved", "version": "27.0.0", "reboot": false}',
+    ])
+  })
+
+  it("never matches an RC or BETA of the target", () => {
+    const result = runCheck(
+      {
+        "update.available_versions": [
+          offer("TrueNAS-27-RC", "27.0.0-RC.1"),
+          offer("TrueNAS-26-BETA", "26.0.0-BETA.3"),
+        ],
+      },
+      full,
+    )
+    expect(result.status).not.toBe(0)
+    expect(result.calls.some((c) => /^update\.run/.test(c))).toBe(false)
   })
 })
 
@@ -263,9 +333,7 @@ describe("upgrade pre-checks", () => {
 
   it("fails when the update service does not offer the target", () => {
     const result = runCheck({
-      "update.available_versions": [
-        { train: "TrueNAS-25.10", version: { version: "25.10.8" } },
-      ],
+      "update.available_versions": [offer("TrueNAS-25.10", "25.10.8")],
     })
     expect(result.status).not.toBe(0)
     expect(result.output).toContain("offers")
@@ -362,10 +430,6 @@ describe("upgrade pre-checks", () => {
 
 describe("update profile", () => {
   const general = { id: 1, autocheck: true, profile: "GENERAL" }
-  const generalOnly = [
-    { train: "TrueNAS-25.10", version: { version: "25.10.8" } },
-  ]
-  const offered27 = [{ train: "TrueNAS-27.0", version: { version: "27.0.0" } }]
   // The real host output from the first dry run.
   const onGeneral = {
     "update.config": general,

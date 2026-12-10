@@ -5,6 +5,20 @@
 # which argparse reads as -j -o -b. --job-print description writes progress
 # lines to stderr, so stdout stays the job result. The reboot is separate, so
 # it can be waited on and checked.
+# update.run needs the train and the version together (the middleware rejects
+# one without the other). Both come from the one available_versions entry that
+# matches the target exactly, so the train is never hard-coded.
+- name: The target release is offered by exactly one train
+  ansible.builtin.assert:
+    that: truenas_upgrade_offered | length == 1
+    fail_msg: >-
+      update.available_versions has {{ truenas_upgrade_offered | length }}
+      entries whose version is exactly {{ truenas_upgrade_target_version }}
+      (an RC, a BETA or a prefix does not count), so update.run has no single
+      train and version to call. Offered: {{ truenas_upgrade_offered }}.
+    quiet: true
+  tags: [apply]
+
 - name: Download and apply the update
   ansible.builtin.command:
     argv:
@@ -14,7 +28,7 @@
       - --job-print
       - description
       - update.run
-      - '{{ {"version": truenas_upgrade_offered | first, "reboot": false} | to_json }}'
+      - '{{ {"train": (truenas_upgrade_offered | first).train, "version": (truenas_upgrade_offered | first).version.version, "reboot": false} | to_json }}'
   changed_when: true
   tags: [apply]
 
