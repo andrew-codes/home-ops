@@ -23,14 +23,14 @@ existing exit node in place, with the commands in [apps/tailscale/README.md](../
 It reads each setting first and writes only what differs, so a second run on a working host changes almost nothing:
 
 - The web password (`pihole setpassword`, from `pihole/password`; `no_log`, and passed in the environment, not on the command line).
-- The FTL settings `misc.etc_dnsmasq_d=true`, `dns.domain=''`, `ntp.sync.active=false`, each set only when `pihole-FTL --config <key>` says it differs. **A changed DNS setting makes FTL restart its resolver in process**, for about a second; a host that already has the settings is not touched.
+- The FTL settings `misc.etc_dnsmasq_d=true` and `ntp.sync.active=false`, each set only when `pihole-FTL --config <key>` says it differs. The DNS domain (`dns.domain.name`; `dns.domain` itself is a table that `pihole-FTL --config` cannot set) is left as the host has it, `lan` by default, unless `pihole_dns_domain` is given. **A changed DNS setting makes FTL restart its resolver in process**, for about a second; a host that already has the settings is not touched.
 - The four block lists, added with `INSERT OR IGNORE`. **Gravity (`pihole -g`) runs only on a fresh install or when a list was added.** It builds the new lists beside the old ones and swaps them in with a reload, so DNS keeps answering. Pi-hole's own weekly cron job updates the lists otherwise.
 - `pihole reloaddns` reloads the lists and flushes the cache without stopping the resolver. It runs only when the run changed something.
 - OS packages: `apt update` and the five packages the play needs always; a full `apt upgrade` only on a fresh host (or `-e pihole_upgrade_os_packages=true`), because a full upgrade on a live DNS host can pull a kernel.
 
 **The play never stops, disables or restarts `pihole-FTL`.** (The old play stopped and disabled it first, on every host, and a failed run left it that way: stopped across container restarts until someone enabled it by hand.) It makes `pihole-FTL` enabled and running as its first step on a host that has Pi-hole, so a host left stopped by an earlier failed run gets its DNS back at once, and again as its last step.
 
-**If a step fails on a host that already had Pi-hole,** the play's rescue enables and starts `pihole-FTL`, checks the DNS port answers, and then fails with a message that says which step failed and whether `pihole-FTL` is running (`pihole-FTL was left enabled and running, and port 53 answers`). On a fresh host there was no DNS to protect, and the message says so.
+**If a step fails on a host that already had Pi-hole,** the play's rescue enables and starts `pihole-FTL`, checks the DNS port answers, and then fails with a message that says which step failed (for a step that loops, which setting and what its command printed on stderr) and whether `pihole-FTL` is running (`pihole-FTL was left enabled and running, and port 53 answers`). On a fresh host there was no DNS to protect, and the message says so.
 
 ### Installing on Debian 13 (trixie)
 
@@ -58,13 +58,14 @@ The current `setupVars.conf` is saved first as `setupVars.conf.<id>.<date>~`. If
 
 ### Variables
 
-| Variable                     | Default                         | Meaning                                                                                                    |
-| ---------------------------- | ------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `pihole_password`            | required (`pihole/password`)    | The web password.                                                                                          |
-| `pihole_reinstall`           | `false`                         | Run the installer on a host that already has Pi-hole (or is half installed). Never set by `deploy.ts`.     |
-| `pihole_skip_os_check`       | `false` (`deploy.ts` sets true) | Allows `PIHOLE_SKIP_OS_CHECK=true`, only for a fresh install on Debian 13.                                 |
-| `pihole_upgrade_os_packages` | `false`                         | Full `apt upgrade` on a host that already has Pi-hole. A fresh host is always upgraded.                    |
-| `pihole_installer_version`   | `v6.0.4`                        | The `pi-hole/pi-hole` tag that provides `basic-install.sh`. The installer fetches the latest core and FTL. |
+| Variable                     | Default                             | Meaning                                                                                                        |
+| ---------------------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `pihole_password`            | required (`pihole/password`)        | The web password.                                                                                              |
+| `pihole_reinstall`           | `false`                             | Run the installer on a host that already has Pi-hole (or is half installed). Never set by `deploy.ts`.         |
+| `pihole_skip_os_check`       | `false` (`deploy.ts` sets true)     | Allows `PIHOLE_SKIP_OS_CHECK=true`, only for a fresh install on Debian 13.                                     |
+| `pihole_upgrade_os_packages` | `false`                             | Full `apt upgrade` on a host that already has Pi-hole. A fresh host is always upgraded.                        |
+| `pihole_dns_domain`          | not set (the host keeps its domain) | The value of `dns.domain.name`, applied when it differs. `''` means no local domain. Never set by `deploy.ts`. |
+| `pihole_installer_version`   | `v6.0.4`                            | The `pi-hole/pi-hole` tag that provides `basic-install.sh`. The installer fetches the latest core and FTL.     |
 
 ### Recovering a host a failed run left without DNS
 
@@ -169,7 +170,7 @@ Not confirmed on the host, so check these on the first run:
 - That `ansible_virtualization_type` is `lxc` in the guest, which the OS-log forwarding in `apps/pve` uses to switch off the `imklog` module. If not, `imklog` logs a permission error on start; it does not stop anything.
 - Whether `PIHOLE_INTERFACE` is `eth0` in the guest. The deploy now uses the guest's default interface.
 
-Not confirmed for the deploy play, because nothing has run on the Pi-holes (the stand-in tests use the commands' documented behaviour): that `pihole-FTL --config <key>` prints the bare value the play compares against (when it prints it differently the play sets the value again, which restarts FTL's resolver once, but it does not fail), that `/usr/local/bin` is on the `PATH` of the SSH session (the play adds it), and that the v6.0.4 installer finishes on Debian 13 after the OS check is skipped (its dependency step did, in the captain's run).
+Not confirmed for the deploy play, because nothing has run on the Pi-holes (the stand-in tests use the commands' documented behaviour): that `pihole-FTL --config <key>` prints the bare value of a leaf key the play compares against (the play also accepts a `key = value` line, as FTL prints for a table; any other form makes the play set the value again, which restarts FTL's resolver once, but it does not fail), that `/usr/local/bin` is on the `PATH` of the SSH session (the play adds it), and that the v6.0.4 installer finishes on Debian 13 after the OS check is skipped (its dependency step did, in the captain's run).
 
 **Manual fallback** when the host cannot seed the guest: in the NAS web interface open Containers, Pi-hole 2, Shell, and give the guest the address `pihole2/ip`, the gateway, and `/root/.ssh/authorized_keys` with the public keys of `proxmox/ssh-key/public`, `dev/ssh-key/public` and `home-assistant/ssh-key-public`; enable `ssh`; then run `nx run pihole:deploy`. When only the packages are the problem, install them by hand in the same shell: `apt-get update && apt-get install -y openssh-server python3 sudo ca-certificates iproute2` (the container needs working DNS first), then `systemctl enable --now ssh`. Run the play with `-e container_seed_guest=false` so it only creates the container and NIC.
 

@@ -26,6 +26,10 @@ type Options = {
   newBlocklists?: boolean
   // FTL settings the host already has
   ftlSettings?: Record<string, string>
+  // pihole-FTL prints "key = value" lines instead of the bare value
+  ftlPrintsPairs?: boolean
+  // an FTL setting whose write pihole-FTL rejects, like an invalid value
+  ftlRejects?: string
   // extra vars of the caller
   vars?: Record<string, unknown>
 }
@@ -80,18 +84,27 @@ esac
 exit 0
 `,
   )
-  // pihole-FTL --config <key> [value]: reads and writes a settings file.
+  // pihole-FTL --config <key> [value]: reads and writes a settings file. Like
+  // the real one it only sets leaf keys: Pi-hole v6 has dns.domain.name, and
+  // dns.domain is the table that holds it. Reading a table prints one
+  // "key = value" line per setting in it; setting one fails.
   write(
     path.join(commands, "pihole-FTL"),
     `echo "pihole-FTL $*" >> '${log}'
 [ "$1" = --config ] || exit 0
 key=$2
 if [ $# -ge 3 ]; then
+  grep -q "^$key=" '${state}/settings' || { echo "Unknown config option: $key" >&2; exit 2; }
+  ${options.ftlRejects ? `[ "$key" != '${options.ftlRejects}' ] || { echo "Invalid value for $key: $3" >&2; exit 3; }` : ":"}
   grep -v "^$key=" '${state}/settings' > '${state}/settings.new'
   echo "$key=$3" >> '${state}/settings.new'
   mv '${state}/settings.new' '${state}/settings'
+elif grep -q "^$key=" '${state}/settings'; then
+  ${options.ftlPrintsPairs ? `echo "$key = $(grep "^$key=" '${state}/settings' | cut -d= -f2-)"` : `grep "^$key=" '${state}/settings' | cut -d= -f2-`}
+elif grep -q "^$key\\." '${state}/settings'; then
+  grep "^$key\\." '${state}/settings' | sed 's/=/ = /'
 else
-  grep "^$key=" '${state}/settings' | cut -d= -f2-
+  echo "Unknown config option: $key" >&2; exit 2
 fi
 `,
   )
@@ -99,7 +112,7 @@ fi
     path.join(state, "settings"),
     Object.entries({
       "misc.etc_dnsmasq_d": "false",
-      "dns.domain": "lan",
+      "dns.domain.name": "lan",
       "ntp.sync.active": "true",
       ...options.ftlSettings,
     })
@@ -316,9 +329,54 @@ describe("a host that already has a working Pi-hole", () => {
       host: "installed",
       ftlSettings: {
         "misc.etc_dnsmasq_d": "true",
-        "dns.domain": "",
+        "dns.domain.name": "",
         "ntp.sync.active": "false",
       },
+      vars: { pihole_dns_domain: "" },
+    })
+
+    expect(result.status).toBe(0)
+    expect(
+      result.calls.filter((c) => /pihole-FTL --config \S+ /.test(c)),
+    ).toEqual([])
+  })
+
+  it("leaves the host's DNS domain alone unless pihole_dns_domain is given", () => {
+    const result = runPlay({ host: "installed" })
+
+    expect(result.status).toBe(0)
+    expect(result.calls.some((c) => c.includes("dns.domain"))).toBe(false)
+    expect(result.calls).toContain("pihole-FTL --config ntp.sync.active false")
+  })
+
+  it("sets the DNS domain, even to nothing, when pihole_dns_domain is given", () => {
+    const empty = runPlay({
+      host: "installed",
+      vars: { pihole_dns_domain: "" },
+    })
+    expect(empty.status).toBe(0)
+    expect(empty.calls).toContain("pihole-FTL --config dns.domain.name ")
+
+    const named = runPlay({
+      host: "installed",
+      vars: { pihole_dns_domain: "home.arpa" },
+    })
+    expect(named.status).toBe(0)
+    expect(named.calls).toContain(
+      "pihole-FTL --config dns.domain.name home.arpa",
+    )
+  })
+
+  it("reads the value out of a key = value line", () => {
+    const result = runPlay({
+      host: "installed",
+      ftlPrintsPairs: true,
+      ftlSettings: {
+        "misc.etc_dnsmasq_d": "true",
+        "dns.domain.name": "",
+        "ntp.sync.active": "false",
+      },
+      vars: { pihole_dns_domain: "" },
     })
 
     expect(result.status).toBe(0)
@@ -338,8 +396,54 @@ describe("a host that already has a working Pi-hole", () => {
       /^pihole-FTL --config \S+ ./.test(c),
     )
     expect(sets).toEqual(["pihole-FTL --config ntp.sync.active false"])
-    // dns.domain is set to the empty string
-    expect(result.calls).toContain("pihole-FTL --config dns.domain ")
+  })
+
+  it("sets a differing DNS domain through its leaf key, not the dns.domain table", () => {
+    const result = runPlay({
+      host: "installed",
+      vars: { pihole_dns_domain: "" },
+    })
+
+    expect(result.status).toBe(0)
+    expect(result.calls).toContain("pihole-FTL --config dns.domain.name ")
+    expect(result.calls.some((c) => /--config dns\.domain( |$)/.test(c))).toBe(
+      false,
+    )
+  })
+
+  it("names the key and prints FTL's own error when a setting is rejected", () => {
+    const result = runPlay({
+      host: "installed",
+      ftlRejects: "ntp.sync.active",
+    })
+
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("Set the FTL settings that differ")
+    expect(result.output).toContain("ntp.sync.active")
+    // the play's own failure message carries the key and FTL's stderr
+    expect(result.output).toMatch(
+      /the step "Set the FTL settings that differ" failed:[^\n]*ntp\.sync\.active: Invalid value for ntp\.sync\.active: false \(exit code 3\)/,
+    )
+    expect(result.output).toContain(
+      "pihole-FTL was left enabled and running, and port",
+    )
+    expect(result.ftl).toEqual({ active: true, enabled: true })
+  })
+
+  it("names the key and prints FTL's own error when a setting cannot be read", () => {
+    const result = runPlay({
+      host: "installed",
+      ftlSettings: { "ntp.sync.active": "false" },
+      vars: {
+        pihole_ftl_settings: [{ key: "dns.nonesuch", value: "x" }],
+      },
+    })
+
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("Read the FTL settings this play owns")
+    expect(result.output).toMatch(
+      /the step "Read the FTL settings this play owns" failed:[^\n]*dns\.nonesuch: Unknown config option: dns\.nonesuch \(exit code 2\)/,
+    )
   })
 
   it("brings pihole-FTL back when it was left stopped and disabled", () => {
