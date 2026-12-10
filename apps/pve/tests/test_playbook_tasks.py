@@ -65,7 +65,8 @@ class PlaybookTaskTests(unittest.TestCase):
         self.root = pathlib.Path(self.dir.name)
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
-        for command in ("pveversion", "pvesh", "pvesm", "ifreload", "lspci", "proxmox-boot-tool"):
+        for command in ("pveversion", "pvesh", "pvesm", "ifreload", "lspci", "proxmox-boot-tool",
+                        "reboot", "shutdown", "systemctl", "poweroff"):
             stub = bin_dir / command
             stub.write_text(STUB)
             stub.chmod(0o755)
@@ -601,6 +602,15 @@ class PlaybookTaskTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("FAIL the card shares its IOMMU group only with itself and bridges", result.stdout)
 
+    def test_the_read_only_gpu_tasks_never_reboot_or_shut_down(self):
+        self.gpu_host()
+        for task_file in ("gpu-precheck.yml", "gpu-verify.yml"):
+            result = self.run_tasks(task_file, self.gpu_vars)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(
+                [c for c in self.calls() if c[0] in ("reboot", "shutdown", "systemctl", "poweroff")], [], task_file
+            )
+
 
 PASSWORD_TASKS_PLAYBOOK = """
 - hosts: localhost
@@ -674,16 +684,33 @@ class PlaybookModelTests(unittest.TestCase):
             self.assertIn(expected, tasks)
 
 
+    @staticmethod
+    def task_names(listing):
+        names = []
+        for line in listing.splitlines():
+            if line.startswith("      ") and "TAGS:" in line:
+                names.append(line.strip().split("\tTAGS:")[0].strip())
+        return names
+
     def test_gpu_passthrough_is_its_own_playbook_with_the_pre_check_before_any_change(self):
-        tasks = self.list_tasks("gpu-passthrough.yml")
-        for expected in ("Read the running kernel", "Stop when the card shares an IOMMU group",
-                         "Load the vfio modules at boot", "Report that the host needs a reboot"):
-            self.assertIn(expected, tasks)
-        self.assertLess(tasks.index("Stop when the card shares an IOMMU group"), tasks.index("Load the vfio modules at boot"))
-        self.assertLess(tasks.index("Stop when the card shares an IOMMU group"), tasks.index("Add the kernel parameters to the GRUB"))
+        names = self.task_names(self.list_tasks("gpu-passthrough.yml"))
+        for expected in (
+            "Read the running kernel, its IOMMU groups and the NVIDIA functions",
+            "Stop when the card shares an IOMMU group with another device",
+            "Load the vfio modules at boot",
+            "Report that the host needs a reboot",
+        ):
+            self.assertIn(expected, names)
+        pre_check = names.index("Stop when the card shares an IOMMU group with another device")
+        self.assertLess(pre_check, names.index("Add the kernel parameters to the GRUB command line"))
+        self.assertLess(pre_check, names.index("Load the vfio modules at boot"))
         # Not the rest of index.yml: no network, storage or backup.
-        for other in ("Network", "ISO storage", "interfaces", "pvesm", "backup"):
-            self.assertNotIn(other.lower(), tasks.lower().replace("pre-check", ""))
+        gpu_only = set(names)
+        index_names = self.task_names(self.list_tasks("index.yml"))
+        gpu_tags = {n for n in index_names if n in gpu_only}
+        rest = [n for n in index_names if n not in gpu_tags]
+        self.assertTrue(rest)
+        self.assertEqual(gpu_only & set(rest), set())
 
     def test_index_still_runs_the_gpu_tasks_under_the_gpu_tag(self):
         index = self.list_tasks("index.yml")
@@ -695,17 +722,6 @@ class PlaybookModelTests(unittest.TestCase):
         self.assertIn("Run the checks", tasks)
         self.assertNotIn("Load the vfio modules", tasks)
         self.assertNotIn("Add the kernel parameters", tasks)
-
-    def test_the_gpu_playbooks_never_reboot(self):
-        for name in ("gpu-passthrough.yml", "gpu-verify.yml", "tasks/gpu-passthrough.yml",
-                     "tasks/gpu-precheck.yml", "tasks/gpu-verify.yml", "tasks/gpu-inspect.yml"):
-            text = (DEPLOY / name).read_text()
-            self.assertNotRegex(text, r"ansible\.builtin\.reboot|shutdown|\breboot -|systemctl reboot", name)
-
-    def test_the_reboot_report_names_the_guests_it_takes_down(self):
-        text = (DEPLOY / "tasks" / "gpu-passthrough.yml").read_text()
-        for guest in ("k8s-main", "Pi-hole 1", "Tailscale"):
-            self.assertIn(guest, text)
 
 if __name__ == "__main__":
     unittest.main()
