@@ -208,8 +208,7 @@ The job uses the Proxmox notification system (`notification-mode notification-sy
 so the matcher decides who hears about it: a successful backup mails nobody at that
 address.
 
-> [!IMPORTANT]
-> **Mail does not leave the host until it has an SMTP relay.** A `sendmail` target hands
+> [!IMPORTANT] > **Mail does not leave the host until it has an SMTP relay.** A `sendmail` target hands
 > the message to the host's own postfix, and this repo holds no relay settings, so none
 > are configured. Set one up by hand on pve-next, then test it:
 >
@@ -302,8 +301,7 @@ closed modules cannot drive a Blackwell card.
 
 ### 8. NUT UPS monitoring ([`tasks/nut-client.yml`](src/deploy/tasks/nut-client.yml))
 
-> [!WARNING]
-> **A misconfigured client here can shut this host down unexpectedly.** Verify the
+> [!WARNING] > **A misconfigured client here can shut this host down unexpectedly.** Verify the
 > NUT server address, UPS name and thresholds below against the real NUT server before
 > relying on this, or before merging a change to it. The server address and UPS name in
 > [`scripts/deploy.ts`](scripts/deploy.ts) are carried over from the old host's setup and
@@ -342,8 +340,7 @@ have this host's IP allow-listed as a permitted client, the same as
 
 ### 9. Network ([`tasks/network.yml`](src/deploy/tasks/network.yml))
 
-> [!WARNING]
-> **This step can lock out SSH access to `pve-next` and everything it hosts.** Read
+> [!WARNING] > **This step can lock out SSH access to `pve-next` and everything it hosts.** Read
 > [Network rollback](#network-rollback-if-this-goes-wrong) before running it.
 
 The address is **never set here**: the host takes it from DHCP, and the bridge stays on
@@ -660,8 +657,7 @@ OP_VAULT=home-ops nx run pve:deploy            # set up pve-next, as root with t
 OP_VAULT=home-ops nx run pve:deploy-metrics    # once k8s-main is restored and running
 ```
 
-> [!CAUTION]
-> **Do not run this from an agent session.** See [AGENTS.md](AGENTS.md). This is a
+> [!CAUTION] > **Do not run this from an agent session.** See [AGENTS.md](AGENTS.md). This is a
 > manually supervised action, ideally with physical console access on hand, taken
 > after this automation has been reviewed - not something to run casually while
 > iterating on the playbook.
