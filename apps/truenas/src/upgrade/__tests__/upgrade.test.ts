@@ -171,6 +171,11 @@ sys.stdout.write(open(use).read())
       "localhost,",
       "-e",
       `ansible_connection=local truenas_upgrade_mode=${mode}`,
+      "-e",
+      JSON.stringify({
+        truenas_upgrade_catalog_retries: 3,
+        truenas_upgrade_catalog_delay: 0,
+      }),
       ...(tags ? ["--tags", tags] : []),
       play,
     ],
