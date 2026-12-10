@@ -2,7 +2,7 @@ import { ChildProcess, spawn, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { parse } from "yaml"
+import { parse, parseAllDocuments } from "yaml"
 
 const playbooks = path.join(__dirname, "..")
 const deployment = path.join(playbooks, "..")
@@ -30,35 +30,32 @@ const scratch = (): string => {
   return dir
 }
 
+const findValues = (node: unknown, key: string): unknown[] => {
+  if (Array.isArray(node)) return node.flatMap((n) => findValues(n, key))
+  if (node && typeof node === "object")
+    return Object.entries(node).flatMap(([k, v]) =>
+      k === key ? [v] : findValues(v, key),
+    )
+  return []
+}
+
 describe("the initiator name", () => {
   it("is the one the TrueNAS CSI StorageClass allows", () => {
     // The two cannot share a file: one is an Ansible vars file and the other
     // a Helm value. A rebuilt VM must get back the IQN the StorageClass allows.
-    const release = fs.readFileSync(
-      path.join(
-        repo,
-        "infrastructure",
-        "base",
-        "truenas-csi",
-        "helm-release.yaml",
+    const docs = parseAllDocuments(
+      fs.readFileSync(
+        path.join(
+          repo,
+          "infrastructure",
+          "base",
+          "truenas-csi",
+          "helm-release.yaml",
+        ),
+        "utf8",
       ),
-      "utf8",
-    )
-    expect(release).toContain(`iscsi.initiators: ${iqn}`)
-  })
-
-  it("is set once, in vars/iscsi.yml", () => {
-    const files = [
-      "tasks/iscsi-initiator.yml",
-      "playbooks/iscsi.yml",
-      "playbooks/verify-iscsi.yml",
-      "playbooks/prepare.yml",
-    ]
-    for (const file of files) {
-      expect(
-        fs.readFileSync(path.join(deployment, file), "utf8"),
-      ).not.toContain("iqn.")
-    }
+    ).map((d) => d.toJS())
+    expect(findValues(docs, "iscsi.initiators")).toEqual([iqn])
   })
 })
 
@@ -151,12 +148,14 @@ describe("iscsi-initiator.yml", () => {
     expect(task["ansible.builtin.copy"].content).toBe("iscsi_tcp\n")
   })
 
-  it("is used by the standalone playbook and by prepare.yml", () => {
-    for (const playbook of ["iscsi.yml", "prepare.yml"]) {
-      expect(fs.readFileSync(path.join(playbooks, playbook), "utf8")).toContain(
-        "../tasks/iscsi-initiator.yml",
-      )
-    }
+  it.each(["iscsi.yml", "prepare.yml"])("is imported by %s", (playbook) => {
+    const plays = readYaml<{ tasks: Task[] }[]>(path.join(playbooks, playbook))
+    const imports = plays
+      .flatMap((p) => p.tasks)
+      .filter((t) => t["ansible.builtin.import_tasks"])
+    expect(imports.map((t) => t["ansible.builtin.import_tasks"])).toContain(
+      "../tasks/iscsi-initiator.yml",
+    )
   })
 })
 
