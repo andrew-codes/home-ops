@@ -100,8 +100,8 @@ def problems_of(functions):
         if function["driver"] != "vfio-pci":
             problems.append(
                 f"{function['bdf']} ({function['kind']}) is held by "
-                f"{function['driver'] or 'no driver'}, not vfio-pci. Run `nx run pve:deploy` "
-                "(tag gpu) and reboot the host from its console, see apps/pve/README.md."
+                f"{function['driver'] or 'no driver'}, not vfio-pci. Run `nx run pve:deploy-gpu` "
+                "and reboot the host from its console, see apps/pve/README.md."
             )
         if not function["iommu_group"]:
             problems.append(f"{function['bdf']} has no IOMMU group: the IOMMU is off in the running kernel.")

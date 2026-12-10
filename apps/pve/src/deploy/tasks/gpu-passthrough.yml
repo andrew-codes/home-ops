@@ -4,59 +4,33 @@
 # vfio-pci, and every host driver that could claim a NVIDIA card kept out. It adds
 # no `hostpci` line to any VM; that is done per VM when the VM is created.
 #
+# Three phases, so a host that cannot work is stopped before it is touched:
+#   1. Pre-check (gpu-precheck.yml): read-only report; stops if the card shares an
+#      IOMMU group with other devices, or if there is no NVIDIA device.
+#   2. Changes: each task changes a file only when its content differs, so a host
+#      that is already correct is left alone.
+#   3. Report: what changed and whether the host needs a reboot.
+#
 # Nothing takes effect until the host reboots, which this playbook never does.
 # The PCI ids are read from lspci at run time and are never written into the repo.
 # `iommu=pt` is deliberately not added: reports of RTX 50 cards failing to start
-# with "1:1 IOMMU mapping" tie it to the failure. See README.md#6-nvidia-rtx-5080-gpu-passthrough.
+# with "1:1 IOMMU mapping" tie it to the failure. See README.md#7-nvidia-rtx-5080-gpu-passthrough.
+# Run it alone with `nx run pve:deploy-gpu`; check it after the reboot with `nx run pve:verify-gpu`.
 
-# 1. Find the card.
-- name: Read the NVIDIA PCI functions
-  ansible.builtin.command:
-    argv: [lspci, -nn, -d, "10de:"]
-  changed_when: false
-  register: nvidia_lspci
-
-- name: Record the NVIDIA vendor:device ids
-  ansible.builtin.set_fact:
-    nvidia_pci_ids: "{{ nvidia_lspci.stdout | nvidia_pci_ids }}"
-
-- name: Fail if no NVIDIA device is installed
-  ansible.builtin.fail:
-    msg: >-
-      No NVIDIA device found by `lspci -nn -d 10de:`. Install the RTX 5080 and check
-      that the BIOS lists it, then run this again with --tags gpu.
-  when: nvidia_pci_ids | length == 0
-
-- name: List the NVIDIA devices and their current drivers
-  ansible.builtin.command:
-    argv: [lspci, -nnk, -d, "10de:"]
-  changed_when: false
-  register: nvidia_lspci_drivers
-
-- name: Report the NVIDIA devices that will be bound to vfio-pci
-  ansible.builtin.debug:
-    msg: "{{ nvidia_lspci_drivers.stdout_lines }}"
+# 1. Pre-check: read-only.
+- name: Pre-check the host before changing anything
+  ansible.builtin.import_tasks: gpu-precheck.yml
 
 # 2. Kernel command line. IOMMU is on by default on Proxmox VE kernels for AMD, and
 #    for Intel from kernel 6.8, so the vendor flag is only added when the running
 #    kernel has no IOMMU groups. vfio-pci.disable_idle_d3=1 stops the card entering
 #    the D3 power state that Blackwell cards are reported not to leave again.
-# The directory does not exist while the IOMMU is off; find reports that as zero
-# matches instead of failing.
-- name: Count the IOMMU groups of the running kernel
-  ansible.builtin.find:
-    paths: /sys/kernel/iommu_groups
-    file_type: directory
-    recurse: no
-    follow: yes
-  register: iommu_groups_found
-
 - name: Choose the kernel parameters to add
   ansible.builtin.set_fact:
     gpu_kernel_parameters: >-
       {{ ['vfio-pci.disable_idle_d3=1']
          + ([ansible_facts['processor'] | iommu_kernel_flag]
-            if (iommu_groups_found.matched == 0 and (ansible_facts['processor'] | iommu_kernel_flag) != '')
+            if (gpu_state.iommu_group_count | int == 0 and (ansible_facts['processor'] | iommu_kernel_flag) != '')
             else []) }}
 
 - name: Warn when the IOMMU is off and the CPU vendor is unknown
@@ -65,23 +39,8 @@
       The running kernel has no IOMMU groups and the CPU vendor is not Intel or AMD,
       so no IOMMU flag was added. Enable VT-d or AMD-Vi in the BIOS.
   when:
-    - iommu_groups_found.matched == 0
+    - gpu_state.iommu_group_count | int == 0
     - (ansible_facts['processor'] | iommu_kernel_flag) == ''
-
-- name: Find out how this host boots
-  ansible.builtin.stat:
-    path: /etc/kernel/cmdline
-  register: kernel_cmdline_file
-
-- name: Read the Proxmox boot tool status
-  ansible.builtin.command: proxmox-boot-tool status
-  changed_when: false
-  failed_when: false
-  register: boot_tool_status
-
-- name: Record the boot loader
-  ansible.builtin.set_fact:
-    pve_boot_loader: "{{ kernel_cmdline_file.stat.exists | pve_boot_loader(boot_tool_status.stdout ~ boot_tool_status.stderr) }}"
 
 - name: Read /etc/default/grub
   ansible.builtin.slurp:
@@ -99,6 +58,7 @@
           | kernel_cmdline_with(gpu_kernel_parameters))
       }}"
   when: pve_boot_loader == 'grub'
+  register: gpu_change_grub
   notify: update grub
 
 - name: Read /etc/kernel/cmdline
@@ -115,6 +75,7 @@
     mode: "0644"
     content: "{{ (kernel_cmdline.content | b64decode | trim) | kernel_cmdline_with(gpu_kernel_parameters) }}\n"
   when: pve_boot_loader == 'systemd-boot'
+  register: gpu_change_cmdline
   notify: refresh boot entries
 
 # 3. Modules, driver blacklist and the binding itself.
@@ -128,6 +89,7 @@
       vfio
       vfio_iommu_type1
       vfio_pci
+  register: gpu_change_modules
   notify: update initramfs
 
 # nova_core and nvidiafb exist in the 7.x kernels next to nouveau.
@@ -144,6 +106,7 @@
       blacklist nvidia
       blacklist nvidia_drm
       options nouveau modeset=0
+  register: gpu_change_blacklist
   notify: update initramfs
 
 # softdep makes vfio-pci load before any driver that could still claim the card or
@@ -160,33 +123,40 @@
       softdep nova_core pre: vfio-pci
       softdep nvidiafb pre: vfio-pci
       softdep snd_hda_intel pre: vfio-pci
+  register: gpu_change_binding
   notify: update initramfs
 
-# 4. Report. IOMMU groups of the running kernel say whether the card can be
-#    passed through alone; they are checked again after the reboot.
-- name: Enumerate the IOMMU groups that hold an NVIDIA device
-  ansible.builtin.shell: |
-    set -o pipefail
-    for group in /sys/kernel/iommu_groups/*; do
-      [ -d "$group" ] || continue
-      gid=$(basename "$group")
-      for device in "$group"/devices/*; do
-        addr=$(basename "$device")
-        if lspci -nns "$addr" | grep -qi nvidia; then
-          echo "IOMMU group $gid: $(lspci -nns "$addr")"
-        fi
-      done
-    done
-  args:
-    executable: /bin/bash
-  changed_when: false
-  failed_when: false
-  register: nvidia_iommu_groups
+# Run the handlers now, so the initramfs and the boot entries are rebuilt, and a
+# failure there stops the play, before the report says the host is ready for a reboot.
+- name: Rebuild the initramfs and refresh the boot entries now
+  ansible.builtin.meta: flush_handlers
 
-- name: Report the IOMMU groups and the reboot this needs
+# 4. Report. The running host decides whether a reboot is needed: a host whose files
+#    were already right but that has not been rebooted since still needs one.
+- name: Work out what changed and whether the host needs a reboot
+  ansible.builtin.set_fact:
+    gpu_changed_files: >-
+      {{ [gpu_change_grub | default({}), gpu_change_cmdline | default({}),
+          gpu_change_modules, gpu_change_blacklist, gpu_change_binding]
+         | selectattr('changed', 'defined') | selectattr('changed') | list | length > 0 }}
+    gpu_live: "{{ gpu_state | gpu_running_ready }}"
+
+- name: Report that the host is already correct
   ansible.builtin.debug:
-    msg: >-
-      {{ (nvidia_iommu_groups.stdout_lines
-          if nvidia_iommu_groups.stdout_lines | length > 0
-          else ['No IOMMU groups yet: the IOMMU is off in the running kernel.'])
-         + ['Reboot the host from the console for the binding to take effect, then check README.md#verify-after-the-reboot.'] }}
+    msg:
+      - "Nothing changed: the host configuration was already correct."
+      - "No reboot needed: the running kernel already has the IOMMU on, the idle-D3 flag and the card bound to vfio-pci."
+      - "Check it again with `OP_VAULT=home-ops nx run pve:verify-gpu`."
+  when: not (gpu_changed_files | bool) and (gpu_live | bool)
+
+- name: Report that the host needs a reboot
+  ansible.builtin.debug:
+    msg:
+      - >-
+        {{ 'Changed: the kernel command line, vfio modules, driver blacklist or vfio binding were updated.'
+           if gpu_changed_files | bool
+           else 'Nothing changed: the files are already correct, but the running kernel has not picked them up yet.' }}
+      - "REBOOT REQUIRED: the binding only takes effect after a reboot, and this playbook never reboots the host."
+      - "The reboot takes down every guest on pve-next: k8s-main (the whole cluster and monitoring), Pi-hole 1 and Tailscale. Pick a quiet time and reboot from the console."
+      - "After the reboot run `OP_VAULT=home-ops nx run pve:verify-gpu` to check the binding."
+  when: gpu_changed_files | bool or not (gpu_live | bool)

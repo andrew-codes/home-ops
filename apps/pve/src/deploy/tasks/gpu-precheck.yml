@@ -1,0 +1,64 @@
+---
+# Phase 1 of the GPU passthrough prepare: report, and stop if the card cannot be
+# passed through alone. Read-only, so a host stopped here is exactly as it was.
+# Sets gpu_state (see gpu-inspect.yml), nvidia_pci_ids and pve_boot_loader.
+
+- name: Inspect the running host
+  ansible.builtin.import_tasks: gpu-inspect.yml
+
+# The ids the vfio binding is written with: read from lspci at run time, never from the repo.
+- name: Read the NVIDIA PCI functions
+  ansible.builtin.command:
+    argv: [lspci, -nn, -d, "10de:"]
+  changed_when: false
+  register: nvidia_lspci
+
+- name: Record the NVIDIA vendor:device ids
+  ansible.builtin.set_fact:
+    nvidia_pci_ids: "{{ nvidia_lspci.stdout | nvidia_pci_ids }}"
+
+- name: Fail if no NVIDIA device is installed
+  ansible.builtin.fail:
+    msg: >-
+      No NVIDIA device found by `lspci -nn -d 10de:`. Install the RTX 5080 and check
+      that the BIOS lists it, then run this again. Nothing was changed on the host.
+  when: nvidia_pci_ids | length == 0
+
+- name: Stop when the card shares an IOMMU group with another device
+  ansible.builtin.fail:
+    msg: >-
+      {{ gpu_state | gpu_group_conflicts | join(' ') }}
+      Passing the card through would hand those devices to the VM too. Move the card
+      to another PCIe slot and run this again; the ACS override is a last resort, see
+      apps/pve/README.md. Nothing was changed on the host.
+  when: gpu_state | gpu_group_conflicts | length > 0
+
+- name: Note that the IOMMU groups cannot be checked yet
+  ansible.builtin.debug:
+    msg: >-
+      The running kernel has no IOMMU groups, so whether the card sits in a group of its
+      own is not known yet. Run the verification after the reboot.
+  when: gpu_state.iommu_group_count | int == 0
+
+# How this host boots decides which file carries the kernel parameters.
+- name: Find out how this host boots
+  ansible.builtin.stat:
+    path: /etc/kernel/cmdline
+  register: kernel_cmdline_file
+
+- name: Read the Proxmox boot tool status
+  ansible.builtin.command: proxmox-boot-tool status
+  changed_when: false
+  failed_when: false
+  register: boot_tool_status
+
+- name: Record the boot loader
+  ansible.builtin.set_fact:
+    pve_boot_loader: "{{ kernel_cmdline_file.stat.exists | pve_boot_loader(boot_tool_status.stdout ~ boot_tool_status.stderr) }}"
+
+- name: Report the boot loader and what the pre-check found
+  ansible.builtin.debug:
+    msg:
+      - "Boot loader: {{ pve_boot_loader }} ({{ 'GRUB: /etc/default/grub and update-grub' if pve_boot_loader == 'grub' else 'systemd-boot: /etc/kernel/cmdline and proxmox-boot-tool refresh' }})"
+      - "NVIDIA ids that will be bound to vfio-pci: {{ nvidia_pci_ids | join(', ') }}"
+      - "Pre-check passed: no change has been made yet."

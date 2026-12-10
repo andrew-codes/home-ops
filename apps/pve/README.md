@@ -25,8 +25,12 @@ and the playbooks are syntax-checked, but no task has run on a Proxmox VE host -
    with the root password, once, to create the admin user.
 5. **Run `nx run pve:deploy`** - see [Deploying](#deploying). Not from an agent session,
    see [AGENTS.md](AGENTS.md).
+   To prepare only the GPU, before or without the rest, run
+   `OP_VAULT=home-ops nx run pve:deploy-gpu` instead - see
+   [Running it](#running-the-gpu-preparation).
 6. **Reboot from the console** - required for the IOMMU, vfio and kernel command line
-   changes to take effect, and a manually supervised step. Then
+   changes to take effect, and a manually supervised step. It takes down every guest on
+   pve-next. Then run `OP_VAULT=home-ops nx run pve:verify-gpu` to
    [verify the GPU binding](#verify-after-the-reboot).
 7. **Restore the guests** from the PBS storage this automation registers. k8s-main is the
    exception: it is rebuilt as a VM, not restored, by following
@@ -47,7 +51,9 @@ exactly how. Settings that are not secret and do not change per run are in
 [`src/deploy/vars/pve-next.yml`](src/deploy/vars/pve-next.yml).
 
 The order is: version check, repositories, time zone, SSH access, ISO storage, PBS
-storage, backup job, GPU, NUT, and the network last.
+storage, backup job, GPU, NUT, and the network last. The GPU step also runs alone, with its
+own pre-check and post-reboot verification: see
+[7. NVIDIA RTX 5080 GPU passthrough](#7-nvidia-rtx-5080-gpu-passthrough).
 
 ### 0. Proxmox version check ([`tasks/version.yml`](src/deploy/tasks/version.yml))
 
@@ -238,38 +244,85 @@ VM) and keeps the host off it. It adds **no** `hostpci` line to any VM and creat
 resource mapping: [`windows-dev`](../../resources/windows-dev/README.md) does both, and refuses
 to go on until the card is bound to `vfio-pci` in an IOMMU group of its own.
 
-- **IOMMU.** Counts the IOMMU groups of the running kernel. Proxmox VE kernels turn the
-  IOMMU on by default for AMD and, from kernel 6.8, for Intel, so when there are groups
-  nothing is added. When there are none it adds `intel_iommu=on` or `amd_iommu=on`,
-  picked from the CPU vendor.
-- **Kernel command line.** Adds `vfio-pci.disable_idle_d3=1`, which stops the card going
-  into the D3 power state that Blackwell cards are reported not to leave again.
-  `iommu=pt` is deliberately **not** added: reports of RTX 50 cards failing to start with
-  `1:1 IOMMU mapping` tie it to the failure. An `iommu=pt` already on the line is left alone.
-- **GRUB or systemd-boot.** A host whose `/etc/kernel/cmdline` exists and that
-  `proxmox-boot-tool status` reports as configured with `uefi` is a systemd-boot host: the
-  words are appended to that one line and `proxmox-boot-tool refresh` runs. Any other host
-  is edited in `/etc/default/grub` and runs `update-grub`. Existing parameters are kept
-  and re-running changes nothing.
-- **Modules.** Loads `vfio`, `vfio_iommu_type1` and `vfio_pci` at boot
-  (`/etc/modules-load.d/vfio.conf`; `vfio_virqfd` no longer exists).
-- **Host drivers off.** Blacklists `nouveau`, `nova_core`, `nvidiafb`, `nvidia` and
-  `nvidia_drm` in `/etc/modprobe.d/blacklist-nvidia-host.conf`.
-- **The binding.** Reads the NVIDIA vendor:device ids from `lspci -nn -d 10de:` **at run
-  time** - nothing is hardcoded, so the same task binds whatever card is installed - and
-  writes `options vfio-pci ids=<the card and its audio function> disable_idle_d3=1`, plus
-  `softdep` lines so `vfio-pci` loads before `nouveau`, `nova_core`, `nvidiafb` and
-  `snd_hda_intel`, to `/etc/modprobe.d/vfio-pci-nvidia.conf`. The play fails if there is no
-  NVIDIA device.
-- Rebuilds the initramfs and refreshes the boot entries, only when a file changed.
+#### Running the GPU preparation
 
-None of this takes effect until the host reboots, which this playbook never does.
+The GPU step has its own playbook and two nx targets, so it runs without the network,
+storage and backup steps of `deploy`. Neither is run from an agent session
+([AGENTS.md](AGENTS.md)).
+
+```bash
+OP_VAULT=home-ops nx run pve:deploy-gpu     # pre-check, then change only what differs; never reboots
+# reboot pve-next from the console when it says REBOOT REQUIRED
+OP_VAULT=home-ops nx run pve:verify-gpu     # after the reboot: PASS or FAIL per check, read-only
+```
+
+Both log in as `root` with the password from 1Password, like `deploy`, so they work before
+the admin user exists. `nx run pve:deploy` still runs the same tasks (tag `gpu`), so
+`ansible-playbook --tags gpu` against `src/deploy/index.yml` is the same step.
+`deploy-gpu` is safe to re-run: on a host that is already correct and rebooted it changes
+nothing and says "No reboot needed".
+
+The play works in three phases:
+
+1. **Pre-check (read-only).** Before anything is written it prints the running kernel and
+   its command line, how many IOMMU groups the running kernel has, for each NVIDIA function
+   its driver, `reset_method` and IOMMU group (with the other members of that group), the
+   boot loader (GRUB or systemd-boot) and the PCI ids it will bind. It **stops, having
+   changed nothing,** when there is no NVIDIA device, or when the card shares an IOMMU group
+   with anything other than its own functions and PCI bridges. With the IOMMU off there are
+   no groups to judge, so it carries on and leaves that check to the verification.
+2. **Changes.** Each is made only when the file differs, so a correct host is left alone:
+
+   - **IOMMU.** Uses the IOMMU group count of the running kernel from the pre-check. Proxmox VE kernels turn the
+     IOMMU on by default for AMD and, from kernel 6.8, for Intel, so when there are groups
+     nothing is added. When there are none it adds `intel_iommu=on` or `amd_iommu=on`,
+     picked from the CPU vendor.
+   - **Kernel command line.** Adds `vfio-pci.disable_idle_d3=1`, which stops the card going
+     into the D3 power state that Blackwell cards are reported not to leave again.
+     `iommu=pt` is deliberately **not** added: reports of RTX 50 cards failing to start with
+     `1:1 IOMMU mapping` tie it to the failure. An `iommu=pt` already on the line is left alone.
+   - **GRUB or systemd-boot.** A host whose `/etc/kernel/cmdline` exists and that
+     `proxmox-boot-tool status` reports as configured with `uefi` is a systemd-boot host: the
+     words are appended to that one line and `proxmox-boot-tool refresh` runs. Any other host
+     is edited in `/etc/default/grub` and runs `update-grub`. Existing parameters are kept
+     and re-running changes nothing.
+   - **Modules.** Loads `vfio`, `vfio_iommu_type1` and `vfio_pci` at boot
+     (`/etc/modules-load.d/vfio.conf`; `vfio_virqfd` no longer exists).
+   - **Host drivers off.** Blacklists `nouveau`, `nova_core`, `nvidiafb`, `nvidia` and
+     `nvidia_drm` in `/etc/modprobe.d/blacklist-nvidia-host.conf`.
+   - **The binding.** Reads the NVIDIA vendor:device ids from `lspci -nn -d 10de:` **at run
+     time** - nothing is hardcoded, so the same task binds whatever card is installed - and
+     writes `options vfio-pci ids=<the card and its audio function> disable_idle_d3=1`, plus
+     `softdep` lines so `vfio-pci` loads before `nouveau`, `nova_core`, `nvidiafb` and
+     `snd_hda_intel`, to `/etc/modprobe.d/vfio-pci-nvidia.conf`. The play fails if there is no
+     NVIDIA device.
+   - Rebuilds the initramfs and refreshes the boot entries, only when a file changed.
+
+3. **Report.** It says what changed and whether the host needs a reboot. A reboot is
+   required when anything changed, **or** when the running kernel does not yet have the
+   binding (the IOMMU on, `vfio-pci.disable_idle_d3=1` on the command line and every
+   NVIDIA function on `vfio-pci`), even if the files were already right. The play never
+   reboots the host and has no option to. A reboot takes down every guest on pve-next:
+   k8s-main (so the whole cluster and monitoring), Pi-hole 1 and Tailscale, so pick a quiet
+   time and do it from the console.
 
 The `softdep` lines and the exact blacklist set are common practice, not something
 Proxmox documents, and the whole task is **not run on a host with the card** - see
 [Status](#status-not-yet-applied).
 
 #### Verify after the reboot
+
+`OP_VAULT=home-ops nx run pve:verify-gpu` runs [`gpu-verify.yml`](src/deploy/gpu-verify.yml),
+which changes nothing, prints the running state and one `PASS` or `FAIL` line per check,
+and fails when any check fails. It checks that:
+
+- an NVIDIA device is installed and the IOMMU is on (the running kernel has groups);
+- the kernel command line has `vfio-pci.disable_idle_d3=1` and no `iommu=pt`;
+- every NVIDIA function is bound to `vfio-pci` and in an IOMMU group;
+- the card shares its group with nothing but its own functions and bridges;
+- the graphics function offers a `reset_method` (reports describe `flr bus` for Blackwell).
+
+The same by hand, on the host:
 
 ```bash
 cat /proc/cmdline                                     # vfio-pci.disable_idle_d3=1, no iommu=pt
@@ -282,8 +335,7 @@ for g in /sys/kernel/iommu_groups/*/devices/*; do
 done | grep -i nvidia
 ```
 
-The card and its audio function must share a group with nothing but each other and
-bridges. If the group holds other devices, try another PCIe slot. This is a
+If the card shares a group with other devices, try another PCIe slot. This is a
 motherboard/PCIe topology property this playbook cannot fix; the ACS-override kernel
 workaround (`pcie_acs_override=downstream,multifunction`) is a correctness override, not a
 fix, and only worth reaching for after trying another slot.
@@ -665,6 +717,8 @@ missing - it does not silently skip a step.
 
 ```bash
 OP_VAULT=home-ops nx run pve:deploy            # set up pve-next, as root with the password
+OP_VAULT=home-ops nx run pve:deploy-gpu        # only the GPU passthrough preparation, as root with the password
+OP_VAULT=home-ops nx run pve:verify-gpu        # after the reboot it asks for: read-only PASS or FAIL checks
 OP_VAULT=home-ops nx run pve:deploy-metrics    # once k8s-main is restored and running
 ```
 
@@ -676,7 +730,9 @@ OP_VAULT=home-ops nx run pve:deploy-metrics    # once k8s-main is restored and r
 > iterating on the playbook.
 <!-- prettier-ignore-end -->
 
-`deploy` needs `sshpass` on the machine that runs it, for the one password login. It is
+`deploy`, `deploy-gpu` and `verify-gpu` need `sshpass` on the machine that runs them, for the
+one password login. `deploy-gpu` and `verify-gpu` leave the network, storage and backup
+configuration alone; see [Running the GPU preparation](#running-the-gpu-preparation). `deploy` is
 re-runnable: after the first run the admin user `andrew` exists, and a re-run still connects as root
 with the password. `deploy-metrics` and `deploy-observability` connect as `andrew` with your SSH key
 (`ssh andrew@<pve-next/host>`). `deploy` is the name of the nx target, not a login.
@@ -686,12 +742,13 @@ with the password. `deploy-metrics` and `deploy-observability` connect as `andre
 Nothing here has run on a Proxmox VE host, and the host itself was not reachable while this
 was written. What was run:
 
-| What                                                                                                  | How                                                                                                                                                                                                                           |
-| ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The version, storage, backup job and metric server tasks, and the no-secret-in-output check           | `nx run pve:test`, with stand-in `pveversion`, `pvesh` and `pvesm` commands, on localhost                                                                                                                                     |
-| Version, kernel command line, boot loader, PCI id and `/etc/hosts` and DNS decisions                  | `nx run pve:test`, unit tests of the filters and of `pve-host-network.py`                                                                                                                                                     |
-| The repositories, ssh, gpu-passthrough and network tasks, twice each (the second run changes nothing) | By hand, in a Debian 13 container with stand-in `lspci`, `proxmox-boot-tool`, `update-grub` and `ifreload`, a dummy `vmbr0`, and the real Proxmox no-subscription repository. The GPU task ran for GRUB and for systemd-boot. |
-| Syntax of all four playbooks                                                                          | `nx run pve:lint`                                                                                                                                                                                                             |
+| What                                                                                                                                                               | How                                                                                                                                                                                                                                                                                                                                                                |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| The version, storage, backup job and metric server tasks, and the no-secret-in-output check                                                                        | `nx run pve:test`, with stand-in `pveversion`, `pvesh` and `pvesm` commands, on localhost                                                                                                                                                                                                                                                                          |
+| Version, kernel command line, boot loader, PCI id and `/etc/hosts` and DNS decisions                                                                               | `nx run pve:test`, unit tests of the filters and of `pve-host-network.py`                                                                                                                                                                                                                                                                                          |
+| The GPU pre-check and `verify-gpu` checks: the inspect script on a fake sysfs, the group, binding, parameter and reset checks, and the two task files on localhost | `nx run pve:test`, with stand-in `lspci` and `proxmox-boot-tool` commands and a fake sysfs                                                                                                                                                                                                                                                                         |
+| The repositories, ssh, gpu-passthrough and network tasks, twice each (the second run changes nothing)                                                              | By hand, in a Debian 13 container with stand-in `lspci`, `proxmox-boot-tool`, `update-grub` and `ifreload`, a dummy `vmbr0`, and the real Proxmox no-subscription repository. The GPU task ran for GRUB (with and without an IOMMU flag) and for systemd-boot, including a card that shares an IOMMU group (it stops before any change) and the post-reboot no-op. |
+| Syntax of all six playbooks                                                                                                                                        | `nx run pve:lint`                                                                                                                                                                                                                                                                                                                                                  |
 
 **Not run, and still to check on the host:** a login with the root password through
 `sshpass`; the key login as the admin user `andrew` with sudo that `deploy-observability` and
@@ -705,14 +762,16 @@ supervised actions with console access available as a fallback per
 
 ## Nx targets
 
-| Target                       | What it does                                                                                                                                                                                                                                                                      |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `test`                       | Python unit tests (`python3 -m unittest`): the NVMe health and trim scripts, the playbook filters, `pve-host-network.py`, and the task files run against stand-in commands (needs `ansible-playbook`); then the `pve` alert rules with `vmalert-tool` in docker. No host contact. |
-| `lint`                       | `ansible-playbook --syntax-check` against all four playbooks - no host contact, safe to run anytime.                                                                                                                                                                              |
-| `deploy`                     | Runs the full playbook against pve-next over SSH, as root with the password from 1Password. Not from an agent session - see [AGENTS.md](AGENTS.md).                                                                                                                               |
-| `deploy-metrics`             | Points pve-next's metric server at VictoriaMetrics on k8s-main, as the admin user `andrew` with your SSH key. Run it after k8s-main is up.                                                                                                                                        |
-| `deploy-observability`       | Runs only the [observability](#10-observability-tasksobservabilityyml) tasks against pve-next, as the admin user `andrew` with your SSH key. Run it after k8s-main is up. Not from an agent session.                                                                              |
-| `deploy-guest-observability` | Runs only the log forwarding against the [Proxmox guests](#proxmox-guests) this repo manages. Not from an agent session.                                                                                                                                                          |
+| Target                       | What it does                                                                                                                                                                                                                                                                                                         |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `test`                       | Python unit tests (`python3 -m unittest`): the NVMe health and trim scripts, `gpu-inspect.py`, the playbook filters, `pve-host-network.py`, and the task files run against stand-in commands and a fake sysfs (needs `ansible-playbook`); then the `pve` alert rules with `vmalert-tool` in docker. No host contact. |
+| `lint`                       | `ansible-playbook --syntax-check` against all six playbooks - no host contact, safe to run anytime.                                                                                                                                                                                                                  |
+| `deploy`                     | Runs the full playbook against pve-next over SSH, as root with the password from 1Password. Not from an agent session - see [AGENTS.md](AGENTS.md).                                                                                                                                                                  |
+| `deploy-gpu`                 | Runs only the [GPU passthrough](#7-nvidia-rtx-5080-gpu-passthrough) preparation (read-only pre-check, then changes only what differs, never reboots), as root with the password from 1Password. Not from an agent session.                                                                                           |
+| `verify-gpu`                 | After the reboot `deploy-gpu` asks for: read-only `PASS`/`FAIL` checks that the IOMMU, kernel parameters, `vfio-pci` binding, group isolation and reset method are live. Not from an agent session.                                                                                                                  |
+| `deploy-metrics`             | Points pve-next's metric server at VictoriaMetrics on k8s-main, as the admin user `andrew` with your SSH key. Run it after k8s-main is up.                                                                                                                                                                           |
+| `deploy-observability`       | Runs only the [observability](#10-observability-tasksobservabilityyml) tasks against pve-next, as the admin user `andrew` with your SSH key. Run it after k8s-main is up. Not from an agent session.                                                                                                                 |
+| `deploy-guest-observability` | Runs only the log forwarding against the [Proxmox guests](#proxmox-guests) this repo manages. Not from an agent session.                                                                                                                                                                                             |
 
 `deploy` is deliberately excluded from `yarn deploy/all` in the root `package.json`,
 alongside `andrew-mbp`, `dorri-mbp` and `gaming-pc` - see

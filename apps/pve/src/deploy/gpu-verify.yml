@@ -1,0 +1,19 @@
+---
+# Checks, read-only, that the GPU passthrough preparation is live on pve-next after the
+# reboot: kernel command line, IOMMU groups, vfio-pci binding of every NVIDIA function,
+# IOMMU group isolation and reset_method. Prints PASS or FAIL per check and fails when
+# any check fails. Changes nothing. Same login as index.yml: root with the password
+# scripts/deploy-gpu.ts reads from 1Password. See scripts/verify-gpu.ts and README.md.
+- name: Verify the RTX 5080 passthrough on pve-next
+  hosts: all
+  become: no
+  gather_facts: no
+  connection: ssh
+  remote_user: root
+  vars_files:
+    - vars/pve-next.yml
+
+  tasks:
+    - name: Verify the GPU passthrough preparation is live
+      ansible.builtin.import_tasks: tasks/gpu-verify.yml
+      tags: [gpu]

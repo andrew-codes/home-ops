@@ -9,6 +9,8 @@
       "options": {
         "commands": [
           "ansible-playbook --syntax-check src/deploy/index.yml",
+          "ansible-playbook --syntax-check src/deploy/gpu-passthrough.yml",
+          "ansible-playbook --syntax-check src/deploy/gpu-verify.yml",
           "ansible-playbook --syntax-check src/deploy/metrics.yml",
           "ansible-playbook --syntax-check src/deploy/observability.yml",
           "ansible-playbook --syntax-check src/deploy/guest-observability.yml"
@@ -32,6 +34,20 @@
       "executor": "@ha/nx-executors:invoke",
       "options": {
         "module": "scripts/deploy.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "deploy-gpu": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/deploy-gpu.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "verify-gpu": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/verify-gpu.ts",
         "cwd": "{projectRoot}"
       }
     },

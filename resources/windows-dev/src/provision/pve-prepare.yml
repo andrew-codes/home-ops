@@ -8,7 +8,7 @@
 #   1. finds the Windows 11 and virtio-win ISOs on nas-iso (it does not copy or
 #      change them) and stops, naming the candidates, if it cannot pick one of each;
 #   2. checks that the RTX 5080 is bound to vfio-pci in an IOMMU group of its own,
-#      which needs the host preparation of apps/pve (tag gpu) and a reboot, and
+#      which needs the host preparation of apps/pve (`nx run pve:deploy-gpu`) and a reboot, and
 #      stops with the reasons if not;
 #   3. creates the two PCI resource mappings (graphics and audio function) Terraform
 #      attaches, read from the card at run time, never changing an existing one;
