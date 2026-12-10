@@ -15,6 +15,9 @@ type UpgradeOptions = { mode?: string }
  * host is on the target version. Uses the same 1Password values as deploy:
  * truenas/ip, truenas/username and truenas/health-dir (the config backup goes
  * to <health-dir>/upgrade-backups).
+ *
+ * mode "postcheck" (nx run truenas:upgrade-postcheck) runs only the read-only
+ * post-checks against a host that is already upgraded.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -22,8 +25,10 @@ const run = async (
   options: UpgradeOptions = {},
 ): Promise<void> => {
   const mode = options.mode ?? "check"
-  if (mode !== "check" && mode !== "upgrade") {
-    throw new Error(`Unknown mode "${mode}"; use "check" or "upgrade".`)
+  if (mode !== "check" && mode !== "upgrade" && mode !== "postcheck") {
+    throw new Error(
+      `Unknown mode "${mode}"; use "check", "upgrade" or "postcheck".`,
+    )
   }
   logger.info(`TrueNAS upgrade, mode ${mode}`)
 

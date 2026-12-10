@@ -49,6 +49,14 @@
         "mode": "upgrade"
       }
     },
+    "upgrade-postcheck": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/upgrade.ts",
+        "cwd": "{projectRoot}",
+        "mode": "postcheck"
+      }
+    },
     "deploy": {
       "executor": "@ha/nx-executors:invoke",
       "options": {
