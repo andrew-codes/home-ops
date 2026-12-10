@@ -1,0 +1,50 @@
+---
+# Upgrades TrueNAS to the target release through the middleware's own update
+# API (update.run), with pre-checks before and post-checks after. See
+# README.md ("Upgrading TrueNAS") for the supported path and the rollback.
+#
+# truenas_upgrade_mode:
+#   check    - run the pre-checks only. Reads state, writes nothing.
+#   upgrade  - pre-checks, config backup, update.run, reboot, post-checks.
+#
+# Idempotent: when the host already runs the target version or later, every
+# step is skipped and the play changes nothing.
+- name: Upgrade TrueNAS
+  hosts: all
+  become: no
+  gather_facts: no
+  connection: ssh
+  vars:
+    truenas_upgrade_mode: check
+    # 27.0.0 is the first 27.0 release (December 8 2026). iXsystems only
+    # supports the path from the latest 25.10 maintenance release, 25.10.8.
+    truenas_upgrade_target_version: "27.0.0"
+    truenas_upgrade_min_source_version: "25.10.8"
+    # How long to wait for the NAS to come back after the reboot.
+    truenas_upgrade_reboot_timeout: 1800
+    # Directory on a pool dataset (under /mnt) that receives the config backup.
+    # scripts/upgrade.ts passes <truenas/health-dir>/upgrade-backups.
+    truenas_upgrade_backup_dir: ""
+    # Services and shares that must be up again after the upgrade.
+    truenas_upgrade_smb_shares: [isos]
+    truenas_upgrade_pools: [fast, tank]
+
+  tasks:
+    - name: Pre-checks (read-only)
+      ansible.builtin.import_tasks: tasks/precheck.yml
+      tags: [precheck]
+
+    - name: Configuration backup and boot environment record
+      ansible.builtin.import_tasks: tasks/backup.yml
+      when: truenas_upgrade_mode == 'upgrade' and not truenas_upgrade_done
+      tags: [backup]
+
+    - name: Update and reboot
+      ansible.builtin.import_tasks: tasks/run.yml
+      when: truenas_upgrade_mode == 'upgrade' and not truenas_upgrade_done
+      tags: [run]
+
+    - name: Post-checks (read-only)
+      ansible.builtin.import_tasks: tasks/postcheck.yml
+      when: truenas_upgrade_mode == 'upgrade'
+      tags: [postcheck]

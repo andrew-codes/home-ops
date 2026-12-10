@@ -1,12 +1,12 @@
 This project configures the TrueNAS host's metrics exporter and remote syslog so it reports to the cluster. Read [README.md](README.md) before changing anything here.
 
-# Never Run `nx run truenas:deploy` From An Agent Session
+# Never Run `nx run truenas:deploy` Or `truenas:upgrade` From An Agent Session
 
-It writes to the live NAS through its middleware. The captain runs it. Validate with non-mutating commands only:
+They write to the live NAS through its middleware (`upgrade` also reboots it). The captain runs them. `upgrade-check` is read-only but still contacts the host, so leave it to the captain too. Validate with non-mutating commands only:
 
 ```bash
 nx run truenas:lint                            # ansible-playbook --syntax-check, no host contact
-ansible-playbook --syntax-check src/deploy/index.yml
+ansible-playbook --syntax-check src/deploy/index.yml src/upgrade/index.yml
 ```
 
 Read-only checks over SSH are fine when you need the exact middleware method or field names: `midclt call` with a query method (`reporting.exporters.query`, `system.advanced.config`, `system.version`), `core.get_methods` and `reporting.exporters.exporter_schemas`. Never call a `create`, `update` or `delete` method on the host.

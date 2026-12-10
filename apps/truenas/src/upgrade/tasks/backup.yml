@@ -1,0 +1,45 @@
+---
+# Saves the configuration database and secret seed to a pool dataset, and
+# records the boot environments, so there is a way back before update.run.
+# TrueNAS keeps the old boot environment, so rolling back is a boot
+# environment activation (see README.md). These two files are what a fresh
+# install restore needs.
+- name: Check the backup directory is on a pool
+  ansible.builtin.assert:
+    that: truenas_upgrade_backup_dir | string is match('^/mnt/[^/]+/.+')
+    fail_msg: truenas_upgrade_backup_dir must be an absolute path under /mnt/<pool>/.
+    quiet: true
+
+- name: Create the backup directory
+  ansible.builtin.file:
+    path: "{{ truenas_upgrade_backup_dir }}"
+    state: directory
+    mode: "0700"
+    owner: root
+  become: true
+
+- name: Save the configuration database and secret seed
+  ansible.builtin.command:
+    argv:
+      - tar
+      - -czf
+      - "{{ truenas_upgrade_backup_dir }}/config-{{ truenas_upgrade_current_version }}-{{ lookup('pipe', 'date +%s') }}.tar.gz"
+      - -C
+      - /data
+      - freenas-v1.db
+      - pwenc_secret
+  become: true
+  # Not idempotent by design: each upgrade attempt gets its own backup.
+  changed_when: true
+
+- name: List the boot environments before the update
+  ansible.builtin.command: midclt call boot.environment.query
+  register: truenas_upgrade_be_before_raw
+  changed_when: false
+
+- name: Record the boot environments (rollback targets)
+  ansible.builtin.debug:
+    msg: >-
+      Boot environments before the update:
+      {{ truenas_upgrade_be_before_raw.stdout | from_json | map(attribute='id') | list }}.
+      Roll back by activating the one for {{ truenas_upgrade_current_version }}.

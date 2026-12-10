@@ -1,0 +1,21 @@
+---
+# update.run downloads and applies the release into a new boot environment and
+# leaves the current one for rollback. It is a job, so -job waits for it. The
+# reboot is separate, so it can be waited on and checked.
+- name: Download and apply the update
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - -job
+      - update.run
+      - '{{ {"version": truenas_upgrade_offered | first, "reboot": false} | to_json }}'
+  changed_when: true
+
+- name: Reboot into the new boot environment and wait for the middleware
+  ansible.builtin.reboot:
+    reboot_command: midclt call system.reboot 'HO-356 TrueNAS upgrade'
+    boot_time_command: cat /proc/sys/kernel/random/boot_id
+    test_command: midclt call system.ready
+    reboot_timeout: "{{ truenas_upgrade_reboot_timeout }}"
+  become: true
