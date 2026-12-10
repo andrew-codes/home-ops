@@ -43,6 +43,19 @@
     # Required, passed in by the caller (scripts/provision.ts of apps/pihole):
     #   container_name, container_ip, container_gateway, container_ssh_keys,
     #   container_nic_attach
+    # Installed into the stopped guest from the host (tasks/guest.yml), as the
+    # minimal image has none of them: sshd for the SSH wait and the deploy,
+    # python3 for Ansible's modules, sudo for its become, iproute2 and
+    # ca-certificates for fact gathering, the Pi-hole installer and https.
+    # Host uid the container's root maps to with the default id mapping; the
+    # packages are installed only into a guest laid out that way.
+    container_guest_root_uid: 0
+    container_guest_packages:
+      - openssh-server
+      - python3
+      - sudo
+      - ca-certificates
+      - iproute2
     container_ssh_port: 22
     container_ssh_wait_timeout: 300
   tasks:

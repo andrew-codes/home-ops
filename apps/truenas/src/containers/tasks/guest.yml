@@ -45,6 +45,145 @@
       register: container_root_stat
       check_mode: false
 
+    # The image is minimal: no OpenSSH server, no python3 (Ansible's modules need
+    # it) and no sudo (the deploy plays use become). They are installed here, into
+    # the stopped root filesystem from the host, because nothing can run a command
+    # inside the container before it has an address and an sshd. A chroot with
+    # /dev and /proc bind mounted is enough for apt-get; the resolver is the
+    # host's for the duration, and policy-rc.d keeps dpkg from starting anything.
+    - name: Look for what the Ansible deploy needs in the guest
+      ansible.builtin.stat:
+        path: "{{ container_rootfs }}{{ item }}"
+      loop:
+        - /usr/sbin/sshd
+        - /usr/bin/python3
+        - /usr/bin/sudo
+      register: container_guest_binaries
+      check_mode: false
+
+    - name: Decide whether packages need installing
+      ansible.builtin.set_fact:
+        container_guest_missing: "{{ container_guest_binaries.results | rejectattr('stat.exists') | map(attribute='item') | list }}"
+
+    # apt-get runs as the host's root, so files it creates are owned by uid 0.
+    # That is the container's root only with the default id mapping.
+    - name: Fail when the container's root is not uid 0 on the host
+      ansible.builtin.fail:
+        msg: >-
+          {{ container_rootfs }}/root is owned by uid {{ container_root_stat.stat.uid }},
+          not {{ container_guest_root_uid }}, so installing packages from the host would leave files the
+          container's root does not own. Install {{ container_guest_packages | join(', ') }}
+          by hand (apps/pihole README, "Manual fallback").
+      when: container_guest_missing | length > 0 and container_root_stat.stat.uid != container_guest_root_uid | int
+
+    - name: Report the packages that would be installed
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'Would install' if ansible_check_mode else 'Installing' }}
+          {{ container_guest_packages | join(', ') }} into the stopped guest
+          (missing: {{ container_guest_missing | join(', ') }}).
+      when: container_guest_missing | length > 0
+
+    - name: Install the packages into the stopped guest with apt-get in a chroot
+      ansible.builtin.shell: |
+        set -eu
+        root="$ROOTFS"
+        mounted_dev=0
+        mounted_proc=0
+        resolv_saved=0
+        made_policy=0
+        cleanup() {
+          set +e
+          failed=0
+          [ "$made_policy" = 1 ] && rm -f "$root/usr/sbin/policy-rc.d"
+          [ "$mounted_proc" = 1 ] && { umount "$root/proc" || { echo "could not unmount $root/proc" >&2; failed=1; }; }
+          [ "$mounted_dev" = 1 ] && { umount "$root/dev" || { echo "could not unmount $root/dev" >&2; failed=1; }; }
+          rm -f "$root/etc/resolv.conf"
+          [ "$resolv_saved" = 1 ] && mv "$root/etc/resolv.conf.home-ops-orig" "$root/etc/resolv.conf"
+          [ "$failed" = 0 ] || exit 1
+        }
+        trap cleanup EXIT
+        trap 'exit 1' HUP INT TERM
+
+        export DEBIAN_FRONTEND=noninteractive
+        export PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
+
+        # resolv.conf in the guest is usually a symlink into /run that dangles
+        # inside the chroot. It is moved aside as it is, link or file, and a
+        # plain file with working resolvers is written for the install; cleanup
+        # moves the original back unchanged.
+        if [ -e "$root/etc/resolv.conf" ] || [ -L "$root/etc/resolv.conf" ]; then
+          mv "$root/etc/resolv.conf" "$root/etc/resolv.conf.home-ops-orig"
+          resolv_saved=1
+        fi
+        printf '%s\n' "$NAMESERVERS" | while read -r server; do
+          printf 'nameserver %s\n' "$server"
+        done > "$root/etc/resolv.conf"
+        if [ -L "$root/etc/resolv.conf" ] || [ ! -s "$root/etc/resolv.conf" ]; then
+          echo "could not write a plain resolv.conf into $root/etc" >&2
+          exit 1
+        fi
+        if [ ! -e "$root/usr/sbin/policy-rc.d" ]; then
+          printf '#!/bin/sh\nexit 101\n' > "$root/usr/sbin/policy-rc.d"
+          chmod 755 "$root/usr/sbin/policy-rc.d"
+          made_policy=1
+        fi
+        mount --bind /dev "$root/dev"
+        mounted_dev=1
+        mount --bind /proc "$root/proc"
+        mounted_proc=1
+
+        if ! chroot "$root" getent hosts deb.debian.org; then
+          echo "the guest cannot resolve deb.debian.org with nameservers: $NAMESERVERS" >&2
+          exit 1
+        fi
+        chroot "$root" apt-get update
+        # shellcheck disable=SC2086
+        chroot "$root" apt-get install -y --no-install-recommends \
+          -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+          $PACKAGES
+        chroot "$root" apt-get clean
+      args:
+        executable: /bin/sh
+      environment:
+        ROOTFS: "{{ container_rootfs }}"
+        PACKAGES: "{{ container_guest_packages | join(' ') }}"
+        NAMESERVERS: "{{ container_dns | join('\n') }}"
+      when: container_guest_missing | length > 0
+
+    # Debian's package enables ssh.service; the link is made here too so the
+    # result does not depend on the packaging script having run it in a chroot.
+    - name: Enable sshd at boot in the guest
+      ansible.builtin.file:
+        src: /lib/systemd/system/ssh.service
+        dest: "{{ container_rootfs }}/etc/systemd/system/multi-user.target.wants/ssh.service"
+        state: link
+        follow: false
+        owner: "{{ container_root_stat.stat.uid }}"
+        group: "{{ container_root_stat.stat.gid }}"
+        force: true
+
+    - name: Look again for what the Ansible deploy needs in the guest
+      ansible.builtin.stat:
+        path: "{{ container_rootfs }}{{ item }}"
+      loop:
+        - /usr/sbin/sshd
+        - /usr/bin/python3
+        - /usr/bin/sudo
+      register: container_guest_binaries_after
+      check_mode: false
+      when: not ansible_check_mode
+
+    - name: Fail when the guest still lacks sshd, python3 or sudo
+      ansible.builtin.fail:
+        msg: >-
+          The guest at {{ container_rootfs }} still has no
+          {{ container_guest_binaries_after.results | rejectattr('stat.exists') | map(attribute='item') | join(', ') }}
+          after installing packages, so nothing would answer on port
+          {{ container_ssh_port }}. Install {{ container_guest_packages | join(', ') }}
+          by hand (apps/pihole README, "Manual fallback").
+      when: not ansible_check_mode and (container_guest_binaries_after.results | rejectattr('stat.exists') | list | length > 0)
+
     - name: Read the existing resolv.conf
       ansible.builtin.stat:
         path: "{{ container_rootfs }}/etc/resolv.conf"

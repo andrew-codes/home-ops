@@ -2,7 +2,7 @@
 
 Sends the TrueNAS host's metrics, health and logs to the cluster and keeps ZFS autotrim on for its SSD pools and scaffolds the datasets and Backblaze B2 cloud sync tasks that back up the NAS, so nothing is typed into the TrueNAS UI. It is an idempotent Ansible play ([`src/deploy/index.yml`](src/deploy/index.yml)) that connects over SSH and calls TrueNAS's own middleware with `midclt`. It does not install TrueNAS, create pools or shares, or manage anything else on the NAS.
 
-It also hosts Pi-hole 2 as a container on the NAS. [`src/containers/index.yml`](src/containers/index.yml) is a separate play, run by `nx run pihole:provision` and not by `nx run truenas:deploy`; its design, settings, runbook and what is unconfirmed are in [apps/pihole](../pihole/README.md#pi-hole-2-on-truenas). Rebooting or upgrading the NAS takes that container down, so check Pi-hole 1 answers first.
+It also hosts Pi-hole 2 as a container on the NAS. [`src/containers/index.yml`](src/containers/index.yml) is a separate play, run by `nx run pihole:provision` and not by `nx run truenas:deploy`; its design, settings, runbook and what is unconfirmed are in [apps/pihole](../pihole/README.md#pi-hole-2-on-truenas). The play also installs `openssh-server`, `python3` and `sudo` into the stopped guest (the registry image has none) with `apt-get` in a chroot from the host; details and what is unconfirmed are in the same section. Rebooting or upgrading the NAS takes that container down, so check Pi-hole 1 answers first.
 
 ## What it manages
 

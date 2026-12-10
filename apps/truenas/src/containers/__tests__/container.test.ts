@@ -20,6 +20,14 @@ type Options = {
   // the refquota the dataset has, in bytes
   quota?: string
   checkMode?: boolean
+  // the guest already has sshd, python3 and sudo, unlike the minimal image
+  guestHasPackages?: boolean
+  // apt-get install fails, as it does when the mirror is unreachable
+  aptFails?: boolean
+  // the guest's resolv.conf is Debian's symlink into /run, dangling in a chroot
+  danglingResolv?: boolean
+  // apt-get install succeeds but ships no sshd, so the post-check must catch it
+  aptShipsNothing?: boolean
   // a port something is already listening on, standing in for the old Pi-hole
   busyPort?: number
   // overrides for the play's own vars, as the caller or -e would
@@ -95,6 +103,23 @@ const runPlay = (options: Options = {}): Result => {
   fs.mkdirSync(path.join(rootfs, "etc", "systemd", "network"), {
     recursive: true,
   })
+  const resolvConf = "nameserver 9.9.9.9\n"
+  fs.writeFileSync(path.join(rootfs, "etc", "resolv.conf"), resolvConf)
+  if (options.danglingResolv) {
+    fs.rmSync(path.join(rootfs, "etc", "resolv.conf"))
+    fs.symlinkSync(
+      "../run/systemd/resolve/stub-resolv.conf",
+      path.join(rootfs, "etc", "resolv.conf"),
+    )
+  }
+  fs.mkdirSync(path.join(rootfs, "usr", "sbin"), { recursive: true })
+  fs.mkdirSync(path.join(rootfs, "usr", "bin"), { recursive: true })
+  fs.mkdirSync(path.join(rootfs, "dev"))
+  fs.mkdirSync(path.join(rootfs, "proc"))
+  if (options.guestHasPackages) {
+    for (const file of ["usr/sbin/sshd", "usr/bin/python3", "usr/bin/sudo"])
+      fs.writeFileSync(path.join(rootfs, file), "")
+  }
   // a port nothing listens on until the stand-in container.start opens it
   const port = options.busyPort ?? freePort()
   const created = path.join(dir, "created")
@@ -163,6 +188,39 @@ esac
 `,
     { mode: 0o755 },
   )
+  // The host's chroot, mount, umount and apt-get. The real ones need root and a
+  // Debian guest, so these record what they are asked and stand in for the
+  // guest's apt-get by creating the files its packages ship.
+  const aptFail = path.join(dir, "apt-fails")
+  if (options.aptFails) fs.writeFileSync(aptFail, "")
+  const aptNothing = path.join(dir, "apt-ships-nothing")
+  if (options.aptShipsNothing) fs.writeFileSync(aptNothing, "")
+  const script = (name: string, body: string) =>
+    fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}`, {
+      mode: 0o755,
+    })
+  script(
+    "mount",
+    `echo "mount $*" >> '${log}'\n[ -d "$3" ] || { echo "no such mount point $3" >&2; exit 1; }`,
+  )
+  script(
+    "getent",
+    `echo "getent $*" >> '${log}'\n[ -f "$CHROOT_ROOT/etc/resolv.conf" ] && [ ! -L "$CHROOT_ROOT/etc/resolv.conf" ] && grep -q nameserver "$CHROOT_ROOT/etc/resolv.conf" || { echo "Temporary failure resolving $2" >&2; exit 2; }`,
+  )
+  script("umount", `echo "umount $*" >> '${log}'`)
+  script(
+    "chroot",
+    `echo "chroot $*" >> '${log}'\nroot=$1\nshift\n[ -d "$root" ] || exit 1\nCHROOT_ROOT=$root exec "$@"`,
+  )
+  script(
+    "apt-get",
+    `echo "apt-get $* [DEBIAN_FRONTEND=$DEBIAN_FRONTEND] [policy-rc.d=$(cat "$CHROOT_ROOT/usr/sbin/policy-rc.d" | tr '\\n' ' ')] [resolv=$(cat "$CHROOT_ROOT/etc/resolv.conf" | head -1)]" >> '${log}'
+case "$1" in
+  install)
+    [ ! -e '${aptFail}' ] || { echo "E: Unable to fetch packages" >&2; exit 100; }
+    [ -e '${aptNothing}' ] || touch "$CHROOT_ROOT/usr/sbin/sshd" "$CHROOT_ROOT/usr/bin/python3" "$CHROOT_ROOT/usr/bin/sudo" ;;
+esac`,
+  )
   // Reuse the real play by running it against localhost.
   const play = fs
     .readFileSync(path.join(root, "containers", "index.yml"), "utf8")
@@ -178,6 +236,8 @@ esac
     container_gateway: "10.0.0.1",
     container_ssh_keys: ["ssh-ed25519 AAAA test"],
     container_nic_attach: options.nic ?? "truenasbr0",
+    // the temp dir is owned by whoever runs the test, not by root
+    container_guest_root_uid: process.getuid?.() ?? 0,
     ...options.vars,
     container_ssh_port: port,
     container_ssh_wait_timeout: 15,
@@ -212,6 +272,9 @@ const writes = (calls: string[]): string[] =>
       call,
     ),
   )
+
+const guestCalls = (calls: string[]): string[] =>
+  calls.filter((call) => /^(chroot|mount|umount|apt-get|getent) /.test(call))
 
 // Something listening on a port, in its own process because spawnSync blocks
 // this one. Stands in for the old Pi-hole 2 answering on its address.
@@ -252,6 +315,9 @@ describe("container play", () => {
       ),
     ).toBe(true)
     expect(w.some((c) => c.includes("container.start 1"))).toBe(true)
+    expect(result.calls.findIndex((c) => c.startsWith("chroot "))).toBeLessThan(
+      result.calls.findIndex((c) => c.includes("container.start 1")),
+    )
     const network = fs.readFileSync(
       path.join(
         result.rootfs,
@@ -267,6 +333,125 @@ describe("container play", () => {
         "utf8",
       ),
     ).toBe("ssh-ed25519 AAAA test\n")
+  })
+
+  it("installs sshd, python3 and sudo into the stopped guest before starting it", () => {
+    const result = runPlay()
+
+    expect(result.status).toBe(0)
+    const calls = guestCalls(result.calls)
+    const mounts = calls.filter((c) => c.startsWith("mount "))
+    expect(mounts).toEqual([
+      `mount --bind /dev ${result.rootfs}/dev`,
+      `mount --bind /proc ${result.rootfs}/proc`,
+    ])
+    const update = calls.findIndex((c) => c.startsWith("apt-get update"))
+    const install = calls.findIndex((c) => c.startsWith("apt-get install"))
+    expect(update).toBeGreaterThan(-1)
+    expect(install).toBeGreaterThan(update)
+    expect(calls[install]).toContain("--no-install-recommends")
+    expect(calls[install]).toContain("DEBIAN_FRONTEND=noninteractive")
+    expect(calls[install]).toContain("policy-rc.d=#!/bin/sh exit 101")
+    expect(calls[install]).toMatch(/openssh-server python3 sudo/)
+    expect(calls[install]).toContain("[resolv=nameserver")
+    expect(calls[install]).not.toContain("nameserver 9.9.9.9")
+    expect(calls.filter((c) => c.startsWith("umount "))).toEqual([
+      `umount ${result.rootfs}/proc`,
+      `umount ${result.rootfs}/dev`,
+    ])
+    expect(calls.findIndex((c) => c.startsWith("umount "))).toBeGreaterThan(
+      install,
+    )
+    expect(fs.existsSync(path.join(result.rootfs, "usr/sbin/sshd"))).toBe(true)
+    expect(
+      fs.existsSync(path.join(result.rootfs, "usr/sbin/policy-rc.d")),
+    ).toBe(false)
+    expect(
+      fs.existsSync(path.join(result.rootfs, "etc/resolv.conf.home-ops-orig")),
+    ).toBe(false)
+    expect(
+      fs.readlinkSync(
+        path.join(
+          result.rootfs,
+          "etc/systemd/system/multi-user.target.wants/ssh.service",
+        ),
+      ),
+    ).toBe("/lib/systemd/system/ssh.service")
+  })
+
+  it("installs through a dangling resolv.conf symlink and puts the symlink back", () => {
+    const result = runPlay({ danglingResolv: true })
+
+    expect(result.status).toBe(0)
+    const calls = guestCalls(result.calls)
+    expect(calls.findIndex((c) => c.startsWith("getent"))).toBeLessThan(
+      calls.findIndex((c) => c.startsWith("apt-get update")),
+    )
+    expect(calls.find((c) => c.startsWith("apt-get install"))).toContain(
+      "[resolv=nameserver 1.1.1.1]",
+    )
+    const resolv = path.join(result.rootfs, "etc/resolv.conf")
+    expect(fs.readlinkSync(resolv)).toBe(
+      "../run/systemd/resolve/stub-resolv.conf",
+    )
+  })
+
+  it("restores a dangling resolv.conf symlink when apt-get fails", () => {
+    const result = runPlay({ danglingResolv: true, aptFails: true })
+
+    expect(result.status).not.toBe(0)
+    expect(fs.readlinkSync(path.join(result.rootfs, "etc/resolv.conf"))).toBe(
+      "../run/systemd/resolve/stub-resolv.conf",
+    )
+    expect(
+      fs.existsSync(path.join(result.rootfs, "etc/resolv.conf.home-ops-orig")),
+    ).toBe(false)
+  })
+
+  it("does not touch a guest that already has sshd, python3 and sudo", () => {
+    const result = runPlay({ guestHasPackages: true })
+
+    expect(result.status).toBe(0)
+    expect(guestCalls(result.calls)).toEqual([])
+    expect(result.calls.some((c) => c.includes("container.start 1"))).toBe(true)
+  })
+
+  it("unmounts and restores resolv.conf when apt-get fails, and does not start the container", () => {
+    const result = runPlay({ aptFails: true })
+
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("Unable to fetch packages")
+    const calls = guestCalls(result.calls)
+    expect(calls.filter((c) => c.startsWith("umount "))).toEqual([
+      `umount ${result.rootfs}/proc`,
+      `umount ${result.rootfs}/dev`,
+    ])
+    expect(
+      fs.readFileSync(path.join(result.rootfs, "etc/resolv.conf"), "utf8"),
+    ).toBe("nameserver 9.9.9.9\n")
+    expect(
+      fs.existsSync(path.join(result.rootfs, "usr/sbin/policy-rc.d")),
+    ).toBe(false)
+    expect(result.calls.some((c) => c.includes("container.start"))).toBe(false)
+  })
+
+  it("fails with a clear message when sshd is still missing after the install", () => {
+    const result = runPlay({ aptShipsNothing: true })
+
+    expect(result.status).not.toBe(0)
+    expect(result.output).toMatch(/still has no\s+\/usr\/sbin\/sshd/)
+    expect(result.output).toContain("Manual fallback")
+    expect(result.calls.some((c) => c.includes("container.start"))).toBe(false)
+  })
+
+  it("does not install into a guest whose root is not the host's uid 0", () => {
+    const result = runPlay({ vars: { container_guest_root_uid: "0" } })
+
+    // the test's temp dir belongs to the current user, which is not uid 0
+    if (process.getuid?.() === 0) return
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("by hand")
+    expect(guestCalls(result.calls)).toEqual([])
   })
 
   it("continues a stopped container that has no NIC yet, without creating it again", () => {
@@ -308,6 +493,8 @@ describe("container play", () => {
     expect(result.status).toBe(0)
     expect(writes(result.calls)).toEqual([])
     expect(fs.existsSync(path.join(result.rootfs, "root/.ssh"))).toBe(false)
+    expect(guestCalls(result.calls)).toEqual([])
+    expect(fs.existsSync(path.join(result.rootfs, "usr/sbin/sshd"))).toBe(false)
   })
 
   it("leaves a running container with the right NIC untouched", async () => {
@@ -325,6 +512,7 @@ describe("container play", () => {
         writes(result.calls).filter((c) => !c.includes("zfs set")),
       ).toEqual([])
       expect(fs.existsSync(path.join(result.rootfs, "root/.ssh"))).toBe(false)
+      expect(guestCalls(result.calls)).toEqual([])
     } finally {
       holder.stop()
     }
