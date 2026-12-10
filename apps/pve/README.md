@@ -642,8 +642,7 @@ values, and `apps/pihole` (Pi-hole 1; Pi-hole 2 is on TrueNAS, not here), `apps/
 
 **Update before the first `provision` run against pve-next, and not before the guests have
 moved:** `proxmox/ip`, `proxmox/host/pve`, `proxmox/password`, `proxmox/username`,
-`proxmox/ssh-key/public`, `proxmox/gpu/pci` and `proxmox/gpu/audio-pci` (the PCI addresses of
-the 5080 on pve-next), which the `provision` targets read. Those targets now name the node
+and `proxmox/ssh-key/public`, which the `provision` targets read. Those targets now name the node
 `pve-next`, so they fail against the old host.
 
 `nx run pve:deploy` fails fast with `op`'s own "item not found" error if a secret is

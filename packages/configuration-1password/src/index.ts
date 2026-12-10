@@ -117,8 +117,6 @@ const secretNames = [
   // which the Pi-hole 2 container attaches to (apps/truenas src/containers,
   // apps/pihole scripts/provision.ts). Required there: no default.
   "pihole2/nic",
-  "proxmox/gpu/audio-pci",
-  "proxmox/gpu/pci",
   "proxmox/host/pve",
   "proxmox/ip",
   "proxmox2/ip",

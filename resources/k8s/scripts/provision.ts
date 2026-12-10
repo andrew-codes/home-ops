@@ -50,11 +50,6 @@ const run = async (
     configurationApi,
     "proxmox/vm-template-id",
   )
-  const gpuPci = await requireConfig(configurationApi, "proxmox/gpu/pci")
-  const gpuAudioPci = await requireConfig(
-    configurationApi,
-    "proxmox/gpu/audio-pci",
-  )
 
   const vmId = vmIdFromIp(ip)
 
@@ -79,8 +74,6 @@ const run = async (
       vmId,
       targetNode: "pve-next",
       sourceTemplateId,
-      gpuPci,
-      gpuAudioPci,
     },
     provisionDir,
     path.join(__dirname, "..", ".terraform"),

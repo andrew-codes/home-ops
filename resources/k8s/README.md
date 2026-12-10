@@ -1,6 +1,6 @@
 # k8s-main
 
-`k8s-main` is the cluster's only node: control plane and worker, with the RTX 5080 passed through. It runs as a
+`k8s-main` is the cluster's only node: control plane and worker, without a GPU. It runs as a
 **QEMU VM** on `pve-next` (not an LXC container), so the kernel is its own and the iSCSI initiator needed for
 TrueNAS block storage works. Kubernetes is kubeadm on Ubuntu 24.04; see [AGENTS.md](AGENTS.md) for the version pin and
 the deploy paths.
@@ -21,11 +21,11 @@ the deploy paths.
 1. `src/provision/pve-prepare.yml` on pve-next (as the admin user `pve:deploy` created, with your SSH key): enables
    `snippets` on the `local` storage, writes `/var/lib/vz/snippets/k8s-main-user.yaml` (hostname, SSH keys, root login,
    `qemu-guest-agent`), and builds the template from the Ubuntu cloud image if the template ID does not exist yet.
-2. Terraform (`src/provision/provision.tf`): clones the template into the VM with the GPU passed through.
+2. Terraform (`src/provision/provision.tf`): clones the template into the VM.
 3. `src/provision/provision.yml`: waits for SSH.
 4. `nx run resource-k8s:deploy` (`scripts/deploy.ts`): `reset-k8s` (skipped on a fresh VM with no kubeadm), `prepare` (packages, containerd, kubeadm, iSCSI,
-   multipath), `gpu-node` (NVIDIA driver and toolkit), `restore-state` (only with `--restore`), `setup-k8s` (kubeadm init,
-   Flannel, GPU label). It then saves the kubeconfig to `k8s/config`.
+   multipath), `restore-state` (only with `--restore`), `setup-k8s` (kubeadm init,
+   Flannel). It then saves the kubeconfig to `k8s/config`.
 
 Nothing here has been run against pve-next. Syntax and `terraform validate` pass; the first real run is the captain's.
 
@@ -47,7 +47,7 @@ directories and leave the existing data orphaned. The migration therefore carrie
    `rsync -a root@<k8s/ip>:/mnt/data/home-assistant-postgres/ <destination>/`. Run `pct config 20144` on the old host
    first: if `/mnt/data` is a bind mount from the Proxmox host, the data is already off the container.
 3. Confirm nothing else is on the node's disk: `kubectl get pv` should show only `nfs` volumes plus that local PV.
-4. Confirm the Proxmox settings: `pve-next` has the GPU bound to vfio (see `apps/pve`), `proxmox/vm-template-id` is a free
+4. Confirm the Proxmox settings: `proxmox/vm-template-id` is a free
    ID or an existing template, `proxmox/*` entries point at pve-next, and `pve-next/host` is set.
 
 ### Cut over
@@ -69,12 +69,11 @@ directories and leave the existing data orphaned. The migration therefore carrie
 
 - `kubectl get nodes` shows `k8s-main` `Ready`, with the same `kubectl get pvc -A` as before (all `Bound`).
 - `flux get kustomizations -n default` and `flux get sources git -n default` are `Ready` at the current commit.
-- `kubectl get pods -A` settles; `nvidia-device-plugin` is Running and `kubectl describe node k8s-main` lists
-  `nvidia.com/gpu`.
+- `kubectl get pods -A` settles.
 - `kubectl get sealedsecrets -A` shows no `Unseal` errors (the controller found its old key in etcd).
 - On the VM: `systemctl is-active iscsid multipathd` is `active`, `cat /etc/iscsi/initiatorname.iscsi` prints the
   node's IQN (this is the value a TrueNAS iSCSI target must authorise), `lsmod | grep iscsi_tcp` finds the module.
-- `qm config 120144` on pve-next lists both `hostpci` entries; `qm agent 120144 ping` succeeds.
+- `qm agent 120144 ping` succeeds on pve-next.
 - Home Assistant and its database come back with their data (the local PV restore in step 8).
 
 ### If a restore does not take
