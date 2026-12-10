@@ -36,11 +36,18 @@ const healthy: Record<string, unknown> = {
 type Options = {
   tasksFile?: string
   mode?: "check" | "upgrade"
+  // Ansible tags to run, to reach one task without its neighbours.
+  tags?: string
   // Replies used once update.update has been called.
   afterSwitch?: Record<string, unknown>
 }
 
-type Result = { status: number | null; output: string; calls: string[] }
+type Result = {
+  status: number | null
+  output: string
+  calls: string[]
+  argv: string[]
+}
 
 // Runs the play in check mode against a stand-in midclt that answers with the
 // given replies and logs every call, so nothing touches a NAS. Needs
@@ -53,13 +60,13 @@ const runCheck = (
     tasksFile,
     mode = "check",
     afterSwitch = {},
+    tags,
   } = typeof options === "string" ? { tasksFile: options } : options
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "truenas-upgrade-"))
   tmpDirs.push(dir)
   const bin = path.join(dir, "bin")
   fs.mkdirSync(bin)
   const log = path.join(dir, "calls.log")
-  const marker = path.join(dir, "switched")
   const write = (name: string, reply: unknown) => {
     const file = path.join(dir, name)
     // Like the real midclt: a string result prints raw, anything else as JSON.
@@ -69,35 +76,67 @@ const runCheck = (
     )
     return file
   }
-  const cases = Object.entries({
+  const manifest = Object.entries({
     "update.update": { id: 1, autocheck: true, profile: "EARLY_ADOPTER" },
     "update.profile_choices": {
       GENERAL: { name: "General", available: true },
       EARLY_ADOPTER: { name: "Early Adopter", available: true },
     },
+    "update.run": null,
     ...healthy,
     ...replies,
-  })
-    .map(([method, reply]) => {
-      const file = write(`${method}.json`, reply)
-      const after =
-        method in afterSwitch
-          ? write(`${method}.after.json`, afterSwitch[method])
-          : file
-      const touch = method === "update.update" ? `touch '${marker}'; ` : ""
-      return `  ${method}) ${touch}if [ -e '${marker}' ]; then cat '${after}'; else cat '${file}'; fi ;;`
-    })
-    .join("\n")
+  }).map(([method, reply]) => ({
+    method,
+    file: write(`${method}.json`, reply),
+    after:
+      method in afterSwitch
+        ? write(`${method}.after.json`, afterSwitch[method])
+        : null,
+  }))
+  fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifest))
+  // The stand-in parses its arguments with the same argparse definitions as
+  // the real midclt (truenas_api_client, 25.10 and 27.0), so an unknown flag
+  // or a single-dash multi-letter flag such as -job fails here as it does on
+  // the NAS (rc 2, "unrecognized arguments").
   fs.writeFileSync(
     path.join(bin, "midclt"),
-    `#!/bin/sh
-[ "$1" = call ] || exit 2
-shift
-echo "$*" >> '${log}'
-case "$1" in
-${cases}
-  *) echo "unexpected midclt call: $*" >&2; exit 1 ;;
-esac
+    `#!/usr/bin/env python3
+import argparse, json, os, sys
+d = ${JSON.stringify(dir)}
+p = argparse.ArgumentParser(prog="midclt")
+for flags in (["-u", "--uri"], ["-U", "--username"], ["-P", "--password"], ["-K", "--api-key"]):
+    p.add_argument(*flags)
+p.add_argument("-t", "--timeout", type=int)
+for flag in ("--insecure", "--no-channel-binding", "--plain"):
+    p.add_argument(flag, action="store_true")
+sub = p.add_subparsers(dest="name", metavar="<subcommand>")
+c = sub.add_parser("call")
+c.add_argument("-q", "--quiet", action="store_true")
+c.add_argument("-j", "--job", action="store_true")
+c.add_argument("-jp", "--job-print", choices=("progressbar", "description"), default="progressbar")
+c.add_argument("method", nargs="+")
+sub.add_parser("ping")
+s = sub.add_parser("subscribe")
+s.add_argument("event")
+s.add_argument("-n", "--number", type=int)
+s.add_argument("-t", "--timeout", type=int)
+args = p.parse_args()
+if args.name != "call":
+    sys.exit(2)
+method, params = args.method[0], args.method[1:]
+with open(os.path.join(d, "calls.log"), "a") as f:
+    f.write(" ".join([method] + params) + "\\n")
+with open(os.path.join(d, "argv.log"), "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\\n")
+manifest = {m["method"]: m for m in json.load(open(os.path.join(d, "manifest.json")))}
+if method not in manifest:
+    sys.stderr.write("unexpected midclt call: %s\\n" % method)
+    sys.exit(1)
+entry = manifest[method]
+if method == "update.update":
+    open(os.path.join(d, "switched"), "w").close()
+use = entry["after"] if entry["after"] and os.path.exists(os.path.join(d, "switched")) else entry["file"]
+sys.stdout.write(open(use).read())
 `,
     { mode: 0o755 },
   )
@@ -114,6 +153,7 @@ esac
   vars:
     truenas_upgrade_target_version: "27.0.0"
     truenas_upgrade_min_source_version: "25.10.8"
+    truenas_upgrade_offered: ["27.0.0"]
     truenas_upgrade_update_profile: EARLY_ADOPTER
     truenas_upgrade_catalog_retries: 3
     truenas_upgrade_catalog_delay: 0
@@ -131,6 +171,7 @@ esac
       "localhost,",
       "-e",
       `ansible_connection=local truenas_upgrade_mode=${mode}`,
+      ...(tags ? ["--tags", tags] : []),
       play,
     ],
     {
@@ -144,15 +185,31 @@ esac
       },
     },
   )
-  const calls = fs.existsSync(log)
-    ? fs.readFileSync(log, "utf8").trim().split("\n")
-    : []
+  const lines = (file: string) =>
+    fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim().split("\n") : []
+  const calls = lines(log)
   return {
     status: result.status,
     output: `${result.stdout}${result.stderr}`,
     calls,
+    argv: lines(path.join(dir, "argv.log")),
   }
 }
+
+describe("midclt invocations", () => {
+  // Failed on the NAS with "unrecognized arguments: -ob" while the play
+  // passed -job, which argparse reads as -j -o -b.
+  it("runs update.run with --job before the method, which midclt accepts", () => {
+    const result = runCheck(
+      {},
+      { tasksFile: "run.yml", mode: "upgrade", tags: "apply" },
+    )
+    expect(result.status).toBe(0)
+    expect(result.argv).toEqual([
+      'call --job --job-print description update.run {"version": "27.0.0", "reboot": false}',
+    ])
+  })
+})
 
 describe("midclt output shapes", () => {
   it("reads a raw string version", () => {

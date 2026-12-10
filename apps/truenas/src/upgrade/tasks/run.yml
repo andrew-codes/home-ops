@@ -1,16 +1,22 @@
 ---
 # update.run downloads and applies the release into a new boot environment and
-# leaves the current one for rollback. It is a job, so -job waits for it. The
-# reboot is separate, so it can be waited on and checked.
+# leaves the current one for rollback. It is a job, so --job waits for it.
+# midclt parses with argparse: the long flag is --job (-j short), never -job,
+# which argparse reads as -j -o -b. --job-print description writes progress
+# lines to stderr, so stdout stays the job result. The reboot is separate, so
+# it can be waited on and checked.
 - name: Download and apply the update
   ansible.builtin.command:
     argv:
       - midclt
       - call
-      - -job
+      - --job
+      - --job-print
+      - description
       - update.run
       - '{{ {"version": truenas_upgrade_offered | first, "reboot": false} | to_json }}'
   changed_when: true
+  tags: [apply]
 
 - name: Reboot into the new boot environment and wait for the middleware
   ansible.builtin.reboot:
