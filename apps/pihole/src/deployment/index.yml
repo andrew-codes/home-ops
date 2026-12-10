@@ -22,8 +22,9 @@
 #   - pihole -g (gravity): builds the new block lists beside the old ones and
 #     swaps them in with a reload, so DNS keeps answering. Runs only when this
 #     run installed Pi-hole or added a block list.
-#   - pihole reloaddns: reloads the lists and flushes the DNS cache without
-#     stopping the resolver. Runs only when this run changed something.
+#   - pihole reloaddns: reloads the lists (allowlist entries are read from the
+#     gravity database, so they need no gravity run) and flushes the DNS cache
+#     without stopping the resolver. Runs only when this run changed something.
 #
 # Never run it from an agent session: it writes to the live Pi-holes.
 - hosts: all
@@ -79,6 +80,15 @@
         { 'key': 'misc.etc_dnsmasq_d', 'value': 'true' },
         { 'key': 'ntp.sync.active', 'value': 'false' },
       ] + ([{ 'key': 'dns.domain.name', 'value': pihole_dns_domain | string }] if pihole_dns_domain is defined else []) }}
+    # Exact domains Pi-hole must never block (domainlist type 0, an exact
+    # allow), each with the reason it is here. Added with INSERT OR IGNORE, like
+    # the block lists.
+    pihole_allowlist:
+      # The PostHog MCP signs in through PostHog's OAuth server. Without this the
+      # block lists (gravity) answer 0.0.0.0 and agents cannot connect to the MCP.
+      # Seen blocked in Pi-hole's query log; the MCP's other hosts (us.posthog.com,
+      # mcp.posthog.com) are not blocked.
+      - { domain: "oauth.posthog.com", comment: "PostHog MCP OAuth sign-in" }
     pihole_blocklists:
       - "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt"
       - "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.txt"
@@ -315,8 +325,22 @@
           register: pihole_adlists
           changed_when: (pihole_adlists.stdout | trim) == '1'
 
+        # domainlist type 0 is an exact allow. The unique (domain, type) key
+        # makes the insert a no-op for an entry that is already there, and an
+        # entry someone disabled by hand stays disabled.
+        - name: Add pihole allowlist entries
+          ansible.builtin.shell: >
+            sqlite3 {{ pihole_config_dir }}/gravity.db
+            "INSERT OR IGNORE INTO domainlist (type, domain, enabled, comment) VALUES (0, '{{ item.domain }}', 1, '{{ item.comment }} (added by Ansible)'); SELECT changes();"
+          loop: "{{ pihole_allowlist }}"
+          loop_control:
+            label: "{{ item.domain }}"
+          register: pihole_allowed
+          changed_when: (pihole_allowed.stdout | trim) == '1'
+
         - name: Note what this run changed
           ansible.builtin.set_fact:
+            pihole_added_allowlist: "{{ pihole_allowed.results | selectattr('stdout', 'defined') | map(attribute='stdout') | map('trim') | select('equalto', '1') | list | length > 0 }}"
             pihole_added_blocklist: "{{ pihole_adlists.results | selectattr('stdout', 'defined') | map(attribute='stdout') | map('trim') | select('equalto', '1') | list | length > 0 }}"
             pihole_changed_ftl_setting: "{{ pihole_ftl_set.results | selectattr('changed', 'defined') | selectattr('changed') | list | length > 0 }}"
 
@@ -337,7 +361,7 @@
 
         - name: Reload pihole DNS lists and flush its cache, without stopping it
           ansible.builtin.shell: pihole reloaddns
-          when: pihole_needs_install or pihole_added_blocklist or pihole_changed_ftl_setting
+          when: pihole_needs_install or pihole_added_blocklist or pihole_added_allowlist or pihole_changed_ftl_setting
           changed_when: true
 
         - name: Wait for pihole web UI to be available

@@ -24,6 +24,8 @@ type Options = {
   failingStopsFtl?: boolean
   // the SELECT changes() of the block list insert: a list was added
   newBlocklists?: boolean
+  // the SELECT changes() of the allowlist insert: an entry was added
+  newAllowlist?: boolean
   // FTL settings the host already has
   ftlSettings?: Record<string, string>
   // pihole-FTL prints "key = value" lines instead of the bare value
@@ -161,7 +163,7 @@ exit 0
   write(
     path.join(bin, "sqlite3"),
     `echo "sqlite3 $*" >> '${log}'
-${options.failing === "sqlite3" ? 'echo "database is locked" >&2; exit 1' : `echo ${options.newBlocklists ? 1 : 0}`}
+${options.failing === "sqlite3" ? 'echo "database is locked" >&2; exit 1' : `case "$*" in *domainlist*) echo ${options.newAllowlist ? 1 : 0} ;; *) echo ${options.newBlocklists ? 1 : 0} ;; esac`}
 `,
   )
 
@@ -500,6 +502,30 @@ describe("a host that already has a working Pi-hole", () => {
     expect(result.status).not.toBe(0)
     expect(result.output).toContain("database is locked")
     expect(result.ftl).toEqual({ active: true, enabled: true })
+  })
+
+  it("allows oauth.posthog.com as an exact allow entry, and reloads without gravity", () => {
+    const result = runPlay({ host: "installed", newAllowlist: true })
+
+    expect(result.status).toBe(0)
+    const insert = result.calls.find((c) => c.includes("INTO domainlist"))
+    expect(insert).toContain("VALUES (0, 'oauth.posthog.com', 1,")
+    expect(result.calls).toContain("pihole reloaddns")
+    expect(result.calls).not.toContain("pihole -g")
+  })
+
+  it("leaves Pi-hole alone when the allowlist is already there", () => {
+    const result = runPlay({
+      host: "installed",
+      ftlSettings: {
+        "misc.etc_dnsmasq_d": "true",
+        "dns.domain": "",
+        "ntp.sync.active": "false",
+      },
+    })
+
+    expect(result.status).toBe(0)
+    expect(result.calls).not.toContain("pihole reloaddns")
   })
 
   it("does not run the installer unless a reinstall is asked for", () => {
