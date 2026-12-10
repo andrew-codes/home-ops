@@ -30,7 +30,6 @@ const values: Record<string, string> = {
   "proxmox/ip": "10.0.0.10",
   "proxmox/username": "root@pam",
   "proxmox/password": "old-secret",
-  "pve-next/host": "10.0.0.11",
   "proxmox/ssh-key/public": "ssh-ed25519 AAA proxmox\n",
   "dev/ssh-key/public": "ssh-ed25519 BBB dev\n",
   "home-assistant/ssh-key-public": "ssh-ed25519 CCC ha\n",
@@ -95,24 +94,14 @@ describe("pihole:provision-pihole2", () => {
 })
 
 describe("pihole:provision", () => {
-  test("Refuses to run while the Proxmox settings point at the old host.", async () => {
+  test("Runs the Pi-hole 1 Terraform, then Pi-hole 2.", async () => {
     const { api } = makeApi()
-
-    await expect(provision(api)).rejects.toThrow(
-      /proxmox\/host\/pve \(10\.0\.0\.10\) is not pve-next\/host \(10\.0\.0\.11\).*provision-pihole2/s,
-    )
-    expect(terraformApply).not.toHaveBeenCalled()
-    expect(runPlaybook).not.toHaveBeenCalled()
-  })
-
-  test("Runs the Pi-hole 1 Terraform, then Pi-hole 2, when the settings point at pve-next.", async () => {
-    const { api } = makeApi({ "proxmox/host/pve": "10.0.0.11" })
 
     await provision(api)
 
     expect(terraformApply).toHaveBeenCalledTimes(1)
     expect(terraformApply.mock.calls[0][0]).toMatchObject({
-      pmApiUrl: "https://10.0.0.11/api2/json",
+      pmApiUrl: "https://10.0.0.10/api2/json",
     })
     expect(runPlaybook).toHaveBeenCalledTimes(2)
     expect(deploy).toHaveBeenCalledWith(api)
