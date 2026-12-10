@@ -160,7 +160,7 @@ The captain runs the whole play with `OP_VAULT=<vault-name> nx run truenas:deplo
 
 ## Kubernetes volumes
 
-The cluster is moving its volumes from the Synology to TrueNAS, through the official CSI driver and its NFS protocol. Every volume becomes a dataset under `fast/k8s`. This play does not manage that dataset, the API user or the replication task. The captain creates them by hand, following the runbook in [`infrastructure/base/truenas-csi`](../../infrastructure/base/truenas-csi/README.md). The play also keeps the `tank/backups/home-assistant` share and its cloud sync task as they are.
+The cluster is moving its volumes from the Synology to TrueNAS, through the official CSI driver and its iSCSI (block) protocol. Every volume becomes a zvol under `fast/k8s`. This play does not manage that dataset, the API user or the replication task. The captain creates them by hand, following the runbook in [`infrastructure/base/truenas-csi`](../../infrastructure/base/truenas-csi/README.md). The play also keeps the `tank/backups/home-assistant` share and its cloud sync task as they are.
 
 ## Dashboard and alerts
 

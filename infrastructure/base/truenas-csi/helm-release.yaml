@@ -1,6 +1,7 @@
 # The official iXsystems TrueNAS CSI driver (csi.truenas.io). It provisions one
-# ZFS dataset per PVC under fast/k8s and exports it over NFS, through the TrueNAS
-# API. See README.md in this directory for the TrueNAS side and the rollout.
+# ZFS volume (zvol) per PVC under fast/k8s and serves it over iSCSI, through the
+# TrueNAS API. See README.md in this directory for the TrueNAS side, the node
+# prerequisites and the rollout.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -32,7 +33,9 @@ spec:
       # The TrueNAS host by IP. Not nas.smith-simms.family: that name resolves
       # to the tailnet gateway and not to the NAS.
       url: wss://10.5.90.74
-      nfsServer: 10.5.90.74
+      # The driver looks up an existing TrueNAS iSCSI portal on this address and
+      # does not create one. Without it, volume creation fails.
+      iscsiPortal: 10.5.90.74:3260
       defaultPool: fast
       # The certificate TrueNAS ships with is self-signed and issued for
       # localhost only, so a CA bundle cannot make it verify. The connection
@@ -58,53 +61,30 @@ spec:
       # Retain keeps the ZFS snapshot when its VolumeSnapshot object goes away,
       # the same stance as the Retain reclaim policy on the StorageClasses.
       deletionPolicy: Retain
-    # Both classes differ only in who owns the files. Everything else is shared:
-    # volumes land in fast/k8s/<pvc-name>, with an NFS export for the node only,
-    # a daily snapshot task and the Retain reclaim policy, so deleting a PVC
-    # never reaches ZFS. Parameters are immutable once a class exists, so add a
-    # class instead of editing one.
+    # One class: every PVC becomes a zvol in fast/k8s, formatted ext4 on the node.
+    # The reclaim policy is Retain, so deleting a PVC never reaches ZFS. Block
+    # volumes are ReadWriteOnce in practice. Parameters are immutable once a class
+    # exists, so add a class instead of editing one.
     storageClasses:
-      # Default NFS behaviour of the driver: every client write is mapped to
-      # root:wheel (mapall), which suits workloads that do not check ownership.
-      - name: truenas-nfs
+      - name: truenas-iscsi
+        # The default class of the cluster once the Kustomizations are on. The
+        # nfs class is not a default, so there is no clash.
+        isDefault: true
         reclaimPolicy: Retain
         volumeBindingMode: Immediate
         allowVolumeExpansion: true
-        mountOptions:
-          - nfsvers=4.1
-          - hard
-          - noatime
         parameters:
-          protocol: nfs
+          protocol: iscsi
+          csi.storage.k8s.io/fstype: ext4
           pool: fast
           datasetPath: k8s
           compression: LZ4
           sync: STANDARD
-          nfs.networks: 10.2.0.144/32
-          snapshot.schedule: "0 2 * * *"
-          snapshot.retention: "2"
-          snapshot.retentionUnit: WEEK
-          snapshot.recursive: "false"
-      # no_root_squash (nfs.rootSquash false), for workloads that check
-      # ownership, such as Mosquitto (uid 1883) and Grafana (uid 472). Kubelet
-      # chowns the volume root to the pod's securityContext.fsGroup, so the
-      # workload must set one. It also lets a root copy Job keep numeric uids.
-      - name: truenas-nfs-fsgroup
-        reclaimPolicy: Retain
-        volumeBindingMode: Immediate
-        allowVolumeExpansion: true
-        mountOptions:
-          - nfsvers=4.1
-          - hard
-          - noatime
-        parameters:
-          protocol: nfs
-          pool: fast
-          datasetPath: k8s
-          compression: LZ4
-          sync: STANDARD
-          nfs.networks: 10.2.0.144/32
-          nfs.rootSquash: "false"
+          volblocksize: 16K
+          # Only the k8s-main node may log in. The IQN is fixed by hand in
+          # /etc/iscsi/initiatorname.iscsi on the node, see README.md. There is
+          # no CHAP: its secret would have to sit in the StorageClass.
+          iscsi.initiators: iqn.2026-12.family.smith-simms:k8s-main
           snapshot.schedule: "0 2 * * *"
           snapshot.retention: "2"
           snapshot.retentionUnit: WEEK
