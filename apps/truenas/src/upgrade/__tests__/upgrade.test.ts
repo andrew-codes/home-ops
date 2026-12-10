@@ -49,7 +49,11 @@ const runCheck = (
   const cases = Object.entries({ ...healthy, ...replies })
     .map(([method, reply]) => {
       const file = path.join(dir, `${method}.json`)
-      fs.writeFileSync(file, JSON.stringify(reply))
+      // Like the real midclt: a string result prints raw, anything else as JSON.
+      fs.writeFileSync(
+        file,
+        typeof reply === "string" ? `${reply}\n` : JSON.stringify(reply),
+      )
       return `  ${method}) cat '${file}' ;;`
     })
     .join("\n")
@@ -114,6 +118,17 @@ esac
     calls,
   }
 }
+
+describe("midclt output shapes", () => {
+  it("reads a raw string version", () => {
+    expect(runCheck({ "system.version": "TrueNAS-25.10.8" }).status).toBe(0)
+  })
+
+  it("also reads a JSON-quoted string version", () => {
+    const result = runCheck({ "system.version": '"TrueNAS-25.10.8"' })
+    expect(result.status).toBe(0)
+  })
+})
 
 describe("upgrade pre-checks", () => {
   it("passes on a healthy 25.10.8 host offered 27.0.0, and writes nothing", () => {
