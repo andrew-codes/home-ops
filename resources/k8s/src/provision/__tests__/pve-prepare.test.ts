@@ -1,0 +1,149 @@
+import { spawnSync } from "node:child_process"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+
+const playbook = path.join(__dirname, "..", "pve-prepare.yml")
+const tmpDirs: string[] = []
+
+afterAll(() => {
+  tmpDirs.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true }))
+})
+
+// Stand-ins for the Proxmox tools. Like a fresh pve-next, the storage's
+// snippets directory does not exist even once the content type is enabled.
+const pvesh = `#!/usr/bin/env python3
+import json, os
+print(json.dumps({"storage": "local", "type": "dir", "path": os.environ["STANDIN_STORAGE_PATH"], "content": os.environ["STANDIN_CONTENT"]}))
+`
+const pvesm = `#!/usr/bin/env python3
+import os, sys
+with open(os.environ["STANDIN_LOG"], "a") as f:
+    f.write("pvesm %s\\n" % " ".join(sys.argv[1:]))
+`
+const qm = `#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+state = os.environ["STANDIN_VM_STATE"]
+with open(os.environ["STANDIN_LOG"], "a") as f:
+    f.write("qm %s\\n" % " ".join(args))
+if args[0] == "config":
+    if not os.path.exists(state):
+        sys.stderr.write("Configuration file 'nodes/pve-next/qemu-server/9000.conf' does not exist\\n")
+        sys.exit(2)
+    print(open(state).read(), end="")
+elif args[0] == "template":
+    open(state, "a").write("template: 1\\n")
+else:
+    if args[0] == "create":
+        open(state, "w").write("name: " + args[args.index("--name") + 1] + "\\n")
+`
+
+type Run = {
+  status: number | null
+  output: string
+  storage: string
+  calls: string[]
+}
+
+const run = (
+  setup: (dir: string, vmState: string) => void = () => {},
+  vars: Record<string, unknown> = {},
+): Run => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "k8s-pve-prepare-"))
+  tmpDirs.push(dir)
+  const bin = path.join(dir, "bin")
+  fs.mkdirSync(bin)
+  for (const [name, body] of Object.entries({ pvesh, pvesm, qm })) {
+    fs.writeFileSync(path.join(bin, name), body, { mode: 0o755 })
+  }
+  const storage = path.join(dir, "vz")
+  fs.mkdirSync(storage)
+  const image = path.join(dir, "image.img")
+  fs.writeFileSync(image, "image")
+  const vmState = path.join(dir, "vm-9000")
+  const log = path.join(dir, "calls.log")
+  fs.writeFileSync(log, "")
+  setup(dir, vmState)
+  const extra: Record<string, unknown> = {
+    ansible_connection: "local",
+    ansible_become: "false",
+    snippet_owner: os.userInfo().username,
+    snippet_group: String(process.getgid?.() ?? 0),
+    hostname: "k8s-main",
+    template_id: "9000",
+    ssh_public_keys: ["ssh-ed25519 AAA proxmox"],
+    template_image_url: `file://${image}`,
+    template_image_path: path.join(dir, "downloaded.img"),
+    ...vars,
+  }
+  const result = spawnSync(
+    "ansible-playbook",
+    ["-i", "localhost,", playbook, "-e", JSON.stringify(extra)],
+    {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        ANSIBLE_LOCALHOST_WARNING: "False",
+        STANDIN_STORAGE_PATH: storage,
+        STANDIN_CONTENT: "iso,vztmpl,backup",
+        STANDIN_LOG: log,
+        STANDIN_VM_STATE: vmState,
+      },
+    },
+  )
+  return {
+    status: result.status,
+    output: `${result.stdout}${result.stderr}`,
+    storage,
+    calls: fs.readFileSync(log, "utf8").split("\n").filter(Boolean),
+  }
+}
+
+describe("pve-prepare.yml", () => {
+  it("creates the missing snippets directory under the storage path and writes the user-data", () => {
+    const result = run()
+
+    expect(result.output).toContain("failed=0")
+    expect(
+      fs.statSync(path.join(result.storage, "snippets")).mode & 0o777,
+    ).toBe(0o755)
+    const userData = fs.readFileSync(
+      path.join(result.storage, "snippets", "k8s-main-user.yaml"),
+      "utf8",
+    )
+    expect(userData).toContain("hostname: k8s-main")
+    expect(userData).toContain("ssh-ed25519 AAA proxmox")
+    expect(result.calls).toContain(
+      "pvesm set local --content iso,vztmpl,backup,snippets",
+    )
+  })
+
+  it("builds the template, importing the image into the boot disk", () => {
+    const result = run()
+
+    expect(result.calls.filter((call) => call.startsWith("qm "))).toEqual([
+      "qm config 9000",
+      expect.stringMatching(
+        /^qm create 9000 --name ubuntu-2404-cloud .*--agent enabled=1 --serial0 socket$/,
+      ),
+      expect.stringMatching(
+        /^qm set 9000 --scsi0 local-lvm:0,import-from=.*downloaded\.img,discard=on --ide2 local-lvm:cloudinit --boot order=scsi0$/,
+      ),
+      "qm template 9000",
+    ])
+  })
+
+  it("is a no-op for an existing template and an existing snippets directory", () => {
+    const result = run((dir, vmState) => {
+      fs.writeFileSync(vmState, "name: ubuntu-2404-cloud\ntemplate: 1\n")
+      fs.mkdirSync(path.join(dir, "vz", "snippets"))
+    })
+
+    expect(result.output).toContain("failed=0")
+    expect(result.calls.filter((call) => call.startsWith("qm "))).toEqual([
+      "qm config 9000",
+    ])
+  })
+})

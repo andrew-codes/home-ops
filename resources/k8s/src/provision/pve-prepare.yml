@@ -15,7 +15,13 @@
 
   vars:
     snippet_storage: local
-    snippet_dir: /var/lib/vz/snippets
+    # Proxmox keeps snippets in <storage path>/snippets and does not create the
+    # directory when it enables the content type, so the play reads the path
+    # from the storage and creates the directory itself.
+    snippet_dir: "{{ (snippet_storage_config.stdout | from_json)['path'] | default('/var/lib/vz') }}/snippets"
+    # Overridable so the tests can run the play as an unprivileged user.
+    snippet_owner: root
+    snippet_group: root
     template_storage: local-lvm
     template_name: ubuntu-2404-cloud
     template_image_url: https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
@@ -33,12 +39,20 @@
         {{ ((snippet_storage_config.stdout | from_json).content.split(',') + ['snippets']) | unique | join(',') }}
       when: "'snippets' not in (snippet_storage_config.stdout | from_json).content.split(',')"
 
+    - name: Create the snippets directory
+      file:
+        path: "{{ snippet_dir }}"
+        state: directory
+        owner: "{{ snippet_owner }}"
+        group: "{{ snippet_group }}"
+        mode: "0755"
+
     - name: Write the cloud-init user-data snippet
       copy:
         content: "{{ lookup('template', 'templates/cloud-init-user.yaml.j2') }}"
         dest: "{{ snippet_dir }}/{{ hostname }}-user.yaml"
-        owner: root
-        group: root
+        owner: "{{ snippet_owner }}"
+        group: "{{ snippet_group }}"
         mode: "0644"
 
     - name: Look for the template
