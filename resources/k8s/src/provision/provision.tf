@@ -123,7 +123,13 @@ resource "proxmox_vm_qemu" "k8s-main-node" {
 
   scsihw = "virtio-scsi-pci"
 
-  bootdisk = "scsi0"
+  boot = "order=scsi0"
+
+  # The cloud image logs to the serial console; the template defines serial0.
+  serial {
+    id   = 0
+    type = "socket"
+  }
 
   network {
     id     = 0

@@ -11,3 +11,21 @@
         port: 22
         delay: 10
         timeout: 300
+
+# SSH answers before cloud-init is done. Its first-boot apt run (the guest agent
+# install) holds the dpkg lock, so the deploy plays would race it. Wait for it
+# to finish, and fail here, with its status, if it did not succeed.
+- name: Wait for first-boot cloud-init to finish on the new VM
+  hosts: all
+  gather_facts: false
+  connection: ssh
+  remote_user: root
+
+  tasks:
+    - name: Wait for cloud-init
+      raw: cloud-init status --wait
+      changed_when: false
+
+    - name: Check the guest agent is running
+      raw: systemctl is-active qemu-guest-agent
+      changed_when: false
