@@ -328,6 +328,18 @@ describe("upgrade pre-checks", () => {
     expect(result.output).toContain("cronjob.run")
   })
 
+  it("fails, without a templating error, when a cron run has no arguments", () => {
+    const result = runCheck({
+      "core.get_jobs": [
+        { id: 1, method: "cronjob.run" },
+        { id: 2, method: "cronjob.run", arguments: [] },
+      ],
+    })
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("Jobs are running")
+    expect(result.output).not.toContain("Error rendering template")
+  })
+
   it("fails when another job runs next to the health cron job", () => {
     const result = runCheck({
       "core.get_jobs": [
