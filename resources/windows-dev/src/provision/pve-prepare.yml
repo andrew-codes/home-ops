@@ -1,0 +1,335 @@
+---
+# Gets pve-next ready for Terraform to create the windows-dev VM, and clears the
+# install media away once Windows is in. Every task checks first and is safe to
+# re-run. It logs in as the admin user that `nx run pve:deploy` created (same as
+# resources/k8s pve-prepare.yml), and never starts, stops or reboots anything.
+#
+# With install_media true (the default) it:
+#   1. finds the Windows 11 and virtio-win ISOs on nas-iso (it does not copy or
+#      change them) and stops, naming the candidates, if it cannot pick one of each;
+#   2. checks that the RTX 5080 is bound to vfio-pci in an IOMMU group of its own,
+#      which needs the host preparation of apps/pve (tag gpu) and a reboot, and
+#      stops with the reasons if not;
+#   3. creates the two PCI resource mappings (graphics and audio function) Terraform
+#      attaches, read from the card at run time, never changing an existing one;
+#   4. builds the autounattend ISO and puts it on the unattend storage;
+#   5. writes the volume ids to windows-dev.auto.tfvars.json for Terraform.
+# With install_media false (after Windows is installed) it removes the autounattend
+# ISO and the files it was built from, so the account password is no longer on the
+# host. Run it after Terraform has detached the ISOs.
+- name: Prepare pve-next for the windows-dev VM
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+
+  vars:
+    install_media: true
+    pve_node: pve-next
+
+    # ISOs on the nas-iso storage. The patterns pick the Windows 11 and virtio-win
+    # images out of what is listed; set a volume id to choose one by hand.
+    iso_storage: nas-iso
+    windows_iso_pattern: '(?i)/win(dows)?[ _.-]*11.*\.iso$'
+    windows_iso_volume: ""
+    virtio_iso_pattern: '(?i)/virtio-win.*\.iso$'
+    virtio_iso_volume: ""
+
+    # Where the autounattend ISO lives: any storage that holds ISO images and is a
+    # directory on this host. Its files are staged in a root-only directory.
+    unattend_storage: local
+    unattend_iso_name: windows-dev-autounattend.iso
+    unattend_staging_dir: /var/lib/windows-dev-unattend
+    # Overridable so the tests can run the play as an unprivileged user.
+    unattend_owner: root
+    unattend_group: root
+    iso_builder: xorriso
+    iso_builder_package: xorriso
+    unattend_storage_path: "{{ (unattend_storage_config.stdout | from_json)['path'] | default('/var/lib/vz') }}"
+    unattend_iso_path: "{{ unattend_storage_path }}/template/iso/{{ unattend_iso_name }}"
+    unattend_iso_volume: "{{ unattend_storage }}:iso/{{ unattend_iso_name }}"
+
+    # The card. The mapping ids are the names Terraform attaches.
+    sysfs_root: /sys
+    gpu_mapping_id: rtx5080-gpu
+    gpu_audio_mapping_id: rtx5080-audio
+
+    # Written next to provision.tf, which Terraform reads by itself.
+    tfvars_path: "{{ playbook_dir }}/windows-dev.auto.tfvars.json"
+
+    # The unattended install. windows_password and windows_product_key come from
+    # 1Password through scripts/provision.ts, never from this file.
+    windows_computer_name: windows-dev
+    windows_image_name: Windows 11 Pro
+    windows_locale: en-US
+    windows_timezone: Eastern Standard Time
+    windows_product_key: ""
+    virtio_drive_letters: [D, E, F, G, H]
+    virtio_driver_directories:
+      [vioscsi, NetKVM, Balloon, vioserial, viorng, vioinput]
+    virtio_driver_windows: w11
+
+  tasks:
+    # 1. The card and its mappings.
+    - name: Check the card and create its PCI mappings
+      when: install_media | bool
+      block:
+        - name: Report the NVIDIA PCI functions
+          ansible.builtin.script:
+            cmd: files/gpu-functions.py --sysfs {{ sysfs_root }}
+            executable: python3
+          register: gpu_report
+          changed_when: false
+
+        - name: Record the card
+          ansible.builtin.set_fact:
+            gpu_functions: "{{ (gpu_report.stdout | from_json).functions }}"
+            gpu_problems: "{{ (gpu_report.stdout | from_json).problems }}"
+
+        - name: Stop when the card cannot be passed through yet
+          ansible.builtin.fail:
+            msg: "{{ ['The RTX 5080 is not ready to be passed through to a VM:'] + gpu_problems }}"
+          when: gpu_problems | length > 0
+
+        - name: Read the PCI resource mappings
+          ansible.builtin.command:
+            argv: [pvesh, get, /cluster/mapping/pci, --output-format, json]
+          register: pci_mappings
+          changed_when: false
+
+        - name: Choose the mappings to have
+          ansible.builtin.set_fact:
+            wanted_mappings:
+              - id: "{{ gpu_mapping_id }}"
+                function: "{{ gpu_functions | selectattr('kind', 'equalto', 'gpu') | first }}"
+              - id: "{{ gpu_audio_mapping_id }}"
+                function: "{{ gpu_functions | selectattr('kind', 'equalto', 'audio') | first }}"
+
+        # An existing mapping is never changed: if it points at another device the
+        # operator has to look at it, since the VM may already use it.
+        - name: Refuse to change a mapping that points at another device
+          ansible.builtin.assert:
+            that:
+              - >-
+                (pci_mappings.stdout | from_json
+                 | selectattr('id', 'equalto', item.id)
+                 | map(attribute='map') | flatten
+                 | select('search', 'node=' ~ pve_node ~ '(,|$)')
+                 | select('search', 'path=' ~ item.function.bdf ~ '(,|$)')
+                 | list | length) == 1
+            fail_msg: >-
+              PCI mapping {{ item.id }} exists but does not map {{ item.function.bdf }} on
+              {{ pve_node }}. Proxmox mappings are not changed here: look at it with
+              `pvesh get /cluster/mapping/pci/{{ item.id }}`, and fix or remove it by hand.
+          loop: "{{ wanted_mappings }}"
+          loop_control:
+            label: "{{ item.id }}"
+          when: (pci_mappings.stdout | from_json | selectattr('id', 'equalto', item.id) | list | length) > 0
+
+        - name: Create the missing PCI mappings
+          ansible.builtin.command:
+            argv:
+              - pvesh
+              - create
+              - /cluster/mapping/pci
+              - --id
+              - "{{ item.id }}"
+              - --map
+              - "node={{ pve_node }},path={{ item.function.bdf }},id={{ item.function.id }},subsystem-id={{ item.function.subsystem_id }},iommugroup={{ item.function.iommu_group }}"
+          loop: "{{ wanted_mappings }}"
+          loop_control:
+            label: "{{ item.id }}"
+          when: (pci_mappings.stdout | from_json | selectattr('id', 'equalto', item.id) | list | length) == 0
+
+    # 2. The install media.
+    - name: Prepare the install media
+      when: install_media | bool
+      block:
+        - name: List the ISOs on {{ iso_storage }}
+          ansible.builtin.command:
+            argv:
+              - pvesh
+              - get
+              - /nodes/{{ pve_node }}/storage/{{ iso_storage }}/content
+              - --content
+              - iso
+              - --output-format
+              - json
+          register: iso_listing
+          changed_when: false
+
+        - name: Choose the Windows 11 and virtio-win ISOs
+          ansible.builtin.set_fact:
+            iso_volumes: "{{ iso_listing.stdout | from_json | map(attribute='volid') | list }}"
+            windows_iso_candidates: "{{ iso_listing.stdout | from_json | map(attribute='volid') | select('search', windows_iso_pattern) | list }}"
+            virtio_iso_candidates: "{{ iso_listing.stdout | from_json | map(attribute='volid') | select('search', virtio_iso_pattern) | list }}"
+
+        - name: Stop unless exactly one Windows 11 ISO is chosen
+          ansible.builtin.assert:
+            that:
+              - (windows_iso_volume in iso_volumes) if windows_iso_volume != '' else (windows_iso_candidates | length == 1)
+            fail_msg: >-
+              {{ 'windows_iso_volume ' ~ windows_iso_volume ~ ' is not on ' ~ iso_storage if windows_iso_volume != ''
+                 else 'Expected one Windows 11 ISO on ' ~ iso_storage ~ ' matching ' ~ windows_iso_pattern
+                      ~ ', found ' ~ (windows_iso_candidates | length) ~ ': ' ~ (windows_iso_candidates | join(', '))
+                      ~ '. Set windows_iso_volume to the one to use.' }}
+            quiet: true
+
+        - name: Stop unless exactly one virtio-win ISO is chosen
+          ansible.builtin.assert:
+            that:
+              - (virtio_iso_volume in iso_volumes) if virtio_iso_volume != '' else (virtio_iso_candidates | length == 1)
+            fail_msg: >-
+              {{ 'virtio_iso_volume ' ~ virtio_iso_volume ~ ' is not on ' ~ iso_storage if virtio_iso_volume != ''
+                 else 'Expected one virtio-win ISO on ' ~ iso_storage ~ ' matching ' ~ virtio_iso_pattern
+                      ~ ', found ' ~ (virtio_iso_candidates | length) ~ ': ' ~ (virtio_iso_candidates | join(', '))
+                      ~ '. Set virtio_iso_volume to the one to use.' }}
+            quiet: true
+
+        - name: Record the chosen ISOs
+          ansible.builtin.set_fact:
+            chosen_windows_iso: "{{ windows_iso_volume if windows_iso_volume != '' else windows_iso_candidates | first }}"
+            chosen_virtio_iso: "{{ virtio_iso_volume if virtio_iso_volume != '' else virtio_iso_candidates | first }}"
+
+        - name: Read the unattend storage
+          ansible.builtin.command:
+            argv:
+              [
+                pvesh,
+                get,
+                "/storage/{{ unattend_storage }}",
+                --output-format,
+                json,
+              ]
+          register: unattend_storage_config
+          changed_when: false
+
+        - name: Stop unless the unattend storage holds ISO images
+          ansible.builtin.assert:
+            that:
+              - "'iso' in (unattend_storage_config.stdout | from_json).content.split(',')"
+              - (unattend_storage_config.stdout | from_json).path is defined
+            fail_msg: >-
+              Storage {{ unattend_storage }} is not a directory storage with the iso content type,
+              so the autounattend ISO cannot go there. Set unattend_storage to one that is.
+            quiet: true
+
+        - name: Make sure the ISO directory of the storage exists
+          ansible.builtin.file:
+            path: "{{ unattend_storage_path }}/template/iso"
+            state: directory
+            owner: "{{ unattend_owner }}"
+            group: "{{ unattend_group }}"
+            mode: "0755"
+
+        - name: Look for the ISO builder
+          ansible.builtin.command:
+            argv: [which, "{{ iso_builder }}"]
+          register: xorriso_found
+          failed_when: false
+          changed_when: false
+
+        - name: Install xorriso, which builds the autounattend ISO
+          ansible.builtin.command:
+            argv: [apt-get, install, --yes, "{{ iso_builder_package }}"]
+          when: xorriso_found.rc != 0
+          environment:
+            DEBIAN_FRONTEND: noninteractive
+
+        # The directory is root-only: autounattend.xml holds the Windows password.
+        - name: Create the staging directory
+          ansible.builtin.file:
+            path: "{{ unattend_staging_dir }}"
+            state: directory
+            owner: "{{ unattend_owner }}"
+            group: "{{ unattend_group }}"
+            mode: "0700"
+
+        - name: Stage autounattend.xml
+          ansible.builtin.template:
+            src: templates/autounattend.xml.j2
+            dest: "{{ unattend_staging_dir }}/autounattend.xml"
+            owner: "{{ unattend_owner }}"
+            group: "{{ unattend_group }}"
+            mode: "0600"
+          register: staged_answer_file
+          no_log: true
+
+        - name: Stage the first-logon script
+          ansible.builtin.template:
+            src: templates/firstlogon.ps1.j2
+            dest: "{{ unattend_staging_dir }}/firstlogon.ps1"
+            owner: "{{ unattend_owner }}"
+            group: "{{ unattend_group }}"
+            mode: "0600"
+          register: staged_first_logon
+          no_log: true
+
+        - name: Look for the autounattend ISO
+          ansible.builtin.stat:
+            path: "{{ unattend_iso_path }}"
+          register: unattend_iso_stat
+
+        # An ISO carries timestamps, so it is rebuilt when a staged file changed or
+        # it is missing, not compared byte for byte.
+        - name: Build the autounattend ISO
+          ansible.builtin.command:
+            argv:
+              - "{{ iso_builder }}"
+              - -as
+              - mkisofs
+              - -quiet
+              - -J
+              - -joliet-long
+              - -V
+              - AUTOUNATTEND
+              - -o
+              - "{{ unattend_iso_path }}"
+              - "{{ unattend_staging_dir }}"
+          when: staged_answer_file.changed or staged_first_logon.changed or not unattend_iso_stat.stat.exists
+
+        - name: Make the autounattend ISO root-only
+          ansible.builtin.file:
+            path: "{{ unattend_iso_path }}"
+            owner: "{{ unattend_owner }}"
+            group: "{{ unattend_group }}"
+            mode: "0600"
+
+        - name: Write the volume ids for Terraform
+          ansible.builtin.copy:
+            dest: "{{ tfvars_path }}"
+            mode: "0644"
+            content: |
+              {{ {'windowsIso': chosen_windows_iso, 'virtioIso': chosen_virtio_iso, 'unattendIso': unattend_iso_volume} | to_nice_json }}
+          delegate_to: localhost
+          become: false
+
+    # 3. Windows is installed: take the password off the host.
+    - name: Remove the autounattend ISO and the files it was built from
+      when: not (install_media | bool)
+      block:
+        - name: Read the unattend storage
+          ansible.builtin.command:
+            argv:
+              [
+                pvesh,
+                get,
+                "/storage/{{ unattend_storage }}",
+                --output-format,
+                json,
+              ]
+          register: unattend_storage_config
+          changed_when: false
+
+        - name: Remove the autounattend ISO
+          ansible.builtin.file:
+            path: "{{ unattend_iso_path }}"
+            state: absent
+
+        - name: Remove the staging directory
+          ansible.builtin.file:
+            path: "{{ unattend_staging_dir }}"
+            state: absent

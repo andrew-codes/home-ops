@@ -1,0 +1,20 @@
+This project defines the `windows-dev` VM on `pve-next` and the Windows guest setup. Read [README.md](README.md) before changing anything here.
+
+# Never Run `provision`, `finish-install` Or `deploy` From An Agent Session
+
+`nx run windows-dev:provision` creates mappings on the Proxmox cluster, writes an ISO to `pve-next` and runs `terraform apply` against it, and starts a 400 GiB Windows install. It needs the host prepared by `nx run pve:deploy` (never run from an agent session either, see [apps/pve/AGENTS.md](../../apps/pve/AGENTS.md)) and a reboot. Validate with `nx run windows-dev:lint` and `nx run windows-dev:test`, which make no host contact.
+
+# The Windows Password Stays Out Of Terraform And Logs
+
+It reaches only the autounattend ISO, through `runPlaybook`'s `secretVars` file. Keep `no_log: true` on every task that handles the answer file, and keep the Windows credentials out of the `terraform.apply` variables. `tests/test_pve_prepare.py` and `scripts/__tests__` fail if either changes.
+
+# The Card Is Discovered, Never Hardcoded
+
+`src/provision/files/gpu-functions.py` reads the NVIDIA ids from sysfs at run time, as `apps/pve` does. Do not write a PCI address or id into the playbook or `provision.tf`, and never make the play change an existing PCI mapping.
+
+# Maintaining this file
+
+Keep this file for knowledge useful to almost every future agent session in this project.
+Do not repeat what the codebase already shows; point to the authoritative file or command instead.
+Prefer rewriting or pruning existing entries over appending new ones.
+When updating this file, preserve this bar for all agents and keep entries concise.

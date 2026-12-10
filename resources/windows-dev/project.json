@@ -1,0 +1,60 @@
+{
+  "name": "windows-dev",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "{projectRoot}/src",
+  "projectType": "application",
+  "targets": {
+    "clean/provision": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "rm -rf .terraform src/.terraform* src/provision/terraform* src/provision/.terraform* src/provision/terraform.plan src/provision/windows-dev.auto.tfvars.json",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "provision": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/provision.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "finish-install": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/provision.ts",
+        "installMedia": "false",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "deploy": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/deploy.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "lint": {
+      "executor": "nx:run-commands",
+      "options": {
+        "commands": [
+          "ansible-playbook --syntax-check --inventory localhost, src/provision/pve-prepare.yml",
+          "ansible-playbook --syntax-check --inventory localhost, --extra-vars windows_timezone=UTC src/deployment/deploy.yml",
+          "terraform -chdir=src/provision fmt -check"
+        ],
+        "parallel": false,
+        "cwd": "{projectRoot}"
+      }
+    },
+    "test": {
+      "executor": "nx:run-commands",
+      "outputs": ["{projectRoot}/.test-runs/unit"],
+      "options": {
+        "commands": ["python3 -m unittest discover -s tests", "jest"],
+        "parallel": false,
+        "cwd": "{projectRoot}"
+      }
+    }
+  },
+  "tags": [],
+  "implicitDependencies": []
+}

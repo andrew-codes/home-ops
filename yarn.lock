@@ -3473,6 +3473,26 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@ha/windows-dev@workspace:resources/windows-dev":
+  version: 0.0.0-use.local
+  resolution: "@ha/windows-dev@workspace:resources/windows-dev"
+  dependencies:
+    "@ha/ansible": "workspace:^0.0.1"
+    "@ha/configuration-api": "workspace:^0.0.1"
+    "@ha/configuration-workspace": "workspace:^0.0.1"
+    "@ha/configure-jest": "workspace:^0.0.1"
+    "@ha/logger": "workspace:^0.0.1"
+    "@ha/nx-executors": "workspace:^0.1.0"
+    "@ha/terraform": "workspace:^0.0.1"
+    "@types/jest": "npm:^29.5.14"
+    "@types/node": "npm:^18.19.76"
+    jest: "npm:^29.7.0"
+    nx: "npm:^24.0.6"
+    ts-jest: "npm:^29.2.5"
+    typescript: "npm:^5.7.3"
+  languageName: unknown
+  linkType: soft
+
 "@hono/node-server@npm:^2.1.3":
   version: 2.1.11
   resolution: "@hono/node-server@npm:2.1.11"

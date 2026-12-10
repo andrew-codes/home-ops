@@ -233,8 +233,10 @@ job of the PBS datastore (see [`resources/pbs`](../../resources/pbs/README.md)).
 
 ### 7. NVIDIA RTX 5080 GPU passthrough ([`tasks/gpu-passthrough.yml`](src/deploy/tasks/gpu-passthrough.yml))
 
-Makes the RTX 5080 ready to pass through to a VM (a future Windows VM) and keeps the
-host off it. It adds **no** `hostpci` line to any VM: that is done when the VM is made.
+Makes the RTX 5080 ready to pass through to a VM (the [`windows-dev`](../../resources/windows-dev/README.md)
+VM) and keeps the host off it. It adds **no** `hostpci` line to any VM and creates no PCI
+resource mapping: [`windows-dev`](../../resources/windows-dev/README.md) does both, and refuses
+to go on until the card is bound to `vfio-pci` in an IOMMU group of its own.
 
 - **IOMMU.** Counts the IOMMU groups of the running kernel. Proxmox VE kernels turn the
   IOMMU on by default for AMD and, from kernel 6.8, for Intel, so when there are groups
