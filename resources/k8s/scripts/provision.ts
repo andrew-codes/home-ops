@@ -5,6 +5,7 @@ import * as terraform from "@ha/terraform"
 import fs from "fs/promises"
 import path from "path"
 import deploy from "./deploy"
+import { requireConfig } from "./config"
 import { nodeHostname, vmIdFromIp } from "./node"
 
 const provisionDir = path.join(__dirname, "..", "src", "provision")
@@ -32,23 +33,28 @@ const run = async (
 ): Promise<void> => {
   await assertNoLxcState()
 
-  const ip = (await configurationApi.get("k8s/ip")).value
-  const gateway = (await configurationApi.get("unifi/ip")).value
-  const pveHost = (await configurationApi.get("proxmox/host/pve")).value
-  const pveNextHost = (await configurationApi.get("pve-next/host")).value
-  const pmUsername = (await configurationApi.get("proxmox/username")).value
-  const pmPassword = (await configurationApi.get("proxmox/password")).value
-  const proxmoxSshKey = (await configurationApi.get("proxmox/ssh-key/public"))
-    .value
-  const devSshKey = (await configurationApi.get("dev/ssh-key/public")).value
+  const ip = await requireConfig(configurationApi, "k8s/ip")
+  const gateway = await requireConfig(configurationApi, "unifi/ip")
+  const pveHost = await requireConfig(configurationApi, "proxmox/host/pve")
+  const pveNextHost = await requireConfig(configurationApi, "pve-next/host")
+  const pmUsername = await requireConfig(configurationApi, "proxmox/username")
+  const pmPassword = await requireConfig(configurationApi, "proxmox/password")
+  const proxmoxSshKey = await requireConfig(
+    configurationApi,
+    "proxmox/ssh-key/public",
+  )
+  const devSshKey = await requireConfig(configurationApi, "dev/ssh-key/public")
   const sshKey = [proxmoxSshKey, devSshKey].join("\n")
-  const nameserver = (await configurationApi.get("proxmox/nameserver")).value
-  const sourceTemplateId = (
-    await configurationApi.get("proxmox/vm-template-id")
-  ).value
-  const gpuPci = (await configurationApi.get("proxmox/gpu/pci")).value
-  const gpuAudioPci = (await configurationApi.get("proxmox/gpu/audio-pci"))
-    .value
+  const nameserver = await requireConfig(configurationApi, "proxmox/nameserver")
+  const sourceTemplateId = await requireConfig(
+    configurationApi,
+    "proxmox/vm-template-id",
+  )
+  const gpuPci = await requireConfig(configurationApi, "proxmox/gpu/pci")
+  const gpuAudioPci = await requireConfig(
+    configurationApi,
+    "proxmox/gpu/audio-pci",
+  )
 
   const vmId = vmIdFromIp(ip)
 

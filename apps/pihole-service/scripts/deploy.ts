@@ -9,8 +9,8 @@ const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
   logger.info("Deploying Pi-hole")
-  const ip = (await configurationApi.get("pihole/ip")).value
-  const ip2 = (await configurationApi.get("pihole2/ip")).value
+  const ip = await configurationApi.get("pihole/ip")
+  const ip2 = await configurationApi.get("pihole2/ip")
 
   const deploymentPath = path.join(__dirname, "..", "src", "deployment")
   const resources = await jsonnet.eval(

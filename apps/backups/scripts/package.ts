@@ -11,7 +11,7 @@ const run = async (
   const packagedPath = path.join(__dirname, "..", "._packaged")
   const distPath = path.join(__dirname, "..", "._dist")
   const backups = JSON.parse(
-    (await configurationApi.get("backup/config")).value ?? "[]",
+    (await configurationApi.get("backup/config")) ?? "[]",
   )
   for (const backup of backups) {
     const { ip, username, os } = backup

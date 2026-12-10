@@ -3,13 +3,14 @@ import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import fs from "fs/promises"
 import path from "path"
+import { requireConfig } from "./config"
 
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
   context,
 ): Promise<void> => {
-  const env = await configurationApi.get("env")
-  const ip = (await configurationApi.get("k8s/ip")).value
+  const env = await requireConfig(configurationApi, "env")
+  const ip = await requireConfig(configurationApi, "k8s/ip")
 
   const vars = {}
   await runPlaybook(
