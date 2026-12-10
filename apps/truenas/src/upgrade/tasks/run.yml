@@ -16,6 +16,6 @@
   ansible.builtin.reboot:
     reboot_command: midclt call system.reboot 'HO-356 TrueNAS upgrade'
     boot_time_command: cat /proc/sys/kernel/random/boot_id
-    test_command: midclt call system.ready
+    test_command: test "$(midclt call system.ready)" = true
     reboot_timeout: "{{ truenas_upgrade_reboot_timeout }}"
   become: true
