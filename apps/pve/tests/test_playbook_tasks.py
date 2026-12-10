@@ -694,23 +694,36 @@ class PlaybookModelTests(unittest.TestCase):
 
     def test_gpu_passthrough_is_its_own_playbook_with_the_pre_check_before_any_change(self):
         names = self.task_names(self.list_tasks("gpu-passthrough.yml"))
-        for expected in (
+        self.assertEqual(names, [
+            "Check the installed pve-manager version",
+            "Fail if pve-next is not on a supported Proxmox VE series",
+            "Report the Proxmox VE series",
             "Read the running kernel, its IOMMU groups and the NVIDIA functions",
+            "Record the running state of the host",
+            "Report the running state of the host",
+            "Read the NVIDIA PCI functions",
+            "Record the NVIDIA vendor:device ids",
+            "Fail if no NVIDIA device is installed",
             "Stop when the card shares an IOMMU group with another device",
+            "Note that the IOMMU groups cannot be checked yet",
+            "Find out how this host boots",
+            "Read the Proxmox boot tool status",
+            "Record the boot loader",
+            "Report the boot loader and what the pre-check found",
+            "Choose the kernel parameters to add",
+            "Warn when the IOMMU is off and the CPU vendor is unknown",
+            "Read /etc/default/grub",
+            "Add the kernel parameters to the GRUB command line",
+            "Read /etc/kernel/cmdline",
+            "Add the kernel parameters to the systemd-boot command line",
             "Load the vfio modules at boot",
+            "Keep every host NVIDIA driver off the card",
+            "Bind the card and its audio function to vfio-pci",
+            "Rebuild the initramfs and refresh the boot entries now",
+            "Work out what changed and whether the host needs a reboot",
+            "Report that the host is already correct",
             "Report that the host needs a reboot",
-        ):
-            self.assertIn(expected, names)
-        pre_check = names.index("Stop when the card shares an IOMMU group with another device")
-        self.assertLess(pre_check, names.index("Add the kernel parameters to the GRUB command line"))
-        self.assertLess(pre_check, names.index("Load the vfio modules at boot"))
-        # Not the rest of index.yml: no network, storage or backup.
-        gpu_only = set(names)
-        index_names = self.task_names(self.list_tasks("index.yml"))
-        gpu_tags = {n for n in index_names if n in gpu_only}
-        rest = [n for n in index_names if n not in gpu_tags]
-        self.assertTrue(rest)
-        self.assertEqual(gpu_only & set(rest), set())
+        ])
 
     def test_index_still_runs_the_gpu_tasks_under_the_gpu_tag(self):
         index = self.list_tasks("index.yml")
