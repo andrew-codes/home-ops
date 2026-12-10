@@ -6,7 +6,9 @@ control plane and the sole worker, with no GPU: the RTX 5080 on pve-next is rese
 ## Kubernetes version
 
 Pinned in one place: `src/deployment/vars/kube-version.yml` (`kube_version` exact patch,
-`kube_minor` apt channel line). Both `prepare.yml` (fresh install) and `upgrade-k8s.yml`
+`kube_minor` minor line, no leading `v`). The pkgs.k8s.io key and repo URLs are
+`.../core:/stable:/v{{ kube_minor }}/deb/` - the `v` is part of the path, so add it at the point of use.
+Both `prepare.yml` (fresh install) and `upgrade-k8s.yml`
 (in-place upgrade) source this file - never hardcode a version elsewhere.
 
 ## Deploy paths
