@@ -1,8 +1,8 @@
 # Pi-hole
 
 Two Pi-hole v6 instances serve the household's DNS: Pi-hole 1 (`pihole/ip`) is an LXC on Proxmox (`pve-next`) and
-Pi-hole 2 (`pihole2/ip`) is a container on the TrueNAS NAS, so losing `pve-next` does not take all DNS down. Provisioning is
-`nx run pihole:provision`, configuration `nx run pihole:deploy`, DNS records `nx run pihole:dns-records`.
+Pi-hole 2 (`pihole2/ip`) is a container on the TrueNAS NAS, so losing `pve-next` does not take all DNS down. Provisioning Pi-hole 2 is
+`nx run pihole:provision-pihole2` (`pihole:provision` is [not safe to run yet](#pi-hole-1-terraform-piholeprovision)), configuration `nx run pihole:deploy`, DNS records `nx run pihole:dns-records`.
 
 The Tailscale exit node LXC (`apps/tailscale`, 10.2.0.170, CT 20170 on node `pve-next`) resolves through both Pi-holes, so the phone
 keeps DNS when one Pi-hole is down: tailscaled forwards exit node clients' DNS through the LXC's OS resolver. A freshly
@@ -12,9 +12,12 @@ existing exit node in place, with the commands in [apps/tailscale/README.md](../
 
 ## Pi-hole 2 on TrueNAS
 
-`nx run pihole:provision` creates Pi-hole 1 with Terraform on `pve-next`, then runs the container play in
+`nx run pihole:provision-pihole2` runs the container play in
 [`apps/truenas/src/containers`](../truenas/src/containers/index.yml) to create Pi-hole 2 on the NAS, then runs
-`nx run pihole:deploy`. Pi-hole 2 takes the address of the old Proxmox container (`pihole2/ip`), so nothing that points at it
+`nx run pihole:deploy`. It reads only `truenas/ip`, `truenas/username`, `pihole2/ip`, `pihole2/nic`, `unifi/ip` and the SSH public
+keys, no Proxmox setting, and never runs Terraform. Use it for the Pi-hole 2 migration.
+
+Pi-hole 2 takes the address of the old Proxmox container (`pihole2/ip`), so nothing that points at it
 changes: clients, the Tailscale exit node's resolvers, the vmagent scrape and probe jobs and the alerts all use that address.
 `pihole:deploy`, `pihole:deploy-observability` and `pihole:dns-records` reach both Pi-holes over SSH by address, so they work
 unchanged. There is no sync between the two: each deploy configures both from the same repo values, and both use the one
@@ -64,7 +67,7 @@ Do this from the captain's machine, not an agent session. Everything below write
 1. **Set `pihole2/nic`** in 1Password (see above), and check the NAS runs 27.0 (`nx run truenas:upgrade-check`).
 2. **Stop the old Pi-hole 2 on Proxmox and stop it autostarting**, so the address is free: `pct stop <vmid>` on `pve-next` (the vmid is `pihole2/ip` without its first octet, dots removed), or Stop in the web interface. Do not destroy it. `pihole:provision` refuses to start while something answers on port 22 of `pihole2/ip`. Then run `pct set <vmid> --onboot 0` on `pve-next`. Without this, the old container autostarts when `pve-next` reboots (or if anyone starts it), and it would share `pihole2/ip` with the NAS container: a duplicate address that takes out half of DNS. Pi-hole 1 now answers all DNS alone. The alerts are per Pi-hole, so `PiholeDnsNotAnswering` and `PiholeHostDown` for `pihole-2` fire (critical) once it has been down for 2 and 3 minutes; silence them in Alertmanager first, or expect them until step 4 finishes.
 3. **Dry run (optional, read-only):** `ansible-playbook --check -i "<truenas/ip>," -e ansible_user=<user> -e container_name=pihole2 -e container_ip=<pihole2/ip> -e container_gateway=<unifi/ip> -e '{"container_ssh_keys":["<a public key>"]}' -e container_nic_attach=<nic> apps/truenas/src/containers/index.yml`.
-4. **Provision and deploy:** `OP_VAULT=<vault> nx run pihole:provision`. It reruns the Pi-hole 1 Terraform (which now leaves Pi-hole 2 alone, see below), creates the container, waits for SSH, and runs the full deploy on both Pi-holes. To deploy again without provisioning: `nx run pihole:deploy`.
+4. **Provision and deploy:** `OP_VAULT=<vault> nx run pihole:provision-pihole2`. It creates the container, waits for SSH, and runs the full deploy on both Pi-holes. Do not use `pihole:provision` for this, see below. To deploy again without provisioning: `nx run pihole:deploy`.
 5. **Verify DNS from a client** (replace `<pihole2/ip>`):
    ```bash
    dig @<pihole2/ip> example.com +short       # answers
@@ -73,6 +76,15 @@ Do this from the captain's machine, not an agent session. Everything below write
    ```
    Then check the `pihole-exporter`, `pihole-host` and `pihole-dns` targets are `up` for `pihole-2` in the vmagent targets page, the `Pi-hole` dashboard shows both, and `app_name:=pihole-FTL` lines for `hostname:pihole-2` arrive in VictoriaLogs. Run `nx run pve:deploy-guest-observability` once, so the OS logs of Pi-hole 2 carry the `pihole-2` name (it reaches the guest by address, not through Proxmox).
 6. **Failover test.** Stop the Pi-hole 1 container on `pve-next` and confirm a client resolves through Pi-hole 2 (`dig @<pihole2/ip> example.com`, and a phone or laptop with both resolvers still browses). The per-Pi-hole alerts for the stopped one will fire (as in step 2); `ExitNodeDnsUnavailable` fires only if both are down. Start Pi-hole 1 again. Then the reverse: stop the Pi-hole 2 container in the NAS web interface (Containers) and confirm Pi-hole 1 alone answers, then start it.
+
+### Pi-hole 1 Terraform (`pihole:provision`)
+
+`nx run pihole:provision` still creates Pi-hole 1 with Terraform (`src/provision`), then runs the same Pi-hole 2 step as `provision-pihole2`, then deploys. **It is not safe to run yet**, for two reasons:
+
+1. It reads `proxmox/host/pve`, `proxmox/username` and `proxmox/password`, which are the old Proxmox host's values, but Pi-hole 1 now lives on `pve-next`. Run against them, the apply fails with `api error: code: 401 message: authentication failure` (provider `telmate/proxmox`, `provision.tf` line 12).
+2. Pi-hole 1 on `pve-next` was restored from a PBS backup, not created by Terraform. An apply would try to create a container whose vmid already exists, and Terraform state knows nothing about it.
+
+The script now stops before touching Terraform when `proxmox/host/pve` is not `pve-next/host`, and says to use `provision-pihole2`. It cannot tell from the settings whether the vmid already exists on the host, so that check is documented here only. Before running it, reconcile it with the restored container: either import the container into Terraform state, or point the Terraform at `pve-next` settings and stop it from creating Pi-hole 1. That reconciliation has not been done.
 
 ### Rollback
 

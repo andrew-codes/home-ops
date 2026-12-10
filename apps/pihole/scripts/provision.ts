@@ -6,6 +6,29 @@ import * as terraform from "@ha/terraform"
 import path from "path"
 import { v4 as uuid } from "uuid"
 import deploy from "./deploy"
+import { getSshKeys, provisionOnTrueNAS } from "./provision-pihole2"
+
+/**
+ * Pi-hole 1 lives on pve-next, so the Terraform must talk to pve-next. The
+ * proxmox/* settings are the old host's, so refuse to run while
+ * proxmox/host/pve is not pve-next/host: the apply would authenticate against
+ * the old host (a 401, or worse, a change to the old host). Whether the
+ * container's vmid already exists on the host cannot be told from the settings;
+ * see the README.
+ */
+const assertProxmoxTargetsPveNext = async (
+  configurationApi: ConfigurationApi<Configuration>,
+): Promise<void> => {
+  const pveHost = (await configurationApi.get("proxmox/host/pve")).trim()
+  const pveNextHost = (await configurationApi.get("pve-next/host")).trim()
+  if (pveHost !== pveNextHost) {
+    throw new Error(
+      `Refusing to run the Pi-hole 1 Terraform: proxmox/host/pve (${pveHost}) is not pve-next/host (${pveNextHost}), so it points at the old Proxmox host, where Pi-hole 1 no longer lives. ` +
+        "To provision only Pi-hole 2 on TrueNAS, run `nx run pihole:provision-pihole2`. " +
+        "See apps/pihole/README.md before running this target: Pi-hole 1 on pve-next was restored from a backup, so its vmid already exists.",
+    )
+  }
+}
 
 /**
  * Pi-hole 1 is an LXC on pve-next (Terraform). Pi-hole 2 is a container on the
@@ -18,6 +41,7 @@ const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
   logger.info("Provisioning Pi-hole")
+  await assertProxmoxTargetsPveNext(configurationApi)
   const ip1 = await configurationApi.get("pihole/ip")
   const ip2 = await configurationApi.get("pihole2/ip")
   const gateway = await configurationApi.get("unifi/ip")
@@ -25,10 +49,7 @@ const run = async (
   const pmUsername = await configurationApi.get("proxmox/username")
   const pmPassword = await configurationApi.get("proxmox/password")
 
-  const proxmoxSshKey = await configurationApi.get("proxmox/ssh-key/public")
-  const devSshKey = await configurationApi.get("dev/ssh-key/public")
-  const haSshKey = await configurationApi.get("home-assistant/ssh-key-public")
-  const sshKeys = [proxmoxSshKey, devSshKey, haSshKey].map((key) => key.trim())
+  const sshKeys = await getSshKeys(configurationApi)
 
   const vmId = ip1.split(".").slice(1).join("")
 
@@ -62,44 +83,6 @@ const run = async (
   await provisionOnTrueNAS(configurationApi, ip2, gateway, sshKeys)
 
   await deploy(configurationApi)
-}
-
-/**
- * Creates Pi-hole 2 as a TrueNAS container. truenas/ip and truenas/username are
- * the same values apps/truenas reads. pihole2/nic is required: it names
- * the NAS bridge or interface on the Pi-holes' layer 2 network, which nothing in
- * the repo can tell, so the play fails without it rather than guess.
- */
-const provisionOnTrueNAS = async (
-  configurationApi: ConfigurationApi<Configuration>,
-  ip2: string,
-  gateway: string,
-  sshKeys: string[],
-): Promise<void> => {
-  const truenasIp = await configurationApi.get("truenas/ip")
-  const truenasUsername = await configurationApi.get("truenas/username")
-  const nic = await configurationApi.get("pihole2/nic")
-
-  await runPlaybook(
-    path.join(
-      __dirname,
-      "..",
-      "..",
-      "truenas",
-      "src",
-      "containers",
-      "index.yml",
-    ),
-    [truenasIp],
-    {
-      ansible_user: truenasUsername,
-      container_name: "pihole2",
-      container_ip: ip2,
-      container_gateway: gateway,
-      container_ssh_keys: sshKeys,
-      container_nic_attach: nic,
-    },
-  )
 }
 
 export default run

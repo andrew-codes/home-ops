@@ -17,6 +17,13 @@
         "cwd": "{projectRoot}"
       }
     },
+    "provision-pihole2": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/provision-pihole2.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
     "update": {
       "executor": "@ha/nx-executors:invoke",
       "dependsOn": ["^prepare", "prepare"],
