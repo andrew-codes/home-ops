@@ -6,6 +6,7 @@ import * as terraform from "@ha/terraform"
 import path from "path"
 import { v4 as uuid } from "uuid"
 import deploy from "./deploy"
+import { getSshKeys, provisionOnTrueNAS } from "./provision-pihole2"
 
 /**
  * Pi-hole 1 is an LXC on pve-next (Terraform). Pi-hole 2 is a container on the
@@ -25,10 +26,7 @@ const run = async (
   const pmUsername = await configurationApi.get("proxmox/username")
   const pmPassword = await configurationApi.get("proxmox/password")
 
-  const proxmoxSshKey = await configurationApi.get("proxmox/ssh-key/public")
-  const devSshKey = await configurationApi.get("dev/ssh-key/public")
-  const haSshKey = await configurationApi.get("home-assistant/ssh-key-public")
-  const sshKeys = [proxmoxSshKey, devSshKey, haSshKey].map((key) => key.trim())
+  const sshKeys = await getSshKeys(configurationApi)
 
   const vmId = ip1.split(".").slice(1).join("")
 
@@ -62,44 +60,6 @@ const run = async (
   await provisionOnTrueNAS(configurationApi, ip2, gateway, sshKeys)
 
   await deploy(configurationApi)
-}
-
-/**
- * Creates Pi-hole 2 as a TrueNAS container. truenas/ip and truenas/username are
- * the same values apps/truenas reads. pihole2/nic is required: it names
- * the NAS bridge or interface on the Pi-holes' layer 2 network, which nothing in
- * the repo can tell, so the play fails without it rather than guess.
- */
-const provisionOnTrueNAS = async (
-  configurationApi: ConfigurationApi<Configuration>,
-  ip2: string,
-  gateway: string,
-  sshKeys: string[],
-): Promise<void> => {
-  const truenasIp = await configurationApi.get("truenas/ip")
-  const truenasUsername = await configurationApi.get("truenas/username")
-  const nic = await configurationApi.get("pihole2/nic")
-
-  await runPlaybook(
-    path.join(
-      __dirname,
-      "..",
-      "..",
-      "truenas",
-      "src",
-      "containers",
-      "index.yml",
-    ),
-    [truenasIp],
-    {
-      ansible_user: truenasUsername,
-      container_name: "pihole2",
-      container_ip: ip2,
-      container_gateway: gateway,
-      container_ssh_keys: sshKeys,
-      container_nic_attach: nic,
-    },
-  )
 }
 
 export default run
