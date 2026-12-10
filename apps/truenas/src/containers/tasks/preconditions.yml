@@ -102,17 +102,32 @@
   check_mode: false
   when: container_existing is none
 
+# The registry's image name is the whole "release:arch:variant" string (for
+# example debian:trixie:amd64:default) and its versions are build timestamps
+# (20261210_05:24), which sort as text because every field is zero padded.
+- name: Work out the versions the registry has for the image
+  ansible.builtin.set_fact:
+    container_image_versions: >-
+      {{ container_registry_raw.stdout | from_json
+         | selectattr('name', 'equalto', container_image_name) | list
+         | map(attribute='versions') | flatten
+         | map(attribute='version') | list | sort }}
+  when: container_existing is none
+
 - name: Check the image is in the registry
   ansible.builtin.assert:
     that:
-      - >-
-        (container_registry_raw.stdout | from_json
-        | selectattr('name', 'equalto', container_image_name) | list
-        | map(attribute='versions') | flatten
-        | map(attribute='version') | list) is contains(container_image_version)
+      - container_image_versions | length > 0
+      - container_image_version == 'auto' or container_image_version in container_image_versions
     fail_msg: >-
       The registry has no image "{{ container_image_name }}" version
       "{{ container_image_version }}". Debian images it does list:
       {% for image in container_registry_raw.stdout | from_json if 'debian' in image.name | lower %}{{ image.name }} ({{ image.versions | map(attribute='version') | join(', ') }}); {% endfor %}
     quiet: true
+  when: container_existing is none
+
+- name: Pick the image version to create
+  ansible.builtin.set_fact:
+    container_image_version_chosen: >-
+      {{ container_image_versions | last if container_image_version == 'auto' else container_image_version }}
   when: container_existing is none
