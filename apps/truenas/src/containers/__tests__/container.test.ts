@@ -285,7 +285,10 @@ describe("container play", () => {
     ).toBe(true)
     expect(
       fs.readFileSync(
-        path.join(result.rootfs, "etc/systemd/network/00-home-ops-static.network"),
+        path.join(
+          result.rootfs,
+          "etc/systemd/network/00-home-ops-static.network",
+        ),
         "utf8",
       ),
     ).toContain("Address=127.0.0.1/8")
