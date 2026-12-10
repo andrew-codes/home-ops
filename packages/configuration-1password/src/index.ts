@@ -113,6 +113,10 @@ const secretNames = [
   "pihole/ip",
   "pihole/password",
   "pihole2/ip",
+  // The TrueNAS bridge or interface on the same layer 2 network as pihole2/ip,
+  // which the Pi-hole 2 container attaches to (apps/truenas src/containers,
+  // apps/pihole scripts/provision.ts). Required there: no default.
+  "pihole2/nic",
   "proxmox/gpu/audio-pci",
   "proxmox/gpu/pci",
   "proxmox/host/pve",

@@ -1,0 +1,164 @@
+---
+# Gives the new guest its static address, SSH key and hostname, then starts it.
+#
+# The 27.0 middleware cannot run a command in a container or pass cloud-init
+# data, and the images carry no key, so this writes the files into the
+# container's root dataset on the host while the container is STOPPED, as the
+# first start reads them. TrueNAS documents the .truenas_containers datasets as
+# internal, so this is the one fragile part of the play: it fails with a message
+# when the layout is not what it expects, never writes into a running container,
+# and the manual fallback is in apps/pihole README.
+- name: Check the container is stopped before writing into its root filesystem
+  ansible.builtin.set_fact:
+    container_state: "{{ container_entry.status.state }}"
+
+- name: Seed a stopped container
+  when: container_state == 'STOPPED' and container_seed_guest | bool
+  become: yes
+  block:
+    - name: Find the root filesystem
+      ansible.builtin.stat:
+        path: "{{ item }}/etc/os-release"
+      loop:
+        - "{{ container_dataset.mountpoint }}/rootfs"
+        - "{{ container_dataset.mountpoint }}"
+      register: container_rootfs_candidates
+      check_mode: false
+
+    - name: Choose the root filesystem
+      ansible.builtin.set_fact:
+        container_rootfs: "{{ (container_rootfs_candidates.results | selectattr('stat.exists') | map(attribute='item') | list | first) | default('') }}"
+
+    - name: Fail when the root filesystem is not where expected
+      ansible.builtin.fail:
+        msg: >-
+          No Linux root filesystem (etc/os-release) under
+          {{ container_dataset.mountpoint }} or {{ container_dataset.mountpoint }}/rootfs.
+          The container's dataset layout differs from what this play expects.
+          Give the guest its address, SSH key and hostname by hand through the
+          web interface container shell (apps/pihole README, "Manual fallback").
+      when: container_rootfs | length == 0
+
+    - name: Read the owner the container's root user maps to
+      ansible.builtin.stat:
+        path: "{{ container_rootfs }}/root"
+      register: container_root_stat
+      check_mode: false
+
+    - name: Read the existing resolv.conf
+      ansible.builtin.stat:
+        path: "{{ container_rootfs }}/etc/resolv.conf"
+        follow: false
+      register: container_resolv
+      check_mode: false
+
+    - name: Read the existing ifupdown configuration
+      ansible.builtin.stat:
+        path: "{{ container_rootfs }}/etc/network/interfaces"
+      register: container_ifupdown
+      check_mode: false
+
+    - name: Static address for the guest's NIC
+      ansible.builtin.copy:
+        dest: "{{ container_rootfs }}/etc/systemd/network/00-home-ops-static.network"
+        owner: "{{ container_root_stat.stat.uid }}"
+        group: "{{ container_root_stat.stat.gid }}"
+        mode: "0644"
+        content: |
+          # Managed by home-ops apps/pihole. Wins over the image's DHCP config.
+          [Match]
+          Type=ether
+
+          [Network]
+          Address={{ container_ip }}/{{ container_ip_prefix }}
+          Gateway={{ container_gateway }}
+          {% for server in container_dns %}
+          DNS={{ server }}
+          {% endfor %}
+          IPv6AcceptRA=no
+
+    - name: Enable systemd-networkd in the guest
+      ansible.builtin.file:
+        src: /lib/systemd/system/systemd-networkd.service
+        dest: "{{ container_rootfs }}/etc/systemd/system/multi-user.target.wants/systemd-networkd.service"
+        state: link
+        follow: false
+        owner: "{{ container_root_stat.stat.uid }}"
+        group: "{{ container_root_stat.stat.gid }}"
+        force: true
+
+    # An image that configures eth0 with ifupdown would add a second, DHCP
+    # address next to the static one, so its file is cut to loopback.
+    - name: Leave only loopback in ifupdown
+      ansible.builtin.copy:
+        dest: "{{ container_rootfs }}/etc/network/interfaces"
+        owner: "{{ container_root_stat.stat.uid }}"
+        group: "{{ container_root_stat.stat.gid }}"
+        mode: "0644"
+        content: |
+          auto lo
+          iface lo inet loopback
+      when: container_ifupdown.stat.exists
+
+    - name: Resolver for the guest (when resolv.conf is a plain file)
+      ansible.builtin.copy:
+        dest: "{{ container_rootfs }}/etc/resolv.conf"
+        owner: "{{ container_root_stat.stat.uid }}"
+        group: "{{ container_root_stat.stat.gid }}"
+        mode: "0644"
+        content: |
+          {% for server in container_dns %}
+          nameserver {{ server }}
+          {% endfor %}
+      when: container_resolv.stat.exists and not container_resolv.stat.islnk
+
+    - name: Hostname
+      ansible.builtin.copy:
+        dest: "{{ container_rootfs }}/etc/hostname"
+        owner: "{{ container_root_stat.stat.uid }}"
+        group: "{{ container_root_stat.stat.gid }}"
+        mode: "0644"
+        content: "{{ container_name }}\n"
+
+    - name: SSH directory for root
+      ansible.builtin.file:
+        path: "{{ container_rootfs }}/root/.ssh"
+        state: directory
+        owner: "{{ container_root_stat.stat.uid }}"
+        group: "{{ container_root_stat.stat.gid }}"
+        mode: "0700"
+
+    - name: SSH keys that may log in as root
+      ansible.builtin.copy:
+        dest: "{{ container_rootfs }}/root/.ssh/authorized_keys"
+        owner: "{{ container_root_stat.stat.uid }}"
+        group: "{{ container_root_stat.stat.gid }}"
+        mode: "0600"
+        content: "{{ container_ssh_keys | join('\n') }}\n"
+
+- name: Start the container
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - container.start
+      - "{{ container_entry.id | string }}"
+  when: container_state == 'STOPPED'
+
+- name: Leave a container that is already running alone
+  ansible.builtin.debug:
+    msg: >-
+      {{ container_name }} is {{ container_state }}, so its root filesystem and
+      state are not touched.
+  when: container_state != 'STOPPED'
+
+- name: Wait for SSH on the container's address
+  ansible.builtin.wait_for:
+    host: "{{ container_ip }}"
+    port: "{{ container_ssh_port }}"
+    delay: 5
+    timeout: "{{ container_ssh_wait_timeout }}"
+  delegate_to: localhost
+  become: no
+  check_mode: false
+  when: container_state in ['STOPPED', 'RUNNING'] and container_seed_guest | bool

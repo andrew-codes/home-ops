@@ -1,6 +1,7 @@
 # Pi-hole
 
-Two Pi-hole v6 instances (`pihole/ip`, `pihole2/ip`, LXC containers on Proxmox) serve the household's DNS. Provisioning is
+Two Pi-hole v6 instances serve the household's DNS: Pi-hole 1 (`pihole/ip`) is an LXC on Proxmox (`pve-next`) and
+Pi-hole 2 (`pihole2/ip`) is a container on the TrueNAS NAS, so losing `pve-next` does not take all DNS down. Provisioning is
 `nx run pihole:provision`, configuration `nx run pihole:deploy`, DNS records `nx run pihole:dns-records`.
 
 The Tailscale exit node LXC (`apps/tailscale`, 10.2.0.170, CT 20170 on node `pve-next`) resolves through both Pi-holes, so the phone
@@ -8,6 +9,95 @@ keeps DNS when one Pi-hole is down: tailscaled forwards exit node clients' DNS t
 provisioned exit node gets both resolvers from the `nameserver` variable, which `nx run tailscale:provision` builds from
 `pihole/ip` and `pihole2/ip`. Provision only creates a new container, so it cannot change the existing one. Change the
 existing exit node in place, with the commands in [apps/tailscale/README.md](../tailscale/README.md#changing-the-resolvers-of-the-existing-exit-node).
+
+## Pi-hole 2 on TrueNAS
+
+`nx run pihole:provision` creates Pi-hole 1 with Terraform on `pve-next`, then runs the container play in
+[`apps/truenas/src/containers`](../truenas/src/containers/index.yml) to create Pi-hole 2 on the NAS, then runs
+`nx run pihole:deploy`. Pi-hole 2 takes the address of the old Proxmox container (`pihole2/ip`), so nothing that points at it
+changes: clients, the Tailscale exit node's resolvers, the vmagent scrape and probe jobs and the alerts all use that address.
+`pihole:deploy`, `pihole:deploy-observability` and `pihole:dns-records` reach both Pi-holes over SSH by address, so they work
+unchanged. There is no sync between the two: each deploy configures both from the same repo values, and both use the one
+`pihole/password`.
+
+The play reads the middleware first and writes only what is missing, like the other `apps/truenas` plays:
+
+| Step                                                                 | Middleware call                                                                                   |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Check the host runs 27.0 or later                                    | `system.version`                                                                                  |
+| Check the pool, the image and the network attachment exist           | `container.pool_choices`, `container.image.query_registry`, `container.device.nic_attach_choices` |
+| Create the container (Debian, 4096 MiB, autostart on)                | `container.query`, `container.create` (a job, run with `midclt call --job`)                       |
+| Cap its root dataset at 10 GiB (the old container's disk)            | `pool.dataset.query`, `pool.dataset.update` (`refquota`)                                          |
+| Attach one NIC to the network the Pi-holes live on                   | `container.device.query`, `container.device.create`                                               |
+| Give the guest its static address, SSH keys and hostname, then start | `container.start`                                                                                 |
+
+The container lives on the `fast` pool (`container_pool` in the play), in the dataset TrueNAS creates for it under the pool's hidden
+`.truenas_containers` dataset. Check mode (`ansible-playbook --check`) runs every read and precondition and writes nothing.
+
+### Settings
+
+| Setting                                                                                                           | Where                                                   | Meaning                                                                                                                                                                                             |
+| ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `truenas/ip`, `truenas/username`                                                                                  | 1Password, the same as `apps/truenas`                   | The NAS and the user the play connects as. The user needs `sudo`, because writing the guest files needs root on the host.                                                                           |
+| `pihole2/nic`                                                                                                     | 1Password, **required**, no default                     | The NAS bridge or interface the container attaches to. It must be on the same layer 2 network (and VLAN) as `pihole2/ip`. The play fails and lists what the NAS offers when it is empty or unknown. |
+| `pihole2/ip`                                                                                                      | 1Password                                               | The container's address. Same value as the old container.                                                                                                                                           |
+| `unifi/ip`                                                                                                        | 1Password                                               | The gateway, as for Pi-hole 1.                                                                                                                                                                      |
+| `container_pool`, `container_image_name`, `container_image_version`, `container_memory_mib`, `container_disk_gib` | [`index.yml`](../truenas/src/containers/index.yml) vars | `fast`, `debian`, `trixie`, `4096`, `10`. The play fails and lists the Debian images the registry has when the image is not there.                                                                  |
+
+The old container had 3 cores and 1 GiB swap. The 27.0 API has no core count (only `cpuset`, which pins to named CPUs) and no
+swap setting, so the container is not limited on either. Pi-hole needs neither.
+
+**Network attachment.** A container shares the NAS's physical network only through an attachment, and the NAS has to be on the same layer 2
+network as `pihole2/ip` for clients to reach it. The API offers two kinds, `BRIDGE` and `MACVLAN`. Prefer a bridge that the
+NAS's own interface belongs to, so the NAS can also reach the container (a MACVLAN child cannot talk to its parent interface, so the
+NAS itself could not resolve through Pi-hole 2, which matters only to the NAS). If the Pi-holes are on a VLAN, attach to the NAS's
+VLAN interface or a bridge on it. The repo cannot tell which interface that is, so find it first, read-only:
+
+```bash
+ssh <truenas/username>@<truenas/ip> "midclt call container.device.nic_attach_choices; midclt call interface.query | python3 -m json.tool | grep -E '\"(name|type)\"|aliases'"
+```
+
+### Runbook
+
+Do this from the captain's machine, not an agent session. Everything below writes to the live NAS, Proxmox or the Pi-holes.
+
+1. **Set `pihole2/nic`** in 1Password (see above), and check the NAS runs 27.0 (`nx run truenas:upgrade-check`).
+2. **Stop the old Pi-hole 2 on Proxmox and stop it autostarting**, so the address is free: `pct stop <vmid>` on `pve-next` (the vmid is `pihole2/ip` without its first octet, dots removed), or Stop in the web interface. Do not destroy it. `pihole:provision` refuses to start while something answers on port 22 of `pihole2/ip`. Then run `pct set <vmid> --onboot 0` on `pve-next`. Without this, the old container autostarts when `pve-next` reboots (or if anyone starts it), and it would share `pihole2/ip` with the NAS container: a duplicate address that takes out half of DNS. Pi-hole 1 now answers all DNS alone. The alerts are per Pi-hole, so `PiholeDnsNotAnswering` and `PiholeHostDown` for `pihole-2` fire (critical) once it has been down for 2 and 3 minutes; silence them in Alertmanager first, or expect them until step 4 finishes.
+3. **Dry run (optional, read-only):** `ansible-playbook --check -i "<truenas/ip>," -e ansible_user=<user> -e container_name=pihole2 -e container_ip=<pihole2/ip> -e container_gateway=<unifi/ip> -e '{"container_ssh_keys":["<a public key>"]}' -e container_nic_attach=<nic> apps/truenas/src/containers/index.yml`.
+4. **Provision and deploy:** `OP_VAULT=<vault> nx run pihole:provision`. It reruns the Pi-hole 1 Terraform (which now leaves Pi-hole 2 alone, see below), creates the container, waits for SSH, and runs the full deploy on both Pi-holes. To deploy again without provisioning: `nx run pihole:deploy`.
+5. **Verify DNS from a client** (replace `<pihole2/ip>`):
+   ```bash
+   dig @<pihole2/ip> example.com +short       # answers
+   dig @<pihole2/ip> doubleclick.net +short   # blocked: 0.0.0.0 or empty
+   dig @<pihole1/ip> example.com +short       # Pi-hole 1 still answers
+   ```
+   Then check the `pihole-exporter`, `pihole-host` and `pihole-dns` targets are `up` for `pihole-2` in the vmagent targets page, the `Pi-hole` dashboard shows both, and `app_name:=pihole-FTL` lines for `hostname:pihole-2` arrive in VictoriaLogs. Run `nx run pve:deploy-guest-observability` once, so the OS logs of Pi-hole 2 carry the `pihole-2` name (it reaches the guest by address, not through Proxmox).
+6. **Failover test.** Stop the Pi-hole 1 container on `pve-next` and confirm a client resolves through Pi-hole 2 (`dig @<pihole2/ip> example.com`, and a phone or laptop with both resolvers still browses). The per-Pi-hole alerts for the stopped one will fire (as in step 2); `ExitNodeDnsUnavailable` fires only if both are down. Start Pi-hole 1 again. Then the reverse: stop the Pi-hole 2 container in the NAS web interface (Containers) and confirm Pi-hole 1 alone answers, then start it.
+
+### Rollback
+
+The old Pi-hole 2 container is still on `pve-next`, stopped and with autostart off (`--onboot 0`, step 2 of the runbook). Terraform no longer manages it: `provision.tf` has a `removed` block with `destroy = false`, which drops it from Terraform's state without touching it, so an apply never stops or deletes it. To go back: stop the TrueNAS container (web interface, Containers, Stop, or `midclt call container.stop <id>`), then, only once the NAS container is stopped, `pct set <vmid> --onboot 1` and `pct start <vmid>` on `pve-next`. The address is the same, so nothing else changes. Delete the old container by hand in Proxmox, and the NAS container if you give up on it, only when you are sure; nothing in the repo deletes either.
+
+### The NAS rebooting takes Pi-hole 2 down
+
+The container starts on boot (`autostart`), but while the NAS reboots (`nx run truenas:upgrade`, a power cut) Pi-hole 2 does not answer for several minutes. Pi-hole 1 on `pve-next` answers alone meanwhile, so DNS stays up as long as `pve-next` does. Before an upgrade or planned reboot of either host, check the other Pi-hole answers (`dig @<other ip> example.com`), and never reboot both hosts at once. After the NAS is back, check `dig @<pihole2/ip> example.com` before touching `pve-next`. The NAS upgrade play does not check this for you.
+
+### What was and was not confirmed
+
+The API shape comes from the TrueNAS 27.0 API reference ([container.create](https://api.truenas.com/v27.0/api_methods_container.create.html), `container.device.*`, `container.pool_choices`, `container.image.query_registry`) and the [containers documentation](https://www.truenas.com/docs/scale/containers/containers/). **Nothing has run on the NAS, Proxmox or the Pi-holes** (agents may not). The play is exercised against a stand-in `midclt` in `nx test truenas` and syntax-checked.
+
+Confirmed from the documentation: `container.create` is a job that takes `name`, `pool`, `image {name, version}`, `memory` (MiB), `autostart`; a NIC is added with `container.device.create` and `{"dtype": "NIC", "type": "VIRTIO", "nic_attach": ...}`; `container.start` takes the container id; the image comes from `container.image.query_registry`.
+
+Not confirmed on the host, so check these on the first run:
+
+- The image name and version. `debian` / `trixie` is a guess at the registry's names; the play fails with the registry's Debian entries when it is wrong. Set `container_image_name` and `container_image_version` in `index.yml`.
+- That the registry image has `sshd` and `systemd-networkd`. If SSH never comes up, the play times out waiting for port 22 (300 s), and the manual fallback below applies.
+- The guest files. The 27.0 API cannot run a command in the container or pass cloud-init data, so `tasks/guest.yml` writes `/etc/systemd/network/00-home-ops-static.network`, `/root/.ssh/authorized_keys` and `/etc/hostname` into the stopped container's root dataset from the host, with the owner the container's root maps to (read from `/root`, default `2147000001`). TrueNAS calls the `.truenas_containers` datasets internal, so this depends on the dataset layout. It looks for `etc/os-release` under the dataset's mount point and under `rootfs/` and fails with a message when neither has it. It only writes while the container is `STOPPED` and never into a running one.
+- `pool.dataset.query` returning `mountpoint` and a `refquota` that is an object with `parsed`, and `pool.dataset.update` accepting `{"refquota": <bytes>}` on a container dataset.
+- That `ansible_virtualization_type` is `lxc` in the guest, which the OS-log forwarding in `apps/pve` uses to switch off the `imklog` module. If not, `imklog` logs a permission error on start; it does not stop anything.
+- Whether `PIHOLE_INTERFACE` is `eth0` in the guest. The deploy now uses the guest's default interface.
+
+**Manual fallback** when the host cannot seed the guest: in the NAS web interface open Containers, Pi-hole 2, Shell, and give the guest the address `pihole2/ip`, the gateway, and `/root/.ssh/authorized_keys` with the public keys of `proxmox/ssh-key/public`, `dev/ssh-key/public` and `home-assistant/ssh-key-public`; enable `ssh`; then run `nx run pihole:deploy`. Run the play with `-e container_seed_guest=false` so it only creates the container and NIC.
 
 ## Observability
 

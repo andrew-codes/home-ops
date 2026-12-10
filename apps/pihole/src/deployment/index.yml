@@ -64,7 +64,7 @@
         dest: "/etc/pihole/setupVars.conf"
         content: |-
           WEBSERVER_PORT=80
-          PIHOLE_INTERFACE=eth0
+          PIHOLE_INTERFACE={{ ansible_default_ipv4.interface | default("eth0") }}
           IPV4_ADDRESS={{ ansible_host }}/8
           IPV6_ADDRESS=
           QUERY_LOGGING=true

@@ -1,0 +1,118 @@
+---
+# Read-only. Runs in check mode too. Fails with a message that says what to set,
+# instead of guessing, before anything is created.
+- name: Check the required inputs are set
+  ansible.builtin.assert:
+    that:
+      - container_name is defined and container_name | string | length > 0
+      - container_ip is defined and container_ip | string | length > 0
+      - container_gateway is defined and container_gateway | string | length > 0
+      - container_ssh_keys is defined and container_ssh_keys | length > 0
+    fail_msg: >-
+      container_name, container_ip, container_gateway and container_ssh_keys
+      must all be set (apps/pihole scripts/provision.ts passes them).
+    quiet: true
+
+- name: List the networks a container can attach to
+  ansible.builtin.command: midclt call container.device.nic_attach_choices
+  register: container_nic_choices_raw
+  changed_when: false
+  check_mode: false
+
+- name: Work out the attachable interface names
+  ansible.builtin.set_fact:
+    container_nic_choices: >-
+      {{ (container_nic_choices_raw.stdout | from_json).values() | flatten | unique | sort }}
+
+# There is no way to tell from the repo which of the NAS's interfaces is on the
+# Pi-holes' layer 2 network, so an empty value fails here rather than guessing.
+- name: Check the network attachment is set and exists
+  ansible.builtin.assert:
+    that:
+      - container_nic_attach is defined
+      - container_nic_attach | string | length > 0
+      - container_nic_attach in container_nic_choices
+    fail_msg: >-
+      container_nic_attach must name the TrueNAS bridge or interface that is on
+      the same layer 2 network (and VLAN) as {{ container_ip }}, and it is
+      "{{ container_nic_attach | default('') }}". The host offers:
+      {{ container_nic_choices | join(', ') or '(nothing)' }}.
+      Set 1Password pihole2/nic to one of them. See apps/pihole README,
+      "Pi-hole 2 on TrueNAS".
+    quiet: true
+
+- name: List the pools a container can use
+  ansible.builtin.command: midclt call container.pool_choices
+  register: container_pool_choices_raw
+  changed_when: false
+  check_mode: false
+
+- name: Check the container pool is offered
+  ansible.builtin.assert:
+    that: container_pool in (container_pool_choices_raw.stdout | from_json)
+    fail_msg: >-
+      Pool "{{ container_pool }}" cannot hold containers. The host offers:
+      {{ (container_pool_choices_raw.stdout | from_json).keys() | list | join(', ') or '(nothing)' }}.
+    quiet: true
+
+- name: Look for the container by name
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - container.query
+      - "{{ [['name', '=', container_name]] | to_json }}"
+  register: container_query
+  changed_when: false
+  check_mode: false
+
+- name: Remember the existing container, if any
+  ansible.builtin.set_fact:
+    container_existing: "{{ (container_query.stdout | from_json) | first | default(none) }}"
+
+# A container that already exists owns its address. Otherwise the address must
+# be free: the old Pi-hole 2 on Proxmox has to be stopped first, or two hosts
+# answer on one IP.
+- name: Check nothing answers on the container's address yet
+  ansible.builtin.wait_for:
+    host: "{{ container_ip }}"
+    port: "{{ container_ssh_port }}"
+    state: stopped
+    timeout: 5
+  delegate_to: localhost
+  become: no
+  changed_when: false
+  check_mode: false
+  when: container_existing is none
+  register: container_ip_free
+  ignore_errors: true
+
+- name: Fail when the address is still in use
+  ansible.builtin.fail:
+    msg: >-
+      {{ container_ip }} still answers on port 22, so the old container is
+      probably running. Stop the old Pi-hole 2 on Proxmox first (apps/pihole
+      README, "Pi-hole 2 on TrueNAS"), then run this again.
+  when: container_existing is none and container_ip_free is failed
+
+- name: Read the image registry
+  ansible.builtin.command: midclt call container.image.query_registry
+  register: container_registry_raw
+  changed_when: false
+  check_mode: false
+  when: container_existing is none
+
+- name: Check the image is in the registry
+  ansible.builtin.assert:
+    that:
+      - >-
+        (container_registry_raw.stdout | from_json
+        | selectattr('name', 'equalto', container_image_name) | list
+        | map(attribute='versions') | flatten
+        | map(attribute='version') | list) is contains(container_image_version)
+    fail_msg: >-
+      The registry has no image "{{ container_image_name }}" version
+      "{{ container_image_version }}". Debian images it does list:
+      {% for image in container_registry_raw.stdout | from_json if 'debian' in image.name | lower %}{{ image.name }} ({{ image.versions | map(attribute='version') | join(', ') }}); {% endfor %}
+    quiet: true
+  when: container_existing is none
