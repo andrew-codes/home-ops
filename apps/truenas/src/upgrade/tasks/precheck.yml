@@ -43,12 +43,14 @@
       register: truenas_upgrade_available_raw
       changed_when: false
 
+    # Each entry is {train, version: {version, manifest, ...}}. Only an exact
+    # match counts: 27.0.0-RC.1 and 26.0.0-BETA.1 are other releases. The entry
+    # is kept whole so update.run gets its train as well as its version.
     - name: Pick the target release from the offered versions
       ansible.builtin.set_fact:
         truenas_upgrade_offered: >-
           {{ (truenas_upgrade_available_raw.stdout | from_json)
-             | map(attribute='version.version') | select('search', truenas_upgrade_target_version | regex_escape)
-             | list }}
+             | selectattr('version.version', 'equalto', truenas_upgrade_target_version) | list }}
 
     # The profile only matters when the target is not offered. A NAS that is
     # offered the target on another profile is left alone.
@@ -179,5 +181,5 @@
       ansible.builtin.debug:
         msg: >-
           Pre-checks passed for {{ truenas_upgrade_current_version }} to
-          {{ truenas_upgrade_offered | first | default(truenas_upgrade_target_version + ' (once the profile is switched)') }}.
+          {{ truenas_upgrade_target_version }}{{ ' (once the profile is switched)' if truenas_upgrade_offered | length == 0 else '' }}.
           {{ 'Run with mode upgrade to apply it.' if truenas_upgrade_mode == 'check' else 'Continuing.' }}
