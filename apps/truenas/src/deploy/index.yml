@@ -26,9 +26,16 @@
       dom: "*"
       month: "*"
       dow: "*"
+    # The oldest TrueNAS release the middleware calls in tasks/ are written and
+    # checked against; tasks/version.yml fails the play on anything older.
+    truenas_deploy_min_version: "27.0"
     health_script: "{{ playbook_dir }}/../health/truenas-health.py"
 
   tasks:
+    - name: TrueNAS release this play supports
+      ansible.builtin.import_tasks: tasks/version.yml
+      tags: [always]
+
     - name: Observability (metrics exporter and remote syslog)
       ansible.builtin.import_tasks: tasks/observability.yml
       tags: [observability]
