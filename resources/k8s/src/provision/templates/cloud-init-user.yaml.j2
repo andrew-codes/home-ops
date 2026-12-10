@@ -1,0 +1,17 @@
+#cloud-config
+# Managed by Ansible (resources/k8s, src/provision/pve-prepare.yml). Proxmox uses
+# this file instead of the user-data it would generate from ciuser/sshkeys, so
+# the keys and the root login the deploy playbooks need are set here.
+hostname: {{ hostname }}
+manage_etc_hosts: true
+ssh_pwauth: false
+disable_root: false
+ssh_authorized_keys:
+{% for key in ssh_public_keys %}
+  - {{ key }}
+{% endfor %}
+package_update: true
+packages:
+  - qemu-guest-agent
+runcmd:
+  - systemctl enable --now qemu-guest-agent

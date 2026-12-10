@@ -128,6 +128,8 @@ resource "proxmox_vm_qemu" "k8s-main-node" {
   full_clone         = true
   agent              = 1
   start_at_node_boot = true
+  description        = "Kubernetes control plane and GPU node. Managed by Terraform (resources/k8s)."
+  tags               = "k8s"
 
   cpu {
     type    = "host"
@@ -172,6 +174,12 @@ resource "proxmox_vm_qemu" "k8s-main-node" {
   nameserver = var.nameserver
   ciuser     = "ubuntu"
   sshkeys    = var.sshKey
+
+  startup_shutdown {
+    order            = 3
+    startup_delay    = -1
+    shutdown_timeout = -1
+  }
 
   # Machine type for better PCIe support
   machine = "q35"

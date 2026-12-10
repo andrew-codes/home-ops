@@ -28,8 +28,9 @@ and the playbooks are syntax-checked, but no task has run on a Proxmox VE host -
 6. **Reboot from the console** - required for the IOMMU, vfio and kernel command line
    changes to take effect, and a manually supervised step. Then
    [verify the GPU binding](#verify-after-the-reboot).
-7. **Restore the guests** from the PBS storage this automation registers, the k8s-main VM
-   among them. The old backups are encrypted: copy the key first, see
+7. **Restore the guests** from the PBS storage this automation registers. k8s-main is the
+   exception: it is rebuilt as a VM, not restored, by following
+   [resources/k8s/README.md](../../resources/k8s/README.md). The old backups are encrypted: copy the key first, see
    [Restoring guests from the old backups](#restoring-guests-from-the-old-backups).
 8. **Run `nx run pve:deploy-observability`** once k8s-main is up, so the host's logs, NVMe
    health, trim and metrics reach the cluster - see
