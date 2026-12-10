@@ -14,7 +14,7 @@
           'name': container_name,
           'description': 'Managed by home-ops apps/pihole. Do not edit by hand.',
           'pool': container_pool,
-          'image': {'name': container_image_name, 'version': container_image_version},
+          'image': {'name': container_image_name, 'version': container_image_version_chosen},
           'memory': container_memory_mib | int,
           'autostart': true
         } | to_json }}

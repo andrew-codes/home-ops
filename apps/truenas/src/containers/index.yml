@@ -23,9 +23,12 @@
     # Pool whose hidden .truenas_containers dataset holds the container.
     container_pool: fast
     # Image from the TrueNAS image registry (container.image.query_registry).
-    # The play fails, listing what the registry offers, when this is not in it.
-    container_image_name: debian
-    container_image_version: trixie
+    # The registry names an image "release:arch:variant" and versions it by
+    # build timestamp (20261210_05:24). "auto" takes the newest version; set a
+    # timestamp to pin one. The play fails, listing what the registry offers,
+    # when the name or version is not in it.
+    container_image_name: "debian:trixie:amd64:default"
+    container_image_version: auto
     container_memory_mib: 4096
     # Quota (refquota) on the container's root dataset.
     container_disk_gib: 10

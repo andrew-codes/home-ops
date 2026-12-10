@@ -20,6 +20,8 @@ type Options = {
   checkMode?: boolean
   // a port something is already listening on, standing in for the old Pi-hole
   busyPort?: number
+  // overrides for the play's own vars, as the caller or -e would
+  vars?: Record<string, string>
 }
 
 type Result = {
@@ -37,6 +39,19 @@ const freePort = (): number => {
   ])
   return Number(String(out.stdout).trim())
 }
+
+// What container.image.query_registry returns on TrueNAS 27.0: the name is
+// "release:arch:variant" and the versions are build timestamps.
+const registry = JSON.stringify(
+  [
+    ["bookworm", ["20261208_05:24", "20261209_05:24", "20261210_06:06"]],
+    ["forky", ["20261208_05:24", "20261209_05:24", "20261210_05:24"]],
+    ["trixie", ["20261208_05:24", "20261209_05:24", "20261210_05:24"]],
+  ].map(([release, versions]) => ({
+    name: `debian:${release}:amd64:default`,
+    versions: (versions as string[]).map((version) => ({ version })),
+  })),
+)
 
 const entry = (state: string) =>
   JSON.stringify([
@@ -102,9 +117,9 @@ job=""
 echo "$job $*" >> '${log}'
 case "$1" in
   system.version) echo TrueNAS-27.0.0 ;;
-  container.device.nic_attach_choices) echo '{"BRIDGE": ["br0"], "MACVLAN": ["eno1"]}' ;;
+  container.device.nic_attach_choices) echo '{"BRIDGE": ["truenasbr0"], "MACVLAN": ["enp3s0f0np0", "enp3s0f1np1", "enx6a7793c18774"]}' ;;
   container.pool_choices) echo '{"fast": "fast", "tank": "tank"}' ;;
-  container.image.query_registry) echo '[{"name": "debian", "versions": [{"version": "trixie"}, {"version": "bookworm"}]}, {"name": "ubuntu", "versions": [{"version": "24.04"}]}]' ;;
+  container.image.query_registry) echo '${registry}' ;;
   container.query)
     if [ -e '${created}' ]; then
       if [ -e '${started}' ]; then echo '${entry("RUNNING")}'; else echo '${entry(options.existing ?? "STOPPED")}'; fi
@@ -135,7 +150,8 @@ esac
     container_ip: "127.0.0.1",
     container_gateway: "10.0.0.1",
     container_ssh_keys: ["ssh-ed25519 AAAA test"],
-    container_nic_attach: options.nic ?? "br0",
+    container_nic_attach: options.nic ?? "truenasbr0",
+    ...options.vars,
     container_ssh_port: port,
     container_ssh_wait_timeout: 15,
     ansible_become: false,
@@ -193,7 +209,9 @@ describe("container play", () => {
     const w = writes(result.calls)
     expect(w[0]).toMatch(/^1 container\.create \{/)
     expect(w[0]).toContain('"pool": "fast"')
-    expect(w[0]).toContain('"image": {"name": "debian", "version": "trixie"}')
+    expect(w[0]).toContain(
+      '"image": {"name": "debian:trixie:amd64:default", "version": "20261210_05:24"}',
+    )
     expect(w[0]).toContain('"memory": 4096')
     expect(w[0]).toContain('"autostart": true')
     expect(
@@ -207,7 +225,7 @@ describe("container play", () => {
       w.some(
         (c) =>
           c.includes("container.device.create") &&
-          c.includes('"nic_attach": "br0"'),
+          c.includes('"nic_attach": "truenasbr0"'),
       ),
     ).toBe(true)
     expect(w.some((c) => c.includes("container.start 7"))).toBe(true)
@@ -241,7 +259,7 @@ describe("container play", () => {
     try {
       const result = runPlay({
         existing: "RUNNING",
-        existingNic: "br0",
+        existingNic: "truenasbr0",
         busyPort: holder.port,
       })
 
@@ -274,7 +292,9 @@ describe("container play", () => {
 
     expect(result.status).not.toBe(0)
     expect(result.output).toContain("container_nic_attach must name")
-    expect(result.output).toContain("br0, eno1")
+    expect(result.output).toContain(
+      "enp3s0f0np0, enp3s0f1np1, enx6a7793c18774, truenasbr0",
+    )
     expect(writes(result.calls)).toEqual([])
   })
 
@@ -286,9 +306,57 @@ describe("container play", () => {
   })
 
   it("does not change a NIC attached somewhere else", () => {
-    const result = runPlay({ existing: "STOPPED", existingNic: "eno1" })
+    const result = runPlay({ existing: "STOPPED", existingNic: "enp3s0f0np0" })
 
     expect(result.status).not.toBe(0)
-    expect(result.output).toContain('attached to "eno1", not "br0"')
+    expect(result.output).toContain(
+      'attached to "enp3s0f0np0", not "truenasbr0"',
+    )
+  })
+
+  it("attaches a MACVLAN interface the same way as a bridge", () => {
+    const result = runPlay({ nic: "enp3s0f1np1" })
+
+    expect(result.status).toBe(0)
+    expect(
+      writes(result.calls).some(
+        (c) =>
+          c.includes("container.device.create") &&
+          c.includes('"dtype": "NIC"') &&
+          c.includes('"nic_attach": "enp3s0f1np1"'),
+      ),
+    ).toBe(true)
+  })
+
+  it("honors an explicit image version", () => {
+    const result = runPlay({
+      vars: { container_image_version: "20261209_05:24" },
+    })
+
+    expect(result.status).toBe(0)
+    expect(writes(result.calls)[0]).toContain(
+      '"image": {"name": "debian:trixie:amd64:default", "version": "20261209_05:24"}',
+    )
+  })
+
+  it("fails when an explicit image version is not in the registry", () => {
+    const result = runPlay({ vars: { container_image_version: "trixie" } })
+
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain('version "trixie"')
+    expect(writes(result.calls)).toEqual([])
+  })
+
+  it("fails clearly, listing what the registry offers, for an unknown release", () => {
+    const result = runPlay({
+      vars: { container_image_name: "debian:sid:amd64:default" },
+    })
+
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain('no image "debian:sid:amd64:default"')
+    expect(result.output).toContain(
+      "debian:trixie:amd64:default (20261208_05:24, 20261209_05:24, 20261210_05:24)",
+    )
+    expect(writes(result.calls)).toEqual([])
   })
 })
