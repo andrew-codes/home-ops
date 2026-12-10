@@ -17,6 +17,7 @@ jest.mock("@ha/configuration-1password", () => {
     "tailscale-operator-oauth/client-id",
     "tailscale-operator-oauth/client-secret",
     "cloudflare-dns/api-token",
+    "truenas/csi-api-key",
   ]
   return {
     sealedOnePasswordConfiguration: {
@@ -27,13 +28,21 @@ jest.mock("@ha/configuration-1password", () => {
   }
 })
 
+const writeTruenasCsiKustomization = (tree: Tree, env: string) =>
+  tree.write(
+    `infrastructure/${env}/truenas-csi/kustomization.yaml`,
+    "resources:\n  - ../../base/truenas-csi\n",
+  )
+
 // Secrets sealed for another namespace are appended to the Kustomization that
 // creates it, which must already exist.
-const writeIssuersKustomization = (tree: Tree, env: string) =>
+const writeIssuersKustomization = (tree: Tree, env: string) => {
   tree.write(
     `infrastructure/${env}/cert-manager-issuers/kustomization.yaml`,
     "resources:\n  - cluster-issuers.yaml\n",
   )
+  writeTruenasCsiKustomization(tree, env)
+}
 
 const hasBinary = (name: string) => spawnSync("which", [name]).status === 0
 
@@ -201,6 +210,33 @@ resources:
     )
     expect(
       tree.exists(`infrastructure/${env}/secrets/cloudflare-dns-sealed.yaml`),
+    ).toBe(false)
+  })
+
+  test("seals the TrueNAS CSI API key into the truenas-csi namespace next to the driver.", async () => {
+    const env = "production"
+    const tree = createTreeWithEmptyWorkspace()
+    const kustomizationPath = `infrastructure/${env}/truenas-csi/kustomization.yaml`
+    writeIssuersKustomization(tree, env)
+    tree.write(
+      `infrastructure/${env}/tailscale-operator/kustomization.yaml`,
+      "resources:\n  - ../../base/tailscale-operator\n",
+    )
+    await secretsSealGenerator(tree, { env })
+
+    expect(consoleError).not.toHaveBeenCalled()
+    const sealed = tree
+      .read(`infrastructure/${env}/truenas-csi/truenas-sealed.yaml`)
+      ?.toString()
+    expect(sealed).toMatch(/^kind: SealedSecret$/m)
+    expect(sealed).toMatch(/^ {2}name: truenas$/m)
+    expect(sealed?.match(/^ {2,6}namespace: truenas-csi$/gm)).toHaveLength(2)
+    expect(sealed).toMatch(/^ {4}csi-api-key: /m)
+    expect(tree.read(kustomizationPath)?.toString()).toContain(
+      "  - truenas-sealed.yaml",
+    )
+    expect(
+      tree.exists(`infrastructure/${env}/secrets/truenas-sealed.yaml`),
     ).toBe(false)
   })
 })

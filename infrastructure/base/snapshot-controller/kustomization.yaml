@@ -1,0 +1,10 @@
+# The external snapshot controller and the VolumeSnapshot CRDs, from the
+# kubernetes-csi/external-snapshotter release. Both refs are pinned to the same
+# tag. The CSI driver needs them for VolumeSnapshots and for snapshot-based
+# clones. The CRDs and the controller are cluster add-ons, so the controller
+# stays in kube-system where upstream puts it.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - github.com/kubernetes-csi/external-snapshotter/client/config/crd?ref=v8.7.1
+  - github.com/kubernetes-csi/external-snapshotter/deploy/kubernetes/snapshot-controller?ref=v8.7.1

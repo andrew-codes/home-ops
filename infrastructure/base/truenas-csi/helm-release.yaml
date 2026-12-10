@@ -1,0 +1,91 @@
+# The official iXsystems TrueNAS CSI driver (csi.truenas.io). It provisions one
+# ZFS volume (zvol) per PVC under fast/k8s and serves it over iSCSI, through the
+# TrueNAS API. See README.md in this directory for the TrueNAS side, the node
+# prerequisites and the rollout.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: truenas-csi
+  namespace: truenas-csi
+spec:
+  interval: 5m
+  chart:
+    spec:
+      chart: truenas-csi
+      # Chart 1.4.0 carries driver 1.4.0. The index at the HelmRepository URL
+      # lists a sha256 digest for this archive, so re-check it when bumping.
+      version: 1.4.0
+      sourceRef:
+        kind: HelmRepository
+        name: truenas-csi
+        namespace: default
+  install:
+    # Until the API key is sealed and committed the driver pods cannot start,
+    # so the install fails its readiness wait. Keep retrying instead of
+    # stalling, so the driver comes up on its own once the secret lands.
+    remediation:
+      retries: -1
+  upgrade:
+    remediation:
+      retries: 3
+  values:
+    truenas:
+      # The TrueNAS host by IP. Not nas.smith-simms.family: that name resolves
+      # to the tailnet gateway and not to the NAS.
+      url: wss://10.5.90.74
+      # The driver looks up an existing TrueNAS iSCSI portal on this address and
+      # does not create one. Without it, volume creation fails.
+      iscsiPortal: 10.5.90.74:3260
+      defaultPool: fast
+      # The certificate TrueNAS ships with is self-signed and issued for
+      # localhost only, so a CA bundle cannot make it verify. The connection
+      # stays on the LAN, so verification is skipped. To verify, issue a
+      # certificate for 10.5.90.74 in TrueNAS (Credentials, Certificates), then
+      # set insecureSkipTLS to false and truenas.caBundle to its CA.
+      insecureSkipTLS: true
+      # The API key of the dedicated k8s-csi user, sealed as the Secret
+      # `truenas` (1Password item truenas, field csi-api-key). The chart reads
+      # it only at startup, so restart the controller and node pods after the
+      # sealed secret changes.
+      existingSecret: truenas
+      existingSecretKey: csi-api-key
+    image:
+      driver:
+        # Pinned here as well, so a chart bump does not move the driver.
+        tag: v1.4.0
+    # The VolumeSnapshotClass below is the only one. The snapshot CRDs come
+    # from the snapshot-controller Kustomization, which this one depends on.
+    volumeSnapshotClass:
+      enabled: true
+      name: truenas-snapshotclass
+      # Retain keeps the ZFS snapshot when its VolumeSnapshot object goes away,
+      # the same stance as the Retain reclaim policy on the StorageClasses.
+      deletionPolicy: Retain
+    # One class: every PVC becomes a zvol in fast/k8s, formatted ext4 on the node.
+    # The reclaim policy is Retain, so deleting a PVC never reaches ZFS. Block
+    # volumes are ReadWriteOnce in practice. Parameters are immutable once a class
+    # exists, so add a class instead of editing one.
+    storageClasses:
+      - name: truenas-iscsi
+        # The default class of the cluster once the Kustomizations are on. The
+        # nfs class is not a default, so there is no clash.
+        isDefault: true
+        reclaimPolicy: Retain
+        volumeBindingMode: Immediate
+        allowVolumeExpansion: true
+        parameters:
+          protocol: iscsi
+          csi.storage.k8s.io/fstype: ext4
+          pool: fast
+          datasetPath: k8s
+          compression: LZ4
+          sync: STANDARD
+          volblocksize: 16K
+          # Only the k8s-main node may log in. The IQN is fixed by hand in
+          # /etc/iscsi/initiatorname.iscsi on the node, see README.md. There is
+          # no CHAP: its secret would have to sit in the StorageClass.
+          iscsi.initiators: iqn.2026-12.family.smith-simms:k8s-main
+          snapshot.schedule: "0 2 * * *"
+          snapshot.retention: "2"
+          snapshot.retentionUnit: WEEK
+          snapshot.recursive: "false"
