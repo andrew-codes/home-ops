@@ -30,7 +30,7 @@ The play reads the middleware first and writes only what is missing, like the ot
 | Check the host runs 27.0 or later                                    | `system.version`                                                                                  |
 | Check the pool, the image and the network attachment exist           | `container.pool_choices`, `container.image.query_registry`, `container.device.nic_attach_choices` |
 | Create the container (Debian, 4096 MiB, autostart on)                | `container.query`, `container.create` (a job, run with `midclt call --job`)                       |
-| Cap its root dataset at 10 GiB (the old container's disk)            | `pool.dataset.query`, `pool.dataset.update` (`refquota`)                                          |
+| Cap its root dataset at 10 GiB (the old container's disk)            | `container.query` (`dataset`), then `zfs get` and `zfs set refquota` over SSH with sudo           |
 | Attach one NIC to the network the Pi-holes live on                   | `container.device.query`, `container.device.create`                                               |
 | Give the guest its static address, SSH keys and hostname, then start | `container.start`                                                                                 |
 
@@ -104,7 +104,7 @@ Not confirmed on the host, so check these on the first run:
 
 - That the registry image has `sshd` and `systemd-networkd`. If SSH never comes up, the play times out waiting for port 22 (300 s), and the manual fallback below applies.
 - The guest files. The 27.0 API cannot run a command in the container or pass cloud-init data, so `tasks/guest.yml` writes `/etc/systemd/network/00-home-ops-static.network`, `/root/.ssh/authorized_keys` and `/etc/hostname` into the stopped container's root dataset from the host, with the owner the container's root maps to (read from `/root`, default `2147000001`). TrueNAS calls the `.truenas_containers` datasets internal, so this depends on the dataset layout. It looks for `etc/os-release` under the dataset's mount point and under `rootfs/` and fails with a message when neither has it. It only writes while the container is `STOPPED` and never into a running one.
-- `pool.dataset.query` returning `mountpoint` and a `refquota` that is an object with `parsed`, and `pool.dataset.update` accepting `{"refquota": <bytes>}` on a container dataset.
+- The container's dataset is internal (for example `fast/.truenas_containers/containers/pihole2`, mounted at `/mnt/.truenas_containers/fast/containers/pihole2`), and `pool.dataset.query` returns nothing for it on 27.0.0 (confirmed on the real NAS). The play takes the dataset name from `container.query`, reads `refquota` and `mountpoint` with `zfs get -H -p`, and sets the cap with `zfs set refquota=<bytes>` (only when it differs), both through sudo. It does not call `pool.dataset.update` on the internal dataset. The layout under the mount point (`etc/os-release` directly or under `rootfs/`) is still unconfirmed on the real NAS.
 - That `ansible_virtualization_type` is `lxc` in the guest, which the OS-log forwarding in `apps/pve` uses to switch off the `imklog` module. If not, `imklog` logs a permission error on start; it does not stop anything.
 - Whether `PIHOLE_INTERFACE` is `eth0` in the guest. The deploy now uses the guest's default interface.
 

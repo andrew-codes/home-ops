@@ -40,37 +40,44 @@
   ansible.builtin.meta: end_play
   when: container_entry is none
 
-- name: Read the root dataset's quota
+# The container's dataset lives under the pool's hidden .truenas_containers
+# dataset, which pool.dataset.query does not return (it comes back empty), so
+# read the quota and mount point from ZFS directly. Both are read-only.
+- name: Read the root dataset's quota and mount point
   ansible.builtin.command:
     argv:
-      - midclt
-      - call
-      - pool.dataset.query
-      - "{{ [['id', '=', container_entry.dataset]] | to_json }}"
-      - '{"select": ["id", "mountpoint", "refquota"], "extra": {"flat": true, "retrieve_children": false}}'
+      - zfs
+      - get
+      - -H
+      - -p
+      - -o
+      - property,value
+      - refquota,mountpoint
+      - "{{ container_entry.dataset }}"
+  become: yes
   register: container_dataset_raw
   changed_when: false
   check_mode: false
 
 - name: Work out the dataset's quota and mount point
   ansible.builtin.set_fact:
-    container_dataset: "{{ (container_dataset_raw.stdout | from_json) | first }}"
+    container_dataset: >-
+      {{ dict(container_dataset_raw.stdout_lines | map('split') | list) }}
 
 - name: Work out whether the quota is right
   ansible.builtin.set_fact:
     container_disk_bytes: "{{ (container_disk_gib | int) * 1024 * 1024 * 1024 }}"
-    container_quota_now: >-
-      {{ (container_dataset.refquota.parsed if container_dataset.refquota is mapping else container_dataset.refquota)
-         | default(0, true) | int }}
+    container_quota_now: "{{ container_dataset.refquota | int }}"
 
+# pool.dataset.update is not used: it does not manage the internal dataset.
 - name: Cap the root dataset at the wanted size
   ansible.builtin.command:
     argv:
-      - midclt
-      - call
-      - pool.dataset.update
+      - zfs
+      - set
+      - "refquota={{ container_disk_bytes }}"
       - "{{ container_entry.dataset }}"
-      - "{{ {'refquota': container_disk_bytes | int} | to_json }}"
+  become: yes
   when: container_quota_now | int != container_disk_bytes | int
 
 - name: List the container's devices

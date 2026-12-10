@@ -17,6 +17,8 @@ type Options = {
   // the NIC the existing container has, when it has one
   existingNic?: string
   nic?: string
+  // the refquota the dataset has, in bytes
+  quota?: string
   checkMode?: boolean
   // a port something is already listening on, standing in for the old Pi-hole
   busyPort?: number
@@ -56,9 +58,15 @@ const registry = JSON.stringify(
 const entry = (state: string) =>
   JSON.stringify([
     {
-      id: 7,
+      id: 1,
       name: "pihole2",
+      description: "Managed by home-ops apps/pihole. Do not edit by hand.",
+      devices: [],
+      memory: 4096,
+      autostart: true,
       dataset: "fast/.truenas_containers/containers/pihole2",
+      init: "/sbin/init",
+      idmap: { type: "DEFAULT" },
       status: { state, pid: null, domain_state: null },
     },
   ])
@@ -125,13 +133,31 @@ case "$1" in
       if [ -e '${started}' ]; then echo '${entry("RUNNING")}'; else echo '${entry(options.existing ?? "STOPPED")}'; fi
     else echo '[]'; fi ;;
   container.create) [ -n "$job" ] || { echo "container.create is a job" >&2; exit 1; }; touch '${created}'; echo '{}' ;;
-  pool.dataset.query) echo '[{"id": "fast/.truenas_containers/containers/pihole2", "mountpoint": "${mount}", "refquota": {"parsed": null}}]' ;;
-  pool.dataset.update) echo '{}' ;;
+  pool.dataset.query) echo '[]' ;;
+  pool.dataset.update) echo "pool.dataset.update hides internal datasets" >&2; exit 1 ;;
   container.device.query)
-    if [ -e '${nicMade}' ]; then echo '[{"id": 3, "container": 7, "attributes": {"dtype": "NIC", "nic_attach": "${options.existingNic ?? ""}"}}]'; else echo '[]'; fi ;;
+    if [ -e '${nicMade}' ]; then echo '[{"id": 3, "container": 1, "attributes": {"dtype": "NIC", "nic_attach": "${options.existingNic ?? ""}"}}]'; else echo '[]'; fi ;;
   container.device.create) touch '${nicMade}'; echo '{}' ;;
   container.start) touch '${started}'; python3 -I '${path.join(bin, "listener.py")}' ${port}; echo null ;;
   *) echo "unexpected midclt call: $*" >&2; exit 1 ;;
+esac
+`,
+    { mode: 0o755 },
+  )
+  // zfs on the real NAS reads the hidden internal dataset that
+  // pool.dataset.query hides. Keeps the quota in a file, like the host.
+  const quota = path.join(dir, "refquota")
+  fs.writeFileSync(quota, options.quota ?? "0")
+  fs.writeFileSync(
+    path.join(bin, "zfs"),
+    `#!/bin/sh
+echo "zfs $*" >> '${log}'
+case "$1" in
+  get)
+    [ "$7" = fast/.truenas_containers/containers/pihole2 ] || { echo "dataset does not exist" >&2; exit 1; }
+    printf 'refquota\\t%s\\nmountpoint\\t%s\\n' "$(cat '${quota}')" '${mount}' ;;
+  set) echo "\${2#refquota=}" > '${quota}' ;;
+  *) echo "unexpected zfs call: $*" >&2; exit 1 ;;
 esac
 `,
     { mode: 0o755 },
@@ -181,7 +207,7 @@ esac
 
 const writes = (calls: string[]): string[] =>
   calls.filter((call) =>
-    /container\.create|container\.start|container\.device\.create|pool\.dataset\.update/.test(
+    /container\.create|container\.start|container\.device\.create|pool\.dataset\.update|zfs set/.test(
       call,
     ),
   )
@@ -214,13 +240,9 @@ describe("container play", () => {
     )
     expect(w[0]).toContain('"memory": 4096')
     expect(w[0]).toContain('"autostart": true')
-    expect(
-      w.some((c) =>
-        c.includes(
-          "pool.dataset.update fast/.truenas_containers/containers/pihole2",
-        ),
-      ),
-    ).toBe(true)
+    expect(w).toContain(
+      "zfs set refquota=10737418240 fast/.truenas_containers/containers/pihole2",
+    )
     expect(
       w.some(
         (c) =>
@@ -228,7 +250,7 @@ describe("container play", () => {
           c.includes('"nic_attach": "truenasbr0"'),
       ),
     ).toBe(true)
-    expect(w.some((c) => c.includes("container.start 7"))).toBe(true)
+    expect(w.some((c) => c.includes("container.start 1"))).toBe(true)
     const network = fs.readFileSync(
       path.join(
         result.rootfs,
@@ -244,6 +266,36 @@ describe("container play", () => {
         "utf8",
       ),
     ).toBe("ssh-ed25519 AAAA test\n")
+  })
+
+  it("continues a stopped container that has no NIC yet, without creating it again", () => {
+    const result = runPlay({ existing: "STOPPED" })
+
+    expect(result.output).toContain("failed=0")
+    expect(result.status).toBe(0)
+    const w = writes(result.calls)
+    expect(w.some((c) => c.includes("container.create"))).toBe(false)
+    expect(
+      w.some(
+        (c) =>
+          c.includes("container.device.create") &&
+          c.includes('"container": 1') &&
+          c.includes('"nic_attach": "truenasbr0"'),
+      ),
+    ).toBe(true)
+    expect(
+      fs.readFileSync(
+        path.join(result.rootfs, "etc/systemd/network/00-home-ops-static.network"),
+        "utf8",
+      ),
+    ).toContain("Address=127.0.0.1/8")
+  })
+
+  it("does not set the quota again when it is already right", () => {
+    const result = runPlay({ existing: "STOPPED", quota: "10737418240" })
+
+    expect(result.status).toBe(0)
+    expect(writes(result.calls).some((c) => c.includes("zfs set"))).toBe(false)
   })
 
   it("writes nothing in check mode", () => {
@@ -266,7 +318,7 @@ describe("container play", () => {
       expect(result.status).toBe(0)
       expect(result.output).toContain("so its root filesystem and")
       expect(
-        writes(result.calls).filter((c) => !c.includes("pool.dataset.update")),
+        writes(result.calls).filter((c) => !c.includes("zfs set")),
       ).toEqual([])
       expect(fs.existsSync(path.join(result.rootfs, "root/.ssh"))).toBe(false)
     } finally {
