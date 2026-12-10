@@ -1,0 +1,6 @@
+---
+# The description that identifies the health cron job on the NAS. The deploy
+# play creates the job under it (deploy/tasks/health.yml) and the upgrade
+# pre-checks use it to find the job's id, so they ignore its runs and no
+# other job (upgrade/tasks/precheck.yml).
+health_cron_description: Report ZFS pool and SMART health to VictoriaMetrics

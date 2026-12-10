@@ -6,6 +6,7 @@
   connection: ssh
   vars_files:
     - vars/cloudsync.yml
+    - ../vars/health-cron.yml
   vars:
     # Where VictoriaMetrics (Graphite) and VictoriaLogs (syslog) are published
     # on the Kubernetes node. observability_host is passed in by
@@ -19,7 +20,6 @@
     # NodePort Service in deployments/base/metrics), which the health cron job
     # pushes to. See tasks/health.yml.
     health_import_port: 30080
-    health_cron_description: Report ZFS pool and SMART health to VictoriaMetrics
     health_cron_schedule:
       minute: "*"
       hour: "*"
