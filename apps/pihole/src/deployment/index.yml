@@ -69,10 +69,13 @@
     # often to look at the gravity run.
     pihole_settle_seconds: 10
     pihole_gravity_poll_seconds: 15
-    # FTL settings this play owns: key, the value it wants.
+    # FTL settings this play owns: key, the value it wants. Keys are the leaf
+    # settings of Pi-hole v6: dns.domain is a table (dns.domain.name and
+    # dns.domain.local), which pihole-FTL --config cannot set. An empty
+    # dns.domain.name means no local domain.
     pihole_ftl_settings:
       - { key: misc.etc_dnsmasq_d, value: "true" }
-      - { key: dns.domain, value: "" }
+      - { key: dns.domain.name, value: "" }
       - { key: ntp.sync.active, value: "false" }
     pihole_blocklists:
       - "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt"
@@ -276,6 +279,8 @@
           ansible.builtin.command:
             argv: [pihole-FTL, --config, "{{ item.key }}"]
           loop: "{{ pihole_ftl_settings }}"
+          loop_control:
+            label: "{{ item.key }}"
           register: pihole_ftl_current
           changed_when: false
           check_mode: false
@@ -292,7 +297,12 @@
           loop: "{{ pihole_ftl_current.results }}"
           loop_control:
             label: "{{ item.item.key }}"
-          when: (item.stdout | trim | lower) != item.item.value
+          # A leaf key prints its bare value. Given a table, pihole-FTL prints
+          # one "key = value" line per setting, so take the line of the key when
+          # there is one.
+          when: >-
+            ((item.stdout_lines | select('match', '^' ~ (item.item.key | regex_escape) ~ ' = ') | map('regex_replace', '^.*? = ', '') | first)
+            | default(item.stdout | trim) | trim | lower) != item.item.value
           register: pihole_ftl_set
 
         - name: Add pihole blocklists
@@ -360,11 +370,18 @@
           register: pihole_rescue_dns
           ignore_errors: true
 
+        # A step that loops reports only "One or more items failed". Say which
+        # items, and what their commands printed.
+        - name: Work out what the failed step printed
+          ansible.builtin.set_fact:
+            pihole_failure_detail: >-
+              {% for r in (ansible_failed_result.results | default([])) if r.failed | default(false) %}{% set it = r.item | default('') %}{{ it.item.key if (it.item is defined and it.item.key is defined) else (it.key | default(it)) }}: {{ (r.stderr | default('') | trim) or (r.stdout | default('') | trim) or (r.msg | default('no output')) }}{% if r.rc is defined %} (exit code {{ r.rc }}){% endif %}{% if not loop.last %}; {% endif %}{% else %}{{ (ansible_failed_result.stderr | default('') | trim) or (ansible_failed_result.stdout | default('') | trim) }}{% endfor %}
+
         - name: Report the failure
           ansible.builtin.fail:
             msg: >-
               {{ inventory_hostname }}: the step "{{ ansible_failed_task.name }}" failed:
-              {{ ansible_failed_result.msg | default('see the output above') }}.
+              {{ ansible_failed_result.msg | default('see the output above') }}{{ ' - ' ~ pihole_failure_detail if pihole_failure_detail | default('') | length > 0 else '' }}.
               {% if not pihole_installed %}This host had no working Pi-hole before this run, so there was no DNS to protect.
               {% elif pihole_rescue_ftl is failed %}pihole-FTL could NOT be enabled and started afterwards: {{ pihole_rescue_ftl.msg | default('') }}. DNS on this host is down; fix pihole-FTL by hand.
               {% elif pihole_rescue_dns is failed %}pihole-FTL was left enabled and started, but port {{ pihole_dns_port }} is not answering yet.
