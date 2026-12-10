@@ -1,0 +1,97 @@
+# k8s-main
+
+`k8s-main` is the cluster's only node: control plane and worker, with the RTX 5080 passed through. It runs as a
+**QEMU VM** on `pve-next` (not an LXC container), so the kernel is its own and the iSCSI initiator needed for
+TrueNAS block storage works. Kubernetes is kubeadm on Ubuntu 24.04; see [AGENTS.md](AGENTS.md) for the version pin and
+the deploy paths.
+
+|          |                                                                                                                                    |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Hostname | `k8s-main` (fixed in `scripts/node.ts`: workloads and the local PV pin to this node name)                                          |
+| Address  | `k8s/ip` (10.2.0.144), the same as the old container                                                                               |
+| Guest ID | `1` + the address digits (`120144`). The old container is CT `20144`; guest IDs are unique, so the container stays as the rollback |
+| Size     | 16 cores (host CPU type), 64 GiB RAM, 320 GiB disk on `local-lvm`: the old container's limits. Starts at boot, order 3             |
+| Boot     | Clone of the Ubuntu 24.04 cloud-image template `proxmox/vm-template-id`, cloud-init user-data from the `local` snippet storage     |
+| iSCSI    | `open-iscsi` (`iscsid`) and `multipath-tools` (`multipathd`, `find_multipaths yes`), `iscsi_tcp` and `dm_multipath` loaded at boot |
+
+## How it is provisioned
+
+`nx run resource-k8s:provision` does, in order:
+
+1. `src/provision/pve-prepare.yml` on pve-next (as the admin user `pve:deploy` created, with your SSH key): enables
+   `snippets` on the `local` storage, writes `/var/lib/vz/snippets/k8s-main-user.yaml` (hostname, SSH keys, root login,
+   `qemu-guest-agent`), and builds the template from the Ubuntu cloud image if the template ID does not exist yet.
+2. Terraform (`src/provision/provision.tf`): clones the template into the VM with the GPU passed through.
+3. `src/provision/provision.yml`: waits for SSH.
+4. `nx run resource-k8s:deploy` (`scripts/deploy.ts`): `reset-k8s` (skipped on a fresh VM with no kubeadm), `prepare` (packages, containerd, kubeadm, iSCSI,
+   multipath), `gpu-node` (NVIDIA driver and toolkit), `restore-state` (only with `--restore`), `setup-k8s` (kubeadm init,
+   Flannel, GPU label). It then saves the kubeconfig to `k8s/config`.
+
+Nothing here has been run against pve-next. Syntax and `terraform validate` pass; the first real run is the captain's.
+
+## Migrating from the LXC container (CT 20144)
+
+The cluster's objects (PVCs and the NFS paths they bind to, Secrets, the Sealed Secrets key, Flux state) live in etcd.
+The NFS provisioner names each volume directory after the PVC's UID, so an **empty** new cluster would create new, empty
+directories and leave the existing data orphaned. The migration therefore carries etcd and the PKI across
+(`--restore`), and Flux then simply reconnects to the same cluster.
+
+### Before: save state (container still running)
+
+1. `OP_VAULT=home-ops nx run resource-k8s:backup` saves an etcd snapshot and `/etc/kubernetes/pki` to
+   `resources/k8s/._secrets/<env>/backup/` (git-ignored, private keys: never print, commit or share it). Check that
+   both files exist and are not empty. Keep a copy in 1Password.
+2. Copy the one volume that lives on the node's own disk, `/mnt/data/home-assistant-postgres` (local PV
+   `home-assistant-postgres-pv`, 20Gi), to the NAS or your machine. Stop the `home-assistant-postgres` StatefulSet first
+   (`kubectl scale statefulset home-assistant-postgres --replicas=0`), then
+   `rsync -a root@<k8s/ip>:/mnt/data/home-assistant-postgres/ <destination>/`. Run `pct config 20144` on the old host
+   first: if `/mnt/data` is a bind mount from the Proxmox host, the data is already off the container.
+3. Confirm nothing else is on the node's disk: `kubectl get pv` should show only `nfs` volumes plus that local PV.
+4. Confirm the Proxmox settings: `pve-next` has the GPU bound to vfio (see `apps/pve`), `proxmox/vm-template-id` is a free
+   ID or an existing template, `proxmox/*` entries point at pve-next, and `pve-next/host` is set.
+
+### Cut over
+
+5. On pve-next: `pct shutdown 20144` then `pct set 20144 --onboot 0`. The VM takes the same address, so the container
+   must not start again by accident. Do not destroy it.
+6. `nx run resource-k8s:clean/provision` to drop any Terraform state from the container days (provision refuses to run
+   while the state tracks an LXC, since applying it would destroy the container).
+7. `OP_VAULT=home-ops nx run resource-k8s:provision --restore`. It takes the pve-prepare, Terraform and deploy steps
+   above, and restores etcd and the PKI before `kubeadm init`. Without `--restore` you get an empty cluster.
+8. Restore the postgres directory onto the VM before the pod starts it empty: `rsync -a <source>/ root@<k8s/ip>:/mnt/data/home-assistant-postgres/`,
+   then `chown -R` to the uid the pod runs as if the copy changed it, and scale the StatefulSet back to 1.
+9. Reconnect Flux: `OP_VAULT=home-ops nx run resource-fluxcd:provision` (idempotent, re-applies the controllers from git).
+   Always pass `-n default` to `flux` commands; see [resources/fluxcd/AGENTS.md](../fluxcd/AGENTS.md).
+10. Run `nx run pve:deploy-observability`, `nx run pve:deploy-metrics` and `nx run pve:deploy-guest-observability`
+    so the host and the guest send logs and metrics to the new node.
+
+### Verify
+
+- `kubectl get nodes` shows `k8s-main` `Ready`, with the same `kubectl get pvc -A` as before (all `Bound`).
+- `flux get kustomizations -n default` and `flux get sources git -n default` are `Ready` at the current commit.
+- `kubectl get pods -A` settles; `nvidia-device-plugin` is Running and `kubectl describe node k8s-main` lists
+  `nvidia.com/gpu`.
+- `kubectl get sealedsecrets -A` shows no `Unseal` errors (the controller found its old key in etcd).
+- On the VM: `systemctl is-active iscsid multipathd` is `active`, `cat /etc/iscsi/initiatorname.iscsi` prints the
+  node's IQN (this is the value a TrueNAS iSCSI target must authorise), `lsmod | grep iscsi_tcp` finds the module.
+- `qm config 120144` on pve-next lists both `hostpci` entries; `qm agent 120144 ping` succeeds.
+- Home Assistant and its database come back with their data (the local PV restore in step 8).
+
+### If a restore does not take
+
+The restore path is the part nobody has run. If `kubeadm init` fails after the restore, run
+`nx run resource-k8s:deploy` (no `--restore`) to get an empty cluster, then recover each workload's data by pointing its
+PV at the old directory on the NAS (`/volume1/k8s-data/<namespace>-<pvc>-<pv>`), or use the rollback below.
+
+### Rollback
+
+On pve-next: `qm shutdown 120144` (or `qm stop 120144`), `qm set 120144 --onboot 0`, then `pct start 20144` and
+`pct set 20144 --onboot 1`. The container's own disk and etcd are untouched, so the cluster comes back as it was. Only
+after a few days of the VM running well: `pct destroy 20144 --purge`, and remove the container from the PBS backup
+retention if you want the space.
+
+## Not in scope
+
+Moving volumes to TrueNAS, the iSCSI StorageClass, and the TrueNAS CSI driver itself (pull request 1200:
+https://github.com/andrew-codes/home-ops/pull/1200). This change only makes the node able to run them; PR 1200 depends
+on it.

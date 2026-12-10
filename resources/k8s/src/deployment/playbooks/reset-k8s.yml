@@ -9,14 +9,21 @@
   remote_user: root
 
   tasks:
+    - name: Check whether kubeadm is installed
+      stat:
+        path: /usr/bin/kubeadm
+      register: kubeadm_binary
+
     - name: Reset cluster
       changed_when: false
       command: kubeadm reset --force
+      when: kubeadm_binary.stat.exists
 
     - name: Restart kubelet
       service:
         name: kubelet
         state: restarted
+      when: kubeadm_binary.stat.exists
 
     - name: Remove networking CNI config
       changed_when: false

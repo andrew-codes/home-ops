@@ -1,0 +1,84 @@
+---
+# Gets pve-next ready to clone the k8s-main VM: snippets enabled on the local
+# storage, the cloud-init user-data snippet the VM boots with, and the Ubuntu
+# 24.04 cloud-image template Terraform clones. Every task checks first and is
+# safe to re-run; an existing template is never rebuilt. Logs in as the admin
+# user that `nx run pve:deploy` created (same as pve:deploy-observability).
+- name: Prepare pve-next for the k8s-main VM
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+
+  vars:
+    snippet_storage: local
+    snippet_dir: /var/lib/vz/snippets
+    template_storage: local-lvm
+    template_name: ubuntu-2404-cloud
+    template_image_url: https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
+    template_image_path: /var/tmp/ubuntu-2404-cloud.img
+
+  tasks:
+    - name: Read the content types of the snippet storage
+      command: pvesh get /storage/{{ snippet_storage }} --output-format json
+      register: snippet_storage_config
+      changed_when: false
+
+    - name: Enable snippets on the snippet storage
+      command: >-
+        pvesm set {{ snippet_storage }} --content
+        {{ ((snippet_storage_config.stdout | from_json).content.split(',') + ['snippets']) | unique | join(',') }}
+      when: "'snippets' not in (snippet_storage_config.stdout | from_json).content.split(',')"
+
+    - name: Write the cloud-init user-data snippet
+      copy:
+        content: "{{ lookup('template', 'templates/cloud-init-user.yaml.j2') }}"
+        dest: "{{ snippet_dir }}/{{ hostname }}-user.yaml"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Look for the template
+      command: qm config {{ template_id }}
+      register: template_config
+      failed_when: false
+      changed_when: false
+
+    - name: Refuse to use a guest that is not a template
+      fail:
+        msg: Guest {{ template_id }} exists and is not a template. Point proxmox/vm-template-id at a free ID.
+      when: "template_config.rc == 0 and 'template: 1' not in template_config.stdout"
+
+    - name: Build the template
+      when: template_config.rc != 0
+      block:
+        - name: Download the Ubuntu 24.04 cloud image
+          get_url:
+            url: "{{ template_image_url }}"
+            dest: "{{ template_image_path }}"
+            mode: "0644"
+
+        - name: Create the template VM
+          command: >-
+            qm create {{ template_id }} --name {{ template_name }}
+            --memory 2048 --cores 2 --ostype l26
+            --net0 virtio,bridge=vmbr0
+            --scsihw virtio-scsi-pci --agent enabled=1 --serial0 socket
+
+        - name: Import the image as the boot disk
+          command: >-
+            qm set {{ template_id }}
+            --scsi0 {{ template_storage }}:0,import-from={{ template_image_path }},discard=on
+            --ide2 {{ template_storage }}:cloudinit
+            --boot order=scsi0
+
+        - name: Convert the VM to a template
+          command: qm template {{ template_id }}
+
+        - name: Remove the downloaded image
+          file:
+            path: "{{ template_image_path }}"
+            state: absent

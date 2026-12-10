@@ -5,18 +5,28 @@ import { kubectl } from "@ha/kubectl"
 import { logger } from "@ha/logger"
 import fs from "fs/promises"
 import path from "path"
+import { nodeHostname } from "./node"
 
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
   context,
+  options?: Record<string, string>,
 ): Promise<void> => {
   const env = await configurationApi.get("env")
   const ip = (await configurationApi.get("k8s/ip")).value
   const networkCIDR = (await configurationApi.get("k8s/pod-network-cidr")).value
-  const hostname = `${env}-k8s`
+  const hostname = nodeHostname
 
   const secretsPath = path.join(__dirname, "..", "._secrets", env)
   await fs.mkdir(secretsPath, { recursive: true })
+
+  // `--restore` brings the cluster back from the state `nx run resource-k8s:backup`
+  // saved (etcd snapshot and PKI), instead of initialising an empty cluster.
+  const restoreDir = options?.restore ? path.join(secretsPath, "backup") : ""
+  if (restoreDir) {
+    await fs.access(path.join(restoreDir, "etcd-snapshot.db"))
+    await fs.access(path.join(restoreDir, "pki.tar.gz"))
+  }
 
   await runPlaybook(
     path.join(__dirname, "..", "src", "deployment", "deploy.yml"),
@@ -26,6 +36,7 @@ const run = async (
       podNetworkSubnet: `${networkCIDR.split("/")[0]}/24`,
       hostname,
       env,
+      restoreDir,
     },
   )
 

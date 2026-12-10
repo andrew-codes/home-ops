@@ -24,7 +24,9 @@
       when: not kubeadm_init_check.stat.exists
 
     - name: Initializing kubernetes cluster
-      shell: kubeadm init --config /root/kubeadm-config.yaml
+      shell: >-
+        kubeadm init --config /root/kubeadm-config.yaml
+        {{ '--ignore-preflight-errors=DirAvailable--var-lib-etcd' if restoreDir | default('') | length > 0 else '' }}
       when: not kubeadm_init_check.stat.exists
 
     - name: Create directory for kube config

@@ -1,0 +1,59 @@
+---
+# Saves what a rebuilt control plane needs to come back as the same cluster: an
+# etcd snapshot and /etc/kubernetes/pki. The snapshot holds every object (PVCs,
+# PVs, Secrets, Flux state), so the NFS volumes stay bound to their data. The
+# PKI is kept so the restored etcd keeps trusting the same CA and the
+# service-account signing key. Both are fetched to backupDir (git-ignored) and
+# contain private keys: never print or commit them.
+- name: Back up the cluster state of the running node
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: root
+
+  tasks:
+    - name: Save an etcd snapshot
+      shell: >-
+        kubectl --kubeconfig=/etc/kubernetes/admin.conf -n kube-system exec etcd-{{ hostname }} --
+        etcdctl --endpoints=https://127.0.0.1:2379
+        --cacert=/etc/kubernetes/pki/etcd/ca.crt
+        --cert=/etc/kubernetes/pki/etcd/server.crt
+        --key=/etc/kubernetes/pki/etcd/server.key
+        snapshot save /var/lib/etcd/backup-snapshot.db
+      changed_when: true
+
+    - name: Check the snapshot is readable
+      shell: >-
+        kubectl --kubeconfig=/etc/kubernetes/admin.conf -n kube-system exec etcd-{{ hostname }} --
+        etcdutl snapshot status /var/lib/etcd/backup-snapshot.db
+      changed_when: false
+
+    - name: Archive the PKI
+      archive:
+        path: /etc/kubernetes/pki
+        dest: /root/pki.tar.gz
+        format: gz
+        mode: "0600"
+
+    - name: Fetch the snapshot
+      fetch:
+        src: /var/lib/etcd/backup-snapshot.db
+        dest: "{{ backupDir }}/etcd-snapshot.db"
+        flat: true
+
+    - name: Fetch the PKI archive
+      fetch:
+        src: /root/pki.tar.gz
+        dest: "{{ backupDir }}/pki.tar.gz"
+        flat: true
+
+    - name: Remove the copies left on the node
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /var/lib/etcd/backup-snapshot.db
+        - /root/pki.tar.gz

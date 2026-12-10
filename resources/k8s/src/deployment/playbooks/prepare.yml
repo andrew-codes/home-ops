@@ -95,9 +95,60 @@
           - gnupg
           - gnupg2
           - nfs-common
+          - open-iscsi
+          - multipath-tools
           - software-properties-common
           - qemu-guest-agent
         state: present
+
+    # iSCSI initiator for block volumes from TrueNAS. The VM clones a template
+    # without open-iscsi, so installing it here gives the node its own
+    # /etc/iscsi/initiatorname.iscsi (the IQN a TrueNAS target authorises).
+    - name: Load iSCSI and multipath kernel modules on boot
+      copy:
+        dest: /etc/modules-load.d/iscsi.conf
+        content: |
+          iscsi_tcp
+          dm_multipath
+      register: iscsi_modules_conf
+
+    - name: Load iSCSI and multipath kernel modules now
+      command: modprobe {{ item }}
+      loop:
+        - iscsi_tcp
+        - dm_multipath
+      changed_when: false
+      when: iscsi_modules_conf is changed
+
+    # find_multipaths keeps the local virtio disks out of multipath; only a
+    # device seen over more than one path is claimed.
+    - name: Configure multipath
+      copy:
+        dest: /etc/multipath.conf
+        content: |
+          defaults {
+              user_friendly_names no
+              find_multipaths yes
+          }
+        owner: root
+        group: root
+        mode: "0644"
+      register: multipath_conf
+
+    - name: Enable the iSCSI and multipath services
+      service:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+      loop:
+        - iscsid
+        - multipathd
+
+    - name: Reload multipath after a config change
+      service:
+        name: multipathd
+        state: restarted
+      when: multipath_conf is changed
 
     - name: Remove packages
       apt:

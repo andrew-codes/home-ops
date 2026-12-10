@@ -28,8 +28,9 @@ and the playbooks are syntax-checked, but no task has run on a Proxmox VE host -
 6. **Reboot from the console** - required for the IOMMU, vfio and kernel command line
    changes to take effect, and a manually supervised step. Then
    [verify the GPU binding](#verify-after-the-reboot).
-7. **Restore the guests** from the PBS storage this automation registers, the k8s-main VM
-   among them. The old backups are encrypted: copy the key first, see
+7. **Restore the guests** from the PBS storage this automation registers. k8s-main is the
+   exception: it is rebuilt as a VM, not restored, by following
+   [resources/k8s/README.md](../../resources/k8s/README.md). The old backups are encrypted: copy the key first, see
    [Restoring guests from the old backups](#restoring-guests-from-the-old-backups).
 8. **Run `nx run pve:deploy-observability`** once k8s-main is up, so the host's logs, NVMe
    health, trim and metrics reach the cluster - see
@@ -207,6 +208,7 @@ The job uses the Proxmox notification system (`notification-mode notification-sy
 so the matcher decides who hears about it: a successful backup mails nobody at that
 address.
 
+<!-- prettier-ignore-start -->
 > [!IMPORTANT]
 > **Mail does not leave the host until it has an SMTP relay.** A `sendmail` target hands
 > the message to the host's own postfix, and this repo holds no relay settings, so none
@@ -219,6 +221,7 @@ address.
 /cluster/notifications/endpoints/smtp`) with the relay's server, port, mode,
 >   username, password and from-address, and point the matcher's `--target` at it.
 > - Test with `pvesh create /cluster/notifications/targets/backup-failures-mail/test`.
+<!-- prettier-ignore-end -->
 
 The play disables Proxmox's built-in `default-matcher`, which mails every notification
 to root through the `mail-to-root` target, so a successful backup sends no mail. The
@@ -301,6 +304,7 @@ closed modules cannot drive a Blackwell card.
 
 ### 8. NUT UPS monitoring ([`tasks/nut-client.yml`](src/deploy/tasks/nut-client.yml))
 
+<!-- prettier-ignore-start -->
 > [!WARNING]
 > **A misconfigured client here can shut this host down unexpectedly.** Verify the
 > NUT server address, UPS name and thresholds below against the real NUT server before
@@ -308,6 +312,7 @@ closed modules cannot drive a Blackwell card.
 > [`scripts/deploy.ts`](scripts/deploy.ts) are carried over from the old host's setup and
 > have not been confirmed for pve-next. Check them from pve-next with `upsc -l <server>:3493`
 > and `upsc ups@<server>:3493` before the first deploy.
+<!-- prettier-ignore-end -->
 
 Installs `nut-client` (client-only - no local `upsd`) and configures `upsmon` to
 monitor the TrueNAS box's NUT server (its UPS service, out of scope for
@@ -341,9 +346,11 @@ have this host's IP allow-listed as a permitted client, the same as
 
 ### 9. Network ([`tasks/network.yml`](src/deploy/tasks/network.yml))
 
+<!-- prettier-ignore-start -->
 > [!WARNING]
 > **This step can lock out SSH access to `pve-next` and everything it hosts.** Read
 > [Network rollback](#network-rollback-if-this-goes-wrong) before running it.
+<!-- prettier-ignore-end -->
 
 The address is **never set here**: the host takes it from DHCP, and the bridge stays on
 DHCP. The task sets the DNS servers to `1.1.1.1` and `8.8.8.8` (search domain
@@ -659,11 +666,13 @@ OP_VAULT=home-ops nx run pve:deploy            # set up pve-next, as root with t
 OP_VAULT=home-ops nx run pve:deploy-metrics    # once k8s-main is restored and running
 ```
 
+<!-- prettier-ignore-start -->
 > [!CAUTION]
 > **Do not run this from an agent session.** See [AGENTS.md](AGENTS.md). This is a
 > manually supervised action, ideally with physical console access on hand, taken
 > after this automation has been reviewed - not something to run casually while
 > iterating on the playbook.
+<!-- prettier-ignore-end -->
 
 `deploy` needs `sshpass` on the machine that runs it, for the one password login. It is
 re-runnable: after the first run the admin user `andrew` exists, and a re-run still connects as root
