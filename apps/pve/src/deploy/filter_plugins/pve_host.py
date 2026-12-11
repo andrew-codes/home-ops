@@ -80,7 +80,8 @@ def boot_config_missing(generated, wanted):
     regenerate. A parameter counts as present only as a whole word on every normal
     boot line. Only Linux kernel entries count (the `linux` argument is a vmlinuz
     image); GRUB recovery entries (`single`) and non-kernel entries such as memtest86+
-    never carry the default parameters and are ignored. No boot lines at all (or no text) means every parameter is missing.
+    never carry the default parameters and are ignored. No boot lines at all (or no text)
+    means every parameter is missing.
     """
     by_keyword = {"linux": [], "options": []}
     for raw in (generated or "").splitlines():
