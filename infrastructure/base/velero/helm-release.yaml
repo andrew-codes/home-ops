@@ -65,6 +65,11 @@ spec:
       # CSI snapshots are the only volume backup path. There is no cloud volume
       # snapshot provider on this cluster.
       volumeSnapshotLocation: []
+      # Without EnableCSI the server takes no CSI snapshots and the data mover
+      # never runs: the backup ends Completed with no DataUpload. The chart
+      # passes the flag to both the velero Deployment and the node-agent
+      # DaemonSet, and both need it.
+      features: EnableCSI
       uploaderType: kopia
       # Every in-scope PVC goes through the data mover, so the snapshot is
       # uploaded as files and the backup does not depend on the TrueNAS pool.
