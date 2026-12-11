@@ -7,9 +7,10 @@
 # With install_media true (the default) it:
 #   1. finds the Windows 11 and virtio-win ISOs on nas-iso (it does not copy or
 #      change them) and stops, naming the candidates, if it cannot pick one of each;
-#   2. checks that the RTX 5080 is bound to vfio-pci in an IOMMU group of its own,
-#      which needs the host preparation of apps/pve (`nx run pve:deploy-gpu`) and a reboot, and
-#      stops with the reasons if not;
+#   2. checks that the host's KVM module offers nested virtualization, which the guest
+#      needs to run Hyper-V (cpu type host passes it on), and that the RTX 5080 is bound to vfio-pci in an IOMMU group of its own,
+#      which needs the host preparation of apps/pve (`nx run pve:deploy-gpu`) and a reboot.
+#      It stops with the reasons if not, and changes nothing on the host;
 #   3. creates the two PCI resource mappings (graphics and audio function) Terraform
 #      attaches, read from the card at run time, never changing an existing one;
 #   4. builds the autounattend ISO and puts it on the unattend storage;
@@ -80,6 +81,31 @@
     - name: Check the card and create its PCI mappings
       when: install_media | bool
       block:
+        # Read only. cpu type host hands the guest the host's virtualization extensions
+        # only while the KVM module has nested support on, which is the default of current
+        # kernels. The play never changes it (that means reloading the module or a reboot,
+        # which takes every guest down); the README says how.
+        - name: Read the nested virtualization setting of the KVM module
+          ansible.builtin.command:
+            argv:
+              - sh
+              - -c
+              - 'cat "$1"/module/kvm_intel/parameters/nested "$1"/module/kvm_amd/parameters/nested 2>/dev/null; true'
+              - sh
+              - "{{ sysfs_root }}"
+          register: kvm_nested
+          changed_when: false
+
+        - name: Stop when KVM does not offer nested virtualization
+          ansible.builtin.assert:
+            that:
+              - kvm_nested.stdout_lines | select('match', '^[Yy1]$') | list | length > 0
+            fail_msg: >-
+              KVM on {{ pve_node }} has nested virtualization off (or no kvm_intel or kvm_amd
+              module is loaded), so Hyper-V cannot run in windows-dev. See "Hyper-V and nested
+              virtualization" in resources/windows-dev/README.md.
+            quiet: true
+
         - name: Report the NVIDIA PCI functions
           ansible.builtin.script:
             cmd: files/gpu-functions.py --sysfs {{ sysfs_root }}

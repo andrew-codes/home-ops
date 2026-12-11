@@ -12,12 +12,12 @@ parts that need the real host are listed in [Not verified](#not-verified).
 It follows `resources/k8s`: Ansible prepares the host, Terraform (Telmate `proxmox`
 provider, same pinned version, local state) defines the VM, Ansible sets up the guest.
 
-| Step | Tool      | File                                                     | What it does                                                                                                                                                                                                                   |
-| ---- | --------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml)       | Checks the card is bound to `vfio-pci` in an IOMMU group of its own, creates the two PCI resource mappings, finds the two ISOs on `nas-iso`, builds the autounattend ISO, writes the volume ids for Terraform.                 |
-| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)             | Defines the VM: q35, OVMF with an EFI disk and TPM 2.0 state, VirtIO SCSI disk (discard, SSD emulation, I/O thread), virtio NIC, the three ISOs, the two GPU functions. The VM starts and Windows installs unattended.         |
-| 2b   | Ansible   | [`press-boot-key.yml`](src/provision/press-boot-key.yml) | Right after the VM starts, presses a key on its console (`qm sendkey`) to answer the Windows ISO's "Press any key to boot from CD or DVD" prompt, so the install starts with nobody there.                                     |
-| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, the NVIDIA driver and app, Remote Desktop on and UAC off, a check that Windows sees the card, Git for Windows, and the [devtools](#devtools) workbench installed and configured. |
+| Step | Tool      | File                                                     | What it does                                                                                                                                                                                                                                                                                          |
+| ---- | --------- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml)       | Checks KVM on the host offers nested virtualization, checks the card is bound to `vfio-pci` in an IOMMU group of its own, creates the two PCI resource mappings, finds the two ISOs on `nas-iso`, builds the autounattend ISO, writes the volume ids for Terraform.                                   |
+| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)             | Defines the VM: q35, OVMF with an EFI disk and TPM 2.0 state, VirtIO SCSI disk (discard, SSD emulation, I/O thread), virtio NIC, the three ISOs, the two GPU functions. The VM starts and Windows installs unattended.                                                                                |
+| 2b   | Ansible   | [`press-boot-key.yml`](src/provision/press-boot-key.yml) | Right after the VM starts, presses a key on its console (`qm sendkey`) to answer the Windows ISO's "Press any key to boot from CD or DVD" prompt, so the install starts with nobody there.                                                                                                            |
+| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, the NVIDIA driver and app, Remote Desktop on and UAC off, a check that Windows sees the card, Git for Windows, and the [devtools](#devtools) workbench installed and configured, and [Hyper-V](#hyper-v-and-nested-virtualization) enabled and checked. |
 
 The split follows what each tool can do:
 
@@ -37,18 +37,18 @@ The split follows what each tool can do:
 
 ## The VM
 
-| Setting           | Value                                                                                     | Why                                                                                                                                        |
-| ----------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| Machine, firmware | `q35`, OVMF (UEFI) with pre-enrolled keys                                                 | Windows 11 needs UEFI; the PCIe GPU needs q35.                                                                                             |
-| TPM               | v2.0 state disk on `local-lvm`                                                            | Windows 11 needs a TPM. Real, not bypassed.                                                                                                |
-| CPU, memory       | `host`, 1 socket x 16 cores, 49152 MiB                                                    |                                                                                                                                            |
-| System disk       | 400 GiB on `local-lvm`, `scsi0`, `virtio-scsi-single`, discard, SSD emulation, I/O thread |                                                                                                                                            |
-| Network           | virtio on `vmbr0`                                                                         | The driver loads from the virtio ISO during setup.                                                                                         |
-| ISOs              | Windows 11 on `sata0`, virtio-win on `sata1`, autounattend on `sata2`                     | q35 is AHCI based, with room for all three. Windows setup reads SATA CD drives with its built-in driver.                                   |
-| Boot order        | `scsi0`, then `sata0`                                                                     | The empty disk is skipped on the first start, so the installer boots (after the key press, see below); afterwards the installed disk wins. |
-| GPU               | `hostpci0` graphics function and `hostpci1` audio function, both `pcie=1`, `x-vga` off    | The emulated display stays, so the Proxmox console works during the install.                                                               |
-| Guest agent       | off while the install media is attached, on after `finish-install`                        | The provider waits for an address from the agent, which cannot exist before Windows is in.                                                 |
-| Guard             | `prevent_destroy`                                                                         | A plan that would destroy 400 GiB of work stops instead.                                                                                   |
+| Setting           | Value                                                                                     | Why                                                                                                                                                 |
+| ----------------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Machine, firmware | `q35`, OVMF (UEFI) with pre-enrolled keys                                                 | Windows 11 needs UEFI; the PCIe GPU needs q35.                                                                                                      |
+| TPM               | v2.0 state disk on `local-lvm`                                                            | Windows 11 needs a TPM. Real, not bypassed.                                                                                                         |
+| CPU, memory       | `host`, 1 socket x 16 cores, 49152 MiB                                                    | Type `host` also passes the CPU's virtualization extensions on, which Hyper-V in the guest needs (see [below](#hyper-v-and-nested-virtualization)). |
+| System disk       | 400 GiB on `local-lvm`, `scsi0`, `virtio-scsi-single`, discard, SSD emulation, I/O thread |                                                                                                                                                     |
+| Network           | virtio on `vmbr0`                                                                         | The driver loads from the virtio ISO during setup.                                                                                                  |
+| ISOs              | Windows 11 on `sata0`, virtio-win on `sata1`, autounattend on `sata2`                     | q35 is AHCI based, with room for all three. Windows setup reads SATA CD drives with its built-in driver.                                            |
+| Boot order        | `scsi0`, then `sata0`                                                                     | The empty disk is skipped on the first start, so the installer boots (after the key press, see below); afterwards the installed disk wins.          |
+| GPU               | `hostpci0` graphics function and `hostpci1` audio function, both `pcie=1`, `x-vga` off    | The emulated display stays, so the Proxmox console works during the install.                                                                        |
+| Guest agent       | off while the install media is attached, on after `finish-install`                        | The provider waits for an address from the agent, which cannot exist before Windows is in.                                                          |
+| Guard             | `prevent_destroy`                                                                         | A plan that would destroy 400 GiB of work stops instead.                                                                                            |
 
 The VM id is `30000` ([`scripts/vm.ts`](scripts/vm.ts)), outside the ranges the containers
 (`2<ip>`) and k8s-main (`1<ip>`) use.
@@ -130,6 +130,51 @@ and author email). These installers need a desktop and may stop or warn when run
 Microsoft Store package (Raycast) and Dia's own installer. See devtools'
 [`setup/windows-parity.md`](https://github.com/andrew-codes/devtools/blob/main/setup/windows-parity.md).
 
+## Hyper-V and nested virtualization
+
+The VM is meant to host Hyper-V guests (Windows and Linux), so `deploy` enables Hyper-V:
+
+- **Features.** `Microsoft-Hyper-V-All` with `-All`, which installs `Microsoft-Hyper-V` (the
+  platform), `Microsoft-Hyper-V-Hypervisor`, `Microsoft-Hyper-V-Services` (`vmms`) and
+  `Microsoft-Hyper-V-Tools-All` (the manager and the PowerShell module, so `Get-VM` and `New-VM`
+  work for an administrator). The task first reads the state of each feature and does nothing when
+  all are enabled, so it can run again. It enables with `-NoRestart` and the play's single reboot
+  starts the hypervisor (a change to the features is one of the reasons for that reboot). No guest is created.
+- **Check.** The last task of `deploy` fails unless Windows reports a running hypervisor, the
+  `vmms` service is `Running` and `Get-VM` runs, and lists which of these is wrong.
+
+It needs **nested virtualization**, which has two parts, both outside the guest:
+
+1. **The VM.** The CPU type is already `host` in [`provision.tf`](src/provision/provision.tf), which
+   passes the host CPU's `vmx` (Intel) or `svm` (AMD) to the guest. Nothing else is set on the VM:
+   no `args` and no flag overrides. Proxmox decides the CPU flags when the VM _starts_, so a VM
+   started while KVM had nested off needs a full stop and start (not a guest reboot) after the fix.
+2. **The host.** KVM on `pve-next` must have nested on. It is the default of current kernels
+   (`kvm_intel` and `kvm_amd` have `nested` on since Linux 4.20 and 5.x), and
+   [`apps/pve`](../pve/README.md) changes nothing about it, so it should already be on. `provision`
+   now checks it, read only, and stops before any change when it is off
+   ([`pve-prepare.yml`](src/provision/pve-prepare.yml)). It never changes it.
+
+**If the check fails, or the features will not enable** (`Hyper-V cannot be installed`, a `vmms`
+that is not running, no running hypervisor), look from the host first, read only:
+
+```bash
+cat /sys/module/kvm_intel/parameters/nested /sys/module/kvm_amd/parameters/nested 2>/dev/null   # Y or 1 = on
+qm showcmd 30000 | tr ' ' '\n' | grep -A1 -- '^-cpu'                                             # host,... (vmx or svm come with it)
+```
+
+and from the guest (`systeminfo` ends with "Hyper-V Requirements"; with Hyper-V running it says
+"A hypervisor has been detected"). If the module has it off, the fix is on `pve-next` and is not
+made by any playbook here because it takes every guest down: write
+`options kvm_intel nested=1` (or `options kvm_amd nested=1`) to `/etc/modprobe.d/kvm-nested.conf`,
+reload the module with every VM stopped or reboot the host from the console (see the risks under
+[Host readiness plan](#host-readiness-plan)), then stop and start the `windows-dev` VM and run
+`deploy` again. A check that fails right after the features were enabled may just be a reboot
+that has not happened: run `deploy` again.
+
+The guest GPU check runs after the same reboot, so a Code 43 caused by Hyper-V's hypervisor
+(the NVIDIA driver now sees Microsoft's, not only KVM's) shows up there.
+
 ## Secrets
 
 Read through [`packages/configuration-1password`](../../packages/configuration-1password)
@@ -191,12 +236,15 @@ Over SSH, idempotently, with at most one reboot:
   as it appears, never the installer, and fails if the installer is still running at the time limit.
   Skipped by the same test when installed. The app is left at its defaults and needs a manual first sign-in over RDP.
 - **Remote Desktop and UAC.** See the warning below.
-- **Reboot.** `win_reboot` runs once, only when UAC changed or Windows reports a pending reboot.
+- **Hyper-V.** Enables the Windows features of Hyper-V (see [Hyper-V and nested virtualization](#hyper-v-and-nested-virtualization)).
+- **Reboot.** `win_reboot` runs once, only when UAC or the Hyper-V features changed or Windows reports a pending reboot.
 - **Check.** Fails unless the adapter's PnP status is `OK`, `nvidia-smi` reports an RTX 5080,
   TCP 3389 listens and UAC is off. A Code 43 or a missing `nvidia-smi` here points at the
   passthrough (the guest driver refusing a card it can see, for instance because it detects the
   hypervisor), not at the playbook: see "If it goes wrong".
 - Git for Windows and devtools, as above.
+- **Hyper-V check.** The last task, read only: fails unless the hypervisor runs, `vmms` is up and
+  `Get-VM` works, and says where to look if not.
 
 > **Deliberately weakened dev VM.** `deploy` turns Remote Desktop on (reachable from the LAN
 > through the built-in firewall rules, Network Level Authentication kept on, the deploy user in
@@ -302,6 +350,8 @@ removed as described under [If it goes wrong](#if-it-goes-wrong).
   `ssh root@10.0.207.204 qm guest exec 30000 -- powershell -NoProfile -Command Set-NetFirewallRule -Name OpenSSH-Server-In-TCP -Profile Any`.
   `OP_VAULT=home-ops nx run windows-dev:enable-ssh` still runs the repair on its own. Either way it runs `enable-ssh.ps1` in the guest with
   `qm guest exec`, authorizing `windows-dev/public`.
+- **`provision` stops at the nested virtualization check, or `deploy` fails at the Hyper-V
+  features or check.** See [Hyper-V and nested virtualization](#hyper-v-and-nested-virtualization).
 - **`provision` stops at the card check.** It lists why: a host driver on the card, another
   device in its IOMMU group, or no IOMMU. See [apps/pve](../pve/README.md#7-nvidia-rtx-5080-gpu-passthrough).
 - **The VM will not start with the card.** Blackwell passthrough has open upstream reports;
@@ -340,6 +390,10 @@ at the first apply:**
 - `pvesh create /cluster/mapping/pci` argument names, on PVE 9.3.
 - That a start with two separately mapped functions works on the real board, and the IOMMU
   group the card lands in.
+- The Hyper-V tasks of `deploy` and the nested virtualization check of `provision` on the real
+  host: they were checked with stand-in cmdlets and a fake sysfs, not against Windows or `pve-next`.
+  In particular that the features enable with `-NoRestart` over SSH, that the single reboot starts
+  the hypervisor, and that the host's KVM has nested on.
 - The NVIDIA, Remote Desktop and UAC tasks, and the devtools tasks, of `deploy`: they were checked with `ansible-playbook --syntax-check`, a
   parse of their PowerShell and the task order test, never against a Windows guest. In
   particular, that `winget` and devtools' setup run to the end over an SSH session.

@@ -21,6 +21,17 @@
     nvidia_driver_pfid: 1066
     nvidia_driver_os_id: 135
     nvidia_app_page_url: https://www.nvidia.com/en-us/software/nvidia-app/
+    # The Hyper-V Windows features: the platform, the hypervisor, the management service
+    # and the tools including the PowerShell module (Get-VM, New-VM). Microsoft-Hyper-V-All
+    # is their parent, so enabling it with -All installs every one.
+    hyperv_parent_feature: Microsoft-Hyper-V-All
+    hyperv_features:
+      - Microsoft-Hyper-V
+      - Microsoft-Hyper-V-Hypervisor
+      - Microsoft-Hyper-V-Services
+      - Microsoft-Hyper-V-Tools-All
+      - Microsoft-Hyper-V-Management-Clients
+      - Microsoft-Hyper-V-Management-PowerShell
 
   tasks:
     - name: Wait for the guest to answer over SSH
@@ -208,6 +219,35 @@
       async: 3600
       poll: 30
 
+    # Hyper-V lets this VM host Windows and Linux guests of its own, which needs nested
+    # virtualization from Proxmox (see "Hyper-V and nested virtualization" in the README).
+    # The features need a reboot to start the hypervisor, which the single reboot below
+    # covers. A run that finds every feature enabled changes nothing.
+    - name: Enable the Hyper-V Windows features
+      ansible.windows.win_powershell:
+        script: |
+          param($Parent, $Features)
+          $Ansible.Changed = $false
+          $ErrorActionPreference = 'Stop'
+          $missing = @($Features | Where-Object { (Get-WindowsOptionalFeature -Online -FeatureName $_).State -ne 'Enabled' })
+          if ($missing.Count -eq 0) {
+            $Ansible.Result = 'All Hyper-V features are enabled.'
+            return
+          }
+          try {
+            $null = Enable-WindowsOptionalFeature -Online -FeatureName $Parent -All -NoRestart
+          } catch {
+            throw "Windows could not enable $($missing -join ', '): $($_.Exception.Message) If it says the processor or virtualization is not supported, the VM has no nested virtualization: see 'Hyper-V and nested virtualization' in resources/windows-dev/README.md."
+          }
+          $Ansible.Changed = $true
+          $Ansible.Result = "Enabled $($missing -join ', '). The hypervisor starts after the reboot."
+        parameters:
+          Parent: "{{ hyperv_parent_feature }}"
+          Features: "{{ hyperv_features }}"
+      register: hyperv_feature
+      async: 1800
+      poll: 15
+
     - name: Check whether Windows needs a reboot
       ansible.windows.win_powershell:
         script: |
@@ -217,11 +257,11 @@
           $Ansible.Result = $pending
       register: reboot_pending
 
-    # One reboot at most: for the UAC change, a driver that asks for it, or both.
-    - name: Reboot once when UAC changed or Windows asks for it
+    # One reboot at most: for the UAC change, the Hyper-V features, a driver that asks for it, or any of them.
+    - name: Reboot once when UAC or Hyper-V changed or Windows asks for it
       ansible.windows.win_reboot:
         reboot_timeout: 900
-      when: uac_setting.changed or reboot_pending.result | bool
+      when: uac_setting.changed or hyperv_feature.changed or reboot_pending.result | bool
 
     # Reports what Windows sees, and fails unless the driver is loaded and the card is
     # healthy. A Code 43 here, or a missing nvidia-smi, usually means the passthrough hides
@@ -429,3 +469,39 @@
           DevtoolsProfile: "{{ windows_devtools_profile }}"
       async: "{{ windows_devtools_timeout }}"
       poll: 30
+
+    # Read only, and last, so it reports the state after every reboot. Hyper-V is usable only
+    # when the hypervisor runs and vmms answers; vmms refuses to start without the hypervisor,
+    # which in this VM means Proxmox did not hand it nested virtualization.
+    - name: Check that Hyper-V runs and can manage VMs
+      ansible.windows.win_powershell:
+        script: |
+          $Ansible.Changed = $false
+          $ErrorActionPreference = 'Stop'
+          $problems = @()
+          if (-not (Get-CimInstance Win32_ComputerSystem).HypervisorPresent) {
+            $problems += 'Windows reports no running hypervisor.'
+          }
+          $vmms = Get-Service -Name vmms -ErrorAction SilentlyContinue
+          if (-not $vmms) {
+            $problems += 'The Hyper-V Virtual Machine Management service (vmms) is not installed: the Hyper-V features are not enabled.'
+          } elseif ($vmms.Status -ne 'Running') {
+            $problems += "The Hyper-V Virtual Machine Management service (vmms) is $($vmms.Status), not Running."
+          }
+          foreach ($name in 'Get-VM', 'New-VM') {
+            if (-not (Get-Command $name -ErrorAction SilentlyContinue)) {
+              $problems += "$name is not available: the Hyper-V PowerShell module is not installed."
+            }
+          }
+          if ($problems.Count -eq 0) {
+            try { $null = Get-VM } catch { $problems += "Get-VM failed: $($_.Exception.Message)" }
+          }
+          if ($problems.Count -gt 0) {
+            throw "Hyper-V is not running here:`n- $($problems -join "`n- ")`nThe usual cause is missing nested virtualization (the KVM module on pve-next, or a VM started before it was on), or a reboot that has not happened yet. See 'Hyper-V and nested virtualization' in resources/windows-dev/README.md."
+          }
+          $Ansible.Result = @('The hypervisor is running', "vmms is $($vmms.Status)", 'Get-VM and New-VM are available')
+      register: hyperv_check
+
+    - name: Report Hyper-V
+      ansible.builtin.debug:
+        msg: "{{ hyperv_check.result }}"
