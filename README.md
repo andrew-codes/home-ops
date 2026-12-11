@@ -30,9 +30,16 @@ Break-glass, when the gateway, Tailscale or Pi-hole is down: reach the services 
 
 ## Flux artifact
 
-The workflow [`flux-artifact.yml`](.github/workflows/flux-artifact.yml) publishes `clusters/`, `infrastructure/` and `deployments/` (every path a Flux Kustomization uses) to `ghcr.io/andrew-codes/home-ops-flux` on each push to `main`, tagged `latest` and the short commit SHA. It runs on its own, not behind the test jobs. Flux pulls this artifact instead of cloning the repo, which carries about 120 MB of committed `.yarn/cache`.
+The workflow [`flux-artifact.yml`](.github/workflows/flux-artifact.yml) publishes `clusters/`, `infrastructure/` and `deployments/` (every path a Flux Kustomization uses) to `ghcr.io/andrew-codes/home-ops-flux` on each push to `main`, tagged `latest` and the short commit SHA. It runs on its own, not behind the test jobs. Flux does not use the artifact yet. It still clones the repo, which carries about 120 MB of committed `.yarn/cache`, and the `GitRepository` fetch timeout is raised to 5m as a stopgap until a follow-up PR switches Flux to the artifact.
 
 The first push creates the package private. Make it public once, in GitHub: your profile > Packages > `home-ops-flux` > Package settings > Danger Zone > Change visibility > Public. Flux pulls it with no credentials, so it must be public before the cluster uses it.
+
+Prerequisites for the follow-up PR (the `OCIRepository` cutover), in order:
+
+1. Merge this PR.
+2. Wait for the first "Publish Flux artifact" run on `main` to succeed.
+3. Set the `home-ops-flux` package to public in GitHub. This is a manual step and a blocker for the cutover.
+4. Open the cutover PR.
 
 The `GitRepository` `default` stays the source of Flux's own `flux-system` sync (`clusters/production/default/gotk-sync.yaml`), so the cluster can recover without the artifact.
 
