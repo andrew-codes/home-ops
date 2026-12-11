@@ -252,7 +252,22 @@ t "a Stalled HelmRelease fails at once with the Flux message" bash -c "grep -q '
 run grafana resume >"$WORK/hr.out" 2>&1
 t "resume resets and forces the HelmRelease" bash -c "grep -q 'annotate helmrelease grafana' '$WORK/hr.out' && grep -q 'reconcile.fluxcd.io/resetAt=' '$WORK/hr.out' && grep -q 'reconcile.fluxcd.io/forceAt=' '$WORK/hr.out'"
 
-t "every script passes bash -n" bash -c "for f in '$MIG'/*.sh '$TESTS'/*.sh; do bash -n \"\$f\" || exit 1; done"
+# --- the truenas-nfs class and its canary -------------------------------------
+
+CSI="$MIG/.."
+hr="$CSI/helm-release.yaml"
+nfsq() { yq -r '.spec.values.storageClasses[] | select(.name == "truenas-nfs") | '"$1" "$hr"; }
+t "truenas-nfs is an NFS class that is not the default" eq "$(nfsq '.parameters.protocol + " " + (.isDefault | tostring)')" "nfs false"
+t "truenas-nfs keeps volumes on delete and can expand" eq "$(nfsq '.reclaimPolicy + " " + (.allowVolumeExpansion | tostring)')" "Retain true"
+t "truenas-nfs mounts hard over NFSv4.1" eq "$(nfsq '.mountOptions | join(",")')" "hard,nfsvers=4.1"
+t "truenas-nfs creates a snapshot task per volume like truenas-iscsi" eq "$(nfsq '.parameters | [."snapshot.schedule", ."snapshot.retention", ."snapshot.retentionUnit", ."snapshot.recursive"] | join(" ")')" "0 2 * * * 2 WEEK false"
+t "truenas-nfs is limited to one node and keeps numeric ownership" eq "$(nfsq '.parameters | ."nfs.hosts" + " " + ."nfs.rootSquash"')" "10.2.0.144 false"
+t "truenas-nfs datasets live under fast/nfs, outside fast/k8s" eq "$(nfsq '.parameters.pool + "/" + .parameters.datasetPath')" "fast/nfs"
+"$CSI/nfs-canary.sh" --dry-run >"$WORK/canary.yaml" 2>&1
+t "the canary PVC is ReadWriteMany on truenas-nfs" eq "$(yq -r 'select(.kind == "PersistentVolumeClaim") | .spec.accessModes[0] + " " + .spec.storageClassName' "$WORK/canary.yaml")" "ReadWriteMany truenas-nfs"
+t "the canary has a non-root writer with fsGroup and a root reader on one PVC" eq "$(yq -r 'select(.kind == "Pod") | .metadata.name + ":" + .spec.volumes[0].persistentVolumeClaim.claimName' "$WORK/canary.yaml" | tr '\n' ' ')" "writer:shared reader:shared "
+
+t "every script passes bash -n" bash -c "for f in '$MIG'/*.sh '$TESTS'/*.sh '$MIG'/../nfs-canary.sh; do bash -n \"\$f\" || exit 1; done"
 t "unknown unit is refused" bash -c "! '$MIG/migrate-volume.sh' nope preflight"
 
 echo

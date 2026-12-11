@@ -89,3 +89,36 @@ spec:
           snapshot.retention: "2"
           snapshot.retentionUnit: WEEK
           snapshot.recursive: "false"
+      # NFS volumes for ReadWriteMany: every PVC becomes its own dataset
+      # fast/nfs/<pv name> with its own share, created by the driver. The parent
+      # fast/nfs and the NFS service come from apps/truenas (see README.md,
+      # "NFS volumes"). Not the default class. Parameters are immutable once the
+      # class exists, so add a class instead of editing one.
+      - name: truenas-nfs
+        isDefault: false
+        reclaimPolicy: Retain
+        volumeBindingMode: Immediate
+        allowVolumeExpansion: true
+        mountOptions:
+          - hard
+          - nfsvers=4.1
+        parameters:
+          protocol: nfs
+          pool: fast
+          datasetPath: nfs
+          compression: LZ4
+          sync: STANDARD
+          # Only the k8s-main node may mount the share. A host, not a /32
+          # network: TrueNAS 27 rejects a /32 network as a duplicate.
+          nfs.hosts: 10.2.0.144
+          # no_root_squash: numeric ownership is kept as with iSCSI volumes, and
+          # a pod fsGroup can own the volume root. The host allow-list is the
+          # protection.
+          nfs.rootSquash: "false"
+          # The driver creates a snapshot task per volume from these, the same
+          # as truenas-iscsi, so the fast/nfs replication carries them. A class
+          # without snapshot.schedule is neither snapshotted nor replicated.
+          snapshot.schedule: "0 2 * * *"
+          snapshot.retention: "2"
+          snapshot.retentionUnit: WEEK
+          snapshot.recursive: "false"
