@@ -353,19 +353,77 @@
     # hands over to setup/windows.sh. It is idempotent and is also how later changes are
     # applied (devtools-rebuild), so it runs on every deploy. It keeps no secret here:
     # setup/windows.sh only stubs the empty names in ~/.env, which are filled in by hand.
+    #
+    # setup/windows.sh turns every failed winget install into a warning and still exits 0,
+    # so its exit code alone proves nothing. This task therefore (1) writes the whole
+    # output to %USERPROFILE%\.windows-dev\devtools-setup.log and prints its tail on
+    # failure, (2) takes the exit code from bash itself, and (3) fails when a tool the
+    # script installs (its WINGET_PACKAGES, Volta and the Go toolchain) is still missing
+    # from a freshly built PATH.
     - name: Install and configure devtools
       ansible.windows.win_powershell:
         script: |
           param($ReposDir, $DevtoolsProfile)
+          {{ lookup('ansible.builtin.file', 'files/winget.ps1') }}
+
           $Ansible.Changed = $true
-          $bash = Join-Path $env:ProgramFiles 'Git\bin\bash.exe'
+          $ErrorActionPreference = 'Stop'
+          $bash = Join-Path $env:ProgramFiles 'Git/bin/bash.exe'
           $dir = Join-Path ([Environment]::ExpandEnvironmentVariables($ReposDir)) 'devtools'
+          $logDir = Join-Path $env:USERPROFILE '.windows-dev'
+          $log = Join-Path $logDir 'devtools-setup.log'
+          New-Item -ItemType Directory -Force -Path $logDir | Out-Null
           Set-Location $dir
-          # Nothing here can answer a prompt, so stdin is empty.
-          $output = $null | & $bash -lc "./setup.sh --profile $DevtoolsProfile" 2>&1 | ForEach-Object { [string]$_ }
+
+          # In this SSH session winget cannot open its msstore source (HTTP error 0x8A15005E),
+          # and a winget list/install without --source then aborts for every package, which
+          # setup/windows.sh only reports as a warning. Drop that source when it breaks the
+          # default lookup; the Store app (Raycast) needs an interactive sign-in anyway.
+          $winget = Find-Winget
+          $search = '--id', 'Git.Git', '--exact', '--accept-source-agreements', '--disable-interactivity'
+          $probe = Invoke-Winget $winget (@('search') + $search)
+          $wingetOnly = Invoke-Winget $winget (@('search') + $search + @('--source', 'winget'))
+          if ($probe.ExitCode -ne 0 -and $wingetOnly.ExitCode -eq 0) {
+            Write-Host "winget cannot open all of its sources here (exit code $($probe.ExitCode)); removing the msstore source."
+            $rm = Invoke-Winget $winget @('source', 'remove', '--name', 'msstore', '--disable-interactivity')
+            Write-Host "winget source remove msstore (exit code $($rm.ExitCode)): $($rm.Output)"
+          }
+
+          # Nothing here can answer a prompt, so stdin is empty. bash writes the log itself,
+          # so $LASTEXITCODE is bash's own exit code and not the last stage of a pipeline.
+          $null | & $bash -lc "./setup.sh --profile $DevtoolsProfile > ""`$HOME/.windows-dev/devtools-setup.log"" 2>&1"
           $code = $LASTEXITCODE
-          $Ansible.Result = $output
-          if ($code -ne 0) { throw "devtools setup.sh failed (exit code $code). Output: $($output -join "`n")" }
+          $tail = ''
+          if (Test-Path $log) { $tail = (Get-Content -Path $log -Tail 60) -join "`n" }
+          if ($code -ne 0) {
+            throw "devtools setup.sh failed (exit code $code). Full log: $log. Last 60 lines:`n$tail"
+          }
+
+          # Rebuild PATH from the registry, as a new session would see it: this process
+          # predates the installs. Then add the places winget, Volta and Go put their shims.
+          $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+          $user = [Environment]::GetEnvironmentVariable('Path', 'User')
+          $extra = @(
+            (Join-Path $env:LOCALAPPDATA 'Microsoft/WinGet/Links'),
+            (Join-Path $env:ProgramFiles 'Go/bin'),
+            (Join-Path $env:ProgramFiles 'WezTerm'),
+            (Join-Path $env:ProgramFiles 'Volta'),
+            (Join-Path $env:USERPROFILE '.volta/bin'),
+            (Join-Path $env:ProgramFiles 'Git/cmd')
+          )
+          $env:PATH = (@($machine, $user) + $extra | Where-Object { $_ }) -join [IO.Path]::PathSeparator
+
+          # Commands behind setup/windows.sh's WINGET_PACKAGES (Volta.Volta, GoLang.Go and
+          # the CLI tools it then relies on). The personal-only 1Password and Flux entries
+          # are left out: they have no profile-independent check.
+          $expected = 'git', 'rg', 'fd', 'eza', 'fzf', 'jq', 'yq', 'lazygit', 'nvim', 'uv', 'shfmt', 'shellcheck',
+            'gh', 'kubectl', 'terraform', 'volta', 'go', 'starship', 'wezterm'
+          $missing = @($expected | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) })
+          $warnings = @(Get-Content -Path $log | Where-Object { $_ -match 'WARNING:' })
+          if ($missing.Count -gt 0) {
+            throw "devtools setup.sh exited 0 but these tools are missing from PATH: $($missing -join ', '). Warnings it printed:`n$($warnings -join "`n")`nFull log: $log. Last 60 lines:`n$tail"
+          }
+          $Ansible.Result = @("devtools setup.sh finished; all $($expected.Count) expected tools are on PATH. Log: $log") + $warnings
         parameters:
           ReposDir: "{{ windows_repos_dir }}"
           DevtoolsProfile: "{{ windows_devtools_profile }}"
