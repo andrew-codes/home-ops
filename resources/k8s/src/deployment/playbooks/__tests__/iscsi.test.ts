@@ -201,8 +201,12 @@ describe("verify-iscsi.yml", () => {
     const bin = path.join(dir, "bin")
     fs.mkdirSync(bin)
     const tools = options.tools ?? ["iscsiadm", "iscsid"]
-    for (const tool of tools) {
-      fs.writeFileSync(path.join(bin, tool), "#!/bin/sh\nexit 0\n", {
+    // A tool that is not installed must fail even on a host that has the real
+    // one on PATH (a CI runner with open-iscsi), so a missing tool is a
+    // stand-in that exits like a shell's "command not found".
+    for (const tool of ["iscsiadm", "iscsid"]) {
+      const body = tools.includes(tool) ? "exit 0" : "exit 127"
+      fs.writeFileSync(path.join(bin, tool), `#!/bin/sh\n${body}\n`, {
         mode: 0o755,
       })
     }
