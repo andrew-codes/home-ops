@@ -117,7 +117,11 @@ for u in "${VOLUME_ORDER[@]}"; do
   t "$u: Flux Kustomization $V_KUSTOMIZATION is in apps.yaml" grep -qx "  name: $V_KUSTOMIZATION" "$REPO_ROOT/clusters/production/apps.yaml"
   if [ -n "$V_GITCHECK" ]; then t "$u: git check file exists" test -f "$REPO_ROOT/$V_GITCHECK"; fi
 done
-t "home-assistant-config is not a unit" bash -c "! printf '%s\n' ${VOLUME_ORDER[*]} | grep -qx home-assistant-config"
+load_volume home-assistant-config
+t "home-assistant-config is a static NFS unit (ReadWriteMany, no class)" eq "$V_STATIC_PV|$V_NEW_CLASS|$V_NEW_ACCESS" "home-assistant-config-truenas||ReadWriteMany"
+d="$(kind_doc "$REPO_ROOT/$V_MANIFEST" PersistentVolume "$V_STATIC_PV")"
+t "its PV is NFS on TrueNAS, retained, bound to the claim" eq "$(printf '%s' "$d" | yq -r '.spec.nfs.server + " " + .spec.nfs.path + " " + .spec.persistentVolumeReclaimPolicy + " " + .spec.claimRef.name')" "10.5.90.74 /mnt/fast/nfs/home-assistant-config Retain home-assistant-config"
+t "its PVC is bound by volumeName with an empty class" eq "$(pvc_doc "$REPO_ROOT/$V_MANIFEST" home-assistant-config | yq -r '.spec.volumeName + "|" + .spec.storageClassName + "|" + .spec.accessModes[0]')" "home-assistant-config-truenas||ReadWriteMany"
 
 # The Velero units carry the label in the repo (labels land with each move, so
 # only check the ones whose manifest already says truenas-iscsi).
@@ -198,6 +202,16 @@ t "postgres swap keeps the old PV object" bash -c "! grep -E 'delete (pv|persist
 
 run homebox-data rollback >"$WORK/rollback.out" 2>&1
 t "rollback clears the claimRef instead of deleting a PV" bash -c "grep -q 'remove.*claimRef' '$WORK/rollback.out' && ! grep -E 'delete (pv|persistentvolume) ' '$WORK/rollback.out'"
+
+# The Home Assistant config: PV first, then the PVC, and a plain-attribute copy.
+mkdir -p "$WORK/state/home-assistant-config"
+cp "$WORK/state/remodel-gallery-captures/remodel-gallery-captures.env" "$WORK/state/home-assistant-config/home-assistant-config.env"
+run home-assistant-config swap >"$WORK/haswap.out" 2>&1
+t "swap applies the static PV before the PVC" bash -c "grep -n 'kind: PersistentVolume\$' '$WORK/haswap.out' | head -1 | cut -d: -f1 > '$WORK/a'; grep -n 'kind: PersistentVolumeClaim' '$WORK/haswap.out' | head -1 | cut -d: -f1 > '$WORK/b'; [ -s '$WORK/a' ] && [ \$(cat '$WORK/a') -lt \$(cat '$WORK/b') ]"
+run home-assistant-config copy >"$WORK/hacopy.out" 2>&1
+awk '/<<EOF/{f=1;next} /^EOF$/{f=0} f' "$WORK/hacopy.out" >"$WORK/hacopy.yaml"
+t "the config copy skips ACLs and xattrs" eq "$(yq -r '.spec.template.spec.containers[0].env[] | select(.name == "PLAIN_ATTRS") | .value' "$WORK/hacopy.yaml")" 1
+t "the other copies keep ACLs and xattrs" eq "$(yq -r '.spec.template.spec.containers[0].env[] | select(.name == "PLAIN_ATTRS") | .value' "$WORK/copy.yaml")" 0
 
 # --- the Recreate strategy switch --------------------------------------------
 

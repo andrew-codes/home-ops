@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2034,SC2015,SC2155
+# shellcheck disable=SC2034,SC2015,SC2155,SC2029
 # Read-only checks before a volume moves. Prints PASS or FAIL per check.
 #
 #   preflight.sh                 # cluster-wide checks only
@@ -70,12 +70,14 @@ if [ -n "$unit" ]; then
     echo "--- $pvc"
     class="$(pvc_field "$pvc" '{.spec.storageClassName}')"
     phase="$(pvc_field "$pvc" '{.status.phase}')"
-    if [ -z "$class" ]; then
+    if [ -z "$phase" ]; then
       fail "PVC $pvc does not exist"
       continue
     fi
     if [ "$phase" = Bound ]; then pass "PVC $pvc is Bound ($class)"; else fail "PVC $pvc is $phase"; fi
-    if [ "$class" = truenas-iscsi ]; then note "PVC $pvc is already on truenas-iscsi: the swap and copy phases will be skipped"; fi
+    if { [ -n "$V_STATIC_PV" ] && [ "$(pvc_field "$pvc" '{.spec.volumeName}')" = "$V_STATIC_PV" ]; } || { [ -z "$V_STATIC_PV" ] && [ "$class" = truenas-iscsi ]; }; then
+      note "PVC $pvc is already on the new volume: the swap and copy phases will be skipped"
+    fi
 
     # The new manifest the PR carries.
     if [ -n "$V_MANIFEST" ]; then
@@ -87,8 +89,8 @@ if [ -n "$unit" ]; then
       new_class="$(doc_field "$doc" storageClassName)"
       new_mode="$(doc_access_mode "$doc")"
       new_size="$(doc_field "$doc" storage)"
-      [ "$new_class" = truenas-iscsi ] && pass "manifest: storageClassName truenas-iscsi" || fail "manifest: storageClassName is '$new_class' (merge or check out the PR branch)"
-      [ "$new_mode" = ReadWriteOnce ] && pass "manifest: ReadWriteOnce" || fail "manifest: access mode is '$new_mode'"
+      [ "$new_class" = "$V_NEW_CLASS" ] && pass "manifest: storageClassName '$V_NEW_CLASS'" || fail "manifest: storageClassName is '$new_class' (merge or check out the PR branch)"
+      [ "$new_mode" = "$V_NEW_ACCESS" ] && pass "manifest: $V_NEW_ACCESS" || fail "manifest: access mode is '$new_mode'"
       if in_list "$pvc" "$V_VELERO_PVCS"; then
         printf '%s\n' "$doc" | grep -q 'backup.smith-simms.family/offsite: "true"' && pass "manifest: Velero offsite label" || fail "manifest: Velero offsite label missing"
       fi
@@ -119,6 +121,29 @@ if [ -n "$unit" ]; then
       note "old PV $pv, reclaim policy $(pv_field "$pv" '{.spec.persistentVolumeReclaimPolicy}')"
     fi
   done
+
+  if [ -n "$V_STATIC_PV" ]; then
+    echo "--- static NFS volume $V_STATIC_PV"
+    pvdoc="$(kind_doc "$REPO_ROOT/$V_MANIFEST" PersistentVolume "$V_STATIC_PV")"
+    if [ -z "$pvdoc" ]; then
+      fail "$V_MANIFEST has no PersistentVolume $V_STATIC_PV (check out the PR branch)"
+    else
+      pv_server="$(doc_field "$pvdoc" server)"
+      pv_path="$(doc_field "$pvdoc" path)"
+      pass "manifest: PV $V_STATIC_PV is $pv_server:$pv_path"
+      [ "$(doc_field "$pvdoc" persistentVolumeReclaimPolicy)" = Retain ] && pass "manifest: PV reclaim policy Retain" || fail "manifest: PV reclaim policy is not Retain"
+      if [ -n "${TRUENAS_SSH:-}" ]; then
+        ds="${pv_path#/mnt/}"
+        if ssh "$TRUENAS_SSH" "zfs list -H -o name $ds" >/dev/null 2>&1; then pass "TrueNAS dataset $ds exists"; else fail "TrueNAS dataset $ds is missing: run the apps/truenas play (tag home-assistant-config)"; fi
+        for kind in nfs smb; do
+          n="$(ssh "$TRUENAS_SSH" "sudo midclt call sharing.$kind.query" 2>/dev/null | grep -c "$pv_path")"
+          if [ "${n:-0}" -ge 1 ]; then pass "TrueNAS $kind share for $pv_path exists"; else fail "no $kind share for $pv_path on TrueNAS: run the apps/truenas play"; fi
+        done
+      else
+        skip "dataset and shares on TrueNAS (set TRUENAS_SSH=user@10.5.90.74; the swap phase also mounts the export and fails if it is missing)"
+      fi
+    fi
+  fi
 
   for r in $V_SCALE $V_STOP_FIRST; do
     check "workload $r exists" k -n "$NS" get "$r"

@@ -88,20 +88,21 @@ to_bytes() {
   esac
 }
 
-# pvc_doc FILE NAME prints the PersistentVolumeClaim document called NAME from a
-# multi-document YAML file.
-pvc_doc() {
-  awk -v want="$2" '
-    function flush() { if (kind == "PersistentVolumeClaim" && name == want) printf "%s", doc; doc = ""; kind = ""; name = ""; inmeta = 0 }
+# kind_doc FILE KIND NAME prints the document of that kind and name from a
+# multi-document YAML file. pvc_doc FILE NAME is the PersistentVolumeClaim case.
+kind_doc() {
+  awk -v want="$3" -v wantkind="$2" '
+    function flush() { if (kind == wantkind && name == want) printf "%s", doc; doc = ""; kind = ""; name = ""; inmeta = 0 }
     /^---[ \t]*$/ { flush(); next }
     { doc = doc $0 "\n" }
-    /^kind:[ \t]*PersistentVolumeClaim[ \t]*$/ { kind = "PersistentVolumeClaim" }
+    /^kind:[ \t]*[A-Za-z]+[ \t]*$/ { kind = $2 }
     /^metadata:/ { inmeta = 1; next }
     inmeta && /^  name:[ \t]*/ { sub(/^  name:[ \t]*/, ""); gsub(/["\r]/, ""); name = $0; inmeta = 0 }
     /^[a-z]/ && !/^metadata:/ { inmeta = 0 }
     END { flush() }
   ' "$1"
 }
+pvc_doc() { kind_doc "$1" PersistentVolumeClaim "$2"; }
 
 # doc_field DOC_TEXT key  - first scalar value of "key:" in the text (any indent).
 doc_field() {
