@@ -4,6 +4,8 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import path from "path"
 
+import { withOperatorIdentity } from "./operator-identity"
+
 /**
  * Checks, read-only, that the GPU passthrough preparation is live on pve-next: run it
  * after the reboot `deploy-gpu` asks for, as often as you like. Prints PASS or FAIL for
@@ -19,18 +21,21 @@ const run = async (
 
   const pveNextHost = await configurationApi.get("pve-next/host")
   const rootPassword = await configurationApi.get("pve-next/password")
+  const sshPublicKey = await configurationApi.get("pve-next/public-key")
 
   const playbook = path.join(__dirname, "..", "src", "deploy", "gpu-verify.yml")
-  await runPlaybook(
-    playbook,
-    [pveNextHost],
-    {
-      // Key first, password as the fallback: the first run has only the password,
-      // and once the playbook has run, root accepts keys only.
-      ansible_ssh_common_args: "-o PreferredAuthentications=publickey,password",
-    },
-    undefined,
-    { ansible_password: rootPassword },
+  await withOperatorIdentity(sshPublicKey, (sshCommonArgs) =>
+    runPlaybook(
+      playbook,
+      [pveNextHost],
+      {
+        // Key first, password as the fallback: the first run has only the password,
+        // and once the playbook has run, root accepts keys only.
+        ansible_ssh_common_args: sshCommonArgs,
+      },
+      undefined,
+      { ansible_password: rootPassword },
+    ),
   )
 }
 

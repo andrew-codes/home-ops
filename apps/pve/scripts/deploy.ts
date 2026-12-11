@@ -4,6 +4,8 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import path from "path"
 
+import { withOperatorIdentity } from "./operator-identity"
+
 /**
  * Sets up pve-next. The root password is read from 1Password here and reaches
  * ansible-playbook through a private file (see runPlaybook's secretVars), so it is
@@ -30,32 +32,34 @@ const run = async (
   const nutMonitorPassword = await configurationApi.get("nut/monitor-password")
 
   const deployPath = path.join(__dirname, "..", "src", "deploy")
-  await runPlaybook(
-    path.join(deployPath, "index.yml"),
-    [pveNextHost],
-    {
-      // Key first, password as the fallback: the first run has only the password,
-      // and once the playbook has run, root accepts keys only.
-      ansible_ssh_common_args: "-o PreferredAuthentications=publickey,password",
-      ssh_public_key: sshPublicKey,
-      nas_iso_host: truenasHost,
-      nas_iso_share: isoShare,
-      nas_iso_username: isoUsername,
-      pbs_host: pbsHost,
-      pbs_username: pbsUsername,
-      pbs_fingerprint: pbsFingerprint,
-      nut_server_host: "10.5.113.53",
-      nut_server_port: 3493,
-      nut_ups_name: "ups",
-      nut_monitor_username: nutMonitorUsername,
-    },
-    undefined,
-    {
-      ansible_password: rootPassword,
-      nas_iso_password: isoPassword,
-      pbs_password: pbsPassword,
-      nut_monitor_password: nutMonitorPassword,
-    },
+  await withOperatorIdentity(sshPublicKey, (sshCommonArgs) =>
+    runPlaybook(
+      path.join(deployPath, "index.yml"),
+      [pveNextHost],
+      {
+        // Key first, password as the fallback: the first run has only the password,
+        // and once the playbook has run, root accepts keys only.
+        ansible_ssh_common_args: sshCommonArgs,
+        ssh_public_key: sshPublicKey,
+        nas_iso_host: truenasHost,
+        nas_iso_share: isoShare,
+        nas_iso_username: isoUsername,
+        pbs_host: pbsHost,
+        pbs_username: pbsUsername,
+        pbs_fingerprint: pbsFingerprint,
+        nut_server_host: "10.5.113.53",
+        nut_server_port: 3493,
+        nut_ups_name: "ups",
+        nut_monitor_username: nutMonitorUsername,
+      },
+      undefined,
+      {
+        ansible_password: rootPassword,
+        nas_iso_password: isoPassword,
+        pbs_password: pbsPassword,
+        nut_monitor_password: nutMonitorPassword,
+      },
+    ),
   )
 }
 
