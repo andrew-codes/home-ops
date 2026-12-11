@@ -161,12 +161,14 @@
 
     # The NVIDIA app is not in the winget catalog (microsoft/winget-pkgs has no package for
     # it), so the installer is taken from NVIDIA's own download page, which lists the current
-    # x64 build, and checked for NVIDIA's signature before it runs. The app does not install
-    # drivers on its own here; it is left to its defaults.
+    # x64 build, and checked for NVIDIA's signature before it runs. The app is not
+    # configured here and needs a manual first sign-in (see the README).
     - name: Install the NVIDIA app
       ansible.windows.win_powershell:
         script: |
           param($PageUrl)
+          {{ lookup('ansible.builtin.file', 'files/nvidia-app.ps1') | indent(10) }}
+
           $Ansible.Changed = $false
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
@@ -187,11 +189,20 @@
             Remove-Item $file -Force
             throw "The downloaded NVIDIA app installer is not validly signed by NVIDIA (status $($sig.Status))."
           }
-          $p = Start-Process -FilePath $file -ArgumentList '-s', '-noreboot' -Wait -PassThru
+          # The installer's own process can linger long after the app is in place, so the
+          # install counts as done only when the installer has exited (up to 20 minutes), the
+          # Add/Remove Programs entry exists and the app executable is there. The installer is
+          # never killed; see files/nvidia-app.ps1.
+          # -s -noreboot are the switches NVIDIA's installer framework takes (NVIDIA publishes
+          # no switch list for the app installer); they were confirmed on the live guest.
+          $p = Start-Process -FilePath $file -ArgumentList '-s', '-noreboot' -PassThru
+          $appExe = Join-Path $env:ProgramFiles 'NVIDIA Corporation\NVIDIA App\nvidia-app.exe'
+          $installed = Wait-NvidiaAppInstall -Installer $p -AppExe $appExe -Deadline (Get-Date).AddMinutes(20) -GetInstalled {
+            Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq 'NVIDIA app' } | Select-Object -First 1
+          }
           Remove-Item $file -Force -ErrorAction SilentlyContinue
-          if ($p.ExitCode -notin 0, 1) { throw "The NVIDIA app installer failed (exit code $($p.ExitCode))." }
           $Ansible.Changed = $true
-          $Ansible.Result = "Installed from $($m.Value)."
+          $Ansible.Result = "Installed NVIDIA app $($installed.DisplayVersion) from $($m.Value)."
         parameters:
           PageUrl: "{{ nvidia_app_page_url }}"
       async: 3600
