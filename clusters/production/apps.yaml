@@ -82,6 +82,7 @@ metadata:
   namespace: default
 spec:
   dependsOn:
+    - name: truenas-csi
     - name: nfs-provisioner
   interval: 10m0s
   sourceRef:
