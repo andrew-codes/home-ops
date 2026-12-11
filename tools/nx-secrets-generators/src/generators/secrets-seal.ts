@@ -43,17 +43,63 @@ const SECRET_TARGETS: Record<string, { namespace: string; directory: string }> =
     },
   }
 
+// Thrown when a 1Password value cannot be sealed. The message names the field
+// and never the value, because most values are secrets.
+export class SecretValueError extends Error {}
+
+// The Velero fields that end up in a config file or a Helm value, where
+// whitespace is always wrong. A value pasted into 1Password often carries a
+// stray newline at either end, which silently shifts every later line of the
+// credentials file. `repository-password` is left alone on purpose: trimming it
+// would change the password of a kopia repository that may already exist.
+const VELERO_STRICT_FIELDS = [
+  "bucket",
+  "s3-url",
+  "region",
+  "key-id",
+  "application-key",
+]
+
+// Trims the whitespace around a value, and rejects it when nothing is left or
+// when whitespace or a control character remains inside. A literal `\n` is read
+// as the newline it becomes in the sealed value (see the seal loop), so it is
+// trimmed and rejected like a real one.
+export const cleanStrictValue = (field: string, value: string) => {
+  const trimmed = value.replace(/\\n/g, "\n").trim()
+  if (trimmed === "") {
+    throw new SecretValueError(
+      `The 1Password field ${field} is empty after trimming whitespace.`,
+    )
+  }
+  const hasControl = [...trimmed].some((c) => {
+    const code = c.charCodeAt(0)
+    return code < 32 || code === 127
+  })
+  if (/\s/.test(trimmed) || hasControl) {
+    throw new SecretValueError(
+      `The 1Password field ${field} contains whitespace or a control character inside the value. Fix it in 1Password.`,
+    )
+  }
+  return trimmed
+}
+
 // Velero reads its object store credentials as an AWS shared credentials file in
 // the key `cloud`. 1Password holds the two values as separate fields, so the
 // file is built here and sealed next to them.
-const withVeleroCloudCredentials = (kv: Record<string, string>) => {
-  const keyId = kv["key-id"]
-  const applicationKey = kv["application-key"]
+export const withVeleroCloudCredentials = (kv: Record<string, string>) => {
+  const cleaned: Record<string, string> = { ...kv }
+  for (const field of VELERO_STRICT_FIELDS) {
+    if (field in cleaned) {
+      cleaned[field] = cleanStrictValue(`velero/${field}`, cleaned[field])
+    }
+  }
+  const keyId = cleaned["key-id"]
+  const applicationKey = cleaned["application-key"]
   if (!keyId || !applicationKey) {
-    return kv
+    return cleaned
   }
   return {
-    ...kv,
+    ...cleaned,
     cloud: `[default]\naws_access_key_id=${keyId}\naws_secret_access_key=${applicationKey}\n`,
   }
 }
@@ -166,6 +212,9 @@ export async function secretsSealGenerator(
         )
       }
     } catch (error) {
+      if (error instanceof SecretValueError) {
+        throw error
+      }
       console.error(`Error creating secret for ${k8sName}:`, error)
     }
   }

@@ -99,6 +99,22 @@ velero backup describe manual-check --details     # Phase Completed, DataUploads
 
 Then run the restore check below.
 
+### Troubleshooting
+
+**`backblaze` is `Unavailable`: `failed to refresh cached credentials, no EC2 IMDS role found`.** The credentials file in the Secret `velero` (key `cloud`) is malformed, so the AWS SDK finds no key and falls back to the instance role. The usual cause is whitespace in the 1Password fields `velero/key-id` or `velero/application-key`, typically a leading or trailing newline from a paste. The `aws_access_key_id=` line is then empty and the key id sits on the next line. Check the sealed value without printing the secrets:
+
+```sh
+kubectl get secret velero -n velero -o jsonpath='{.data.cloud}' | base64 -d | sed -E 's/=.*/=<hidden>/'
+```
+
+It must print exactly three lines: `[default]`, `aws_access_key_id=<hidden>` and `aws_secret_access_key=<hidden>`. A fourth line, or a bare line without `=`, means a stray newline.
+
+The seal generator trims whitespace around `bucket`, `s3-url`, `region`, `key-id` and `application-key`, and fails with the field name when a value is empty or has whitespace inside. It leaves `repository-password` as it is, because trimming it would change the password of an existing kopia repository. To fix a Secret sealed before that check:
+
+1. Remove the stray whitespace from the 1Password fields `velero/key-id` and `velero/application-key`.
+2. Run `OP_VAULT=home-ops yarn nx g @ha/secrets:seal production`, then commit and merge.
+3. Restart Velero so it reads the new Secret: `kubectl rollout restart deploy/velero -n velero`.
+
 ## Restore
 
 ### Velero volumes
