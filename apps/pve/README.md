@@ -22,7 +22,8 @@ and the playbooks are syntax-checked, but no task has run on a Proxmox VE host -
    [Manual steps](#manual-steps-that-cannot-be-automated).
 3. **Create the 1Password entries this automation reads** - see [Secrets](#secrets).
 4. **Install `sshpass`** on the machine that runs the deploy. Ansible needs it to log in
-   with the root password, once, to create the admin user.
+   with the root password, to create the admin user and until SSH hardening turns
+   password logins off.
 5. **Run `nx run pve:deploy`** - see [Deploying](#deploying). Not from an agent session,
    see [AGENTS.md](AGENTS.md).
    To prepare only the GPU, before or without the rest, run
@@ -51,7 +52,7 @@ exactly how. Settings that are not secret and do not change per run are in
 [`src/deploy/vars/pve-next.yml`](src/deploy/vars/pve-next.yml).
 
 The order is: version check, repositories, time zone, SSH access, ISO storage, PBS
-storage, backup job, GPU, NUT, and the network last. The GPU step also runs alone, with its
+storage, backup job, GPU, NUT, the network, and SSH hardening last. The GPU step also runs alone, with its
 own pre-check and post-reboot verification: see
 [7. NVIDIA RTX 5080 GPU passthrough](#7-nvidia-rtx-5080-gpu-passthrough).
 
