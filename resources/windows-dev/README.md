@@ -83,7 +83,7 @@ The answer file holds the account password. It is staged in a root-only director
   boot from CD or DVD..." and gives up after a few seconds. On the empty disk nothing else is
   bootable, so unanswered it ends at `BdsDxe: No bootable option or device was found`.
   [`press-boot-key.yml`](src/provision/press-boot-key.yml) runs after `terraform apply` and
-  sends `Ctrl` (never Enter, Space or Tab, which would activate a focused Setup control) to the console every 2 seconds, but only while the VM is running and up for
+  sends `F12` (never Enter, Space or Tab, which would activate a focused Setup control) to the console every 2 seconds, but only while the VM is running and up for
   less than 150 seconds, so it never types into a VM that is already installed, and it
   covers the slow OVMF start with the card attached. The alternative, `efisys_noprompt.bin`,
   would need the 7.7 GB Microsoft ISO rebuilt (its UDF layout does not survive `xorriso`
