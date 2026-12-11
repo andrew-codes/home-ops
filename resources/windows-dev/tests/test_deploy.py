@@ -10,6 +10,7 @@ resources/windows-dev.
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -96,6 +97,48 @@ class DevtoolsTasksTests(unittest.TestCase):
         self.assertTrue(self.reboots(uac=True, hyperv=False, pending=False))
         self.assertTrue(self.reboots(uac=False, hyperv=False, pending=True))
         self.assertFalse(self.reboots(uac=False, hyperv=False, pending=False))
+
+    def test_wsl_is_installed_before_the_single_reboot_and_the_devtools_step(self):
+        names = self.names()
+        wanted = [
+            "Install WSL without a distribution",
+            "Check whether Windows needs a reboot",
+            "Reboot once when UAC or Hyper-V changed or Windows asks for it",
+            "Check the NVIDIA driver, the RTX 5080, RDP and UAC",
+            "Say how to follow the devtools setup",
+            "Install and configure devtools",
+        ]
+        positions = [names.index(name) for name in wanted]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_the_devtools_step_says_how_to_follow_its_log_and_how_long_it_takes(self):
+        (task,) = [t for t in self.tasks() if t.get("name") == "Say how to follow the devtools setup"]
+        msg = "\n".join(task["ansible.builtin.debug"]["msg"])
+        self.assertIn("Get-Content -Wait $env:USERPROFILE\\.windows-dev\\devtools-setup.log", msg)
+        self.assertIn("15 to 20 minutes", msg)
+        self.assertIn("ssh {{ ansible_user }}@{{ inventory_hostname }}", msg)
+
+    def test_the_final_check_fails_loudly_without_wsl_and_points_at_the_readme(self):
+        (task,) = [t for t in self.tasks() if t.get("name", "").startswith("Check the NVIDIA driver")]
+        script = task["ansible.windows.win_powershell"]["script"]
+        self.assertIn("wsl.exe --status", script)
+        self.assertIn("throw \"WSL is not working", script)
+        self.assertIn("'WSL and Docker Desktop' in resources/windows-dev/README.md", script)
+
+    def test_the_play_never_launches_docker_desktop(self):
+        # Docker Desktop's GUI must only ever start on the desktop, never from this play:
+        # a launch from the SSH session (session 0) cannot be answered by anyone. Comments
+        # are skipped, since they explain exactly this.
+        sources = [PLAYBOOK, *sorted((APP / "src" / "deployment" / "files").glob("*"))]
+        launch = re.compile(
+            r"Docker Desktop\.exe|Docker Desktop Installer|docker\s+desktop\s+(start|restart)"
+            r"|Start-Process[^\n]*docker|Invoke-Item[^\n]*docker|&\s*['\"]?[^\n]*docker[^\n]*\.exe"
+            r"|winget[^\n]*Docker\.DockerDesktop|choco[^\n]*docker",
+            re.IGNORECASE,
+        )
+        for source in sources:
+            code = "\n".join(line for line in source.read_text().splitlines() if not line.lstrip().startswith("#"))
+            self.assertIsNone(launch.search(code), f"{source.name} launches or installs Docker Desktop")
 
     def tasks(self):
         return [task for play in self.plays() for task in play["tasks"]]
@@ -363,6 +406,89 @@ class DevtoolsTasksTests(unittest.TestCase):
     def test_hyperv_check_fails_when_get_vm_fails(self):
         out = self.check(get_vm="throw 'access denied'")
         self.assertIn("Get-VM failed: access denied", out)
+
+    def run_wsl_task(self, status=0, install=0, features=("Disabled", "Disabled"), have_wsl=True):
+        """Runs the real WSL task script under pwsh with stand-ins for wsl.exe and the DISM cmdlets."""
+        (task,) = [t for t in self.tasks() if t.get("name") == "Install WSL without a distribution"]
+        script = task["ansible.windows.win_powershell"]["script"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "bin").mkdir()
+            if have_wsl:
+                wsl = root / "bin" / "wsl.exe"
+                wsl.write_text(
+                    "#!/bin/sh\n"
+                    f'echo "$*" >> "{root}/wsl-calls"\n'
+                    'case "$1" in\n'
+                    f"  --status) echo status output; exit {status} ;;\n"
+                    f"  --install) echo install output; exit {install} ;;\n"
+                    "esac\n"
+                    "exit 0\n"
+                )
+                wsl.chmod(0o755)
+            states = dict(zip(("Microsoft-Windows-Subsystem-Linux", "VirtualMachinePlatform"), features))
+            state_pairs = "; ".join("'%s' = '%s'" % (k, v) for k, v in states.items())
+            harness = root / "harness.ps1"
+            harness.write_text(
+                "$ErrorActionPreference = 'Stop'\n"
+                f"$states = @{{ {state_pairs} }}\n"
+                "function Get-WindowsOptionalFeature { param([switch]$Online, $FeatureName) [pscustomobject]@{ State = $states[$FeatureName] } }\n"
+                f"function Enable-WindowsOptionalFeature {{ param([switch]$Online, $FeatureName, [switch]$NoRestart) "
+                f"Add-Content '{root}/feature-calls' \"$FeatureName NoRestart=$($NoRestart.IsPresent)\" }}\n"
+                "$Ansible = [pscustomobject]@{ Changed = $false; Result = $null }\n"
+                f"$sb = [scriptblock]::Create(@'\n{script}\n'@)\n"
+                "try { & $sb } catch { Write-Output \"THROWN: $($_.Exception.Message)\" }\n"
+                "Write-Output \"CHANGED: $($Ansible.Changed)\"\n"
+                "Write-Output \"RESULT: $($Ansible.Result)\"\n"
+            )
+            result = subprocess.run(
+                [PWSH, "-NoProfile", "-NonInteractive", "-File", str(harness)],
+                capture_output=True,
+                text=True,
+                env={"PATH": f"{root / 'bin'}:/usr/bin:/bin", "HOME": str(root)},
+            )
+            read = lambda name: (root / name).read_text() if (root / name).exists() else ""
+            return result, read("wsl-calls"), read("feature-calls")
+
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_wsl_task_does_nothing_when_wsl_already_works(self):
+        result, wsl_calls, feature_calls = self.run_wsl_task(status=0)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("CHANGED: False", result.stdout)
+        self.assertEqual(wsl_calls.strip(), "--status")
+        self.assertEqual(feature_calls, "")
+
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_wsl_task_enables_both_features_without_restart_and_installs_without_a_distribution(self):
+        result, wsl_calls, feature_calls = self.run_wsl_task(status=1)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("CHANGED: True", result.stdout)
+        self.assertEqual(
+            feature_calls.splitlines(),
+            ["Microsoft-Windows-Subsystem-Linux NoRestart=True", "VirtualMachinePlatform NoRestart=True"],
+        )
+        self.assertEqual(wsl_calls.splitlines(), ["--status", "--install --no-distribution"])
+
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_wsl_task_leaves_features_that_are_already_on_or_pending_alone(self):
+        result, wsl_calls, feature_calls = self.run_wsl_task(status=1, features=("Enabled", "EnablePending"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(feature_calls, "")
+        self.assertIn("--install --no-distribution", wsl_calls)
+
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_wsl_task_fails_when_wsl_exe_is_missing_after_the_features(self):
+        result, _, feature_calls = self.run_wsl_task(have_wsl=False)
+        # The features are still enabled, but with no wsl.exe the install cannot run: fail, do not skip.
+        self.assertIn("THROWN", result.stdout)
+        self.assertEqual(len(feature_calls.splitlines()), 2)
+
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_wsl_task_fails_when_the_install_fails(self):
+        # POSIX exit codes are 8 bit, so the fake cannot return Windows' 3010 (reboot
+        # required, which the task accepts as success); any other code must fail.
+        result, _, _ = self.run_wsl_task(status=1, install=5)
+        self.assertIn("THROWN: wsl --install --no-distribution failed (exit code 5): install output", result.stdout)
 
     def test_rdp_requires_network_level_authentication(self):
         regedit = "ansible.windows.win_regedit"

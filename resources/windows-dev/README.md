@@ -12,12 +12,12 @@ parts that need the real host are listed in [Not verified](#not-verified).
 It follows `resources/k8s`: Ansible prepares the host, Terraform (Telmate `proxmox`
 provider, same pinned version, local state) defines the VM, Ansible sets up the guest.
 
-| Step | Tool      | File                                                     | What it does                                                                                                                                                                                                                                                                                          |
-| ---- | --------- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml)       | Checks KVM on the host offers nested virtualization, checks the card is bound to `vfio-pci` in an IOMMU group of its own, creates the two PCI resource mappings, finds the two ISOs on `nas-iso`, builds the autounattend ISO, writes the volume ids for Terraform.                                   |
-| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)             | Defines the VM: q35, OVMF with an EFI disk and TPM 2.0 state, VirtIO SCSI disk (discard, SSD emulation, I/O thread), virtio NIC, the three ISOs, the two GPU functions. The VM starts and Windows installs unattended.                                                                                |
-| 2b   | Ansible   | [`press-boot-key.yml`](src/provision/press-boot-key.yml) | Right after the VM starts, presses a key on its console (`qm sendkey`) to answer the Windows ISO's "Press any key to boot from CD or DVD" prompt, so the install starts with nobody there.                                                                                                            |
-| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, the NVIDIA driver and app, Remote Desktop on and UAC off, a check that Windows sees the card, Git for Windows, and the [devtools](#devtools) workbench installed and configured, and [Hyper-V](#hyper-v-and-nested-virtualization) enabled and checked. |
+| Step | Tool      | File                                                     | What it does                                                                                                                                                                                                                                                                                                               |
+| ---- | --------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml)       | Checks KVM on the host offers nested virtualization, checks the card is bound to `vfio-pci` in an IOMMU group of its own, creates the two PCI resource mappings, finds the two ISOs on `nas-iso`, builds the autounattend ISO, writes the volume ids for Terraform.                                                        |
+| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)             | Defines the VM: q35, OVMF with an EFI disk and TPM 2.0 state, VirtIO SCSI disk (discard, SSD emulation, I/O thread), virtio NIC, the three ISOs, the two GPU functions. The VM starts and Windows installs unattended.                                                                                                     |
+| 2b   | Ansible   | [`press-boot-key.yml`](src/provision/press-boot-key.yml) | Right after the VM starts, presses a key on its console (`qm sendkey`) to answer the Windows ISO's "Press any key to boot from CD or DVD" prompt, so the install starts with nobody there.                                                                                                                                 |
+| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, the NVIDIA driver and app, Remote Desktop on and UAC off, WSL, a check that Windows sees the card and WSL answers, Git for Windows, and the [devtools](#devtools) workbench installed and configured, and [Hyper-V](#hyper-v-and-nested-virtualization) enabled and checked. |
 
 The split follows what each tool can do:
 
@@ -124,7 +124,20 @@ the way its README documents for Windows. For the user `windows-dev/username` it
    abort, so the play removes that source first when it breaks the default lookup.
 
 The setup is not run from a desktop session, so nothing in it can answer a prompt. The play
-gives it 90 minutes (`windows_devtools_timeout`). It leaves some things for you, in the guest:
+gives it 90 minutes (`windows_devtools_timeout`); on a fresh guest it takes about 15 to 20.
+
+An Ansible task that runs asynchronously prints nothing until it ends, so the play says, just before
+this step, how to watch it. From another terminal, over SSH (the log appears a few seconds after the
+step starts and is rewritten on every run):
+
+```bash
+ssh <username>@<ip> 'Get-Content -Wait $env:USERPROFILE\.windows-dev\devtools-setup.log'
+```
+
+Streaming the log into the play's own output would mean restructuring the step into a start task and a
+polling loop, so it is not done.
+
+The setup leaves some things for you, in the guest:
 the empty secret names it stubs in `~/.env`, `twg login`, and `~/.gitconfig.local` (signing key
 and author email). These installers need a desktop and may stop or warn when run this way: the
 Microsoft Store package (Raycast) and Dia's own installer. See devtools'
@@ -237,9 +250,15 @@ Over SSH, idempotently, with at most one reboot:
   Skipped by the same test when installed. The app is left at its defaults and needs a manual first sign-in over RDP.
 - **Remote Desktop and UAC.** See the warning below.
 - **Hyper-V.** Enables the Windows features of Hyper-V (see [Hyper-V and nested virtualization](#hyper-v-and-nested-virtualization)).
-- **Reboot.** `win_reboot` runs once, only when UAC or the Hyper-V features changed or Windows reports a pending reboot.
+- **WSL.** Docker Desktop (installed by [devtools](#devtools)) runs its engine in WSL2 and stops with
+  "WSL not installed" when WSL's userland is missing. Before the reboot, the play turns on the
+  `Microsoft-Windows-Subsystem-Linux` and `VirtualMachinePlatform` features without a restart and runs
+  `wsl --install --no-distribution`, which installs WSL with no Linux distribution. It is skipped when
+  `wsl --status` already works, and installs no distribution (devtools or you add one). The reboot below
+  covers the restart the features need. See [WSL and Docker Desktop](#wsl-and-docker-desktop).
+- **Reboot.** `win_reboot` runs once, only when UAC or the Hyper-V features changed or Windows reports a pending reboot (enabling the WSL features does).
 - **Check.** Fails unless the adapter's PnP status is `OK`, `nvidia-smi` reports an RTX 5080,
-  TCP 3389 listens and UAC is off. A Code 43 or a missing `nvidia-smi` here points at the
+  TCP 3389 listens, UAC is off and `wsl --status` succeeds. A Code 43 or a missing `nvidia-smi` here points at the
   passthrough (the guest driver refusing a card it can see, for instance because it detects the
   hypervisor), not at the playbook: see "If it goes wrong".
 - Git for Windows and devtools, as above.
@@ -373,6 +392,15 @@ or device was found`.** The key press missed the prompt (or the VM was created b
   the SSH session. `deploy` now repairs the sources, retries and falls back to the official
   installer. If it still fails, the task output shows winget's own messages; run
   `winget source update` in the guest (from an RDP session) and run `deploy` again.
+- **<a id="wsl-and-docker-desktop"></a>WSL and Docker Desktop.** Docker Desktop with the WSL2 engine
+  cannot start without WSL, and shows "WSL not installed. Install it by running wsl --install in an
+  administrative PowerShell, then select Restart". The play installs WSL before the devtools step, with
+  one reboot, and its final check fails with a pointer here when `wsl --status` does not succeed. To
+  repair a guest by hand, run `wsl --install --no-distribution` in an administrative PowerShell, reboot,
+  and run `deploy` again; the check then passes. **The play never launches Docker Desktop's GUI**, and
+  `tests/test_deploy.py` fails if a task starts it or installs it. A Docker Desktop window on the console
+  desktop comes from Docker's own start at sign-in or from someone opening it, not from `deploy`, and
+  closing it does not stop `deploy`.
 - **Remove it.** Stop the VM, remove the `prevent_destroy` guard, `terraform destroy`, then
   remove the mappings with `pvesh delete /cluster/mapping/pci/rtx5080-gpu` (and `-audio`).
 
@@ -390,6 +418,10 @@ at the first apply:**
 - `pvesh create /cluster/mapping/pci` argument names, on PVE 9.3.
 - That a start with two separately mapped functions works on the real board, and the IOMMU
   group the card lands in.
+- The WSL task: its script is run under `pwsh` against stand-ins for `wsl.exe` and the DISM cmdlets, never
+  against Windows. That `wsl --install --no-distribution` works over SSH (it may need the Microsoft
+  Store or GitHub), and that one reboot is enough for `wsl --status` to pass, is to check at the next
+  `deploy`.
 - The Hyper-V tasks of `deploy` and the nested virtualization check of `provision` on the real
   host: they were checked with stand-in cmdlets and a fake sysfs, not against Windows or `pve-next`.
   In particular that the features enable with `-NoRestart` over SSH, that the single reboot starts
