@@ -168,15 +168,17 @@ describe("home-assistant-config tasks", () => {
     expect(result.output).toContain("raised from 10737418240 to 161061273600")
   })
 
-  it("leaves a quota that is already the wanted one, higher, or not set", () => {
-    for (const quota of [QUOTA, QUOTA * 2, null]) {
-      const result = runPlay({ quota })
+  it.each([
+    ["the wanted one", QUOTA],
+    ["higher", QUOTA * 2],
+    ["not set", null],
+  ])("leaves a quota that is %s", (_name, quota) => {
+    const result = runPlay({ quota })
 
-      expect(result.status).toBe(0)
-      expect(
-        writes(result.calls).filter((c) => c.startsWith("pool.dataset.update")),
-      ).toEqual([])
-    }
+    expect(result.status).toBe(0)
+    expect(
+      writes(result.calls).filter((c) => c.startsWith("pool.dataset.update")),
+    ).toEqual([])
   })
 
   it("creates the ACL entry, both shares and the snapshot task on a fresh dataset", () => {
