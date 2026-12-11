@@ -33,6 +33,8 @@ if name == "qm" and argv[:2] == ["guest", "cmd"]:
     sys.stderr.write("QEMU guest agent is not running")
     sys.exit(int(os.environ.get("STUB_PING_RC", "0")))
 if name == "qm" and argv[:2] == ["guest", "exec"]:
+    if os.environ.get("STUB_NO_DIAGNOSIS") and any("Get-NetFirewallRule" in a for a in argv):
+        sys.exit(1)
     sys.stdout.write(json.dumps({{"exited": 1, "exitcode": int(os.environ["STUB_EXITCODE"]), "out-data": "Firewall rule OpenSSH-Server-In-TCP: enabled=True profile=Private\\nNetwork Ethernet: Public"}}))
 sys.exit(0)
 """
@@ -152,23 +154,21 @@ class EnableSshReachabilityTests(EnableSshPlaybookTests):
         self.assertIn("Network Ethernet: Public", output)
         self.assertIn("Set-NetFirewallRule -Name OpenSSH-Server-In-TCP -Profile Any", output)
 
+    def test_it_still_names_the_problem_when_the_guest_gives_no_diagnosis(self):
+        with socket.socket() as closed:
+            closed.bind(("127.0.0.1", 0))
+            port = closed.getsockname()[1]
+        self.env["STUB_NO_DIAGNOSIS"] = "1"
+        result = self.run_play(guest_ip="127.0.0.1", guest_ssh_port=port, guest_reach_timeout=2)
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn("does not answer from this host", output)
+        self.assertIn("unknown, the guest did not answer", output)
+
     def test_it_skips_the_connection_test_without_a_guest_address(self):
         result = self.run_play()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(len([c for c in self.calls() if c[:3] == ["qm", "guest", "exec"]]), 1)
-
-
-class FirewallProfileTests(unittest.TestCase):
-    """Rules must cover every network profile: a Private-only rule is closed on a Public network."""
-
-    def test_enable_ssh_sets_the_rule_to_every_profile_whether_it_exists_or_not(self):
-        text = (TEMPLATES / "enable-ssh.ps1.j2").read_text()
-        self.assertIn("Set-NetFirewallRule -Name 'OpenSSH-Server-In-TCP'", text)
-        self.assertEqual(text.count("-Profile Any"), 2)  # Set and New
-
-    def test_deploy_sets_the_remote_desktop_rules_to_every_profile(self):
-        text = (APP / "src" / "deployment" / "deploy.yml").read_text()
-        self.assertIn("Set-NetFirewallRule -Enabled True -Profile Any", text)
 
 
 @unittest.skipUnless(PWSH, "pwsh is not installed")

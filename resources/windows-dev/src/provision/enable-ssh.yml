@@ -141,7 +141,7 @@
             msg: >-
               sshd listens in windows-dev, but {{ guest_ip }}:{{ guest_ssh_port }} does not answer from this host
               within {{ guest_reach_timeout }} seconds. The firewall blocks it when the rule's profile does not
-              include the network's category. In the guest: {{ (guest_diagnosis.stdout | from_json)['out-data'] | default('unknown, the guest did not answer') }}
+              include the network's category. In the guest: {{ (((guest_diagnosis.stdout | default('', true)).startswith('{')) | ternary(guest_diagnosis.stdout | default('{}', true) | from_json, {}))['out-data'] | default('unknown, the guest did not answer') }}
               Fix: qm guest exec {{ vm_id }} -- powershell -NoProfile -Command
               Set-NetFirewallRule -Name OpenSSH-Server-In-TCP -Profile Any
 
