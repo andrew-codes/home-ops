@@ -264,4 +264,4 @@ Afterwards delete the namespace and remove the canary zvol and its target on Tru
 
 ## Moving a volume
 
-A later change moves each PVC. The `nfs-provisioner` and the `nfs` class stay after the last one. Before it deletes any PVC, set `persistentVolumeReclaimPolicy: Retain` on the old PV. The `nfs` class has `reclaimPolicy: Delete` and `archiveOnDelete: "false"`, so deleting a PVC deletes the Synology directory at once. A Flux `force` apply of a PVC with a new `storageClassName` deletes and recreates it, with the same result.
+The scripts in [`migration`](migration/README.md) move each PVC, one unit at a time. The `nfs-provisioner` and the `nfs` class stay after the last one. Before it deletes any PVC, set `persistentVolumeReclaimPolicy: Retain` on the old PV. The `nfs` class has `reclaimPolicy: Delete` and `archiveOnDelete: "false"`, so deleting a PVC deletes the Synology directory at once. A Flux `force` apply of a PVC with a new `storageClassName` deletes and recreates it, with the same result.

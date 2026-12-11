@@ -11,19 +11,21 @@ Two paths put the data that cannot be recreated offsite. The local replication o
 
 In scope, because the data cannot be recreated:
 
-| PVC                  | Workload               |
-| -------------------- | ---------------------- |
-| `zwave`              | Z-Wave JS              |
-| `mqtt-data`          | Mosquitto              |
-| `homebox-data`       | Homebox                |
-| `golinks-data`       | golinks                |
-| `couch-colors-votes` | couch-colors collector |
+| PVC                                | Workload               |
+| ---------------------------------- | ---------------------- |
+| `zwave`                            | Z-Wave JS              |
+| `mqtt-data`                        | Mosquitto              |
+| `homebox-data`                     | Homebox                |
+| `golinks-data`                     | golinks                |
+| `couch-colors-votes`               | couch-colors collector |
+| `ps5-config`                       | PS5 MQTT bridge        |
+| `home-assistant-app-daemon-config` | AppDaemon              |
 
 The Home Assistant database is not in the Velero scope. A block-level snapshot of a running PostgreSQL volume is only crash-consistent, so the database goes through a logical `pg_dump` instead.
 
 Out of scope, because they can be refilled or live elsewhere: `asset-catalog-data`, `couch-colors-data`, `remodel-gallery-captures` (large and refilled by hand), and `home-assistant-config` (stays on NFS, with its own backups on the same share).
 
-The scope is the label `backup.smith-simms.family/offsite: "true"` on the PVC manifests under [`deployments`](../../../deployments). To add a volume to the offsite backup, label its PVC. The Schedule selects on that label only, and backs up only `persistentvolumeclaims` and `persistentvolumes`. Pods, Secrets and ConfigMaps are in git.
+The scope is the label `backup.smith-simms.family/offsite: "true"` on the PVC manifests under [`deployments`](../../../deployments). The label of `ps5-config` and `home-assistant-app-daemon-config` is added by the change that moves that volume to `truenas-iscsi`, like the label of the others that are still on NFS. To add a volume to the offsite backup, label its PVC. The Schedule selects on that label only, and backs up only `persistentvolumeclaims` and `persistentvolumes`. Pods, Secrets and ConfigMaps are in git.
 
 ## How the Velero backup works
 
@@ -40,7 +42,7 @@ The Flux Kustomization `velero` in [`clusters/production/infrastructure.yaml`](.
 
 Turn Velero on only when all of this is true:
 
-1. The `truenas-csi` Kustomization is on and healthy, and the in-scope PVCs live on `truenas-iscsi`. A PVC on the `nfs` class has no CSI snapshot, so it is not backed up. The volume migration is a separate change.
+1. The `truenas-csi` Kustomization is on and healthy. A PVC on the `nfs` class has no CSI snapshot, so it is not backed up until the volume migration moves it (see [`../truenas-csi/migration`](../truenas-csi/migration/README.md)). Turn Velero on before the first in-scope volume moves: the migration checks it with `velero-gate.sh`, moves each in-scope volume only when the previous one has a completed backup, and takes a backup right after each move.
 2. The bucket and the B2 key exist, and the 1Password fields below are filled.
 3. The sealed secrets are committed.
 
@@ -142,7 +144,7 @@ infrastructure/base/velero/scripts/restore-check.sh            # newest backup o
 infrastructure/base/velero/scripts/restore-check.sh <backup>   # a specific backup
 ```
 
-The script restores the backup into the scratch namespace `velero-restore-check`, so the live PVCs stay untouched. It reads each expected PVC from a read-only pod, fails when a PVC is missing or empty, and deletes the namespace at the end. The storage class has reclaim policy `Retain`, so each run leaves one orphan zvol per PVC under `fast/k8s`. The script prints their PV names, and the captain removes the zvols and targets on TrueNAS.
+The script restores the backup into the scratch namespace `velero-restore-check`, so the live PVCs stay untouched. It reads each expected PVC from a read-only pod, fails when a PVC is missing or empty, and deletes the namespace at the end. Without `EXPECTED_PVCS` it expects the labelled PVCs that are on `truenas-iscsi` at that moment, which is what a backup can contain during the volume migration. The storage class has reclaim policy `Retain`, so each run leaves one orphan zvol per PVC under `fast/k8s`. The script prints their PV names, and the captain removes the zvols and targets on TrueNAS.
 
 ### Home Assistant dump
 

@@ -23,9 +23,18 @@ SCRATCH_NS="${SCRATCH_NS:-velero-restore-check}"
 SOURCE_NS="${SOURCE_NS:-default}"
 VELERO_NS="${VELERO_NS:-velero}"
 TIMEOUT="${TIMEOUT:-3600s}"
-# The PVCs the schedule is meant to cover, see the label
-# backup.smith-simms.family/offsite in deployments/.
-EXPECTED_PVCS="${EXPECTED_PVCS:-zwave mqtt-data homebox-data golinks-data couch-colors-votes}"
+# The PVCs the schedule is meant to cover are the ones with the label
+# backup.smith-simms.family/offsite in deployments/: zwave, mqtt-data,
+# homebox-data, golinks-data, couch-colors-votes, ps5-config and
+# home-assistant-app-daemon-config. During the move to truenas-iscsi only the
+# labelled PVCs that already sit on that class have a CSI snapshot, so the
+# default is exactly those. Set EXPECTED_PVCS to override it.
+if [ -z "${EXPECTED_PVCS:-}" ]; then
+  EXPECTED_PVCS="$(kubectl -n "$SOURCE_NS" get pvc -l backup.smith-simms.family/offsite=true \
+    -o jsonpath='{range .items[?(@.spec.storageClassName=="truenas-iscsi")]}{.metadata.name}{" "}{end}')"
+fi
+[ -n "$EXPECTED_PVCS" ] || { echo "FAIL: no offsite-labelled PVC is on truenas-iscsi yet" >&2; exit 1; }
+echo "Expecting: $EXPECTED_PVCS"
 
 backup="${1:-}"
 if [ -z "$backup" ]; then
