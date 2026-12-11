@@ -235,9 +235,8 @@ spec:
 ---
 # The TrueNAS CSI driver (csi.truenas.io): one iSCSI block volume per PVC under
 # fast/k8s. The nfs-provisioner Kustomization above stays: no volume moves with
-# this change. Until the truenas/csi-api-key field is sealed
-# and committed the driver pods cannot start, and the HelmRelease stays unready.
-# Nothing depends on this Kustomization yet.
+# this change. The API key Secret (truenas/csi-api-key) is sealed in
+# infrastructure/production/truenas-csi. Nothing depends on this Kustomization yet.
 #
 # suspend is on until the TrueNAS side exists and the pve-next restore is stable.
 # See infrastructure/base/truenas-csi/README.md for how to turn it on.

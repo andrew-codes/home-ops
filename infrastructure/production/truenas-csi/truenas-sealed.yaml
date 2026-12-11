@@ -1,0 +1,13 @@
+---
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: truenas
+  namespace: truenas-csi
+spec:
+  encryptedData:
+    csi-api-key: AgAg/+bqW7Ic0EQ3VXkWZuFjJbS/3WheEFUKMxo+6iZVxgqXuv1PpUDX1NbLfUQ1n/sSTzAqvOvWQ8JkFGOFzYZHxkJ8IkQB3mrNap9cy4Abqjhq19rOMKBZBsxlRMECKfob2UMV32ff3TrzJhdP6KWR9DE3bPow2nNayeStXdtCy+fLdJmz9YOteqR3cJW3z7w8pq4TcRnbvpLCjk5V2mxAUm9RPDzj6DO3a1ZxbAXkwgU2iEid8nFJGCfI/U2I44WN+/1Cc+A564cF+9R47OQv6A8opOKlyz/pIy/k0cnkcdbigmW+nEyKrwJ3b///7BT6VhMcedVX4rCChy0OYtOxeLfm9OqR9+sHjMmwQ9hYJeIH6T/HbqFjUWFQjdCqvB41JbecUk6S2ublHisH7f5UMBWrjoyrsR+C8UHOW2pjIfZ19Wt024cERp94oHHt+E/kUnMuKOAi72RSJilc1QkKif5uI+fu4bbCNDpUni0W++vZcQgxdtzeIiNikkZ7VexewqGNx8JVuRVToif1YR6XIZ0DEzCLpRO1QVSek84khcVpnRli0JOITfGMkqk21aBy5dLEwjGaZKe8uXOfaLJPk1lXyd+R3AOA1cdlG6nXf5W7mjfo/NLXOrEBH4aidDUTibWV8ev63975ILPWLiutzUOgiUMr8t2E6LJLHlE4F8tR+bOZbmWjqj3BBgVglz0nqaP8/qz4YVwLHkXLlGlBeGhuUlJN6f/evntDnwqQFd6Q4Lw0eCU2OMGSeuUyf0VJHpClt8+C2Pac9l1bg8ai/HE=
+  template:
+    metadata:
+      name: truenas
+      namespace: truenas-csi
