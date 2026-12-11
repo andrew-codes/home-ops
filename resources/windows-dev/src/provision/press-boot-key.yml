@@ -1,0 +1,39 @@
+---
+# Presses a key on the console of the windows-dev VM right after Terraform has
+# started it, so the Windows 11 ISO's "Press any key to boot from CD or DVD" prompt
+# is answered and the install starts with nobody there. See files/boot-key.py for
+# why and for the guard that keeps it from typing into a VM that is already up.
+# Run by scripts/provision.ts after `terraform apply`, only while the install media
+# is attached. Read-only on the host apart from the key presses; safe to re-run.
+- name: Answer the boot-from-CD prompt of the windows-dev VM
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+
+  vars:
+    pve_node: pve-next
+    vm_id: "30000"
+    boot_key: ret
+    # Seconds since the VM started during which the key is repeated, and the pause
+    # between presses. OVMF takes a while to reach the CD with the card attached.
+    boot_key_window: 150
+    boot_key_interval: 2
+
+  tasks:
+    - name: Press the key while the VM is booting
+      ansible.builtin.script:
+        cmd: >-
+          files/boot-key.py --node {{ pve_node }} --vmid {{ vm_id }}
+          --key {{ boot_key }} --window {{ boot_key_window }}
+          --interval {{ boot_key_interval }}
+        executable: python3
+      register: boot_key_result
+      changed_when: (boot_key_result.stdout | from_json).pressed > 0
+
+    - name: Say what happened
+      ansible.builtin.debug:
+        msg: "Sent {{ (boot_key_result.stdout | from_json).pressed }} key presses; stopped because {{ (boot_key_result.stdout | from_json).reason }}."

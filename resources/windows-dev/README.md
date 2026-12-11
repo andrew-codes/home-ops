@@ -12,11 +12,12 @@ parts that need the real host are listed in [Not verified](#not-verified).
 It follows `resources/k8s`: Ansible prepares the host, Terraform (Telmate `proxmox`
 provider, same pinned version, local state) defines the VM, Ansible sets up the guest.
 
-| Step | Tool      | File                                               | What it does                                                                                                                                                                                                           |
-| ---- | --------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml) | Checks the card is bound to `vfio-pci` in an IOMMU group of its own, creates the two PCI resource mappings, finds the two ISOs on `nas-iso`, builds the autounattend ISO, writes the volume ids for Terraform.         |
-| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Defines the VM: q35, OVMF with an EFI disk and TPM 2.0 state, VirtIO SCSI disk (discard, SSD emulation, I/O thread), virtio NIC, the three ISOs, the two GPU functions. The VM starts and Windows installs unattended. |
-| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Over OpenSSH: guest agent running, time zone, and a check that Windows sees the card.                                                                                                                                  |
+| Step | Tool      | File                                                     | What it does                                                                                                                                                                                                           |
+| ---- | --------- | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml)       | Checks the card is bound to `vfio-pci` in an IOMMU group of its own, creates the two PCI resource mappings, finds the two ISOs on `nas-iso`, builds the autounattend ISO, writes the volume ids for Terraform.         |
+| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)             | Defines the VM: q35, OVMF with an EFI disk and TPM 2.0 state, VirtIO SCSI disk (discard, SSD emulation, I/O thread), virtio NIC, the three ISOs, the two GPU functions. The VM starts and Windows installs unattended. |
+| 2b   | Ansible   | [`press-boot-key.yml`](src/provision/press-boot-key.yml) | Right after the VM starts, presses a key on its console (`qm sendkey`) to answer the Windows ISO's "Press any key to boot from CD or DVD" prompt, so the install starts with nobody there.                             |
+| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, and a check that Windows sees the card.                                                                                                                                  |
 
 The split follows what each tool can do:
 
@@ -36,18 +37,18 @@ The split follows what each tool can do:
 
 ## The VM
 
-| Setting           | Value                                                                                     | Why                                                                                                       |
-| ----------------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| Machine, firmware | `q35`, OVMF (UEFI) with pre-enrolled keys                                                 | Windows 11 needs UEFI; the PCIe GPU needs q35.                                                            |
-| TPM               | v2.0 state disk on `local-lvm`                                                            | Windows 11 needs a TPM. Real, not bypassed.                                                               |
-| CPU, memory       | `host`, 1 socket x 16 cores, 49152 MiB                                                    |                                                                                                           |
-| System disk       | 400 GiB on `local-lvm`, `scsi0`, `virtio-scsi-single`, discard, SSD emulation, I/O thread |                                                                                                           |
-| Network           | virtio on `vmbr0`                                                                         | The driver loads from the virtio ISO during setup.                                                        |
-| ISOs              | Windows 11 on `sata0`, virtio-win on `sata1`, autounattend on `sata2`                     | q35 is AHCI based, with room for all three. Windows setup reads SATA CD drives with its built-in driver.  |
-| Boot order        | `scsi0`, then `sata0`                                                                     | The empty disk is skipped on the first start, so the installer boots; afterwards the installed disk wins. |
-| GPU               | `hostpci0` graphics function and `hostpci1` audio function, both `pcie=1`, `x-vga` off    | The emulated display stays, so the Proxmox console works during the install.                              |
-| Guest agent       | off while the install media is attached, on after `finish-install`                        | The provider waits for an address from the agent, which cannot exist before Windows is in.                |
-| Guard             | `prevent_destroy`                                                                         | A plan that would destroy 400 GiB of work stops instead.                                                  |
+| Setting           | Value                                                                                     | Why                                                                                                                                        |
+| ----------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Machine, firmware | `q35`, OVMF (UEFI) with pre-enrolled keys                                                 | Windows 11 needs UEFI; the PCIe GPU needs q35.                                                                                             |
+| TPM               | v2.0 state disk on `local-lvm`                                                            | Windows 11 needs a TPM. Real, not bypassed.                                                                                                |
+| CPU, memory       | `host`, 1 socket x 16 cores, 49152 MiB                                                    |                                                                                                                                            |
+| System disk       | 400 GiB on `local-lvm`, `scsi0`, `virtio-scsi-single`, discard, SSD emulation, I/O thread |                                                                                                                                            |
+| Network           | virtio on `vmbr0`                                                                         | The driver loads from the virtio ISO during setup.                                                                                         |
+| ISOs              | Windows 11 on `sata0`, virtio-win on `sata1`, autounattend on `sata2`                     | q35 is AHCI based, with room for all three. Windows setup reads SATA CD drives with its built-in driver.                                   |
+| Boot order        | `scsi0`, then `sata0`                                                                     | The empty disk is skipped on the first start, so the installer boots (after the key press, see below); afterwards the installed disk wins. |
+| GPU               | `hostpci0` graphics function and `hostpci1` audio function, both `pcie=1`, `x-vga` off    | The emulated display stays, so the Proxmox console works during the install.                                                               |
+| Guest agent       | off while the install media is attached, on after `finish-install`                        | The provider waits for an address from the agent, which cannot exist before Windows is in.                                                 |
+| Guard             | `prevent_destroy`                                                                         | A plan that would destroy 400 GiB of work stops instead.                                                                                   |
 
 The VM id is `30000` ([`scripts/vm.ts`](scripts/vm.ts)), outside the ranges the containers
 (`2<ip>`) and k8s-main (`1<ip>`) use.
@@ -76,6 +77,16 @@ labelled `AUTOUNATTEND`; Windows setup finds the answer file on any attached dri
 The answer file holds the account password. It is staged in a root-only directory on
 `pve-next`, the ISO is mode `0600`, every task that handles either has `no_log`, and
 [`finish-install`](#nx-targets) deletes both once Windows is in.
+
+- **The boot prompt.** The Windows ISO's UEFI boot image (`efisys.bin`) shows "Press any key to
+  boot from CD or DVD..." and gives up after a few seconds. On the empty disk nothing else is
+  bootable, so unanswered it ends at `BdsDxe: No bootable option or device was found`.
+  [`press-boot-key.yml`](src/provision/press-boot-key.yml) runs after `terraform apply` and
+  sends `Enter` to the console every 2 seconds, but only while the VM is running and up for
+  less than 150 seconds, so it never types into a VM that is already installed, and it
+  covers the slow OVMF start with the card attached. The alternative, `efisys_noprompt.bin`,
+  would need the 7.7 GB Microsoft ISO rebuilt (its UDF layout does not survive `xorriso`
+  untouched) and kept on the host; a key press leaves the ISO as Microsoft made it.
 
 ## Secrets
 
@@ -199,6 +210,13 @@ removed as described under [If it goes wrong](#if-it-goes-wrong).
   device in its IOMMU group, or no IOMMU. See [apps/pve](../pve/README.md#7-nvidia-rtx-5080-gpu-passthrough).
 - **The VM will not start with the card.** Blackwell passthrough has open upstream reports;
   see [If a VM will not start with the card](../pve/README.md#if-a-vm-will-not-start-with-the-card).
+- **The console stops at `Press any key to boot from CD or DVD` or `BdsDxe: No bootable option
+or device was found`.** The key press missed the prompt (or the VM was created by an older
+  `provision`). With the VM still attached to the install media, run `qm reset 30000` on
+  `pve-next` and send `Enter` from the console within a few seconds, or stop the VM
+  (`qm stop 30000`) and run `OP_VAULT=home-ops nx run windows-dev:provision` again, which
+  reattaches the media if needed, starts the VM and presses the key. If the VM was already
+  removed or has no media attached, re-provision it as under "Remove it" below.
 - **Setup cannot find a disk or the network.** The drive letter of the virtio ISO is none of
   `D:` to `H:`, or the virtio-win release has no `w11` directory. Check the ISO's layout.
 - **Remove it.** Stop the VM, remove the `prevent_destroy` guard, `terraform destroy`, then

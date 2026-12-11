@@ -56,7 +56,16 @@ describe("provision", () => {
   it("prepares the host, then lets Terraform create the VM", async () => {
     await provision(configurationApi(), undefined, {})
 
-    expect(calls).toEqual(["playbook", "terraform"])
+    expect(calls).toEqual(["playbook", "terraform", "playbook"])
+  })
+
+  it("answers the Windows ISO's boot prompt after the VM is created", async () => {
+    await provision(configurationApi())
+
+    const [playbook, hosts, vars] = (runPlaybook as jest.Mock).mock.calls[1]
+    expect(playbook).toMatch(/src\/provision\/press-boot-key\.yml$/)
+    expect(hosts).toEqual(["pve-next.local"])
+    expect(vars).toEqual({ pve_node: "pve-next", vm_id: "30000" })
   })
 
   it("runs the prepare playbook against pve-next with the install media on", async () => {
@@ -126,6 +135,9 @@ describe("provision", () => {
     await provision(configurationApi(), undefined, { installMedia: "false" })
 
     expect(calls).toEqual(["terraform", "playbook"])
+    expect((runPlaybook as jest.Mock).mock.calls[0][0]).toMatch(
+      /pve-prepare\.yml$/,
+    )
     expect((terraform.apply as jest.Mock).mock.calls[0][0].installMedia).toBe(
       false,
     )

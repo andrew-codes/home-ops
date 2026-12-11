@@ -151,7 +151,8 @@ resource "proxmox_vm_qemu" "windows_dev" {
   scsihw = "virtio-scsi-single"
 
   # The empty system disk is first, so the installer ISO only boots on the first
-  # start; after Windows is installed the disk wins and the ISO is ignored.
+  # start; after Windows is installed the disk wins and the ISO is ignored. The ISO's
+  # "Press any key to boot from CD or DVD" prompt is answered by press-boot-key.yml.
   boot = var.installMedia ? "order=scsi0;sata0" : "order=scsi0"
 
   disks {
