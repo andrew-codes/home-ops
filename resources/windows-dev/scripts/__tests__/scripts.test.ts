@@ -91,7 +91,6 @@ describe("provision", () => {
       gpu_audio_mapping_id: "rtx5080-audio",
       windows_username: "dev",
       authorized_ssh_key: "ssh-ed25519 AAA windows-dev",
-      guest_ip: "10.2.0.181",
     })
   })
 
