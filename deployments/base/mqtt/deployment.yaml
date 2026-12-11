@@ -4,6 +4,8 @@ metadata:
   name: mqtt
   namespace: default
 spec:
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: mqtt
