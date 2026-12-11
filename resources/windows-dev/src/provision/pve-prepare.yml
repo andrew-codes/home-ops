@@ -261,13 +261,16 @@
           register: staged_answer_file
           no_log: true
 
-        - name: Stage the first-logon script
+        - name: Stage the first-logon scripts
           ansible.builtin.template:
-            src: templates/firstlogon.ps1.j2
-            dest: "{{ unattend_staging_dir }}/firstlogon.ps1"
+            src: "templates/{{ item }}.j2"
+            dest: "{{ unattend_staging_dir }}/{{ item }}"
             owner: "{{ unattend_owner }}"
             group: "{{ unattend_group }}"
             mode: "0600"
+          loop:
+            - enable-ssh.ps1
+            - firstlogon.ps1
           register: staged_first_logon
           no_log: true
 

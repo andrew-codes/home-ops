@@ -183,12 +183,14 @@ const secretNames = [
   "pve-next-iso/password",
   // The windows-dev VM (resources/windows-dev). The address is the DHCP
   // reservation of the VM. The account is the local administrator the
-  // unattended install creates. The product key is optional: absent until
+  // unattended install creates. `public` is the operator's SSH public key
+  // (never the private field). The product key is optional: absent until
   // created, Windows then installs unactivated.
   "windows-dev/ip",
   "windows-dev/username",
   "windows-dev/password",
   "windows-dev/product-key",
+  "windows-dev/public",
   "nut/monitor-username",
   "nut/monitor-password",
   "grafana-admin/admin-password",

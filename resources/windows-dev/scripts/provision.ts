@@ -52,7 +52,7 @@ const run = async (
     configurationApi,
     "windows-dev/password",
   )
-  const sshKey = await requireConfig(configurationApi, "dev/ssh-key/public")
+  const sshKey = await requireConfig(configurationApi, "windows-dev/public")
   // Optional: without a key Windows installs unactivated.
   const productKey = await readOptional(
     configurationApi,

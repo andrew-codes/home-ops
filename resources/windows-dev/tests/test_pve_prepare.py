@@ -198,9 +198,12 @@ class PvePrepareTests(unittest.TestCase):
         # The password is written XML-escaped, so special characters survive.
         self.assertIn("pa$$ w0rd&lt;&amp;&gt;&#39;&#34;", answer)
         # The script keeps the key as one PowerShell string even with a quote in it.
-        script = (self.staging / "firstlogon.ps1").read_text()
+        script = (self.staging / "enable-ssh.ps1").read_text()
         self.assertIn("'ssh-ed25519 AAAA dev''key'", script)
         self.assertNotIn("pa$$", script)
+        self.assertNotIn("pa$$", (self.staging / "firstlogon.ps1").read_text())
+        # SSH is set up first, in its own command, before the guest tools.
+        self.assertLess(answer.index("enable-ssh.ps1"), answer.index("firstlogon.ps1"))
 
     def test_without_a_product_key_the_answer_file_uses_the_generic_install_key(self):
         self.assertSucceeded(self.run_play())

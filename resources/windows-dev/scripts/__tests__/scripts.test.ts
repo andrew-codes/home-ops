@@ -2,7 +2,9 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import * as terraform from "@ha/terraform"
+import fs from "fs"
 import deploy from "../deploy"
+import enableSsh from "../enable-ssh"
 import provision from "../provision"
 
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
@@ -22,7 +24,8 @@ const values: Record<string, string> = {
   "windows-dev/username": "dev",
   "windows-dev/password": PASSWORD,
   "windows-dev/product-key": PRODUCT_KEY,
-  "dev/ssh-key/public": "ssh-ed25519 AAA dev\n",
+  "windows-dev/public": "ssh-ed25519 AAA windows-dev\n",
+  "dev/ssh-key/public": "ssh-ed25519 BBB other-dev\n",
 }
 
 const configurationApi = (overrides: Record<string, string | null> = {}) => {
@@ -80,7 +83,7 @@ describe("provision", () => {
       gpu_mapping_id: "rtx5080-gpu",
       gpu_audio_mapping_id: "rtx5080-audio",
       windows_username: "dev",
-      authorized_ssh_key: "ssh-ed25519 AAA dev",
+      authorized_ssh_key: "ssh-ed25519 AAA windows-dev",
     })
   })
 
@@ -157,7 +160,7 @@ describe("provision", () => {
     "pve-next/password",
     "windows-dev/username",
     "windows-dev/password",
-    "dev/ssh-key/public",
+    "windows-dev/public",
   ])("stops, naming %s, when it is missing", async (name) => {
     await expect(
       provision(configurationApi({ [name]: "" }), undefined, {}),
@@ -182,9 +185,63 @@ describe("deploy", () => {
     expect(JSON.stringify(vars)).not.toContain(PASSWORD)
   })
 
+  it("offers only the windows-dev/public key, matched in the SSH agent by its public half", async () => {
+    let keyFile = ""
+    ;(runPlaybook as jest.Mock).mockImplementation(async (_p, _h, vars) => {
+      const args: string = vars.ansible_ssh_common_args
+      expect(args).toContain("-o IdentitiesOnly=yes")
+      expect(args).toContain("-o PreferredAuthentications=publickey")
+      keyFile = args.match(/IdentityFile=(\S+)/)![1]
+      expect(fs.readFileSync(keyFile, "utf8")).toBe(
+        "ssh-ed25519 AAA windows-dev\n",
+      )
+    })
+
+    await deploy(configurationApi())
+
+    expect(keyFile).not.toBe("")
+    expect(fs.existsSync(keyFile)).toBe(false)
+  })
+
+  it("stops, naming windows-dev/public, when the key is missing", async () => {
+    await expect(
+      deploy(configurationApi({ "windows-dev/public": "" })),
+    ).rejects.toThrow("windows-dev/public")
+  })
+
   it("stops, naming windows-dev/ip, when the address is missing", async () => {
     await expect(
       deploy(configurationApi({ "windows-dev/ip": "" })),
     ).rejects.toThrow("windows-dev/ip")
   })
+})
+
+describe("enable-ssh", () => {
+  it("runs the recovery playbook on pve-next with the public key only", async () => {
+    await enableSsh(configurationApi())
+
+    const [playbook, hosts, vars, , secretVars] = (runPlaybook as jest.Mock).mock
+      .calls[0]
+    expect(playbook).toMatch(/src\/provision\/enable-ssh\.yml$/)
+    expect(hosts).toEqual(["pve-next.local"])
+    expect(vars).toEqual({
+      pve_node: "pve-next",
+      vm_id: "30000",
+      authorized_ssh_key: "ssh-ed25519 AAA windows-dev",
+    })
+    expect(secretVars).toBeUndefined()
+    expect(JSON.stringify((runPlaybook as jest.Mock).mock.calls)).not.toContain(
+      PASSWORD,
+    )
+  })
+
+  it.each(["pve-next/host", "windows-dev/public"])(
+    "stops, naming %s, when it is missing",
+    async (name) => {
+      await expect(
+        enableSsh(configurationApi({ [name]: "" })),
+      ).rejects.toThrow(name)
+      expect(runPlaybook).not.toHaveBeenCalled()
+    },
+  )
 })

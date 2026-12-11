@@ -156,10 +156,18 @@
         </Password>
       </AutoLogon>
       <FirstLogonCommands>
+        <!-- Separate commands, SSH first: the guest tools installer may restart the
+             network or the session, and must not be able to keep the SSH server from
+             being set up. Both scripts log to C:\Windows\Temp as they go. -->
         <SynchronousCommand wcm:action="add">
           <Order>1</Order>
-          <Description>Install the virtio guest tools and OpenSSH from the unattend ISO</Description>
-          <CommandLine>powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "foreach ($volume in Get-Volume) { if ($volume.FileSystemLabel -eq 'AUTOUNATTEND') { . ($volume.DriveLetter + ':\firstlogon.ps1') } }"</CommandLine>
+          <Description>Install and configure the OpenSSH server from the unattend ISO</Description>
+          <CommandLine>powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "foreach ($volume in Get-Volume) { if ($volume.FileSystemLabel -eq 'AUTOUNATTEND') { &amp; ($volume.DriveLetter + ':\enable-ssh.ps1') } }"</CommandLine>
+        </SynchronousCommand>
+        <SynchronousCommand wcm:action="add">
+          <Order>2</Order>
+          <Description>Install the virtio guest tools from the unattend ISO</Description>
+          <CommandLine>powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "foreach ($volume in Get-Volume) { if ($volume.FileSystemLabel -eq 'AUTOUNATTEND') { &amp; ($volume.DriveLetter + ':\firstlogon.ps1') } }"</CommandLine>
         </SynchronousCommand>
       </FirstLogonCommands>
     </component>

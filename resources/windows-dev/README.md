@@ -67,10 +67,16 @@ labelled `AUTOUNATTEND`; Windows setup finds the answer file on any attached dri
 - **Windows 11 requirements.** Met by the VM (UEFI and a TPM 2.0), not bypassed: there is no
   `LabConfig` key and no `BypassNRO`. A local account in the answer file is what lets setup
   skip the network and Microsoft account screens.
-- **First logon.** One automatic logon runs [`firstlogon.ps1`](src/provision/templates/firstlogon.ps1.j2)
-  from the same ISO: it installs the virtio guest tools (the guest agent and the remaining
-  drivers) from the virtio ISO, then the OpenSSH server with PowerShell as its shell, a
-  firewall rule, and the operator's key (`dev/ssh-key/public`) for administrators.
+- **First logon.** One automatic logon runs two commands from the same ISO, in this order, so the
+  guest tools installer (which may restart the network or the session) cannot keep SSH from
+  being set up. [`enable-ssh.ps1`](src/provision/templates/enable-ssh.ps1.j2) installs the OpenSSH
+  server (the Windows capability, retried with a delay after starting the Windows Update services),
+  makes PowerShell its shell,
+  opens TCP 22 and authorizes the operator's key (`windows-dev/public`) for administrators. Each
+  step is checked first and logged on its own, so a failure does not stop the next step and the
+  script can run again: `C:\Windows\Temp\windows-dev-enable-ssh.log`.
+  [`firstlogon.ps1`](src/provision/templates/firstlogon.ps1.j2) then installs the virtio guest
+  tools (the guest agent and the remaining drivers): `C:\Windows\Temp\windows-dev-firstlogon.log`.
 - **Edition.** `Windows 11 Pro` is picked by image name. Setup always gets a key, or it stops on the
   "Product key" page: with none set, Microsoft's generic Windows 11 Pro install key is used
   (it picks the edition and leaves Windows unactivated); a key in `windows-dev/product-key` is used instead.
@@ -122,11 +128,12 @@ from the vault `home-ops`, like every other app. Create the item **`windows-dev`
 | `username`    | The local administrator the install creates.                         |
 | `password`    | Its password. Goes only into the autounattend ISO.                   |
 | `ip`          | The VM's address (a DHCP reservation for its MAC). Used by `deploy`. |
+| `public`      | The operator's SSH **public** key, one line. Never read the private field. Authorized in the guest, and the one key `deploy` offers (`IdentitiesOnly`, matched in the SSH agent by its public half). |
 | `product-key` | Optional. Without it Windows installs unactivated.                   |
 
 Already there and reused: `pve-next/host` and `pve-next/password` (the Proxmox API login is
 `root@pam`, the same account `nx run pve:deploy` uses; the old host's `proxmox/*` entries are
-not used), `dev/ssh-key/public`.
+not used).
 
 ## Using it
 
@@ -140,6 +147,9 @@ the machine that runs it, and the host prepared as below.
 2. **Create the `windows-dev` 1Password item.**
 3. `OP_VAULT=home-ops nx run windows-dev:provision` creates the VM and starts the install.
 4. Watch the install in the Proxmox console. It restarts a few times and ends on the desktop.
+   Wait until the first-logon scripts are done (`C:\Windows\Temp\windows-dev-enable-ssh.log` ends
+   with `DONE`, and the guest tools are installed) before `finish-install`: it stops the VM to
+   detach the ISOs, which kills a script that is still running.
 5. `OP_VAULT=home-ops nx run windows-dev:finish-install` detaches the ISOs, turns the guest
    agent on and deletes the autounattend ISO.
 6. Reserve an address for the VM, put it in `windows-dev/ip`, and run
@@ -173,9 +183,10 @@ Over SSH, idempotently, with at most one reboot:
 | Target            | What it does                                                                                                                                                                     |
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `test`            | Python unit tests (the card discovery, and the prepare playbook against stand-in `pvesh`, `xorriso` and `apt-get` and a fake sysfs), then Jest for the scripts. No host contact. |
-| `lint`            | `ansible-playbook --syntax-check` of both playbooks and `terraform fmt -check`. No host contact.                                                                                 |
+| `lint`            | `ansible-playbook --syntax-check` of every playbook and `terraform fmt -check`. No host contact.                                                                                 |
 | `provision`       | Steps 1 and 2 above. Creates the VM.                                                                                                                                             |
 | `finish-install`  | `provision` with the install media detached; removes the autounattend ISO.                                                                                                       |
+| `enable-ssh`      | Repairs an installed VM that has no SSH server, see [No SSH](#if-it-goes-wrong). Runs on `pve-next` through the guest agent.                                                     |
 | `deploy`          | Step 3 above.                                                                                                                                                                    |
 | `clean/provision` | Removes the local Terraform state and working files.                                                                                                                             |
 
@@ -252,6 +263,12 @@ removed as described under [If it goes wrong](#if-it-goes-wrong).
 
 ## If it goes wrong
 
+- **`deploy` times out waiting for SSH** (`ssh: connect to host ... port 22: Operation timed out`).
+  The first-logon script did not finish, so the guest has no SSH server. Read
+  `C:\Windows\Temp\windows-dev-enable-ssh.log` and `windows-dev-firstlogon.log` in the guest, then repair
+  the existing VM without reinstalling it: `OP_VAULT=home-ops nx run windows-dev:enable-ssh`.
+  It needs the guest agent to answer (`qm guest cmd 30000 ping` on `pve-next`) and runs the same
+  `enable-ssh.ps1` in the guest with `qm guest exec`, authorizing `windows-dev/public`. Then run `deploy`.
 - **`provision` stops at the card check.** It lists why: a host driver on the card, another
   device in its IOMMU group, or no IOMMU. See [apps/pve](../pve/README.md#7-nvidia-rtx-5080-gpu-passthrough).
 - **The VM will not start with the card.** Blackwell passthrough has open upstream reports;
