@@ -214,15 +214,13 @@ spec:
 # The external snapshot controller and the VolumeSnapshot CRDs, which the
 # truenas-csi driver needs for VolumeSnapshots.
 #
-# suspend is on until the TrueNAS side exists and the pve-next restore is stable.
-# See infrastructure/base/truenas-csi/README.md for how to turn it on.
+# See infrastructure/base/truenas-csi/README.md for the TrueNAS and node prerequisites.
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
   name: snapshot-controller
   namespace: default
 spec:
-  suspend: true
   interval: 10m0s
   retryInterval: 1m
   timeout: 5m
@@ -238,15 +236,13 @@ spec:
 # this change. The API key Secret (truenas/csi-api-key) is sealed in
 # infrastructure/production/truenas-csi. Nothing depends on this Kustomization yet.
 #
-# suspend is on until the TrueNAS side exists and the pve-next restore is stable.
-# See infrastructure/base/truenas-csi/README.md for how to turn it on.
+# See infrastructure/base/truenas-csi/README.md for the TrueNAS and node prerequisites.
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
   name: truenas-csi
   namespace: default
 spec:
-  suspend: true
   interval: 10m0s
   retryInterval: 1m
   timeout: 10m

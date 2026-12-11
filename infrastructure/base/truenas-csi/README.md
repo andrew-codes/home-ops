@@ -15,7 +15,7 @@ This change only installs the driver. It does not move a volume and does not rem
 
 The StorageClass `truenas-iscsi` has these settings:
 
-- The default StorageClass of the cluster once the Kustomizations are on. The `nfs` class is not a default, so there is no clash.
+- The default StorageClass of the cluster once the driver is installed. The `nfs` class is not a default, so there is no clash.
 - Protocol `iscsi`, formatted `ext4` on the node, in the pool `fast` under `k8s`. A volume is the zvol `fast/k8s/<pvc-name>`.
 - Reclaim policy `Retain`. Deleting a PVC leaves the zvol and its target on TrueNAS, so a mistaken delete never reaches ZFS. A deliberate cleanup removes the orphan by hand.
 - The zvol size equals the PVC request. The zvol is thick, so TrueNAS reserves the full size at creation. Add `sparse: "true"` in a new class to thin-provision. Online expansion is on. A volume cannot shrink.
@@ -27,11 +27,9 @@ The VolumeSnapshotClass uses deletion policy `Retain`, so a ZFS snapshot outlive
 
 ## Merge is gated
 
-Both new Flux Kustomizations in [`clusters/production/infrastructure.yaml`](../../../clusters/production/infrastructure.yaml) have `suspend: true`. Merging creates them suspended. Flux installs nothing and no live volume is touched. Nothing depends on them.
+The Flux Kustomizations `snapshot-controller` and `truenas-csi` in [`clusters/production/infrastructure.yaml`](../../../clusters/production/infrastructure.yaml) are no longer suspended. Once this change merges, Flux installs both. Nothing depends on them, and no live volume is touched.
 
-To turn them on, open a PR that removes the `suspend: true` line from `snapshot-controller` and `truenas-csi`. Do not use `flux resume`. The parent Kustomization applies the file again and suspends them again, because git is the source of truth.
-
-Turn them on only when all of this is true:
+Do not merge until all of this is true:
 
 1. The TrueNAS side and the node prerequisites below are done, and the API key is in 1Password.
 2. The sealed Secret is committed.
@@ -46,7 +44,7 @@ Do these once in the TrueNAS UI or shell. Agent sessions never run them, in line
 2. **iSCSI service and portal.** Start the iSCSI service and set it to start at boot. Under Shares, iSCSI, Portals, create a portal that listens on `10.5.90.74`, port 3260. The driver looks for that portal and does not create one. If no portal listens on that address, volume creation fails with `no iSCSI portal listens on`. The driver creates the targets, extents and initiator groups itself. Leave the global base name at its default.
 3. **API user and key.** Create a local user for the driver, for example `k8s-csi`, with no password login and no SSH access. Give it the Full Administrator privilege. Narrower roles do not cover dataset and snapshot deletion on 25.10 ([truenas-csi issue 12](https://github.com/truenas/truenas-csi/issues/12)). TrueNAS cannot scope a key to one dataset, so a leaked key can reach every pool. The `Retain` policy and the initiator allow-list limit the damage a mistaken PVC delete can do. Create an API key for that user under Credentials, API Keys. The key is shown once.
 4. **1Password.** Add the key to the `truenas` item as the field `csi-api-key`. The same item already holds `ip`, `username` and `health-dir` for [`apps/truenas`](../../../apps/truenas/README.md).
-5. **Reachability.** The driver pods need `wss://10.5.90.74:443`, and the node needs TCP 3260. The node and TrueNAS are on different subnets, so both cross the router. Check both from the node before you turn the Kustomizations on.
+5. **Reachability.** The driver pods need `wss://10.5.90.74:443`, and the node needs TCP 3260. The node and TrueNAS are on different subnets, so both cross the router. Check both from the node before the Kustomizations are on.
 6. **Replication of `fast/k8s`.** In Data Protection, add a recursive replication task from `fast/k8s` to `tank/replicas/k8s`. Use the snapshots the driver creates, which match the naming schema `auto-%Y-%m-%d_%H-%M`. Choose the retention on the destination. See [Backup caveat](#backup-caveat) for what this does and does not cover.
 
 ## Node prerequisites (`k8s-main`)
