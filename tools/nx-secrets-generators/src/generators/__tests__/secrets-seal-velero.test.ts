@@ -1,5 +1,6 @@
 import {
   cleanStrictValue,
+  validateS3Url,
   SecretValueError,
   withVeleroCloudCredentials,
 } from "../secrets-seal"
@@ -104,5 +105,46 @@ describe("withVeleroCloudCredentials", () => {
 describe("cleanStrictValue", () => {
   test("returns a clean value unchanged", () => {
     expect(cleanStrictValue("velero/region", "us-west-004")).toBe("us-west-004")
+  })
+})
+
+describe("s3-url validation", () => {
+  test.each([
+    "https://s3.us-west-000.backblazeb2.com",
+    "http://minio.local:9000",
+  ])("accepts %s", (url) => {
+    expect(
+      withVeleroCloudCredentials({ ...base, "s3-url": url })["s3-url"],
+    ).toBe(url)
+  })
+
+  test("accepts a url that only needs trimming", () => {
+    expect(
+      withVeleroCloudCredentials({
+        ...base,
+        "s3-url": "\nhttps://s3.us-west-000.backblazeb2.com\n",
+      })["s3-url"],
+    ).toBe("https://s3.us-west-000.backblazeb2.com")
+  })
+
+  test.each([
+    "s3.us-west-000.backblazeb2.com",
+    "ftp://s3.us-west-000.backblazeb2.com",
+    "https://",
+    "not a url",
+  ])("rejects %s and names the field", (url) => {
+    expect(() => validateS3Url(url)).toThrow(SecretValueError)
+    expect(() =>
+      withVeleroCloudCredentials({ ...base, "s3-url": url }),
+    ).toThrow(/velero\/s3-url/)
+  })
+
+  test("shows the offending url in the message", () => {
+    expect(() =>
+      withVeleroCloudCredentials({
+        ...base,
+        "s3-url": "s3.us-west-000.backblazeb2.com",
+      }),
+    ).toThrow(/s3\.us-west-000\.backblazeb2\.com/)
   })
 })

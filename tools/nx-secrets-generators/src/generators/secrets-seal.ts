@@ -83,6 +83,28 @@ export const cleanStrictValue = (field: string, value: string) => {
   return trimmed
 }
 
+// Velero rejects an s3-url that net/url cannot parse or that has no http(s)
+// scheme, such as a bare `s3.us-west-000.backblazeb2.com`. The URL is not a
+// secret, so the message shows it.
+export const validateS3Url = (value: string) => {
+  let parsed: URL | undefined
+  try {
+    parsed = new URL(value)
+  } catch {
+    parsed = undefined
+  }
+  if (
+    !parsed ||
+    (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+    !parsed.hostname
+  ) {
+    throw new SecretValueError(
+      `The 1Password field velero/s3-url must be a URL with an https:// (or http://) scheme and a host, such as https://s3.us-west-000.backblazeb2.com, but it is "${value}".`,
+    )
+  }
+  return value
+}
+
 // Velero reads its object store credentials as an AWS shared credentials file in
 // the key `cloud`. 1Password holds the two values as separate fields, so the
 // file is built here and sealed next to them.
@@ -92,6 +114,9 @@ export const withVeleroCloudCredentials = (kv: Record<string, string>) => {
     if (field in cleaned) {
       cleaned[field] = cleanStrictValue(`velero/${field}`, cleaned[field])
     }
+  }
+  if ("s3-url" in cleaned) {
+    validateS3Url(cleaned["s3-url"])
   }
   const keyId = cleaned["key-id"]
   const applicationKey = cleaned["application-key"]

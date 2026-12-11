@@ -109,6 +109,8 @@ kubectl get secret velero -n velero -o jsonpath='{.data.cloud}' | base64 -d | se
 
 It must print exactly three lines: `[default]`, `aws_access_key_id=<hidden>` and `aws_secret_access_key=<hidden>`. A fourth line, or a bare line without `=`, means a stray newline.
 
+**Velero logs `Invalid s3 url s3.us-west-000.backblazeb2.com, URL must be valid according to net/url Parse and start with http:// or https://`.** The 1Password field `velero/s3-url` has no scheme. Check what the Secret holds: `kubectl get secret velero -n velero -o jsonpath='{.data.s3-url}' | base64 -d` (the URL is not a secret). The value must look like `https://s3.us-west-000.backblazeb2.com`. The seal generator now fails when `s3-url` is not an `http(s)` URL with a host. Fix the field in 1Password, then seal, commit, merge and restart Velero as below.
+
 The seal generator trims whitespace around `bucket`, `s3-url`, `region`, `key-id` and `application-key`, and fails with the field name when a value is empty or has whitespace inside. It leaves `repository-password` as it is, because trimming it would change the password of an existing kopia repository. To fix a Secret sealed before that check:
 
 1. Remove the stray whitespace from the 1Password fields `velero/key-id` and `velero/application-key`.
