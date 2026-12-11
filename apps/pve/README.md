@@ -129,7 +129,7 @@ the future!` when a container whose config has the cgroup v1 key stops (seen on 
 other line (`lxc.cap.drop` and the rest) stays as it is. It copies each config it changes to
 `/var/backups/pve-lxc-cgroup/<vmid>.conf.<timestamp>` first, edits only files and never starts, stops or
 reconfigures a container. A re-run changes nothing. A running container keeps its loaded settings until its
-next restart.
+next restart. Under `ansible-playbook --check` the run step is skipped, so a dry run touches no config.
 
 ### 4. ISO storage ([`tasks/storage-nas-iso.yml`](src/deploy/tasks/storage-nas-iso.yml))
 

@@ -17,4 +17,4 @@
   ansible.builtin.command: /usr/local/lib/pve-lxc-cgroup.py --conf-dir /etc/pve/lxc --backup-dir /var/backups/pve-lxc-cgroup
   register: pve_lxc_cgroup
   changed_when: pve_lxc_cgroup.stdout_lines | last == 'changed'
-  check_mode: no
+  when: not ansible_check_mode
