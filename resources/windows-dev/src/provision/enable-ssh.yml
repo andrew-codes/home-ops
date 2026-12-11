@@ -1,0 +1,76 @@
+---
+# Repairs an installed windows-dev VM that has no reachable SSH server, without
+# reinstalling it. It runs on pve-next, never inside the guest over the network: the
+# same enable-ssh.ps1 the first logon runs is rendered with the operator's public key,
+# written into the guest through the QEMU guest agent (the file-write API) and run by
+# it (`qm guest exec`). Needs the guest agent to answer (the virtio guest tools) and
+# the VM to be running. Safe to run again: the script checks before every step. It
+# changes only the guest's SSH server, firewall rule and administrators_authorized_keys.
+# No password is involved, only the public key.
+- name: Install and configure the OpenSSH server in windows-dev
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+
+  vars:
+    pve_node: pve-next
+    vm_id: "30000"
+    guest_script_path: 'C:\Windows\Temp\enable-ssh.ps1'
+    # Seconds the guest may take: the capability install retries, then falls back to GitHub.
+    guest_exec_timeout: 900
+
+  tasks:
+    - name: Check that the guest agent answers
+      ansible.builtin.command:
+        argv: [qm, guest, cmd, "{{ vm_id }}", ping]
+      changed_when: false
+
+    - name: Write the SSH setup script into the guest
+      ansible.builtin.command:
+        argv:
+          - pvesh
+          - create
+          - "/nodes/{{ pve_node }}/qemu/{{ vm_id }}/agent/file-write"
+          - --file
+          - "{{ guest_script_path }}"
+          - --content
+          - "{{ lookup('ansible.builtin.template', 'templates/enable-ssh.ps1.j2') }}"
+      changed_when: true
+
+    - name: Run it in the guest
+      ansible.builtin.command:
+        argv:
+          - qm
+          - guest
+          - exec
+          - "{{ vm_id }}"
+          - --timeout
+          - "{{ guest_exec_timeout }}"
+          - --
+          - powershell.exe
+          - -NoProfile
+          - -ExecutionPolicy
+          - Bypass
+          - -File
+          - "{{ guest_script_path }}"
+      register: guest_run
+      changed_when: true
+
+    - name: Read the guest's answer
+      ansible.builtin.set_fact:
+        guest_answer: "{{ guest_run.stdout | from_json }}"
+
+    - name: Fail unless the SSH server listens
+      ansible.builtin.assert:
+        that:
+          - guest_answer.exited | default(0) | int == 1
+          - guest_answer.exitcode | default(1) | int == 0
+        fail_msg: >-
+          The guest could not set up SSH (exit code {{ guest_answer.exitcode | default('none') }}).
+          Read C:\Windows\Temp\windows-dev-enable-ssh.log in the guest.
+          {{ guest_answer['err-data'] | default('') }}
+        success_msg: sshd listens on TCP 22 in windows-dev. Run `nx run windows-dev:deploy`.
