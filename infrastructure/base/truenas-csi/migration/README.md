@@ -74,6 +74,10 @@ What the phases do:
 7. **cutover**: checks that `origin/main` has the new PVC, resumes Flux (and, once Flux has handled the reconcile request, prints the Flux message and fails when a Kustomization still reports Ready=False, instead of waiting; a Ready=False from before the request is ignored), starts the workload from the saved replica count (a workload that was at 0, like AppDaemon today, stays at 0) and waits for it.
 8. **backup-check**: for Velero-scope units, `velero backup create --from-schedule velero-offsite`, then a Completed backup and a Completed DataUpload per PVC.
 
+### Merging first stalls a HelmRelease until cutover
+
+Merge the PR of `grafana` before the script runs and Flux upgrades the release at once. Helm cannot change the class of the bound PVC, so the upgrade fails and the HelmRelease ends `Stalled` (`RetriesExceeded`). Resuming it does not retry. So `cutover` resets and forces the release (the same three annotations as `flux reconcile helmrelease grafana --reset --force`) and waits for `Ready`, with a bounded timeout. A `Stalled` or not Ready HelmRelease or Kustomization fails the phase at once and prints the Flux message. The workload stays down until that passes.
+
 ### Ownership, fsGroup and `lost+found`
 
 `rsync --numeric-ids` as root copies the ids the node sees. The verify Job compares the `uid:gid` histogram, so a squashed Synology export shows up as a FAIL and not as a silent wrong owner. Kubelet applies `fsGroup` on mount for `mqtt` (1883) and Grafana (472). The other workloads rely on the copied ownership. A new ext4 volume has a root-owned `lost+found` in its root. The copy and every comparison leave it out, and no workload here needs an empty root. The Synology metadata (`@eaDir` folders and `#recycle`) is left out the same way.

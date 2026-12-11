@@ -313,34 +313,54 @@ fix_strategies() {
   done
 }
 
-# wait_ks_ready KS: waits for Ready=True. Once Flux has handled the latest
-# reconcile request, two Ready=False polls in a row print the Flux message and
-# fail at once, instead of waiting out the timeout in silence. A Ready=False
-# that predates the request is stale and does not count.
-wait_ks_ready() {
-  local ks="$1" polls=0 bad=0 status msg want handled
+# wait_flux_ready KIND NAME: waits for Ready=True on a Kustomization or a
+# HelmRelease. When Flux reports Ready=False twice in a row for the current
+# request, or Stalled=True, it prints the Flux message and fails at once,
+# instead of waiting out the timeout in silence. A Ready=False that predates
+# the reconcile request (the previous failure) is not counted.
+wait_flux_ready() {
+  local kind="$1" name="$2" polls=0 bad=0 status msg want handled stalled
   [ "$DRY_RUN" = 1 ] && return 0
   while :; do
-    status="$(k -n "$NS" get kustomization "$ks" -o 'jsonpath={.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)"
-    msg="$(k -n "$NS" get kustomization "$ks" -o 'jsonpath={.status.conditions[?(@.type=="Ready")].message}' 2>/dev/null)"
+    status="$(k -n "$NS" get "$kind" "$name" -o 'jsonpath={.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)"
+    msg="$(k -n "$NS" get "$kind" "$name" -o 'jsonpath={.status.conditions[?(@.type=="Ready")].message}' 2>/dev/null)"
     if [ "$status" = True ]; then
-      pass "Kustomization $ks is Ready"
+      pass "$kind $name is Ready"
       return 0
     fi
-    want="$(k -n "$NS" get kustomization "$ks" -o 'jsonpath={.metadata.annotations.reconcile\.fluxcd\.io/requestedAt}' 2>/dev/null)"
-    handled="$(k -n "$NS" get kustomization "$ks" -o 'jsonpath={.status.lastHandledReconcileAt}' 2>/dev/null)"
+    stalled="$(k -n "$NS" get "$kind" "$name" -o 'jsonpath={.status.conditions[?(@.type=="Stalled")].status}' 2>/dev/null)"
+    want="$(k -n "$NS" get "$kind" "$name" -o 'jsonpath={.metadata.annotations.reconcile\.fluxcd\.io/requestedAt}' 2>/dev/null)"
+    handled="$(k -n "$NS" get "$kind" "$name" -o 'jsonpath={.status.lastHandledReconcileAt}' 2>/dev/null)"
+    if [ "$stalled" = True ] && [ "$handled" = "$want" ]; then
+      fail "$kind $name is Stalled. Flux says: $msg"
+      return 1
+    fi
     if [ "$status" = False ] && [ "$handled" = "$want" ]; then bad=$((bad + 1)); else bad=0; fi
     if [ "$bad" -ge 2 ]; then
-      fail "Kustomization $ks is not Ready. Flux says: $msg"
+      fail "$kind $name is not Ready. Flux says: $msg"
       return 1
     fi
     if [ "$polls" -ge "${KS_MAX_POLLS:-90}" ]; then
-      fail "Kustomization $ks was not Ready after ${KS_MAX_POLLS:-90} polls of ${POLL_SECONDS:-10}s. Last Flux message: $msg"
+      fail "$kind $name was not Ready after ${KS_MAX_POLLS:-90} polls of ${POLL_SECONDS:-10}s. Last Flux message: $msg"
       return 1
     fi
     sleep "${POLL_SECONDS:-10}"
     polls=$((polls + 1))
   done
+}
+wait_ks_ready() { wait_flux_ready kustomization "$1"; }
+
+# A HelmRelease that Flux upgraded between the merge and the swap fails on the
+# immutable PVC fields and ends Stalled (RetriesExceeded). Resuming it does not
+# retry. This is `flux reconcile helmrelease NAME --reset --force`: the three
+# annotations the helm-controller reads to reset the retry counter and retry.
+reset_helmrelease() {
+  local token
+  token="$(date -u +%s)"
+  kw -n "$NS" annotate helmrelease "$1" --overwrite \
+    "reconcile.fluxcd.io/requestedAt=$token" \
+    "reconcile.fluxcd.io/resetAt=$token" \
+    "reconcile.fluxcd.io/forceAt=$token" >/dev/null
 }
 
 phase_quiesce() {
@@ -538,7 +558,10 @@ resume_all() {
   [ -z "$V_HELMRELEASE" ] || patch_suspend helmrelease "$V_HELMRELEASE" false
   [ -z "$V_PAUSE" ] || kw -n "$NS" patch "$V_PAUSE" --type merge -p '{"spec":{"paused":false}}' >/dev/null
   for ks in $(all_kustomizations); do reconcile kustomization "$ks"; done
-  [ -z "$V_HELMRELEASE" ] || reconcile helmrelease "$V_HELMRELEASE"
+  if [ -n "$V_HELMRELEASE" ]; then
+    reset_helmrelease "$V_HELMRELEASE"
+    wait_flux_ready helmrelease "$V_HELMRELEASE" || FAILED=1
+  fi
   for ks in $(all_kustomizations); do wait_ks_ready "$ks" || FAILED=1; done
   stop_if_failed resume-ready
   # Operator-managed workloads come back by themselves when un-paused.

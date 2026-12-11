@@ -35,10 +35,11 @@ case "$args" in
   *"get pv "*"nfs.path"*) echo /volume1/k8s-data/old ;;
   *"get pv "*"local.path"*) echo "${STUB_LOCAL:-}" ;;
   *"get pv "*reclaim*) echo Retain ;;
-  *"get kustomization"*requestedAt*) echo "${STUB_KS_WANT:-100}" ;;
-  *"get kustomization"*lastHandledReconcileAt*) echo "${STUB_KS_HANDLED:-100}" ;;
-  *"get kustomization"*message*) echo "${STUB_KS_MSG:-}" ;;
-  *"get kustomization"*status*) echo "${STUB_KS_READY:-True}" ;;
+  *"get "*requestedAt*) echo "${STUB_KS_WANT:-100}" ;;
+  *"get "*lastHandledReconcileAt*) echo "${STUB_KS_HANDLED:-100}" ;;
+  *"get "*message*) echo "${STUB_KS_MSG:-}" ;;
+  *"get "*Stalled*) echo "${STUB_STALLED:-}" ;;
+  *"get "*status*) echo "${STUB_KS_READY:-True}" ;;
   *"strategy.type"*) echo "${STUB_STRATEGY:-RollingUpdate}" ;;
   *".spec.replicas"*) echo 1 ;;
 esac
@@ -225,15 +226,31 @@ cat >"$WORK/wait.sh" <<WAIT
 . "$MIG/volumes.sh"
 DRY_RUN=0
 POLL_SECONDS=0.1
-. <(sed -n '/^wait_ks_ready() {/,/^}/p' "$MIG/migrate-volume.sh")
+. <(sed -n '/^wait_flux_ready() {/,/^}/p;/^wait_ks_ready() /p' "$MIG/migrate-volume.sh")
 wait_ks_ready remodel-gallery
 WAIT
 STUB_KS_READY=False STUB_KS_MSG="Deployment is invalid: may not be specified when strategy type is Recreate" bash "$WORK/wait.sh" >"$WORK/w1.out" 2>&1
-t "a not Ready Kustomization fails fast with the Flux message" bash -c "grep -q 'FAIL: Kustomization remodel-gallery is not Ready. Flux says: Deployment is invalid' '$WORK/w1.out'"
+t "a not Ready Kustomization fails fast with the Flux message" bash -c "grep -q 'FAIL: kustomization remodel-gallery is not Ready. Flux says: Deployment is invalid' '$WORK/w1.out'"
 STUB_KS_READY=False STUB_KS_WANT=200 STUB_KS_HANDLED=100 KS_MAX_POLLS=3 bash "$WORK/wait.sh" >"$WORK/w3.out" 2>&1
 t "a stale Ready=False from before the reconcile request is not a fast failure" bash -c "grep -q 'was not Ready after 3 polls' '$WORK/w3.out' && ! grep -q 'is not Ready. Flux says' '$WORK/w3.out'"
 STUB_KS_READY=True bash "$WORK/wait.sh" >"$WORK/w2.out" 2>&1
-t "a Ready Kustomization passes" grep -q 'PASS: Kustomization remodel-gallery is Ready' "$WORK/w2.out"
+t "a Ready Kustomization passes" grep -q 'PASS: kustomization remodel-gallery is Ready' "$WORK/w2.out"
+
+# A HelmRelease that is Stalled (RetriesExceeded) fails fast with the Flux message.
+cat >"$WORK/waithr.sh" <<WAIT
+. "$MIG/lib.sh"
+. "$MIG/volumes.sh"
+DRY_RUN=0
+POLL_SECONDS=0.1
+. <(sed -n '/^wait_flux_ready() {/,/^}/p' "$MIG/migrate-volume.sh")
+wait_flux_ready helmrelease grafana
+WAIT
+STUB_KS_READY=False STUB_STALLED=True STUB_KS_MSG="Helm upgrade failed: PersistentVolumeClaim grafana spec is immutable" bash "$WORK/waithr.sh" >"$WORK/h1.out" 2>&1
+t "a Stalled HelmRelease fails at once with the Flux message" bash -c "grep -q 'FAIL: helmrelease grafana is Stalled. Flux says: Helm upgrade failed' '$WORK/h1.out'"
+
+# Cutover resets and forces the HelmRelease, like flux reconcile helmrelease --reset --force.
+run grafana resume >"$WORK/hr.out" 2>&1
+t "resume resets and forces the HelmRelease" bash -c "grep -q 'annotate helmrelease grafana' '$WORK/hr.out' && grep -q 'reconcile.fluxcd.io/resetAt=' '$WORK/hr.out' && grep -q 'reconcile.fluxcd.io/forceAt=' '$WORK/hr.out'"
 
 t "every script passes bash -n" bash -c "for f in '$MIG'/*.sh '$TESTS'/*.sh; do bash -n \"\$f\" || exit 1; done"
 t "unknown unit is refused" bash -c "! '$MIG/migrate-volume.sh' nope preflight"
