@@ -99,11 +99,13 @@
       </ImageInstall>
       <UserData>
         <AcceptEula>true</AcceptEula>
-{% if windows_product_key | length > 0 %}
+        <!-- Always present: without a ProductKey, setup stops on the "Product key"
+             page. With no real key the generic install key is used, which only picks
+             the edition and leaves Windows unactivated. -->
         <ProductKey>
-          <Key>{{ windows_product_key | e }}</Key>
+          <Key>{{ (windows_product_key if windows_product_key | length > 0 else windows_generic_install_key) | e }}</Key>
+          <WillShowUI>Never</WillShowUI>
         </ProductKey>
-{% endif %}
       </UserData>
     </component>
   </settings>

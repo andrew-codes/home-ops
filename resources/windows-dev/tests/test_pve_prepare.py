@@ -202,9 +202,13 @@ class PvePrepareTests(unittest.TestCase):
         self.assertIn("'ssh-ed25519 AAAA dev''key'", script)
         self.assertNotIn("pa$$", script)
 
-    def test_without_a_product_key_the_answer_file_has_none(self):
+    def test_without_a_product_key_the_answer_file_uses_the_generic_install_key(self):
         self.assertSucceeded(self.run_play())
-        self.assertNotIn("<ProductKey>", (self.staging / "autounattend.xml").read_text())
+        answer = (self.staging / "autounattend.xml").read_text()
+        # Setup stops on the Product key page unless a key is always supplied.
+        self.assertIn("<Key>VK7JG-NPHTM-C97JM-9MPGT-3V66T</Key>", answer)
+        self.assertIn("<WillShowUI>Never</WillShowUI>", answer)
+        self.assertEqual(answer.count("<ProductKey>"), 1)
 
     def test_a_second_run_changes_nothing(self):
         self.assertSucceeded(self.run_play())

@@ -71,8 +71,9 @@ labelled `AUTOUNATTEND`; Windows setup finds the answer file on any attached dri
   from the same ISO: it installs the virtio guest tools (the guest agent and the remaining
   drivers) from the virtio ISO, then the OpenSSH server with PowerShell as its shell, a
   firewall rule, and the operator's key (`dev/ssh-key/public`) for administrators.
-- **Edition.** `Windows 11 Pro` is picked by image name. With no product key Windows installs
-  unactivated; a key in `windows-dev/product-key` is written to the answer file.
+- **Edition.** `Windows 11 Pro` is picked by image name. Setup always gets a key, or it stops on the
+  "Product key" page: with none set, Microsoft's generic Windows 11 Pro install key is used
+  (it picks the edition and leaves Windows unactivated); a key in `windows-dev/product-key` is used instead.
 
 The answer file holds the account password. It is staged in a root-only directory on
 `pve-next`, the ISO is mode `0600`, every task that handles either has `no_log`, and
@@ -82,7 +83,7 @@ The answer file holds the account password. It is staged in a root-only director
   boot from CD or DVD..." and gives up after a few seconds. On the empty disk nothing else is
   bootable, so unanswered it ends at `BdsDxe: No bootable option or device was found`.
   [`press-boot-key.yml`](src/provision/press-boot-key.yml) runs after `terraform apply` and
-  sends `Enter` to the console every 2 seconds, but only while the VM is running and up for
+  sends `Ctrl` (never Enter, Space or Tab, which would activate a focused Setup control) to the console every 2 seconds, but only while the VM is running and up for
   less than 150 seconds, so it never types into a VM that is already installed, and it
   covers the slow OVMF start with the card attached. The alternative, `efisys_noprompt.bin`,
   would need the 7.7 GB Microsoft ISO rebuilt (its UDF layout does not survive `xorriso`
@@ -213,10 +214,13 @@ removed as described under [If it goes wrong](#if-it-goes-wrong).
 - **The console stops at `Press any key to boot from CD or DVD` or `BdsDxe: No bootable option
 or device was found`.** The key press missed the prompt (or the VM was created by an older
   `provision`). With the VM still attached to the install media, run `qm reset 30000` on
-  `pve-next` and send `Enter` from the console within a few seconds, or stop the VM
+  `pve-next` and press any key from the console within a few seconds, or stop the VM
   (`qm stop 30000`) and run `OP_VAULT=home-ops nx run windows-dev:provision` again, which
   reattaches the media if needed, starts the VM and presses the key. If the VM was already
   removed or has no media attached, re-provision it as under "Remove it" below.
+- **Setup is stuck on the Product key page.** The VM was provisioned before the answer file
+  always carried a key, so Setup never applied it. Stop it, remove it as under "Remove it"
+  below and run `provision` again.
 - **Setup cannot find a disk or the network.** The drive letter of the virtio ISO is none of
   `D:` to `H:`, or the virtio-win release has no `w11` directory. Check the ISO's layout.
 - **Remove it.** Stop the VM, remove the `prevent_destroy` guard, `terraform destroy`, then
