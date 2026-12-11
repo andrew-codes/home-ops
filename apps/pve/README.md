@@ -316,7 +316,7 @@ The play works in three phases:
      words are appended to that one line and `proxmox-boot-tool refresh` runs. Any other host
      is edited in `/etc/default/grub`. Existing parameters are kept and re-running changes
      nothing. Editing that input file is not enough, because the host boots from the
-     *generated* config, so the play then reads `/boot/grub/grub.cfg` (GRUB) or the
+     _generated_ config, so the play then reads `/boot/grub/grub.cfg` (GRUB) or the
      `proxmox-boot-tool` loader entries (systemd-boot, read from the ESPs listed in
      `/etc/kernel/proxmox-boot-uuids`) and runs `update-grub` or `proxmox-boot-tool refresh`
      whenever that config lacks a wanted parameter - even when the input file was already
@@ -413,8 +413,8 @@ closed modules cannot drive a Blackwell card.
 <!-- prettier-ignore-end -->
 
 Installs `nut-client` (client-only - no local `upsd`) and configures `upsmon` to
-monitor the TrueNAS box's NUT server (its UPS service, out of scope for
-this repo - not provisioned here) as a NUT server at the TrueNAS address (`truenas/ip` in 1Password), port 3493, `secondary`
+monitor the TrueNAS box's NUT server (its UPS service, provisioned by
+[`apps/truenas`](../truenas/README.md)) as a NUT server at the TrueNAS address (`truenas/ip` in 1Password), port 3493, `secondary`
 mode, and to run `shutdown -h +0` on `FSD` (forced shutdown, signalled by the NUT server) or
 on its own low-battery detection.
 
@@ -434,7 +434,7 @@ on its own low-battery detection.
 #### NUT monitor account and UPS name
 
 The TrueNAS UPS service authenticates NUT clients with a
-username/password pair configured on the TrueNAS box itself (out of scope for this repo),
+username/password pair configured on the TrueNAS box by [`apps/truenas`](../truenas/README.md),
 plus a UPS name that identifies the device to `upsmon`'s `MONITOR` line. Confirm both
 against the TrueNAS UPS service settings before the first run, and populate `nut/monitor-username` /
 `nut/monitor-password` in 1Password to match - see
