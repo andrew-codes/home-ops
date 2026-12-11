@@ -69,7 +69,11 @@ esac
   const calls = fs.existsSync(log)
     ? fs.readFileSync(log, "utf8").trim().split("\n")
     : []
-  return { status: result.status, output: `${result.stdout}${result.stderr}`, calls }
+  return {
+    status: result.status,
+    output: `${result.stdout}${result.stderr}`,
+    calls,
+  }
 }
 
 const created = (calls: string[]) =>
@@ -97,7 +101,11 @@ describe("datasets tasks", () => {
 
     expect(result.status).toBe(0)
     expect(result.output).toContain("LEFTOVER: tank/replicas/nfs")
-    expect(result.calls.filter((c) => /update|delete|rename/.test(c))).toEqual([])
-    expect(created(result.calls).map((m) => m.name)).not.toContain("tank/replicas/nfs")
+    expect(result.calls.filter((c) => /update|delete|rename/.test(c))).toEqual(
+      [],
+    )
+    expect(created(result.calls).map((m) => m.name)).not.toContain(
+      "tank/replicas/nfs",
+    )
   })
 })

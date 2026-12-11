@@ -138,7 +138,9 @@ describe("replication tasks", () => {
       retention_policy: "SOURCE",
       schedule: { minute: "0", hour: "3" },
     })
-    expect(result.output).toContain("fast/nfs to tank/replicas/fast-nfs: created")
+    expect(result.output).toContain(
+      "fast/nfs to tank/replicas/fast-nfs: created",
+    )
   })
 
   it("adopts an equivalent task by source, target and schema, whatever its name", () => {
@@ -218,7 +220,9 @@ describe("replication tasks", () => {
     expect(result.output).toContain(
       "ENCRYPTION DRIFT: tank/replicas/fast-k8s does not inherit the encryption of tank/replicas",
     )
-    expect(result.output).not.toContain("ENCRYPTION DRIFT: tank/replicas/fast-nfs")
+    expect(result.output).not.toContain(
+      "ENCRYPTION DRIFT: tank/replicas/fast-nfs",
+    )
     expect(creates(result.calls).map((c) => c.target_dataset)).toEqual([
       "tank/replicas/fast-nfs",
     ])
