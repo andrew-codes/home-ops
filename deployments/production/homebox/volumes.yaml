@@ -6,14 +6,11 @@ metadata:
   labels:
     # Selected by the Velero offsite Schedule, see infrastructure/base/velero.
     backup.smith-simms.family/offsite: "true"
-  annotations:
-    volume.beta.kubernetes.io/storage-provisioner: "cluster.local/nfs-subdir-external-provisioner"
-    volume.kubernetes.io/storage-provisioner: "cluster.local/nfs-subdir-external-provisioner"
 spec:
   resources:
     requests:
       storage: 10Gi
   accessModes:
-    - ReadWriteMany
-  storageClassName: nfs
+    - ReadWriteOnce
+  storageClassName: truenas-iscsi
 ---
