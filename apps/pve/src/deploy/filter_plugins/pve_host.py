@@ -78,13 +78,17 @@ def boot_config_missing(generated, wanted):
     (their `options` lines). Editing /etc/default/grub or /etc/kernel/cmdline changes
     nothing until that text is regenerated, so this is what decides whether to
     regenerate. A parameter counts as present only as a whole word on every normal
-    boot line; GRUB recovery entries (`single`) never carry the default parameters and
-    are ignored. No boot lines at all (or no text) means every parameter is missing.
+    boot line. Only Linux kernel entries count (the `linux` argument is a vmlinuz
+    image); GRUB recovery entries (`single`) and non-kernel entries such as memtest86+
+    never carry the default parameters and are ignored. No boot lines at all (or no text)
+    means every parameter is missing.
     """
     by_keyword = {"linux": [], "options": []}
     for raw in (generated or "").splitlines():
         words = raw.split()
         keyword = "linux" if words[:1] in (["linux"], ["linuxefi"]) else words[0] if words[:1] == ["options"] else None
+        if keyword == "linux" and len(words) > 1 and not words[1].rsplit("/", 1)[-1].startswith("vmlinuz"):
+            keyword = None
         if keyword and len(words) > 1 and "single" not in words:
             by_keyword[keyword].append(set(words[1:]))
     # A systemd-boot entry has both: its `linux` line is the kernel path, `options` the command line.

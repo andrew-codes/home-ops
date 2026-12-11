@@ -322,7 +322,8 @@ The play works in three phases:
      whenever that config lacks a wanted parameter - even when the input file was already
      right, for example after an earlier run that edited it and was interrupted. When the
      generated config already has the parameters nothing runs. After `update-grub` the play
-     reads `grub.cfg` back and fails if the parameter is still missing.
+     reads `grub.cfg` back and fails if the parameter is still missing from a Linux kernel entry
+     (recovery and memtest86+ entries are ignored).
    - **Modules.** Loads `vfio`, `vfio_iommu_type1` and `vfio_pci` at boot
      (`/etc/modules-load.d/vfio.conf`; `vfio_virqfd` no longer exists).
    - **Host drivers off.** Blacklists `nouveau`, `nova_core`, `nvidiafb`, `nvidia` and
