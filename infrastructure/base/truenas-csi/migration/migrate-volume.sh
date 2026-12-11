@@ -313,11 +313,12 @@ fix_strategies() {
   done
 }
 
-# wait_ks_ready KS: waits for Ready=True. When Flux reports Ready=False twice in
-# a row it prints the Flux message and fails at once, instead of waiting out the
-# timeout in silence.
+# wait_ks_ready KS: waits for Ready=True. Once Flux has handled the latest
+# reconcile request, two Ready=False polls in a row print the Flux message and
+# fail at once, instead of waiting out the timeout in silence. A Ready=False
+# that predates the request is stale and does not count.
 wait_ks_ready() {
-  local ks="$1" polls=0 bad=0 status msg
+  local ks="$1" polls=0 bad=0 status msg want handled
   [ "$DRY_RUN" = 1 ] && return 0
   while :; do
     status="$(k -n "$NS" get kustomization "$ks" -o 'jsonpath={.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)"
@@ -326,7 +327,9 @@ wait_ks_ready() {
       pass "Kustomization $ks is Ready"
       return 0
     fi
-    if [ "$status" = False ]; then bad=$((bad + 1)); else bad=0; fi
+    want="$(k -n "$NS" get kustomization "$ks" -o 'jsonpath={.metadata.annotations.reconcile\.fluxcd\.io/requestedAt}' 2>/dev/null)"
+    handled="$(k -n "$NS" get kustomization "$ks" -o 'jsonpath={.status.lastHandledReconcileAt}' 2>/dev/null)"
+    if [ "$status" = False ] && [ "$handled" = "$want" ]; then bad=$((bad + 1)); else bad=0; fi
     if [ "$bad" -ge 2 ]; then
       fail "Kustomization $ks is not Ready. Flux says: $msg"
       return 1

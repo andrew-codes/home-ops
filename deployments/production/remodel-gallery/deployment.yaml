@@ -7,9 +7,6 @@ spec:
   replicas: 1
   strategy:
     type: Recreate
-    # Clears the rollingUpdate block the API server defaulted while the strategy
-    # was RollingUpdate, which is rejected next to Recreate.
-    rollingUpdate: null
   selector:
     matchLabels:
       app: remodel-gallery

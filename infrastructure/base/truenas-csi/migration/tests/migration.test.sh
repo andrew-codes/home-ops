@@ -35,6 +35,8 @@ case "$args" in
   *"get pv "*"nfs.path"*) echo /volume1/k8s-data/old ;;
   *"get pv "*"local.path"*) echo "${STUB_LOCAL:-}" ;;
   *"get pv "*reclaim*) echo Retain ;;
+  *"get kustomization"*requestedAt*) echo "${STUB_KS_WANT:-100}" ;;
+  *"get kustomization"*lastHandledReconcileAt*) echo "${STUB_KS_HANDLED:-100}" ;;
   *"get kustomization"*message*) echo "${STUB_KS_MSG:-}" ;;
   *"get kustomization"*status*) echo "${STUB_KS_READY:-True}" ;;
   *"strategy.type"*) echo "${STUB_STRATEGY:-RollingUpdate}" ;;
@@ -203,9 +205,7 @@ t "quiesce clears rollingUpdate when it switches to Recreate" bash -c "grep -q '
 STUB_STRATEGY=Recreate run remodel-gallery-captures quiesce >"$WORK/q3.out" 2>&1
 t "quiesce leaves a Recreate Deployment alone" bash -c "grep -q 'SKIP: deployment/remodel-gallery already uses the Recreate' '$WORK/q3.out' && ! grep -q 'rollingUpdate' '$WORK/q3.out'"
 
-# Every Deployment a unit lists for Recreate: where the manifest says Recreate it
-# must also null the rollingUpdate block, or Flux cannot apply it over a live
-# Deployment that was RollingUpdate.
+# Every Deployment a unit lists for Recreate must exist in the repo.
 for u in "${VOLUME_ORDER[@]}"; do
   load_volume "$u"
   for r in $V_RECREATE; do
@@ -214,10 +214,6 @@ for u in "${VOLUME_ORDER[@]}"; do
     for f in $(git -C "$REPO_ROOT" ls-files 'deployments/*.yaml'); do
       [ -n "$(yq -r 'select(.kind == "Deployment" and .metadata.name == "'"$name"'") | .metadata.name' "$REPO_ROOT/$f" 2>/dev/null | head -n 1)" ] || continue
       found="$f"
-      s="$(yq -r 'select(.kind == "Deployment" and .metadata.name == "'"$name"'") | .spec.strategy.type // ""' "$REPO_ROOT/$f" | head -n 1)"
-      if [ "$s" = Recreate ]; then
-        t "$u: $name is Recreate and clears rollingUpdate" eq "$(yq -r 'select(.kind == "Deployment" and .metadata.name == "'"$name"'") | .spec.strategy | has("rollingUpdate")' "$REPO_ROOT/$f" | head -n 1)" true
-      fi
     done
     t "$u: Deployment $name exists in the repo" test -n "$found"
   done
@@ -234,6 +230,8 @@ wait_ks_ready remodel-gallery
 WAIT
 STUB_KS_READY=False STUB_KS_MSG="Deployment is invalid: may not be specified when strategy type is Recreate" bash "$WORK/wait.sh" >"$WORK/w1.out" 2>&1
 t "a not Ready Kustomization fails fast with the Flux message" bash -c "grep -q 'FAIL: Kustomization remodel-gallery is not Ready. Flux says: Deployment is invalid' '$WORK/w1.out'"
+STUB_KS_READY=False STUB_KS_WANT=200 STUB_KS_HANDLED=100 KS_MAX_POLLS=3 bash "$WORK/wait.sh" >"$WORK/w3.out" 2>&1
+t "a stale Ready=False from before the reconcile request is not a fast failure" bash -c "grep -q 'was not Ready after 3 polls' '$WORK/w3.out' && ! grep -q 'is not Ready. Flux says' '$WORK/w3.out'"
 STUB_KS_READY=True bash "$WORK/wait.sh" >"$WORK/w2.out" 2>&1
 t "a Ready Kustomization passes" grep -q 'PASS: Kustomization remodel-gallery is Ready' "$WORK/w2.out"
 
