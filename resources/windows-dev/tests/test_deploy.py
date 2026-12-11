@@ -87,7 +87,7 @@ class DevtoolsTasksTests(unittest.TestCase):
         "shellcheck", "gh", "kubectl", "terraform", "volta", "go", "starship", "wezterm",
     ]
 
-    def run_devtools_task(self, exit_code, missing=(), warnings=()):
+    def run_devtools_task(self, exit_code, missing=(), warnings=(), default_search=0, winget_search=0):
         """Runs the real task script under pwsh against a fake Windows layout and a fake bash."""
         scripts = [
             task["ansible.windows.win_powershell"]["script"]
@@ -115,7 +115,15 @@ class DevtoolsTasksTests(unittest.TestCase):
                 f"exit {exit_code}\n"
             )
             winget = root / "bin" / "winget.exe"
-            winget.write_text("#!/bin/sh\nexit 0\n")
+            winget.write_text(
+                "#!/bin/sh\n"
+                f'echo "$*" >> "{root}/winget-calls"\n'
+                'case "$*" in\n'
+                f'  "search "*"--source winget"*) exit {winget_search} ;;\n'
+                f'  "search "*) exit {default_search} ;;\n'
+                "esac\n"
+                "exit 0\n"
+            )
             for tool in self.DEVTOOLS:
                 if tool not in missing:
                     (program_files / "Go" / "bin" / tool).write_text("#!/bin/sh\nexit 0\n")
@@ -143,6 +151,8 @@ class DevtoolsTasksTests(unittest.TestCase):
                 env=env,
             )
             args = (root / "bash-args").read_text() if (root / "bash-args").exists() else ""
+            calls = root / "winget-calls"
+            self.winget_calls = calls.read_text() if calls.exists() else ""
             return result, args
 
     @unittest.skipUnless(PWSH, "pwsh is not installed")
@@ -152,6 +162,19 @@ class DevtoolsTasksTests(unittest.TestCase):
         self.assertTrue(args.startswith("./setup.sh --profile personal"), args)
         self.assertIn(f"all {len(self.DEVTOOLS)} expected tools are on PATH", result.stdout)
         self.assertIn("RESULT: WARNING: Raycast skipped", result.stdout)
+
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_devtools_task_removes_msstore_only_when_it_alone_breaks_winget(self):
+        result, _ = self.run_devtools_task(0, default_search=1, winget_search=0)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("source remove --name msstore", self.winget_calls)
+
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_devtools_task_keeps_msstore_when_the_search_fails_for_an_unrelated_reason(self):
+        for default_search, winget_search in ((1, 1), (0, 0)):
+            result, _ = self.run_devtools_task(0, default_search=default_search, winget_search=winget_search)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn("source remove", self.winget_calls)
 
     @unittest.skipUnless(PWSH, "pwsh is not installed")
     def test_devtools_task_fails_when_setup_exits_zero_but_a_tool_is_missing(self):

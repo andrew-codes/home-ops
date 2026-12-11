@@ -380,8 +380,10 @@
           # setup/windows.sh only reports as a warning. Drop that source when it breaks the
           # default lookup; the Store app (Raycast) needs an interactive sign-in anyway.
           $winget = Find-Winget
-          $probe = Invoke-Winget $winget @('list', '--id', 'Git.Git', '--exact', '--accept-source-agreements', '--disable-interactivity')
-          if ($probe.ExitCode -ne 0) {
+          $search = '--id', 'Git.Git', '--exact', '--accept-source-agreements', '--disable-interactivity'
+          $probe = Invoke-Winget $winget (@('search') + $search)
+          $wingetOnly = Invoke-Winget $winget (@('search') + $search + @('--source', 'winget'))
+          if ($probe.ExitCode -ne 0 -and $wingetOnly.ExitCode -eq 0) {
             Write-Host "winget cannot open all of its sources here (exit code $($probe.ExitCode)); removing the msstore source."
             $rm = Invoke-Winget $winget @('source', 'remove', '--name', 'msstore', '--disable-interactivity')
             Write-Host "winget source remove msstore (exit code $($rm.ExitCode)): $($rm.Output)"
