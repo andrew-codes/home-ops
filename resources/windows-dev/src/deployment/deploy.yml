@@ -174,7 +174,8 @@
           $ProgressPreference = 'SilentlyContinue'
           [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
           $keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
-          $app = Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq 'NVIDIA app' } | Select-Object -First 1
+          $appExe = Join-Path $env:ProgramFiles 'NVIDIA Corporation\NVIDIA App\CEF\NVIDIA App.exe'
+          $app = Get-ItemProperty $keys -ErrorAction SilentlyContinue | Select-NvidiaAppEntry -AppExe $appExe
           if ($app) {
             $Ansible.Result = "NVIDIA app $($app.DisplayVersion) is installed."
             return
@@ -196,9 +197,8 @@
           # -s -noreboot are the switches NVIDIA's installer framework takes (NVIDIA publishes
           # no switch list for the app installer); they were confirmed on the live guest.
           $p = Start-Process -FilePath $file -ArgumentList '-s', '-noreboot' -PassThru
-          $appExe = Join-Path $env:ProgramFiles 'NVIDIA Corporation\NVIDIA App\nvidia-app.exe'
           $installed = Wait-NvidiaAppInstall -Installer $p -AppExe $appExe -Deadline (Get-Date).AddMinutes(20) -GetInstalled {
-            Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq 'NVIDIA app' } | Select-Object -First 1
+            Get-ItemProperty $keys -ErrorAction SilentlyContinue | Select-NvidiaAppEntry -AppExe $appExe
           }
           Remove-Item $file -Force -ErrorAction SilentlyContinue
           $Ansible.Changed = $true

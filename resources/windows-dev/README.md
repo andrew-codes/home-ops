@@ -186,9 +186,10 @@ Over SSH, idempotently, with at most one reboot:
   [NVIDIA's download page](https://www.nvidia.com/en-us/software/nvidia-app/), signature checked
   and installed silently (`-s -noreboot`). The installer's own process can linger after the app is
   in place, so the task waits for it to exit (up to 20 minutes) and only counts the install as done
-  when the Add/Remove Programs entry and `nvidia-app.exe` are also there. It stops the app's UI
+  when the app's Add/Remove Programs entry (the `_Display.NvApp` key, `NVIDIA App <version>`) and
+  `NVIDIA App\CEF\NVIDIA App.exe` are also there. It stops the app's UI
   as it appears, never the installer, and fails if the installer is still running at the time limit.
-  Skipped when installed. The app is left at its defaults and needs a manual first sign-in over RDP.
+  Skipped by the same test when installed. The app is left at its defaults and needs a manual first sign-in over RDP.
 - **Remote Desktop and UAC.** See the warning below.
 - **Reboot.** `win_reboot` runs once, only when UAC changed or Windows reports a pending reboot.
 - **Check.** Fails unless the adapter's PnP status is `OK`, `nvidia-smi` reports an RTX 5080,

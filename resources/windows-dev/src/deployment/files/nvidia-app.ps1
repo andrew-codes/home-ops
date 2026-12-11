@@ -1,5 +1,27 @@
 # Helper for the "Install the NVIDIA app" task, embedded into its script by deploy.yml.
 
+# Picks the NVIDIA app's own Add/Remove Programs entry out of Uninstall registry entries
+# (Get-ItemProperty output) piped in, or returns nothing. The app registers several keys
+# under one GUID: the app itself (key name ending _Display.NvApp, DisplayName like
+# 'NVIDIA App 11.0.9.585', note the capital A and the version suffix) and children such as
+# _Display.NvApp.NvBackend ('NVIDIA Backend ...'), which must not match. The app counts as
+# installed only when $AppExe also exists. Matching is case-insensitive.
+function Select-NvidiaAppEntry {
+    param(
+        [Parameter(Mandatory)] [string] $AppExe,
+        [Parameter(ValueFromPipeline)] $Entry
+    )
+    begin { $found = $null }
+    process {
+        if (-not $found -and $Entry.PSChildName -like '*_Display.NvApp' -and $Entry.DisplayName -like 'NVIDIA App *') {
+            $found = $Entry
+        }
+    }
+    end {
+        if ($found -and (Test-Path -LiteralPath $AppExe)) { $found }
+    }
+}
+
 # Waits for the NVIDIA app installer process to exit, up to $Deadline, then checks the
 # install is complete: the installer exited, the Add/Remove Programs entry exists
 # ($GetInstalled returns it) and the app executable is in place. Returns the entry.
