@@ -404,6 +404,7 @@
           $extra = @(
             (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'),
             (Join-Path $env:ProgramFiles 'Go\bin'),
+            (Join-Path $env:ProgramFiles 'WezTerm'),
             (Join-Path $env:ProgramFiles 'Volta'),
             (Join-Path $env:USERPROFILE '.volta\bin'),
             (Join-Path $env:ProgramFiles 'Git\cmd')
@@ -414,7 +415,7 @@
           # the CLI tools it then relies on). The personal-only 1Password and Flux entries
           # are left out: they have no profile-independent check.
           $expected = 'git', 'rg', 'fd', 'eza', 'fzf', 'jq', 'yq', 'lazygit', 'nvim', 'uv', 'shfmt', 'shellcheck',
-            'gh', 'kubectl', 'terraform', 'volta', 'go', 'starship'
+            'gh', 'kubectl', 'terraform', 'volta', 'go', 'starship', 'wezterm'
           $missing = @($expected | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) })
           $warnings = @(Get-Content -Path $log | Where-Object { $_ -match 'WARNING:' })
           if ($missing.Count -gt 0) {

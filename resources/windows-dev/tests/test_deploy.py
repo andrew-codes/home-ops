@@ -92,7 +92,7 @@ class DevtoolsTasksTests(unittest.TestCase):
         # bash writes the log itself, so $LASTEXITCODE is bash's exit code, not a pipeline stage's.
         self.assertIn("> \"\"`$HOME/.windows-dev/devtools-setup.log\"\" 2>&1", script)
         self.assertIn("$code = $LASTEXITCODE", script)
-        for tool in ("volta", "go", "nvim", "jq", "yq"):
+        for tool in ("volta", "go", "nvim", "jq", "yq", "wezterm"):
             self.assertRegex(script, rf"'{tool}'")
 
     def test_rdp_requires_network_level_authentication(self):

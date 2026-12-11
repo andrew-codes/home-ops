@@ -119,7 +119,7 @@ the way its README documents for Windows. For the user `windows-dev/username` it
    itself and prints the log's tail on failure. `setup/windows.sh` reports a failed winget install
    as a warning and still exits 0, so the task also fails when a tool it installs (`git`, `rg`,
    `fd`, `eza`, `fzf`, `jq`, `yq`, `lazygit`, `nvim`, `uv`, `shfmt`, `shellcheck`, `gh`, `kubectl`,
-   `terraform`, `volta`, `go`, `starship`) is missing from a freshly built `PATH`. In an SSH
+   `terraform`, `volta`, `go`, `starship`, `wezterm`) is missing from a freshly built `PATH`. In an SSH
    session winget cannot open its `msstore` source, which makes every unscoped `winget install`
    abort, so the play removes that source first when it breaks the default lookup.
 
