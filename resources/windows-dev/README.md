@@ -124,7 +124,7 @@ the way its README documents for Windows. For the user `windows-dev/username` it
    abort, so the play removes that source first when it breaks the default lookup.
 
 The setup is not run from a desktop session, so nothing in it can answer a prompt. The play
-gives it 90 minutes (`windows_devtools_timeout`); on a fresh guest it takes about 15 to 20.
+gives it 90 minutes (`windows_devtools_timeout`); on a fresh VM it takes about 15 minutes (measured at about 13).
 
 An Ansible task that runs asynchronously prints nothing until it ends, so the play says, just before
 this step, how to watch it. From another terminal, over SSH (the log appears a few seconds after the

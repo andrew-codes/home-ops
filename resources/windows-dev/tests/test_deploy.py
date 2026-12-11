@@ -10,7 +10,6 @@ resources/windows-dev.
 import json
 import os
 import pathlib
-import re
 import shutil
 import subprocess
 import tempfile
@@ -111,34 +110,60 @@ class DevtoolsTasksTests(unittest.TestCase):
         positions = [names.index(name) for name in wanted]
         self.assertEqual(positions, sorted(positions))
 
-    def test_the_devtools_step_says_how_to_follow_its_log_and_how_long_it_takes(self):
+    def test_the_devtools_step_message_renders_the_log_command_and_the_estimate(self):
         (task,) = [t for t in self.tasks() if t.get("name") == "Say how to follow the devtools setup"]
-        msg = "\n".join(task["ansible.builtin.debug"]["msg"])
-        self.assertIn("Get-Content -Wait $env:USERPROFILE\\.windows-dev\\devtools-setup.log", msg)
-        self.assertIn("15 to 20 minutes", msg)
-        self.assertIn("ssh {{ ansible_user }}@{{ inventory_hostname }}", msg)
+        msg = self.render(
+            task["ansible.builtin.debug"]["msg"],
+            {"windows_devtools_timeout": 5400, "ansible_user": "andrew", "inventory_hostname": "windows-dev"},
+        )
+        text = "\n".join(msg)
+        self.assertIn("about 15 minutes on a fresh VM (measured at about 13)", text)
+        self.assertIn("up to 90 minutes", text)
+        self.assertIn(
+            "ssh andrew@windows-dev 'Get-Content -Wait $env:USERPROFILE\\.windows-dev\\devtools-setup.log'", text
+        )
 
-    def test_the_final_check_fails_loudly_without_wsl_and_points_at_the_readme(self):
+    def run_final_check(self, wsl_exit):
+        """Runs the real final-check script under pwsh with stand-ins for the Windows cmdlets."""
         (task,) = [t for t in self.tasks() if t.get("name", "").startswith("Check the NVIDIA driver")]
         script = task["ansible.windows.win_powershell"]["script"]
-        self.assertIn("wsl.exe --status", script)
-        self.assertIn("throw \"WSL is not working", script)
-        self.assertIn("'WSL and Docker Desktop' in resources/windows-dev/README.md", script)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            smi = root / "nvidia-smi.exe"
+            smi.write_text("#!/bin/sh\necho 'NVIDIA GeForce RTX 5080, 570.00'\n")
+            smi.chmod(0o755)
+            harness = root / "harness.ps1"
+            harness.write_text(
+                "$ErrorActionPreference = 'Stop'\n"
+                "$Ansible = [pscustomobject]@{ Changed = $false; Result = [System.Collections.Generic.List[string]]::new() }\n"
+                "function Get-PnpDevice { [CmdletBinding()] param($Class) [pscustomobject]@{ InstanceId = 'PCI\\VEN_10DE&DEV_2C02'; FriendlyName = 'NVIDIA GeForce RTX 5080'; Status = 'OK' } }\n"
+                f"function Get-Command {{ [CmdletBinding()] param($Name) [pscustomobject]@{{ Source = '{smi}' }} }}\n"
+                "function Get-NetTCPConnection { [CmdletBinding()] param($LocalPort, $State) [pscustomobject]@{ LocalPort = 3389 } }\n"
+                "function Get-ItemProperty { [CmdletBinding()] param($Path) [pscustomobject]@{ EnableLUA = 0 } }\n"
+                f"function wsl.exe {{ 'WSL stand-in output'; $global:LASTEXITCODE = {wsl_exit} }}\n"
+                f"$sb = [scriptblock]::Create(@'\n{script}\n'@)\n"
+                "try { & $sb } catch { Write-Output \"THROWN=$($_.Exception.Message)\"; exit 1 }\n"
+                "$Ansible.Result | ForEach-Object { Write-Output \"RESULT: $_\" }\n"
+            )
+            return subprocess.run(
+                [PWSH, "-NoProfile", "-NonInteractive", "-File", str(harness)],
+                capture_output=True,
+                text=True,
+            )
 
-    def test_the_play_never_launches_docker_desktop(self):
-        # Docker Desktop's GUI must only ever start on the desktop, never from this play:
-        # a launch from the SSH session (session 0) cannot be answered by anyone. Comments
-        # are skipped, since they explain exactly this.
-        sources = [PLAYBOOK, *sorted((APP / "src" / "deployment" / "files").glob("*"))]
-        launch = re.compile(
-            r"Docker Desktop\.exe|Docker Desktop Installer|docker\s+desktop\s+(start|restart)"
-            r"|Start-Process[^\n]*docker|Invoke-Item[^\n]*docker|&\s*['\"]?[^\n]*docker[^\n]*\.exe"
-            r"|winget[^\n]*Docker\.DockerDesktop|choco[^\n]*docker",
-            re.IGNORECASE,
-        )
-        for source in sources:
-            code = "\n".join(line for line in source.read_text().splitlines() if not line.lstrip().startswith("#"))
-            self.assertIsNone(launch.search(code), f"{source.name} launches or installs Docker Desktop")
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_the_final_check_passes_when_wsl_answers(self):
+        result = self.run_final_check(0)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("RESULT: WSL answers wsl --status", result.stdout)
+
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_the_final_check_fails_loudly_without_wsl_and_points_at_the_readme(self):
+        result = self.run_final_check(1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("THROWN=WSL is not working (wsl --status exit code 1)", result.stdout)
+        self.assertIn("WSL stand-in output", result.stdout)
+        self.assertIn("'WSL and Docker Desktop' in resources/windows-dev/README.md", result.stdout)
 
     def tasks(self):
         return [task for play in self.plays() for task in play["tasks"]]

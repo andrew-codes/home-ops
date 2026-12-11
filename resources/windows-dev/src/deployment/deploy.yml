@@ -450,7 +450,7 @@
     - name: Say how to follow the devtools setup
       ansible.builtin.debug:
         msg:
-          - "The devtools setup runs next and takes about 15 to 20 minutes on a fresh guest (the play allows up to {{ windows_devtools_timeout // 60 }} minutes). This play prints nothing until it ends."
+          - "The devtools setup runs next and takes about 15 minutes on a fresh VM (measured at about 13); the play allows up to {{ windows_devtools_timeout // 60 }} minutes. This play prints nothing until it ends."
           - "Follow it from another terminal (the log appears a few seconds after the step starts):"
           - "ssh {{ ansible_user }}@{{ inventory_hostname }} 'Get-Content -Wait $env:USERPROFILE\\.windows-dev\\devtools-setup.log'"
 
