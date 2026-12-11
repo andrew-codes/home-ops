@@ -1,0 +1,203 @@
+#!/usr/bin/env bash
+# Tests for the volume migration scripts. Nothing here touches a cluster:
+# kubectl is a stub, and every phase that changes something runs with --dry-run.
+#
+#   infrastructure/base/truenas-csi/migration/tests/migration.test.sh
+#
+# Needs bash, awk and yq. Prints PASS or FAIL per case, exits 1 on any FAIL.
+set -uo pipefail
+TESTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MIG="$(cd "$TESTS/.." && pwd)"
+export REPO_ROOT="${REPO_ROOT:-$(cd "$MIG/../../../.." && pwd)}"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+bad=0
+t() { # description command...
+  local d="$1"
+  shift
+  if "$@" >"$WORK/out" 2>&1; then echo "PASS: $d"; else
+    echo "FAIL: $d"
+    sed 's/^/    /' "$WORK/out" | head -20
+    bad=1
+  fi
+}
+
+# A kubectl stub: answers the few reads the dry-run phases make, ignores the rest.
+cat >"$WORK/kubectl" <<'STUB'
+#!/usr/bin/env bash
+args="$*"
+case "$args" in
+  *"get pvc"*storageClassName*) echo "${STUB_CLASS:-nfs}" ;;
+  *"get pvc"*volumeName*) echo pvc-old ;;
+  *"get pvc"*"requests.storage"*) echo 5Gi ;;
+  *"get pvc"*accessModes*) echo ReadWriteMany ;;
+  *"get pv "*"nfs.server"*) echo 10.5.113.53 ;;
+  *"get pv "*"nfs.path"*) echo /volume1/k8s-data/old ;;
+  *"get pv "*"local.path"*) echo "${STUB_LOCAL:-}" ;;
+  *"get pv "*reclaim*) echo Retain ;;
+  *".spec.replicas"*) echo 1 ;;
+esac
+exit 0
+STUB
+chmod +x "$WORK/kubectl"
+export KUBECTL="$WORK/kubectl" MIGRATE_STATE_DIR="$WORK/state"
+
+# shellcheck source=../lib.sh
+. "$MIG/lib.sh"
+# shellcheck source=../volumes.sh
+. "$MIG/volumes.sh"
+
+eq() { [ "$1" = "$2" ] || {
+  echo "got '$1', want '$2'"
+  return 1
+}; }
+
+t "to_bytes 500Gi" eq "$(to_bytes 500Gi)" 536870912000
+t "to_bytes 10Gi" eq "$(to_bytes 10Gi)" 10737418240
+t "to_bytes rejects junk" bash -c ". '$MIG/lib.sh'; ! to_bytes 5Xi"
+
+cat >"$WORK/multi.yaml" <<'YAML'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mqtt-config
+data:
+  a: b
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: first
+  labels:
+    x: y
+spec:
+  resources:
+    requests:
+      storage: 5Gi
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: truenas-iscsi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: second
+spec:
+  resources:
+    requests:
+      storage: 1Gi
+  accessModes:
+    - ReadWriteMany
+  storageClassName: nfs
+YAML
+doc="$(pvc_doc "$WORK/multi.yaml" second)"
+t "pvc_doc picks the right document" eq "$(doc_field "$doc" storageClassName)" nfs
+t "pvc_doc size" eq "$(doc_field "$doc" storage)" 1Gi
+t "doc_access_mode" eq "$(doc_access_mode "$doc")" ReadWriteMany
+t "pvc_doc ignores a ConfigMap" eq "$(pvc_doc "$WORK/multi.yaml" mqtt-config)" ""
+
+# The table matches the repo.
+for u in "${VOLUME_ORDER[@]}"; do
+  load_volume "$u" || {
+    t "unit $u loads" false
+    continue
+  }
+  if [ -n "$V_MANIFEST" ]; then
+    t "$u: manifest exists" test -f "$REPO_ROOT/$V_MANIFEST"
+    for p in $V_PVCS; do
+      t "$u: manifest has PVC $p" test -n "$(pvc_doc "$REPO_ROOT/$V_MANIFEST" "$p")"
+    done
+  fi
+  t "$u: Flux Kustomization $V_KUSTOMIZATION is in apps.yaml" grep -qx "  name: $V_KUSTOMIZATION" "$REPO_ROOT/clusters/production/apps.yaml"
+  if [ -n "$V_GITCHECK" ]; then t "$u: git check file exists" test -f "$REPO_ROOT/$V_GITCHECK"; fi
+done
+t "home-assistant-config is not a unit" bash -c "! printf '%s\n' ${VOLUME_ORDER[*]} | grep -qx home-assistant-config"
+
+# The Velero units carry the label in the repo (labels land with each move, so
+# only check the ones whose manifest already says truenas-iscsi).
+for u in "${VOLUME_ORDER[@]}"; do
+  load_volume "$u"
+  [ "$V_VELERO" = yes ] || continue
+  for p in $V_PVCS; do
+    d="$(pvc_doc "$REPO_ROOT/$V_MANIFEST" "$p")"
+    if [ "$(doc_field "$d" storageClassName)" = truenas-iscsi ]; then
+      t "$u: migrated PVC $p has the Velero label" bash -c "printf '%s' '$d' | grep -q 'backup.smith-simms.family/offsite: \"true\"'"
+    fi
+  done
+done
+
+# --- dry runs ----------------------------------------------------------------
+
+run() { "$MIG/migrate-volume.sh" "$@" --dry-run --yes; }
+
+mkdir -p "$WORK/state/remodel-gallery-captures"
+cat >"$WORK/state/remodel-gallery-captures/remodel-gallery-captures.env" <<'ENV'
+OLD_PV='pvc-old'
+SRC_KIND='nfs'
+SRC_NFS_SERVER='10.5.113.53'
+SRC_NFS_PATH='/volume1/k8s-data-production/old'
+OLD_CLASS='nfs'
+OLD_SIZE='100Gi'
+OLD_MODE='ReadWriteMany'
+ENV
+
+run remodel-gallery-captures quiesce >"$WORK/quiesce.out" 2>&1
+t "quiesce suspends the Kustomization" grep -q 'patch kustomization remodel-gallery.*"suspend":true' "$WORK/quiesce.out"
+t "quiesce scales to 0" grep -q 'scale deployment/remodel-gallery --replicas=0' "$WORK/quiesce.out"
+
+run remodel-gallery-captures swap >"$WORK/swap.out" 2>&1
+t "swap deletes the old PVC" grep -q 'delete pvc remodel-gallery-captures' "$WORK/swap.out"
+t "swap never deletes a PV" bash -c "! grep -E 'delete (pv|persistentvolume) ' '$WORK/swap.out'"
+t "swap applies the PVC document of the manifest" bash -c "grep -q 'kind: PersistentVolumeClaim' '$WORK/swap.out' && grep -q 'name: remodel-gallery-captures' '$WORK/swap.out'"
+
+mkdir -p "$WORK/state/grafana"
+cp "$WORK/state/remodel-gallery-captures/remodel-gallery-captures.env" "$WORK/state/grafana/grafana.env"
+run grafana swap >"$WORK/grafswap.out" 2>&1
+t "grafana PVC is generated as truenas-iscsi RWO with Helm ownership" bash -c "grep -q 'storageClassName: truenas-iscsi' '$WORK/grafswap.out' && grep -q 'ReadWriteOnce' '$WORK/grafswap.out' && grep -q 'managed-by: Helm' '$WORK/grafswap.out'"
+
+run remodel-gallery-captures copy >"$WORK/copy.out" 2>&1
+awk '/<<EOF/{f=1;next} /^EOF$/{f=0} f' "$WORK/copy.out" >"$WORK/copy.yaml"
+t "copy Job is valid YAML" yq '.' "$WORK/copy.yaml"
+t "copy Job runs rsync add-only with numeric ids" bash -c "yq '.spec.template.spec.containers[0].args[0]' '$WORK/copy.yaml' | grep -q -- '--numeric-ids' && ! yq '.spec.template.spec.containers[0].args[0]' '$WORK/copy.yaml' | grep -q -- '--delete'"
+t "copy Job excludes lost+found" bash -c "yq '.spec.template.spec.containers[0].args[0]' '$WORK/copy.yaml' | grep -q 'exclude=/lost+found'"
+t "copy Job mounts the old NFS export read-only" eq "$(yq '.spec.template.spec.volumes[0].nfs.readOnly' "$WORK/copy.yaml")" true
+t "copy Job runs as root" eq "$(yq '.spec.template.spec.containers[0].securityContext.runAsUser' "$WORK/copy.yaml")" 0
+t "copy Job mounts the new PVC" eq "$(yq -r '.spec.template.spec.volumes[1].persistentVolumeClaim.claimName' "$WORK/copy.yaml")" remodel-gallery-captures
+
+run remodel-gallery-captures verify >"$WORK/verify.out" 2>&1
+awk '/<<EOF/{f=1;next} /^EOF$/{f=0} f' "$WORK/verify.out" >"$WORK/verify.yaml"
+t "verify Job is valid YAML" yq '.' "$WORK/verify.yaml"
+t "verify Job mounts both sides read-only" eq "$(yq '[.spec.template.spec.containers[0].volumeMounts[].readOnly] | all' "$WORK/verify.yaml")" true
+
+# A volume that backs a local PV: the copy Job uses the host path and the node.
+mkdir -p "$WORK/state/home-assistant-postgres"
+cat >"$WORK/state/home-assistant-postgres/data-home-assistant-postgres-0.env" <<'ENV'
+OLD_PV='home-assistant-postgres-pv'
+SRC_KIND='local'
+SRC_NFS_SERVER=''
+SRC_NFS_PATH=''
+SRC_HOSTPATH='/mnt/data/home-assistant-postgres'
+OLD_CLASS='local-home-assistant-postgres'
+OLD_SIZE='20Gi'
+OLD_MODE='ReadWriteOnce'
+ENV
+run home-assistant-postgres copy >"$WORK/pgcopy.out" 2>&1
+awk '/<<EOF/{f=1;next} /^EOF$/{f=0} f' "$WORK/pgcopy.out" >"$WORK/pgcopy.yaml"
+t "postgres copy Job is valid YAML" yq '.' "$WORK/pgcopy.yaml"
+t "postgres copy Job reads the host path" eq "$(yq -r '.spec.template.spec.volumes[0].hostPath.path' "$WORK/pgcopy.yaml")" /mnt/data/home-assistant-postgres
+t "postgres copy Job is pinned to the node" eq "$(yq -r '.spec.template.spec.nodeSelector."kubernetes.io/hostname"' "$WORK/pgcopy.yaml")" k8s-main
+run home-assistant-postgres swap >"$WORK/pgswap.out" 2>&1
+t "postgres swap orphan-deletes the StatefulSet" grep -q 'delete statefulset home-assistant-postgres --cascade=orphan' "$WORK/pgswap.out"
+t "postgres swap keeps the old PV object" bash -c "! grep -E 'delete (pv|persistentvolume) ' '$WORK/pgswap.out'"
+
+run homebox-data rollback >"$WORK/rollback.out" 2>&1
+t "rollback clears the claimRef instead of deleting a PV" bash -c "grep -q 'remove.*claimRef' '$WORK/rollback.out' && ! grep -E 'delete (pv|persistentvolume) ' '$WORK/rollback.out'"
+
+t "every script passes bash -n" bash -c "for f in '$MIG'/*.sh '$TESTS'/*.sh; do bash -n \"\$f\" || exit 1; done"
+t "unknown unit is refused" bash -c "! '$MIG/migrate-volume.sh' nope preflight"
+
+echo
+if [ "$bad" = 0 ]; then echo "PASS: migration tests"; else
+  echo "FAIL: migration tests"
+  exit 1
+fi

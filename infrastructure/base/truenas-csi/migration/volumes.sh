@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2034,SC2015,SC2155
+# The volume table: what each migration unit is made of. Sourced, never run.
+#
+# A unit is one PVC, or the PVCs that one workload mounts together
+# (couch-colors). load_volume NAME sets these variables:
+#
+#   V_PVCS          PVC names in the unit
+#   V_MANIFEST      repo file holding the PVC manifests (empty when generated)
+#   V_GENERATED     "grafana" or "postgres" when the script builds the PVC
+#   V_KUSTOMIZATION Flux Kustomization to suspend while the volume moves
+#   V_EXTRA_KS      more Kustomizations to suspend (the Home Assistant one)
+#   V_HELMRELEASE   HelmRelease to suspend (grafana)
+#   V_SCALE         workloads to scale to 0 (kind/name), in this order
+#   V_PAUSE         operator custom resource to pause (VMSingle, VLSingle)
+#   V_STS           StatefulSet whose volumeClaimTemplate changes (postgres)
+#   V_STOP_FIRST    workloads that must stop before V_SCALE (Home Assistant)
+#   V_VERIFY        full (every file checksummed) or sample
+#   V_VELERO        yes when the PVC is in the Velero offsite scope
+#   V_GITCHECK      repo file that must say truenas-iscsi on main before cutover
+#   V_TARGET_SIZE   size when V_GENERATED (else read from the manifest)
+
+VOLUME_ORDER=(
+  remodel-gallery-captures
+  grafana
+  asset-catalog-data
+  ps5-config
+  couch-colors
+  homebox-data
+  golinks-data
+  victoria-logs-data
+  victoria-metrics-data
+  home-assistant-app-daemon-config
+  mqtt-data
+  zwave
+  home-assistant-postgres
+)
+
+load_volume() {
+  V_PVCS="" V_MANIFEST="" V_GENERATED="" V_KUSTOMIZATION="" V_EXTRA_KS="" V_HELMRELEASE=""
+  V_SCALE="" V_PAUSE="" V_STS="" V_STOP_FIRST="" V_VERIFY="sample" V_VELERO="no" V_GITCHECK="" V_TARGET_SIZE=""
+  case "$1" in
+    remodel-gallery-captures)
+      V_PVCS="remodel-gallery-captures"
+      V_MANIFEST="deployments/production/remodel-gallery/volumes.yaml"
+      V_KUSTOMIZATION="remodel-gallery"
+      V_SCALE="deployment/remodel-gallery"
+      ;;
+    grafana)
+      V_PVCS="grafana"
+      V_GENERATED="grafana"
+      V_TARGET_SIZE="1Gi"
+      V_KUSTOMIZATION="grafana"
+      V_HELMRELEASE="grafana"
+      V_SCALE="deployment/grafana"
+      V_VERIFY="full"
+      V_GITCHECK="deployments/base/grafana/helm-release.yaml"
+      ;;
+    asset-catalog-data)
+      V_PVCS="asset-catalog-data"
+      V_MANIFEST="deployments/production/asset-catalog/volumes.yaml"
+      V_KUSTOMIZATION="asset-catalog"
+      V_SCALE="deployment/asset-catalog"
+      ;;
+    ps5-config)
+      V_PVCS="ps5-config"
+      V_MANIFEST="deployments/base/ps5/volumes.yaml"
+      V_KUSTOMIZATION="ps5"
+      V_SCALE="deployment/ps5"
+      V_VERIFY="full"
+      V_VELERO="yes"
+      ;;
+    couch-colors)
+      V_PVCS="couch-colors-data couch-colors-votes"
+      V_MANIFEST="deployments/production/couch-colors/volumes.yaml"
+      V_KUSTOMIZATION="couch-colors"
+      V_SCALE="deployment/couch-colors"
+      V_VELERO="yes"
+      ;;
+    homebox-data)
+      V_PVCS="homebox-data"
+      V_MANIFEST="deployments/production/homebox/volumes.yaml"
+      V_KUSTOMIZATION="homebox"
+      V_SCALE="deployment/homebox"
+      V_VELERO="yes"
+      ;;
+    golinks-data)
+      V_PVCS="golinks-data"
+      V_MANIFEST="deployments/production/golinks/volumes.yaml"
+      V_KUSTOMIZATION="golinks"
+      V_SCALE="deployment/golinks"
+      V_VELERO="yes"
+      ;;
+    victoria-logs-data)
+      V_PVCS="victoria-logs-data"
+      V_MANIFEST="deployments/base/logs/volumes.yaml"
+      V_KUSTOMIZATION="logs"
+      V_PAUSE="vlsingle.operator.victoriametrics.com/vlsingle"
+      V_SCALE="deployment/vlsingle-vlsingle"
+      ;;
+    victoria-metrics-data)
+      V_PVCS="victoria-metrics-data"
+      V_MANIFEST="deployments/base/metrics/volumes.yaml"
+      V_KUSTOMIZATION="metrics"
+      V_PAUSE="vmsingle.operator.victoriametrics.com/vmsingle"
+      V_SCALE="deployment/vmsingle-vmsingle"
+      ;;
+    home-assistant-app-daemon-config)
+      V_PVCS="home-assistant-app-daemon-config"
+      V_MANIFEST="deployments/base/home-assistant/volumes.yaml"
+      V_KUSTOMIZATION="home-assistant"
+      V_SCALE="deployment/home-assistant-app-daemon"
+      V_VERIFY="full"
+      V_VELERO="yes"
+      ;;
+    mqtt-data)
+      V_PVCS="mqtt-data"
+      V_MANIFEST="deployments/base/mqtt/volumes.yaml"
+      V_KUSTOMIZATION="mqtt"
+      V_SCALE="deployment/mqtt"
+      V_VERIFY="full"
+      V_VELERO="yes"
+      ;;
+    zwave)
+      V_PVCS="zwave"
+      V_MANIFEST="deployments/base/zwavejs/volumes.yaml"
+      V_KUSTOMIZATION="zwavejs"
+      V_SCALE="deployment/zwavejs"
+      V_VERIFY="full"
+      V_VELERO="yes"
+      ;;
+    home-assistant-postgres)
+      V_PVCS="data-home-assistant-postgres-0"
+      V_GENERATED="postgres"
+      V_TARGET_SIZE="20Gi"
+      V_KUSTOMIZATION="home-assistant-db"
+      V_EXTRA_KS="home-assistant"
+      V_STOP_FIRST="deployment/home-assistant"
+      V_SCALE="statefulset/home-assistant-postgres"
+      V_STS="home-assistant-postgres"
+      V_VERIFY="full"
+      V_GITCHECK="deployments/base/home-assistant-db/statefulset.yaml"
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+# Where the "keep" decisions live: PVCs that are NOT moved on purpose.
+STAYS_ON_NFS="home-assistant-config"
