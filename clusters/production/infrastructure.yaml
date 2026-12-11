@@ -9,8 +9,8 @@ spec:
   retryInterval: 1m
   timeout: 5m
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./infrastructure/production/nfs
   prune: true
   wait: true
@@ -25,8 +25,8 @@ spec:
   retryInterval: 1m
   timeout: 5m
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./infrastructure/production/sealed-secrets
   prune: true
   wait: true
@@ -44,8 +44,8 @@ spec:
     - name: sealed-secrets
     - name: secrets
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./infrastructure/production/cloudflared
   prune: true
   wait: true
@@ -62,8 +62,8 @@ spec:
   dependsOn:
     - name: sealed-secrets
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./infrastructure/production/secrets
   prune: true
   wait: true
@@ -78,8 +78,8 @@ spec:
   retryInterval: 1m
   timeout: 10m
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./infrastructure/production/cert-manager
   prune: true
   wait: true
@@ -106,8 +106,8 @@ spec:
     - name: cert-manager
     - name: sealed-secrets
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./infrastructure/production/cert-manager-issuers
   prune: true
   wait: false
@@ -128,8 +128,8 @@ spec:
     - name: cert-manager-issuers
     - name: tailscale-operator
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./infrastructure/production/gateway
   prune: true
   wait: true
@@ -146,8 +146,8 @@ spec:
   dependsOn:
     - name: cert-manager
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./infrastructure/production/traffic-manager
   prune: true
   wait: true
@@ -168,8 +168,8 @@ spec:
   dependsOn:
     - name: sealed-secrets
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./infrastructure/production/tailscale-operator
   prune: true
   wait: true
@@ -184,8 +184,8 @@ spec:
   retryInterval: 1m
   timeout: 10m
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./infrastructure/production/vm-operator
   prune: true
   wait: true
@@ -205,8 +205,8 @@ spec:
   retryInterval: 1m
   timeout: 5m
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./infrastructure/production/firstmate-readonly
   prune: true
   wait: true
@@ -225,8 +225,8 @@ spec:
   retryInterval: 1m
   timeout: 5m
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./infrastructure/production/snapshot-controller
   prune: true
   wait: true
@@ -250,8 +250,8 @@ spec:
     - name: sealed-secrets
     - name: snapshot-controller
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./infrastructure/production/truenas-csi
   prune: true
   wait: true
@@ -276,8 +276,8 @@ spec:
     - name: snapshot-controller
     - name: truenas-csi
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./infrastructure/production/velero
   prune: true
   wait: true

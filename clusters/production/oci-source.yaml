@@ -1,0 +1,18 @@
+# The source for every app and infrastructure Kustomization in this directory: the
+# CI-published artifact from .github/workflows/flux-artifact.yml, about 3 MB instead
+# of a ~120 MB git clone. The package is public, so there is no secretRef.
+#
+# GitRepository `default` (clusters/production/default/gotk-sync.yaml) stays as the
+# source of Flux's own `default` Kustomization, so a bad artifact can never lock the
+# cluster out: that Kustomization still reads this directory from git and a revert of
+# the sourceRef lands even if the artifact is broken. It is also the rollback target.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: default-oci
+  namespace: default
+spec:
+  interval: 1m
+  url: oci://ghcr.io/andrew-codes/home-ops-flux
+  ref:
+    tag: latest
