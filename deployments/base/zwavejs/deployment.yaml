@@ -4,6 +4,8 @@ metadata:
   name: zwavejs
   namespace: default
 spec:
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: zwavejs
