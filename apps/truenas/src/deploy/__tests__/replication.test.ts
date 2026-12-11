@@ -14,11 +14,7 @@ afterAll(() => {
 type Task = Record<string, unknown>
 type Result = { status: number | null; output: string; calls: string[] }
 
-const DRIVER = "auto-%Y-%m-%d_%H-%M"
-const PARENT: Record<string, string> = {
-  "fast/k8s": "k8s-%Y-%m-%d_%H-%M",
-  "fast/nfs": "nfs-%Y-%m-%d_%H-%M",
-}
+const SCHEMA = "auto-%Y-%m-%d_%H-%M"
 
 const task = (source: string, target: string, over: Task = {}): Task => ({
   id: 7,
@@ -26,7 +22,7 @@ const task = (source: string, target: string, over: Task = {}): Task => ({
   direction: "PUSH",
   source_datasets: [source],
   target_dataset: target,
-  also_include_naming_schema: [PARENT[source], DRIVER],
+  also_include_naming_schema: [SCHEMA],
   ...over,
 })
 
@@ -49,7 +45,6 @@ type Dataset = {
 const runPlay = (
   live: Task[],
   datasets: (string | Dataset)[] = ALL,
-  snapshotTasks: Task[] = [],
 ): Result => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "truenas-replication-"))
   tmpDirs.push(dir)
@@ -58,8 +53,6 @@ const runPlay = (
   const log = path.join(dir, "calls.log")
   const liveFile = path.join(dir, "live.json")
   fs.writeFileSync(liveFile, JSON.stringify(live))
-  const snapFile = path.join(dir, "snap.json")
-  fs.writeFileSync(snapFile, JSON.stringify(snapshotTasks))
   const datasetFile = path.join(dir, "datasets.json")
   fs.writeFileSync(
     datasetFile,
@@ -80,8 +73,7 @@ echo "$*" >> '${log}'
 case "$1" in
   replication.query) cat '${liveFile}' ;;
   pool.dataset.query) cat '${datasetFile}' ;;
-  pool.snapshottask.query) cat '${snapFile}' ;;
-  replication.create|pool.snapshottask.create) echo '{}' ;;
+  replication.create) echo '{}' ;;
   *) echo "unexpected midclt call: $*" >&2; exit 1 ;;
 esac
 `,
@@ -125,11 +117,6 @@ const creates = (calls: string[]): Record<string, any>[] =>
     .filter((call) => call.startsWith("replication.create"))
     .map((call) => JSON.parse(call.slice(call.indexOf("{"))))
 
-const snapCreates = (calls: string[]): Record<string, any>[] =>
-  calls
-    .filter((call) => call.startsWith("pool.snapshottask.create"))
-    .map((call) => JSON.parse(call.slice(call.indexOf("{"))))
-
 describe("replication tasks", () => {
   it("creates both recursive replications on a host that has none", () => {
     const result = runPlay([])
@@ -144,106 +131,21 @@ describe("replication tasks", () => {
       direction: "PUSH",
       transport: "LOCAL",
       recursive: true,
-      also_include_naming_schema: [PARENT["fast/k8s"], DRIVER],
+      also_include_naming_schema: [SCHEMA],
       encryption: true,
       encryption_inherit: true,
       auto: true,
       retention_policy: "SOURCE",
       schedule: { minute: "0", hour: "3" },
     })
-    expect(made[1].also_include_naming_schema).toEqual([PARENT["fast/nfs"], DRIVER])
     expect(result.output).toContain("fast/nfs to tank/replicas/fast-nfs: created")
-  })
-
-  it("creates a recursive hourly snapshot task per parent, with a schema distinct from the driver's", () => {
-    const result = runPlay([])
-
-    expect(result.status).toBe(0)
-    const made = snapCreates(result.calls)
-    expect(made).toEqual([
-      expect.objectContaining({
-        dataset: "fast/k8s",
-        naming_schema: PARENT["fast/k8s"],
-        recursive: true,
-        lifetime_value: 2,
-        lifetime_unit: "WEEK",
-        schedule: expect.objectContaining({ minute: "0", hour: "*" }),
-      }),
-      expect.objectContaining({
-        dataset: "fast/nfs",
-        naming_schema: PARENT["fast/nfs"],
-        recursive: true,
-      }),
-    ])
-    made.forEach((m) => expect(m.naming_schema).not.toBe(DRIVER))
-    // the snapshot tasks come before the replications that carry them
-    const first = (prefix: string) =>
-      result.calls.findIndex((c) => c.startsWith(prefix))
-    expect(first("pool.snapshottask.create")).toBeLessThan(
-      first("replication.create"),
-    )
-  })
-
-  it("adopts existing parent snapshot tasks and leaves the driver's per-volume tasks alone", () => {
-    const result = runPlay(
-      [],
-      ALL,
-      [
-        { id: 1, dataset: "fast/k8s", naming_schema: PARENT["fast/k8s"] },
-        { id: 2, dataset: "fast/nfs", naming_schema: PARENT["fast/nfs"] },
-        { id: 3, dataset: "fast/k8s/pvc-abc", naming_schema: DRIVER },
-        // same dataset, driver schema: does not count as the parent task
-        { id: 4, dataset: "fast/nfs", naming_schema: DRIVER },
-      ],
-    )
-
-    expect(result.status).toBe(0)
-    expect(snapCreates(result.calls)).toEqual([])
-    expect(result.output).toContain("exists, unchanged")
-  })
-
-  it("creates only the missing parent snapshot task", () => {
-    const result = runPlay([], ALL, [
-      { id: 1, dataset: "fast/k8s", naming_schema: PARENT["fast/k8s"] },
-    ])
-
-    expect(snapCreates(result.calls).map((c) => c.dataset)).toEqual(["fast/nfs"])
-  })
-
-  it("does not create a snapshot task for a missing parent dataset", () => {
-    const result = runPlay(
-      [],
-      ["fast/k8s", "tank/replicas/fast-k8s", "tank/replicas/fast-nfs"],
-    )
-
-    expect(snapCreates(result.calls).map((c) => c.dataset)).toEqual(["fast/k8s"])
-    expect(result.output).toContain("fast/nfs does not exist")
-  })
-
-  it("does not adopt a task that carries only one of the two schemas", () => {
-    const result = runPlay([
-      task("fast/k8s", "tank/replicas/fast-k8s", {
-        also_include_naming_schema: [DRIVER],
-      }),
-    ])
-
-    expect(result.status).not.toBe(0)
-    expect(creates(result.calls).map((c) => c.target_dataset)).toEqual([
-      "tank/replicas/fast-nfs",
-    ])
   })
 
   it("adopts an equivalent task by source, target and schema, whatever its name", () => {
     const result = runPlay([
       task("fast/k8s", "tank/replicas/fast-k8s", { id: 3 }),
       task("fast/nfs", "tank/replicas/fast-nfs", { id: 4, name: "other" }),
-    ],
-      ALL,
-      [
-        { id: 1, dataset: "fast/k8s", naming_schema: PARENT["fast/k8s"] },
-        { id: 2, dataset: "fast/nfs", naming_schema: PARENT["fast/nfs"] },
-      ],
-    )
+    ])
 
     expect(result.status).toBe(0)
     expect(creates(result.calls)).toEqual([])
