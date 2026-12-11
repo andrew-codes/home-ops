@@ -354,5 +354,52 @@ class WaitNvidiaAppInstallTests(unittest.TestCase):
         self.assertIn("RESULT=1.2.3", out)
 
 
+@unittest.skipUnless(PWSH, "pwsh is not installed")
+class SelectNvidiaAppEntryTests(unittest.TestCase):
+    """The Uninstall entries below are the real ones from the live guest."""
+
+    GUID = "{B2FE1952-0186-46C3-BAEC-A80AA35AC5B8}"
+    ENTRIES = [
+        ("_Display.NvApp", "NVIDIA App 11.0.9.585"),
+        ("_Display.NvApp.NvBackend", "NVIDIA Backend 11.0.9.585"),
+        ("_Display.NvApp.NvCPL", "NVIDIA App driver settings"),
+        ("_Display.NvApp.MessageBus", "NVIDIA App MessageBus"),
+        ("_installer", "NVIDIA Install Application"),
+        ("_Display.Driver", "NVIDIA Graphics Driver 621.47"),
+    ]
+
+    def select(self, entries, exe=True):
+        with tempfile.TemporaryDirectory() as tmp:
+            app_exe = pathlib.Path(tmp) / "NVIDIA App.exe"
+            if exe:
+                app_exe.write_text("")
+            objs = ";".join(
+                f"[pscustomobject]@{{ PSChildName = '{self.GUID}{k}'; DisplayName = '{n}'; DisplayVersion = '11.0.9.585' }}"
+                for k, n in entries
+            )
+            script = (
+                f". '{NVIDIA_APP_PS1}'\n"
+                f"$r = @({objs}) | Select-NvidiaAppEntry -AppExe '{app_exe}'\n"
+                "Write-Output \"NAME=$($r.DisplayName)\"\n"
+            )
+            return subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, text=True).stdout
+
+    def test_matches_the_real_entry_by_its_key_and_display_name(self):
+        self.assertIn("NAME=NVIDIA App 11.0.9.585", self.select(self.ENTRIES))
+
+    def test_ignores_child_entries(self):
+        self.assertIn("NAME=\n", self.select(self.ENTRIES[1:]))
+
+    def test_matches_case_insensitively(self):
+        out = self.select([("_display.nvapp", "nvidia app 11.0.9.585")])
+        self.assertIn("NAME=nvidia app 11.0.9.585", out)
+
+    def test_not_installed_without_the_app_executable(self):
+        self.assertIn("NAME=\n", self.select(self.ENTRIES, exe=False))
+
+    def test_old_lowercase_display_name_alone_does_not_match(self):
+        self.assertIn("NAME=\n", self.select([("_Display.NvApp", "NVIDIA app")]))
+
+
 if __name__ == "__main__":
     unittest.main()
