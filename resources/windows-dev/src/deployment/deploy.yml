@@ -167,6 +167,8 @@
       ansible.windows.win_powershell:
         script: |
           param($PageUrl)
+          {{ lookup('ansible.builtin.file', 'files/nvidia-app.ps1') | indent(10) }}
+
           $Ansible.Changed = $false
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
@@ -187,33 +189,18 @@
             Remove-Item $file -Force
             throw "The downloaded NVIDIA app installer is not validly signed by NVIDIA (status $($sig.Status))."
           }
-          # The installer finishes the install but its own process then lingers (it was seen
-          # waiting 8+ minutes after the app and its services were in place), so waiting on
-          # it would hang the play. Start it without waiting and decide by the installed state.
+          # The installer's own process can linger long after the app is in place, so the
+          # install counts as done only when the installer has exited (up to 20 minutes), the
+          # Add/Remove Programs entry exists and the app executable is there. The installer is
+          # never killed; see files/nvidia-app.ps1.
           # -s -noreboot are the switches NVIDIA's installer framework takes (NVIDIA publishes
           # no switch list for the app installer); they were confirmed on the live guest.
           $p = Start-Process -FilePath $file -ArgumentList '-s', '-noreboot' -PassThru
-          $deadline = (Get-Date).AddMinutes(20)
-          $installed = $null
-          while ((Get-Date) -lt $deadline) {
-            $installed = Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq 'NVIDIA app' } | Select-Object -First 1
-            if ($installed -or $p.HasExited) { break }
-            Start-Sleep -Seconds 10
+          $appExe = Join-Path $env:ProgramFiles 'NVIDIA Corporation\NVIDIA App\nvidia-app.exe'
+          $installed = Wait-NvidiaAppInstall -Installer $p -AppExe $appExe -Deadline (Get-Date).AddMinutes(20) -GetInstalled {
+            Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq 'NVIDIA app' } | Select-Object -First 1
           }
-          if ($installed -and -not $p.HasExited) {
-            # Installed: give the installer a short grace period to exit on its own.
-            $null = $p.WaitForExit(120000)
-          }
-          # Stop what the installer left running (the installer itself is named nvidia-app, the
-          # first-run UI NVIDIA App), best effort, so the task returns and nothing blocks later tasks.
-          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-          Get-Process -Name 'nvidia-app', 'NVIDIA App' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-          Start-Sleep -Seconds 2
           Remove-Item $file -Force -ErrorAction SilentlyContinue
-          if (-not $installed) {
-            $installed = Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq 'NVIDIA app' } | Select-Object -First 1
-          }
-          if (-not $installed) { throw "The NVIDIA app is not installed after the installer ran (exit code $($p.ExitCode))." }
           $Ansible.Changed = $true
           $Ansible.Result = "Installed NVIDIA app $($installed.DisplayVersion) from $($m.Value)."
         parameters:

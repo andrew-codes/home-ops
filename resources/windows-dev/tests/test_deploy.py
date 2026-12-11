@@ -79,23 +79,6 @@ class DevtoolsTasksTests(unittest.TestCase):
         plays = json.loads(out[out.index("=>") + 2 :])["msg"]
         return [task for play in plays for task in play["tasks"]]
 
-    def test_nvidia_app_install_does_not_wait_on_the_installer_process(self):
-        # The installer process lingers after the app is installed, so the task must decide
-        # by the installed state, bound the wait, and stop what the installer left behind.
-        scripts = [
-            task["ansible.windows.win_powershell"]["script"]
-            for task in self.tasks()
-            if task.get("name") == "Install the NVIDIA app"
-        ]
-        self.assertEqual(len(scripts), 1)
-        script = scripts[0]
-        self.assertNotIn("-Wait", script)
-        self.assertIn("-PassThru", script)
-        self.assertIn("AddMinutes(20)", script)
-        self.assertIn("Stop-Process", script)
-        self.assertIn("'-s', '-noreboot'", script)
-        self.assertLess(script.index("return"), script.index("Invoke-WebRequest -Uri $m.Value"))
-
     def test_rdp_requires_network_level_authentication(self):
         regedit = "ansible.windows.win_regedit"
         settings = [
@@ -197,6 +180,65 @@ class InstallWingetPackageTests(unittest.TestCase):
         self.assertIn("THROWN=winget install Git.Git failed (exit code 3)", out)
         self.assertNotIn("RESULT=", out)
         self.assertEqual(len(self.installs(calls)), 1)
+
+
+NVIDIA_APP_PS1 = APP / "src" / "deployment" / "files" / "nvidia-app.ps1"
+
+
+@unittest.skipUnless(PWSH, "pwsh is not installed")
+class WaitNvidiaAppInstallTests(unittest.TestCase):
+    """Runs files/nvidia-app.ps1 under pwsh with a real `sleep` process as the installer."""
+
+    def run_wait(self, installer_seconds, entry=True, exe=True, ui=False, deadline_seconds=30):
+        with tempfile.TemporaryDirectory() as tmp:
+            app_exe = pathlib.Path(tmp) / "nvidia-app"
+            if exe:
+                shutil.copy(shutil.which("sleep"), app_exe)
+                app_exe.chmod(0o755)
+            script = (
+                f". '{NVIDIA_APP_PS1}'\n"
+                "$ErrorActionPreference = 'Stop'\n"
+                f"$p = Start-Process -FilePath '{shutil.which('sleep')}' -ArgumentList '{installer_seconds}' -PassThru\n"
+                + (f"$ui = Start-Process -FilePath '{app_exe}' -ArgumentList '60' -PassThru\n" if ui else "$ui = $null\n")
+                + "try {\n"
+                f"  $r = Wait-NvidiaAppInstall -Installer $p -AppExe '{app_exe}' -PollSeconds 1 "
+                f"-Deadline (Get-Date).AddSeconds({deadline_seconds}) "
+                f"-GetInstalled {{ if ({'$true' if entry else '$false'}) {{ [pscustomobject]@{{ DisplayVersion = '1.2.3' }} }} }}\n"
+                "  Write-Output \"RESULT=$($r.DisplayVersion)\"\n"
+                "} catch { Write-Output \"THROWN=$($_.Exception.Message)\" }\n"
+                "Start-Sleep -Milliseconds 500\n"
+                "$p.Refresh()\n"
+                "Write-Output \"INSTALLER_EXITED=$($p.HasExited)\"\n"
+                "if ($ui) { $ui.Refresh(); Write-Output \"UI_EXITED=$($ui.HasExited)\" }\n"
+                "Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue\n"
+                "if ($ui) { Stop-Process -Id $ui.Id -Force -ErrorAction SilentlyContinue }\n"
+            )
+            return subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, text=True).stdout
+
+    def test_returns_the_entry_once_the_installer_exited_and_the_app_is_in_place(self):
+        self.assertIn("RESULT=1.2.3", self.run_wait(1))
+
+    def test_fails_when_the_installer_is_still_running_at_the_limit_and_leaves_it_alone(self):
+        out = self.run_wait(60, deadline_seconds=2)
+        self.assertIn("THROWN=The NVIDIA app installer", out)
+        self.assertIn("still running at the time limit", out)
+        self.assertNotIn("RESULT=", out)
+        self.assertIn("INSTALLER_EXITED=False", out)
+
+    def test_fails_when_the_installer_exited_without_the_uninstall_entry(self):
+        out = self.run_wait(1, entry=False)
+        self.assertIn("not registered in Add/Remove Programs", out)
+        self.assertNotIn("RESULT=", out)
+
+    def test_fails_when_the_installer_exited_without_the_app_executable(self):
+        out = self.run_wait(1, exe=False)
+        self.assertIn("is missing", out)
+        self.assertNotIn("RESULT=", out)
+
+    def test_stops_the_app_ui_but_not_the_installer(self):
+        out = self.run_wait(3, ui=True)
+        self.assertIn("UI_EXITED=True", out)
+        self.assertIn("RESULT=1.2.3", out)
 
 
 if __name__ == "__main__":
