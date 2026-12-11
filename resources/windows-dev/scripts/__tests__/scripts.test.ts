@@ -6,9 +6,14 @@ import fs from "fs"
 import deploy from "../deploy"
 import enableSsh from "../enable-ssh"
 import provision from "../provision"
+import { canLogin, waitForPort } from "../ssh-probe"
 
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
 jest.mock("@ha/terraform", () => ({ apply: jest.fn() }))
+jest.mock("../ssh-probe", () => ({
+  canLogin: jest.fn(),
+  waitForPort: jest.fn(),
+}))
 jest.mock("@ha/logger", () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }))
@@ -50,6 +55,8 @@ beforeEach(() => {
   ;(runPlaybook as jest.Mock).mockReset().mockImplementation(async () => {
     calls.push("playbook")
   })
+  ;(canLogin as jest.Mock).mockReset().mockResolvedValue(true)
+  ;(waitForPort as jest.Mock).mockReset().mockResolvedValue(undefined)
   ;(terraform.apply as jest.Mock).mockReset().mockImplementation(async () => {
     calls.push("terraform")
   })
@@ -203,6 +210,57 @@ describe("deploy", () => {
     expect(fs.existsSync(keyFile)).toBe(false)
   })
 
+  it("leaves a guest whose SSH works alone: no enable-ssh, one playbook", async () => {
+    await deploy(configurationApi())
+
+    expect(canLogin).toHaveBeenCalledWith(
+      "10.2.0.181",
+      "dev",
+      expect.stringContaining("IdentitiesOnly=yes"),
+    )
+    expect(runPlaybook).toHaveBeenCalledTimes(1)
+    expect(waitForPort).not.toHaveBeenCalled()
+  })
+
+  it("runs enable-ssh on pve-next first, waits for port 22, then deploys when SSH does not work", async () => {
+    ;(canLogin as jest.Mock).mockResolvedValue(false)
+    ;(waitForPort as jest.Mock).mockImplementation(async () => {
+      calls.push("wait")
+    })
+
+    await deploy(configurationApi())
+
+    expect(calls).toEqual(["playbook", "wait", "playbook"])
+    const [first, second] = (runPlaybook as jest.Mock).mock.calls
+    expect(first[0]).toMatch(/src\/provision\/enable-ssh\.yml$/)
+    expect(first[1]).toEqual(["pve-next.local"])
+    expect(first[2]).toEqual({
+      pve_node: "pve-next",
+      vm_id: "30000",
+      authorized_ssh_key: "ssh-ed25519 AAA windows-dev",
+    })
+    expect(second[0]).toMatch(/src\/deployment\/deploy\.yml$/)
+    expect(waitForPort).toHaveBeenCalledWith(
+      "10.2.0.181",
+      22,
+      expect.any(Number),
+      expect.stringContaining("windows-dev-enable-ssh.log"),
+    )
+    expect(JSON.stringify((runPlaybook as jest.Mock).mock.calls)).not.toContain(
+      PASSWORD,
+    )
+  })
+
+  it("stops with the wait error, without deploying, when port 22 never opens", async () => {
+    ;(canLogin as jest.Mock).mockResolvedValue(false)
+    ;(waitForPort as jest.Mock).mockRejectedValue(
+      new Error("still does not answer on port 22"),
+    )
+
+    await expect(deploy(configurationApi())).rejects.toThrow("port 22")
+    expect(runPlaybook).toHaveBeenCalledTimes(1)
+  })
+
   it("stops, naming windows-dev/public, when the key is missing", async () => {
     await expect(
       deploy(configurationApi({ "windows-dev/public": "" })),
@@ -220,8 +278,8 @@ describe("enable-ssh", () => {
   it("runs the recovery playbook on pve-next with the public key only", async () => {
     await enableSsh(configurationApi())
 
-    const [playbook, hosts, vars, , secretVars] = (runPlaybook as jest.Mock).mock
-      .calls[0]
+    const [playbook, hosts, vars, , secretVars] = (runPlaybook as jest.Mock)
+      .mock.calls[0]
     expect(playbook).toMatch(/src\/provision\/enable-ssh\.yml$/)
     expect(hosts).toEqual(["pve-next.local"])
     expect(vars).toEqual({
@@ -238,9 +296,9 @@ describe("enable-ssh", () => {
   it.each(["pve-next/host", "windows-dev/public"])(
     "stops, naming %s, when it is missing",
     async (name) => {
-      await expect(
-        enableSsh(configurationApi({ [name]: "" })),
-      ).rejects.toThrow(name)
+      await expect(enableSsh(configurationApi({ [name]: "" }))).rejects.toThrow(
+        name,
+      )
       expect(runPlaybook).not.toHaveBeenCalled()
     },
   )

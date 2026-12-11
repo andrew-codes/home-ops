@@ -28,6 +28,9 @@ argv = sys.argv[1:]
 name = os.path.basename(sys.argv[0])
 with open(os.environ["STUB_CALLS"], "a") as log:
     log.write(json.dumps([name] + argv) + "\\n")
+if name == "qm" and argv[:2] == ["guest", "cmd"]:
+    sys.stderr.write("QEMU guest agent is not running")
+    sys.exit(int(os.environ.get("STUB_PING_RC", "0")))
 if name == "qm" and argv[:2] == ["guest", "exec"]:
     sys.stdout.write(json.dumps({{"exited": 1, "exitcode": int(os.environ["STUB_EXITCODE"])}}))
 sys.exit(0)
@@ -61,7 +64,7 @@ class EnableSshPlaybookTests(unittest.TestCase):
             ANSIBLE_INVENTORY_UNPARSED_WARNING="False",
         )
 
-    def run_play(self, exitcode=0):
+    def run_play(self, exitcode=0, **extra_vars):
         self.env["STUB_EXITCODE"] = str(exitcode)
         extra = self.root / "vars.json"
         extra.write_text(
@@ -71,6 +74,7 @@ class EnableSshPlaybookTests(unittest.TestCase):
                     "ansible_connection": "local",
                     "ansible_become": False,
                     "authorized_ssh_key": KEY,
+                    **extra_vars,
                 }
             )
         )
@@ -103,6 +107,19 @@ class EnableSshPlaybookTests(unittest.TestCase):
         result = self.run_play(exitcode=1)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("windows-dev-enable-ssh.log", result.stdout + result.stderr)
+
+    def test_it_waits_a_bounded_time_for_the_guest_agent_then_fails_clearly(self):
+        self.env["STUB_PING_RC"] = "255"
+        result = self.run_play(guest_agent_retries=3, guest_agent_delay=0)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not answer within", result.stdout + result.stderr)
+        calls = self.calls()
+        self.assertEqual(len([c for c in calls if c[:3] == ["qm", "guest", "cmd"]]), 4)  # first try + 3 retries
+        self.assertEqual([c for c in calls if c[0] == "pvesh"], [])
+
+    def test_it_goes_on_once_the_guest_agent_answers(self):
+        result = self.run_play(guest_agent_retries=3, guest_agent_delay=0)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 @unittest.skipUnless(PWSH, "pwsh is not installed")
