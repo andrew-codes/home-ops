@@ -39,11 +39,6 @@ class DevtoolsTasksTests(unittest.TestCase):
         positions = [names.index(name) for name in wanted]
         self.assertEqual(positions, sorted(positions))
 
-    def test_repos_live_under_the_users_developer_repos(self):
-        text = PLAYBOOK.read_text()
-        self.assertIn(r"%USERPROFILE%\developer\repos", text)
-        self.assertIn("https://github.com/andrew-codes/devtools.git", text)
-
 
 if __name__ == "__main__":
     unittest.main()

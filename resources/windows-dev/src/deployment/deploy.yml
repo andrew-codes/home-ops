@@ -98,7 +98,7 @@
           param($Url, $ReposDir)
           $Ansible.Changed = $false
           $git = Join-Path $env:ProgramFiles 'Git\cmd\git.exe'
-          $dir = Join-Path [Environment]::ExpandEnvironmentVariables($ReposDir) 'devtools'
+          $dir = Join-Path ([Environment]::ExpandEnvironmentVariables($ReposDir)) 'devtools'
           # git writes progress to stderr; judge by exit code, not by that stream.
           $ErrorActionPreference = 'Continue'
           if (-not (Test-Path (Join-Path $dir '.git'))) {
@@ -129,11 +129,13 @@
           param($ReposDir, $DevtoolsProfile)
           $Ansible.Changed = $true
           $bash = Join-Path $env:ProgramFiles 'Git\bin\bash.exe'
-          $dir = Join-Path [Environment]::ExpandEnvironmentVariables($ReposDir) 'devtools'
+          $dir = Join-Path ([Environment]::ExpandEnvironmentVariables($ReposDir)) 'devtools'
           Set-Location $dir
           # Nothing here can answer a prompt, so stdin is empty.
-          $null | & $bash -lc "./setup.sh --profile $DevtoolsProfile" 2>&1 | ForEach-Object { $Ansible.Result.Add([string]$_) }
-          if ($LASTEXITCODE -ne 0) { throw "devtools setup.sh failed (exit code $LASTEXITCODE). See its output above." }
+          $output = $null | & $bash -lc "./setup.sh --profile $DevtoolsProfile" 2>&1 | ForEach-Object { [string]$_ }
+          $code = $LASTEXITCODE
+          $Ansible.Result = $output
+          if ($code -ne 0) { throw "devtools setup.sh failed (exit code $code). Output: $($output -join "`n")" }
         parameters:
           ReposDir: "{{ windows_repos_dir }}"
           DevtoolsProfile: "{{ windows_devtools_profile }}"
