@@ -17,7 +17,8 @@
   vars:
     pve_node: pve-next
     vm_id: "30000"
-    boot_key: ret
+    # F12 answers the prompt but activates nothing in Setup, unlike Enter or Space.
+    boot_key: f12
     # Seconds since the VM started during which the key is repeated, and the pause
     # between presses. OVMF takes a while to reach the CD with the card attached.
     boot_key_window: 150

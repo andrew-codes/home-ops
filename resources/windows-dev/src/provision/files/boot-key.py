@@ -12,6 +12,10 @@ typed into. The prompt appears once OVMF has started the guest, which takes long
 with a passed-through card, so the key is repeated every --interval seconds for the
 whole window instead of sent once.
 
+The key is f12 by default: any key answers the prompt, but once Setup is up a
+repeated Enter, Space or Tab would activate the focused control (the Product key
+page's Support link), while f12 does nothing.
+
 Prints one JSON document: pressed (how many keys were sent) and reason.
 """
 
@@ -55,7 +59,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--node", required=True)
     parser.add_argument("--vmid", required=True)
-    parser.add_argument("--key", default="ret")
+    parser.add_argument("--key", default="f12")
     parser.add_argument("--window", type=int, default=150)
     parser.add_argument("--interval", type=float, default=2)
     args = parser.parse_args()

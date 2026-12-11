@@ -28,7 +28,7 @@ class PressTests(unittest.TestCase):
         result = boot_key.press(
             "pve-next",
             "30000",
-            "ret",
+            "f12",
             window,
             2,
             status=lambda node, vmid: next(answers),
@@ -39,7 +39,7 @@ class PressTests(unittest.TestCase):
 
     def test_repeats_the_key_until_the_window_has_passed(self):
         result, sent = self.run_press([("running", 1), ("running", 3), ("running", 149), ("running", 151)])
-        self.assertEqual(sent, [("30000", "ret")] * 3)
+        self.assertEqual(sent, [("30000", "f12")] * 3)
         self.assertEqual(result["pressed"], 3)
 
     def test_never_types_into_a_vm_that_has_been_up_a_while(self):
@@ -107,8 +107,8 @@ class PressBootKeyPlaybookTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             logged = [json.loads(line) for line in calls.read_text().splitlines()]
-            self.assertIn(["qm", "sendkey", "30000", "ret"], logged)
-            self.assertEqual([c for c in logged if c[0] == "qm"], [["qm", "sendkey", "30000", "ret"]] * 2)
+            self.assertIn(["qm", "sendkey", "30000", "f12"], logged)
+            self.assertEqual([c for c in logged if c[0] == "qm"], [["qm", "sendkey", "30000", "f12"]] * 2)
             self.assertIn("Sent 2 key presses", result.stdout)
 
 

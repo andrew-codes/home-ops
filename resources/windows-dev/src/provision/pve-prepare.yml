@@ -67,6 +67,9 @@
     windows_locale: en-US
     windows_timezone: Eastern Standard Time
     windows_product_key: ""
+    # Microsoft's published generic key for Windows 11 Pro. It only selects the edition
+    # so setup does not stop on the Product key page; it does not activate Windows.
+    windows_generic_install_key: VK7JG-NPHTM-C97JM-9MPGT-3V66T
     virtio_drive_letters: [D, E, F, G, H]
     virtio_driver_directories:
       [vioscsi, NetKVM, Balloon, vioserial, viorng, vioinput]
