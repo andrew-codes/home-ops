@@ -175,7 +175,7 @@ OUTAGE_SECONDS="${OUTAGE_SECONDS:-180}"
 RECOVERY_SECONDS="${RECOVERY_SECONDS:-300}"
 : "${TRUENAS_SSH:?set TRUENAS_SSH, for example admin@10.5.90.74}"
 
-truenas() { ssh "$TRUENAS_SSH" "sudo midclt call -job service.control $1 iscsitarget"; }
+truenas() { ssh "$TRUENAS_SSH" "sudo midclt call -j service.control $1 iscsitarget"; }
 trap 'truenas START >/dev/null 2>&1 || true' EXIT
 kc() { kubectl -n "$NS" "$@"; }
 
