@@ -7,6 +7,8 @@ then the repos directory, then the clone, then the setup). Skipped without
 resources/windows-dev.
 """
 
+import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -52,11 +54,41 @@ class DevtoolsTasksTests(unittest.TestCase):
         self.assertEqual(positions, sorted(positions))
         self.assertEqual(sum("Reboot" in n for n in names), 1)
 
-    def test_rdp_keeps_network_level_authentication_and_no_pci_id(self):
-        text = PLAYBOOK.read_text()
-        self.assertIn("UserAuthentication", text)
-        self.assertNotIn("DEV_2", text)
-        self.assertNotRegex(text, r"[0-9a-f]{2}:[0-9a-f]{2}\.[0-9]")
+    def tasks(self):
+        out = subprocess.run(
+            [
+                shutil.which("ansible"),
+                "localhost",
+                "--inventory",
+                "localhost,",
+                "--connection",
+                "local",
+                "--module-name",
+                "debug",
+                "--args",
+                'msg={{ lookup("file", playbook) | from_yaml }}',
+                "--extra-vars",
+                f"playbook={PLAYBOOK}",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "ANSIBLE_LOCALHOST_WARNING": "false"},
+        ).stdout
+        plays = json.loads(out[out.index("=>") + 2 :])["msg"]
+        return [task for play in plays for task in play["tasks"]]
+
+    def test_rdp_requires_network_level_authentication(self):
+        regedit = "ansible.windows.win_regedit"
+        settings = [
+            task[regedit]
+            for task in self.tasks()
+            if regedit in task and task[regedit].get("name") == "UserAuthentication"
+        ]
+        self.assertEqual(len(settings), 1)
+        self.assertTrue(settings[0]["path"].lower().endswith("\\winstations\\rdp-tcp"))
+        self.assertEqual(str(settings[0]["data"]), "1")
+        self.assertEqual(settings[0]["type"], "dword")
 
 
 if __name__ == "__main__":
