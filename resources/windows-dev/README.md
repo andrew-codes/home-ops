@@ -177,7 +177,13 @@ Over SSH, idempotently, with at most one reboot:
   Authenticode signature is NVIDIA's, and installs it silently without rebooting.
 - **NVIDIA app.** It has no winget package, so the installer is taken from the link on
   [NVIDIA's download page](https://www.nvidia.com/en-us/software/nvidia-app/), signature checked
-  and installed silently. Skipped when installed.
+  and installed silently (`-s -noreboot`). The installer's own process lingers after the app is
+  in place, so the task does not wait for it: it polls for the app's Add/Remove Programs entry (up
+  to 20 minutes), then stops the leftover `nvidia-app` installer and `NVIDIA App` processes and
+  returns. Skipped when installed. The app is left at its defaults and needs a manual first
+  sign-in over RDP. If a run hangs here, unblock it with
+  `ssh root@<guest-host> "qm guest exec <vmid> -- powershell -NoProfile -Command Stop-Process -Name nvidia-app -Force"`
+  and re-run `deploy`.
 - **Remote Desktop and UAC.** See the warning below.
 - **Reboot.** `win_reboot` runs once, only when UAC changed or Windows reports a pending reboot.
 - **Check.** Fails unless the adapter's PnP status is `OK`, `nvidia-smi` reports an RTX 5080,

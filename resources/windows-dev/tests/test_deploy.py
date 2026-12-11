@@ -79,6 +79,23 @@ class DevtoolsTasksTests(unittest.TestCase):
         plays = json.loads(out[out.index("=>") + 2 :])["msg"]
         return [task for play in plays for task in play["tasks"]]
 
+    def test_nvidia_app_install_does_not_wait_on_the_installer_process(self):
+        # The installer process lingers after the app is installed, so the task must decide
+        # by the installed state, bound the wait, and stop what the installer left behind.
+        scripts = [
+            task["ansible.windows.win_powershell"]["script"]
+            for task in self.tasks()
+            if task.get("name") == "Install the NVIDIA app"
+        ]
+        self.assertEqual(len(scripts), 1)
+        script = scripts[0]
+        self.assertNotIn("-Wait", script)
+        self.assertIn("-PassThru", script)
+        self.assertIn("AddMinutes(20)", script)
+        self.assertIn("Stop-Process", script)
+        self.assertIn("'-s', '-noreboot'", script)
+        self.assertLess(script.index("return"), script.index("Invoke-WebRequest -Uri $m.Value"))
+
     def test_rdp_requires_network_level_authentication(self):
         regedit = "ansible.windows.win_regedit"
         settings = [
