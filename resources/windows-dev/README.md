@@ -252,11 +252,14 @@ Over SSH, idempotently, with at most one reboot:
 - **Hyper-V.** Enables the Windows features of Hyper-V (see [Hyper-V and nested virtualization](#hyper-v-and-nested-virtualization)).
 - **WSL.** Docker Desktop (installed by [devtools](#devtools)) runs its engine in WSL2 and stops with
   "WSL not installed" when WSL's userland is missing. Before the reboot, the play turns on the
-  `Microsoft-Windows-Subsystem-Linux` and `VirtualMachinePlatform` features without a restart and runs
-  `wsl --install --no-distribution`, which installs WSL with no Linux distribution. It is skipped when
-  `wsl --status` already works, and installs no distribution (devtools or you add one). The reboot below
-  covers the restart the features need. See [WSL and Docker Desktop](#wsl-and-docker-desktop).
-- **Reboot.** `win_reboot` runs once, only when UAC or the Hyper-V features changed or Windows reports a pending reboot (enabling the WSL features does).
+  `Microsoft-Windows-Subsystem-Linux` and `VirtualMachinePlatform` features (no restart) and installs the
+  WSL package from the signed x64 MSI of the latest [microsoft/WSL](https://github.com/microsoft/WSL/releases)
+  release, with `msiexec /qn /norestart`. It does not run `wsl --install`: on this Windows build `wsl.exe`
+  is only a stub until the package is installed, and the stub cannot install it over SSH (no Store, no
+  interactive session: it answers "The Windows Subsystem for Linux is not installed" and exits 1). It is
+  skipped when `wsl --status` already works, and installs no distribution (devtools or you add one). The
+  reboot below covers the restart the features and the package need. See [WSL and Docker Desktop](#wsl-and-docker-desktop).
+- **Reboot.** `win_reboot` runs once, only when UAC, the Hyper-V features or the WSL install changed something, or Windows reports a pending reboot.
 - **Check.** Fails unless the adapter's PnP status is `OK`, `nvidia-smi` reports an RTX 5080,
   TCP 3389 listens, UAC is off and `wsl --status` succeeds. A Code 43 or a missing `nvidia-smi` here points at the
   passthrough (the guest driver refusing a card it can see, for instance because it detects the
@@ -396,8 +399,9 @@ or device was found`.** The key press missed the prompt (or the VM was created b
   cannot start without WSL, and shows "WSL not installed. Install it by running wsl --install in an
   administrative PowerShell, then select Restart". The play installs WSL before the devtools step, with
   one reboot, and its final check fails with a pointer here when `wsl --status` does not succeed. To
-  repair a guest by hand, run `wsl --install --no-distribution` in an administrative PowerShell, reboot,
-  and run `deploy` again; the check then passes. **The play never launches Docker Desktop's GUI**. A Docker Desktop window on the console
+  repair a guest by hand, download `wsl.<version>.x64.msi` from the
+  [WSL releases](https://github.com/microsoft/WSL/releases), install it in an administrative PowerShell
+  with `msiexec /i <file> /qn /norestart`, reboot, and run `deploy` again; the check then passes. **The play never launches Docker Desktop's GUI**. A Docker Desktop window on the console
   desktop comes from Docker's own start at sign-in or from someone opening it, not from `deploy`, and
   closing it does not stop `deploy`.
 - **Remove it.** Stop the VM, remove the `prevent_destroy` guard, `terraform destroy`, then
@@ -417,10 +421,12 @@ at the first apply:**
 - `pvesh create /cluster/mapping/pci` argument names, on PVE 9.3.
 - That a start with two separately mapped functions works on the real board, and the IOMMU
   group the card lands in.
-- The WSL task: its script is run under `pwsh` against stand-ins for `wsl.exe` and the DISM cmdlets, never
-  against Windows. That `wsl --install --no-distribution` works over SSH (it may need the Microsoft
-  Store or GitHub), and that one reboot is enough for `wsl --status` to pass, is to check at the next
-  `deploy`.
+- The WSL task: its script is run under `pwsh` against stand-ins for `wsl.exe`, the DISM cmdlets, GitHub
+  and `msiexec`, never against Windows. What was read on the guest: the two features are on, the WSL package is
+  absent, and the guest reaches the GitHub API and the x64 MSI. The MSI is signed by Microsoft Corporation.
+  Not run: the install itself. That `msiexec` installs the MSI over SSH, that the signer subject check
+  accepts it, that the uninstall entry is named `Windows Subsystem for Linux`, and that one reboot is
+  enough for `wsl --status` to pass, is to check at the next `deploy`.
 - The Hyper-V tasks of `deploy` and the nested virtualization check of `provision` on the real
   host: they were checked with stand-in cmdlets and a fake sysfs, not against Windows or `pve-next`.
   In particular that the features enable with `-NoRestart` over SSH, that the single reboot starts
