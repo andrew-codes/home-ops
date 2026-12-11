@@ -42,7 +42,7 @@ spec:
         name: data
       spec:
         accessModes: ["ReadWriteOnce"]
-        storageClassName: local-home-assistant-postgres
+        storageClassName: truenas-iscsi
         resources:
           requests:
             storage: 20Gi
