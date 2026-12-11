@@ -39,6 +39,25 @@ class DevtoolsTasksTests(unittest.TestCase):
         positions = [names.index(name) for name in wanted]
         self.assertEqual(positions, sorted(positions))
 
+    def test_nvidia_runs_before_the_single_reboot_and_the_check(self):
+        names = self.names()
+        wanted = [
+            "Turn User Account Control off",
+            "Install the latest NVIDIA Game Ready driver",
+            "Install the NVIDIA app",
+            "Reboot once when UAC changed or Windows asks for it",
+            "Check the NVIDIA driver, the RTX 5080, RDP and UAC",
+        ]
+        positions = [names.index(name) for name in wanted]
+        self.assertEqual(positions, sorted(positions))
+        self.assertEqual(sum("Reboot" in n for n in names), 1)
+
+    def test_rdp_keeps_network_level_authentication_and_no_pci_id(self):
+        text = PLAYBOOK.read_text()
+        self.assertIn("UserAuthentication", text)
+        self.assertNotIn("DEV_2", text)
+        self.assertNotRegex(text, r"[0-9a-f]{2}:[0-9a-f]{2}\.[0-9]")
+
 
 if __name__ == "__main__":
     unittest.main()

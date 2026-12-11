@@ -144,7 +144,29 @@ the machine that runs it, and the host prepared as below.
    agent on and deletes the autounattend ISO.
 6. Reserve an address for the VM, put it in `windows-dev/ip`, and run
    `OP_VAULT=home-ops nx run windows-dev:deploy`.
-7. Install the NVIDIA driver (570 or later) in Windows. The play reports what Windows sees.
+
+### What `deploy` sets up
+
+Over SSH, idempotently, with at most one reboot:
+
+- **NVIDIA driver.** Resolves the latest GeForce Game Ready driver for the RTX 5080 at run time
+  from NVIDIA's driver lookup, skips when the installed one is as new, verifies the download's
+  Authenticode signature is NVIDIA's, and installs it silently without rebooting.
+- **NVIDIA app.** It has no winget package, so the installer is taken from the link on
+  [NVIDIA's download page](https://www.nvidia.com/en-us/software/nvidia-app/), signature checked
+  and installed silently. Skipped when installed.
+- **Remote Desktop and UAC.** See the warning below.
+- **Reboot.** `win_reboot` runs once, only when UAC changed or Windows reports a pending reboot.
+- **Check.** Fails unless the adapter's PnP status is `OK`, `nvidia-smi` reports an RTX 5080,
+  TCP 3389 listens and UAC is off. A Code 43 or a missing `nvidia-smi` here points at the
+  passthrough (the guest driver refusing a card it can see, for instance because it detects the
+  hypervisor), not at the playbook: see "If it goes wrong".
+- Git for Windows and devtools, as above.
+
+> **Deliberately weakened dev VM.** `deploy` turns Remote Desktop on (reachable from the LAN
+> through the built-in firewall rules, Network Level Authentication kept on, the deploy user in
+> Remote Desktop Users) and turns UAC off (`EnableLUA=0`, no admin consent prompt). Do not copy
+> these tasks to any other host.
 
 ### Nx targets
 

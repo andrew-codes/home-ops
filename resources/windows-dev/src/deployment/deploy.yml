@@ -16,6 +16,11 @@
     windows_devtools_profile: personal
     # Seconds the devtools setup may run (winget installs, Volta, Go builds).
     windows_devtools_timeout: 5400
+    # NVIDIA's driver lookup keys for the GeForce RTX 50 Series, the RTX 5080 and Windows 11.
+    nvidia_driver_psid: 131
+    nvidia_driver_pfid: 1066
+    nvidia_driver_os_id: 135
+    nvidia_app_page_url: https://www.nvidia.com/en-us/software/nvidia-app/
 
   tasks:
     - name: Wait for the guest to answer over SSH
@@ -34,26 +39,215 @@
       ansible.windows.win_timezone:
         timezone: "{{ windows_timezone }}"
 
-    # The card is passed through; its driver is not installed here. This reports
-    # what Windows sees, and fails only when the card is not there at all, which
-    # means the passthrough itself is wrong.
-    - name: Check that Windows sees the RTX 5080
+    # This is a deliberately weakened development VM: RDP is reachable on the LAN and UAC
+    # is off. Do not copy these two tasks to another host (see the README).
+    - name: Allow Remote Desktop connections
+      ansible.windows.win_regedit:
+        path: HKLM:\System\CurrentControlSet\Control\Terminal Server
+        name: fDenyTSConnections
+        data: 0
+        type: dword
+
+    # Network Level Authentication stays on: the client authenticates before a session starts.
+    - name: Require Network Level Authentication for RDP
+      ansible.windows.win_regedit:
+        path: HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp
+        name: UserAuthentication
+        data: 1
+        type: dword
+
+    # Only the built-in "Remote Desktop" rule group is enabled, by its locale independent
+    # resource id, with the scope Windows gives it. Nothing else is opened.
+    - name: Enable the built-in Remote Desktop firewall rules
+      ansible.windows.win_powershell:
+        script: |
+          $Ansible.Changed = $false
+          $rules = @(Get-NetFirewallRule -Group '@FirewallAPI.dll,-28752' -ErrorAction Stop)
+          if ($rules.Count -eq 0) { throw 'The built-in Remote Desktop firewall rule group was not found.' }
+          if (@($rules | Where-Object { $_.Enabled -ne 'True' }).Count -gt 0) {
+            $rules | Enable-NetFirewallRule
+            $Ansible.Changed = $true
+          }
+
+    - name: Run the Remote Desktop service at boot
+      ansible.windows.win_service:
+        name: TermService
+        start_mode: auto
+        state: started
+
+    # The user the unattended install created, which is the one Ansible connects as. It is an
+    # Administrator, who may already connect over RDP; the explicit membership keeps that true
+    # if the account is ever demoted.
+    - name: Let the deploy user connect over Remote Desktop
+      ansible.windows.win_group_membership:
+        name: Remote Desktop Users
+        members:
+          - "{{ ansible_user }}"
+        state: present
+
+    # EnableLUA only takes effect after a reboot, which happens once, further down.
+    - name: Turn User Account Control off
+      ansible.windows.win_regedit:
+        path: HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System
+        name: "{{ item.name }}"
+        data: "{{ item.data }}"
+        type: dword
+      loop:
+        - { name: EnableLUA, data: 0 }
+        - { name: ConsentPromptBehaviorAdmin, data: 0 }
+      register: uac_setting
+
+    # The card is passed through and discovered here, never named in this repo. The
+    # driver comes from NVIDIA's own driver lookup (the one the driver download page
+    # uses) so the latest version is resolved at run time. The installer's Authenticode
+    # signature must be valid and NVIDIA's before it runs.
+    - name: Install the latest NVIDIA Game Ready driver
+      ansible.windows.win_powershell:
+        script: |
+          param($Psid, $Pfid, $OsId)
+          $Ansible.Changed = $false
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          $card = Get-PnpDevice -Class Display -ErrorAction SilentlyContinue |
+            Where-Object { $_.InstanceId -like 'PCI\VEN_10DE*' } | Select-Object -First 1
+          if (-not $card) {
+            throw 'Windows lists no NVIDIA display adapter: the passthrough did not reach the guest, see resources/windows-dev/README.md.'
+          }
+          $lookup = 'https://gfwsl.geforce.com/services_toolkit/services/com/nvidia/services/AjaxDriverService.php' +
+            "?func=DriverManualLookup&psid=$Psid&pfid=$Pfid&osID=$OsId&languageCode=1033&isWHQL=1&dch=1&upCRD=0&qnf=0&ctk=0&numberOfResults=1"
+          $answer = Invoke-RestMethod -Uri $lookup -UseBasicParsing
+          if ($answer.Success -ne '1' -or -not $answer.IDS) { throw 'NVIDIA driver lookup returned no Game Ready driver for this card.' }
+          $info = $answer.IDS[0].downloadInfo
+          $latest = [version]$info.Version
+          $url = [Uri]::UnescapeDataString($info.DownloadURL)
+          if ($url -notmatch '^https://[a-z0-9.-]*\.nvidia\.com/') { throw "Unexpected driver download URL: $url" }
+          # Windows reports 32.0.15.NNNN; the NVIDIA version is its last five digits (NNNN = 6247 -> 562.47).
+          $signed = Get-CimInstance Win32_PnPSignedDriver |
+            Where-Object { $_.DeviceClass -eq 'DISPLAY' -and $_.DeviceID -like 'PCI\VEN_10DE*' } | Select-Object -First 1
+          $installed = $null
+          if ($signed -and $signed.Manufacturer -like '*NVIDIA*' -and $signed.DriverVersion -match '\.(\d+)\.(\d+)$') {
+            $digits = ($Matches[1] + $Matches[2]); $digits = $digits.Substring($digits.Length - 5)
+            $installed = [version]($digits.Substring(0, 3) + '.' + $digits.Substring(3))
+          }
+          if ($installed -and $installed -ge $latest) {
+            $Ansible.Result = "NVIDIA driver $installed is current (latest $latest)."
+            return
+          }
+          $file = Join-Path $env:TEMP "nvidia-driver-$latest.exe"
+          Invoke-WebRequest -Uri $url -OutFile $file -UseBasicParsing
+          $sig = Get-AuthenticodeSignature -FilePath $file
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=NVIDIA Corporation') {
+            Remove-Item $file -Force
+            throw "The downloaded driver installer is not validly signed by NVIDIA (status $($sig.Status))."
+          }
+          # -s silent, -noreboot leaves the reboot to the play, -noeula accepts the license.
+          $p = Start-Process -FilePath $file -ArgumentList '-s', '-noreboot', '-noeula' -Wait -PassThru
+          Remove-Item $file -Force -ErrorAction SilentlyContinue
+          if ($p.ExitCode -notin 0, 1) { throw "The NVIDIA driver installer failed (exit code $($p.ExitCode))." }
+          $Ansible.Changed = $true
+          $Ansible.Result = "Installed NVIDIA driver $latest (was $installed)."
+        parameters:
+          # NVIDIA's catalog ids for the GeForce RTX 50 Series family and the RTX 5080, and
+          # Windows 11. They are lookup keys of the driver service, not PCI ids.
+          Psid: "{{ nvidia_driver_psid }}"
+          Pfid: "{{ nvidia_driver_pfid }}"
+          OsId: "{{ nvidia_driver_os_id }}"
+      register: nvidia_driver
+      async: 3600
+      poll: 30
+
+    # The NVIDIA app is not in the winget catalog (microsoft/winget-pkgs has no package for
+    # it), so the installer is taken from NVIDIA's own download page, which lists the current
+    # x64 build, and checked for NVIDIA's signature before it runs. The app does not install
+    # drivers on its own here; it is left to its defaults.
+    - name: Install the NVIDIA app
+      ansible.windows.win_powershell:
+        script: |
+          param($PageUrl)
+          $Ansible.Changed = $false
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          $keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+          $app = Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq 'NVIDIA app' } | Select-Object -First 1
+          if ($app) {
+            $Ansible.Result = "NVIDIA app $($app.DisplayVersion) is installed."
+            return
+          }
+          $page = (Invoke-WebRequest -Uri $PageUrl -UseBasicParsing).Content
+          $m = [regex]::Match($page, 'https://us\.download\.nvidia\.com/nvapp/client/[0-9.]+/x64/NVIDIA_app_v[0-9.]+_x64\.exe')
+          if (-not $m.Success) { throw "No x64 NVIDIA app installer link found on $PageUrl." }
+          $file = Join-Path $env:TEMP 'nvidia-app.exe'
+          Invoke-WebRequest -Uri $m.Value -OutFile $file -UseBasicParsing
+          $sig = Get-AuthenticodeSignature -FilePath $file
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=NVIDIA Corporation') {
+            Remove-Item $file -Force
+            throw "The downloaded NVIDIA app installer is not validly signed by NVIDIA (status $($sig.Status))."
+          }
+          $p = Start-Process -FilePath $file -ArgumentList '-s', '-noreboot' -Wait -PassThru
+          Remove-Item $file -Force -ErrorAction SilentlyContinue
+          if ($p.ExitCode -notin 0, 1) { throw "The NVIDIA app installer failed (exit code $($p.ExitCode))." }
+          $Ansible.Changed = $true
+          $Ansible.Result = "Installed from $($m.Value)."
+        parameters:
+          PageUrl: "{{ nvidia_app_page_url }}"
+      async: 3600
+      poll: 30
+
+    - name: Check whether Windows needs a reboot
+      ansible.windows.win_powershell:
+        script: |
+          $Ansible.Changed = $false
+          $pending = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
+            (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+          $Ansible.Result = $pending
+      register: reboot_pending
+
+    # One reboot at most: for the UAC change, a driver that asks for it, or both.
+    - name: Reboot once when UAC changed or Windows asks for it
+      ansible.windows.win_reboot:
+        reboot_timeout: 900
+      when: uac_setting.changed or reboot_pending.result | bool
+
+    # Reports what Windows sees, and fails unless the driver is loaded and the card is
+    # healthy. A Code 43 here, or a missing nvidia-smi, usually means the passthrough hides
+    # the GPU from the driver (hypervisor not hidden, or a host binding problem): see the README.
+    - name: Check the NVIDIA driver, the RTX 5080, RDP and UAC
       ansible.windows.win_powershell:
         script: |
           $Ansible.Changed = $false
           $cards = @(Get-PnpDevice -Class Display -ErrorAction SilentlyContinue |
-            Where-Object { $_.FriendlyName -like '*NVIDIA*' -or $_.InstanceId -like 'PCI\VEN_10DE*' })
+            Where-Object { $_.InstanceId -like 'PCI\VEN_10DE*' })
           if ($cards.Count -eq 0) {
             throw 'Windows lists no NVIDIA display adapter: the passthrough did not reach the guest. Check the VM has hostpci0 and hostpci1 and the host binding, see resources/windows-dev/README.md.'
           }
-          $cards | ForEach-Object { $Ansible.Result.Add($_.FriendlyName + ' (' + $_.Status + ')') }
+          foreach ($c in $cards) {
+            $Ansible.Result.Add($c.FriendlyName + ' (' + $c.Status + ')')
+            if ($c.Status -ne 'OK') {
+              $code = (Get-PnpDeviceProperty -InstanceId $c.InstanceId -KeyName DEVPKEY_Device_ProblemCode -ErrorAction SilentlyContinue).Data
+              throw "The NVIDIA adapter '$($c.FriendlyName)' is $($c.Status) (problem code $code). Code 43 means the driver stopped the card: check the passthrough, see resources/windows-dev/README.md."
+            }
+          }
+          $smi = (Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue).Source
+          if (-not $smi) { $smi = Join-Path $env:SystemRoot 'System32\nvidia-smi.exe' }
+          if (-not (Test-Path $smi)) { throw 'nvidia-smi.exe was not found: the NVIDIA driver is not installed.' }
+          $gpu = & $smi --query-gpu=name,driver_version --format=csv,noheader 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "nvidia-smi could not talk to the GPU: $gpu" }
+          if ($gpu -notmatch 'RTX 5080') { throw "nvidia-smi reports '$gpu', not an RTX 5080." }
+          $Ansible.Result.Add("nvidia-smi: $gpu")
+          if (-not (Get-NetTCPConnection -LocalPort 3389 -State Listen -ErrorAction SilentlyContinue)) {
+            throw 'Nothing listens on TCP 3389: Remote Desktop is not running.'
+          }
+          $Ansible.Result.Add('RDP listens on 3389')
+          $lua = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System').EnableLUA
+          if ($lua -ne 0) { throw "UAC is still on (EnableLUA=$lua)." }
+          $Ansible.Result.Add('UAC is off (EnableLUA=0)')
       register: gpu_check
 
-    - name: Report the display adapters and the driver step that is left
+    - name: Report what Windows sees
       ansible.builtin.debug:
-        msg: >-
-          {{ gpu_check.result }}. A status other than OK means the NVIDIA driver is not installed
-          yet: install the current Game Ready or Studio driver (570 or later for the RTX 5080).
+        msg: "{{ gpu_check.result }}"
 
     # Git for Windows is what the devtools setup runs in (its bash), so it comes first.
     # winget is the mechanism devtools itself uses for Git.Git (setup/windows.sh step 1).
