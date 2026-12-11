@@ -5,3 +5,11 @@
 # sync: a rebuilt VM has to get the same name back. A unit test
 # (playbooks/__tests__/iscsi.test.ts) fails when they differ.
 iscsi_initiator_name: "iqn.2026-12.family.smith-simms:k8s-main"
+
+# How long (seconds) the kernel waits for a lost session to come back before it
+# fails the I/O and the filesystem can remount read-only. The open-iscsi default
+# is 120, which a TrueNAS reboot outlasts. One hour covers an update reboot and
+# a long outage, and the pods stay hung instead, like an NFS hard mount. Written
+# as node.session.timeo.replacement_timeout in /etc/iscsi/iscsid.conf, which
+# new node records inherit. See the CSI README, "A TrueNAS reboot is not a pause".
+iscsi_replacement_timeout: 3600
