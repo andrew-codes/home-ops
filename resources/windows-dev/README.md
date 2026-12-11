@@ -114,7 +114,14 @@ the way its README documents for Windows. For the user `windows-dev/username` it
 4. Runs `./setup.sh --profile personal` in Git for Windows' bash, which hands over to
    `setup/windows.sh`. That script is idempotent and is also how devtools applies later changes
    (`devtools-rebuild`), so it runs on every deploy. Override the profile with
-   `windows_devtools_profile` (`work` drops 1Password).
+   `windows_devtools_profile` (`work` drops 1Password). The play writes everything the script
+   prints to `%USERPROFILE%\.windows-dev\devtools-setup.log`, takes the exit code from bash
+   itself and prints the log's tail on failure. `setup/windows.sh` reports a failed winget install
+   as a warning and still exits 0, so the task also fails when a tool it installs (`git`, `rg`,
+   `fd`, `eza`, `fzf`, `jq`, `yq`, `lazygit`, `nvim`, `uv`, `shfmt`, `shellcheck`, `gh`, `kubectl`,
+   `terraform`, `volta`, `go`, `starship`) is missing from a freshly built `PATH`. In an SSH
+   session winget cannot open its `msstore` source, which makes every unscoped `winget install`
+   abort, so the play removes that source first when it breaks the default lookup.
 
 The setup is not run from a desktop session, so nothing in it can answer a prompt. The play
 gives it 90 minutes (`windows_devtools_timeout`). It leaves some things for you, in the guest:

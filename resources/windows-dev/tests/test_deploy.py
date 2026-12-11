@@ -79,6 +79,22 @@ class DevtoolsTasksTests(unittest.TestCase):
         plays = json.loads(out[out.index("=>") + 2 :])["msg"]
         return [task for play in plays for task in play["tasks"]]
 
+    def test_devtools_setup_is_logged_checked_and_not_judged_by_a_pipeline(self):
+        win_powershell = "ansible.windows.win_powershell"
+        scripts = [
+            task[win_powershell]["script"]
+            for task in self.tasks()
+            if task.get("name") == "Install and configure devtools"
+        ]
+        self.assertEqual(len(scripts), 1)
+        script = scripts[0]
+        self.assertIn("devtools-setup.log", script)
+        # bash writes the log itself, so $LASTEXITCODE is bash's exit code, not a pipeline stage's.
+        self.assertIn("> \"\"`$HOME/.windows-dev/devtools-setup.log\"\" 2>&1", script)
+        self.assertIn("$code = $LASTEXITCODE", script)
+        for tool in ("volta", "go", "nvim", "jq", "yq"):
+            self.assertRegex(script, rf"'{tool}'")
+
     def test_rdp_requires_network_level_authentication(self):
         regedit = "ansible.windows.win_regedit"
         settings = [
