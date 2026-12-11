@@ -5,7 +5,7 @@
 # for apps/gaming-pc, so this stays connection agnostic. It never touches the
 # Proxmox host. Every task is safe to re-run.
 #
-# The play never launches Docker Desktop's GUI (tests/test_deploy.py checks that). Docker
+# The play never launches Docker Desktop's GUI. Docker
 # Desktop is installed by the devtools setup; WSL, which its WSL2 engine needs, is installed
 # here before that step. Whatever starts Docker Desktop on the desktop afterwards (its own
 # start at sign-in, or by hand) is not part of this play.

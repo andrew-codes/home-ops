@@ -397,8 +397,7 @@ or device was found`.** The key press missed the prompt (or the VM was created b
   administrative PowerShell, then select Restart". The play installs WSL before the devtools step, with
   one reboot, and its final check fails with a pointer here when `wsl --status` does not succeed. To
   repair a guest by hand, run `wsl --install --no-distribution` in an administrative PowerShell, reboot,
-  and run `deploy` again; the check then passes. **The play never launches Docker Desktop's GUI**, and
-  `tests/test_deploy.py` fails if a task starts it or installs it. A Docker Desktop window on the console
+  and run `deploy` again; the check then passes. **The play never launches Docker Desktop's GUI**. A Docker Desktop window on the console
   desktop comes from Docker's own start at sign-in or from someone opening it, not from `deploy`, and
   closing it does not stop `deploy`.
 - **Remove it.** Stop the VM, remove the `prevent_destroy` guard, `terraform destroy`, then
