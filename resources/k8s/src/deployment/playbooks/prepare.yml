@@ -10,6 +10,7 @@
 
   vars_files:
     - "{{ playbook_dir }}/../vars/kube-version.yml"
+    - "{{ playbook_dir }}/../vars/iscsi.yml"
 
   tasks:
     - name: Disable password SSH access
@@ -95,30 +96,28 @@
           - gnupg
           - gnupg2
           - nfs-common
-          - open-iscsi
           - multipath-tools
           - software-properties-common
           - qemu-guest-agent
         state: present
 
-    # iSCSI initiator for block volumes from TrueNAS. The VM clones a template
-    # without open-iscsi, so installing it here gives the node its own
-    # /etc/iscsi/initiatorname.iscsi (the IQN a TrueNAS target authorises).
-    - name: Load iSCSI and multipath kernel modules on boot
-      copy:
-        dest: /etc/modules-load.d/iscsi.conf
-        content: |
-          iscsi_tcp
-          dm_multipath
-      register: iscsi_modules_conf
+    # iSCSI initiator for block volumes from TrueNAS: open-iscsi, iscsi_tcp
+    # and the fixed initiator name, shared with playbooks/iscsi.yml. The VM
+    # clones a template without open-iscsi.
+    - name: Install and configure the iSCSI initiator
+      ansible.builtin.import_tasks: ../tasks/iscsi-initiator.yml
 
-    - name: Load iSCSI and multipath kernel modules now
-      command: modprobe {{ item }}
-      loop:
-        - iscsi_tcp
-        - dm_multipath
+    - name: Load the multipath kernel module on boot
+      copy:
+        dest: /etc/modules-load.d/multipath.conf
+        content: |
+          dm_multipath
+      register: multipath_modules_conf
+
+    - name: Load the multipath kernel module now
+      command: modprobe dm_multipath
       changed_when: false
-      when: iscsi_modules_conf is changed
+      when: multipath_modules_conf is changed
 
     # find_multipaths keeps the local virtio disks out of multipath; only a
     # device seen over more than one path is claimed.
@@ -135,14 +134,11 @@
         mode: "0644"
       register: multipath_conf
 
-    - name: Enable the iSCSI and multipath services
+    - name: Enable the multipath service
       service:
-        name: "{{ item }}"
+        name: multipathd
         enabled: true
         state: started
-      loop:
-        - iscsid
-        - multipathd
 
     - name: Reload multipath after a config change
       service:

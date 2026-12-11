@@ -1,0 +1,50 @@
+---
+# The iSCSI initiator k8s-main needs before the TrueNAS CSI driver can attach a
+# block volume: open-iscsi (iscsiadm and iscsid), the iscsi_tcp kernel module
+# loaded now and at boot, and the fixed initiator name the StorageClass allows.
+# The node plugin runs iscsiadm on the host and brings no initiator of its own.
+#
+# Shared by the node prep playbook (playbooks/prepare.yml) and the standalone
+# playbooks/iscsi.yml, so there is one copy. Safe to re-run: iscsid is
+# restarted only when the initiator name file changes. Needs the vars in
+# vars/iscsi.yml. Nothing here reboots the node.
+- name: Install open-iscsi
+  ansible.builtin.apt:
+    name: open-iscsi
+    state: present
+    update_cache: true
+    cache_valid_time: 86400
+
+- name: Load the iSCSI TCP kernel module on boot
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/iscsi-tcp.conf
+    content: |
+      iscsi_tcp
+    owner: root
+    group: root
+    mode: "0644"
+
+# modprobe does nothing when the module is already loaded.
+- name: Load the iSCSI TCP kernel module now
+  ansible.builtin.command: modprobe iscsi_tcp
+  changed_when: false
+
+- name: Set the iSCSI initiator name
+  ansible.builtin.copy:
+    dest: "{{ iscsi_initiator_file | default('/etc/iscsi/initiatorname.iscsi') }}"
+    content: |
+      InitiatorName={{ iscsi_initiator_name }}
+  register: iscsi_initiator_name_file
+
+# iscsid reads the name when it starts, so only a changed file needs a restart.
+- name: Restart iscsid after the initiator name changed
+  ansible.builtin.systemd:
+    name: iscsid
+    state: restarted
+  when: iscsi_initiator_name_file is changed
+
+- name: Enable and start iscsid
+  ansible.builtin.systemd:
+    name: iscsid
+    enabled: true
+    state: started

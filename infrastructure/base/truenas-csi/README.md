@@ -51,7 +51,16 @@ Do these once in the TrueNAS UI or shell. Agent sessions never run them, in line
 
 ## Node prerequisites (`k8s-main`)
 
-The node plugin runs `iscsiadm` on the host, through `nsenter` into the mount namespace of PID 1. It does not bring its own initiator. The VM needs this before the first volume:
+The node plugin runs `iscsiadm` on the host, through `nsenter` into the mount namespace of PID 1. It does not bring its own initiator. The VM needs this before the first volume.
+
+Apply and check it with the Ansible in [`resources/k8s`](../../../resources/k8s/README.md#iscsi-initiator). A fresh `provision` or `deploy` already includes it. On the running node:
+
+```sh
+OP_VAULT=<vault> nx run resource-k8s:iscsi          # install, load, set the initiator name, enable iscsid
+OP_VAULT=<vault> nx run resource-k8s:iscsi/verify   # read-only, PASS or FAIL per item
+```
+
+The run is idempotent and does not reboot the VM. The IQN is the variable `iscsi_initiator_name` in [`vars/iscsi.yml`](../../../resources/k8s/src/deployment/vars/iscsi.yml). It must stay equal to `iscsi.initiators` in [`helm-release.yaml`](helm-release.yaml); a unit test in `resources/k8s` fails when they differ. The list below is the reference for what the playbook does:
 
 1. **Install `open-iscsi`**, so that `iscsiadm` and `iscsid` exist on the host. Enable and start `iscsid` (`systemctl enable --now iscsid`).
 2. **Load the `iscsi_tcp` kernel module**, and load it at boot (a file in `/etc/modules-load.d/`).

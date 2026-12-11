@@ -1,0 +1,22 @@
+---
+# Applies the iSCSI initiator prerequisites of the TrueNAS CSI driver to the
+# running k8s-main: open-iscsi, iscsi_tcp (now and at boot), the fixed initiator
+# name and iscsid. Idempotent, and it never reboots or restarts the VM. Run it
+# with `nx run resource-k8s:iscsi`, then check the result with
+# `nx run resource-k8s:iscsi/verify`. A fresh deploy gets the same tasks from
+# prepare.yml.
+- name: Apply the iSCSI initiator prerequisites
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: root
+
+  vars_files:
+    - "{{ playbook_dir }}/../vars/iscsi.yml"
+
+  tasks:
+    - name: Install and configure the iSCSI initiator
+      ansible.builtin.import_tasks: ../tasks/iscsi-initiator.yml

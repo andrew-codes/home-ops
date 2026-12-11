@@ -5,14 +5,14 @@
 TrueNAS block storage works. Kubernetes is kubeadm on Ubuntu 24.04; see [AGENTS.md](AGENTS.md) for the version pin and
 the deploy paths.
 
-|          |                                                                                                                                    |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| Hostname | `k8s-main` (fixed in `scripts/node.ts`: workloads and the local PV pin to this node name)                                          |
-| Address  | `k8s/ip` (10.2.0.144), the same as the old container                                                                               |
-| Guest ID | `1` + the address digits (`120144`). The old container is CT `20144`; guest IDs are unique, so the container stays as the rollback |
-| Size     | 16 cores (host CPU type), 64 GiB RAM, 320 GiB disk on `local-lvm`: the old container's limits. Starts at boot, order 3             |
-| Boot     | Clone of the Ubuntu 24.04 cloud-image template `proxmox/vm-template-id`, cloud-init user-data from the `local` snippet storage     |
-| iSCSI    | `open-iscsi` (`iscsid`) and `multipath-tools` (`multipathd`, `find_multipaths yes`), `iscsi_tcp` and `dm_multipath` loaded at boot |
+|          |                                                                                                                                                                                                          |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Hostname | `k8s-main` (fixed in `scripts/node.ts`: workloads and the local PV pin to this node name)                                                                                                                |
+| Address  | `k8s/ip` (10.2.0.144), the same as the old container                                                                                                                                                     |
+| Guest ID | `1` + the address digits (`120144`). The old container is CT `20144`; guest IDs are unique, so the container stays as the rollback                                                                       |
+| Size     | 16 cores (host CPU type), 64 GiB RAM, 320 GiB disk on `local-lvm`: the old container's limits. Starts at boot, order 3                                                                                   |
+| Boot     | Clone of the Ubuntu 24.04 cloud-image template `proxmox/vm-template-id`, cloud-init user-data from the `local` snippet storage                                                                           |
+| iSCSI    | `open-iscsi` (`iscsid`) with a fixed initiator name, and `multipath-tools` (`multipathd`, `find_multipaths yes`), `iscsi_tcp` and `dm_multipath` loaded at boot; see [iSCSI initiator](#iscsi-initiator) |
 
 ## How it is provisioned
 
@@ -29,6 +29,21 @@ the deploy paths.
    Flannel). It then saves the kubeconfig to `k8s/config`.
 
 Nothing here has been run against pve-next. Syntax and `terraform validate` pass; the first real run is the captain's.
+
+## iSCSI initiator
+
+The TrueNAS CSI driver ([infrastructure/base/truenas-csi](../../infrastructure/base/truenas-csi/README.md)) needs an iSCSI
+initiator on the node. `src/deployment/tasks/iscsi-initiator.yml` installs `open-iscsi`, loads `iscsi_tcp` now and at boot
+(`/etc/modules-load.d/iscsi-tcp.conf`), writes `InitiatorName=` to `/etc/iscsi/initiatorname.iscsi` and enables `iscsid`.
+It restarts `iscsid` only when the name file changed. `prepare.yml` (fresh deploy) and `playbooks/iscsi.yml` share it.
+
+- `nx run resource-k8s:iscsi` applies it to the running node. Idempotent; it does not reboot the VM.
+- `nx run resource-k8s:iscsi/verify` changes nothing and prints PASS or FAIL for: `iscsiadm` and `iscsid` installed,
+  `iscsid` running, `iscsi_tcp` loaded, the initiator name, and TCP 3260 and 443 from the node to `truenas/ip`. It exits
+  non-zero when any item fails.
+- The IQN is `iscsi_initiator_name` in `src/deployment/vars/iscsi.yml`. The StorageClass allows only that name
+  (`iscsi.initiators` in `infrastructure/base/truenas-csi/helm-release.yaml`), so the two must stay equal; a unit test
+  checks it. A rebuilt VM gets the same name back.
 
 ## Migrating from the LXC container (CT 20144)
 
