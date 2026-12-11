@@ -36,17 +36,17 @@ The scope is the label `backup.smith-simms.family/offsite: "true"` on the PVC ma
 
 A snapshot of a mounted volume is crash-consistent, which is fine for these small, simple stores.
 
-## Merge is gated
+## Turn-on
 
-The Flux Kustomization `velero` in [`clusters/production/infrastructure.yaml`](../../../clusters/production/infrastructure.yaml) has `suspend: true`, the same turn-on pattern as `truenas-csi`. Merging creates it suspended and installs nothing. The `pg_dump` CronJob is not gated: it only needs the existing PostgreSQL and the existing NFS share, and it starts on the first night after the `apps` Kustomization applies it.
+The Flux Kustomization `velero` in [`clusters/production/infrastructure.yaml`](../../../clusters/production/infrastructure.yaml) is on. It was merged with `suspend: true`, the same turn-on pattern as `truenas-csi`, and a PR removed that line once the conditions below held. The `pg_dump` CronJob was never gated: it only needs the existing PostgreSQL and the existing NFS share.
 
-Turn Velero on only when all of this is true:
+Velero needs all of this:
 
-1. The `truenas-csi` Kustomization is on and healthy. A PVC on the `nfs` class has no CSI snapshot, so it is not backed up until the volume migration moves it (see [`../truenas-csi/migration`](../truenas-csi/migration/README.md)). Turn Velero on before the first in-scope volume moves: the migration checks it with `velero-gate.sh`, moves each in-scope volume only when the previous one has a completed backup, and takes a backup right after each move.
+1. The `truenas-csi` Kustomization is on and healthy. A PVC on the `nfs` class has no CSI snapshot, so it is not backed up until the volume migration moves it (see [`../truenas-csi/migration`](../truenas-csi/migration/README.md)). Velero is on before the first in-scope volume moves: the migration checks it with `velero-gate.sh`, moves each in-scope volume only when the previous one has a completed backup, and takes a backup right after each move.
 2. The bucket and the B2 key exist, and the 1Password fields below are filled.
 3. The sealed secrets are committed.
 
-To turn it on, open a PR that removes the `suspend: true` line from `velero`. Do not use `flux resume`: the parent Kustomization applies the file again and suspends it again.
+To pause it again, add `suspend: true` back to `velero` in a PR. Do not use `flux suspend` or `flux resume`: the parent Kustomization applies the file again and undoes it.
 
 ## Captain: what to create
 
@@ -83,7 +83,7 @@ OP_VAULT=<vault> yarn nx g @ha/secrets:1password production
 OP_VAULT=<vault> yarn nx g @ha/secrets:seal production
 ```
 
-The generator writes `infrastructure/production/velero/velero-sealed.yaml` and `velero-repo-credentials-sealed.yaml`, and lists them in that directory's `kustomization.yaml`. It builds the credentials file `cloud` from `key-id` and `application-key`. The Secrets belong to the `velero` Kustomization and not to the shared `secrets` one, because the namespace does not exist before this Kustomization creates it. The run fails for a missing field, so fill 1Password first. Commit the two files in the same PR that removes `suspend: true`.
+The generator writes `infrastructure/production/velero/velero-sealed.yaml` and `velero-repo-credentials-sealed.yaml`, and lists them in that directory's `kustomization.yaml`. It builds the credentials file `cloud` from `key-id` and `application-key`. The Secrets belong to the `velero` Kustomization and not to the shared `secrets` one, because the namespace does not exist before this Kustomization creates it. The run fails for a missing field, so fill 1Password first. Commit the two files before Velero is turned on.
 
 The HelmRelease reads `bucket`, `s3-url` and `region` from the Secret `velero` through `valuesFrom`, and the credentials from its `cloud` key. The repository password is read by Velero from the Secret `velero-repo-credentials`, key `repository-password`.
 
