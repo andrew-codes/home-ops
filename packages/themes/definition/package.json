@@ -3,6 +3,6 @@
   "version": "0.0.1",
   "main": "src/index.ts",
   "devDependencies": {
-    "nx": "^24.0.6"
+    "nx": "^24.1.1"
   }
 }

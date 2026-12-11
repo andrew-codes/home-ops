@@ -4,6 +4,6 @@
   "version": "0.0.1",
   "devDependencies": {
     "@ha/nx-executors": "workspace:^0.1.0",
-    "nx": "^24.0.6"
+    "nx": "^24.1.1"
   }
 }
