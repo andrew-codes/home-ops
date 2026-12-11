@@ -254,44 +254,78 @@
       poll: 15
 
     # Docker Desktop (installed later by the devtools setup) runs its engine in WSL2, and
-    # shows "WSL not installed" when only the Windows features are on: the WSL userland
-    # is missing. So this enables the two optional features without a restart and installs
-    # WSL itself without a distribution (devtools or the user adds those). Nothing here
-    # reboots: the features need one, and the reboot step below covers it, because enabling
-    # a feature leaves Windows reporting a pending reboot. A working `wsl --status` means
-    # there is nothing to do. wsl.exe writes UTF-16, so its output is only shown on failure
-    # and the exit code decides.
+    # shows "WSL not installed" when only the Windows features are on: the WSL package is
+    # missing. On this Windows build wsl.exe is only a stub until that package is
+    # installed, and the stub's `wsl --install` (even with --no-distribution) cannot do it
+    # over SSH: it answers "The Windows Subsystem for Linux is not installed" and exits 1.
+    # So the package is installed the way Microsoft ships it outside the Store: the signed
+    # MSI of the latest release on GitHub, no Store and no interactive session. The two
+    # optional features are enabled first, without a restart. No distribution is installed
+    # (devtools or the user adds those). Nothing here reboots: the features and the
+    # package need one, and the reboot step below fires when this task changed anything.
+    # A working `wsl --status` means there is nothing to do. wsl.exe writes UTF-16, so its
+    # output is decoded (NULs dropped) and only shown on failure.
     - name: Install WSL without a distribution
       ansible.windows.win_powershell:
         script: |
           $Ansible.Changed = $false
           $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
           $env:WSL_UTF8 = '1'
-          function Invoke-Wsl {
-            $ErrorActionPreference = 'Continue'
-            $out = (& wsl.exe @args 2>&1 | Out-String) -replace "`0", ''
-            [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $out.Trim() }
-          }
           if (Get-Command wsl.exe -ErrorAction SilentlyContinue) {
-            if ((Invoke-Wsl --status).ExitCode -eq 0) {
+            $ErrorActionPreference = 'Continue'
+            $null = & wsl.exe --status 2>&1
+            $status = $LASTEXITCODE
+            $ErrorActionPreference = 'Stop'
+            if ($status -eq 0) {
               $Ansible.Result = 'WSL is installed and answers `wsl --status`.'
               return
             }
           }
+          $enabled = @()
           foreach ($feature in 'Microsoft-Windows-Subsystem-Linux', 'VirtualMachinePlatform') {
             $state = (Get-WindowsOptionalFeature -Online -FeatureName $feature).State
             if ($state -notin 'Enabled', 'EnablePending') {
               Enable-WindowsOptionalFeature -Online -FeatureName $feature -NoRestart | Out-Null
+              $enabled += $feature
               $Ansible.Changed = $true
             }
           }
-          $install = Invoke-Wsl --install --no-distribution
-          # 3010 is Windows' "success, reboot required".
-          if ($install.ExitCode -notin 0, 3010) {
-            throw "wsl --install --no-distribution failed (exit code $($install.ExitCode)): $($install.Output)"
+          # The package may already be installed and only waiting for the reboot.
+          $keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+          $package = Get-ItemProperty $keys -ErrorAction SilentlyContinue |
+            Where-Object { $_.DisplayName -eq 'Windows Subsystem for Linux' } | Select-Object -First 1
+          if ($package) {
+            # Changed, so the reboot below fires: the package is there but `wsl --status` fails.
+            $Ansible.Changed = $true
+            $Ansible.Result = "WSL $($package.DisplayVersion) is installed and waits for the reboot. Enabled features: $($enabled -join ', ')."
+            return
+          }
+          $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/microsoft/WSL/releases/latest' -UseBasicParsing -Headers @{ 'User-Agent' = 'home-ops-deploy' }
+          $asset = $release.assets | Where-Object { $_.name -match '^wsl\..*\.x64\.msi$' } | Select-Object -First 1
+          if (-not $asset) { throw "The latest WSL release $($release.tag_name) has no x64 MSI." }
+          $file = Join-Path ([System.IO.Path]::GetTempPath()) $asset.name
+          $log = Join-Path ([System.IO.Path]::GetTempPath()) 'wsl-install.log'
+          try {
+            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $file -UseBasicParsing
+            $sig = Get-AuthenticodeSignature -FilePath $file
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+              throw "The downloaded WSL installer is not validly signed by Microsoft (status $($sig.Status))."
+            }
+            # /qn is silent, /norestart leaves the reboot to the play.
+            $p = Start-Process -FilePath msiexec.exe -ArgumentList '/i', "`"$file`"", '/qn', '/norestart', '/L*v', "`"$log`"" -Wait -PassThru
+          } finally {
+            Remove-Item $file -Force -ErrorAction SilentlyContinue
+          }
+          # 3010 and 1641 are Windows' "success, reboot required".
+          if ($p.ExitCode -notin 0, 1641, 3010) {
+            $tail = if (Test-Path $log) { (Get-Content $log -Tail 20) -join "`n" } else { 'no installer log' }
+            throw "Installing $($asset.name) failed (msiexec exit code $($p.ExitCode)). Log $log, last lines:`n$tail"
           }
           $Ansible.Changed = $true
-          $Ansible.Result = "Installed WSL (exit code $($install.ExitCode)); it works after the reboot. $($install.Output)"
+          $Ansible.Result = "Installed WSL $($release.tag_name) from $($asset.name) (msiexec exit code $($p.ExitCode)); it works after the reboot. Enabled features: $($enabled -join ', ')."
+      register: wsl_install
       async: 3600
       poll: 30
 
@@ -304,11 +338,11 @@
           $Ansible.Result = $pending
       register: reboot_pending
 
-    # One reboot at most: for the UAC change, the Hyper-V features, a driver that asks for it, or any of them.
+    # One reboot at most: for the UAC change, the Hyper-V features, the WSL install, a driver that asks for it, or any of them.
     - name: Reboot once when UAC or Hyper-V changed or Windows asks for it
       ansible.windows.win_reboot:
         reboot_timeout: 900
-      when: uac_setting.changed or hyperv_feature.changed or reboot_pending.result | bool
+      when: uac_setting.changed or hyperv_feature.changed or wsl_install.changed or reboot_pending.result | bool
 
     # Reports what Windows sees, and fails unless the driver is loaded and the card is
     # healthy. A Code 43 here, or a missing nvidia-smi, usually means the passthrough hides

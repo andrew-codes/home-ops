@@ -80,17 +80,21 @@ class DevtoolsTasksTests(unittest.TestCase):
         ).stdout
         return json.loads(out[out.index("=>") + 2 :])["msg"]
 
-    def reboots(self, uac, hyperv, pending):
+    def reboots(self, uac, hyperv, pending, wsl=False):
         (reboot,) = [t for t in self.tasks() if "ansible.windows.win_reboot" in t]
         variables = {
             "uac_setting": {"changed": uac},
             "hyperv_feature": {"changed": hyperv},
+            "wsl_install": {"changed": wsl},
             "reboot_pending": {"result": pending},
         }
         return self.render("{{ " + reboot["when"] + " }}", variables)
 
     def test_the_single_reboot_fires_when_the_hyperv_features_changed(self):
         self.assertTrue(self.reboots(uac=False, hyperv=True, pending=False))
+
+    def test_the_single_reboot_fires_when_the_wsl_install_changed_something(self):
+        self.assertTrue(self.reboots(uac=False, hyperv=False, pending=False, wsl=True))
 
     def test_the_single_reboot_fires_for_uac_or_a_pending_reboot_and_not_otherwise(self):
         self.assertTrue(self.reboots(uac=True, hyperv=False, pending=False))
@@ -432,8 +436,17 @@ class DevtoolsTasksTests(unittest.TestCase):
         out = self.check(get_vm="throw 'access denied'")
         self.assertIn("Get-VM failed: access denied", out)
 
-    def run_wsl_task(self, status=0, install=0, features=("Disabled", "Disabled"), have_wsl=True):
-        """Runs the real WSL task script under pwsh with stand-ins for wsl.exe and the DISM cmdlets."""
+    def run_wsl_task(
+        self,
+        status=0,
+        msi_exit=0,
+        features=("Disabled", "Disabled"),
+        have_wsl=True,
+        installed_package=False,
+        signature=("Valid", "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond"),
+        assets=("wsl.3.0.5.0.arm64.msi", "wsl.3.0.5.0.x64.msi"),
+    ):
+        """Runs the real WSL task script under pwsh with stand-ins for wsl.exe, DISM, GitHub and msiexec."""
         (task,) = [t for t in self.tasks() if t.get("name") == "Install WSL without a distribution"]
         script = task["ansible.windows.win_powershell"]["script"]
         with tempfile.TemporaryDirectory() as tmp:
@@ -446,13 +459,21 @@ class DevtoolsTasksTests(unittest.TestCase):
                     f'echo "$*" >> "{root}/wsl-calls"\n'
                     'case "$1" in\n'
                     f"  --status) echo status output; exit {status} ;;\n"
-                    f"  --install) echo install output; exit {install} ;;\n"
                     "esac\n"
                     "exit 0\n"
                 )
                 wsl.chmod(0o755)
             states = dict(zip(("Microsoft-Windows-Subsystem-Linux", "VirtualMachinePlatform"), features))
             state_pairs = "; ".join("'%s' = '%s'" % (k, v) for k, v in states.items())
+            asset_list = ", ".join(
+                "[pscustomobject]@{ name = '%s'; browser_download_url = 'https://example.test/%s' }" % (a, a)
+                for a in assets
+            )
+            package = (
+                "[pscustomobject]@{ DisplayName = 'Windows Subsystem for Linux'; DisplayVersion = '3.0.5' }"
+                if installed_package
+                else "[pscustomobject]@{ DisplayName = 'Git'; DisplayVersion = '2.50' }"
+            )
             harness = root / "harness.ps1"
             harness.write_text(
                 "$ErrorActionPreference = 'Stop'\n"
@@ -460,6 +481,17 @@ class DevtoolsTasksTests(unittest.TestCase):
                 "function Get-WindowsOptionalFeature { param([switch]$Online, $FeatureName) [pscustomobject]@{ State = $states[$FeatureName] } }\n"
                 f"function Enable-WindowsOptionalFeature {{ param([switch]$Online, $FeatureName, [switch]$NoRestart) "
                 f"Add-Content '{root}/feature-calls' \"$FeatureName NoRestart=$($NoRestart.IsPresent)\" }}\n"
+                f"function Get-ItemProperty {{ param($Path) {package} }}\n"
+                "function Invoke-RestMethod { param($Uri, [switch]$UseBasicParsing, $Headers) "
+                f"Add-Content '{root}/web-calls' \"GET $Uri\"; "
+                f"[pscustomobject]@{{ tag_name = '3.0.5'; assets = @({asset_list}) }} }}\n"
+                "function Invoke-WebRequest { param($Uri, $OutFile, [switch]$UseBasicParsing) "
+                f"Add-Content '{root}/web-calls' \"GET $Uri\"; Set-Content -Path $OutFile -Value 'msi' }}\n"
+                f"function Get-AuthenticodeSignature {{ param($FilePath) [pscustomobject]@{{ Status = '{signature[0]}'; "
+                f"SignerCertificate = [pscustomobject]@{{ Subject = '{signature[1]}' }} }} }}\n"
+                "function Start-Process { param($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru) "
+                f"Add-Content '{root}/msiexec-calls' \"$FilePath $($ArgumentList -join ' ')\"; "
+                f"[pscustomobject]@{{ ExitCode = {msi_exit} }} }}\n"
                 "$Ansible = [pscustomobject]@{ Changed = $false; Result = $null }\n"
                 f"$sb = [scriptblock]::Create(@'\n{script}\n'@)\n"
                 "try { & $sb } catch { Write-Output \"THROWN: $($_.Exception.Message)\" }\n"
@@ -470,50 +502,94 @@ class DevtoolsTasksTests(unittest.TestCase):
                 [PWSH, "-NoProfile", "-NonInteractive", "-File", str(harness)],
                 capture_output=True,
                 text=True,
-                env={"PATH": f"{root / 'bin'}:/usr/bin:/bin", "HOME": str(root)},
+                env={"PATH": f"{root / 'bin'}:/usr/bin:/bin", "HOME": str(root), "TMPDIR": str(root)},
             )
             read = lambda name: (root / name).read_text() if (root / name).exists() else ""
-            return result, read("wsl-calls"), read("feature-calls")
+            calls = {n: read(n) for n in ("wsl-calls", "feature-calls", "web-calls", "msiexec-calls")}
+            return result, calls
 
     @unittest.skipUnless(PWSH, "pwsh is not installed")
     def test_wsl_task_does_nothing_when_wsl_already_works(self):
-        result, wsl_calls, feature_calls = self.run_wsl_task(status=0)
+        result, calls = self.run_wsl_task(status=0)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("CHANGED: False", result.stdout)
-        self.assertEqual(wsl_calls.strip(), "--status")
-        self.assertEqual(feature_calls, "")
+        self.assertEqual(calls["wsl-calls"].strip(), "--status")
+        self.assertEqual(calls["feature-calls"], "")
+        self.assertEqual(calls["web-calls"], "")
+        self.assertEqual(calls["msiexec-calls"], "")
 
     @unittest.skipUnless(PWSH, "pwsh is not installed")
-    def test_wsl_task_enables_both_features_without_restart_and_installs_without_a_distribution(self):
-        result, wsl_calls, feature_calls = self.run_wsl_task(status=1)
+    def test_wsl_task_enables_both_features_without_restart_and_installs_the_signed_x64_msi(self):
+        result, calls = self.run_wsl_task(status=1)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("THROWN", result.stdout)
         self.assertIn("CHANGED: True", result.stdout)
         self.assertEqual(
-            feature_calls.splitlines(),
+            calls["feature-calls"].splitlines(),
             ["Microsoft-Windows-Subsystem-Linux NoRestart=True", "VirtualMachinePlatform NoRestart=True"],
         )
-        self.assertEqual(wsl_calls.splitlines(), ["--status", "--install --no-distribution"])
+        self.assertEqual(
+            calls["web-calls"].splitlines(),
+            [
+                "GET https://api.github.com/repos/microsoft/WSL/releases/latest",
+                "GET https://example.test/wsl.3.0.5.0.x64.msi",
+            ],
+        )
+        (msiexec,) = calls["msiexec-calls"].splitlines()
+        self.assertRegex(msiexec, r'^msiexec\.exe /i "[^"]*wsl\.3\.0\.5\.0\.x64\.msi" /qn /norestart /L\*v ')
+        # Only `wsl --status` is ever run: the installer is the MSI, not `wsl --install`.
+        self.assertEqual(calls["wsl-calls"].strip(), "--status")
 
     @unittest.skipUnless(PWSH, "pwsh is not installed")
     def test_wsl_task_leaves_features_that_are_already_on_or_pending_alone(self):
-        result, wsl_calls, feature_calls = self.run_wsl_task(status=1, features=("Enabled", "EnablePending"))
+        result, calls = self.run_wsl_task(status=1, features=("Enabled", "EnablePending"))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(feature_calls, "")
-        self.assertIn("--install --no-distribution", wsl_calls)
+        self.assertEqual(calls["feature-calls"], "")
+        self.assertIn("msiexec.exe /i", calls["msiexec-calls"])
 
     @unittest.skipUnless(PWSH, "pwsh is not installed")
-    def test_wsl_task_fails_when_wsl_exe_is_missing_after_the_features(self):
-        result, _, feature_calls = self.run_wsl_task(have_wsl=False)
-        # The features are still enabled, but with no wsl.exe the install cannot run: fail, do not skip.
-        self.assertIn("THROWN", result.stdout)
-        self.assertEqual(len(feature_calls.splitlines()), 2)
+    def test_wsl_task_installs_when_wsl_exe_is_only_the_missing_stub(self):
+        result, calls = self.run_wsl_task(have_wsl=False)
+        self.assertNotIn("THROWN", result.stdout)
+        self.assertIn("msiexec.exe /i", calls["msiexec-calls"])
 
     @unittest.skipUnless(PWSH, "pwsh is not installed")
-    def test_wsl_task_fails_when_the_install_fails(self):
-        # POSIX exit codes are 8 bit, so the fake cannot return Windows' 3010 (reboot
-        # required, which the task accepts as success); any other code must fail.
-        result, _, _ = self.run_wsl_task(status=1, install=5)
-        self.assertIn("THROWN: wsl --install --no-distribution failed (exit code 5): install output", result.stdout)
+    def test_wsl_task_does_not_download_again_when_the_package_waits_for_the_reboot(self):
+        result, calls = self.run_wsl_task(status=1, features=("Enabled", "Enabled"), installed_package=True)
+        self.assertNotIn("THROWN", result.stdout)
+        # Changed, so the single reboot step fires and finishes the install.
+        self.assertIn("CHANGED: True", result.stdout)
+        self.assertIn("waits for the reboot", result.stdout)
+        self.assertEqual(calls["web-calls"], "")
+        self.assertEqual(calls["msiexec-calls"], "")
+
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_wsl_task_accepts_the_reboot_required_exit_codes(self):
+        for code in (3010, 1641):
+            with self.subTest(code=code):
+                result, _ = self.run_wsl_task(status=1, msi_exit=code)
+                self.assertNotIn("THROWN", result.stdout)
+                self.assertIn("CHANGED: True", result.stdout)
+                self.assertIn(f"msiexec exit code {code}", result.stdout)
+
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_wsl_task_fails_with_the_installer_log_when_msiexec_fails(self):
+        result, _ = self.run_wsl_task(status=1, msi_exit=5)
+        self.assertIn("THROWN: Installing wsl.3.0.5.0.x64.msi failed (msiexec exit code 5)", result.stdout)
+
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_wsl_task_refuses_an_installer_not_signed_by_microsoft(self):
+        for signature in (("NotSigned", ""), ("Valid", "CN=Someone Else, O=Someone Else")):
+            with self.subTest(signature=signature):
+                result, calls = self.run_wsl_task(status=1, signature=signature)
+                self.assertIn("THROWN: The downloaded WSL installer is not validly signed by Microsoft", result.stdout)
+                self.assertEqual(calls["msiexec-calls"], "")
+
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_wsl_task_fails_when_the_release_has_no_x64_msi(self):
+        result, calls = self.run_wsl_task(status=1, assets=("wsl.3.0.5.0.arm64.msi",))
+        self.assertIn("THROWN: The latest WSL release 3.0.5 has no x64 MSI.", result.stdout)
+        self.assertEqual(calls["msiexec-calls"], "")
 
     def test_rdp_requires_network_level_authentication(self):
         regedit = "ansible.windows.win_regedit"
