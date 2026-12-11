@@ -1,0 +1,52 @@
+name: "Publish Flux artifact"
+
+# Publishes the cluster config as an OCI artifact that Flux pulls instead of
+# cloning the repo. Runs on its own, not behind the test jobs, so the cluster
+# sees a merge as soon as this job finishes.
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: flux-artifact
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Push cluster config to ghcr.io
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      ARTIFACT: ghcr.io/andrew-codes/home-ops-flux
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Setup Flux CLI
+        uses: fluxcd/flux2/action@main
+      - name: Stage cluster paths
+        # Every Flux Kustomization under clusters/production has a path in
+        # ./clusters, ./infrastructure or ./deployments. Nothing else is needed.
+        run: |
+          mkdir -p "$RUNNER_TEMP/flux-artifact"
+          cp -R clusters infrastructure deployments "$RUNNER_TEMP/flux-artifact/"
+          (cd "$RUNNER_TEMP/flux-artifact" && find . -maxdepth 2 -type d | sort)
+          du -sh "$RUNNER_TEMP/flux-artifact"
+      - name: Push artifact
+        env:
+          CREDS: ${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHA="$(git rev-parse HEAD)"
+          flux push artifact "oci://${ARTIFACT}:${SHA::7}" \
+            --path="$RUNNER_TEMP/flux-artifact" \
+            --source="$(git config --get remote.origin.url)" \
+            --revision="main@sha1:${SHA}" \
+            --creds="$CREDS"
+          flux tag artifact "oci://${ARTIFACT}:${SHA::7}" \
+            --tag latest \
+            --creds="$CREDS"

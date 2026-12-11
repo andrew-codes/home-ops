@@ -28,6 +28,14 @@ Break-glass, when the gateway, Tailscale or Pi-hole is down: reach the services 
 | Synology       | `http://10.5.113.53:5000`                                       |
 | Proxmox        | `https://10.1.0.100:8006`                                       |
 
+## Flux artifact
+
+The workflow [`flux-artifact.yml`](.github/workflows/flux-artifact.yml) publishes `clusters/`, `infrastructure/` and `deployments/` (every path a Flux Kustomization uses) to `ghcr.io/andrew-codes/home-ops-flux` on each push to `main`, tagged `latest` and the short commit SHA. It runs on its own, not behind the test jobs. Flux pulls this artifact instead of cloning the repo, which carries about 120 MB of committed `.yarn/cache`.
+
+The first push creates the package private. Make it public once, in GitHub: your profile > Packages > `home-ops-flux` > Package settings > Danger Zone > Change visibility > Public. Flux pulls it with no credentials, so it must be public before the cluster uses it.
+
+The `GitRepository` `default` stays the source of Flux's own `flux-system` sync (`clusters/production/default/gotk-sync.yaml`), so the cluster can recover without the artifact.
+
 ## Deploy exclusions
 
 `yarn deploy/all` fans a `deploy` out across every project except the ones named in the `--exclude` flag of the `deploy/all` script in [`package.json`](package.json). That flag is the authoritative list; nothing else in the repo repeats it.
