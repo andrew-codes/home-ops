@@ -4,6 +4,8 @@ metadata:
   name: golinks
   namespace: default
 spec:
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: golinks

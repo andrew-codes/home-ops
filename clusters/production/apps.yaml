@@ -26,6 +26,7 @@ metadata:
   namespace: default
 spec:
   dependsOn:
+    - name: truenas-csi
     - name: sealed-secrets
     - name: secrets
   interval: 10m0s
