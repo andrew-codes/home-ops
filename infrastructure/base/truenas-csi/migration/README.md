@@ -76,7 +76,7 @@ What the phases do:
 
 ### Ownership, fsGroup and `lost+found`
 
-`rsync --numeric-ids` as root copies the ids the node sees. The verify Job compares the `uid:gid` histogram, so a squashed Synology export shows up as a FAIL and not as a silent wrong owner. Kubelet applies `fsGroup` on mount for `mqtt` (1883) and Grafana (472). The other workloads rely on the copied ownership. A new ext4 volume has a root-owned `lost+found` in its root. The copy and every comparison leave it out, and no workload here needs an empty root.
+`rsync --numeric-ids` as root copies the ids the node sees. The verify Job compares the `uid:gid` histogram, so a squashed Synology export shows up as a FAIL and not as a silent wrong owner. Kubelet applies `fsGroup` on mount for `mqtt` (1883) and Grafana (472). The other workloads rely on the copied ownership. A new ext4 volume has a root-owned `lost+found` in its root. The copy and every comparison leave it out, and no workload here needs an empty root. The Synology metadata (`@eaDir` folders and `#recycle`) is left out the same way.
 
 ### Home Assistant database
 
