@@ -63,7 +63,7 @@ spec:
 
     # Keep Grafana's SQLite database (service accounts, tokens, users, UI
     # changes) across pod restarts. Dynamically provisioned on the truenas-iscsi
-    # class, like the other volumes in this repo. Provisioned datasources, dashboards
+    # block class, the default. Provisioned datasources, dashboards
     # and the admin secret stay declarative and are unaffected.
     persistence:
       enabled: true
