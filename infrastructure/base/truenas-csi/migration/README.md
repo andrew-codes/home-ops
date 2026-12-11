@@ -22,24 +22,24 @@ Every script prints `PASS:` or `FAIL:` per check and a last `PASS:` or `FAIL:` l
 
 One PR per unit. Merge and run them in this order, each one only after the previous finished. Every PR needs the first one (the scripts) on `main`.
 
-| #   | Unit                               | PVCs                                                                 | Velero scope                       |
-| --- | ---------------------------------- | -------------------------------------------------------------------- | ---------------------------------- |
-| 1   | (scripts and docs)                 | none                                                                 |                                    |
-| 2   | `remodel-gallery-captures`         | `remodel-gallery-captures` 100Gi to 50Gi                             |                                    |
-| 3   | `grafana`                          | `grafana` 1Gi (Helm release)                                         |                                    |
-| 4   | `asset-catalog-data`               | `asset-catalog-data` 500Gi                                           |                                    |
-|     | **Captain turns Velero on**        | bucket, 1Password, sealed secrets, PR removing `suspend`             |                                    |
-| 5   | `ps5-config`                       | `ps5-config` 1Gi                                                     | yes                                |
-| 6   | `couch-colors`                     | `couch-colors-data` 500Gi to 10Gi, `couch-colors-votes`              | yes (votes)                        |
-| 7   | `homebox-data`                     | `homebox-data` 10Gi                                                  | yes                                |
-| 8   | `golinks-data`                     | `golinks-data` 60Gi                                                  | yes                                |
-| 9   | `victoria-logs-data`               | `victoria-logs-data` 50Gi                                            |                                    |
-| 10  | `victoria-metrics-data`            | `victoria-metrics-data` 200Gi                                        |                                    |
-| 11  | `home-assistant-app-daemon-config` | `home-assistant-app-daemon-config` 10Gi                              | yes                                |
-| 12  | `mqtt-data`                        | `mqtt-data` 5Gi                                                      | yes                                |
-| 13  | `zwave`                            | `zwave` 5Gi                                                          | yes                                |
-| 14  | `home-assistant-config`            | `home-assistant-config` 10Gi, a static NFS PV on TrueNAS (see below) | no (ZFS snapshots and replication) |
-| 15  | `home-assistant-postgres`          | `data-home-assistant-postgres-0` 20Gi (local PV)                     | no (`pg_dump`)                     |
+| #  | Unit                               | PVCs                                                                  | Velero scope                       |
+| -- | ---------------------------------- | --------------------------------------------------------------------- | ---------------------------------- |
+| 1  | (scripts and docs)                 | none                                                                  |                                    |
+| 2  | `remodel-gallery-captures`         | `remodel-gallery-captures` 100Gi to 50Gi                              |                                    |
+| 3  | `grafana`                          | `grafana` 1Gi (Helm release)                                          |                                    |
+| 4  | `asset-catalog-data`               | `asset-catalog-data` 500Gi                                            |                                    |
+|    | **Captain turns Velero on**        | bucket, 1Password, sealed secrets, PR removing `suspend`              |                                    |
+| 5  | `ps5-config`                       | `ps5-config` 1Gi                                                      | yes                                |
+| 6  | `couch-colors`                     | `couch-colors-data` 500Gi to 10Gi, `couch-colors-votes`               | yes (votes)                        |
+| 7  | `homebox-data`                     | `homebox-data` 10Gi                                                   | yes                                |
+| 8  | `golinks-data`                     | `golinks-data` 60Gi                                                   | yes                                |
+| 9  | `victoria-logs-data`               | `victoria-logs-data` 50Gi                                             |                                    |
+| 10 | `victoria-metrics-data`            | `victoria-metrics-data` 200Gi                                         |                                    |
+| 11 | `home-assistant-app-daemon-config` | `home-assistant-app-daemon-config` 10Gi                               | yes                                |
+| 12 | `mqtt-data`                        | `mqtt-data` 5Gi                                                       | yes                                |
+| 13 | `zwave`                            | `zwave` 5Gi                                                           | yes                                |
+| 14 | `home-assistant-config`            | `home-assistant-config` 150Gi, a static NFS PV on TrueNAS (see below) | no (ZFS snapshots and replication) |
+| 15 | `home-assistant-postgres`          | `data-home-assistant-postgres-0` 20Gi (local PV)                      | no (`pg_dump`)                     |
 
 Sizes follow the request today, except the three the captain right-sized. Keep `golinks-data` at 60Gi and `victoria-metrics-data` at 200Gi until `measure.sh` shows the real use. A block volume can grow online but never shrink.
 
@@ -87,7 +87,7 @@ Merge the PR of `grafana` before the script runs and Flux upgrades the release a
 
 `home-assistant-config` is the one volume that stays NFS, because Home Assistant, AppDaemon and the one-off migrate Job share it. It moves from the Synology to the fixed dataset `fast/nfs/home-assistant-config` on TrueNAS, which the [apps/truenas play](../../../../apps/truenas/README.md) creates and shares (NFS for the node, SMB for the captain, with its own daily snapshot task and the `fast/nfs` replication). The cluster side is a static PV (`home-assistant-config-truenas`, Retain, `storageClassName: ""`) and the same-named PVC bound to it by `volumeName`, both in `deployments/base/home-assistant/volumes.yaml`. It is not in the Velero scope: its backup is the ZFS snapshots and their replication.
 
-Run the TrueNAS play first (tag `home-assistant-config`). The unit works as the others, with these differences: `swap` applies the PV before the PVC and then mounts the export with a short pod, so a missing dataset or share fails there and not as a stuck copy; `copy` runs `rsync -aH` without ACLs and xattrs, because the dataset uses NFSv4 ACLs; `preflight` checks the dataset and both shares over `TRUENAS_SSH` when it is set. Home Assistant and AppDaemon both stop for the copy. Do it before the database, in the same maintenance window if you like.
+Run the TrueNAS play first (tag `home-assistant-config`). The volume holds about 73 GiB of config and history, so the PV and PVC ask for 150Gi, which clears the preflight's 25% headroom check, and the dataset quota is 150 GiB; the play raises the quota of an existing dataset to that and never lowers it. The unit works as the others, with these differences: `swap` applies the PV before the PVC and then mounts the export with a short pod, so a missing dataset or share fails there and not as a stuck copy; `copy` runs `rsync -aH` without ACLs and xattrs, because the dataset uses NFSv4 ACLs; `preflight` checks the dataset and both shares over `TRUENAS_SSH` when it is set. Home Assistant and AppDaemon both stop for the copy. Do it before the database, in the same maintenance window if you like.
 
 ### Home Assistant database
 

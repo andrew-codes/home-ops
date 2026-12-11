@@ -75,7 +75,7 @@ truenas_dataset_properties:
   # Shared over NFS (the cluster) and SMB (the captain), so it has NFSv4 ACLs
   # (SMB needs them) and stays case sensitive (Home Assistant needs it);
   # MULTIPROTOCOL is the TrueNAS preset for exactly that. Neither the ACL type
-  # nor the case sensitivity can be changed after creation. The quota is 10 GiB.
+  # nor the case sensitivity can be changed after creation. The quota is 150 GiB: the data is about 73 GiB and a quota counts snapshots too.
   # Replicas inherit the encryption of tank/replicas, never a key of their own.
   tank/replicas/fast-k8s:
     inherit_encryption: true
@@ -85,7 +85,7 @@ truenas_dataset_properties:
     share_type: MULTIPROTOCOL
     compression: LZ4
     atime: "OFF"
-    quota: 10737418240
+    quota: 161061273600
 
 # Values every task gets unless it sets its own. snapshot is what stops a task
 # failing with "corrupted on transfer: sha1 hashes differ" when files change

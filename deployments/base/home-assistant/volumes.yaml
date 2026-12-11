@@ -10,7 +10,7 @@ metadata:
   name: home-assistant-config-truenas
 spec:
   capacity:
-    storage: 10Gi
+    storage: 150Gi
   accessModes:
     - ReadWriteMany
   persistentVolumeReclaimPolicy: Retain
@@ -33,7 +33,7 @@ spec:
   volumeName: home-assistant-config-truenas
   resources:
     requests:
-      storage: 10Gi
+      storage: 150Gi
   accessModes:
     - ReadWriteMany
   storageClassName: ""
