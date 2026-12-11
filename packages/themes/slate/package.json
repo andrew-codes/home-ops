@@ -6,6 +6,6 @@
     "@ha/themes-definition": "workspace:^0.0.1"
   },
   "devDependencies": {
-    "nx": "^24.0.6"
+    "nx": "^24.1.1"
   }
 }
