@@ -414,7 +414,7 @@ closed modules cannot drive a Blackwell card.
 
 Installs `nut-client` (client-only - no local `upsd`) and configures `upsmon` to
 monitor the TrueNAS box's NUT server (its UPS service, out of scope for
-this repo - not provisioned here) as a NUT server at `10.5.113.53:3493`, `secondary`
+this repo - not provisioned here) as a NUT server at the TrueNAS address (`truenas/ip` in 1Password), port 3493, `secondary`
 mode, and to run `shutdown -h +0` on `FSD` (forced shutdown, signalled by the NUT server) or
 on its own low-battery detection.
 

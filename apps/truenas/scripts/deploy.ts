@@ -72,6 +72,23 @@ const run = async (
     extraVars.truenas_cloudsync_bucket = b2Bucket
   }
 
+  // The NUT monitor user and password for the UPS service (tasks/ups.yml). As
+  // environment variables, like the B2 key: the command line is visible.
+  try {
+    process.env.TRUENAS_NUT_USER = await configurationApi.get(
+      "nut/monitor-username",
+    )
+    process.env.TRUENAS_NUT_PASSWORD = await configurationApi.get(
+      "nut/monitor-password",
+    )
+  } catch {
+    logger.warn(
+      "nut/monitor-username or nut/monitor-password is not set in 1Password; the UPS task will stop if a driver is set.",
+    )
+    delete process.env.TRUENAS_NUT_USER
+    delete process.env.TRUENAS_NUT_PASSWORD
+  }
+
   const playbook = path.join(__dirname, "..", "src", "deploy", "index.yml")
   await runPlaybook(playbook, [truenasIp], {
     ansible_user: truenasUsername,

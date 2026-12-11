@@ -1,0 +1,124 @@
+---
+# UPS (NUT) server on TrueNAS, for the gaming PC and the Proxmox host. Reads
+# ups.config and service.query first and writes only on drift. Does nothing
+# until truenas_ups_driver is set (vars/ups.yml): the driver depends on the UPS,
+# and a wrong one would leave the service failing.
+- name: UPS driver not set, so the UPS service is left alone
+  ansible.builtin.debug:
+    msg: >-
+      ups: skipped. Set truenas_ups_driver in vars/ups.yml (or -e truenas_ups_driver=...)
+      once the UPS is on the NAS. Until then the clients still need another NUT server.
+  when: truenas_ups_driver | length == 0
+
+- name: Configure the UPS service
+  when: truenas_ups_driver | length > 0
+  block:
+    - name: The monitor user and password must be there
+      ansible.builtin.assert:
+        that:
+          - truenas_ups_monitor_user | length > 0
+          - truenas_ups_monitor_password | length > 0
+        fail_msg: >-
+          The NUT monitor user and password are missing. They come from 1Password
+          (nut/monitor-username and nut/monitor-password) through scripts/deploy.ts.
+      no_log: true
+
+    - name: Read the UPS configuration
+      ansible.builtin.command: midclt call ups.config
+      register: truenas_ups_config
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Read the UPS service
+      ansible.builtin.command:
+        argv:
+          - midclt
+          - call
+          - service.query
+          - '[["service", "=", "ups"]]'
+          - '{"select": ["service", "enable", "state"]}'
+      register: truenas_ups_service
+      changed_when: false
+      check_mode: false
+
+    - name: Work out what the UPS needs
+      ansible.builtin.set_fact:
+        truenas_ups_wanted:
+          mode: "{{ truenas_ups_mode }}"
+          identifier: "{{ truenas_ups_identifier }}"
+          description: "{{ truenas_ups_description }}"
+          driver: "{{ truenas_ups_driver }}"
+          port: "{{ truenas_ups_port }}"
+          monuser: "{{ truenas_ups_monitor_user }}"
+          monpwd: "{{ truenas_ups_monitor_password }}"
+          rmonitor: "{{ truenas_ups_remote_monitor }}"
+          shutdown: "{{ truenas_ups_shutdown }}"
+          shutdowntimer: "{{ truenas_ups_shutdown_timer | int }}"
+        truenas_ups_enabled: "{{ (truenas_ups_service.stdout | from_json | first).enable }}"
+        truenas_ups_state: "{{ (truenas_ups_service.stdout | from_json | first).state }}"
+      no_log: true
+
+    - name: Find the UPS settings that differ
+      ansible.builtin.set_fact:
+        truenas_ups_changes: >-
+          {% set current = truenas_ups_config.stdout | from_json %}
+          {% set out = {} %}
+          {% for key, value in truenas_ups_wanted.items() %}
+          {% if current.get(key) != value %}{% set _ = out.update({key: value}) %}{% endif %}
+          {% endfor %}
+          {{ out | to_json }}
+      no_log: true
+
+    - name: Update the UPS configuration
+      ansible.builtin.command:
+        argv:
+          - midclt
+          - call
+          - ups.update
+          - "{{ truenas_ups_changes | trim }}"
+      when: (truenas_ups_changes | trim | from_json) | length > 0
+      no_log: true
+
+    - name: Start the UPS service at boot
+      ansible.builtin.command:
+        argv:
+          - midclt
+          - call
+          - service.update
+          - ups
+          - '{"enable": true}'
+      when: not truenas_ups_enabled
+
+    - name: Start the UPS service
+      ansible.builtin.command:
+        argv:
+          - midclt
+          - call
+          - -j
+          - service.control
+          - START
+          - ups
+          - "{}"
+      when: truenas_ups_state != 'RUNNING'
+
+    - name: Restart the UPS service after a configuration change
+      ansible.builtin.command:
+        argv:
+          - midclt
+          - call
+          - -j
+          - service.control
+          - RESTART
+          - ups
+          - "{}"
+      when:
+        - truenas_ups_state == 'RUNNING'
+        - (truenas_ups_changes | trim | from_json) | length > 0
+
+    - name: Report what the UPS service did
+      ansible.builtin.debug:
+        msg: >-
+          ups: changed {{ (truenas_ups_changes | trim | from_json).keys() | reject('in', ['monpwd']) | list | join(', ') or 'nothing' }},
+          {{ 'enabled at boot' if not truenas_ups_enabled else 'already enabled at boot' }},
+          {{ 'started' if truenas_ups_state != 'RUNNING' else 'already running' }}

@@ -8,6 +8,7 @@
     - vars/cloudsync.yml
     - vars/replication.yml
     - vars/home-assistant-config.yml
+    - vars/ups.yml
     - ../vars/health-cron.yml
   vars:
     # Where VictoriaMetrics (Graphite) and VictoriaLogs (syslog) are published
@@ -71,6 +72,10 @@
     - name: Home Assistant config volume (NFS for the cluster, SMB for the captain)
       ansible.builtin.import_tasks: tasks/home-assistant-config.yml
       tags: [home-assistant-config, k8s-volumes]
+
+    - name: UPS (NUT) server for the gaming PC and the Proxmox host
+      ansible.builtin.import_tasks: tasks/ups.yml
+      tags: [ups]
 
     - name: Replication of the Kubernetes volume datasets
       ansible.builtin.import_tasks: tasks/replication.yml

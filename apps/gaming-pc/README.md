@@ -387,7 +387,7 @@ reboot.
 
 WinNUT-Client (`nutdotnet.WinNUT`) monitors the TrueNAS box's NUT server (its UPS service,
 out of scope for this repo - not provisioned here) as a NUT server
-at `10.5.113.53:3493`, and shuts this machine down gracefully on `FSD` (forced
+at the TrueNAS address (`truenas/ip` in 1Password), port 3493, and shuts this machine down gracefully on `FSD` (forced
 shutdown, signalled by the NUT server) or on its own low-battery detection. This is
 monitoring plus auto-shutdown, not just alerting.
 

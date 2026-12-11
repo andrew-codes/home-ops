@@ -47,7 +47,8 @@ const run = async (
         pbs_host: pbsHost,
         pbs_username: pbsUsername,
         pbs_fingerprint: pbsFingerprint,
-        nut_server_host: "10.5.113.53",
+        // The UPS (NUT) server is the TrueNAS box, see apps/truenas.
+        nut_server_host: truenasHost,
         nut_server_port: 3493,
         nut_ups_name: "ups",
         nut_monitor_username: nutMonitorUsername,
