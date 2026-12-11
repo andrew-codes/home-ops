@@ -8,6 +8,15 @@
   hosts: all
   gather_facts: false
 
+  vars:
+    # The devtools repo (https://github.com/andrew-codes/devtools) is the developer
+    # workbench. Repos live in ~/developer/repos, the path its own README clones to.
+    windows_devtools_url: https://github.com/andrew-codes/devtools.git
+    windows_repos_dir: '%USERPROFILE%\developer\repos'
+    windows_devtools_profile: personal
+    # Seconds the devtools setup may run (winget installs, Volta, Go builds).
+    windows_devtools_timeout: 5400
+
   tasks:
     - name: Wait for the guest to answer over SSH
       ansible.builtin.wait_for_connection:
@@ -45,3 +54,88 @@
         msg: >-
           {{ gpu_check.result }}. A status other than OK means the NVIDIA driver is not installed
           yet: install the current Game Ready or Studio driver (570 or later for the RTX 5080).
+
+    # Git for Windows is what the devtools setup runs in (its bash), so it comes first.
+    # winget is the mechanism devtools itself uses for Git.Git (setup/windows.sh step 1).
+    # winget.exe is an MSIX alias that is often not on PATH in this non-interactive
+    # session, so it is resolved by hand, as apps/gaming-pc does.
+    - name: Make sure Git for Windows is installed
+      ansible.windows.win_powershell:
+        script: |
+          $Ansible.Changed = $false
+          $git = Join-Path $env:ProgramFiles 'Git\cmd\git.exe'
+          if (Test-Path $git) {
+            $Ansible.Result = (& $git --version)
+            return
+          }
+          $winget = (Get-Command winget.exe -ErrorAction SilentlyContinue).Source
+          if (-not $winget) {
+            $winget = Get-ChildItem -Path (Join-Path $env:ProgramFiles 'WindowsApps') -Filter winget.exe -Recurse -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -like '*Microsoft.DesktopAppInstaller*' } |
+              Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $winget) {
+            throw 'winget.exe was not found: App Installer is missing. Install or update it, then run deploy again.'
+          }
+          & $winget install --id Git.Git --exact --silent --scope machine --accept-package-agreements --accept-source-agreements --disable-interactivity | Out-Null
+          if (-not (Test-Path $git)) {
+            throw "winget did not leave git at $git (exit code $LASTEXITCODE)."
+          }
+          $Ansible.Changed = $true
+          $Ansible.Result = (& $git --version)
+      register: git_install
+
+    - name: Create the repos directory
+      ansible.windows.win_file:
+        path: "{{ windows_repos_dir }}"
+        state: directory
+
+    # A public https clone, so no credential is involved. An existing clone is only
+    # fast-forwarded, and only when its working tree is clean: local work is never touched.
+    - name: Clone or update the devtools repo
+      ansible.windows.win_powershell:
+        script: |
+          param($Url, $ReposDir)
+          $Ansible.Changed = $false
+          $git = Join-Path $env:ProgramFiles 'Git\cmd\git.exe'
+          $dir = Join-Path [Environment]::ExpandEnvironmentVariables($ReposDir) 'devtools'
+          # git writes progress to stderr; judge by exit code, not by that stream.
+          $ErrorActionPreference = 'Continue'
+          if (-not (Test-Path (Join-Path $dir '.git'))) {
+            & $git clone $Url $dir 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "git clone of $Url failed (exit code $LASTEXITCODE)." }
+            $Ansible.Changed = $true
+            return
+          }
+          if (& $git -C $dir status --porcelain) {
+            $Ansible.Result = 'Working tree has local changes: not updated.'
+            return
+          }
+          $before = & $git -C $dir rev-parse HEAD
+          & $git -C $dir pull --ff-only 2>&1 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "git pull --ff-only in $dir failed (exit code $LASTEXITCODE)." }
+          $Ansible.Changed = $before -ne (& $git -C $dir rev-parse HEAD)
+        parameters:
+          Url: "{{ windows_devtools_url }}"
+          ReposDir: "{{ windows_repos_dir }}"
+
+    # devtools' documented Windows install: ./setup.sh in Git for Windows' bash, which
+    # hands over to setup/windows.sh. It is idempotent and is also how later changes are
+    # applied (devtools-rebuild), so it runs on every deploy. It keeps no secret here:
+    # setup/windows.sh only stubs the empty names in ~/.env, which are filled in by hand.
+    - name: Install and configure devtools
+      ansible.windows.win_powershell:
+        script: |
+          param($ReposDir, $DevtoolsProfile)
+          $Ansible.Changed = $true
+          $bash = Join-Path $env:ProgramFiles 'Git\bin\bash.exe'
+          $dir = Join-Path [Environment]::ExpandEnvironmentVariables($ReposDir) 'devtools'
+          Set-Location $dir
+          # Nothing here can answer a prompt, so stdin is empty.
+          $null | & $bash -lc "./setup.sh --profile $DevtoolsProfile" 2>&1 | ForEach-Object { $Ansible.Result.Add([string]$_) }
+          if ($LASTEXITCODE -ne 0) { throw "devtools setup.sh failed (exit code $LASTEXITCODE). See its output above." }
+        parameters:
+          ReposDir: "{{ windows_repos_dir }}"
+          DevtoolsProfile: "{{ windows_devtools_profile }}"
+      async: "{{ windows_devtools_timeout }}"
+      poll: 30

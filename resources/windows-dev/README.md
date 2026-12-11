@@ -17,7 +17,7 @@ provider, same pinned version, local state) defines the VM, Ansible sets up the 
 | 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml)       | Checks the card is bound to `vfio-pci` in an IOMMU group of its own, creates the two PCI resource mappings, finds the two ISOs on `nas-iso`, builds the autounattend ISO, writes the volume ids for Terraform.         |
 | 2    | Terraform | [`provision.tf`](src/provision/provision.tf)             | Defines the VM: q35, OVMF with an EFI disk and TPM 2.0 state, VirtIO SCSI disk (discard, SSD emulation, I/O thread), virtio NIC, the three ISOs, the two GPU functions. The VM starts and Windows installs unattended. |
 | 2b   | Ansible   | [`press-boot-key.yml`](src/provision/press-boot-key.yml) | Right after the VM starts, presses a key on its console (`qm sendkey`) to answer the Windows ISO's "Press any key to boot from CD or DVD" prompt, so the install starts with nobody there.                             |
-| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, and a check that Windows sees the card.                                                                                                                                  |
+| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, a check that Windows sees the card, Git for Windows, and the [devtools](#devtools) workbench installed and configured.                                                   |
 
 The split follows what each tool can do:
 
@@ -88,6 +88,29 @@ The answer file holds the account password. It is staged in a root-only director
   covers the slow OVMF start with the card attached. The alternative, `efisys_noprompt.bin`,
   would need the 7.7 GB Microsoft ISO rebuilt (its UDF layout does not survive `xorriso`
   untouched) and kept on the host; a key press leaves the ISO as Microsoft made it.
+
+## devtools
+
+`deploy` also sets up the developer workbench, [andrew-codes/devtools](https://github.com/andrew-codes/devtools),
+the way its README documents for Windows. For the user `windows-dev/username` it:
+
+1. Ensures **Git for Windows** is installed (`winget install Git.Git`, machine scope, the same
+   mechanism devtools uses; skipped when `Program Files\Git\cmd\git.exe` exists).
+2. Creates `%USERPROFILE%\developer\repos`, where every repo on this machine lives.
+3. Clones `https://github.com/andrew-codes/devtools.git` into it. It is public, so no credential is
+   involved. A clone that already exists is only fast-forwarded, and only when its working tree
+   is clean.
+4. Runs `./setup.sh --profile personal` in Git for Windows' bash, which hands over to
+   `setup/windows.sh`. That script is idempotent and is also how devtools applies later changes
+   (`devtools-rebuild`), so it runs on every deploy. Override the profile with
+   `windows_devtools_profile` (`work` drops 1Password).
+
+The setup is not run from a desktop session, so nothing in it can answer a prompt. The play
+gives it 90 minutes (`windows_devtools_timeout`). It leaves some things for you, in the guest:
+the empty secret names it stubs in `~/.env`, `twg login`, and `~/.gitconfig.local` (signing key
+and author email). These installers need a desktop and may stop or warn when run this way: the
+Microsoft Store package (Raycast) and Dia's own installer. See devtools'
+[`setup/windows-parity.md`](https://github.com/andrew-codes/devtools/blob/main/setup/windows-parity.md).
 
 ## Secrets
 
@@ -240,6 +263,9 @@ at the first apply:**
 - `pvesh create /cluster/mapping/pci` argument names, on PVE 9.3.
 - That a start with two separately mapped functions works on the real board, and the IOMMU
   group the card lands in.
+- The devtools tasks of `deploy`: they were checked with `ansible-playbook --syntax-check`, a
+  parse of their PowerShell and the task order test, never against a Windows guest. In
+  particular, that `winget` and devtools' setup run to the end over an SSH session.
 - The answer file and `firstlogon.ps1` against a real Windows 11 setup (the PowerShell was
   not parsed: there is no `pwsh` here), including the drive letter of the virtio ISO.
 - That the `local-lvm` storage exists on `pve-next` and `nas-iso` lists both ISOs with names
