@@ -89,7 +89,7 @@ if [ -n "$unit" ]; then
       new_size="$(doc_field "$doc" storage)"
       [ "$new_class" = truenas-iscsi ] && pass "manifest: storageClassName truenas-iscsi" || fail "manifest: storageClassName is '$new_class' (merge or check out the PR branch)"
       [ "$new_mode" = ReadWriteOnce ] && pass "manifest: ReadWriteOnce" || fail "manifest: access mode is '$new_mode'"
-      if [ "$V_VELERO" = yes ]; then
+      if in_list "$pvc" "$V_VELERO_PVCS"; then
         printf '%s\n' "$doc" | grep -q 'backup.smith-simms.family/offsite: "true"' && pass "manifest: Velero offsite label" || fail "manifest: Velero offsite label missing"
       fi
     else

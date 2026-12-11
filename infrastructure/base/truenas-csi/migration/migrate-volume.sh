@@ -76,6 +76,23 @@ reconcile() { # kind name
   kw -n "$NS" annotate "$1" "$2" --overwrite "reconcile.fluxcd.io/requestedAt=$(date -u +%s)" >/dev/null
 }
 
+reconcile_source() {
+  local token
+  token="$(date -u +%s)"
+  kw -n "$NS" annotate gitrepository default --overwrite "reconcile.fluxcd.io/requestedAt=$token" >/dev/null
+  [ "$DRY_RUN" = 1 ] && return 0
+  local waited=0
+  until [ "$(k -n "$NS" get gitrepository default -o 'jsonpath={.status.lastHandledReconcileAt}' 2>/dev/null)" = "$token" ]; do
+    if [ "$waited" -gt 300 ]; then
+      fail "GitRepository default did not reconcile"
+      return 1
+    fi
+    sleep 3
+    waited=$((waited + 3))
+  done
+  pass "GitRepository default fetched the latest commit"
+}
+
 all_kustomizations() { printf '%s %s' "$V_KUSTOMIZATION" "$V_EXTRA_KS"; }
 
 # Replica counts are saved once, before the first scale-down, so a re-run never
@@ -399,7 +416,7 @@ phase_swap() {
       kw -n "$NS" delete statefulset "$V_STS" --cascade=orphan --ignore-not-found >/dev/null
       pass "StatefulSet $V_STS deleted with --cascade=orphan"
     fi
-    kw -n "$NS" delete pvc "$pvc" --wait=true --timeout=300s >/dev/null && pass "old PVC $pvc deleted (PV and data stay)" || {
+    kw -n "$NS" delete pvc "$pvc" --ignore-not-found --wait=true --timeout=300s >/dev/null && pass "old PVC $pvc deleted (PV and data stay)" || {
       fail "could not delete PVC $pvc"
       continue
     }
@@ -466,6 +483,8 @@ git_on_main() { # file pattern-count
 
 resume_all() {
   local ks r n cur
+  reconcile_source
+  stop_if_failed resume-source
   for ks in $(all_kustomizations); do patch_suspend kustomization "$ks" false; done
   [ -z "$V_HELMRELEASE" ] || patch_suspend helmrelease "$V_HELMRELEASE" false
   [ -z "$V_PAUSE" ] || kw -n "$NS" patch "$V_PAUSE" --type merge -p '{"spec":{"paused":false}}' >/dev/null
@@ -545,7 +564,7 @@ phase_backup_check() {
   fi
   velero backup create "$backup" --from-schedule velero-offsite --namespace velero --wait || true
   [ "$(k -n velero get backups.velero.io "$backup" -o 'jsonpath={.status.phase}')" = Completed ] && pass "backup $backup Completed" || fail "backup $backup did not complete: velero backup logs $backup"
-  for pvc in $V_PVCS; do
+  for pvc in $V_VELERO_PVCS; do
     n="$(k -n velero get datauploads.velero.io -l "velero.io/backup-name=$backup" \
       -o "jsonpath={range .items[?(@.spec.sourcePVC==\"$pvc\")]}{.status.phase}{\"\\n\"}{end}" | grep -c '^Completed$')"
     [ "${n:-0}" -ge 1 ] && pass "DataUpload of $pvc Completed" || fail "no Completed DataUpload for $pvc in $backup"
@@ -571,7 +590,7 @@ phase_rollback() {
     fi
     [ -z "$V_STS" ] || kw -n "$NS" delete statefulset "$V_STS" --cascade=orphan --ignore-not-found >/dev/null
     if [ "$(class_of "$pvc")" = truenas-iscsi ]; then
-      kw -n "$NS" delete pvc "$pvc" --wait=true --timeout=300s >/dev/null && pass "new PVC $pvc deleted (the zvol stays: Retain)"
+      kw -n "$NS" delete pvc "$pvc" --ignore-not-found --wait=true --timeout=300s >/dev/null && pass "new PVC $pvc deleted (the zvol stays: Retain)"
     fi
     kw patch pv "${OLD_PV:-OLD_PV}" --type json -p '[{"op":"remove","path":"/spec/claimRef"}]' >/dev/null || true
     kw_stdin -n "$NS" apply -f - >/dev/null <<YAML

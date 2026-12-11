@@ -118,7 +118,7 @@ t "home-assistant-config is not a unit" bash -c "! printf '%s\n' ${VOLUME_ORDER[
 for u in "${VOLUME_ORDER[@]}"; do
   load_volume "$u"
   [ "$V_VELERO" = yes ] || continue
-  for p in $V_PVCS; do
+  for p in $V_VELERO_PVCS; do
     d="$(pvc_doc "$REPO_ROOT/$V_MANIFEST" "$p")"
     if [ "$(doc_field "$d" storageClassName)" = truenas-iscsi ]; then
       t "$u: migrated PVC $p has the Velero label" bash -c "printf '%s' '$d' | grep -q 'backup.smith-simms.family/offsite: \"true\"'"

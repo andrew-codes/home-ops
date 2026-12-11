@@ -16,7 +16,8 @@
 #   V_STS           StatefulSet whose volumeClaimTemplate changes (postgres)
 #   V_STOP_FIRST    workloads that must stop before V_SCALE (Home Assistant)
 #   V_VERIFY        full (every file checksummed) or sample
-#   V_VELERO        yes when the PVC is in the Velero offsite scope
+#   V_VELERO        yes when the unit has PVCs in the Velero offsite scope
+#   V_VELERO_PVCS   the PVCs of the unit that are in that scope (default: all of V_PVCS)
 #   V_GITCHECK      repo file that must say truenas-iscsi on main before cutover
 #   V_TARGET_SIZE   size when V_GENERATED (else read from the manifest)
 
@@ -38,7 +39,7 @@ VOLUME_ORDER=(
 
 load_volume() {
   V_PVCS="" V_MANIFEST="" V_GENERATED="" V_KUSTOMIZATION="" V_EXTRA_KS="" V_HELMRELEASE=""
-  V_SCALE="" V_PAUSE="" V_STS="" V_STOP_FIRST="" V_VERIFY="sample" V_VELERO="no" V_GITCHECK="" V_TARGET_SIZE=""
+  V_SCALE="" V_PAUSE="" V_STS="" V_STOP_FIRST="" V_VERIFY="sample" V_VELERO="no" V_VELERO_PVCS="" V_GITCHECK="" V_TARGET_SIZE=""
   case "$1" in
     remodel-gallery-captures)
       V_PVCS="remodel-gallery-captures"
@@ -76,6 +77,7 @@ load_volume() {
       V_KUSTOMIZATION="couch-colors"
       V_SCALE="deployment/couch-colors"
       V_VELERO="yes"
+      V_VELERO_PVCS="couch-colors-votes"
       ;;
     homebox-data)
       V_PVCS="homebox-data"
@@ -143,6 +145,7 @@ load_volume() {
       ;;
     *) return 1 ;;
   esac
+  if [ "$V_VELERO" = yes ] && [ -z "$V_VELERO_PVCS" ]; then V_VELERO_PVCS="$V_PVCS"; fi
 }
 
 # Where the "keep" decisions live: PVCs that are NOT moved on purpose.

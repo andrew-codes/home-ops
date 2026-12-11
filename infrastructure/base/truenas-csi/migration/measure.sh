@@ -83,6 +83,8 @@ YAML
   used="$(k -n "$NS" logs "$pod" | sed -n 's/^USED_KB=//p')"
   files="$(k -n "$NS" logs "$pod" | sed -n 's/^FILES=//p')"
   kw -n "$NS" delete pod "$pod" --ignore-not-found --wait=false >/dev/null
+  case "$used" in '' | *[!0-9]*) fail "measuring $pvc: no usable size in the pod log"; return 1 ;; esac
+  case "$files" in '' | *[!0-9]*) fail "measuring $pvc: no usable file count in the pod log"; return 1 ;; esac
   req="$(pvc_field "$pvc" '{.spec.resources.requests.storage}')"
   grep -v "^$pvc	" "$tmp" >"$tmp.new" || true
   mv "$tmp.new" "$tmp"

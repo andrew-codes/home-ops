@@ -147,3 +147,9 @@ wait_until() {
 no_pods_using() { [ -z "$(pods_using "$1")" ]; }
 
 state_file() { printf '%s/%s/%s.env' "$STATE_DIR" "$1" "$2"; }
+
+in_list() { # item "space separated list"
+  local x
+  for x in $2; do [ "$x" = "$1" ] && return 0; done
+  return 1
+}
