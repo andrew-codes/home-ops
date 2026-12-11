@@ -10,7 +10,9 @@
 #     files Home Assistant creates over NFS stay owned by root and the user can
 #     still read and write them over SMB. Entries already there are kept;
 #   - an NFS or SMB share that already exists for the path or name is left as it
-#     is, and one that differs from the wanted settings is only reported;
+#     is, and one that differs from the wanted settings (NFS maproot, mapall,
+#     networks or disabled; SMB name, path or disabled) is reported as DRIFT in
+#     the play output and never changed;
 #   - a daily snapshot task is created when none exists for the dataset.
 - name: Look up the SMB user
   ansible.builtin.command:
@@ -222,11 +224,47 @@
       - "{{ truenas_hac_snapshot | combine({'dataset': truenas_hac_dataset, 'recursive': false, 'allow_empty': true, 'enabled': true}) | to_json }}"
   when: (truenas_hac_snapshot_query.stdout | from_json) | length == 0
 
+- name: Work out how existing shares differ from the wanted settings
+  ansible.builtin.set_fact:
+    truenas_hac_nfs_drift: >-
+      {%- set found = truenas_hac_nfs_query.stdout | from_json -%}
+      {%- set ns = namespace(drift=[]) -%}
+      {%- if found | length > 0 -%}
+      {%- set s = found | first -%}
+      {%- if s.maproot_user != 'root' or s.maproot_group != 'root' -%}
+      {%- set ns.drift = ns.drift + ['maproot is ' ~ (s.maproot_user | default(none)) ~ ':' ~ (s.maproot_group | default(none)) ~ ', not root:root'] -%}
+      {%- endif -%}
+      {%- if s.mapall_user or s.mapall_group -%}
+      {%- set ns.drift = ns.drift + ['mapall is set, so root is squashed'] -%}
+      {%- endif -%}
+      {%- if (s.networks | default([])) | sort != truenas_hac_nfs_networks | sort -%}
+      {%- set ns.drift = ns.drift + ['networks are ' ~ ((s.networks | default([])) | join(', ')) ~ ', not ' ~ (truenas_hac_nfs_networks | join(', '))] -%}
+      {%- endif -%}
+      {%- if not s.enabled -%}
+      {%- set ns.drift = ns.drift + ['share is disabled'] -%}
+      {%- endif -%}
+      {%- endif -%}
+      {{ ns.drift }}
+    truenas_hac_smb_drift: >-
+      {%- set ns = namespace(drift=[]) -%}
+      {%- for s in truenas_hac_smb_found | unique -%}
+      {%- if s.name != truenas_hac_smb_share_name -%}
+      {%- set ns.drift = ns.drift + ['share for the path is named ' ~ s.name ~ ', not ' ~ truenas_hac_smb_share_name] -%}
+      {%- endif -%}
+      {%- if s.path != truenas_hac_path -%}
+      {%- set ns.drift = ns.drift + ['share ' ~ s.name ~ ' points at ' ~ s.path ~ ', not ' ~ truenas_hac_path] -%}
+      {%- endif -%}
+      {%- if not s.enabled -%}
+      {%- set ns.drift = ns.drift + ['share ' ~ s.name ~ ' is disabled'] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ ns.drift }}
+
 - name: Report what the Home Assistant config volume did
   ansible.builtin.debug:
     msg:
       - "SMB user {{ truenas_smb_user }}: exists"
       - "dataset ACL: {{ 'user entry already present' if truenas_hac_acl_has_user else 'user entry added' }}"
-      - "NFS share: {{ 'exists, unchanged (networks ' ~ ((truenas_hac_nfs_query.stdout | from_json | first).networks | default([]) | join(', ')) ~ ')' if (truenas_hac_nfs_query.stdout | from_json) | length > 0 else 'created for ' ~ (truenas_hac_nfs_networks | join(', ')) }}"
-      - "SMB share: {{ 'exists, unchanged' if truenas_hac_smb_found | length > 0 else 'created' }}"
+      - "NFS share: {{ ('exists, left as is' ~ (', DRIFT: ' ~ (truenas_hac_nfs_drift | join('; ')) if truenas_hac_nfs_drift | length > 0 else ', matches')) if (truenas_hac_nfs_query.stdout | from_json) | length > 0 else 'created for ' ~ (truenas_hac_nfs_networks | join(', ')) }}"
+      - "SMB share: {{ ('exists, left as is' ~ (', DRIFT: ' ~ (truenas_hac_smb_drift | join('; ')) if truenas_hac_smb_drift | length > 0 else ', matches')) if truenas_hac_smb_found | length > 0 else 'created' }}"
       - "snapshot task: {{ 'exists, unchanged' if (truenas_hac_snapshot_query.stdout | from_json) | length > 0 else 'created' }}"

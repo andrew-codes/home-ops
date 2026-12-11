@@ -194,6 +194,11 @@ describe("home-assistant-config tasks", () => {
           id: 1,
           path: "/mnt/fast/nfs/home-assistant-config",
           networks: ["10.5.90.20/32"],
+          maproot_user: "root",
+          maproot_group: "root",
+          mapall_user: null,
+          mapall_group: null,
+          enabled: true,
         },
       ],
       smbShares: [
@@ -201,6 +206,7 @@ describe("home-assistant-config tasks", () => {
           id: 2,
           name: "home-assistant-config",
           path: "/mnt/fast/nfs/home-assistant-config",
+          enabled: true,
         },
       ],
       snapshotTasks: [{ id: 3, dataset: "fast/nfs/home-assistant-config" }],
@@ -209,6 +215,44 @@ describe("home-assistant-config tasks", () => {
     expect(result.status).toBe(0)
     expect(writes(result.calls)).toEqual([])
     expect(result.output).toMatch(/changed=0\b/)
+    expect(result.output).not.toContain("DRIFT")
+  })
+
+  it("reports drifted shares without changing them", () => {
+    const result = runPlay({
+      acl: [...DEFAULT_ACL, ace("USER", 1000, "FULL_CONTROL")],
+      nfsShares: [
+        {
+          id: 1,
+          path: "/mnt/fast/nfs/home-assistant-config",
+          networks: ["10.5.0.0/16"],
+          maproot_user: null,
+          maproot_group: null,
+          mapall_user: null,
+          mapall_group: null,
+          enabled: false,
+        },
+      ],
+      smbShares: [
+        {
+          id: 2,
+          name: "other-name",
+          path: "/mnt/fast/nfs/home-assistant-config",
+          enabled: false,
+        },
+      ],
+      snapshotTasks: [{ id: 3, dataset: "fast/nfs/home-assistant-config" }],
+    })
+
+    expect(result.status).toBe(0)
+    expect(writes(result.calls)).toEqual([])
+    expect(result.output).toContain("maproot is None:None, not root:root")
+    expect(result.output).toContain("networks are 10.5.0.0/16")
+    expect(result.output).toContain("share is disabled")
+    expect(result.output).toContain(
+      "share for the path is named other-name, not home-assistant-config",
+    )
+    expect(result.output).toContain("share other-name is disabled")
   })
 
   it("enables and starts the SMB service when it is off", () => {
