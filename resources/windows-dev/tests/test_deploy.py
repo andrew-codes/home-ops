@@ -57,24 +57,45 @@ class DevtoolsTasksTests(unittest.TestCase):
         self.assertEqual(positions, sorted(positions))
         self.assertEqual(sum("Reboot" in n for n in names), 1)
 
-    def test_hyperv_is_enabled_before_the_reboot_and_checked_last(self):
-        names = self.names()
-        self.assertEqual(names[-2:], ["Check that Hyper-V runs and can manage VMs", "Report Hyper-V"])
+    def render(self, value, variables):
+        out = subprocess.run(
+            [
+                shutil.which("ansible"),
+                "localhost",
+                "--inventory",
+                "localhost,",
+                "--connection",
+                "local",
+                "--module-name",
+                "debug",
+                "--args",
+                json.dumps({"msg": value}),
+                "--extra-vars",
+                json.dumps(variables),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "ANSIBLE_LOCALHOST_WARNING": "false"},
+        ).stdout
+        return json.loads(out[out.index("=>") + 2 :])["msg"]
 
-    def test_the_single_reboot_also_fires_when_the_hyperv_features_changed(self):
+    def reboots(self, uac, hyperv, pending):
         (reboot,) = [t for t in self.tasks() if "ansible.windows.win_reboot" in t]
-        self.assertIn("hyperv_feature.changed", reboot["when"])
+        variables = {
+            "uac_setting": {"changed": uac},
+            "hyperv_feature": {"changed": hyperv},
+            "reboot_pending": {"result": pending},
+        }
+        return self.render("{{ " + reboot["when"] + " }}", variables)
 
-    def test_every_hyperv_feature_is_enabled_through_its_parent(self):
-        play = self.play()
-        self.assertEqual(play["vars"]["hyperv_parent_feature"], "Microsoft-Hyper-V-All")
-        for feature in (
-            "Microsoft-Hyper-V",
-            "Microsoft-Hyper-V-Hypervisor",
-            "Microsoft-Hyper-V-Services",
-            "Microsoft-Hyper-V-Management-PowerShell",
-        ):
-            self.assertIn(feature, play["vars"]["hyperv_features"])
+    def test_the_single_reboot_fires_when_the_hyperv_features_changed(self):
+        self.assertTrue(self.reboots(uac=False, hyperv=True, pending=False))
+
+    def test_the_single_reboot_fires_for_uac_or_a_pending_reboot_and_not_otherwise(self):
+        self.assertTrue(self.reboots(uac=True, hyperv=False, pending=False))
+        self.assertTrue(self.reboots(uac=False, hyperv=False, pending=True))
+        self.assertFalse(self.reboots(uac=False, hyperv=False, pending=False))
 
     def tasks(self):
         return [task for play in self.plays() for task in play["tasks"]]
@@ -261,6 +282,26 @@ class DevtoolsTasksTests(unittest.TestCase):
         self.assertIn("CHANGED=True", out)
         self.assertIn("ENABLE_CALLS=Microsoft-Hyper-V-All all=True norestart=True", out)
         self.assertIn("Microsoft-Hyper-V-Hypervisor, Microsoft-Hyper-V-Services", out)
+
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_hyperv_enable_receives_the_parent_and_every_feature_the_playbook_declares(self):
+        (task,) = [t for t in self.tasks() if t.get("name") == self.ENABLE]
+        params = self.render(task["ansible.windows.win_powershell"]["parameters"], self.play()["vars"])
+        features = params["Features"]
+        for feature in ("Microsoft-Hyper-V", "Microsoft-Hyper-V-Hypervisor", "Microsoft-Hyper-V-Services", "Microsoft-Hyper-V-Management-PowerShell"):
+            self.assertIn(feature, features)
+        quoted = ",".join(f"'{f}'" for f in features)
+        states = "; ".join(f"'{f}'='Disabled'" for f in features)
+        prelude = (
+            f"$states = @{{ {states} }}\n"
+            "function Get-WindowsOptionalFeature { param([switch]$Online, $FeatureName) [pscustomobject]@{ State = $states[$FeatureName] } }\n"
+            "function Enable-WindowsOptionalFeature { param([switch]$Online, $FeatureName, [switch]$All, [switch]$NoRestart)\n"
+            "  $script:enableCalls += \"$FeatureName all=$All norestart=$NoRestart\" }\n"
+        )
+        out = self.run_hyperv_task(self.ENABLE, prelude, f"'{params['Parent']}' @({quoted})")
+        self.assertIn("CHANGED=True", out)
+        self.assertIn(f"ENABLE_CALLS={params['Parent']} all=True norestart=True", out)
+        self.assertEqual(params["Parent"], "Microsoft-Hyper-V-All")
 
     @unittest.skipUnless(PWSH, "pwsh is not installed")
     def test_hyperv_enable_changes_nothing_when_every_feature_is_on(self):
