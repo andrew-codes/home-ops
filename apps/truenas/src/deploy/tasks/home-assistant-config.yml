@@ -5,6 +5,9 @@
 # and SMB for the captain. Reads before writing and never destroys:
 #   - the SMB user must already exist (users are manual on this NAS, and the
 #     play sets no password); the play fails with a message when it does not;
+#   - the dataset quota is raised to the wanted one (truenas_dataset_properties in
+#     vars/cloudsync.yml) when it is lower, because datasets.yml only sets a quota
+#     at creation. A quota that is higher, or not set, is left as it is;
 #   - the SMB service is enabled and running;
 #   - the dataset ACL gets one inheritable full-control entry for that user, so
 #     files Home Assistant creates over NFS stay owned by root and the user can
@@ -64,6 +67,43 @@
   ansible.builtin.assert:
     that: (truenas_hac_dataset_query.stdout | from_json) | length == 1
     fail_msg: "{{ truenas_hac_dataset }} does not exist; run the play without --tags so tasks/datasets.yml creates it."
+
+# --- Quota ---
+# tasks/datasets.yml sets the quota only when it creates the dataset, so a raise
+# in truenas_dataset_properties would never reach the existing one. Raise only,
+# never lower: shrinking a quota below the data would break writes. No quota
+# (parsed is null) means unlimited and is left alone.
+- name: Read the dataset quota
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - pool.dataset.query
+      - "{{ [['id', '=', truenas_hac_dataset]] | to_json }}"
+      - '{"select": ["id", "quota"], "extra": {"retrieve_children": false}}'
+  register: truenas_hac_quota_query
+  changed_when: false
+  check_mode: false
+  when: not ansible_check_mode or (truenas_hac_dataset_query.stdout | from_json) | length == 1
+
+- name: Work out whether the quota needs raising
+  ansible.builtin.set_fact:
+    truenas_hac_quota_wanted: "{{ truenas_dataset_properties[truenas_hac_dataset].quota | int }}"
+    truenas_hac_quota_current: >-
+      {{ ((truenas_hac_quota_query.stdout | default('[{"quota": {"parsed": null}}]') | from_json) | first).quota.parsed | default(none) }}
+
+- name: Raise the dataset quota
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - pool.dataset.update
+      - "{{ truenas_hac_dataset }}"
+      - "{{ {'quota': truenas_hac_quota_wanted | int} | to_json }}"
+  when:
+    - truenas_hac_quota_current is not none
+    - truenas_hac_quota_current | int < truenas_hac_quota_wanted | int
+    - truenas_hac_quota_query is not skipped
 
 # --- SMB service ---
 - name: Read the SMB service
@@ -267,6 +307,7 @@
   ansible.builtin.debug:
     msg:
       - "SMB user {{ truenas_smb_user }}: exists"
+      - "dataset quota: {{ 'raised from ' ~ truenas_hac_quota_current ~ ' to ' ~ truenas_hac_quota_wanted if (truenas_hac_quota_current is not none and truenas_hac_quota_current | int < truenas_hac_quota_wanted | int and truenas_hac_quota_query is not skipped) else 'left as is' }}"
       - "dataset ACL: {{ 'user entry already present' if truenas_hac_acl_has_user else 'user entry added' }}"
       - "NFS share: {{ ('exists, left as is' ~ (', DRIFT: ' ~ (truenas_hac_nfs_drift | join('; ')) if truenas_hac_nfs_drift | length > 0 else ', matches')) if (truenas_hac_nfs_query.stdout | from_json) | length > 0 else 'created for ' ~ ((truenas_hac_nfs_hosts + truenas_hac_nfs_networks) | join(', ')) }}"
       - "SMB share: {{ ('exists, left as is' ~ (', DRIFT: ' ~ (truenas_hac_smb_drift | join('; ')) if truenas_hac_smb_drift | length > 0 else ', matches')) if truenas_hac_smb_found | length > 0 else 'created' }}"

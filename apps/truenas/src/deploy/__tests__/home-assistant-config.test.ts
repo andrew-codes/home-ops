@@ -21,7 +21,11 @@ type Host = {
   smbShares?: unknown[]
   snapshotTasks?: unknown[]
   smb?: { enable: boolean; state: string }
+  // Quota in bytes; null means no quota. Defaults to the wanted 150 GiB.
+  quota?: number | null
 }
+
+const QUOTA = 161061273600
 
 const ace = (
   tag: string,
@@ -68,7 +72,12 @@ const runPlay = (host: Host = {}): Result => {
   const service = file("service", [
     { service: "cifs", ...(host.smb ?? { enable: true, state: "RUNNING" }) },
   ])
-  const dataset = file("dataset", [{ id: "fast/nfs/home-assistant-config" }])
+  const dataset = file("dataset", [
+    {
+      id: "fast/nfs/home-assistant-config",
+      quota: { parsed: host.quota === undefined ? QUOTA : host.quota },
+    },
+  ])
   fs.writeFileSync(
     path.join(bin, "midclt"),
     `#!/bin/sh
@@ -86,7 +95,7 @@ case "$1" in
   sharing.smb.query) cat '${smb}' ;;
   pool.snapshottask.query) cat '${snap}' ;;
   filesystem.setacl|service.control) [ -n "$job" ] || { echo "$1 needs -j" >&2; exit 1; }; echo '{}' ;;
-  service.update|sharing.nfs.create|sharing.smb.create|pool.snapshottask.create) echo '{}' ;;
+  service.update|pool.dataset.update|sharing.nfs.create|sharing.smb.create|pool.snapshottask.create) echo '{}' ;;
   *) echo "unexpected midclt call: $*" >&2; exit 1 ;;
 esac
 `,
@@ -101,6 +110,7 @@ esac
   connection: local
   vars_files:
     - ${path.join(deploy, "vars", "home-assistant-config.yml")}
+    - ${path.join(deploy, "vars", "cloudsync.yml")}
   tasks:
     - ansible.builtin.import_tasks: ${path.join(deploy, "tasks", "home-assistant-config.yml")}
 `,
@@ -131,7 +141,7 @@ esac
 
 const writes = (calls: string[]): string[] =>
   calls.filter((call) =>
-    /^(filesystem\.setacl|service\.(update|control)|sharing\..*\.create|pool\.snapshottask\.create)/.test(
+    /^(filesystem\.setacl|pool\.dataset\.update|service\.(update|control)|sharing\..*\.create|pool\.snapshottask\.create)/.test(
       call,
     ),
   )
@@ -140,6 +150,35 @@ const body = (call: string): Record<string, any> =>
   JSON.parse(call.slice(call.indexOf("{")))
 
 describe("home-assistant-config tasks", () => {
+  it("wants a quota that holds the 73 GiB of config with headroom", () => {
+    // 78511312896 bytes measured, and the migration preflight wants 25% on top.
+    expect(QUOTA).toBeGreaterThanOrEqual(Math.ceil(78511312896 * 1.25))
+  })
+
+  it("raises a dataset quota that is lower than the wanted one", () => {
+    const result = runPlay({ quota: 10737418240 })
+
+    expect(result.status).toBe(0)
+    const updates = writes(result.calls).filter((c) =>
+      c.startsWith("pool.dataset.update"),
+    )
+    expect(updates).toHaveLength(1)
+    expect(updates[0]).toContain("fast/nfs/home-assistant-config")
+    expect(body(updates[0])).toEqual({ quota: QUOTA })
+    expect(result.output).toContain("raised from 10737418240 to 161061273600")
+  })
+
+  it("leaves a quota that is already the wanted one, higher, or not set", () => {
+    for (const quota of [QUOTA, QUOTA * 2, null]) {
+      const result = runPlay({ quota })
+
+      expect(result.status).toBe(0)
+      expect(
+        writes(result.calls).filter((c) => c.startsWith("pool.dataset.update")),
+      ).toEqual([])
+    }
+  })
+
   it("creates the ACL entry, both shares and the snapshot task on a fresh dataset", () => {
     const result = runPlay()
 
