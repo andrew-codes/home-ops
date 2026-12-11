@@ -94,6 +94,8 @@ metadata:
   name: home-assistant-app-daemon
   namespace: default
 spec:
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       name: home-assistant-app-daemon
