@@ -1,7 +1,8 @@
 ---
 # Creates the datasets named in truenas_datasets (vars/cloudsync.yml) that do
 # not exist yet. Reads pool.dataset.query first and writes only for a missing
-# dataset. It never updates a dataset's properties and never deletes anything.
+# dataset, and reports a dataset from truenas_datasets_retired that still exists
+# as LEFTOVER. It never updates a dataset's properties and never deletes anything.
 # The missing ones are created in the order of the list, so a parent listed
 # before its child gets its own properties and not the defaults.
 # A dataset is created with its missing parents and the properties listed for it
@@ -36,3 +37,20 @@
   ansible.builtin.debug:
     msg: "{{ item }}: {{ 'created' if item in truenas_datasets_missing else 'exists, unchanged' }}"
   loop: "{{ truenas_datasets }}"
+
+- name: List the retired datasets that still exist
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - pool.dataset.query
+      - "{{ [['id', 'in', truenas_datasets_retired]] | to_json }}"
+      - '{"select": ["id"], "extra": {"flat": true, "retrieve_children": false}}'
+  register: truenas_datasets_retired_query
+  changed_when: false
+  check_mode: false
+
+- name: Report the retired datasets that are left over
+  ansible.builtin.debug:
+    msg: "LEFTOVER: {{ item }} is no longer managed and was left as it is; remove it by hand if it is empty"
+  loop: "{{ (truenas_datasets_retired_query.stdout | from_json) | map(attribute='id') | list }}"

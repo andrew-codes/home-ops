@@ -171,7 +171,8 @@ describe("home-assistant-config tasks", () => {
     })
     expect(body(made[1])).toMatchObject({
       path: "/mnt/fast/nfs/home-assistant-config",
-      networks: ["10.5.90.20/32"],
+      hosts: ["10.5.90.20"],
+      networks: [],
       maproot_user: "root",
       maproot_group: "root",
     })
@@ -193,7 +194,8 @@ describe("home-assistant-config tasks", () => {
         {
           id: 1,
           path: "/mnt/fast/nfs/home-assistant-config",
-          networks: ["10.5.90.20/32"],
+          hosts: ["10.5.90.20"],
+          networks: [],
           maproot_user: "root",
           maproot_group: "root",
           mapall_user: null,
@@ -225,6 +227,7 @@ describe("home-assistant-config tasks", () => {
         {
           id: 1,
           path: "/mnt/fast/nfs/home-assistant-config",
+          hosts: ["10.5.90.21"],
           networks: ["10.5.0.0/16"],
           maproot_user: null,
           maproot_group: null,
@@ -247,6 +250,7 @@ describe("home-assistant-config tasks", () => {
     expect(result.status).toBe(0)
     expect(writes(result.calls)).toEqual([])
     expect(result.output).toContain("maproot is None:None, not root:root")
+    expect(result.output).toContain("hosts are 10.5.90.21, not 10.5.90.20")
     expect(result.output).toContain("networks are 10.5.0.0/16")
     expect(result.output).toContain("share is disabled")
     expect(result.output).toContain(

@@ -11,10 +11,13 @@ truenas_hac_dataset: fast/nfs/home-assistant-config
 truenas_hac_path: /mnt/fast/nfs/home-assistant-config
 truenas_hac_smb_share_name: home-assistant-config
 
-# The only host allowed on the NFS share: the Kubernetes node. scripts/deploy.ts
-# passes it as observability_host (k8s/ip in 1Password).
-truenas_hac_nfs_networks:
-  - "{{ observability_host }}/32"
+# Who may use the NFS share: the Kubernetes node only. scripts/deploy.ts passes
+# its address as observability_host (k8s/ip in 1Password). A single address goes
+# in hosts, as TrueNAS 27 expects (it rejects "<ip>/32" in networks as a
+# duplicate of the host it resolves to). Use networks only for real CIDR ranges.
+truenas_hac_nfs_hosts:
+  - "{{ observability_host }}"
+truenas_hac_nfs_networks: []
 
 # The TrueNAS user that gets full control through the dataset ACL. It must
 # exist and have an SMB password already; the play creates neither. It is the

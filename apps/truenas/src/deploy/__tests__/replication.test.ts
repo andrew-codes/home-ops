@@ -31,7 +31,7 @@ const ALL = [
   "fast/k8s",
   "fast/nfs",
   "tank/replicas/fast-k8s",
-  "tank/replicas/nfs",
+  "tank/replicas/fast-nfs",
 ]
 
 // Runs tasks/replication.yml against a stand-in midclt that prints the given
@@ -125,7 +125,7 @@ describe("replication tasks", () => {
     const made = creates(result.calls)
     expect(made.map((c) => [c.source_datasets, c.target_dataset])).toEqual([
       [["fast/k8s"], "tank/replicas/fast-k8s"],
-      [["fast/nfs"], "tank/replicas/nfs"],
+      [["fast/nfs"], "tank/replicas/fast-nfs"],
     ])
     expect(made[0]).toMatchObject({
       direction: "PUSH",
@@ -138,13 +138,15 @@ describe("replication tasks", () => {
       retention_policy: "SOURCE",
       schedule: { minute: "0", hour: "3" },
     })
-    expect(result.output).toContain("fast/nfs to tank/replicas/nfs: created")
+    expect(result.output).toContain(
+      "fast/nfs to tank/replicas/fast-nfs: created",
+    )
   })
 
   it("adopts an equivalent task by source, target and schema, whatever its name", () => {
     const result = runPlay([
       task("fast/k8s", "tank/replicas/fast-k8s", { id: 3 }),
-      task("fast/nfs", "tank/replicas/nfs", { id: 4, name: "other" }),
+      task("fast/nfs", "tank/replicas/fast-nfs", { id: 4, name: "other" }),
     ])
 
     expect(result.status).toBe(0)
@@ -158,7 +160,7 @@ describe("replication tasks", () => {
 
     expect(result.status).toBe(0)
     expect(creates(result.calls).map((c) => c.target_dataset)).toEqual([
-      "tank/replicas/nfs",
+      "tank/replicas/fast-nfs",
     ])
   })
 
@@ -171,7 +173,7 @@ describe("replication tasks", () => {
 
     expect(result.status).not.toBe(0)
     expect(creates(result.calls).map((c) => c.target_dataset)).toEqual([
-      "tank/replicas/nfs",
+      "tank/replicas/fast-nfs",
     ])
     expect(result.output).toContain("not created")
   })
@@ -179,7 +181,7 @@ describe("replication tasks", () => {
   it("does not create a task whose source dataset is missing", () => {
     const result = runPlay(
       [],
-      ["fast/k8s", "tank/replicas/fast-k8s", "tank/replicas/nfs"],
+      ["fast/k8s", "tank/replicas/fast-k8s", "tank/replicas/fast-nfs"],
     )
 
     expect(result.status).toBe(0)
@@ -207,7 +209,7 @@ describe("replication tasks", () => {
           encryption_root: "tank/replicas/fast-k8s",
         },
         {
-          id: "tank/replicas/nfs",
+          id: "tank/replicas/fast-nfs",
           encrypted: true,
           encryption_root: "tank/replicas",
         },
@@ -218,9 +220,11 @@ describe("replication tasks", () => {
     expect(result.output).toContain(
       "ENCRYPTION DRIFT: tank/replicas/fast-k8s does not inherit the encryption of tank/replicas",
     )
-    expect(result.output).not.toContain("ENCRYPTION DRIFT: tank/replicas/nfs")
+    expect(result.output).not.toContain(
+      "ENCRYPTION DRIFT: tank/replicas/fast-nfs",
+    )
     expect(creates(result.calls).map((c) => c.target_dataset)).toEqual([
-      "tank/replicas/nfs",
+      "tank/replicas/fast-nfs",
     ])
   })
 
@@ -233,7 +237,7 @@ describe("replication tasks", () => {
         "fast/k8s",
         "fast/nfs",
         { id: "tank/replicas/fast-k8s", ...encrypted },
-        { id: "tank/replicas/nfs", ...encrypted },
+        { id: "tank/replicas/fast-nfs", ...encrypted },
       ],
     )
 

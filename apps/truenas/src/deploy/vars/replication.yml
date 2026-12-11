@@ -20,7 +20,7 @@ truenas_replications:
   - source: fast/k8s
     target: tank/replicas/fast-k8s
   - source: fast/nfs
-    target: tank/replicas/nfs
+    target: tank/replicas/fast-nfs
 
 truenas_replication_defaults:
   # Same pattern the CSI StorageClasses use for their snapshots.

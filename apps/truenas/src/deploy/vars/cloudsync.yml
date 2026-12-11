@@ -55,6 +55,12 @@ truenas_datasets:
   - fast/nfs
   - fast/nfs/home-assistant-config
   - tank/replicas/fast-k8s
+  - tank/replicas/fast-nfs
+
+# Datasets an earlier version of the play created under a name that is no
+# longer wanted. They are only reported (LEFTOVER) when they exist, never
+# renamed or deleted: the captain removes them by hand.
+truenas_datasets_retired:
   - tank/replicas/nfs
 
 # Extra properties a dataset is created with, keyed by dataset name. Only used
@@ -73,7 +79,7 @@ truenas_dataset_properties:
   # Replicas inherit the encryption of tank/replicas, never a key of their own.
   tank/replicas/fast-k8s:
     inherit_encryption: true
-  tank/replicas/nfs:
+  tank/replicas/fast-nfs:
     inherit_encryption: true
   fast/nfs/home-assistant-config:
     share_type: MULTIPROTOCOL
