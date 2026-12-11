@@ -116,6 +116,16 @@ scale_to() { # workload replicas
 
 class_of() { pvc_field "$1" '{.spec.storageClassName}'; }
 
+# migrated PVC: is it on the new volume already? A static PV unit is migrated when
+# the claim is bound to that PV, the others when they are on truenas-iscsi.
+migrated() {
+  if [ -n "$V_STATIC_PV" ]; then
+    [ "$(pvc_field "$1" '{.spec.volumeName}')" = "$V_STATIC_PV" ]
+  else
+    [ "$(class_of "$1")" = truenas-iscsi ]
+  fi
+}
+
 load_state() { # pvc -> sources the state file
   local f
   f="$(state_file "$unit" "$1")"
@@ -408,7 +418,7 @@ phase_quiesce() {
   done
   local pvc
   for pvc in $V_PVCS; do
-    [ "$(class_of "$pvc")" = truenas-iscsi ] && {
+    migrated "$pvc" && {
       skip "PVC $pvc is already on iSCSI"
       continue
     }
@@ -420,7 +430,7 @@ phase_quiesce() {
 phase_protect() {
   local pvc pv kind
   for pvc in $V_PVCS; do
-    if [ "$(class_of "$pvc")" = truenas-iscsi ]; then
+    if migrated "$pvc"; then
       skip "PVC $pvc is already on iSCSI; no old PV to protect"
       continue
     fi
@@ -458,10 +468,49 @@ phase_protect() {
   stop_if_failed protect
 }
 
+# probe_mount PVC: a short pod mounts the claim and lists it. A static NFS PV
+# binds without anyone checking the export, so a missing dataset or share would
+# otherwise only show as a copy Job stuck in ContainerCreating.
+probe_mount() {
+  local pod="migrate-probe-$1" phase i
+  [ "$DRY_RUN" = 1 ] && return 0
+  kw -n "$NS" delete pod "$pod" --ignore-not-found --wait=true >/dev/null
+  kw_stdin -n "$NS" apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata:
+  name: $pod
+  labels: {app.kubernetes.io/name: volume-migration}
+spec:
+  restartPolicy: Never
+  containers:
+    - name: probe
+      image: $JOB_IMAGE
+      command: ["sh", "-c", "ls /data >/dev/null && touch /data/.migrate-probe && rm /data/.migrate-probe"]
+      volumeMounts: [{name: data, mountPath: /data}]
+  volumes:
+    - name: data
+      persistentVolumeClaim: {claimName: $1}
+YAML
+  for i in $(seq 1 24); do
+    phase="$(k -n "$NS" get pod "$pod" -o 'jsonpath={.status.phase}' 2>/dev/null)"
+    [ "$phase" = Succeeded ] && break
+    [ "$phase" = Failed ] && break
+    sleep 5
+  done
+  if [ "$phase" != Succeeded ]; then
+    k -n "$NS" get events --field-selector "involvedObject.name=$pod" -o 'jsonpath={range .items[*]}{.reason}: {.message}{"\n"}{end}' 2>/dev/null | tail -n 3 >&2
+    kw -n "$NS" delete pod "$pod" --ignore-not-found --wait=false >/dev/null
+    return 1
+  fi
+  kw -n "$NS" delete pod "$pod" --ignore-not-found --wait=false >/dev/null
+  pass "the export of $1 mounts and is writable"
+}
+
 phase_swap() {
   local pvc
   for pvc in $V_PVCS; do
-    if [ "$(class_of "$pvc")" = truenas-iscsi ]; then
+    if migrated "$pvc"; then
       skip "PVC $pvc is already on truenas-iscsi"
       continue
     fi
@@ -489,12 +538,20 @@ phase_swap() {
       fail "could not delete PVC $pvc"
       continue
     }
+    if [ -n "$V_STATIC_PV" ]; then
+      # The static PV comes from the PR manifest, and it is applied before the PVC.
+      kind_doc "$REPO_ROOT/$V_MANIFEST" PersistentVolume "$V_STATIC_PV" | kw_stdin apply -f - >/dev/null && pass "static PV $V_STATIC_PV applied" || {
+        fail "could not create PV $V_STATIC_PV: is the PR manifest checked out?"
+        continue
+      }
+    fi
     new_pvc_manifest "$pvc" | kw_stdin -n "$NS" apply -f - >/dev/null && pass "new PVC $pvc applied" || {
       fail "could not create PVC $pvc"
       continue
     }
     [ "$DRY_RUN" = 1 ] || kw -n "$NS" wait "pvc/$pvc" --for=jsonpath='{.status.phase}'=Bound --timeout=300s >/dev/null &&
-      pass "PVC $pvc is Bound on truenas-iscsi" || fail "PVC $pvc did not bind"
+      pass "PVC $pvc is Bound ($V_NEW_CLASS ${V_STATIC_PV:-truenas-iscsi})" || fail "PVC $pvc did not bind"
+    [ -z "$V_STATIC_PV" ] || probe_mount "$pvc" || fail "the export of $V_STATIC_PV cannot be mounted (is the TrueNAS play applied and the share there?)"
   done
   stop_if_failed swap
 }
@@ -502,11 +559,11 @@ phase_swap() {
 phase_copy() {
   local pvc
   for pvc in $V_PVCS; do
-    if [ "$DRY_RUN" != 1 ] && [ "$(class_of "$pvc")" != truenas-iscsi ]; then
+    if [ "$DRY_RUN" != 1 ] && ! migrated "$pvc"; then
       fail "PVC $pvc is not on iSCSI yet: run swap first"
       continue
     fi
-    run_job "migrate-copy-$pvc" "$pvc" forward copy.sh "$COPY_TIMEOUT" && pass "copy of $pvc finished" || fail "copy of $pvc"
+    run_job "migrate-copy-$pvc" "$pvc" forward copy.sh "$COPY_TIMEOUT" "PLAIN_ATTRS=$V_PLAIN_ATTRS" && pass "copy of $pvc finished" || fail "copy of $pvc"
   done
   stop_if_failed copy
 }
@@ -538,8 +595,8 @@ git_on_main() { # file pattern-count
     local pvc doc
     for pvc in $V_PVCS; do
       doc="$(pvc_doc "$tmp" "$pvc")"
-      if [ "$(doc_field "$doc" storageClassName)" = truenas-iscsi ] && [ "$(doc_access_mode "$doc")" = ReadWriteOnce ]; then
-        pass "origin/main: PVC $pvc is truenas-iscsi, ReadWriteOnce"
+      if [ "$(doc_field "$doc" storageClassName)" = "$V_NEW_CLASS" ] && [ "$(doc_access_mode "$doc")" = "$V_NEW_ACCESS" ]; then
+        pass "origin/main: PVC $pvc is '$V_NEW_CLASS', $V_NEW_ACCESS"
       else
         fail "origin/main still has the old PVC $pvc: merge the PR first"
       fi
@@ -583,7 +640,7 @@ resume_all() {
 phase_cutover() {
   local pvc
   for pvc in $V_PVCS; do
-    [ "$DRY_RUN" = 1 ] || [ "$(class_of "$pvc")" = truenas-iscsi ] || fail "PVC $pvc is not on iSCSI: finish the earlier phases first"
+    [ "$DRY_RUN" = 1 ] || migrated "$pvc" || fail "PVC $pvc is not on iSCSI: finish the earlier phases first"
   done
   stop_if_failed cutover
   git_on_main "${V_MANIFEST:-$V_GITCHECK}"
@@ -651,14 +708,14 @@ phase_rollback() {
       fail "no state for $pvc: nothing to roll back to"
       continue
     }; fi
-    if [ "$(class_of "$pvc")" = truenas-iscsi ] && [ "$COPY_BACK" = 1 ]; then
+    if migrated "$pvc" && [ "$COPY_BACK" = 1 ]; then
       REDO=1 run_job "migrate-back-$pvc" "$pvc" back copy.sh "$COPY_TIMEOUT" && pass "data copied back to the old volume" || {
         fail "copy back of $pvc"
         continue
       }
     fi
     [ -z "$V_STS" ] || kw -n "$NS" delete statefulset "$V_STS" --cascade=orphan --ignore-not-found >/dev/null
-    if [ "$(class_of "$pvc")" = truenas-iscsi ]; then
+    if migrated "$pvc"; then
       kw -n "$NS" delete pvc "$pvc" --ignore-not-found --wait=true --timeout=300s >/dev/null && pass "new PVC $pvc deleted (the zvol stays: Retain)"
     fi
     kw patch pv "${OLD_PV:-OLD_PV}" --type json -p '[{"op":"remove","path":"/spec/claimRef"}]' >/dev/null || true

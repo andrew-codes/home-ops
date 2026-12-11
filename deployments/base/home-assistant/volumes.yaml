@@ -1,18 +1,42 @@
 ---
+# Shared by Home Assistant and AppDaemon (and the one-off migrate Job), so it is
+# ReadWriteMany NFS. It lives on TrueNAS, on the fixed dataset
+# fast/nfs/home-assistant-config, so that the same files can also be shared over
+# SMB. The apps/truenas play creates the dataset and both shares. A static PV
+# bound by name, not a dynamic volume: a dynamic dataset is named after the PV.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: home-assistant-config-truenas
+spec:
+  capacity:
+    storage: 10Gi
+  accessModes:
+    - ReadWriteMany
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  mountOptions:
+    - hard
+    - nfsvers=4.1
+  nfs:
+    server: 10.5.90.74
+    path: /mnt/fast/nfs/home-assistant-config
+  claimRef:
+    namespace: default
+    name: home-assistant-config
+---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: home-assistant-config
-  annotations:
-    volume.beta.kubernetes.io/storage-provisioner: "cluster.local/nfs-subdir-external-provisioner"
-    volume.kubernetes.io/storage-provisioner: "cluster.local/nfs-subdir-external-provisioner"
 spec:
+  volumeName: home-assistant-config-truenas
   resources:
     requests:
       storage: 10Gi
   accessModes:
     - ReadWriteMany
-  storageClassName: nfs
+  storageClassName: ""
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim

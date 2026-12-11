@@ -17,6 +17,11 @@
 #   V_STOP_FIRST    workloads that must stop before V_SCALE (Home Assistant)
 #   V_RECREATE      Deployments the PR switches to the Recreate strategy; quiesce
 #                   patches the live ones first (see phase_quiesce)
+#   V_STATIC_PV     name of a static PV the PR adds (home-assistant-config): the new
+#                   volume is that PV, not a new storage class
+#   V_NEW_CLASS     storageClassName the new PVC has (default truenas-iscsi)
+#   V_NEW_ACCESS    access mode of the new PVC (default ReadWriteOnce)
+#   V_PLAIN_ATTRS   1 copies without ACLs and xattrs (an NFSv4 ACL dataset)
 #   V_VERIFY        full (every file checksummed) or sample
 #   V_VELERO        yes when the unit has PVCs in the Velero offsite scope
 #   V_VELERO_PVCS   the PVCs of the unit that are in that scope (default: all of V_PVCS)
@@ -36,12 +41,13 @@ VOLUME_ORDER=(
   home-assistant-app-daemon-config
   mqtt-data
   zwave
+  home-assistant-config
   home-assistant-postgres
 )
 
 load_volume() {
   V_PVCS="" V_MANIFEST="" V_GENERATED="" V_KUSTOMIZATION="" V_EXTRA_KS="" V_HELMRELEASE=""
-  V_SCALE="" V_RECREATE="" V_PAUSE="" V_STS="" V_STOP_FIRST="" V_VERIFY="sample" V_VELERO="no" V_VELERO_PVCS="" V_GITCHECK="" V_TARGET_SIZE=""
+  V_STATIC_PV="" V_NEW_CLASS="truenas-iscsi" V_NEW_ACCESS="ReadWriteOnce" V_PLAIN_ATTRS=0 V_SCALE="" V_RECREATE="" V_PAUSE="" V_STS="" V_STOP_FIRST="" V_VERIFY="sample" V_VELERO="no" V_VELERO_PVCS="" V_GITCHECK="" V_TARGET_SIZE=""
   case "$1" in
     remodel-gallery-captures)
       V_PVCS="remodel-gallery-captures"
@@ -139,6 +145,20 @@ load_volume() {
       V_RECREATE="deployment/zwavejs"
       V_VERIFY="full"
       V_VELERO="yes"
+      ;;
+    home-assistant-config)
+      # Stays NFS, but moves from the Synology to TrueNAS: a static PV on the
+      # fixed dataset fast/nfs/home-assistant-config, which the apps/truenas
+      # play creates and shares (NFS for the node, SMB for the captain).
+      V_PVCS="home-assistant-config"
+      V_MANIFEST="deployments/base/home-assistant/volumes.yaml"
+      V_STATIC_PV="home-assistant-config-truenas"
+      V_NEW_CLASS=""
+      V_NEW_ACCESS="ReadWriteMany"
+      V_PLAIN_ATTRS=1
+      V_KUSTOMIZATION="home-assistant"
+      V_SCALE="deployment/home-assistant deployment/home-assistant-app-daemon"
+      V_VERIFY="full"
       ;;
     home-assistant-postgres)
       V_PVCS="data-home-assistant-postgres-0"
