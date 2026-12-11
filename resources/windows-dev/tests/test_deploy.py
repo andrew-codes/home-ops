@@ -41,6 +41,44 @@ class DevtoolsTasksTests(unittest.TestCase):
         positions = [names.index(name) for name in wanted]
         self.assertEqual(positions, sorted(positions))
 
+    def git_script(self):
+        tasks = [t for t in self.tasks() if t.get("name") == "Make sure Git for Windows is installed"]
+        self.assertEqual(len(tasks), 1)
+        return tasks[0]["ansible.windows.win_powershell"]["script"]
+
+    def test_git_install_uses_the_shared_winget_helper(self):
+        helper = (APP / "src" / "deployment" / "files" / "winget.ps1").read_text()
+        script = self.git_script()
+        self.assertIn("lookup('ansible.builtin.file', 'files/winget.ps1')", script)
+        self.assertIn("Install-WingetPackage -Winget (Find-Winget) -Id Git.Git", script)
+        # One copy of the helper: the playbook includes the file, it does not repeat it.
+        self.assertEqual(PLAYBOOK.read_text().count("function Install-WingetPackage"), 0)
+        self.assertIn("function Install-WingetPackage", helper)
+        for flag in (
+            "--accept-source-agreements",
+            "--accept-package-agreements",
+            "--disable-interactivity",
+            "'--source', 'winget'",
+            "source update",
+            "reset', '--force'",
+        ):
+            self.assertIn(flag, helper)
+        # The reset is only a repair for a failed update.
+        self.assertLess(helper.index("source', 'update'"), helper.index("reset', '--force'"))
+
+    def test_git_install_falls_back_to_a_signed_official_installer(self):
+        script = self.git_script()
+        for text in (
+            "api.github.com/repos/git-for-windows/git/releases/latest",
+            "64-bit",
+            "Get-AuthenticodeSignature",
+            "/VERYSILENT",
+            "/NORESTART",
+        ):
+            self.assertIn(text, script)
+        self.assertLess(script.index("Get-AuthenticodeSignature"), script.index("Start-Process"))
+        self.assertLess(script.index("Test-Path $git"), script.index("Install-WingetPackage -Winget"))
+
     def test_nvidia_runs_before_the_single_reboot_and_the_check(self):
         names = self.names()
         wanted = [

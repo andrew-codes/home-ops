@@ -252,30 +252,53 @@
         msg: "{{ gpu_check.result }}"
 
     # Git for Windows is what the devtools setup runs in (its bash), so it comes first.
-    # winget is the mechanism devtools itself uses for Git.Git (setup/windows.sh step 1).
-    # winget.exe is an MSIX alias that is often not on PATH in this non-interactive
-    # session, so it is resolved by hand, as apps/gaming-pc does.
+    # winget is the mechanism devtools itself uses for Git.Git (setup/windows.sh step 1);
+    # files/winget.ps1 holds the shared helpers (resolve winget.exe, repair and retry its
+    # sources). On a fresh guest winget often cannot open its sources in this session
+    # (exit code -1978335157), so Git falls back to the official Git for Windows installer
+    # from the git-for-windows GitHub release, checked for the Git for Windows signature.
     - name: Make sure Git for Windows is installed
       ansible.windows.win_powershell:
         script: |
+          {{ lookup('ansible.builtin.file', 'files/winget.ps1') }}
+
           $Ansible.Changed = $false
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
           $git = Join-Path $env:ProgramFiles 'Git\cmd\git.exe'
           if (Test-Path $git) {
             $Ansible.Result = (& $git --version)
             return
           }
-          $winget = (Get-Command winget.exe -ErrorAction SilentlyContinue).Source
-          if (-not $winget) {
-            $winget = Get-ChildItem -Path (Join-Path $env:ProgramFiles 'WindowsApps') -Filter winget.exe -Recurse -ErrorAction SilentlyContinue |
-              Where-Object { $_.FullName -like '*Microsoft.DesktopAppInstaller*' } |
-              Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          $viaWinget = $false
+          try {
+            $viaWinget = Install-WingetPackage -Winget (Find-Winget) -Id Git.Git
+          } catch {
+            if ($_.Exception.Message -notlike 'winget.exe was not found*') { throw }
+            Write-Host "$($_.Exception.Message) Falling back to the Git for Windows installer."
           }
-          if (-not $winget) {
-            throw 'winget.exe was not found: App Installer is missing. Install or update it, then run deploy again.'
+          if (-not $viaWinget) {
+            Write-Host 'winget cannot install Git here: using the Git for Windows installer from GitHub.'
+            $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/git-for-windows/git/releases/latest' -UseBasicParsing -Headers @{ 'User-Agent' = 'windows-dev-deploy' }
+            $asset = $release.assets | Where-Object { $_.name -match '^Git-[0-9.]+(\.windows\.[0-9]+)?-64-bit\.exe$' } | Select-Object -First 1
+            if (-not $asset) { throw "No 64-bit Git for Windows installer in release $($release.tag_name)." }
+            if ($asset.browser_download_url -notmatch '^https://github\.com/git-for-windows/git/releases/download/') {
+              throw "Unexpected Git for Windows download URL: $($asset.browser_download_url)"
+            }
+            $file = Join-Path $env:TEMP $asset.name
+            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $file -UseBasicParsing
+            $sig = Get-AuthenticodeSignature -FilePath $file
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'CN=(Johannes Schindelin|Git for Windows)') {
+              Remove-Item $file -Force
+              throw "The downloaded Git for Windows installer is not validly signed by the Git for Windows signer (status $($sig.Status), subject $($sig.SignerCertificate.Subject))."
+            }
+            $p = Start-Process -FilePath $file -ArgumentList '/VERYSILENT', '/NORESTART', '/SUPPRESSMSGBOXES' -Wait -PassThru
+            Remove-Item $file -Force -ErrorAction SilentlyContinue
+            if ($p.ExitCode -ne 0) { throw "The Git for Windows installer failed (exit code $($p.ExitCode))." }
           }
-          & $winget install --id Git.Git --exact --silent --scope machine --accept-package-agreements --accept-source-agreements --disable-interactivity | Out-Null
           if (-not (Test-Path $git)) {
-            throw "winget did not leave git at $git (exit code $LASTEXITCODE)."
+            throw "Git for Windows was installed but $git does not exist."
           }
           $Ansible.Changed = $true
           $Ansible.Result = (& $git --version)
