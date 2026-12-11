@@ -9,4 +9,4 @@ spec:
       storage: 200Gi
   accessModes:
     - ReadWriteOnce
-  storageClassName: nfs
+  storageClassName: truenas-iscsi
