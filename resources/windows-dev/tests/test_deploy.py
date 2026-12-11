@@ -18,6 +18,7 @@ import unittest
 APP = pathlib.Path(__file__).resolve().parent.parent
 PLAYBOOK = APP / "src" / "deployment" / "deploy.yml"
 ANSIBLE = shutil.which("ansible-playbook")
+PWSH = shutil.which("pwsh")
 
 
 @unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
@@ -79,21 +80,94 @@ class DevtoolsTasksTests(unittest.TestCase):
         plays = json.loads(out[out.index("=>") + 2 :])["msg"]
         return [task for play in plays for task in play["tasks"]]
 
-    def test_devtools_setup_is_logged_checked_and_not_judged_by_a_pipeline(self):
-        win_powershell = "ansible.windows.win_powershell"
+    # Tools setup/windows.sh installs through winget (plus Volta and Go): the contract the
+    # devtools task must verify, taken from the user's intent that devtools ends up installed.
+    DEVTOOLS = [
+        "git", "rg", "fd", "eza", "fzf", "jq", "yq", "lazygit", "nvim", "uv", "shfmt",
+        "shellcheck", "gh", "kubectl", "terraform", "volta", "go", "starship", "wezterm",
+    ]
+
+    def run_devtools_task(self, exit_code, missing=(), warnings=()):
+        """Runs the real task script under pwsh against a fake Windows layout and a fake bash."""
         scripts = [
-            task[win_powershell]["script"]
+            task["ansible.windows.win_powershell"]["script"]
             for task in self.tasks()
             if task.get("name") == "Install and configure devtools"
         ]
         self.assertEqual(len(scripts), 1)
-        script = scripts[0]
-        self.assertIn("devtools-setup.log", script)
-        # bash writes the log itself, so $LASTEXITCODE is bash's exit code, not a pipeline stage's.
-        self.assertIn("> \"\"`$HOME/.windows-dev/devtools-setup.log\"\" 2>&1", script)
-        self.assertIn("$code = $LASTEXITCODE", script)
-        for tool in ("volta", "go", "nvim", "jq", "yq", "wezterm"):
-            self.assertRegex(script, rf"'{tool}'")
+        include = "{{ lookup('ansible.builtin.file', 'files/winget.ps1') }}"
+        self.assertIn(include, scripts[0])
+        script = scripts[0].replace(include, (PLAYBOOK.parent / "files" / "winget.ps1").read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            program_files = root / "pf"
+            profile = root / "home"
+            repos = root / "repos"
+            for d in (program_files / "Git" / "bin", program_files / "Go" / "bin", profile, repos / "devtools", root / "bin"):
+                d.mkdir(parents=True)
+            log_lines = "\n".join(warnings)
+            bash = program_files / "Git" / "bin" / "bash.exe"
+            bash.write_text(
+                "#!/bin/sh\n"
+                f'echo "$2" > "{root}/bash-args"\n'
+                'mkdir -p "$HOME/.windows-dev"\n'
+                f'printf \'%s\\nsetup output line\\n\' "{log_lines}" > "$HOME/.windows-dev/devtools-setup.log"\n'
+                f"exit {exit_code}\n"
+            )
+            winget = root / "bin" / "winget.exe"
+            winget.write_text("#!/bin/sh\nexit 0\n")
+            for tool in self.DEVTOOLS:
+                if tool not in missing:
+                    (program_files / "Go" / "bin" / tool).write_text("#!/bin/sh\nexit 0\n")
+            for f in [bash, winget, *(program_files / "Go" / "bin").iterdir()]:
+                f.chmod(0o755)
+            harness = root / "harness.ps1"
+            harness.write_text(
+                "$ErrorActionPreference = 'Stop'\n"
+                "$Ansible = [pscustomobject]@{ Changed = $false; Result = $null }\n"
+                f"$sb = [scriptblock]::Create(@'\n{script}\n'@)\n"
+                f"& $sb '{repos}' 'personal'\n"
+                "$Ansible.Result | ForEach-Object { Write-Output \"RESULT: $_\" }\n"
+            )
+            env = {
+                "PATH": f"{root / 'bin'}:/usr/bin:/bin",
+                "HOME": str(profile),
+                "USERPROFILE": str(profile),
+                "LOCALAPPDATA": str(profile / "local"),
+                "ProgramFiles": str(program_files),
+            }
+            result = subprocess.run(
+                [PWSH, "-NoProfile", "-NonInteractive", "-File", str(harness)],
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            args = (root / "bash-args").read_text() if (root / "bash-args").exists() else ""
+            return result, args
+
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_devtools_task_passes_when_setup_succeeds_and_every_tool_is_on_path(self):
+        result, args = self.run_devtools_task(0, warnings=["WARNING: Raycast skipped"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(args.startswith("./setup.sh --profile personal"), args)
+        self.assertIn(f"all {len(self.DEVTOOLS)} expected tools are on PATH", result.stdout)
+        self.assertIn("RESULT: WARNING: Raycast skipped", result.stdout)
+
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_devtools_task_fails_when_setup_exits_zero_but_a_tool_is_missing(self):
+        result, _ = self.run_devtools_task(0, missing=("volta",), warnings=["WARNING: Volta.Volta failed"])
+        self.assertNotEqual(result.returncode, 0)
+        output = result.stdout + result.stderr
+        self.assertIn("missing from PATH: volta", output)
+        self.assertIn("WARNING: Volta.Volta failed", output)
+
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_devtools_task_fails_with_bashs_exit_code_and_the_log_tail(self):
+        result, _ = self.run_devtools_task(3)
+        self.assertNotEqual(result.returncode, 0)
+        output = result.stdout + result.stderr
+        self.assertIn("exit code 3", output)
+        self.assertIn("setup output line", output)
 
     def test_rdp_requires_network_level_authentication(self):
         regedit = "ansible.windows.win_regedit"

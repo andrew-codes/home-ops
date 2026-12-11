@@ -368,7 +368,7 @@
 
           $Ansible.Changed = $true
           $ErrorActionPreference = 'Stop'
-          $bash = Join-Path $env:ProgramFiles 'Git\bin\bash.exe'
+          $bash = Join-Path $env:ProgramFiles 'Git/bin/bash.exe'
           $dir = Join-Path ([Environment]::ExpandEnvironmentVariables($ReposDir)) 'devtools'
           $logDir = Join-Path $env:USERPROFILE '.windows-dev'
           $log = Join-Path $logDir 'devtools-setup.log'
@@ -402,14 +402,14 @@
           $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
           $user = [Environment]::GetEnvironmentVariable('Path', 'User')
           $extra = @(
-            (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'),
-            (Join-Path $env:ProgramFiles 'Go\bin'),
+            (Join-Path $env:LOCALAPPDATA 'Microsoft/WinGet/Links'),
+            (Join-Path $env:ProgramFiles 'Go/bin'),
             (Join-Path $env:ProgramFiles 'WezTerm'),
             (Join-Path $env:ProgramFiles 'Volta'),
-            (Join-Path $env:USERPROFILE '.volta\bin'),
-            (Join-Path $env:ProgramFiles 'Git\cmd')
+            (Join-Path $env:USERPROFILE '.volta/bin'),
+            (Join-Path $env:ProgramFiles 'Git/cmd')
           )
-          $env:Path = (@($machine, $user) + $extra) -join ';'
+          $env:PATH = (@($machine, $user) + $extra | Where-Object { $_ }) -join [IO.Path]::PathSeparator
 
           # Commands behind setup/windows.sh's WINGET_PACKAGES (Volta.Volta, GoLang.Go and
           # the CLI tools it then relies on). The personal-only 1Password and Flux entries
