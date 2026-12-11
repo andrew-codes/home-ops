@@ -12,12 +12,12 @@ parts that need the real host are listed in [Not verified](#not-verified).
 It follows `resources/k8s`: Ansible prepares the host, Terraform (Telmate `proxmox`
 provider, same pinned version, local state) defines the VM, Ansible sets up the guest.
 
-| Step | Tool      | File                                                     | What it does                                                                                                                                                                                                           |
-| ---- | --------- | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml)       | Checks the card is bound to `vfio-pci` in an IOMMU group of its own, creates the two PCI resource mappings, finds the two ISOs on `nas-iso`, builds the autounattend ISO, writes the volume ids for Terraform.         |
-| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)             | Defines the VM: q35, OVMF with an EFI disk and TPM 2.0 state, VirtIO SCSI disk (discard, SSD emulation, I/O thread), virtio NIC, the three ISOs, the two GPU functions. The VM starts and Windows installs unattended. |
-| 2b   | Ansible   | [`press-boot-key.yml`](src/provision/press-boot-key.yml) | Right after the VM starts, presses a key on its console (`qm sendkey`) to answer the Windows ISO's "Press any key to boot from CD or DVD" prompt, so the install starts with nobody there.                             |
-| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, a check that Windows sees the card, Git for Windows, and the [devtools](#devtools) workbench installed and configured.                                                   |
+| Step | Tool      | File                                                     | What it does                                                                                                                                                                                                                   |
+| ---- | --------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml)       | Checks the card is bound to `vfio-pci` in an IOMMU group of its own, creates the two PCI resource mappings, finds the two ISOs on `nas-iso`, builds the autounattend ISO, writes the volume ids for Terraform.                 |
+| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)             | Defines the VM: q35, OVMF with an EFI disk and TPM 2.0 state, VirtIO SCSI disk (discard, SSD emulation, I/O thread), virtio NIC, the three ISOs, the two GPU functions. The VM starts and Windows installs unattended.         |
+| 2b   | Ansible   | [`press-boot-key.yml`](src/provision/press-boot-key.yml) | Right after the VM starts, presses a key on its console (`qm sendkey`) to answer the Windows ISO's "Press any key to boot from CD or DVD" prompt, so the install starts with nobody there.                                     |
+| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, the NVIDIA driver and app, Remote Desktop on and UAC off, a check that Windows sees the card, Git for Windows, and the [devtools](#devtools) workbench installed and configured. |
 
 The split follows what each tool can do:
 
@@ -144,7 +144,29 @@ the machine that runs it, and the host prepared as below.
    agent on and deletes the autounattend ISO.
 6. Reserve an address for the VM, put it in `windows-dev/ip`, and run
    `OP_VAULT=home-ops nx run windows-dev:deploy`.
-7. Install the NVIDIA driver (570 or later) in Windows. The play reports what Windows sees.
+
+### What `deploy` sets up
+
+Over SSH, idempotently, with at most one reboot:
+
+- **NVIDIA driver.** Resolves the latest GeForce Game Ready driver for the RTX 5080 at run time
+  from NVIDIA's driver lookup, skips when the installed one is as new, verifies the download's
+  Authenticode signature is NVIDIA's, and installs it silently without rebooting.
+- **NVIDIA app.** It has no winget package, so the installer is taken from the link on
+  [NVIDIA's download page](https://www.nvidia.com/en-us/software/nvidia-app/), signature checked
+  and installed silently. Skipped when installed.
+- **Remote Desktop and UAC.** See the warning below.
+- **Reboot.** `win_reboot` runs once, only when UAC changed or Windows reports a pending reboot.
+- **Check.** Fails unless the adapter's PnP status is `OK`, `nvidia-smi` reports an RTX 5080,
+  TCP 3389 listens and UAC is off. A Code 43 or a missing `nvidia-smi` here points at the
+  passthrough (the guest driver refusing a card it can see, for instance because it detects the
+  hypervisor), not at the playbook: see "If it goes wrong".
+- Git for Windows and devtools, as above.
+
+> **Deliberately weakened dev VM.** `deploy` turns Remote Desktop on (reachable from the LAN
+> through the built-in firewall rules, Network Level Authentication kept on, the deploy user in
+> Remote Desktop Users) and turns UAC off (`EnableLUA=0`, no admin consent prompt). Do not copy
+> these tasks to any other host.
 
 ### Nx targets
 
@@ -263,7 +285,7 @@ at the first apply:**
 - `pvesh create /cluster/mapping/pci` argument names, on PVE 9.3.
 - That a start with two separately mapped functions works on the real board, and the IOMMU
   group the card lands in.
-- The devtools tasks of `deploy`: they were checked with `ansible-playbook --syntax-check`, a
+- The NVIDIA, Remote Desktop and UAC tasks, and the devtools tasks, of `deploy`: they were checked with `ansible-playbook --syntax-check`, a
   parse of their PowerShell and the task order test, never against a Windows guest. In
   particular, that `winget` and devtools' setup run to the end over an SSH session.
 - The answer file and `firstlogon.ps1` against a real Windows 11 setup (the PowerShell was
