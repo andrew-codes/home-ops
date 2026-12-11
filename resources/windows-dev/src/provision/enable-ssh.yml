@@ -22,12 +22,32 @@
     guest_script_path: 'C:\Windows\Temp\enable-ssh.ps1'
     # Seconds the guest may take: the capability install retries with a delay.
     guest_exec_timeout: 900
+    # How long to wait for the guest agent: 30 tries, 10 seconds apart (5 minutes).
+    guest_agent_retries: 30
+    guest_agent_delay: 10
 
   tasks:
-    - name: Check that the guest agent answers
+    # A guest that is still installing or running its first logon answers late, so wait
+    # a bounded time (guest_agent_retries x guest_agent_delay) and then fail clearly.
+    - name: Wait for the guest agent to answer
       ansible.builtin.command:
         argv: [qm, guest, cmd, "{{ vm_id }}", ping]
+      register: guest_ping
+      until: guest_ping.rc == 0
+      retries: "{{ guest_agent_retries }}"
+      delay: "{{ guest_agent_delay }}"
       changed_when: false
+      failed_when: false
+
+    - name: Fail clearly when the guest agent never answers
+      ansible.builtin.assert:
+        that: guest_ping.rc == 0
+        fail_msg: >-
+          The QEMU guest agent of VM {{ vm_id }} did not answer within
+          {{ guest_agent_retries | int * guest_agent_delay | int }} seconds. Check that the VM is running and
+          that the virtio guest tools are installed (the first-logon scripts may still be running),
+          then run this again. {{ guest_ping.stderr | default('') }}
+        quiet: true
 
     - name: Write the SSH setup script into the guest
       ansible.builtin.command:

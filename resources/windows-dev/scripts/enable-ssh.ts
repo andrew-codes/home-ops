@@ -11,8 +11,9 @@ import { nodeName, vmId } from "./vm"
  * script did not finish), so `deploy` can reach it. The playbook runs on pve-next and
  * uses the QEMU guest agent to run the SSH setup script in the guest, with the public
  * half of `windows-dev/public` as the authorized key. No password is involved.
+ * `deploy` runs the same step (`ensureSshServer`) itself when SSH does not work.
  */
-const run = async (
+const ensureSshServer = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
   const pveHost = await requireConfig(configurationApi, "pve-next/host")
@@ -27,7 +28,14 @@ const run = async (
       authorized_ssh_key: sshKey.trim(),
     },
   )
+}
+
+const run = async (
+  configurationApi: ConfigurationApi<Configuration>,
+): Promise<void> => {
+  await ensureSshServer(configurationApi)
   logger.info("sshd listens in windows-dev. Run `nx run windows-dev:deploy`.")
 }
 
+export { ensureSshServer }
 export default run

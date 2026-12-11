@@ -123,13 +123,13 @@ Microsoft Store package (Raycast) and Dia's own installer. See devtools'
 Read through [`packages/configuration-1password`](../../packages/configuration-1password)
 from the vault `home-ops`, like every other app. Create the item **`windows-dev`**:
 
-| Field         | Value                                                                |
-| ------------- | -------------------------------------------------------------------- |
-| `username`    | The local administrator the install creates.                         |
-| `password`    | Its password. Goes only into the autounattend ISO.                   |
-| `ip`          | The VM's address (a DHCP reservation for its MAC). Used by `deploy`. |
+| Field         | Value                                                                                                                                                                                                |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `username`    | The local administrator the install creates.                                                                                                                                                         |
+| `password`    | Its password. Goes only into the autounattend ISO.                                                                                                                                                   |
+| `ip`          | The VM's address (a DHCP reservation for its MAC). Used by `deploy`.                                                                                                                                 |
 | `public`      | The operator's SSH **public** key, one line. Never read the private field. Authorized in the guest, and the one key `deploy` offers (`IdentitiesOnly`, matched in the SSH agent by its public half). |
-| `product-key` | Optional. Without it Windows installs unactivated.                   |
+| `product-key` | Optional. Without it Windows installs unactivated.                                                                                                                                                   |
 
 Already there and reused: `pve-next/host` and `pve-next/password` (the Proxmox API login is
 `root@pam`, the same account `nx run pve:deploy` uses; the old host's `proxmox/*` entries are
@@ -154,6 +154,14 @@ the machine that runs it, and the host prepared as below.
    agent on and deletes the autounattend ISO.
 6. Reserve an address for the VM, put it in `windows-dev/ip`, and run
    `OP_VAULT=home-ops nx run windows-dev:deploy`.
+
+`deploy` makes sure SSH is up itself. It first probes a login with the `windows-dev/public` key
+(read-only: it runs `exit`, trusts no host key). When that works, nothing else happens and the guest
+is not touched. When it does not (no SSH server, a first logon that did not finish, a missing key),
+`deploy` runs the same idempotent step as `nx run windows-dev:enable-ssh` on `pve-next` through the
+guest agent, waits up to 5 minutes for the agent and then up to 2 minutes for port 22, and fails with
+an error naming the guest log if either wait runs out. Only then does it run the play. No password is
+involved.
 
 ### What `deploy` sets up
 
@@ -186,7 +194,7 @@ Over SSH, idempotently, with at most one reboot:
 | `lint`            | `ansible-playbook --syntax-check` of every playbook and `terraform fmt -check`. No host contact.                                                                                 |
 | `provision`       | Steps 1 and 2 above. Creates the VM.                                                                                                                                             |
 | `finish-install`  | `provision` with the install media detached; removes the autounattend ISO.                                                                                                       |
-| `enable-ssh`      | Repairs an installed VM that has no SSH server, see [No SSH](#if-it-goes-wrong). Runs on `pve-next` through the guest agent.                                                     |
+| `enable-ssh`      | Repairs an installed VM that has no SSH server, see [No SSH](#if-it-goes-wrong). Runs on `pve-next` through the guest agent. `deploy` runs it by itself when SSH does not work.  |
 | `deploy`          | Step 3 above.                                                                                                                                                                    |
 | `clean/provision` | Removes the local Terraform state and working files.                                                                                                                             |
 
@@ -263,12 +271,15 @@ removed as described under [If it goes wrong](#if-it-goes-wrong).
 
 ## If it goes wrong
 
-- **`deploy` times out waiting for SSH** (`ssh: connect to host ... port 22: Operation timed out`).
-  The first-logon script did not finish, so the guest has no SSH server. Read
-  `C:\Windows\Temp\windows-dev-enable-ssh.log` and `windows-dev-firstlogon.log` in the guest, then repair
-  the existing VM without reinstalling it: `OP_VAULT=home-ops nx run windows-dev:enable-ssh`.
-  It needs the guest agent to answer (`qm guest cmd 30000 ping` on `pve-next`) and runs the same
-  `enable-ssh.ps1` in the guest with `qm guest exec`, authorizing `windows-dev/public`. Then run `deploy`.
+- **No SSH: `deploy` fails while it enables SSH, or after it.** `deploy` already runs the
+  `enable-ssh` step itself when the login probe fails, so a plain `deploy` repairs a guest whose
+  first-logon script did not finish. If it still stops, the message says which wait ran out:
+  the guest agent did not answer within 5 minutes (check the VM is running and the virtio guest
+  tools are installed: `qm guest cmd 30000 ping` on `pve-next`), or port 22 did not open within
+  2 minutes (read `C:\Windows\Temp\windows-dev-enable-ssh.log` and `windows-dev-firstlogon.log`
+  in the guest). Fix the cause and run `deploy` again. `OP_VAULT=home-ops nx run windows-dev:enable-ssh`
+  still runs the repair on its own. Either way it runs `enable-ssh.ps1` in the guest with
+  `qm guest exec`, authorizing `windows-dev/public`.
 - **`provision` stops at the card check.** It lists why: a host driver on the card, another
   device in its IOMMU group, or no IOMMU. See [apps/pve](../pve/README.md#7-nvidia-rtx-5080-gpu-passthrough).
 - **The VM will not start with the card.** Blackwell passthrough has open upstream reports;
