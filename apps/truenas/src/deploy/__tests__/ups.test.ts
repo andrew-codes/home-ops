@@ -1,0 +1,167 @@
+import { spawnSync } from "node:child_process"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+
+const deploy = path.join(__dirname, "..")
+
+const tmpDirs: string[] = []
+
+afterAll(() => {
+  tmpDirs.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true }))
+})
+
+type Result = { status: number | null; output: string; calls: string[] }
+
+type Host = {
+  config: Record<string, unknown>
+  enable: boolean
+  state: "RUNNING" | "STOPPED"
+}
+
+const wanted = {
+  mode: "MASTER",
+  identifier: "ups",
+  description: "UPS of the home lab",
+  driver: "usbhid-ups$CDP",
+  port: "auto",
+  monuser: "monuser",
+  monpwd: "s3cret-pw",
+  rmonitor: true,
+  shutdown: "BATT",
+  shutdowntimer: 30,
+}
+
+// Runs tasks/ups.yml against a stand-in midclt that prints the given UPS state
+// and logs every call. It rejects any midclt flag the real one does not have.
+// Needs ansible-playbook.
+const runPlay = (host: Host, driver: string): Result => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "truenas-ups-"))
+  tmpDirs.push(dir)
+  const bin = path.join(dir, "bin")
+  fs.mkdirSync(bin)
+  const log = path.join(dir, "calls.log")
+  fs.writeFileSync(
+    path.join(bin, "midclt"),
+    `#!/bin/sh
+[ "$1" = call ] || exit 2
+shift
+[ "$1" = -j ] && { job=1; shift; }
+case "$1" in -*) echo "midclt: unrecognized flag $1" >&2; exit 2 ;; esac
+echo "$*" >> '${log}'
+case "$1" in
+  ups.config) echo '${JSON.stringify(host.config)}' ;;
+  service.query) echo '[{"service": "ups", "enable": ${host.enable}, "state": "${host.state}"}]' ;;
+  ups.update|service.update) echo '{}' ;;
+  service.control) [ -n "$job" ] || { echo "service.control needs -j" >&2; exit 1; }; echo 'true' ;;
+  *) echo "unexpected midclt call: $*" >&2; exit 1 ;;
+esac
+`,
+    { mode: 0o755 },
+  )
+  const playbook = path.join(dir, "play.yml")
+  fs.writeFileSync(
+    playbook,
+    `---
+- hosts: localhost
+  gather_facts: no
+  connection: local
+  vars_files:
+    - ${path.join(deploy, "vars", "ups.yml")}
+  tasks:
+    - ansible.builtin.import_tasks: ${path.join(deploy, "tasks", "ups.yml")}
+`,
+  )
+  const result = spawnSync(
+    "ansible-playbook",
+    [playbook, "-e", JSON.stringify({ truenas_ups_driver: driver })],
+    {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        TRUENAS_NUT_USER: "monuser",
+        TRUENAS_NUT_PASSWORD: "s3cret-pw",
+        PATH: `${bin}:${process.env.PATH}`,
+        ANSIBLE_NOCOLOR: "1",
+        ANSIBLE_HOME: path.join(dir, "ansible-home"),
+        ANSIBLE_LOCAL_TEMP: path.join(dir, "tmp"),
+      },
+    },
+  )
+  const calls = fs.existsSync(log)
+    ? fs.readFileSync(log, "utf8").trim().split("\n")
+    : []
+  return {
+    status: result.status,
+    output: `${result.stdout}${result.stderr}`,
+    calls,
+  }
+}
+
+const writes = (calls: string[]): string[] =>
+  calls.filter((call) => !/^(ups\.config|service\.query)/.test(call))
+
+describe("ups tasks", () => {
+  it("does nothing, and says so, while no driver is set", () => {
+    const result = runPlay({ config: {}, enable: false, state: "STOPPED" }, "")
+
+    expect(result.status).toBe(0)
+    expect(result.calls).toEqual([])
+    expect(result.output).toContain("ups: skipped")
+  })
+
+  it("sets up a UPS that is not configured, enables it and starts it", () => {
+    const result = runPlay(
+      {
+        config: { ...wanted, driver: "", rmonitor: false, monpwd: "" },
+        enable: false,
+        state: "STOPPED",
+      },
+      wanted.driver,
+    )
+
+    expect(result.status).toBe(0)
+    const [update, ...rest] = writes(result.calls)
+    expect(update).toMatch(/^ups\.update /)
+    const sent = JSON.parse(update.replace(/^ups\.update /, ""))
+    expect(sent).toEqual({
+      driver: wanted.driver,
+      rmonitor: true,
+      monpwd: wanted.monpwd,
+    })
+    expect(rest).toEqual([
+      'service.update ups {"enable": true}',
+      "service.control START ups {}",
+    ])
+    // The password never reaches the output.
+    expect(result.output).not.toContain(wanted.monpwd)
+  })
+
+  it("changes nothing on a host that is already set up and running", () => {
+    const result = runPlay(
+      { config: wanted, enable: true, state: "RUNNING" },
+      wanted.driver,
+    )
+
+    expect(result.status).toBe(0)
+    expect(writes(result.calls)).toEqual([])
+    expect(result.output).toMatch(/changed=0\b/)
+  })
+
+  it("restarts a running service after a settings change", () => {
+    const result = runPlay(
+      {
+        config: { ...wanted, shutdowntimer: 120 },
+        enable: true,
+        state: "RUNNING",
+      },
+      wanted.driver,
+    )
+
+    expect(result.status).toBe(0)
+    expect(writes(result.calls)).toEqual([
+      'ups.update {"shutdowntimer": 30}',
+      "service.control RESTART ups {}",
+    ])
+  })
+})

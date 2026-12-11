@@ -386,8 +386,8 @@ reboot.
 > NUT server before relying on this, or before merging a change to it.
 
 WinNUT-Client (`nutdotnet.WinNUT`) monitors the TrueNAS box's NUT server (its UPS service,
-out of scope for this repo - not provisioned here) as a NUT server
-at `10.5.113.53:3493`, and shuts this machine down gracefully on `FSD` (forced
+provisioned by [`apps/truenas`](../truenas/README.md)) as a NUT server
+at the TrueNAS address (`truenas/ip` in 1Password), port 3493, and shuts this machine down gracefully on `FSD` (forced
 shutdown, signalled by the NUT server) or on its own low-battery detection. This is
 monitoring plus auto-shutdown, not just alerting.
 
@@ -411,9 +411,9 @@ monitoring plus auto-shutdown, not just alerting.
   `WinNUT-Client_Common`'s `SerializedProtectedString` produces.
 - **Idempotent**: each registry value is compared against its current value and
   only written when it actually needs to change.
-- **Deliberately the last task in the playbook.** The NUT server has not been
-  provisioned yet (out of scope for this repo), so this task is expected to fail
-  until it is. It is kept failing rather than made best-effort - a misconfigured
+- **Deliberately the last task in the playbook.** The NUT server is provisioned
+  by `apps/truenas`, so this task is expected to fail until that has been deployed
+  and the UPS cable moved. It is kept failing rather than made best-effort - a misconfigured
   client here can shut this host down unexpectedly, so silently tolerating a bad
   config would be worse than blocking the deploy - and ordered last so every other
   task still completes first.

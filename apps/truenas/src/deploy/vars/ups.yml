@@ -1,0 +1,26 @@
+---
+# The UPS (NUT) server, which used to be the Synology at 10.5.113.53. Read by
+# tasks/ups.yml. The gaming PC and the Proxmox host connect to it as NUT clients
+# (apps/gaming-pc, apps/pve) and shut down on its signal.
+#
+# The play changes nothing until truenas_ups_driver is set. Find the driver for
+# the UPS on the NAS (midclt call ups.driver_choices, or UPS service in the UI),
+# then set it here or with -e truenas_ups_driver='...'.
+truenas_ups_driver: ""
+# The device. "auto" lets the driver find a USB UPS.
+truenas_ups_port: auto
+# The name the clients use (nut_ups_name in apps/gaming-pc and apps/pve).
+truenas_ups_identifier: ups
+truenas_ups_description: UPS of the home lab
+truenas_ups_mode: MASTER
+# Shut TrueNAS itself down on battery power after this many seconds.
+truenas_ups_shutdown: BATT
+truenas_ups_shutdown_timer: 30
+# Listen on the network, so the other machines can connect (TCP 3493).
+truenas_ups_remote_monitor: true
+# The monitor user and password the clients use (1Password: nut/monitor-username
+# and nut/monitor-password). scripts/deploy.ts hands them over as the
+# environment variables TRUENAS_NUT_USER and TRUENAS_NUT_PASSWORD, never as
+# extra vars, which would show in the process list.
+truenas_ups_monitor_user: "{{ lookup('env', 'TRUENAS_NUT_USER') }}"
+truenas_ups_monitor_password: "{{ lookup('env', 'TRUENAS_NUT_PASSWORD') }}"
