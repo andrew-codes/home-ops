@@ -4,7 +4,7 @@
 # every later run connects with the key (see scripts/deploy.ts), so nothing here may
 # cut the password login until the key is in place and the new sshd config is valid.
 # The key is the same public key tasks/ssh.yml authorizes for the admin user
-# (pve-next/public-key); its private half never reaches this play.
+# (proxmox-ssh-key/public); its private half never reaches this play.
 - name: Check that the operator's public key looks like an SSH public key
   ansible.builtin.assert:
     that:

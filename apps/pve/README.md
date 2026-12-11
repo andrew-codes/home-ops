@@ -95,7 +95,7 @@ The root password is used once, to create the account every later run uses:
 - Gives it passwordless sudo through `/etc/sudoers.d/90-andrew`, checked with
   `visudo -cf` before it is installed. Passwordless, because the account has no password
   to ask for.
-- Adds the public key from 1Password (`pve-next/public-key`) to the user's
+- Adds the public key from 1Password (`proxmox-ssh-key/public`) to the user's
   `authorized_keys`, once, with `lineinfile`. The play stops if the value is not a public
   key (`ssh-`, `ecdsa-` or `sk-`).
 
@@ -107,7 +107,7 @@ This task file leaves root alone; root's key and the password logins are handled
 Runs last in the play (tag `ssh-hardening`), because the rest of the play still logs in as root
 with the password. It:
 
-- Adds the same public key (`pve-next/public-key`) to `/root/.ssh/authorized_keys`, once, and
+- Adds the same public key (`proxmox-ssh-key/public`) to `/root/.ssh/authorized_keys`, once, and
   stops if the key is not a public key or is not in the file when read back.
 - Writes the drop-in `/etc/ssh/sshd_config.d/00-pve-hardening.conf` with
   `PasswordAuthentication no`, `KbdInteractiveAuthentication no`, `PubkeyAuthentication yes` and
@@ -693,14 +693,13 @@ values, and `apps/pihole` (Pi-hole 1; Pi-hole 2 is on TrueNAS, not here), `apps/
 
 **Create these (new):**
 
-| Item           | Field        | Value                                                                                                                      |
-| -------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------- |
-| `pve-next`     | `host`       | The DNS name or DHCP address the deploy connects to. Not an address this automation sets.                                  |
-| `pve-next`     | `password`   | The root password chosen in the installer. Read at run time, handed to `ansible-playbook` in a private file, never logged. |
-| `pve-next`     | `public-key` | The operator's SSH **public** key, one line, installed for the admin user.                                                 |
-| `pve-next-iso` | `share`      | The SMB share name of the TrueNAS `isos` dataset.                                                                          |
-| `pve-next-iso` | `username`   | The TrueNAS SMB account for that share.                                                                                    |
-| `pve-next-iso` | `password`   | Its password.                                                                                                              |
+| Item           | Field      | Value                                                                                                                      |
+| -------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `pve-next`     | `host`     | The DNS name or DHCP address the deploy connects to. Not an address this automation sets.                                  |
+| `pve-next`     | `password` | The root password chosen in the installer. Read at run time, handed to `ansible-playbook` in a private file, never logged. |
+| `pve-next-iso` | `share`    | The SMB share name of the TrueNAS `isos` dataset.                                                                          |
+| `pve-next-iso` | `username` | The TrueNAS SMB account for that share.                                                                                    |
+| `pve-next-iso` | `password` | Its password.                                                                                                              |
 
 **Reused as they are (check, do not change):**
 
@@ -710,6 +709,7 @@ values, and `apps/pihole` (Pi-hole 1; Pi-hole 2 is on TrueNAS, not here), `apps/
 | `pbs/ip`, `pbs/backup-username`, `pbs/backup-password` | The Proxmox Backup Server on TrueNAS and the datastore account (owned by [`resources/pbs`](../../resources/pbs/README.md)).                                       |
 | `pbs/fingerprint`                                      | The PBS TLS fingerprint - see [PBS TLS fingerprint](#pbs-tls-fingerprint). Add it to the `pbs` item if it is missing.                                             |
 | `nut/monitor-username`, `nut/monitor-password`         | The NUT monitor account, shared with [`pbs`](../../resources/pbs/README.md#nut-ups-monitoring) and [`gaming-pc`](../gaming-pc/README.md#nut-ups-monitoring).      |
+| `proxmox-ssh-key/public`                               | The operator's SSH **public** key, one line, authorized for root and the admin user. Never read the private field.                                                |
 | `k8s/ip`                                               | The k8s-main VM, for `deploy-metrics` (and the observability tasks). It must be the address k8s-main has once it runs on pve-next.                                |
 
 **Update before the first `provision` run against pve-next, and not before the guests have

@@ -9,7 +9,7 @@
       - ssh_public_key is defined
       - ssh_public_key | trim is match('^(ssh-|ecdsa-|sk-)')
     fail_msg: >-
-      ssh_public_key is empty or is not a public key. The pve-next/public-key
+      ssh_public_key is empty or is not a public key. The proxmox-ssh-key/public
       secret must hold the one-line public key, not a private key.
     quiet: true
 
