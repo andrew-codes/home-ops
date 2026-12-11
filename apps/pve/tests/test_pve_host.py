@@ -74,7 +74,20 @@ class BootConfigMissingTests(unittest.TestCase):
 
     def test_a_different_value_or_a_substring_does_not_count(self):
         for line in ("ro vfio-pci.disable_idle_d3=0", "ro xvfio-pci.disable_idle_d3=1"):
-            self.assertEqual(pve_host.boot_config_missing("linux /boot/v " + line, self.WANTED), self.WANTED)
+            self.assertEqual(pve_host.boot_config_missing("linux /boot/vmlinuz-x " + line, self.WANTED), self.WANTED)
+
+    def test_memtest_entries_are_not_kernel_boot_lines(self):
+        grub = (
+            "menuentry 'Proxmox' {\n\tlinux\t/boot/vmlinuz-7.0.14-30-pve root=/dev/mapper/pve-root ro  quiet vfio-pci.disable_idle_d3=1\n}\n"
+            "menuentry 'Proxmox (old)' {\n\tlinux\t/boot/vmlinuz-7.0.10-1-pve root=/dev/mapper/pve-root ro  quiet vfio-pci.disable_idle_d3=1\n}\n"
+            "menuentry 'Proxmox (recovery mode)' {\n\tlinux\t/boot/vmlinuz-7.0.14-30-pve root=/dev/mapper/pve-root ro single\n}\n"
+            "menuentry 'Memory test (memtest86+x64.efi)' {\n\tlinux /boot/memtest86+x64.efi\n}\n"
+            "menuentry 'Memory test (memtest86+x64.efi, serial console)' {\n\tlinux /boot/memtest86+x64.efi console=ttyS0,115200\n}\n"
+            "menuentry 'Memory test (memtest86+x64.bin)' {\n\tlinux16 /boot/memtest86+x64.bin\n\tlinux /boot/memtest86+ia32.bin console=ttyS0,115200\n}\n"
+        )
+        self.assertEqual(pve_host.boot_config_missing(grub, self.WANTED), [])
+        missing = grub.replace(" vfio-pci.disable_idle_d3=1", "", 1)
+        self.assertEqual(pve_host.boot_config_missing(missing, self.WANTED), self.WANTED)
 
     def test_systemd_boot_entries_use_options_lines(self):
         entry = "title Proxmox\nlinux /v\noptions root=x ro quiet vfio-pci.disable_idle_d3=1\n"
