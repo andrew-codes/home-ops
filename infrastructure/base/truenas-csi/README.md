@@ -6,12 +6,12 @@ This change only installs the driver. It does not move a volume and does not rem
 
 ## What this installs
 
-| Piece                                                                                | Where                                                                                          |
-| ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
-| External snapshot controller and VolumeSnapshot CRDs (`external-snapshotter` v8.7.1) | [`../snapshot-controller`](../snapshot-controller), Kustomization `snapshot-controller`        |
-| The driver, chart `truenas-csi` 1.4.0 with driver image `v1.4.0`                     | [`helm-release.yaml`](helm-release.yaml), Kustomization `truenas-csi`, namespace `truenas-csi` |
-| StorageClass `truenas-iscsi` and VolumeSnapshotClass `truenas-snapshotclass`         | Values of the HelmRelease                                                                      |
-| The API key Secret `truenas` in `truenas-csi`                                        | Sealed by the seal generator, see [The API key](#the-api-key)                                  |
+| Piece                                                                                         | Where                                                                                          |
+| --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| External snapshot controller and VolumeSnapshot CRDs (`external-snapshotter` v8.7.1)          | [`../snapshot-controller`](../snapshot-controller), Kustomization `snapshot-controller`        |
+| The driver, chart `truenas-csi` 1.4.0 with driver image `v1.4.0`                              | [`helm-release.yaml`](helm-release.yaml), Kustomization `truenas-csi`, namespace `truenas-csi` |
+| StorageClasses `truenas-iscsi` and `truenas-nfs`, VolumeSnapshotClass `truenas-snapshotclass` | Values of the HelmRelease                                                                      |
+| The API key Secret `truenas` in `truenas-csi`                                                 | Sealed by the seal generator, see [The API key](#the-api-key)                                  |
 
 The StorageClass `truenas-iscsi` has these settings:
 
@@ -126,6 +126,30 @@ This list comes from the manifests in `deployments/`. Every PVC asks for `ReadWr
 | `victoria-metrics-data`, `victoria-logs-data`, `grafana`                                                                     | Already ReadWriteOnce (Grafana is set in its chart values). No access change.                                                                                                                                                                                                                                                                                                         |
 
 Not in this table: the Home Assistant PostgreSQL volume is a local PV today (`deployments/base/home-assistant-db/pv.yaml`). Moving it to a block volume is part of the migration. The Home Assistant backups mount (`10.5.90.74:/mnt/tank/backups/home-assistant`) is a static NFS mount of a share on `tank` and is not a Kubernetes volume. It stays as it is.
+
+## NFS volumes (`truenas-nfs`)
+
+The class `truenas-nfs` gives dynamic ReadWriteMany volumes served by TrueNAS, so nothing needs the Synology or the `nfs-subdir-external-provisioner` any more. Each PVC becomes its own dataset `fast/nfs/<pv name>` with its own NFS share, created by the driver. It is not the default class. Settings, in [`helm-release.yaml`](helm-release.yaml):
+
+- Reclaim policy `Retain`, expansion on, mount options `hard` and `nfsvers=4.1`. The node needs no extra package for NFS (it mounts NFS today).
+- `nfs.hosts: 10.2.0.144` limits the share to the `k8s-main` node. It is a host and not a `/32` network, because TrueNAS 27 rejects a `/32` network as a duplicate.
+- `nfs.rootSquash: "false"` is `no_root_squash`: numeric ownership is kept, as with the iSCSI volumes, and a pod `fsGroup` can own the volume root. The default `mapall root:wheel` would map every uid to root. The host allow-list is the protection.
+- The `snapshot.*` parameters are the same as in `truenas-iscsi`: the driver creates a snapshot task for every volume from them (daily 02:00, kept two weeks, not recursive), and the replication of `fast/nfs` carries those snapshots. A class without `snapshot.schedule` is neither snapshotted nor replicated.
+
+Parameters are immutable once a class exists. `home-assistant-config` does not use this class: it needs a stable dataset path for an SMB share, so it is a static PV on the fixed dataset `fast/nfs/home-assistant-config`.
+
+Do this, in order, before the first volume of this class:
+
+1. TrueNAS side: run the TrueNAS playbook (`OP_VAULT=<vault> nx run truenas:deploy`, see [`apps/truenas`](../../../apps/truenas/README.md)). It enables the NFS service with NFSv4, creates the parent dataset `fast/nfs` and the replica target, and the replication task `fast/nfs` to `tank/replicas/fast-nfs`. It needs nothing from this change.
+2. Check that the node reaches TrueNAS on TCP 2049 (the router between them is not managed by the play).
+3. Merge this change, so Flux adds the class, and wait for the `truenas-csi` Kustomization to be Ready.
+4. Run the canary, with the TrueNAS check:
+
+   ```sh
+   TRUENAS_SSH=admin@10.5.90.74 infrastructure/base/truenas-csi/nfs-canary.sh
+   ```
+
+   It binds a ReadWriteMany PVC, shares it between two pods, checks ownership and the live mount options, expands it online, checks that TrueNAS has a snapshot task for the new dataset, and that the dataset stays after the PVC is deleted. Remove the orphan dataset it prints on TrueNAS by hand.
 
 ## Backup caveat
 
@@ -274,4 +298,4 @@ Afterwards delete the namespace and remove the canary zvol and its target on Tru
 
 ## Moving a volume
 
-The scripts in [`migration`](migration/README.md) move each PVC, one unit at a time. The `nfs-provisioner` and the `nfs` class stay after the last one. Before it deletes any PVC, set `persistentVolumeReclaimPolicy: Retain` on the old PV. The `nfs` class has `reclaimPolicy: Delete` and `archiveOnDelete: "false"`, so deleting a PVC deletes the Synology directory at once. A Flux `force` apply of a PVC with a new `storageClassName` deletes and recreates it, with the same result.
+The scripts in [`migration`](migration/README.md) move each PVC, one unit at a time. The `nfs-provisioner` and the `nfs` class stay as the rollback path until the final decommission change removes them. Before it deletes any PVC, set `persistentVolumeReclaimPolicy: Retain` on the old PV. The `nfs` class has `reclaimPolicy: Delete` and `archiveOnDelete: "false"`, so deleting a PVC deletes the Synology directory at once. A Flux `force` apply of a PVC with a new `storageClassName` deletes and recreates it, with the same result.
