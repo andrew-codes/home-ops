@@ -22,7 +22,7 @@ const run = async (
 
   const pveNextHost = await configurationApi.get("pve-next/host")
   const rootPassword = await configurationApi.get("pve-next/password")
-  const sshPublicKey = await configurationApi.get("pve-next/public-key")
+  const sshPublicKey = await configurationApi.get("proxmox-ssh-key/public")
 
   const playbook = path.join(
     __dirname,
