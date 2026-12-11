@@ -28,7 +28,10 @@ jest.mock("@ha/configuration-1password", () => {
   return {
     sealedOnePasswordConfiguration: {
       getNames: () => names,
-      get: async (name: string) => `dummy-value-of-${name.replace("/", "-")}`,
+      get: async (name: string) =>
+        name === "velero/s3-url"
+          ? "https://s3.us-west-000.backblazeb2.com"
+          : `dummy-value-of-${name.replace("/", "-")}`,
       set: jest.fn(),
     },
   }
