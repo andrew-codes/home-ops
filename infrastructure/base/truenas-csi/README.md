@@ -49,7 +49,7 @@ The playbook in [`apps/truenas`](../../../apps/truenas/README.md#kubernetes-volu
 
 ### NFS volumes (`truenas-nfs`)
 
-For the `truenas-nfs` class (protocol `nfs`, `datasetPath: nfs`, one dataset and share per PVC under `fast/nfs`) the playbook does all of this: the NFS service with NFSv4 on and start at boot, the datasets `fast/nfs` and `tank/replicas/nfs`, and the recursive replication of `fast/nfs` to `tank/replicas/nfs` (same schema, schedule and retention as `fast/k8s`). The driver creates each volume's share, limited to the node by the class. The Home Assistant config is a fixed dataset, `fast/nfs/home-assistant-config`, with an NFS share for the node and an SMB share for the captain's TrueNAS user, also from the playbook; see the [apps/truenas README](../../../apps/truenas/README.md#kubernetes-volumes).
+For the `truenas-nfs` class (protocol `nfs`, `datasetPath: nfs`, one dataset and share per PVC under `fast/nfs`) the playbook does all of this: the NFS service with NFSv4 on and start at boot, the datasets `fast/nfs` and `tank/replicas/fast-nfs`, and the recursive replication of `fast/nfs` to `tank/replicas/fast-nfs` (same schema, schedule and retention as `fast/k8s`). The driver creates each volume's share, limited to the node by the class. The Home Assistant config is a fixed dataset, `fast/nfs/home-assistant-config`, with an NFS share for the node and an SMB share for the captain's TrueNAS user, also from the playbook; see the [apps/truenas README](../../../apps/truenas/README.md#kubernetes-volumes).
 
 What stays manual:
 
