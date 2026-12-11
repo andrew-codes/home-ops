@@ -54,6 +54,38 @@ class PveSeriesTests(unittest.TestCase):
         )
 
 
+class BootConfigMissingTests(unittest.TestCase):
+    WANTED = ["vfio-pci.disable_idle_d3=1"]
+    STALE_GRUB = (
+        "menuentry 'Proxmox' {\n\tlinux\t/boot/vmlinuz-7.0.14-30-pve root=/dev/mapper/pve-root ro quiet\n}\n"
+        "menuentry 'Proxmox (recovery mode)' {\n\tlinux\t/boot/vmlinuz-7.0.14-30-pve root=/dev/mapper/pve-root ro single\n}\n"
+    )
+
+    def test_stale_grub_config_lacks_the_parameter(self):
+        self.assertEqual(pve_host.boot_config_missing(self.STALE_GRUB, self.WANTED), self.WANTED)
+
+    def test_current_grub_config_has_it_and_recovery_entries_are_ignored(self):
+        current = self.STALE_GRUB.replace("ro quiet", "ro quiet vfio-pci.disable_idle_d3=1")
+        self.assertEqual(pve_host.boot_config_missing(current, self.WANTED), [])
+
+    def test_every_normal_entry_must_carry_it(self):
+        two = self.STALE_GRUB + "\tlinux /boot/vmlinuz-old root=x ro quiet vfio-pci.disable_idle_d3=1\n"
+        self.assertEqual(pve_host.boot_config_missing(two, self.WANTED), self.WANTED)
+
+    def test_a_different_value_or_a_substring_does_not_count(self):
+        for line in ("ro vfio-pci.disable_idle_d3=0", "ro xvfio-pci.disable_idle_d3=1"):
+            self.assertEqual(pve_host.boot_config_missing("linux /boot/v " + line, self.WANTED), self.WANTED)
+
+    def test_systemd_boot_entries_use_options_lines(self):
+        entry = "title Proxmox\nlinux /v\noptions root=x ro quiet vfio-pci.disable_idle_d3=1\n"
+        self.assertEqual(pve_host.boot_config_missing(entry, self.WANTED), [])
+        self.assertEqual(pve_host.boot_config_missing(entry.replace(" vfio-pci.disable_idle_d3=1", ""), self.WANTED), self.WANTED)
+
+    def test_no_boot_lines_or_no_text_means_everything_is_missing(self):
+        self.assertEqual(pve_host.boot_config_missing("", self.WANTED), self.WANTED)
+        self.assertEqual(pve_host.boot_config_missing(None, self.WANTED), self.WANTED)
+
+
 class KernelCmdlineTests(unittest.TestCase):
     def test_appends_missing_parameters_and_keeps_existing_ones(self):
         self.assertEqual(
@@ -158,6 +190,7 @@ class NvidiaPciIdsTests(unittest.TestCase):
             "pve_series",
             "pve_series_supported",
             "kernel_cmdline_with",
+            "boot_config_missing",
             "iommu_kernel_flag",
             "pve_boot_loader",
             "nvidia_pci_ids",

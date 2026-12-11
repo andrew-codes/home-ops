@@ -8,7 +8,9 @@
 #   1. Pre-check (gpu-precheck.yml): read-only report; stops if the card shares an
 #      IOMMU group with other devices, or if there is no NVIDIA device.
 #   2. Changes: each task changes a file only when its content differs, so a host
-#      that is already correct is left alone.
+#      that is already correct is left alone. The generated boot config (grub.cfg or
+#      the proxmox-boot-tool entries) is regenerated whenever it lacks the parameters,
+#      whatever an earlier run did to the defaults file.
 #   3. Report: what changed and whether the host needs a reboot.
 #
 # Nothing takes effect until the host reboots, which this playbook never does.
@@ -59,7 +61,6 @@
       }}"
   when: pve_boot_loader == 'grub'
   register: gpu_change_grub
-  notify: update grub
 
 - name: Read /etc/kernel/cmdline
   ansible.builtin.slurp:
@@ -76,7 +77,6 @@
     content: "{{ (kernel_cmdline.content | b64decode | trim) | kernel_cmdline_with(gpu_kernel_parameters) }}\n"
   when: pve_boot_loader == 'systemd-boot'
   register: gpu_change_cmdline
-  notify: refresh boot entries
 
 # 3. Modules, driver blacklist and the binding itself.
 - name: Load the vfio modules at boot
@@ -126,10 +126,66 @@
   register: gpu_change_binding
   notify: update initramfs
 
-# Run the handlers now, so the initramfs and the boot entries are rebuilt, and a
-# failure there stops the play, before the report says the host is ready for a reboot.
-- name: Rebuild the initramfs and refresh the boot entries now
+# Run the handlers now, so the initramfs is rebuilt before the boot entries that
+# point at it, and a failure there stops the play, before the report says the host is
+# ready for a reboot.
+- name: Rebuild the initramfs now
   ansible.builtin.meta: flush_handlers
+
+# 3b. Boot config. The defaults file (or /etc/kernel/cmdline) is only the input: the
+#     host boots from the generated config. So this does not hang on "did this run edit
+#     the defaults file" (a handler would miss an edit made by an earlier run that was
+#     interrupted, or made by hand). It reads the generated config and regenerates it
+#     whenever it lacks a wanted parameter, and is a no-op when it already has them.
+- name: Read the generated GRUB config
+  ansible.builtin.slurp:
+    src: /boot/grub/grub.cfg
+  register: grub_generated
+  failed_when: false
+  when: pve_boot_loader == 'grub'
+
+- name: Read the generated systemd-boot entries
+  ansible.builtin.script: boot-entries.py
+  args:
+    executable: python3
+  register: boot_entries_generated
+  changed_when: false
+  failed_when: false
+  when: pve_boot_loader == 'systemd-boot'
+
+- name: Work out which kernel parameters the generated boot config lacks
+  ansible.builtin.set_fact:
+    gpu_boot_config_missing: >-
+      {{ gpu_kernel_parameters | boot_config_missing(
+           (grub_generated.content | default('') | b64decode) if pve_boot_loader == 'grub'
+           else (boot_entries_generated.stdout | default(''))) }}
+
+- name: Regenerate the GRUB config
+  ansible.builtin.command: update-grub
+  register: gpu_regen_grub
+  when: pve_boot_loader == 'grub' and (gpu_boot_config_missing | length > 0 or gpu_change_grub is changed)
+
+- name: Refresh the systemd-boot entries
+  ansible.builtin.command: proxmox-boot-tool refresh
+  register: gpu_regen_entries
+  when: pve_boot_loader == 'systemd-boot' and (gpu_boot_config_missing | length > 0 or gpu_change_cmdline is changed)
+
+- name: Read the regenerated GRUB config back
+  ansible.builtin.slurp:
+    src: /boot/grub/grub.cfg
+  register: grub_regenerated
+  when: gpu_regen_grub is changed
+
+- name: Stop when the regenerated GRUB config still lacks a kernel parameter
+  ansible.builtin.fail:
+    msg: >-
+      update-grub ran but /boot/grub/grub.cfg still lacks
+      {{ gpu_kernel_parameters | boot_config_missing(grub_regenerated.content | b64decode) | join(', ') }}.
+      Check GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and /etc/default/grub.d, and
+      run `update-grub` by hand. Do not reboot until `grep -c disable_idle_d3 /boot/grub/grub.cfg` is not 0.
+  when:
+    - gpu_regen_grub is changed
+    - gpu_kernel_parameters | boot_config_missing(grub_regenerated.content | b64decode) | length > 0
 
 # 4. Report. The running host decides whether a reboot is needed: a host whose files
 #    were already right but that has not been rebooted since still needs one.
@@ -137,6 +193,7 @@
   ansible.builtin.set_fact:
     gpu_changed_files: >-
       {{ [gpu_change_grub | default({}), gpu_change_cmdline | default({}),
+          gpu_regen_grub | default({}), gpu_regen_entries | default({}),
           gpu_change_modules, gpu_change_blacklist, gpu_change_binding]
          | selectattr('changed', 'defined') | selectattr('changed') | list | length > 0 }}
     gpu_live: "{{ gpu_state | gpu_running_ready }}"
@@ -153,7 +210,7 @@
   ansible.builtin.debug:
     msg:
       - >-
-        {{ 'Changed: the kernel command line, vfio modules, driver blacklist or vfio binding were updated.'
+        {{ 'Changed: the kernel command line, generated boot config, vfio modules, driver blacklist or vfio binding were updated.'
            if gpu_changed_files | bool
            else 'Nothing changed: the files are already correct, but the running kernel has not picked them up yet.' }}
       - "REBOOT REQUIRED: the binding only takes effect after a reboot, and this playbook never reboots the host."

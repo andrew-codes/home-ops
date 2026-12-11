@@ -302,8 +302,15 @@ The play works in three phases:
    - **GRUB or systemd-boot.** A host whose `/etc/kernel/cmdline` exists and that
      `proxmox-boot-tool status` reports as configured with `uefi` is a systemd-boot host: the
      words are appended to that one line and `proxmox-boot-tool refresh` runs. Any other host
-     is edited in `/etc/default/grub` and runs `update-grub`. Existing parameters are kept
-     and re-running changes nothing.
+     is edited in `/etc/default/grub`. Existing parameters are kept and re-running changes
+     nothing. Editing that input file is not enough, because the host boots from the
+     *generated* config, so the play then reads `/boot/grub/grub.cfg` (GRUB) or the
+     `proxmox-boot-tool` loader entries (systemd-boot, read from the ESPs listed in
+     `/etc/kernel/proxmox-boot-uuids`) and runs `update-grub` or `proxmox-boot-tool refresh`
+     whenever that config lacks a wanted parameter - even when the input file was already
+     right, for example after an earlier run that edited it and was interrupted. When the
+     generated config already has the parameters nothing runs. After `update-grub` the play
+     reads `grub.cfg` back and fails if the parameter is still missing.
    - **Modules.** Loads `vfio`, `vfio_iommu_type1` and `vfio_pci` at boot
      (`/etc/modules-load.d/vfio.conf`; `vfio_virqfd` no longer exists).
    - **Host drivers off.** Blacklists `nouveau`, `nova_core`, `nvidiafb`, `nvidia` and
@@ -314,7 +321,7 @@ The play works in three phases:
      `softdep` lines so `vfio-pci` loads before `nouveau`, `nova_core`, `nvidiafb` and
      `snd_hda_intel`, to `/etc/modprobe.d/vfio-pci-nvidia.conf`. The play fails if there is no
      NVIDIA device.
-   - Rebuilds the initramfs and refreshes the boot entries, only when a file changed.
+   - Rebuilds the initramfs only when a modprobe or module file changed.
 
 3. **Report.** It says what changed and whether the host needs a reboot. A reboot is
    required when anything changed, **or** when the running kernel does not yet have the
@@ -352,6 +359,12 @@ for g in /sys/kernel/iommu_groups/*/devices/*; do
   echo "$(basename "$(dirname "$(dirname "$g")")"): $(lspci -nns "$(basename "$g")")"
 done | grep -i nvidia
 ```
+
+If the kernel command line check fails after a reboot, the generated boot config did not
+carry the parameter. Run `OP_VAULT=home-ops nx run pve:deploy-gpu` (it regenerates the
+boot config), or by hand on a GRUB host `update-grub` and confirm
+`grep -c disable_idle_d3 /boot/grub/grub.cfg` is not 0. Either way **reboot afterwards**:
+the parameter only reaches `/proc/cmdline` on the next boot.
 
 If the card shares a group with other devices, try another PCIe slot. This is a
 motherboard/PCIe topology property this playbook cannot fix; the ACS-override kernel

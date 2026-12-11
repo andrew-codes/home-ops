@@ -20,9 +20,13 @@
       FAIL: {{ gpu_check_results | rejectattr('ok') | map(attribute='name') | list | length }}
       of {{ gpu_check_results | length }} GPU checks failed:
       {{ gpu_check_results | rejectattr('ok') | map(attribute='name') | join('; ') }}.
-      A missing binding or kernel parameter is fixed by `OP_VAULT=home-ops nx run pve:deploy-gpu`
-      and a reboot from the console; a shared IOMMU group by another PCIe slot. See
-      apps/pve/README.md#verify-after-the-reboot.
+      Run `OP_VAULT=home-ops nx run pve:deploy-gpu` (it regenerates the boot config when
+      /boot/grub/grub.cfg or the systemd-boot entries lack a kernel parameter) and then
+      REBOOT from the console: a kernel parameter only reaches this check after a reboot.
+      If /etc/default/grub already has the parameter but the check still fails, the boot
+      config was never regenerated: run `update-grub` on the host, confirm
+      `grep -c disable_idle_d3 /boot/grub/grub.cfg` is not 0, then reboot. A shared IOMMU
+      group needs another PCIe slot. See apps/pve/README.md#verify-after-the-reboot.
   when: gpu_check_results | rejectattr('ok') | list | length > 0
 
 - name: Report that the host is ready

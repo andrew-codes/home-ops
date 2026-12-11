@@ -591,6 +591,8 @@ class PlaybookTaskTests(unittest.TestCase):
             "FAIL 0000:01:00.0 is bound to vfio-pci (driver in use: nouveau)",
             "GPU checks failed",
             "nx run pve:deploy-gpu",
+            "update-grub",
+            "REBOOT",
         ):
             self.assertIn(expected, result.stdout)
         self.assertNotIn("the RTX 5080 is bound to vfio-pci and isolated", result.stdout)
@@ -719,7 +721,14 @@ class PlaybookModelTests(unittest.TestCase):
             "Load the vfio modules at boot",
             "Keep every host NVIDIA driver off the card",
             "Bind the card and its audio function to vfio-pci",
-            "Rebuild the initramfs and refresh the boot entries now",
+            "Rebuild the initramfs now",
+            "Read the generated GRUB config",
+            "Read the generated systemd-boot entries",
+            "Work out which kernel parameters the generated boot config lacks",
+            "Regenerate the GRUB config",
+            "Refresh the systemd-boot entries",
+            "Read the regenerated GRUB config back",
+            "Stop when the regenerated GRUB config still lacks a kernel parameter",
             "Work out what changed and whether the host needs a reboot",
             "Report that the host is already correct",
             "Report that the host needs a reboot",
