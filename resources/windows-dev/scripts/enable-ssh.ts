@@ -18,6 +18,7 @@ const ensureSshServer = async (
 ): Promise<void> => {
   const pveHost = await requireConfig(configurationApi, "pve-next/host")
   const sshKey = await requireConfig(configurationApi, "windows-dev/public")
+  const ip = await requireConfig(configurationApi, "windows-dev/ip")
 
   await runPlaybook(
     path.join(__dirname, "..", "src", "provision", "enable-ssh.yml"),
@@ -26,6 +27,7 @@ const ensureSshServer = async (
       pve_node: nodeName,
       vm_id: vmId,
       authorized_ssh_key: sshKey.trim(),
+      guest_ip: ip.trim(),
     },
   )
 }

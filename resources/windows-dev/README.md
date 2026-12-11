@@ -277,8 +277,13 @@ removed as described under [If it goes wrong](#if-it-goes-wrong).
   the guest agent did not answer within 5 minutes (check the VM is running and the virtio guest
   tools are installed: `qm guest cmd 30000 ping` on `pve-next`), or port 22 did not open within
   2 minutes (read `C:\Windows\Temp\windows-dev-enable-ssh.log` and `windows-dev-firstlogon.log`
-  in the guest). Fix the cause and run `deploy` again. `OP_VAULT=home-ops nx run windows-dev:enable-ssh`
-  still runs the repair on its own. Either way it runs `enable-ssh.ps1` in the guest with
+  in the guest). Fix the cause and run `deploy` again. If the log says sshd listens but the port
+  still does not answer, the firewall is blocking it: the rule the OpenSSH capability creates is
+  scoped to the Private profile while a fresh guest's network is Public. `enable-ssh` sets the rule
+  to every profile and then connects to port 22 from `pve-next`; when that fails it prints the
+  rule's profile and the network category. On a VM set up before this fix, run
+  `ssh root@10.0.207.204 qm guest exec 30000 -- powershell -NoProfile -Command Set-NetFirewallRule -Name OpenSSH-Server-In-TCP -Profile Any`.
+  `OP_VAULT=home-ops nx run windows-dev:enable-ssh` still runs the repair on its own. Either way it runs `enable-ssh.ps1` in the guest with
   `qm guest exec`, authorizing `windows-dev/public`.
 - **`provision` stops at the card check.** It lists why: a host driver on the card, another
   device in its IOMMU group, or no IOMMU. See [apps/pve](../pve/README.md#7-nvidia-rtx-5080-gpu-passthrough).

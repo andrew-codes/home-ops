@@ -11,6 +11,7 @@ import json
 import os
 import pathlib
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -32,7 +33,9 @@ if name == "qm" and argv[:2] == ["guest", "cmd"]:
     sys.stderr.write("QEMU guest agent is not running")
     sys.exit(int(os.environ.get("STUB_PING_RC", "0")))
 if name == "qm" and argv[:2] == ["guest", "exec"]:
-    sys.stdout.write(json.dumps({{"exited": 1, "exitcode": int(os.environ["STUB_EXITCODE"])}}))
+    if os.environ.get("STUB_NO_DIAGNOSIS") and any("Get-NetFirewallRule" in a for a in argv):
+        sys.exit(1)
+    sys.stdout.write(json.dumps({{"exited": 1, "exitcode": int(os.environ["STUB_EXITCODE"]), "out-data": "Firewall rule OpenSSH-Server-In-TCP: enabled=True profile=Private\\nNetwork Ethernet: Public"}}))
 sys.exit(0)
 """
 
@@ -120,6 +123,52 @@ class EnableSshPlaybookTests(unittest.TestCase):
     def test_it_goes_on_once_the_guest_agent_answers(self):
         result = self.run_play(guest_agent_retries=3, guest_agent_delay=0)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+class EnableSshReachabilityTests(EnableSshPlaybookTests):
+    """The play connects to the guest's port 22 from this host and names the firewall when it cannot."""
+
+    test_it_writes_the_script_into_the_guest_then_runs_it_there = None
+    test_it_fails_when_the_guest_reports_that_ssh_is_not_up = None
+    test_it_waits_a_bounded_time_for_the_guest_agent_then_fails_clearly = None
+    test_it_goes_on_once_the_guest_agent_answers = None
+
+    def test_it_passes_when_the_guest_port_answers(self):
+        with socket.socket() as server:
+            server.bind(("127.0.0.1", 0))
+            server.listen()
+            result = self.run_play(guest_ip="127.0.0.1", guest_ssh_port=server.getsockname()[1])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len([c for c in self.calls() if c[:3] == ["qm", "guest", "exec"]]), 1)
+
+    def test_it_names_the_firewall_profile_and_network_category_when_the_port_does_not_answer(self):
+        with socket.socket() as closed:
+            closed.bind(("127.0.0.1", 0))
+            port = closed.getsockname()[1]
+        result = self.run_play(guest_ip="127.0.0.1", guest_ssh_port=port, guest_reach_timeout=2)
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn("does not answer from this host", output)
+        self.assertIn("profile=Private", output)
+        self.assertIn("Network Ethernet: Public", output)
+        self.assertIn("Set-NetFirewallRule -Name OpenSSH-Server-In-TCP -Profile Any", output)
+
+    def test_it_still_names_the_problem_when_the_guest_gives_no_diagnosis(self):
+        with socket.socket() as closed:
+            closed.bind(("127.0.0.1", 0))
+            port = closed.getsockname()[1]
+        self.env["STUB_NO_DIAGNOSIS"] = "1"
+        result = self.run_play(guest_ip="127.0.0.1", guest_ssh_port=port, guest_reach_timeout=2)
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn("does not answer from this host", output)
+        self.assertIn("unknown, the guest did not answer", output)
+
+    def test_it_skips_the_connection_test_without_a_guest_address(self):
+        result = self.run_play()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len([c for c in self.calls() if c[:3] == ["qm", "guest", "exec"]]), 1)
 
 
 @unittest.skipUnless(PWSH, "pwsh is not installed")

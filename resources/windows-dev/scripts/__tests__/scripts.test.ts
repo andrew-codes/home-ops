@@ -91,6 +91,7 @@ describe("provision", () => {
       gpu_audio_mapping_id: "rtx5080-audio",
       windows_username: "dev",
       authorized_ssh_key: "ssh-ed25519 AAA windows-dev",
+      guest_ip: "10.2.0.181",
     })
   })
 
@@ -238,6 +239,7 @@ describe("deploy", () => {
       pve_node: "pve-next",
       vm_id: "30000",
       authorized_ssh_key: "ssh-ed25519 AAA windows-dev",
+      guest_ip: "10.2.0.181",
     })
     expect(second[0]).toMatch(/src\/deployment\/deploy\.yml$/)
     expect(waitForPort).toHaveBeenCalledWith(
@@ -286,6 +288,7 @@ describe("enable-ssh", () => {
       pve_node: "pve-next",
       vm_id: "30000",
       authorized_ssh_key: "ssh-ed25519 AAA windows-dev",
+      guest_ip: "10.2.0.181",
     })
     expect(secretVars).toBeUndefined()
     expect(JSON.stringify((runPlaybook as jest.Mock).mock.calls)).not.toContain(
@@ -293,7 +296,7 @@ describe("enable-ssh", () => {
     )
   })
 
-  it.each(["pve-next/host", "windows-dev/public"])(
+  it.each(["pve-next/host", "windows-dev/public", "windows-dev/ip"])(
     "stops, naming %s, when it is missing",
     async (name) => {
       await expect(enableSsh(configurationApi({ [name]: "" }))).rejects.toThrow(

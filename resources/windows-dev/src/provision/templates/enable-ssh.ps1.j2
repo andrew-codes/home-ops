@@ -68,10 +68,15 @@ Invoke-Step 'Make PowerShell the SSH shell' {
     -Value 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' | Out-Null
 } | Out-Null
 
-Invoke-Step 'Allow TCP 22 in the firewall' {
-  if (-not (Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue)) {
+# The rule the OpenSSH.Server capability creates is scoped to the Private profile only, and a
+# fresh install puts the network on Public, which blocks port 22. So the rule is always set to
+# every profile, whether it was just created, came with the capability or is already right.
+Invoke-Step 'Allow TCP 22 in the firewall on every profile' {
+  if (Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue) {
+    Set-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -Enabled True -Direction Inbound -Action Allow -Profile Any
+  } else {
     New-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -DisplayName 'OpenSSH Server (sshd)' `
-      -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 | Out-Null
+      -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 -Profile Any | Out-Null
   }
 } | Out-Null
 
