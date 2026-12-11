@@ -36,11 +36,16 @@ The TrueNAS CSI driver ([infrastructure/base/truenas-csi](../../infrastructure/b
 initiator on the node. `src/deployment/tasks/iscsi-initiator.yml` installs `open-iscsi`, loads `iscsi_tcp` now and at boot
 (`/etc/modules-load.d/iscsi-tcp.conf`), writes `InitiatorName=` to `/etc/iscsi/initiatorname.iscsi` and enables `iscsid`.
 It restarts `iscsid` only when the name file changed. `prepare.yml` (fresh deploy) and `playbooks/iscsi.yml` share it.
+It also sets `node.session.timeo.replacement_timeout` in `/etc/iscsi/iscsid.conf` to `iscsi_replacement_timeout` (3600
+seconds, see `vars/iscsi.yml`), so a TrueNAS outage hangs a pod's I/O and does not turn its filesystem read-only. New node
+records copy that default. The same task updates existing node records and writes `recovery_tmo` of live sessions, which
+takes effect at once and logs nothing out. The reasoning and the trade-off are in the
+[CSI README](../../infrastructure/base/truenas-csi/README.md#a-truenas-reboot-is-not-a-pause).
 
 - `nx run resource-k8s:iscsi` applies it to the running node. Idempotent; it does not reboot the VM.
 - `nx run resource-k8s:iscsi/verify` changes nothing and prints PASS or FAIL for: `iscsiadm` and `iscsid` installed,
-  `iscsid` running, `iscsi_tcp` loaded, the initiator name, and TCP 3260 and 443 from the node to `truenas/ip`. It exits
-  non-zero when any item fails.
+  `iscsid` running, `iscsi_tcp` loaded, the initiator name, the replacement timeout in `iscsid.conf` and on every live
+  session, and TCP 3260 and 443 from the node to `truenas/ip`. It exits non-zero when any item fails.
 - The IQN is `iscsi_initiator_name` in `src/deployment/vars/iscsi.yml`. The StorageClass allows only that name
   (`iscsi.initiators` in `infrastructure/base/truenas-csi/helm-release.yaml`), so the two must stay equal; a unit test
   checks it. A rebuilt VM gets the same name back.

@@ -18,6 +18,8 @@
   vars:
     # Overridable so the tests can run the play against stand-ins.
     iscsi_initiator_file: /etc/iscsi/initiatorname.iscsi
+    iscsi_conf_file: /etc/iscsi/iscsid.conf
+    iscsi_session_sysfs: /sys/class/iscsi_session
     proc_modules_file: /proc/modules
     truenas_iscsi_port: 3260
     truenas_api_port: 443
@@ -67,6 +69,23 @@
       failed_when: false
       check_mode: false
 
+    - name: Read iscsid.conf
+      ansible.builtin.slurp:
+        src: "{{ iscsi_conf_file }}"
+      register: iscsid_conf
+      failed_when: false
+      check_mode: false
+
+    # One recovery_tmo per live session, none when no volume is attached.
+    - name: Read the replacement timeout of the live sessions
+      ansible.builtin.shell: cat "$SESSIONS"/session*/recovery_tmo 2>/dev/null || true
+      environment:
+        SESSIONS: "{{ iscsi_session_sysfs }}"
+      register: session_timeouts
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
     - name: Reach TrueNAS on the iSCSI port
       ansible.builtin.wait_for:
         host: "{{ truenasIp }}"
@@ -92,6 +111,9 @@
         found_initiator_names: >-
           {{ (initiator_file.content | default('') | b64decode)
              | regex_findall('(?m)^InitiatorName=(\S+)\s*$') }}
+        found_replacement_timeouts: >-
+          {{ (iscsid_conf.content | default('') | b64decode)
+             | regex_findall('(?m)^\s*node\.session\.timeo\.replacement_timeout\s*=\s*(\d+)\s*$') }}
         results:
           - name: iscsiadm is installed
             ok: "{{ (iscsiadm_version.rc | default(1)) == 0 }}"
@@ -116,6 +138,24 @@
                     ~ ' (found: ' ~ (found_initiator_names | join(', ') | default('none', true)) ~ ')',
             'ok': found_initiator_names == [iscsi_initiator_name]
           }] }}
+
+    - name: Add the replacement timeout results
+      ansible.builtin.set_fact:
+        results: >-
+          {{ results + [
+            {
+              'name': 'iscsid.conf sets node.session.timeo.replacement_timeout to '
+                      ~ iscsi_replacement_timeout
+                      ~ ' (found: ' ~ (found_replacement_timeouts | join(', ') | default('none', true)) ~ ')',
+              'ok': (found_replacement_timeouts | last | default('')) == (iscsi_replacement_timeout | string)
+            },
+            {
+              'name': 'live sessions use a replacement timeout of ' ~ iscsi_replacement_timeout
+                      ~ ' (found: ' ~ (session_timeouts.stdout_lines | default([]) | unique | join(', ') | default('no sessions', true)) ~ ')',
+              'ok': (session_timeouts.stdout_lines | default([]) | map('trim') | unique | list)
+                    | difference([iscsi_replacement_timeout | string]) | length == 0
+            }
+          ] }}
 
     - name: Report each check
       ansible.builtin.debug:

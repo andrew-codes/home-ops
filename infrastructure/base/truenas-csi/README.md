@@ -82,9 +82,29 @@ An iSCSI volume is a disk that one node mounts. These limits apply to every volu
 
 - **ReadWriteOnce.** The driver lists `ReadWriteMany` as a block mode, but it needs a cluster filesystem such as GFS2 or OCFS2, which this cluster does not have. Treat every volume as ReadWriteOnce. On a single node, several pods can still mount one volume, because ReadWriteOnce limits a volume to one node and not to one pod.
 - **No network share.** The data is not reachable from another host. Copying files in or out needs a pod, for example `kubectl cp` or a Job with `rsync`.
-- **A TrueNAS reboot is not a pause.** With NFS a `hard` mount stalls and resumes. With iSCSI the session fails after the replacement timeout (120 seconds by default). A TrueNAS update reboot is longer, so the filesystems can turn read-only and the pods need a restart. The PBS VM runs on the same TrueNAS.
+- **A TrueNAS reboot is not a pause.** See [A TrueNAS reboot is not a pause](#a-truenas-reboot-is-not-a-pause) below.
 - **`lost+found`.** A fresh ext4 volume has a `lost+found` directory in its root. An app that needs an empty directory must use a subdirectory.
 - **Ownership.** The volume root belongs to root until kubelet applies the pod's `fsGroup`. There is no root squash and no NFS ownership mapping anymore.
+
+### A TrueNAS reboot is not a pause
+
+With NFS a `hard` mount stalls and resumes. With iSCSI the kernel gives up on a lost session after `node.session.timeo.replacement_timeout`, 120 seconds by default. It then fails the pending I/O, ext4 can remount read-only (or abort the journal), and the pods need a restart. A TrueNAS update reboot is longer than that. The PBS VM runs on the same TrueNAS.
+
+The node Ansible raises the timeout to `iscsi_replacement_timeout` in [`vars/iscsi.yml`](../../../resources/k8s/src/deployment/vars/iscsi.yml), **3600 seconds**, in `/etc/iscsi/iscsid.conf`:
+
+- **Where it applies.** The node plugin creates a session with `iscsiadm -m node --op new` and a login. A new node record copies its `node.*` values from `iscsid.conf` at that moment, so volumes attached after the change get the new timeout. A node record that exists already keeps its old value, and a running session keeps what it logged in with. The playbook therefore also runs `iscsiadm -m node -o update` on the existing records and writes the value to `/sys/class/iscsi_session/session*/recovery_tmo` of live sessions. That write is immediate and logs nothing out, so a mounted volume sees no interruption. `nx run resource-k8s:iscsi/verify` checks `iscsid.conf` and every live session.
+- **Why one hour.** It covers an update reboot with margin and a long outage, and it is still finite. A value close to infinity (an NFS `hard` mount waits forever) gives no signal at all when TrueNAS is gone for good, and it blocks node shutdown, drain and `umount` for that long.
+- **The noop settings stay at the open-iscsi defaults** (`noop_out_interval` 5, `noop_out_timeout` 5). They decide how fast a dead connection is noticed, about 10 seconds. The replacement timer starts then, so lengthening them would only delay the start of the wait.
+
+The trade-off: during a TrueNAS outage, pods that write to a block volume **hang** instead of failing. Their writes block in uninterruptible sleep and probes may time out. A liveness restart does not help, because the volume is still gone. In return the filesystem stays read-write and the pod continues where it was when TrueNAS answers again, like an NFS hard mount. If TrueNAS is down for longer than the timeout, the session fails as before, so a longer planned outage needs the pods scaled down first. While the session is stuck, a pod on the volume can hang in `Terminating` until the session recovers or the timeout passes.
+
+Check the live value on the node:
+
+```sh
+iscsiadm -m session -P 3 | grep -E 'Target:|Recovery Timeout'
+```
+
+Test it with the [outage test](#outage-test) after the canary.
 
 ### Current volumes that the limits affect
 
@@ -140,6 +160,109 @@ Prove the whole path with a canary before any real volume moves:
 6. Delete the PVC. The zvol must stay, because of `Retain`. Remove the canary zvol and its target on TrueNAS by hand.
 
 The controller and node pods crash-loop while TrueNAS is unreachable, and they recover on their own when it answers.
+
+### Outage test
+
+Run this once with a canary PVC, before any real volume moves. It proves the [replacement timeout](#a-truenas-reboot-is-not-a-pause). A pod writes a timestamp every 3 seconds, the iSCSI service on TrueNAS stops for 3 minutes (longer than the 120-second default, so the test fails on a node that was not changed) and starts again, and the script reports whether the writes resumed, the volume stayed read-write and the pod was not restarted. Captain-run only. Every iSCSI volume goes down with the service for 3 minutes, and so does anything else on TrueNAS that uses iSCSI. On the node, `nx run resource-k8s:iscsi/verify` must pass first.
+
+The service is `iscsitarget` (confirm with `midclt call service.query '[["service","=","iscsitarget"]]'`). `OUTAGE_SECONDS` defaults to 180. The script needs `kubectl` for the cluster and SSH to a TrueNAS user that may run `midclt`. An exit trap starts the service again if the script is interrupted.
+
+```sh
+#!/usr/bin/env bash
+# Usage: TRUENAS_SSH=admin@10.5.90.74 ./outage-test.sh
+set -euo pipefail
+
+NS=iscsi-outage-canary
+OUTAGE_SECONDS="${OUTAGE_SECONDS:-180}"
+RECOVERY_SECONDS="${RECOVERY_SECONDS:-300}"
+: "${TRUENAS_SSH:?set TRUENAS_SSH, for example admin@10.5.90.74}"
+
+truenas() { ssh "$TRUENAS_SSH" "sudo midclt call -job service.control $1 iscsitarget"; }
+trap 'truenas START >/dev/null 2>&1 || true' EXIT
+kc() { kubectl -n "$NS" "$@"; }
+
+kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
+kubectl apply -n "$NS" -f - <<'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ticks
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: truenas-iscsi
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ticker
+spec:
+  restartPolicy: Always
+  securityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+  containers:
+    - name: ticker
+      image: busybox:1.37
+      command:
+        - sh
+        - -c
+        - 'while true; do date +%s >> /data/ticks && sync; sleep 3; done'
+      volumeMounts:
+        - name: data
+          mountPath: /data
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: ticks
+EOF
+kc wait --for=condition=Ready pod/ticker --timeout=300s
+
+uid_before=$(kc get pod ticker -o jsonpath='{.metadata.uid}')
+echo "Warm up: 15 seconds of writes"
+sleep 15
+ticks_before=$(kc exec ticker -- wc -l /data/ticks | awk '{print $1}')
+
+echo "Stopping the iSCSI service for ${OUTAGE_SECONDS}s"
+truenas STOP
+sleep "$OUTAGE_SECONDS"
+echo "Starting the iSCSI service"
+truenas START
+restored=$(date +%s)
+
+echo "Waiting up to ${RECOVERY_SECONDS}s for a write after the restart"
+resumed=no
+for _ in $(seq $((RECOVERY_SECONDS / 5))); do
+  last=$(kc exec ticker -- tail -n 1 /data/ticks 2>/dev/null || echo 0)
+  if [ "${last:-0}" -ge "$restored" ]; then resumed=yes; break; fi
+  sleep 5
+done
+
+mode=$(kc exec ticker -- sh -c "awk '\$2==\"/data\"{print \$4}' /proc/mounts" | cut -d, -f1)
+restarts=$(kc get pod ticker -o jsonpath='{.status.containerStatuses[0].restartCount}')
+uid_after=$(kc get pod ticker -o jsonpath='{.metadata.uid}')
+gap=$(kc exec ticker -- awk 'NR>1{d=$1-p; if(d>m)m=d} {p=$1} END{print m+0}' /data/ticks)
+
+echo
+echo "writes resumed:      $resumed"
+echo "mount mode:          $mode (want rw)"
+echo "container restarts:  $restarts (want 0)"
+echo "pod replaced:        $([ "$uid_before" = "$uid_after" ] && echo no || echo yes) (want no)"
+echo "longest write gap:   ${gap}s (about the outage plus recovery)"
+echo "ticks before/after:  $ticks_before / $(kc exec ticker -- wc -l /data/ticks | awk '{print $1}')"
+
+if [ "$resumed" = yes ] && [ "$mode" = rw ] && [ "$restarts" = 0 ] && [ "$uid_before" = "$uid_after" ]; then
+  echo "PASS: the volume rode out the outage"
+else
+  echo "FAIL: see the values above, and check dmesg on the node for 'Remounting filesystem read-only'"
+  exit 1
+fi
+```
+
+Afterwards delete the namespace and remove the canary zvol and its target on TrueNAS by hand, as in step 6 above (`Retain` keeps it). If the test fails with a read-only mount or a restart, the live sessions did not get the timeout: run `iscsiadm -m session -P 3 | grep 'Recovery Timeout'` on the node.
 
 ## Moving a volume
 

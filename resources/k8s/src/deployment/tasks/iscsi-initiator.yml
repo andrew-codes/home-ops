@@ -7,7 +7,8 @@
 # Shared by the node prep playbook (playbooks/prepare.yml) and the standalone
 # playbooks/iscsi.yml, so there is one copy. Safe to re-run: iscsid is
 # restarted only when the initiator name file changes. Needs the vars in
-# vars/iscsi.yml. Nothing here reboots the node.
+# vars/iscsi.yml. Nothing here reboots the node, restarts iscsid for the
+# timeout, or logs a session out.
 - name: Install open-iscsi
   ansible.builtin.apt:
     name: open-iscsi
@@ -48,3 +49,31 @@
     name: iscsid
     enabled: true
     state: started
+
+# New node records, which the CSI node plugin creates with `iscsiadm -m node
+# --op new`, copy this default when they are created. iscsid does not need a
+# restart for it.
+- name: Raise the iSCSI session replacement timeout
+  ansible.builtin.lineinfile:
+    path: "{{ iscsi_conf_file | default('/etc/iscsi/iscsid.conf') }}"
+    regexp: '^\s*#?\s*node\.session\.timeo\.replacement_timeout\s*='
+    line: "node.session.timeo.replacement_timeout = {{ iscsi_replacement_timeout }}"
+
+# Records and sessions that exist already keep the old value. Updating the
+# records covers the next login. Writing recovery_tmo changes a live session at
+# once, with no logout, so no mounted volume sees an interruption. With no
+# record (rc 21) or no session there is nothing to do. It writes the same value
+# on every run, so it never reports a change.
+- name: Apply the replacement timeout to existing node records and live sessions
+  ansible.builtin.shell: |
+    iscsiadm -m node -o update -n node.session.timeo.replacement_timeout -v "$TIMEOUT"
+    rc=$?
+    [ "$rc" -eq 0 ] || [ "$rc" -eq 21 ] || exit "$rc"
+    for f in "$SESSIONS"/session*/recovery_tmo; do
+      [ -e "$f" ] || continue
+      echo "$TIMEOUT" > "$f"
+    done
+  environment:
+    TIMEOUT: "{{ iscsi_replacement_timeout }}"
+    SESSIONS: "{{ iscsi_session_sysfs | default('/sys/class/iscsi_session') }}"
+  changed_when: false

@@ -14,11 +14,13 @@ type Task = { name: string; when?: string; [module: string]: unknown }
 const readYaml = <T>(file: string): T =>
   parse(fs.readFileSync(file, "utf8")) as T
 
-const iqn = (
-  readYaml<{ iscsi_initiator_name: string }>(
-    path.join(deployment, "vars", "iscsi.yml"),
-  ) as { iscsi_initiator_name: string }
-).iscsi_initiator_name
+const vars = readYaml<{
+  iscsi_initiator_name: string
+  iscsi_replacement_timeout: number
+}>(path.join(deployment, "vars", "iscsi.yml"))
+const iqn = vars.iscsi_initiator_name
+const timeout = vars.iscsi_replacement_timeout
+const timeoutKey = "node.session.timeo.replacement_timeout"
 
 afterAll(() => {
   tmpDirs.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true }))
@@ -148,6 +150,119 @@ describe("iscsi-initiator.yml", () => {
     expect(task["ansible.builtin.copy"].content).toBe("iscsi_tcp\n")
   })
 
+  describe("the replacement timeout", () => {
+    // Runs the real tasks against a scratch iscsid.conf and sysfs tree, with
+    // iscsiadm swapped for a logging stand-in.
+    const applyTimeout = (dir: string, iscsiadmRc = 0) => {
+      const bin = path.join(dir, "bin")
+      fs.mkdirSync(bin, { recursive: true })
+      const log = path.join(dir, "iscsiadm.log")
+      fs.writeFileSync(
+        path.join(bin, "iscsiadm"),
+        `#!/bin/sh\necho "iscsiadm $@" >> "${log}"\nexit ${iscsiadmRc}\n`,
+        { mode: 0o755 },
+      )
+      const play = [
+        {
+          hosts: "localhost",
+          connection: "local",
+          gather_facts: false,
+          vars_files: [path.join(deployment, "vars", "iscsi.yml")],
+          vars: {
+            iscsi_conf_file: path.join(dir, "iscsid.conf"),
+            iscsi_session_sysfs: path.join(dir, "sysfs"),
+          },
+          tasks: [
+            find("Raise the iSCSI session replacement timeout"),
+            find(
+              "Apply the replacement timeout to existing node records and live sessions",
+            ),
+          ],
+        },
+      ]
+      const file = path.join(dir, "play.yml")
+      fs.writeFileSync(file, JSON.stringify(play))
+      const result = spawnSync("ansible-playbook", ["-i", "localhost,", file], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          ANSIBLE_NOCOLOR: "1",
+          ANSIBLE_LOCALHOST_WARNING: "false",
+          ANSIBLE_LOCAL_TEMP: path.join(dir, "ansible"),
+        },
+      })
+      return {
+        status: result.status,
+        output: `${result.stdout}${result.stderr}`,
+        calls: fs.existsSync(log)
+          ? fs.readFileSync(log, "utf8").trim().split("\n")
+          : [],
+      }
+    }
+
+    it("is long enough to outlast a TrueNAS reboot", () => {
+      expect(timeout).toBeGreaterThan(120)
+    })
+
+    it("replaces the stock line once and leaves the rest of the file", () => {
+      const dir = scratch()
+      const conf = path.join(dir, "iscsid.conf")
+      fs.writeFileSync(
+        conf,
+        `startup = automatic\n# ${timeoutKey} = 120\nnode.session.timeo.noop_out_interval = 5\n`,
+      )
+      expect(applyTimeout(dir).status).toBe(0)
+      const after = fs.readFileSync(conf, "utf8")
+      expect(after).toBe(
+        `startup = automatic\n${timeoutKey} = ${timeout}\nnode.session.timeo.noop_out_interval = 5\n`,
+      )
+      // A second run changes nothing.
+      expect(applyTimeout(dir).status).toBe(0)
+      expect(fs.readFileSync(conf, "utf8")).toBe(after)
+    })
+
+    it("replaces an active line that holds another value", () => {
+      const dir = scratch()
+      const conf = path.join(dir, "iscsid.conf")
+      fs.writeFileSync(conf, `${timeoutKey} = 120\n`)
+      expect(applyTimeout(dir).status).toBe(0)
+      expect(fs.readFileSync(conf, "utf8")).toBe(`${timeoutKey} = ${timeout}\n`)
+    })
+
+    it("updates the node records and the live sessions", () => {
+      const dir = scratch()
+      fs.writeFileSync(path.join(dir, "iscsid.conf"), "")
+      for (const n of ["session1", "session2"]) {
+        fs.mkdirSync(path.join(dir, "sysfs", n), { recursive: true })
+        fs.writeFileSync(path.join(dir, "sysfs", n, "recovery_tmo"), "120\n")
+      }
+      const run = applyTimeout(dir)
+      expect(run.status).toBe(0)
+      expect(run.calls).toEqual([
+        `iscsiadm -m node -o update -n ${timeoutKey} -v ${timeout}`,
+      ])
+      for (const n of ["session1", "session2"]) {
+        expect(
+          fs.readFileSync(path.join(dir, "sysfs", n, "recovery_tmo"), "utf8"),
+        ).toBe(`${timeout}\n`)
+      }
+    })
+
+    it("does nothing more when no node record or session exists", () => {
+      const dir = scratch()
+      // iscsiadm exits 21 when it finds no records.
+      fs.writeFileSync(path.join(dir, "iscsid.conf"), "")
+      expect(applyTimeout(dir, 21).status).toBe(0)
+    })
+
+    it("fails on any other iscsiadm error", () => {
+      const dir = scratch()
+      fs.writeFileSync(path.join(dir, "iscsid.conf"), "")
+      expect(applyTimeout(dir, 1).status).not.toBe(0)
+    })
+  })
+
   it.each(["iscsi.yml", "prepare.yml"])("is imported by %s", (playbook) => {
     const plays = readYaml<{ tasks: Task[] }[]>(path.join(playbooks, playbook))
     const imports = plays
@@ -193,6 +308,8 @@ describe("verify-iscsi.yml", () => {
     modules?: string
     name?: string | null
     apiPort?: () => number
+    conf?: string | null
+    sessions?: string[]
     vars?: Record<string, string>
   }
 
@@ -228,11 +345,29 @@ describe("verify-iscsi.yml", () => {
         `## comment\nInitiatorName=${options.name ?? iqn}\n`,
       )
     }
+    const confFile = path.join(dir, "iscsid.conf")
+    if (options.conf !== null) {
+      fs.writeFileSync(
+        confFile,
+        options.conf ?? `startup = automatic\n${timeoutKey} = ${timeout}\n`,
+      )
+    }
+    const sysfs = path.join(dir, "sysfs")
+    fs.mkdirSync(sysfs)
+    ;(options.sessions ?? []).forEach((value, i) => {
+      fs.mkdirSync(path.join(sysfs, `session${i + 1}`))
+      fs.writeFileSync(
+        path.join(sysfs, `session${i + 1}`, "recovery_tmo"),
+        `${value}\n`,
+      )
+    })
     const extra: Record<string, string> = {
       truenasIp: "127.0.0.1",
       ansible_connection: "local",
       ansible_become: "false",
       iscsi_initiator_file: nameFile,
+      iscsi_conf_file: confFile,
+      iscsi_session_sysfs: sysfs,
       proc_modules_file: modules,
       truenas_iscsi_port: String(port),
       truenas_api_port: String(options.apiPort ? options.apiPort() : port),
@@ -270,9 +405,9 @@ describe("verify-iscsi.yml", () => {
   }
 
   it("reports PASS for every item and exits 0 when the node is ready", () => {
-    const run = verify()
+    const run = verify({ sessions: [String(timeout), String(timeout)] })
     expect(run.status).toBe(0)
-    expect(run.output.match(/PASS - /g)).toHaveLength(7)
+    expect(run.output.match(/PASS - /g)).toHaveLength(9)
     expect(run.output).not.toContain("FAIL - ")
     expect(run.nameFileUnchanged).toBe(true)
   })
@@ -309,6 +444,26 @@ describe("verify-iscsi.yml", () => {
       { apiPort: () => closedPort },
       "on 127.0.0.1 is reachable",
     ],
+    [
+      "iscsid.conf keeps the stock timeout",
+      { conf: `# ${timeoutKey} = 120\n` },
+      "FAIL - iscsid.conf sets node.session.timeo.replacement_timeout",
+    ],
+    [
+      "iscsid.conf holds another timeout",
+      { conf: `${timeoutKey} = 120\n` },
+      "FAIL - iscsid.conf sets node.session.timeo.replacement_timeout",
+    ],
+    [
+      "iscsid.conf is missing",
+      { conf: null },
+      "FAIL - iscsid.conf sets node.session.timeo.replacement_timeout",
+    ],
+    [
+      "a live session still has the stock timeout",
+      { sessions: [String(timeout), "120"] },
+      "FAIL - live sessions use a replacement timeout",
+    ],
   ] as [string, Options, string][])(
     "fails with one FAIL line when %s",
     (_name, options, expected) => {
@@ -316,7 +471,7 @@ describe("verify-iscsi.yml", () => {
       expect(run.status).not.toBe(0)
       expect(run.output).toContain(expected)
       expect(run.output.match(/FAIL - /g)).toHaveLength(1)
-      expect(run.output.match(/PASS - /g)).toHaveLength(6)
+      expect(run.output.match(/PASS - /g)).toHaveLength(8)
     },
   )
 
