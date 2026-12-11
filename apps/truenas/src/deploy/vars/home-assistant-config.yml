@@ -1,0 +1,37 @@
+---
+# The fixed dataset behind the Home Assistant config volume, with an NFS share
+# for the cluster and an SMB share for the captain. Read by
+# tasks/home-assistant-config.yml. The dataset itself, with its properties, is
+# in truenas_datasets and truenas_dataset_properties (vars/cloudsync.yml).
+#
+# Why a fixed dataset and not a dynamic truenas-nfs PVC: SMB needs a stable
+# path, and a CSI-created dataset is named fast/nfs/pvc-<uid>, which changes
+# when the PVC is recreated. The cluster mounts this share through a static PV.
+truenas_hac_dataset: fast/nfs/home-assistant-config
+truenas_hac_path: /mnt/fast/nfs/home-assistant-config
+truenas_hac_smb_share_name: home-assistant-config
+
+# The only host allowed on the NFS share: the Kubernetes node. scripts/deploy.ts
+# passes it as observability_host (k8s/ip in 1Password).
+truenas_hac_nfs_networks:
+  - "{{ observability_host }}/32"
+
+# The TrueNAS user that gets full control through the dataset ACL. It must
+# exist and have an SMB password already; the play creates neither. It is the
+# SSH user from 1Password (truenas/username) unless overridden with
+# -e truenas_smb_user=<name>.
+truenas_smb_user: "{{ ansible_user }}"
+
+# The daily snapshot of this dataset, which the CSI driver does not take
+# because it did not create the dataset. Same naming schema and retention as
+# the driver's per-volume snapshots, so the fast/nfs replication picks them up.
+truenas_hac_snapshot:
+  naming_schema: "auto-%Y-%m-%d_%H-%M"
+  lifetime_value: 2
+  lifetime_unit: WEEK
+  schedule:
+    minute: "0"
+    hour: "2"
+    dom: "*"
+    month: "*"
+    dow: "*"

@@ -48,6 +48,33 @@ truenas_datasets:
   - tank/backups/windows/gaming-pc
   - tank/backups/home-assistant
   - tank/replicas
+  # The Kubernetes volume datasets and their replica targets. fast/k8s (iSCSI
+  # zvols) and fast/nfs (one dataset per NFS volume) are the parents the CSI
+  # driver creates its volumes under; see vars/replication.yml.
+  - fast/k8s
+  - fast/nfs
+  - fast/nfs/home-assistant-config
+  - tank/replicas/k8s
+  - tank/replicas/nfs
+
+# Extra properties a dataset is created with, keyed by dataset name. Only used
+# when the dataset is missing; an existing dataset is never changed. A dataset
+# not listed here gets the pool's defaults.
+truenas_dataset_properties:
+  fast/k8s:
+    compression: LZ4
+  fast/nfs:
+    compression: LZ4
+    atime: "OFF"
+  # Shared over NFS (the cluster) and SMB (the captain), so it has NFSv4 ACLs
+  # (SMB needs them) and stays case sensitive (Home Assistant needs it);
+  # MULTIPROTOCOL is the TrueNAS preset for exactly that. Neither the ACL type
+  # nor the case sensitivity can be changed after creation. The quota is 10 GiB.
+  fast/nfs/home-assistant-config:
+    share_type: MULTIPROTOCOL
+    compression: LZ4
+    atime: "OFF"
+    quota: 10737418240
 
 # Values every task gets unless it sets its own. snapshot is what stops a task
 # failing with "corrupted on transfer: sha1 hashes differ" when files change

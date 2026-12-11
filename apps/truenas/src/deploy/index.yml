@@ -6,6 +6,8 @@
   connection: ssh
   vars_files:
     - vars/cloudsync.yml
+    - vars/replication.yml
+    - vars/home-assistant-config.yml
     - ../vars/health-cron.yml
   vars:
     # Where VictoriaMetrics (Graphite) and VictoriaLogs (syslog) are published
@@ -51,6 +53,18 @@
     - name: Datasets for the cloud sync sources
       ansible.builtin.import_tasks: tasks/datasets.yml
       tags: [cloudsync, datasets]
+
+    - name: NFS service for the CSI driver's truenas-nfs class
+      ansible.builtin.import_tasks: tasks/nfs.yml
+      tags: [nfs, k8s-volumes]
+
+    - name: Home Assistant config volume (NFS for the cluster, SMB for the captain)
+      ansible.builtin.import_tasks: tasks/home-assistant-config.yml
+      tags: [home-assistant-config, k8s-volumes]
+
+    - name: Replication of the Kubernetes volume datasets
+      ansible.builtin.import_tasks: tasks/replication.yml
+      tags: [replication, k8s-volumes]
 
     - name: Backblaze B2 cloud credential, owned by 1Password
       ansible.builtin.import_tasks: tasks/credentials.yml

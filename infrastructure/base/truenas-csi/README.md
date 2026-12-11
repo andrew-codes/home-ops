@@ -38,14 +38,24 @@ Do not merge until all of this is true:
 
 ## TrueNAS side (captain-run)
 
-Do these once in the TrueNAS UI or shell. Agent sessions never run them, in line with [`apps/truenas/AGENTS.md`](../../../apps/truenas/AGENTS.md). Never paste the API key into chat, a log or a file.
+The playbook in [`apps/truenas`](../../../apps/truenas/README.md#kubernetes-volumes) does steps 1 and 6 and the NFS parts below (`OP_VAULT=<vault> nx run truenas:deploy`, captain-run). Do the rest once in the TrueNAS UI or shell. Agent sessions never run them, in line with [`apps/truenas/AGENTS.md`](../../../apps/truenas/AGENTS.md). Never paste the API key into chat, a log or a file.
 
-1. **Parent dataset.** Create the filesystem dataset `fast/k8s` with LZ4 or ZSTD compression. Add no share on it. Set a quota on it only if the cluster should have a hard ceiling. `fast` is one mirror of two 2 TB SSDs, and thick zvols reserve their full size, so check that the volumes planned for it fit.
+1. **Parent dataset (playbook).** The play creates the filesystem dataset `fast/k8s` with LZ4, no share and no quota. Set a quota on it by hand only if the cluster should have a hard ceiling. `fast` is one mirror of two 2 TB SSDs, and thick zvols reserve their full size, so check that the volumes planned for it fit.
 2. **iSCSI service and portal.** Start the iSCSI service and set it to start at boot. Under Shares, iSCSI, Portals, create a portal that listens on `10.5.90.74`, port 3260. The driver looks for that portal and does not create one. If no portal listens on that address, volume creation fails with `no iSCSI portal listens on`. The driver creates the targets, extents and initiator groups itself. Leave the global base name at its default.
 3. **API user and key.** Create a local user for the driver, for example `k8s-csi`, with no password login and no SSH access. Give it the Full Administrator privilege. Narrower roles do not cover dataset and snapshot deletion on 25.10 ([truenas-csi issue 12](https://github.com/truenas/truenas-csi/issues/12)). TrueNAS cannot scope a key to one dataset, so a leaked key can reach every pool. The `Retain` policy and the initiator allow-list limit the damage a mistaken PVC delete can do. Create an API key for that user under Credentials, API Keys. The key is shown once.
 4. **1Password.** Add the key to the `truenas` item as the field `csi-api-key`. The same item already holds `ip`, `username` and `health-dir` for [`apps/truenas`](../../../apps/truenas/README.md).
 5. **Reachability.** The driver pods need `wss://10.5.90.74:443`, and the node needs TCP 3260. The node and TrueNAS are on different subnets, so both cross the router. Check both from the node before the Kustomizations are on.
-6. **Replication of `fast/k8s`.** In Data Protection, add a recursive replication task from `fast/k8s` to `tank/replicas/k8s`. Use the snapshots the driver creates, which match the naming schema `auto-%Y-%m-%d_%H-%M`. Choose the retention on the destination. See [Backup caveat](#backup-caveat) for what this does and does not cover.
+6. **Replication of `fast/k8s` (playbook).** The play creates `tank/replicas/k8s` and a recursive replication task from `fast/k8s` to it, using the snapshots the driver creates (naming schema `auto-%Y-%m-%d_%H-%M`), daily at 03:00, with the destination keeping what the source keeps (`retention_policy` `SOURCE`, change it in `vars/replication.yml`). A task that already exists with the same source, target and schema is adopted, not duplicated. See [Backup caveat](#backup-caveat) for what this does and does not cover.
+
+### NFS volumes (`truenas-nfs`)
+
+For the `truenas-nfs` class (protocol `nfs`, `datasetPath: nfs`, one dataset and share per PVC under `fast/nfs`) the playbook does all of this: the NFS service with NFSv4 on and start at boot, the datasets `fast/nfs` and `tank/replicas/nfs`, and the recursive replication of `fast/nfs` to `tank/replicas/nfs` (same schema, schedule and retention as `fast/k8s`). The driver creates each volume's share, limited to the node by the class. The Home Assistant config is a fixed dataset, `fast/nfs/home-assistant-config`, with an NFS share for the node and an SMB share for the captain's TrueNAS user, also from the playbook; see the [apps/truenas README](../../../apps/truenas/README.md#kubernetes-volumes).
+
+What stays manual:
+
+1. Create the SMB user (the `truenas/username` user) and its SMB password in the web interface, if it does not exist. The play fails with a message when the user is missing.
+2. If a firewall sits between the node and the NAS (the router), allow `k8s-main` to reach TCP 2049 on `10.5.90.74`. TrueNAS itself has no firewall.
+3. Run the play and check the recap, then run the NFS canary.
 
 ## Node prerequisites (`k8s-main`)
 

@@ -1,0 +1,118 @@
+---
+# Converges the local replication of each Kubernetes volume dataset to its
+# replica (truenas_replications, vars/replication.yml). Query before create:
+#   - a live PUSH task with the same source, target and naming schema is
+#     adopted as it is, whatever its name, and never changed;
+#   - a live task with the same source and target but another naming schema, or
+#     one that takes its snapshots from a snapshot task, is reported and left
+#     alone, and no second task is created;
+#   - otherwise the task is created, unless the source or target dataset does
+#     not exist yet (tasks/datasets.yml creates them), which is reported.
+# Nothing is updated or deleted.
+- name: List the replication tasks
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - replication.query
+      - "[]"
+      - '{"select": ["id", "name", "direction", "source_datasets", "target_dataset", "naming_schema"]}'
+  register: truenas_replication_query
+  changed_when: false
+  check_mode: false
+
+- name: List the replication datasets that exist
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - pool.dataset.query
+      - "{{ [['id', 'in', truenas_replications | map(attribute='source') | list + truenas_replications | map(attribute='target') | list]] | to_json }}"
+      - '{"select": ["id"], "extra": {"flat": true, "retrieve_children": false}}'
+  register: truenas_replication_datasets
+  changed_when: false
+  check_mode: false
+
+- name: Decide what each replication needs
+  ansible.builtin.set_fact:
+    truenas_replication_plan: >-
+      {%- set live = truenas_replication_query.stdout | from_json -%}
+      {%- set datasets = (truenas_replication_datasets.stdout | from_json) | map(attribute='id') | list -%}
+      {%- set ns = namespace(plan=[]) -%}
+      {%- for item in truenas_replications -%}
+      {%- set want = truenas_replication_defaults | combine(item) -%}
+      {%- set same = live | selectattr('direction', 'equalto', 'PUSH')
+            | selectattr('target_dataset', 'equalto', want.target)
+            | selectattr('source_datasets', 'equalto', [want.source]) | list -%}
+      {%- set adopted = same | selectattr('naming_schema', 'contains', want.naming_schema) | list -%}
+      {%- if adopted | length > 0 -%}
+      {%- set action = 'adopt' -%}
+      {%- set note = 'task ' ~ adopted[0].name -%}
+      {%- elif same | length > 0 -%}
+      {%- set action = 'conflict' -%}
+      {%- set note = 'task ' ~ same[0].name ~ ' has the naming schema ' ~ same[0].naming_schema | to_json -%}
+      {%- elif want.source not in datasets or want.target not in datasets -%}
+      {%- set action = 'missing' -%}
+      {%- set note = (['source ' ~ want.source] if want.source not in datasets else []) + (['target ' ~ want.target] if want.target not in datasets else []) -%}
+      {%- set note = note | join(' and ') ~ ' does not exist' -%}
+      {%- else -%}
+      {%- set action = 'create' -%}
+      {%- set note = '' -%}
+      {%- endif -%}
+      {%- set ns.plan = ns.plan + [{
+            'source': want.source,
+            'target': want.target,
+            'action': action,
+            'note': note,
+            'payload': {
+              'name': want.source ~ ' to ' ~ want.target,
+              'direction': 'PUSH',
+              'transport': 'LOCAL',
+              'source_datasets': [want.source],
+              'target_dataset': want.target,
+              'recursive': true,
+              'naming_schema': [want.naming_schema],
+              'auto': true,
+              'schedule': want.schedule,
+              'retention_policy': want.retention_policy,
+              'readonly': 'SET',
+              'allow_from_scratch': true,
+              'enabled': true
+            }
+          }] -%}
+      {%- endfor -%}
+      {{ ns.plan | to_json }}
+
+- name: Set the replication plan as data
+  ansible.builtin.set_fact:
+    truenas_replication_plan: "{{ truenas_replication_plan | from_json }}"
+  when: truenas_replication_plan is string
+
+- name: Create the missing replication tasks
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - replication.create
+      - "{{ item.payload | to_json }}"
+  loop: "{{ truenas_replication_plan | selectattr('action', 'equalto', 'create') | list }}"
+  loop_control:
+    label: "{{ item.source }} to {{ item.target }}"
+
+- name: Report what the replication did
+  ansible.builtin.debug:
+    msg: >-
+      {{ item.source }} to {{ item.target }}: {{
+        'created' if item.action == 'create'
+        else 'exists (' ~ item.note ~ '), unchanged' if item.action == 'adopt'
+        else 'not created, ' ~ item.note if item.action == 'conflict' or item.action == 'missing'
+        else item.action
+      }}
+  loop: "{{ truenas_replication_plan }}"
+  loop_control:
+    label: "{{ item.source }} to {{ item.target }}"
+
+- name: Fail on a replication that conflicts with an existing task
+  ansible.builtin.assert:
+    that: truenas_replication_plan | selectattr('action', 'equalto', 'conflict') | list | length == 0
+    fail_msg: "A replication task already covers the same source and target with another naming schema. Adopt or rename it by hand and rerun."
