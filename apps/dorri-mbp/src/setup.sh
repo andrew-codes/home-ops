@@ -15,14 +15,15 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # unlike the username and password it has a default rather than being required.
 ADMIN_FULL_NAME="${ADMIN_FULL_NAME:-${ADMIN_USERNAME:-}}"
 
-# Time Machine backs up to the NAS over SMB. The share defaults to `backup`,
-# which is what the NAS path /Volume1/backup means in SMB terms: on a Synology,
-# /volume1 is the underlying volume and `backup` is the shared folder, which is
-# what an SMB URL addresses. NAS_SHARE overrides it if that ever stops holding.
+# Time Machine backs up to the NAS over SMB. NAS_HOST is the TrueNAS name or
+# address. The share defaults to `tm-mba-13`, a Time Machine share on TrueNAS
+# (purpose TIMEMACHINE_SHARE, dataset tank/backups/time-machine/mba-13). It is
+# the only share besides the one andrew-mbp uses, so the mapping to this Mac is
+# an inference: confirm it, or set NAS_SHARE. NAS_SHARE overrides it.
 #
 # Same variable names as the sibling apps/andrew-mbp on purpose, so one runbook
 # covers both Macs rather than each machine needing its own.
-NAS_SHARE="${NAS_SHARE:-backup}"
+NAS_SHARE="${NAS_SHARE:-tm-mba-13}"
 
 # A hash (never the password itself) of the last NAS password this script
 # successfully applied. The destination-URL idempotency check below only knows

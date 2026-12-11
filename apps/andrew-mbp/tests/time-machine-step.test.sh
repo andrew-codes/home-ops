@@ -66,7 +66,7 @@ harness() {
     echo 'set -euo pipefail'
     echo "SCRIPT_DIR=$SRC_DIR"
     # shellcheck disable=SC2016  # emitted verbatim into the harness, expanded there
-    echo 'NAS_SHARE="${NAS_SHARE:-backup}"'
+    echo 'NAS_SHARE="${NAS_SHARE:-tm-mbp-14}"'
     echo "TM_CRED_HASH_FILE=$WORK/tm-cred-hash"
     echo 'sudo() { echo "[sudo] $*"; }'
     echo "tmutil() { case \"\$1\" in destinationinfo) $1 ;; isexcluded) echo \"[Included]  \$*\" ;; *) echo \"[tmutil] \$*\" ;; esac; }"
@@ -112,7 +112,7 @@ esac
 
 echo
 echo "== the destination is only reconfigured when it actually differs"
-harness 'echo "URL           : smb://tmuser@nas-01._smb._tcp.local./backup"' > "$WORK/same.sh"
+harness 'echo "URL           : smb://tmuser@nas-01._smb._tcp.local./tm-mbp-14"' > "$WORK/same.sh"
 out="$(NAS_HOST=nas-01 NAS_USERNAME=tmuser NAS_PASSWORD="$SENTINEL" bash "$WORK/same.sh" 2>&1)"
 case "$out" in
   *"already configured"*) ok "skips when the destination already matches (Bonjour-form URL)" ;;
@@ -141,7 +141,7 @@ esac
 
 # A stale share whose name merely starts with the wanted one must not be read
 # as already configured; the share has to be bounded at the end of the URL.
-harness 'echo "URL           : smb://tmuser@nas-01._smb._tcp.local./backup-old"' \
+harness 'echo "URL           : smb://tmuser@nas-01._smb._tcp.local./tm-mbp-14-old"' \
   > "$WORK/wrong-share.sh"
 out="$(NAS_HOST=nas-01 NAS_USERNAME=tmuser NAS_PASSWORD="$SENTINEL" bash "$WORK/wrong-share.sh" 2>&1)"
 case "$out" in
@@ -150,8 +150,8 @@ case "$out" in
 esac
 
 # user@host from one destination plus the share from another is not a match.
-harness 'echo "URL           : smb://tmuser@nas-01._smb._tcp.local./backup-old"
-      echo "Mount Point   : /Volumes/backup"' > "$WORK/split.sh"
+harness 'echo "URL           : smb://tmuser@nas-01._smb._tcp.local./tm-mbp-14-old"
+      echo "Mount Point   : /Volumes/tm-mbp-14"' > "$WORK/split.sh"
 out="$(NAS_HOST=nas-01 NAS_USERNAME=tmuser NAS_PASSWORD="$SENTINEL" bash "$WORK/split.sh" 2>&1)"
 case "$out" in
   *"configuring destination"*) ok "reconfigures when user@host and share come from different destinations" ;;
@@ -160,14 +160,14 @@ esac
 
 # The host is bounded as well as the share: a different host whose name merely
 # starts with NAS_HOST is a stale destination, not a configured one.
-harness 'echo "URL           : smb://tmuser@nas-011/backup"' > "$WORK/prefix-host.sh"
+harness 'echo "URL           : smb://tmuser@nas-011/tm-mbp-14"' > "$WORK/prefix-host.sh"
 out="$(NAS_HOST=nas-01 NAS_USERNAME=tmuser NAS_PASSWORD="$SENTINEL" bash "$WORK/prefix-host.sh" 2>&1)"
 case "$out" in
   *"configuring destination"*) ok "reconfigures when the configured host merely starts with NAS_HOST" ;;
   *) fail "reconfigures when the configured host merely starts with NAS_HOST" "stale destination kept: $out" ;;
 esac
 
-harness 'echo "URL           : smb://tmuser@192.168.1.50/backup"' > "$WORK/prefix-ip.sh"
+harness 'echo "URL           : smb://tmuser@192.168.1.50/tm-mbp-14"' > "$WORK/prefix-ip.sh"
 out="$(NAS_HOST=192.168.1.5 NAS_USERNAME=tmuser NAS_PASSWORD="$SENTINEL" bash "$WORK/prefix-ip.sh" 2>&1)"
 case "$out" in
   *"configuring destination"*) ok "reconfigures when the configured IP merely starts with NAS_HOST" ;;
@@ -175,7 +175,7 @@ case "$out" in
 esac
 
 # Bounding the host must not cost the plain, non-Bonjour form.
-harness 'echo "URL           : smb://tmuser@nas-01/backup"' > "$WORK/plain-host.sh"
+harness 'echo "URL           : smb://tmuser@nas-01/tm-mbp-14"' > "$WORK/plain-host.sh"
 out="$(NAS_HOST=nas-01 NAS_USERNAME=tmuser NAS_PASSWORD="$SENTINEL" bash "$WORK/plain-host.sh" 2>&1)"
 case "$out" in
   *"already configured"*) ok "skips when the destination already matches (plain host)" ;;
@@ -215,7 +215,7 @@ esac
   echo 'set -euo pipefail'
   echo "SCRIPT_DIR=$SRC_DIR"
   # shellcheck disable=SC2016  # emitted verbatim into the harness, expanded there
-  echo 'NAS_SHARE="${NAS_SHARE:-backup}"'
+  echo 'NAS_SHARE="${NAS_SHARE:-tm-mbp-14}"'
   echo "TM_CRED_HASH_FILE=$WORK/tm-cred-hash"
   echo 'sudo() { case "$*" in *set-time-machine-destination.tcl*) return 1 ;; *) echo "[sudo] $*" ;; esac; }'
   echo "tmutil() { case \"\$1\" in destinationinfo) return 1 ;; isexcluded) echo \"[Included]  \$*\" ;; *) echo \"[tmutil] \$*\" ;; esac; }"
@@ -277,7 +277,7 @@ FAKE
   export FAKE_EXPECTED_PASSWORD="$SENTINEL"
 
   out="$(printf '%s\n' "$SENTINEL" \
-    | expect -f "$WORK/script.tcl" "smb://tmuser@nas-01/backup" 2>&1)"
+    | expect -f "$WORK/script.tcl" "smb://tmuser@nas-01/tm-mbp-14" 2>&1)"
   check "delivers the password to the prompt" "0" "$?"
   case "$out" in
     *"$SENTINEL"*) fail "never echoes the password" "leaked: $out" ;;
@@ -292,7 +292,7 @@ FAKE
   check "invokes setdestination with the -p prompt and the given URL" \
     "setdestination
 -p
-smb://tmuser@nas-01/backup" "$argv"
+smb://tmuser@nas-01/tm-mbp-14" "$argv"
   case "$argv" in
     *$'\n'-a*) fail "never passes -a, which appends instead of replacing" "argv: $argv" ;;
     -a*) fail "never passes -a, which appends instead of replacing" "argv: $argv" ;;
@@ -300,14 +300,14 @@ smb://tmuser@nas-01/backup" "$argv"
   esac
 
   printf '%s\n' "the-wrong-password" \
-    | expect -f "$WORK/script.tcl" "smb://tmuser@nas-01/backup" >/dev/null 2>&1
+    | expect -f "$WORK/script.tcl" "smb://tmuser@nas-01/tm-mbp-14" >/dev/null 2>&1
   check "propagates tmutil's exit status" "9" "$?"
 
   # A tmutil that refuses before prompting - the Full Disk Access case - must
   # not have its only diagnostic swallowed by the silenced prompt wait.
   out="$(printf '%s\n' "$SENTINEL" \
     | FAKE_TMUTIL_REFUSE=1 expect -f "$WORK/script.tcl" \
-      "smb://tmuser@nas-01/backup" 2>&1)"
+      "smb://tmuser@nas-01/tm-mbp-14" 2>&1)"
   status="$?"
   check "propagates tmutil's exit status when it refuses before prompting" "78" "$status"
   case "$out" in
@@ -323,7 +323,7 @@ smb://tmuser@nas-01/backup" "$argv"
     > "$WORK/script-quick.tcl"
   out="$(printf '%s\n' "$SENTINEL" \
     | FAKE_TMUTIL_WRONG_PROMPT=1 expect -f "$WORK/script-quick.tcl" \
-      "smb://tmuser@nas-01/backup" 2>&1)"
+      "smb://tmuser@nas-01/tm-mbp-14" 2>&1)"
   status="$?"
   check "fails when tmutil never shows the expected prompt" "1" "$status"
   case "$out" in
@@ -339,7 +339,7 @@ smb://tmuser@nas-01/backup" "$argv"
   expect -f "$WORK/script.tcl" >/dev/null 2>&1
   check "rejects a missing destination URL" "2" "$?"
 
-  expect -f "$WORK/script.tcl" "smb://tmuser@nas-01/backup" </dev/null >/dev/null 2>&1
+  expect -f "$WORK/script.tcl" "smb://tmuser@nas-01/tm-mbp-14" </dev/null >/dev/null 2>&1
   check "rejects an empty stdin" "2" "$?"
 fi
 

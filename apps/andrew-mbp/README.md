@@ -89,24 +89,24 @@ These cannot be automated away, and are not faked:
 
 ## Time Machine backups to the NAS
 
-Backs up to the NAS share at `/Volume1/backup` over SMB, automatically, every hour, on battery as well as mains.
+Backs up to the Time Machine share `tm-mbp-14` on TrueNAS over SMB, automatically, every hour, on battery as well as mains.
 
 > **The NAS becomes the _only_ Time Machine destination.** Configuring the destination **replaces** the destination list rather than adding to it, so any other destination already set on this machine - a local backup disk, an older NAS - is removed. That is deliberate: appending would leave a superseded destination in the rotation and Time Machine would go on choosing it, which is exactly the silent stale-backup failure this step exists to prevent. If you want a second destination, add it back by hand after the setup, and expect the next run to remove it again.
 
 ### Configuration
 
-| Variable       | Required                 | Meaning                              |
-| -------------- | ------------------------ | ------------------------------------ |
-| `NAS_HOST`     | yes                      | Hostname or IP of the NAS            |
-| `NAS_USERNAME` | yes                      | NAS account Time Machine backs up as |
-| `NAS_PASSWORD` | yes                      | That account's password              |
-| `NAS_SHARE`    | no, defaults to `backup` | SMB share name                       |
+| Variable       | Required                    | Meaning                              |
+| -------------- | --------------------------- | ------------------------------------ |
+| `NAS_HOST`     | yes                         | Hostname or IP of TrueNAS            |
+| `NAS_USERNAME` | yes                         | NAS account Time Machine backs up as |
+| `NAS_PASSWORD` | yes                         | That account's password              |
+| `NAS_SHARE`    | no, defaults to `tm-mbp-14` | SMB share name                       |
 
 All three required variables are validated **before any change is made**. If any is unset, `setup.sh` names every missing one in a single message and exits non-zero. It never prompts and never guesses a default, because a wrong Time Machine destination fails silently rather than loudly.
 
 The same environment-variable contract applies whether `setup.sh` is run directly or through `nx run andrew-mbp:deploy`, which inherits the environment. The repo's 1Password-backed configuration API has a `nas/ip` entry but no NAS username or password, so wiring the deploy through it would mean inventing secrets that do not exist yet; if those are added later, `scripts/deploy.ts` is the place to read them and export them into the environment.
 
-**Protocol and share name.** `/Volume1/backup` is read as SMB share `backup` - on a Synology, `/volume1` is the underlying volume and `backup` is the shared folder, and an SMB URL addresses the share, not the volume path. This is not a guess: it matches the destination already configured on this machine, whose URL ends in `/backup`. `NAS_SHARE` overrides it if that ever stops holding.
+**Protocol and share name.** The NAS is TrueNAS (the old Synology share `backup` is gone), so `NAS_HOST` must be the TrueNAS name or address (`truenas/ip` in 1Password). The destination is the SMB share `tm-mbp-14` (purpose Time Machine share, dataset `tank/backups/time-machine/mbp-14`), which is this Mac's. `NAS_SHARE` overrides it. A machine that still has the Synology destination is reconfigured on the next run, because the host and the share no longer match.
 
 ### Idempotency, including a moved NAS and a rotated password
 

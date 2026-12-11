@@ -18,11 +18,11 @@ DEVTOOLS_DIR="${REPO_HOME:-$HOME/developer/repos}/devtools"
 DEVTOOLS_BRANCH="main"
 DEVTOOLS_REMOTE="https://github.com/andrew-codes/devtools.git"
 
-# Time Machine backs up to the NAS over SMB. The share defaults to `backup`,
-# which is what the NAS path /Volume1/backup means in SMB terms: on a Synology,
-# /volume1 is the underlying volume and `backup` is the shared folder, which is
-# what an SMB URL addresses. NAS_SHARE overrides it if that ever stops holding.
-NAS_SHARE="${NAS_SHARE:-backup}"
+# Time Machine backs up to the NAS over SMB. NAS_HOST is the TrueNAS name or
+# address. The share defaults to `tm-mbp-14`, the Time Machine share on TrueNAS
+# for this Mac (purpose TIMEMACHINE_SHARE, dataset tank/backups/time-machine).
+# NAS_SHARE overrides it.
+NAS_SHARE="${NAS_SHARE:-tm-mbp-14}"
 
 # A hash (never the password itself) of the last NAS password this script
 # successfully applied. The destination-URL idempotency check below only knows
