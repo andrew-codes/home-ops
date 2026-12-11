@@ -12,8 +12,8 @@ spec:
     - name: nfs-provisioner
   interval: 10m0s
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./deployments/production/grafana
   prune: true
   wait: true
@@ -31,8 +31,8 @@ spec:
     - name: secrets
   interval: 10m0s
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./deployments/production/golinks
   prune: true
   wait: true
@@ -51,8 +51,8 @@ spec:
     - name: secrets
   interval: 10m0s
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./deployments/production/homebox
   prune: true
   wait: true
@@ -71,8 +71,8 @@ spec:
     - name: secrets
   interval: 10m0s
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./deployments/production/couch-colors
   prune: true
   wait: true
@@ -89,8 +89,8 @@ spec:
     - name: nfs-provisioner
   interval: 10m0s
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./deployments/production/asset-catalog
   prune: true
   wait: true
@@ -107,8 +107,8 @@ spec:
     - name: nfs-provisioner
   interval: 10m0s
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./deployments/production/remodel-gallery
   prune: true
   wait: true
@@ -122,8 +122,8 @@ metadata:
 spec:
   interval: 10m0s
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./deployments/production/nas
   prune: true
   wait: true
@@ -137,8 +137,8 @@ metadata:
 spec:
   interval: 10m0s
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./deployments/production/remodel
   prune: true
   wait: true
@@ -156,8 +156,8 @@ spec:
     - name: secrets
   interval: 10m0s
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./deployments/production/home-assistant-db
   prune: true
   wait: true
@@ -177,8 +177,8 @@ spec:
     - name: home-assistant-db
   interval: 10m0s
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./deployments/production/home-assistant
   prune: true
   wait: true
@@ -197,8 +197,8 @@ spec:
     - name: vm-operator
   interval: 10m0s
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./deployments/production/logs
   prune: true
   wait: true
@@ -216,8 +216,8 @@ spec:
     - name: vm-operator
   interval: 10m0s
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./deployments/production/metrics
   prune: true
   wait: true
@@ -231,8 +231,8 @@ metadata:
 spec:
   interval: 10m0s
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./deployments/production/exporters
   prune: true
   wait: true
@@ -251,8 +251,8 @@ spec:
     - name: secrets
   interval: 10m0s
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./deployments/production/pihole-monitoring
   prune: true
   wait: true
@@ -271,8 +271,8 @@ spec:
     - name: secrets
   interval: 10m0s
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./deployments/production/alerting
   prune: true
   wait: true
@@ -291,8 +291,8 @@ spec:
     - name: secrets
   interval: 10m0s
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./deployments/production/mqtt
   prune: true
   wait: true
@@ -312,8 +312,8 @@ spec:
     - name: mqtt
   interval: 10m0s
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./deployments/production/ps5
   prune: true
   wait: true
@@ -330,8 +330,8 @@ spec:
     - name: nfs-provisioner
   interval: 10m0s
   sourceRef:
-    kind: GitRepository
-    name: default
+    kind: OCIRepository
+    name: default-oci
   path: ./deployments/production/zwavejs
   prune: true
   wait: true
@@ -349,8 +349,8 @@ spec:
 #     - name: secrets
 #   interval: 10m0s
 #   sourceRef:
-#     kind: GitRepository
-#     name: default
+#     kind: OCIRepository
+#     name: default-oci
 #   path: ./deployments/production/alexa
 #   prune: true
 #   wait: true
@@ -368,8 +368,8 @@ spec:
 #     - name: secrets
 #   interval: 10m0s
 #   sourceRef:
-#     kind: GitRepository
-#     name: default
+#     kind: OCIRepository
+#     name: default-oci
 #   path: ./deployments/production/voice-agent
 #   prune: true
 #   wait: true

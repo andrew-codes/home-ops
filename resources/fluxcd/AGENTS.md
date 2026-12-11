@@ -26,9 +26,9 @@ This cluster also carries an orphaned, unmanaged Flux install in the conventiona
 `flux-system` namespace (a separate `source-controller`, `GitRepository`, and
 `Kustomization` named `flux-system`, pointed at this repo over HTTPS with a stale
 PAT). It predates this repo's switch to `--namespace=default` and nothing here
-references it - every `sourceRef`/`Kustomization` in `clusters/`, `apps.yaml`,
-`infrastructure.yaml`, and `image-automation.yaml` points at the `default`
-GitRepository/Kustomization in the `default` namespace. `flux` CLI commands run
+references it - every `sourceRef`/`Kustomization` in `clusters/` points at the
+`default` GitRepository (the bootstrap sync) or the `default-oci` OCIRepository
+(`apps.yaml`, `infrastructure.yaml`) in the `default` namespace. `flux` CLI commands run
 without `-n default` default to `flux-system` and will inspect this dead install,
 not the real one - always pass `-n default` (or `--all-namespaces`) when diagnosing
 this cluster.
