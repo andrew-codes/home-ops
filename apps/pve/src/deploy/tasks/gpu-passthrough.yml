@@ -8,7 +8,9 @@
 #   1. Pre-check (gpu-precheck.yml): read-only report; stops if the card shares an
 #      IOMMU group with other devices, or if there is no NVIDIA device.
 #   2. Changes: each task changes a file only when its content differs, so a host
-#      that is already correct is left alone.
+#      that is already correct is left alone. The generated boot config (grub.cfg or
+#      the proxmox-boot-tool entries) is regenerated whenever it lacks the parameters,
+#      whatever an earlier run did to the defaults file.
 #   3. Report: what changed and whether the host needs a reboot.
 #
 # Nothing takes effect until the host reboots, which this playbook never does.
@@ -59,7 +61,6 @@
       }}"
   when: pve_boot_loader == 'grub'
   register: gpu_change_grub
-  notify: update grub
 
 - name: Read /etc/kernel/cmdline
   ansible.builtin.slurp:
@@ -76,7 +77,6 @@
     content: "{{ (kernel_cmdline.content | b64decode | trim) | kernel_cmdline_with(gpu_kernel_parameters) }}\n"
   when: pve_boot_loader == 'systemd-boot'
   register: gpu_change_cmdline
-  notify: refresh boot entries
 
 # 3. Modules, driver blacklist and the binding itself.
 - name: Load the vfio modules at boot
@@ -126,10 +126,15 @@
   register: gpu_change_binding
   notify: update initramfs
 
-# Run the handlers now, so the initramfs and the boot entries are rebuilt, and a
-# failure there stops the play, before the report says the host is ready for a reboot.
-- name: Rebuild the initramfs and refresh the boot entries now
+# Run the handlers now, so the initramfs is rebuilt before the boot entries that
+# point at it, and a failure there stops the play, before the report says the host is
+# ready for a reboot.
+- name: Rebuild the initramfs now
   ansible.builtin.meta: flush_handlers
+
+# 3b. Boot config: regenerate what the host boots from (see gpu-boot-config.yml).
+- name: Regenerate the boot config when it lacks the kernel parameters
+  ansible.builtin.import_tasks: gpu-boot-config.yml
 
 # 4. Report. The running host decides whether a reboot is needed: a host whose files
 #    were already right but that has not been rebooted since still needs one.
@@ -137,6 +142,7 @@
   ansible.builtin.set_fact:
     gpu_changed_files: >-
       {{ [gpu_change_grub | default({}), gpu_change_cmdline | default({}),
+          gpu_regen_grub | default({}), gpu_regen_entries | default({}),
           gpu_change_modules, gpu_change_blacklist, gpu_change_binding]
          | selectattr('changed', 'defined') | selectattr('changed') | list | length > 0 }}
     gpu_live: "{{ gpu_state | gpu_running_ready }}"
@@ -153,7 +159,7 @@
   ansible.builtin.debug:
     msg:
       - >-
-        {{ 'Changed: the kernel command line, vfio modules, driver blacklist or vfio binding were updated.'
+        {{ 'Changed: the kernel command line, generated boot config, vfio modules, driver blacklist or vfio binding were updated.'
            if gpu_changed_files | bool
            else 'Nothing changed: the files are already correct, but the running kernel has not picked them up yet.' }}
       - "REBOOT REQUIRED: the binding only takes effect after a reboot, and this playbook never reboots the host."

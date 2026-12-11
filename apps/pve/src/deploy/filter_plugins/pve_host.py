@@ -70,6 +70,30 @@ def kernel_cmdline_with(current, wanted):
     return " ".join(words)
 
 
+def boot_config_missing(generated, wanted):
+    """Return the `wanted` kernel parameters the generated boot config does not carry.
+
+    `generated` is the text a boot loader actually boots from: /boot/grub/grub.cfg for
+    GRUB (its `linux` lines) or the proxmox-boot-tool loader entries for systemd-boot
+    (their `options` lines). Editing /etc/default/grub or /etc/kernel/cmdline changes
+    nothing until that text is regenerated, so this is what decides whether to
+    regenerate. A parameter counts as present only as a whole word on every normal
+    boot line; GRUB recovery entries (`single`) never carry the default parameters and
+    are ignored. No boot lines at all (or no text) means every parameter is missing.
+    """
+    by_keyword = {"linux": [], "options": []}
+    for raw in (generated or "").splitlines():
+        words = raw.split()
+        keyword = "linux" if words[:1] in (["linux"], ["linuxefi"]) else words[0] if words[:1] == ["options"] else None
+        if keyword and len(words) > 1 and "single" not in words:
+            by_keyword[keyword].append(set(words[1:]))
+    # A systemd-boot entry has both: its `linux` line is the kernel path, `options` the command line.
+    lines = by_keyword["options"] or by_keyword["linux"]
+    if not lines:
+        return list(wanted)
+    return [word for word in wanted if any(word not in line for line in lines)]
+
+
 def iommu_kernel_flag(processor_facts):
     """Return the kernel flag that turns the IOMMU on for this CPU, or "".
 
@@ -342,6 +366,7 @@ class FilterModule:
             "pve_series": pve_series,
             "pve_series_supported": pve_series_supported,
             "kernel_cmdline_with": kernel_cmdline_with,
+            "boot_config_missing": boot_config_missing,
             "iommu_kernel_flag": iommu_kernel_flag,
             "pve_boot_loader": pve_boot_loader,
             "nvidia_pci_ids": nvidia_pci_ids,
