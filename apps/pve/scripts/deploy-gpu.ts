@@ -32,9 +32,9 @@ const run = async (
     playbook,
     [pveNextHost],
     {
-      // Password login only: stops the SSH agent offering every key first.
-      ansible_ssh_common_args:
-        "-o PreferredAuthentications=password -o PubkeyAuthentication=no",
+      // Key first, password as the fallback: the first run has only the password,
+      // and once the playbook has run, root accepts keys only.
+      ansible_ssh_common_args: "-o PreferredAuthentications=publickey,password",
     },
     undefined,
     { ansible_password: rootPassword },

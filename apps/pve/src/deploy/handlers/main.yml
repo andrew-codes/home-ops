@@ -18,3 +18,10 @@
     name: rsyslog
     state: restarted
   listen: restart rsyslog
+
+# A reload keeps existing SSH sessions (including this play's) open.
+- name: reload sshd
+  ansible.builtin.systemd:
+    name: ssh
+    state: reloaded
+  listen: reload sshd
