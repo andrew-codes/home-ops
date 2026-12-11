@@ -35,6 +35,9 @@ case "$args" in
   *"get pv "*"nfs.path"*) echo /volume1/k8s-data/old ;;
   *"get pv "*"local.path"*) echo "${STUB_LOCAL:-}" ;;
   *"get pv "*reclaim*) echo Retain ;;
+  *"get kustomization"*message*) echo "${STUB_KS_MSG:-}" ;;
+  *"get kustomization"*status*) echo "${STUB_KS_READY:-True}" ;;
+  *"strategy.type"*) echo "${STUB_STRATEGY:-RollingUpdate}" ;;
   *".spec.replicas"*) echo 1 ;;
 esac
 exit 0
@@ -192,6 +195,47 @@ t "postgres swap keeps the old PV object" bash -c "! grep -E 'delete (pv|persist
 
 run homebox-data rollback >"$WORK/rollback.out" 2>&1
 t "rollback clears the claimRef instead of deleting a PV" bash -c "grep -q 'remove.*claimRef' '$WORK/rollback.out' && ! grep -E 'delete (pv|persistentvolume) ' '$WORK/rollback.out'"
+
+# --- the Recreate strategy switch --------------------------------------------
+
+STUB_STRATEGY=RollingUpdate run remodel-gallery-captures quiesce >"$WORK/q2.out" 2>&1
+t "quiesce clears rollingUpdate when it switches to Recreate" bash -c "grep -q 'patch deployment/remodel-gallery.*\"strategy\":{\"type\":\"Recreate\",\"rollingUpdate\":null}' '$WORK/q2.out'"
+STUB_STRATEGY=Recreate run remodel-gallery-captures quiesce >"$WORK/q3.out" 2>&1
+t "quiesce leaves a Recreate Deployment alone" bash -c "grep -q 'SKIP: deployment/remodel-gallery already uses the Recreate' '$WORK/q3.out' && ! grep -q 'rollingUpdate' '$WORK/q3.out'"
+
+# Every Deployment a unit lists for Recreate: where the manifest says Recreate it
+# must also null the rollingUpdate block, or Flux cannot apply it over a live
+# Deployment that was RollingUpdate.
+for u in "${VOLUME_ORDER[@]}"; do
+  load_volume "$u"
+  for r in $V_RECREATE; do
+    name="${r#*/}"
+    found=""
+    for f in $(git -C "$REPO_ROOT" ls-files 'deployments/*.yaml'); do
+      [ -n "$(yq -r 'select(.kind == "Deployment" and .metadata.name == "'"$name"'") | .metadata.name' "$REPO_ROOT/$f" 2>/dev/null | head -n 1)" ] || continue
+      found="$f"
+      s="$(yq -r 'select(.kind == "Deployment" and .metadata.name == "'"$name"'") | .spec.strategy.type // ""' "$REPO_ROOT/$f" | head -n 1)"
+      if [ "$s" = Recreate ]; then
+        t "$u: $name is Recreate and clears rollingUpdate" eq "$(yq -r 'select(.kind == "Deployment" and .metadata.name == "'"$name"'") | .spec.strategy | has("rollingUpdate")' "$REPO_ROOT/$f" | head -n 1)" true
+      fi
+    done
+    t "$u: Deployment $name exists in the repo" test -n "$found"
+  done
+done
+
+# A Kustomization that Flux marks Ready=False fails fast and prints the message.
+cat >"$WORK/wait.sh" <<WAIT
+. "$MIG/lib.sh"
+. "$MIG/volumes.sh"
+DRY_RUN=0
+POLL_SECONDS=0.1
+. <(sed -n '/^wait_ks_ready() {/,/^}/p' "$MIG/migrate-volume.sh")
+wait_ks_ready remodel-gallery
+WAIT
+STUB_KS_READY=False STUB_KS_MSG="Deployment is invalid: may not be specified when strategy type is Recreate" bash "$WORK/wait.sh" >"$WORK/w1.out" 2>&1
+t "a not Ready Kustomization fails fast with the Flux message" bash -c "grep -q 'FAIL: Kustomization remodel-gallery is not Ready. Flux says: Deployment is invalid' '$WORK/w1.out'"
+STUB_KS_READY=True bash "$WORK/wait.sh" >"$WORK/w2.out" 2>&1
+t "a Ready Kustomization passes" grep -q 'PASS: Kustomization remodel-gallery is Ready' "$WORK/w2.out"
 
 t "every script passes bash -n" bash -c "for f in '$MIG'/*.sh '$TESTS'/*.sh; do bash -n \"\$f\" || exit 1; done"
 t "unknown unit is refused" bash -c "! '$MIG/migrate-volume.sh' nope preflight"

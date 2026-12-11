@@ -295,6 +295,51 @@ pg_counts() { # prints "states events statistics"
   k -n "$NS" exec home-assistant-postgres-0 -- sh -c "$sh" 2>/dev/null | tr '\n' ' '
 }
 
+# A Deployment that the PR moves from RollingUpdate to Recreate cannot be applied
+# by Flux while the live object still carries the defaulted rollingUpdate block:
+# the API server rejects "rollingUpdate may not be specified when strategy type
+# is Recreate" and the Kustomization stays not Ready with the workload at 0.
+# So switch the live Deployment first. Only when it is not Recreate already.
+fix_strategies() {
+  local r cur
+  for r in $V_RECREATE; do
+    cur="$(k -n "$NS" get "$r" -o 'jsonpath={.spec.strategy.type}' 2>/dev/null)"
+    if [ "$cur" = Recreate ]; then
+      skip "$r already uses the Recreate strategy"
+      continue
+    fi
+    kw -n "$NS" patch "$r" --type merge -p '{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}' >/dev/null &&
+      pass "$r switched to the Recreate strategy (rollingUpdate cleared)" || fail "could not patch the strategy of $r"
+  done
+}
+
+# wait_ks_ready KS: waits for Ready=True. When Flux reports Ready=False twice in
+# a row it prints the Flux message and fails at once, instead of waiting out the
+# timeout in silence.
+wait_ks_ready() {
+  local ks="$1" polls=0 bad=0 status msg
+  [ "$DRY_RUN" = 1 ] && return 0
+  while :; do
+    status="$(k -n "$NS" get kustomization "$ks" -o 'jsonpath={.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)"
+    msg="$(k -n "$NS" get kustomization "$ks" -o 'jsonpath={.status.conditions[?(@.type=="Ready")].message}' 2>/dev/null)"
+    if [ "$status" = True ]; then
+      pass "Kustomization $ks is Ready"
+      return 0
+    fi
+    if [ "$status" = False ]; then bad=$((bad + 1)); else bad=0; fi
+    if [ "$bad" -ge 2 ]; then
+      fail "Kustomization $ks is not Ready. Flux says: $msg"
+      return 1
+    fi
+    if [ "$polls" -ge "${KS_MAX_POLLS:-90}" ]; then
+      fail "Kustomization $ks was not Ready after ${KS_MAX_POLLS:-90} polls of ${POLL_SECONDS:-10}s. Last Flux message: $msg"
+      return 1
+    fi
+    sleep "${POLL_SECONDS:-10}"
+    polls=$((polls + 1))
+  done
+}
+
 phase_quiesce() {
   confirm "Stop $V_SCALE for unit $unit (downtime starts)?"
   save_replicas
@@ -311,6 +356,7 @@ phase_quiesce() {
     kw -n "$NS" patch "$V_PAUSE" --type merge -p '{"spec":{"paused":true}}' >/dev/null
     pass "$V_PAUSE paused (the operator will not undo the scale-down)"
   fi
+  fix_strategies
   local r
   for r in $V_STOP_FIRST; do
     scale_to "$r" 0
@@ -490,11 +536,8 @@ resume_all() {
   [ -z "$V_PAUSE" ] || kw -n "$NS" patch "$V_PAUSE" --type merge -p '{"spec":{"paused":false}}' >/dev/null
   for ks in $(all_kustomizations); do reconcile kustomization "$ks"; done
   [ -z "$V_HELMRELEASE" ] || reconcile helmrelease "$V_HELMRELEASE"
-  if [ "$DRY_RUN" != 1 ]; then
-    for ks in $(all_kustomizations); do
-      kw -n "$NS" wait "kustomization/$ks" --for=condition=Ready --timeout=900s >/dev/null && pass "Kustomization $ks is Ready" || fail "Kustomization $ks is not Ready"
-    done
-  fi
+  for ks in $(all_kustomizations); do wait_ks_ready "$ks" || FAILED=1; done
+  stop_if_failed resume-ready
   # Operator-managed workloads come back by themselves when un-paused.
   if [ -z "$V_PAUSE" ]; then
     for r in $V_SCALE; do
