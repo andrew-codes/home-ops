@@ -132,60 +132,9 @@
 - name: Rebuild the initramfs now
   ansible.builtin.meta: flush_handlers
 
-# 3b. Boot config. The defaults file (or /etc/kernel/cmdline) is only the input: the
-#     host boots from the generated config. So this does not hang on "did this run edit
-#     the defaults file" (a handler would miss an edit made by an earlier run that was
-#     interrupted, or made by hand). It reads the generated config and regenerates it
-#     whenever it lacks a wanted parameter, and is a no-op when it already has them.
-- name: Read the generated GRUB config
-  ansible.builtin.slurp:
-    src: /boot/grub/grub.cfg
-  register: grub_generated
-  failed_when: false
-  when: pve_boot_loader == 'grub'
-
-- name: Read the generated systemd-boot entries
-  ansible.builtin.script: boot-entries.py
-  args:
-    executable: python3
-  register: boot_entries_generated
-  changed_when: false
-  failed_when: false
-  when: pve_boot_loader == 'systemd-boot'
-
-- name: Work out which kernel parameters the generated boot config lacks
-  ansible.builtin.set_fact:
-    gpu_boot_config_missing: >-
-      {{ gpu_kernel_parameters | boot_config_missing(
-           (grub_generated.content | default('') | b64decode) if pve_boot_loader == 'grub'
-           else (boot_entries_generated.stdout | default(''))) }}
-
-- name: Regenerate the GRUB config
-  ansible.builtin.command: update-grub
-  register: gpu_regen_grub
-  when: pve_boot_loader == 'grub' and (gpu_boot_config_missing | length > 0 or gpu_change_grub is changed)
-
-- name: Refresh the systemd-boot entries
-  ansible.builtin.command: proxmox-boot-tool refresh
-  register: gpu_regen_entries
-  when: pve_boot_loader == 'systemd-boot' and (gpu_boot_config_missing | length > 0 or gpu_change_cmdline is changed)
-
-- name: Read the regenerated GRUB config back
-  ansible.builtin.slurp:
-    src: /boot/grub/grub.cfg
-  register: grub_regenerated
-  when: gpu_regen_grub is changed
-
-- name: Stop when the regenerated GRUB config still lacks a kernel parameter
-  ansible.builtin.fail:
-    msg: >-
-      update-grub ran but /boot/grub/grub.cfg still lacks
-      {{ gpu_kernel_parameters | boot_config_missing(grub_regenerated.content | b64decode) | join(', ') }}.
-      Check GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and /etc/default/grub.d, and
-      run `update-grub` by hand. Do not reboot until `grep -c disable_idle_d3 /boot/grub/grub.cfg` is not 0.
-  when:
-    - gpu_regen_grub is changed
-    - gpu_kernel_parameters | boot_config_missing(grub_regenerated.content | b64decode) | length > 0
+# 3b. Boot config: regenerate what the host boots from (see gpu-boot-config.yml).
+- name: Regenerate the boot config when it lacks the kernel parameters
+  ansible.builtin.import_tasks: gpu-boot-config.yml
 
 # 4. Report. The running host decides whether a reboot is needed: a host whose files
 #    were already right but that has not been rebooted since still needs one.

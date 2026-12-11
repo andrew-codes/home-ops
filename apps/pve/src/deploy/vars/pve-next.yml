@@ -48,3 +48,4 @@ pve_trim_thin_pool: pve/data
 # command line. Only the tests change these, to point at a fake tree.
 gpu_sys_root: /sys
 gpu_cmdline_file: /proc/cmdline
+gpu_grub_cfg: /boot/grub/grub.cfg

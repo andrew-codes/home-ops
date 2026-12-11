@@ -613,6 +613,69 @@ class PlaybookTaskTests(unittest.TestCase):
                 [c for c in self.calls() if c[0] in ("reboot", "shutdown", "systemctl", "poweroff")], [], task_file
             )
 
+    # gpu-boot-config.yml: the generated grub.cfg, not /etc/default/grub, decides what boots
+
+    @staticmethod
+    def debian_grub_cfg(parameters):
+        """grub.cfg as Debian's update-grub writes it: a normal entry, then its recovery entry."""
+        kernel = "/boot/vmlinuz-7.0.14-30-pve root=/dev/mapper/pve-root ro"
+        return (
+            "menuentry 'Proxmox VE GNU/Linux' --class debian {\n"
+            f"\tlinux\t{kernel} {parameters}\n"
+            "\tinitrd\t/boot/initrd.img-7.0.14-30-pve\n}\n"
+            "submenu 'Advanced options for Proxmox VE GNU/Linux' {\n"
+            "\tmenuentry 'Proxmox VE GNU/Linux, with Linux 7.0.14-30-pve' {\n"
+            f"\t\tlinux\t{kernel} {parameters}\n\t}}\n"
+            "\tmenuentry 'Proxmox VE GNU/Linux, with Linux 7.0.14-30-pve (recovery mode)' {\n"
+            f"\t\tlinux\t{kernel} single\n\t}}\n}}\n"
+        )
+
+    def grub_boot_config(self, on_disk, after_update_grub):
+        grub_cfg = self.root / "grub.cfg"
+        grub_cfg.write_text(self.debian_grub_cfg(on_disk))
+        regenerated = self.root / "grub.cfg.regenerated"
+        regenerated.write_text(self.debian_grub_cfg(after_update_grub))
+        update_grub = self.root / "bin" / "update-grub"
+        update_grub.write_text(
+            f"#!{sys.executable}\nimport json, os, shutil\n"
+            "open(os.environ['STUB_CALLS'], 'a').write(json.dumps(['update-grub']) + '\\n')\n"
+            f"shutil.copy({str(regenerated)!r}, {str(grub_cfg)!r})\n"
+        )
+        update_grub.chmod(0o755)
+        return {
+            "pve_boot_loader": "grub",
+            "gpu_kernel_parameters": ["vfio-pci.disable_idle_d3=1"],
+            "gpu_grub_cfg": str(grub_cfg),
+            "gpu_change_grub": {"changed": False},
+        }
+
+    def test_stale_grub_cfg_with_correct_defaults_is_regenerated(self):
+        variables = self.grub_boot_config("quiet", "quiet vfio-pci.disable_idle_d3=1")
+        result = self.run_tasks("gpu-boot-config.yml", variables)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.calls(), [["update-grub"]])
+
+    def test_current_grub_cfg_is_left_alone(self):
+        variables = self.grub_boot_config("quiet vfio-pci.disable_idle_d3=1", "quiet")
+        result = self.run_tasks("gpu-boot-config.yml", variables)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_grub_cfg_that_update_grub_leaves_stale_fails_the_play(self):
+        variables = self.grub_boot_config("quiet", "quiet")
+        result = self.run_tasks("gpu-boot-config.yml", variables)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.calls(), [["update-grub"]])
+        self.assertIn("still lacks", result.stdout)
+        self.assertIn("vfio-pci.disable_idle_d3=1", result.stdout)
+
+    def test_an_edited_defaults_file_regenerates_even_when_grub_cfg_looks_current(self):
+        variables = self.grub_boot_config("quiet vfio-pci.disable_idle_d3=1", "quiet vfio-pci.disable_idle_d3=1")
+        variables["gpu_change_grub"] = {"changed": True}
+        result = self.run_tasks("gpu-boot-config.yml", variables)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.calls(), [["update-grub"]])
+
 
 PASSWORD_TASKS_PLAYBOOK = """
 - hosts: localhost
