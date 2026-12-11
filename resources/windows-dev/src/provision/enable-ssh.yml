@@ -25,6 +25,11 @@
     # How long to wait for the guest agent: 30 tries, 10 seconds apart (5 minutes).
     guest_agent_retries: 30
     guest_agent_delay: 10
+    # The guest's address and the SSH port, to test from this host that the firewall lets
+    # port 22 through. An empty guest_ip skips that test.
+    guest_ip: ""
+    guest_ssh_port: 22
+    guest_reach_timeout: 30
 
   tasks:
     # A guest that is still installing or running its first logon answers late, so wait
@@ -93,4 +98,53 @@
           The guest could not set up SSH (exit code {{ guest_answer.exitcode | default('none') }}).
           Read C:\Windows\Temp\windows-dev-enable-ssh.log in the guest.
           {{ guest_answer['err-data'] | default('') }}
-        success_msg: sshd listens on TCP 22 in windows-dev. Run `nx run windows-dev:deploy`.
+        success_msg: sshd listens on TCP 22 in windows-dev.
+
+    # Listening inside the guest is not enough: the firewall rule applies per network
+    # profile, and the rule the OpenSSH capability creates covers Private only while a
+    # fresh guest's network is Public. So connect from here, as deploy will, and when that
+    # fails name the rule's profile and the network category instead of a bare timeout.
+    - name: Check that port 22 of the guest answers from this host
+      when: guest_ip | length > 0
+      block:
+        - name: Connect to the guest's SSH port
+          ansible.builtin.wait_for:
+            host: "{{ guest_ip }}"
+            port: "{{ guest_ssh_port | int }}"
+            timeout: "{{ guest_reach_timeout | int }}"
+            state: started
+          changed_when: false
+      rescue:
+        - name: Read the firewall profile and the network category in the guest
+          ansible.builtin.command:
+            argv:
+              - qm
+              - guest
+              - exec
+              - "{{ vm_id }}"
+              - --timeout
+              - "60"
+              - --
+              - powershell.exe
+              - -NoProfile
+              - -Command
+              - >-
+                $r = Get-NetFirewallRule -Name OpenSSH-Server-In-TCP -ErrorAction SilentlyContinue;
+                'Firewall rule OpenSSH-Server-In-TCP: enabled=' + $r.Enabled + ' profile=' + $r.Profile;
+                Get-NetConnectionProfile | ForEach-Object { 'Network ' + $_.InterfaceAlias + ': ' + $_.NetworkCategory }
+          register: guest_diagnosis
+          changed_when: false
+          failed_when: false
+
+        - name: Fail naming the firewall profile and the network category
+          ansible.builtin.fail:
+            msg: >-
+              sshd listens in windows-dev, but {{ guest_ip }}:{{ guest_ssh_port }} does not answer from this host
+              within {{ guest_reach_timeout }} seconds. The firewall blocks it when the rule's profile does not
+              include the network's category. In the guest: {{ (guest_diagnosis.stdout | from_json)['out-data'] | default('unknown, the guest did not answer') }}
+              Fix: qm guest exec {{ vm_id }} -- powershell -NoProfile -Command
+              Set-NetFirewallRule -Name OpenSSH-Server-In-TCP -Profile Any
+
+    - name: Say what to do next
+      ansible.builtin.debug:
+        msg: Run `nx run windows-dev:deploy`.

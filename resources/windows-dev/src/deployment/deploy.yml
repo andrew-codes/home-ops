@@ -57,15 +57,17 @@
         type: dword
 
     # Only the built-in "Remote Desktop" rule group is enabled, by its locale independent
-    # resource id, with the scope Windows gives it. Nothing else is opened.
-    - name: Enable the built-in Remote Desktop firewall rules
+    # resource id. Nothing else is opened. The rules are set to every network profile: a rule
+    # scoped to Private alone stays closed while the network is Public, as it is on a fresh guest.
+    - name: Enable the built-in Remote Desktop firewall rules on every profile
       ansible.windows.win_powershell:
         script: |
           $Ansible.Changed = $false
           $rules = @(Get-NetFirewallRule -Group '@FirewallAPI.dll,-28752' -ErrorAction Stop)
           if ($rules.Count -eq 0) { throw 'The built-in Remote Desktop firewall rule group was not found.' }
-          if (@($rules | Where-Object { $_.Enabled -ne 'True' }).Count -gt 0) {
-            $rules | Enable-NetFirewallRule
+          $stale = @($rules | Where-Object { $_.Enabled -ne 'True' -or $_.Profile -ne 'Any' })
+          if ($stale.Count -gt 0) {
+            $stale | Set-NetFirewallRule -Enabled True -Profile Any
             $Ansible.Changed = $true
           }
 
