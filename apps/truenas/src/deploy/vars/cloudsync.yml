@@ -54,7 +54,7 @@ truenas_datasets:
   - fast/k8s
   - fast/nfs
   - fast/nfs/home-assistant-config
-  - tank/replicas/k8s
+  - tank/replicas/fast-k8s
   - tank/replicas/nfs
 
 # Extra properties a dataset is created with, keyed by dataset name. Only used
@@ -70,6 +70,11 @@ truenas_dataset_properties:
   # (SMB needs them) and stays case sensitive (Home Assistant needs it);
   # MULTIPROTOCOL is the TrueNAS preset for exactly that. Neither the ACL type
   # nor the case sensitivity can be changed after creation. The quota is 10 GiB.
+  # Replicas inherit the encryption of tank/replicas, never a key of their own.
+  tank/replicas/fast-k8s:
+    inherit_encryption: true
+  tank/replicas/nfs:
+    inherit_encryption: true
   fast/nfs/home-assistant-config:
     share_type: MULTIPROTOCOL
     compression: LZ4

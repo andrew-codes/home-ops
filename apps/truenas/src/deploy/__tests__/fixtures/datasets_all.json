@@ -7,6 +7,6 @@
   { "id": "fast/k8s" },
   { "id": "fast/nfs" },
   { "id": "fast/nfs/home-assistant-config" },
-  { "id": "tank/replicas/k8s" },
+  { "id": "tank/replicas/fast-k8s" },
   { "id": "tank/replicas/nfs" }
 ]

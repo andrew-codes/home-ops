@@ -49,7 +49,7 @@ infrastructure/base/truenas-csi/migration/measure.sh                 # real size
 TRUENAS_SSH=admin@10.5.90.74 infrastructure/base/truenas-csi/migration/preflight.sh
 ```
 
-Check that the replication task `fast/k8s` to `tank/replicas/k8s` exists (the section "TrueNAS side" of the [driver README](../README.md)). Thick zvols reserve their full size: the targets add up to about 920Gi on a pool of about 1.8 TiB that the PBS VM shares.
+Check that the replication task `fast/k8s` to `tank/replicas/fast-k8s` exists (the section "TrueNAS side" of the [driver README](../README.md)). Thick zvols reserve their full size: the targets add up to about 920Gi on a pool of about 1.8 TiB that the PBS VM shares.
 
 ## Moving one unit
 
@@ -84,7 +84,7 @@ What the phases do:
 
 ## Backup gate
 
-Velero only snapshots PVCs on `truenas-iscsi`, so offsite coverage of a volume starts after it moves. `velero-gate.sh` runs inside the preflight of every Velero-scope unit. It needs Velero on and the storage location Available. Once one labelled PVC is on iSCSI it also needs a Completed DataUpload for it, so the next volume cannot move before the first one reached the bucket. The old NFS volume stays as the copy until you remove it by hand. Before then the nightly TrueNAS snapshot of `fast/k8s` and its replication to `tank/replicas/k8s` hold the data.
+Velero only snapshots PVCs on `truenas-iscsi`, so offsite coverage of a volume starts after it moves. `velero-gate.sh` runs inside the preflight of every Velero-scope unit. It needs Velero on and the storage location Available. Once one labelled PVC is on iSCSI it also needs a Completed DataUpload for it, so the next volume cannot move before the first one reached the bucket. The old NFS volume stays as the copy until you remove it by hand. Before then the nightly TrueNAS snapshot of `fast/k8s` and its replication to `tank/replicas/fast-k8s` hold the data.
 
 ## Rollback
 

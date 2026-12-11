@@ -18,7 +18,7 @@ truenas_nfs_protocols_required:
 # schema is adopted as it is, whatever its name.
 truenas_replications:
   - source: fast/k8s
-    target: tank/replicas/k8s
+    target: tank/replicas/fast-k8s
   - source: fast/nfs
     target: tank/replicas/nfs
 

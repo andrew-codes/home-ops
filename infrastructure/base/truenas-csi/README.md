@@ -45,7 +45,7 @@ The playbook in [`apps/truenas`](../../../apps/truenas/README.md#kubernetes-volu
 3. **API user and key.** Create a local user for the driver, for example `k8s-csi`, with no password login and no SSH access. Give it the Full Administrator privilege. Narrower roles do not cover dataset and snapshot deletion on 25.10 ([truenas-csi issue 12](https://github.com/truenas/truenas-csi/issues/12)). TrueNAS cannot scope a key to one dataset, so a leaked key can reach every pool. The `Retain` policy and the initiator allow-list limit the damage a mistaken PVC delete can do. Create an API key for that user under Credentials, API Keys. The key is shown once.
 4. **1Password.** Add the key to the `truenas` item as the field `csi-api-key`. The same item already holds `ip`, `username` and `health-dir` for [`apps/truenas`](../../../apps/truenas/README.md).
 5. **Reachability.** The driver pods need `wss://10.5.90.74:443`, and the node needs TCP 3260. The node and TrueNAS are on different subnets, so both cross the router. Check both from the node before the Kustomizations are on.
-6. **Replication of `fast/k8s` (playbook).** The play creates `tank/replicas/k8s` and a recursive replication task from `fast/k8s` to it, using the snapshots the driver creates (naming schema `auto-%Y-%m-%d_%H-%M`), daily at 03:00, with the destination keeping what the source keeps (`retention_policy` `SOURCE`, change it in `vars/replication.yml`). A task that already exists with the same source, target and schema is adopted, not duplicated. See [Backup caveat](#backup-caveat) for what this does and does not cover.
+6. **Replication of `fast/k8s` (playbook).** The play creates `tank/replicas/fast-k8s` and a recursive replication task from `fast/k8s` to it, using the snapshots the driver creates (naming schema `auto-%Y-%m-%d_%H-%M`), daily at 03:00, with the destination keeping what the source keeps (`retention_policy` `SOURCE`, change it in `vars/replication.yml`). A task that already exists with the same source, target and schema is adopted, not duplicated. See [Backup caveat](#backup-caveat) for what this does and does not cover.
 
 ### NFS volumes (`truenas-nfs`)
 
@@ -129,7 +129,7 @@ Not in this table: the Home Assistant PostgreSQL volume is a local PV today (`de
 
 ## Backup caveat
 
-The replication task copies the zvols to `tank/replicas/k8s` as ZFS volumes. That is a local backup on a second pool. The existing Backblaze cloud sync task for `tank/replicas` uploads files, and a zvol has no files in it, so the cloud sync does not upload these copies. Offsite backup of the block volumes goes through Velero with CSI snapshots to Backblaze B2, and the Home Assistant database through a nightly `pg_dump` to the offsite-synced NFS share. See [`../velero`](../velero/README.md). The migration change turns Velero on once the in-scope volumes are on `truenas-iscsi`.
+The replication task copies the zvols to `tank/replicas/fast-k8s` as ZFS volumes. That is a local backup on a second pool. The existing Backblaze cloud sync task for `tank/replicas` uploads files, and a zvol has no files in it, so the cloud sync does not upload these copies. Offsite backup of the block volumes goes through Velero with CSI snapshots to Backblaze B2, and the Home Assistant database through a nightly `pg_dump` to the offsite-synced NFS share. See [`../velero`](../velero/README.md). The migration change turns Velero on once the in-scope volumes are on `truenas-iscsi`.
 
 ## TLS
 

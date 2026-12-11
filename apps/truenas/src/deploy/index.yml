@@ -54,6 +54,16 @@
       ansible.builtin.import_tasks: tasks/datasets.yml
       tags: [cloudsync, datasets]
 
+    - name: Backblaze B2 cloud credential, owned by 1Password
+      ansible.builtin.import_tasks: tasks/credentials.yml
+      tags: [cloudsync, credentials]
+
+    - name: Backblaze B2 cloud sync tasks
+      ansible.builtin.import_tasks: tasks/cloudsync.yml
+      tags: [cloudsync]
+
+    # Last, so a report that fails the play (a conflicting replication task, a
+    # replica that does not inherit encryption) cannot hold back the tasks above.
     - name: NFS service for the CSI driver's truenas-nfs class
       ansible.builtin.import_tasks: tasks/nfs.yml
       tags: [nfs, k8s-volumes]
@@ -65,11 +75,3 @@
     - name: Replication of the Kubernetes volume datasets
       ansible.builtin.import_tasks: tasks/replication.yml
       tags: [replication, k8s-volumes]
-
-    - name: Backblaze B2 cloud credential, owned by 1Password
-      ansible.builtin.import_tasks: tasks/credentials.yml
-      tags: [cloudsync, credentials]
-
-    - name: Backblaze B2 cloud sync tasks
-      ansible.builtin.import_tasks: tasks/cloudsync.yml
-      tags: [cloudsync]
