@@ -59,10 +59,9 @@ function Initialize-WingetSources {
 
 function Install-WingetPackage {
   # Installs a package from the winget source. Returns $true when winget installed it,
-  # $false when the sources could not be opened (so a caller with a fallback can use
-  # it). Any other failure, and an unopenable source for a caller without a fallback
-  # (-NoFallback), throws with winget's own output.
-  param([string]$Winget, [string]$Id, [switch]$NoFallback, [int]$Attempts = 3, [int]$DelaySeconds = 10)
+  # $false when the sources could not be opened (so the caller can use a fallback).
+  # Any other failure throws with winget's own output.
+  param([string]$Winget, [string]$Id, [int]$Attempts = 3, [int]$DelaySeconds = 10)
   $sourcesOpen = Initialize-WingetSources -Winget $Winget -Attempts $Attempts -DelaySeconds $DelaySeconds
   $last = $null
   if ($sourcesOpen) {
@@ -75,9 +74,6 @@ function Install-WingetPackage {
       if ($last.ExitCode -ne $script:WingetSourcesFailed) { throw "winget install $Id failed (exit code $($last.ExitCode)): $($last.Output)" }
       if ($i -lt $Attempts) { Start-Sleep -Seconds $DelaySeconds }
     }
-  }
-  if ($NoFallback) {
-    throw "winget could not open its package sources (exit code $script:WingetSourcesFailed, APPINSTALLER_CLI_ERROR_FAILED_TO_OPEN_ALL_SOURCES), so $Id was not installed. Run 'winget source update' in the guest, then run deploy again."
   }
   return $false
 }
