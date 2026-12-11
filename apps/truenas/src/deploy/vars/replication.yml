@@ -8,24 +8,49 @@
 truenas_nfs_protocols_required:
   - NFSV4
 
-# One entry per replication from a Kubernetes volume dataset to its replica on
-# the second pool. The snapshots come from the CSI driver, not from a
-# snapshot task here: each StorageClass takes a daily 02:00 snapshot of every
-# volume with the naming schema below (see infrastructure/base/truenas-csi),
-# so a task of ours on the parent would only collide with it. The replication
-# is recursive, runs after those snapshots, and copies only snapshots that match
-# naming_schema. An existing task with the same source, target and naming
-# schema is adopted as it is, whatever its name.
+# One entry per Kubernetes volume parent dataset, with its replica on the second
+# pool. Two kinds of snapshot are replicated:
+#   - naming_schema: the snapshots of the periodic task the play ensures on the
+#     parent (truenas_parent_snapshot, recursive, hourly). The schema is
+#     distinct per parent and distinct from the driver's, so the task cannot
+#     collide with, or prune, the driver's snapshots (a task only manages
+#     snapshots of its own schema).
+#   - truenas_driver_naming_schema: the per-volume snapshots the driver takes
+#     from the StorageClass snapshot.* parameters (daily 02:00), so volumes the
+#     driver snapshots are carried too.
+# The replication is recursive, runs after those snapshots, and copies only
+# snapshots that match one of the two schemas. An existing replication task with
+# the same source and target whose schemas include both is adopted as it is,
+# whatever its name; an existing snapshot task with the same dataset and schema
+# is adopted likewise.
 truenas_replications:
   - source: fast/k8s
     target: tank/replicas/fast-k8s
+    naming_schema: "k8s-%Y-%m-%d_%H-%M"
   - source: fast/nfs
     target: tank/replicas/fast-nfs
+    naming_schema: "nfs-%Y-%m-%d_%H-%M"
+
+# Same pattern the CSI StorageClasses use for their per-volume snapshots.
+truenas_driver_naming_schema: "auto-%Y-%m-%d_%H-%M"
+
+# The periodic snapshot task on each parent dataset above: the safety net for
+# volumes the driver has not given a snapshot task of its own.
+truenas_parent_snapshot:
+  recursive: true
+  allow_empty: true
+  enabled: true
+  lifetime_value: 2
+  lifetime_unit: WEEK
+  schedule:
+    minute: "0"
+    hour: "*"
+    dom: "*"
+    month: "*"
+    dow: "*"
 
 truenas_replication_defaults:
-  # Same pattern the CSI StorageClasses use for their snapshots.
-  naming_schema: "auto-%Y-%m-%d_%H-%M"
-  # 03:00, after the 02:00 snapshots and before the 04:00 cloud sync uploads.
+  # 03:00, after the 02:00 driver snapshots and before the 04:00 cloud sync uploads.
   schedule:
     minute: "0"
     hour: "3"

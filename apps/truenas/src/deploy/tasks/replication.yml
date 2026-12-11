@@ -1,9 +1,14 @@
 ---
-# Converges the local replication of each Kubernetes volume dataset to its
-# replica (truenas_replications, vars/replication.yml). Query before create:
-#   - a live PUSH task with the same source, target and naming schema is
-#     adopted as it is, whatever its name, and never changed;
-#   - a live task with the same source and target but another naming schema, or
+# Converges the periodic snapshot task of each Kubernetes volume parent dataset
+# and its local replication to the replica (truenas_replications,
+# vars/replication.yml). Query before create:
+#   - a snapshot task with the same dataset and naming schema is adopted, else
+#     created (recursive, hourly) once the dataset exists; it never replaces or
+#     touches the driver's per-volume tasks, whose schema is different;
+#   - a live PUSH task with the same source and target that includes both
+#     naming schemas (the parent's and the driver's) is adopted as it is,
+#     whatever its name, and never changed;
+#   - a live task with the same source and target but other naming schemas, or
 #     one that takes its snapshots from a snapshot task, is reported and left
 #     alone, and no second task is created;
 #   - otherwise the task is created, unless the source or target dataset does
@@ -37,6 +42,69 @@
   changed_when: false
   check_mode: false
 
+- name: List the snapshot tasks
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - pool.snapshottask.query
+      - "[]"
+      - '{"select": ["id", "dataset", "naming_schema"]}'
+  register: truenas_replication_snapshot_query
+  changed_when: false
+  check_mode: false
+
+- name: Decide which parent snapshot tasks are needed
+  ansible.builtin.set_fact:
+    truenas_parent_snapshot_plan: >-
+      {%- set live = truenas_replication_snapshot_query.stdout | from_json -%}
+      {%- set datasets = (truenas_replication_datasets.stdout | from_json) | map(attribute='id') | list -%}
+      {%- set ns = namespace(plan=[]) -%}
+      {%- for item in truenas_replications -%}
+      {%- set same = live | selectattr('dataset', 'equalto', item.source) | selectattr('naming_schema', 'equalto', item.naming_schema) | list -%}
+      {%- if same | length > 0 -%}
+      {%- set action = 'adopt' -%}
+      {%- elif item.source not in datasets -%}
+      {%- set action = 'missing' -%}
+      {%- else -%}
+      {%- set action = 'create' -%}
+      {%- endif -%}
+      {%- set ns.plan = ns.plan + [{
+            'dataset': item.source,
+            'naming_schema': item.naming_schema,
+            'action': action,
+            'payload': truenas_parent_snapshot | combine({'dataset': item.source, 'naming_schema': item.naming_schema})
+          }] -%}
+      {%- endfor -%}
+      {{ ns.plan | to_json }}
+
+- name: Set the parent snapshot plan as data
+  ansible.builtin.set_fact:
+    truenas_parent_snapshot_plan: "{{ truenas_parent_snapshot_plan | from_json }}"
+  when: truenas_parent_snapshot_plan is string
+
+- name: Create the missing parent snapshot tasks
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - pool.snapshottask.create
+      - "{{ item.payload | to_json }}"
+  loop: "{{ truenas_parent_snapshot_plan | selectattr('action', 'equalto', 'create') | list }}"
+  loop_control:
+    label: "{{ item.dataset }} {{ item.naming_schema }}"
+
+- name: Report what the parent snapshot tasks did
+  ansible.builtin.debug:
+    msg: >-
+      snapshot task {{ item.dataset }} ({{ item.naming_schema }}): {{
+        'created' if item.action == 'create'
+        else 'exists, unchanged' if item.action == 'adopt'
+        else 'not created, ' ~ item.dataset ~ ' does not exist' }}
+  loop: "{{ truenas_parent_snapshot_plan }}"
+  loop_control:
+    label: "{{ item.dataset }} {{ item.naming_schema }}"
+
 - name: Decide what each replication needs
   ansible.builtin.set_fact:
     truenas_replication_plan: >-
@@ -46,10 +114,17 @@
       {%- set ns = namespace(plan=[]) -%}
       {%- for item in truenas_replications -%}
       {%- set want = truenas_replication_defaults | combine(item) -%}
+      {%- set schemas = [item.naming_schema, truenas_driver_naming_schema] -%}
       {%- set same = live | selectattr('direction', 'equalto', 'PUSH')
             | selectattr('target_dataset', 'equalto', want.target)
             | selectattr('source_datasets', 'equalto', [want.source]) | list -%}
-      {%- set adopted = same | selectattr('also_include_naming_schema', 'contains', want.naming_schema) | list -%}
+      {%- set a = namespace(list=[]) -%}
+      {%- for t in same -%}
+      {%- if schemas | difference(t.also_include_naming_schema) | length == 0 -%}
+      {%- set a.list = a.list + [t] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set adopted = a.list -%}
       {%- set target = (found | selectattr('id', 'equalto', want.target) | list | first) | default(none) -%}
       {%- set parent = (found | selectattr('id', 'equalto', want.target | dirname) | list | first) | default({'encrypted': false, 'encryption_root': none}) -%}
       {%- if target is none -%}
@@ -89,7 +164,7 @@
               'source_datasets': [want.source],
               'target_dataset': want.target,
               'recursive': true,
-              'also_include_naming_schema': [want.naming_schema],
+              'also_include_naming_schema': schemas,
               'auto': true,
               'schedule': want.schedule,
               'retention_policy': want.retention_policy,
