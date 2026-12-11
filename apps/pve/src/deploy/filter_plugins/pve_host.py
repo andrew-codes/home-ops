@@ -114,6 +114,173 @@ def nvidia_pci_ids(lspci_output):
     return sorted(ids)
 
 
+GPU_IDLE_D3_PARAMETER = "vfio-pci.disable_idle_d3=1"
+# PCI base class 06: bridges, which may share an IOMMU group with the card harmlessly.
+PCI_BRIDGE_CLASS_PREFIX = "0x06"
+
+
+def _slot(address):
+    """"0000:01:00" for "0000:01:00.1": the functions of one card share a slot."""
+    return address.rsplit(".", 1)[0]
+
+
+def gpu_group_conflicts(state):
+    """Return one sentence per IOMMU group the card shares with an unrelated device.
+
+    `state` is the JSON that files/gpu-inspect.py prints. The other functions of the
+    card (same slot) and PCI bridges are fine; any other member would be handed to
+    the VM together with the card. A card with no IOMMU group (IOMMU off) has no
+    conflicts to report: that is a separate check.
+    """
+    sentences = []
+    reported = set()
+    for function in (state or {}).get("functions", []):
+        group = function.get("iommu_group")
+        if not group or group in reported:
+            continue
+        strangers = [
+            member
+            for member in function.get("group_members", [])
+            if _slot(member["bdf"]) != _slot(function["bdf"])
+            and not member.get("class", "").startswith(PCI_BRIDGE_CLASS_PREFIX)
+        ]
+        if strangers:
+            reported.add(group)
+            listed = ", ".join(
+                member.get("description") or member["bdf"] for member in strangers
+            )
+            sentences.append(
+                f"{function['bdf']} shares IOMMU group {group} with {listed}."
+            )
+    return sentences
+
+
+def _kernel_words(state):
+    return ((state or {}).get("cmdline") or "").split()
+
+
+def gpu_running_ready(state):
+    """True when the running kernel already has the IOMMU on, the idle-D3 flag and the card bound.
+
+    A host that is not ready needs the reboot, however the files on disk look.
+    """
+    functions = (state or {}).get("functions", [])
+    return (
+        bool(functions)
+        and (state or {}).get("iommu_group_count", 0) > 0
+        and GPU_IDLE_D3_PARAMETER in _kernel_words(state)
+        and all(function.get("driver") == "vfio-pci" for function in functions)
+    )
+
+
+def gpu_state_report(state):
+    """Return the lines that describe the running host to the operator, read-only."""
+    state = state or {}
+    groups = state.get("iommu_group_count", 0)
+    lines = [
+        f"Running kernel: {state.get('kernel_release') or 'unknown'}",
+        f"Kernel command line: {state.get('cmdline') or 'unknown'}",
+        f"IOMMU groups in the running kernel: {groups}"
+        + ("" if groups else " (the IOMMU is off in the running kernel)"),
+    ]
+    for function in state.get("functions", []):
+        label = function.get("description") or f"{function['bdf']} [{function['id']}]"
+        reset = function.get("reset_method")
+        lines.append(f"NVIDIA function {label}")
+        lines.append(
+            f"  driver: {function.get('driver') or 'none'}; "
+            f"reset_method: {'none offered' if reset is None else reset or 'disabled (empty)'}; "
+            f"IOMMU group: {function.get('iommu_group') or 'none'}"
+        )
+        for member in function.get("group_members", []):
+            if member["bdf"] != function["bdf"]:
+                lines.append(
+                    f"  group member: {member.get('description') or member['bdf']}"
+                    f" (driver: {member.get('driver') or 'none'})"
+                )
+    return lines
+
+
+def gpu_checks(state):
+    """Return the post-reboot checks as a list of {name, ok, detail}.
+
+    Every check reads the running host, so a pass means the binding is live, not just
+    configured. The same facts feed `gpu_state_report`.
+    """
+    state = state or {}
+    functions = state.get("functions", [])
+    words = _kernel_words(state)
+    conflicts = gpu_group_conflicts(state)
+    gpu_functions = [f for f in functions if f.get("kind") == "gpu"]
+    checks = [
+        {
+            "name": "an NVIDIA device is installed",
+            "ok": bool(functions),
+            "detail": ", ".join(f["bdf"] + " [" + f["id"] + "]" for f in functions)
+            or "no NVIDIA function in sysfs",
+        },
+        {
+            "name": "the IOMMU is on",
+            "ok": state.get("iommu_group_count", 0) > 0,
+            "detail": f"{state.get('iommu_group_count', 0)} IOMMU groups",
+        },
+        {
+            "name": f"the kernel command line has {GPU_IDLE_D3_PARAMETER}",
+            "ok": GPU_IDLE_D3_PARAMETER in words,
+            "detail": state.get("cmdline") or "no command line",
+        },
+        {
+            "name": "the kernel command line has no iommu=pt",
+            "ok": "iommu=pt" not in words,
+            "detail": "RTX 50 cards are reported failing to start with iommu=pt",
+        },
+    ]
+    for function in functions:
+        driver = function.get("driver") or "none"
+        checks.append(
+            {
+                "name": f"{function['bdf']} is bound to vfio-pci",
+                "ok": driver == "vfio-pci",
+                "detail": f"driver in use: {driver}",
+            }
+        )
+    for function in functions:
+        group = function.get("iommu_group")
+        checks.append(
+            {
+                "name": f"{function['bdf']} is in an IOMMU group",
+                "ok": bool(group),
+                "detail": f"group {group}" if group else "no IOMMU group",
+            }
+        )
+    checks.append(
+        {
+            "name": "the card shares its IOMMU group only with itself and bridges",
+            "ok": not conflicts and any(f.get("iommu_group") for f in functions),
+            "detail": " ".join(conflicts) or "no unrelated device in the group",
+        }
+    )
+    for function in gpu_functions:
+        reset = function.get("reset_method")
+        checks.append(
+            {
+                "name": f"{function['bdf']} offers a reset method",
+                "ok": bool(reset),
+                "detail": f"reset_method: {reset}" if reset else "reset_method is missing or empty",
+            }
+        )
+    return checks
+
+
+def gpu_check_lines(checks):
+    """Return the report lines for `gpu_checks`: a summary, then one PASS or FAIL line each."""
+    passed = sum(1 for check in checks if check["ok"])
+    lines = [f"{passed} of {len(checks)} checks passed"]
+    for check in checks:
+        lines.append(f"{'PASS' if check['ok'] else 'FAIL'} {check['name']} ({check['detail']})")
+    return lines
+
+
 REDACTION = "***"
 # A command's error text can run long; the first part holds the cause.
 MAX_ERROR_LENGTH = 600
@@ -178,6 +345,11 @@ class FilterModule:
             "iommu_kernel_flag": iommu_kernel_flag,
             "pve_boot_loader": pve_boot_loader,
             "nvidia_pci_ids": nvidia_pci_ids,
+            "gpu_group_conflicts": gpu_group_conflicts,
+            "gpu_running_ready": gpu_running_ready,
+            "gpu_state_report": gpu_state_report,
+            "gpu_checks": gpu_checks,
+            "gpu_check_lines": gpu_check_lines,
             "redact": redact,
             "ifreload_check_passed": ifreload_check_passed,
         }

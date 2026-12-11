@@ -1,0 +1,20 @@
+---
+# Reads the running host as the GPU passthrough tasks see it and prints it. Read-only:
+# nothing here writes, so it is safe to run before every change and again after the
+# reboot. It sets `gpu_state` (the facts files/gpu-inspect.py prints) for the tasks that
+# import it. The sysfs and cmdline paths are variables only so the tests can point them
+# at a fake tree.
+- name: Read the running kernel, its IOMMU groups and the NVIDIA functions
+  ansible.builtin.script:
+    cmd: gpu-inspect.py --sysfs {{ gpu_sys_root | quote }} --cmdline-file {{ gpu_cmdline_file | quote }}
+    executable: "{{ ansible_python_interpreter | default('/usr/bin/python3') }}"
+  changed_when: false
+  register: gpu_inspect
+
+- name: Record the running state of the host
+  ansible.builtin.set_fact:
+    gpu_state: "{{ gpu_inspect.stdout | from_json }}"
+
+- name: Report the running state of the host
+  ansible.builtin.debug:
+    msg: "{{ gpu_state | gpu_state_report }}"

@@ -7,8 +7,10 @@ an already configured host changes nothing, and that no secret reaches the outpu
 Needs `ansible-playbook` (skipped without it). Run with `python3 -m unittest
 discover -s tests` from apps/pve.
 
-Not covered, because they write to /etc or need systemd and need a real host: the
-repositories, ssh, network, gpu-passthrough and nut tasks. Their decisions are
+The GPU passthrough pre-check and verification run on a fake sysfs tree and stand-in
+`lspci` and `proxmox-boot-tool` (they only read). Not covered, because they write to
+/etc or need systemd and need a real host: the repositories, ssh, network, the changing
+half of gpu-passthrough and nut tasks. Their decisions are
 tested in test_pve_host.py and test_pve_host_network.py; the tasks themselves are
 syntax-checked by `nx run pve:lint`.
 """
@@ -23,6 +25,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+
+from fake_sysfs import FakeSysfs
 
 APP = pathlib.Path(__file__).resolve().parent.parent
 DEPLOY = APP / "src" / "deploy"
@@ -61,7 +65,8 @@ class PlaybookTaskTests(unittest.TestCase):
         self.root = pathlib.Path(self.dir.name)
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
-        for command in ("pveversion", "pvesh", "pvesm", "ifreload"):
+        for command in ("pveversion", "pvesh", "pvesm", "ifreload", "lspci", "proxmox-boot-tool",
+                        "reboot", "shutdown", "systemctl", "poweroff"):
             stub = bin_dir / command
             stub.write_text(STUB)
             stub.chmod(0o755)
@@ -100,6 +105,9 @@ class PlaybookTaskTests(unittest.TestCase):
         keeps its own name and variables, like pve-next does in the real play.
         """
         playbook = self.root / "play.yml"
+        # As in src/deploy, the files the tasks ship sit in a `files` directory next to the playbook.
+        if not (self.root / "files").exists():
+            (self.root / "files").symlink_to(DEPLOY / "files")
         inventory_args = ["-i", "localhost,"]
         if inventory:
             inventory_file = self.root / "inventory.ini"
@@ -495,6 +503,114 @@ class PlaybookTaskTests(unittest.TestCase):
         self.assertEqual(write[write.index("--port") + 1], "30080")
         self.assertEqual(write[write.index("--influxdbproto") + 1], "http")
 
+    # gpu-precheck.yml and gpu-verify.yml (read-only, on a fake sysfs)
+
+    LSPCI_5080 = (
+        "00:1f.3 Audio device [0403]: Intel Corporation Device [8086:7a50] (rev 11)\n"
+        "01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GB203 [GeForce RTX 5080] [10de:2c02] (rev a1)\n"
+        "01:00.1 Audio device [0403]: NVIDIA Corporation Device [10de:22e9] (rev a1)\n"
+    )
+    STOCK_CMDLINE = "BOOT_IMAGE=/boot/vmlinuz-7.0.14-30-pve root=/dev/mapper/pve-root ro quiet"
+
+    def gpu_host(self, cmdline=None, lspci=None, **card):
+        """A fake host with the card (see FakeSysfs.card), the stand-in commands and the paths."""
+        sysfs = FakeSysfs(self.root / "sys", iommu=card.get("group", 14) is not None)
+        sysfs.card(**card)
+        cmdline_file = self.root / "cmdline"
+        cmdline_file.write_text((cmdline or self.STOCK_CMDLINE + " vfio-pci.disable_idle_d3=1") + "\n")
+        self.answer("lspci -nn -d 10de:", self.LSPCI_5080 if lspci is None else lspci)
+        self.answer("proxmox-boot-tool status", stderr="E: /etc/kernel/proxmox-boot-uuids does not exist.\n", rc=2)
+        self.gpu_vars = {"gpu_sys_root": str(self.root / "sys"), "gpu_cmdline_file": str(cmdline_file)}
+        return sysfs
+
+    def test_gpu_precheck_reports_the_host_and_changes_nothing(self):
+        self.gpu_host(cmdline=self.STOCK_CMDLINE, driver="nouveau")
+        result = self.run_tasks("gpu-precheck.yml", self.gpu_vars)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for expected in (
+            "Running kernel:",
+            "Kernel command line: BOOT_IMAGE=/boot/vmlinuz-7.0.14-30-pve root=/dev/mapper/pve-root ro quiet",
+            "IOMMU groups in the running kernel: 1",
+            "driver: nouveau; reset_method: flr bus; IOMMU group: 14",
+            "Boot loader: grub",
+            "10de:22e9, 10de:2c02",
+            "Pre-check passed: no change has been made yet.",
+        ):
+            self.assertIn(expected, result.stdout)
+        # Only reads: the card ids and the boot tool status, and the description of each device.
+        self.assertEqual(
+            {call[0] for call in self.calls()} - {"lspci", "proxmox-boot-tool"}, set()
+        )
+        self.assertTrue(all(call[:2] in (["lspci", "-nns"], ["lspci", "-nn"], ["proxmox-boot-tool", "status"]) for call in self.calls()))
+
+    def test_gpu_precheck_stops_when_the_card_shares_a_group_with_another_device(self):
+        sysfs = self.gpu_host()
+        sysfs.stranger(group=14)
+        self.answer("lspci -nns 0000:02:00.0", "02:00.0 Non-Volatile memory controller [0108]: Samsung NVMe [144d:a80c]\n")
+        result = self.run_tasks("gpu-precheck.yml", self.gpu_vars)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("shares IOMMU group 14 with 02:00.0 Non-Volatile memory controller", result.stdout)
+        self.assertIn("Nothing was changed on the host.", result.stdout)
+        self.assertNotIn("Pre-check passed", result.stdout)
+
+    def test_gpu_precheck_lets_the_card_share_its_group_with_a_bridge(self):
+        sysfs = self.gpu_host()
+        sysfs.bridge(group=14)
+        result = self.run_tasks("gpu-precheck.yml", self.gpu_vars)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_gpu_precheck_stops_when_there_is_no_nvidia_device(self):
+        self.gpu_host(lspci="00:1f.3 Audio device [0403]: Intel Corporation Device [8086:7a50]\n")
+        result = self.run_tasks("gpu-precheck.yml", self.gpu_vars)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No NVIDIA device found", result.stdout)
+
+    def test_gpu_precheck_notes_that_the_groups_are_unknown_while_the_iommu_is_off(self):
+        self.gpu_host(cmdline=self.STOCK_CMDLINE, group=None, driver="nouveau")
+        result = self.run_tasks("gpu-precheck.yml", self.gpu_vars)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("the IOMMU is off in the running kernel", result.stdout)
+        self.assertIn("The running kernel has no IOMMU groups", result.stdout)
+
+    def test_gpu_verify_passes_on_a_host_that_is_ready(self):
+        self.gpu_host()
+        result = self.run_tasks("gpu-verify.yml", self.gpu_vars)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS 0000:01:00.0 is bound to vfio-pci (driver in use: vfio-pci)", result.stdout)
+        self.assertIn("PASS: the RTX 5080 is bound to vfio-pci and isolated", result.stdout)
+        self.assertNotIn("FAIL", result.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_gpu_verify_fails_with_the_failing_checks_before_the_reboot(self):
+        self.gpu_host(cmdline=self.STOCK_CMDLINE, group=None, driver="nouveau", reset_method="flr bus")
+        result = self.run_tasks("gpu-verify.yml", self.gpu_vars)
+        self.assertNotEqual(result.returncode, 0)
+        for expected in (
+            "FAIL the IOMMU is on",
+            "FAIL the kernel command line has vfio-pci.disable_idle_d3=1",
+            "FAIL 0000:01:00.0 is bound to vfio-pci (driver in use: nouveau)",
+            "GPU checks failed",
+            "nx run pve:deploy-gpu",
+        ):
+            self.assertIn(expected, result.stdout)
+        self.assertNotIn("the RTX 5080 is bound to vfio-pci and isolated", result.stdout)
+
+    def test_gpu_verify_fails_when_the_card_shares_a_group(self):
+        sysfs = self.gpu_host()
+        sysfs.stranger(group=14)
+        result = self.run_tasks("gpu-verify.yml", self.gpu_vars)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("FAIL the card shares its IOMMU group only with itself and bridges", result.stdout)
+
+    def test_the_read_only_gpu_tasks_never_reboot_or_shut_down(self):
+        self.gpu_host()
+        for task_file in ("gpu-precheck.yml", "gpu-verify.yml"):
+            result = self.run_tasks(task_file, self.gpu_vars)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(
+                [c for c in self.calls() if c[0] in ("reboot", "shutdown", "systemctl", "poweroff")], [], task_file
+            )
+
 
 PASSWORD_TASKS_PLAYBOOK = """
 - hosts: localhost
@@ -567,6 +683,58 @@ class PlaybookModelTests(unittest.TestCase):
         ):
             self.assertIn(expected, tasks)
 
+
+    @staticmethod
+    def task_names(listing):
+        names = []
+        for line in listing.splitlines():
+            if line.startswith("      ") and "TAGS:" in line:
+                names.append(line.strip().split("\tTAGS:")[0].strip())
+        return names
+
+    def test_gpu_passthrough_is_its_own_playbook_with_the_pre_check_before_any_change(self):
+        names = self.task_names(self.list_tasks("gpu-passthrough.yml"))
+        self.assertEqual(names, [
+            "Check the installed pve-manager version",
+            "Fail if pve-next is not on a supported Proxmox VE series",
+            "Report the Proxmox VE series",
+            "Read the running kernel, its IOMMU groups and the NVIDIA functions",
+            "Record the running state of the host",
+            "Report the running state of the host",
+            "Read the NVIDIA PCI functions",
+            "Record the NVIDIA vendor:device ids",
+            "Fail if no NVIDIA device is installed",
+            "Stop when the card shares an IOMMU group with another device",
+            "Note that the IOMMU groups cannot be checked yet",
+            "Find out how this host boots",
+            "Read the Proxmox boot tool status",
+            "Record the boot loader",
+            "Report the boot loader and what the pre-check found",
+            "Choose the kernel parameters to add",
+            "Warn when the IOMMU is off and the CPU vendor is unknown",
+            "Read /etc/default/grub",
+            "Add the kernel parameters to the GRUB command line",
+            "Read /etc/kernel/cmdline",
+            "Add the kernel parameters to the systemd-boot command line",
+            "Load the vfio modules at boot",
+            "Keep every host NVIDIA driver off the card",
+            "Bind the card and its audio function to vfio-pci",
+            "Rebuild the initramfs and refresh the boot entries now",
+            "Work out what changed and whether the host needs a reboot",
+            "Report that the host is already correct",
+            "Report that the host needs a reboot",
+        ])
+
+    def test_index_still_runs_the_gpu_tasks_under_the_gpu_tag(self):
+        index = self.list_tasks("index.yml")
+        self.assertIn("Stop when the card shares an IOMMU group", index)
+        self.assertIn("TAGS: [gpu]", index[index.index("Load the vfio modules at boot"):][:200])
+
+    def test_gpu_verify_playbook_only_reads(self):
+        tasks = self.list_tasks("gpu-verify.yml")
+        self.assertIn("Run the checks", tasks)
+        self.assertNotIn("Load the vfio modules", tasks)
+        self.assertNotIn("Add the kernel parameters", tasks)
 
 if __name__ == "__main__":
     unittest.main()

@@ -43,3 +43,8 @@ observability_influx_bucket: proxmox
 # LVM-thin pool that backs the containers; tasks/trim.yml checks it passes
 # discards down, and skips the check when the pool does not exist.
 pve_trim_thin_pool: pve/data
+
+# Where tasks/gpu-inspect.yml reads the running kernel's PCI devices, IOMMU groups and
+# command line. Only the tests change these, to point at a fake tree.
+gpu_sys_root: /sys
+gpu_cmdline_file: /proc/cmdline

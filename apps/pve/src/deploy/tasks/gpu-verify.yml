@@ -1,0 +1,30 @@
+---
+# Checks, read-only, that the GPU passthrough preparation is live on the running host:
+# run it after the reboot `deploy-gpu` asks for, and as often as you like. It prints one
+# pass or fail line per check and fails the play when any check fails, so the exit code
+# says whether the host is ready for the windows-dev VM.
+- name: Inspect the running host
+  ansible.builtin.import_tasks: gpu-inspect.yml
+
+- name: Run the checks
+  ansible.builtin.set_fact:
+    gpu_check_results: "{{ gpu_state | gpu_checks }}"
+
+- name: Report every check
+  ansible.builtin.debug:
+    msg: "{{ gpu_check_results | gpu_check_lines }}"
+
+- name: Fail when a check failed
+  ansible.builtin.fail:
+    msg: >-
+      FAIL: {{ gpu_check_results | rejectattr('ok') | map(attribute='name') | list | length }}
+      of {{ gpu_check_results | length }} GPU checks failed:
+      {{ gpu_check_results | rejectattr('ok') | map(attribute='name') | join('; ') }}.
+      A missing binding or kernel parameter is fixed by `OP_VAULT=home-ops nx run pve:deploy-gpu`
+      and a reboot from the console; a shared IOMMU group by another PCIe slot. See
+      apps/pve/README.md#verify-after-the-reboot.
+  when: gpu_check_results | rejectattr('ok') | list | length > 0
+
+- name: Report that the host is ready
+  ansible.builtin.debug:
+    msg: "PASS: the RTX 5080 is bound to vfio-pci and isolated, ready for the windows-dev VM."

@@ -161,10 +161,149 @@ class NvidiaPciIdsTests(unittest.TestCase):
             "iommu_kernel_flag",
             "pve_boot_loader",
             "nvidia_pci_ids",
+            "gpu_group_conflicts",
+            "gpu_running_ready",
+            "gpu_state_report",
+            "gpu_checks",
+            "gpu_check_lines",
             "redact",
             "ifreload_check_passed",
         ):
             self.assertIn(name, filters)
+
+
+def gpu_state(group="14", driver="vfio-pci", members=(), cmdline=None, groups=1, reset="flr bus"):
+    """The facts files/gpu-inspect.py prints for an RTX 5080 and its audio function."""
+    def function(bdf, device, kind):
+        return {
+            "bdf": bdf, "id": f"10de:{device}", "kind": kind, "class": "0x030000",
+            "description": f"{bdf} NVIDIA [10de:{device}]", "driver": driver,
+            "reset_method": reset, "iommu_group": group, "group_members": [
+                {"bdf": "0000:01:00.0", "class": "0x030000", "description": "", "driver": driver},
+                {"bdf": "0000:01:00.1", "class": "0x040300", "description": "", "driver": driver},
+                *members,
+            ] if group else [],
+        }
+    return {
+        "kernel_release": "7.0.14-30-pve",
+        "cmdline": cmdline if cmdline is not None else
+        "BOOT_IMAGE=/boot/vmlinuz-7.0.14-30-pve root=/dev/mapper/pve-root ro quiet vfio-pci.disable_idle_d3=1",
+        "iommu_group_count": groups,
+        "functions": [function("0000:01:00.0", "2c02", "gpu"), function("0000:01:00.1", "22e9", "audio")],
+    }
+
+
+BRIDGE = {"bdf": "0000:00:01.1", "class": "0x060400", "description": "PCI bridge", "driver": "pcieport"}
+NVME = {"bdf": "0000:02:00.0", "class": "0x010802", "description": "02:00.0 Samsung NVMe [144d:a80c]", "driver": "nvme"}
+
+
+class GpuGroupConflictTests(unittest.TestCase):
+    def test_the_card_alone_or_with_bridges_has_no_conflict(self):
+        self.assertEqual(pve_host.gpu_group_conflicts(gpu_state()), [])
+        self.assertEqual(pve_host.gpu_group_conflicts(gpu_state(members=[BRIDGE])), [])
+
+    def test_an_unrelated_device_in_the_group_is_a_conflict_named_once(self):
+        conflicts = pve_host.gpu_group_conflicts(gpu_state(members=[NVME]))
+        self.assertEqual(len(conflicts), 1)
+        self.assertIn("IOMMU group 14", conflicts[0])
+        self.assertIn("Samsung NVMe", conflicts[0])
+
+    def test_a_device_without_a_description_is_named_by_its_address(self):
+        stranger = dict(NVME, description="")
+        self.assertIn("0000:02:00.0", pve_host.gpu_group_conflicts(gpu_state(members=[stranger]))[0])
+
+    def test_no_iommu_group_means_nothing_to_report(self):
+        self.assertEqual(pve_host.gpu_group_conflicts(gpu_state(group="", groups=0)), [])
+
+    def test_no_nvidia_device_means_nothing_to_report(self):
+        self.assertEqual(pve_host.gpu_group_conflicts({"functions": []}), [])
+        self.assertEqual(pve_host.gpu_group_conflicts(None), [])
+
+
+class GpuRunningReadyTests(unittest.TestCase):
+    def test_ready_when_groups_flag_and_binding_are_live(self):
+        self.assertTrue(pve_host.gpu_running_ready(gpu_state()))
+
+    def test_the_stock_kernel_is_not_ready(self):
+        stock = gpu_state(
+            driver="", group="", groups=0,
+            cmdline="BOOT_IMAGE=/boot/vmlinuz-7.0.14-30-pve root=/dev/mapper/pve-root ro quiet",
+        )
+        self.assertFalse(pve_host.gpu_running_ready(stock))
+
+    def test_each_missing_piece_is_not_ready(self):
+        self.assertFalse(pve_host.gpu_running_ready(gpu_state(groups=0)))
+        self.assertFalse(pve_host.gpu_running_ready(gpu_state(driver="nouveau")))
+        self.assertFalse(pve_host.gpu_running_ready(gpu_state(cmdline="ro quiet")))
+        self.assertFalse(pve_host.gpu_running_ready({"functions": []}))
+
+    def test_a_flag_that_only_looks_like_the_parameter_does_not_count(self):
+        self.assertFalse(pve_host.gpu_running_ready(gpu_state(cmdline="ro vfio-pci.disable_idle_d3=0")))
+
+
+class GpuChecksTests(unittest.TestCase):
+    def failed(self, state):
+        return [c["name"] for c in pve_host.gpu_checks(state) if not c["ok"]]
+
+    def test_a_host_that_is_ready_passes_every_check(self):
+        self.assertEqual(self.failed(gpu_state(members=[BRIDGE])), [])
+
+    def test_a_card_held_by_nouveau_fails_the_binding_of_both_functions(self):
+        failed = self.failed(gpu_state(driver="nouveau"))
+        self.assertEqual(
+            failed, ["0000:01:00.0 is bound to vfio-pci", "0000:01:00.1 is bound to vfio-pci"]
+        )
+
+    def test_a_missing_idle_d3_flag_and_an_iommu_pt_flag_each_fail(self):
+        self.assertEqual(
+            self.failed(gpu_state(cmdline="ro quiet")),
+            ["the kernel command line has vfio-pci.disable_idle_d3=1"],
+        )
+        self.assertEqual(
+            self.failed(gpu_state(cmdline="ro iommu=pt vfio-pci.disable_idle_d3=1")),
+            ["the kernel command line has no iommu=pt"],
+        )
+
+    def test_the_iommu_off_fails_the_groups_and_isolation(self):
+        failed = self.failed(gpu_state(group="", groups=0))
+        self.assertIn("the IOMMU is on", failed)
+        self.assertIn("the card shares its IOMMU group only with itself and bridges", failed)
+
+    def test_a_shared_group_fails_the_isolation_check_and_names_the_device(self):
+        checks = pve_host.gpu_checks(gpu_state(members=[NVME]))
+        isolation = [c for c in checks if c["name"].startswith("the card shares")][0]
+        self.assertFalse(isolation["ok"])
+        self.assertIn("Samsung NVMe", isolation["detail"])
+
+    def test_a_gpu_with_no_reset_method_fails(self):
+        self.assertEqual(self.failed(gpu_state(reset=None)), ["0000:01:00.0 offers a reset method"])
+        self.assertEqual(self.failed(gpu_state(reset="")), ["0000:01:00.0 offers a reset method"])
+
+    def test_no_nvidia_device_fails_the_first_check(self):
+        self.assertIn("an NVIDIA device is installed", self.failed({"functions": [], "cmdline": "", "iommu_group_count": 0}))
+
+    def test_lines_start_with_the_count_and_mark_each_check(self):
+        lines = pve_host.gpu_check_lines(pve_host.gpu_checks(gpu_state(driver="nouveau")))
+        self.assertRegex(lines[0], r"^\d+ of \d+ checks passed$")
+        self.assertTrue(any(l.startswith("FAIL 0000:01:00.0 is bound to vfio-pci (driver in use: nouveau)") for l in lines))
+        self.assertTrue(any(l.startswith("PASS the IOMMU is on") for l in lines))
+
+
+class GpuStateReportTests(unittest.TestCase):
+    def test_reports_kernel_command_line_groups_and_each_function(self):
+        text = "\n".join(pve_host.gpu_state_report(gpu_state(driver="nouveau", members=[NVME])))
+        self.assertIn("Running kernel: 7.0.14-30-pve", text)
+        self.assertIn("vfio-pci.disable_idle_d3=1", text)
+        self.assertIn("IOMMU groups in the running kernel: 1", text)
+        self.assertIn("driver: nouveau; reset_method: flr bus; IOMMU group: 14", text)
+        self.assertIn("group member: 02:00.0 Samsung NVMe", text)
+
+    def test_says_when_the_iommu_is_off_and_the_card_has_no_driver_or_reset_method(self):
+        text = "\n".join(
+            pve_host.gpu_state_report(gpu_state(driver="", group="", groups=0, reset=None))
+        )
+        self.assertIn("the IOMMU is off in the running kernel", text)
+        self.assertIn("driver: none; reset_method: none offered; IOMMU group: none", text)
 
 
 class RedactTests(unittest.TestCase):

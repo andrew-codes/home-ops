@@ -2,7 +2,7 @@ This project configures `pve-next`, the physical Proxmox VE 9.3 hypervisor - the
 
 # Never Run `nx run pve:deploy` From An Agent Session
 
-This is not a lab machine with a snapshot to roll back to - it is the host underneath everything else. `nx run pve:deploy` rewrites `/etc/network/interfaces`, `/etc/hosts` and `/etc/resolv.conf` and reloads networking with `ifreload`, which can cut SSH access to `pve-next` (and therefore to every VM/LXC behind it) if the bridge name is wrong. It also edits the kernel command line (GRUB or systemd-boot) and initramfs for IOMMU/vfio, which only take effect after a reboot - a reboot this playbook never performs itself.
+This is not a lab machine with a snapshot to roll back to - it is the host underneath everything else. `nx run pve:deploy` rewrites `/etc/network/interfaces`, `/etc/hosts` and `/etc/resolv.conf` and reloads networking with `ifreload`, which can cut SSH access to `pve-next` (and therefore to every VM/LXC behind it) if the bridge name is wrong. It also edits the kernel command line (GRUB or systemd-boot) and initramfs for IOMMU/vfio, which only take effect after a reboot - a reboot this playbook never performs itself. `nx run pve:deploy-gpu` edits those same boot files and is just as off limits; `nx run pve:verify-gpu` only reads, but it still logs in to the host.
 
 Only run this deliberately, with physical console or IPMI/iDRAC access available as a fallback (see the README's rollback procedure). Validate with non-mutating commands only:
 
@@ -19,7 +19,7 @@ ansible-playbook --syntax-check src/deploy/index.yml
 
 # IOMMU Grouping Is Reported, Not Guaranteed
 
-Whether the RTX 5080 and its audio function land in an IOMMU group of their own (required to pass the card to a VM) is a motherboard/PCIe-topology property this playbook cannot control. `tasks/gpu-passthrough.yml` only reports the groups it finds; verifying isolation after the required reboot, and applying the ACS-override workaround if needed, is a documented manual step - do not "fix" this by writing IOMMU group assumptions into the playbook. It also never adds `iommu=pt` or a `hostpci` line.
+Whether the RTX 5080 and its audio function land in an IOMMU group of their own (required to pass the card to a VM) is a motherboard/PCIe-topology property this playbook cannot control. `tasks/gpu-passthrough.yml` reports the groups it finds and stops before changing anything when the card shares one with a non-bridge device; checking isolation after the required reboot is `nx run pve:verify-gpu`, and applying the ACS-override workaround if needed is a documented manual step - do not "fix" this by writing IOMMU group assumptions into the playbook. It also never adds `iommu=pt` or a `hostpci` line.
 
 # Maintaining this file
 

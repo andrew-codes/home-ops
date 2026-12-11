@@ -98,8 +98,8 @@ not used), `dev/ssh-key/public`.
 Not from an agent session: see [AGENTS.md](AGENTS.md). Needs `terraform` and `ansible` on
 the machine that runs it, and the host prepared as below.
 
-1. **Prepare the host** (`nx run pve:deploy`, tag `gpu`, then reboot from the console and
-   verify the binding) - see [apps/pve](../pve/README.md#7-nvidia-rtx-5080-gpu-passthrough)
+1. **Prepare the host** (`nx run pve:deploy-gpu`, then reboot from the console and
+   `nx run pve:verify-gpu`) - see [apps/pve](../pve/README.md#running-the-gpu-preparation)
    and its [verification steps](../pve/README.md#verify-after-the-reboot). `provision`
    refuses to go on until the card is bound to `vfio-pci` in a group of its own.
 2. **Create the `windows-dev` 1Password item.**
@@ -169,9 +169,10 @@ pvesh get /cluster/mapping/pci                  # existing mappings
    from `lspci` at run time), then `update-initramfs -u -k all` and the boot entries refreshed.
 4. A reboot, from the console.
 
-`nx run pve:deploy` has no tag option and also rewrites the network configuration, so run only the
-GPU part by hand, with console access: `ansible-playbook --tags gpu` against `src/deploy/index.yml`
-with the same variables `scripts/deploy.ts` passes.
+`nx run pve:deploy-gpu` runs only that GPU part (read-only pre-check first, no reboot), without the
+network, storage and backup steps of `nx run pve:deploy`; run it with console access. Afterwards,
+reboot from the console and run `nx run pve:verify-gpu`. See
+[apps/pve](../pve/README.md#running-the-gpu-preparation).
 
 **Risks**
 

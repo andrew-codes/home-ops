@@ -2,7 +2,7 @@ This project defines the `windows-dev` VM on `pve-next` and the Windows guest se
 
 # Never Run `provision`, `finish-install` Or `deploy` From An Agent Session
 
-`nx run windows-dev:provision` creates mappings on the Proxmox cluster, writes an ISO to `pve-next` and runs `terraform apply` against it, and starts a 400 GiB Windows install. It needs the host prepared by `nx run pve:deploy` (never run from an agent session either, see [apps/pve/AGENTS.md](../../apps/pve/AGENTS.md)) and a reboot. Validate with `nx run windows-dev:lint` and `nx run windows-dev:test`, which make no host contact.
+`nx run windows-dev:provision` creates mappings on the Proxmox cluster, writes an ISO to `pve-next` and runs `terraform apply` against it, and starts a 400 GiB Windows install. It needs the host prepared by `nx run pve:deploy-gpu` (or `pve:deploy`; never run from an agent session either, see [apps/pve/AGENTS.md](../../apps/pve/AGENTS.md)) and a reboot. Validate with `nx run windows-dev:lint` and `nx run windows-dev:test`, which make no host contact.
 
 # The Windows Password Stays Out Of Terraform And Logs
 
