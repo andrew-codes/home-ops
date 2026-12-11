@@ -62,19 +62,18 @@ spec:
               handleGrafanaManagedAlerts: false
 
     # Keep Grafana's SQLite database (service accounts, tokens, users, UI
-    # changes) across pod restarts. Dynamically provisioned on the nfs class,
-    # like the other volumes in this repo. Provisioned datasources, dashboards
+    # changes) across pod restarts. Dynamically provisioned on the truenas-iscsi
+    # block class, the default. Provisioned datasources, dashboards
     # and the admin secret stay declarative and are unaffected.
     persistence:
       enabled: true
       type: pvc
-      storageClassName: nfs
+      storageClassName: truenas-iscsi
       accessModes:
         - ReadWriteOnce
       size: 1Gi
-    # The chart's root chown init container fails on NFS exports that squash
-    # root, and the repo's other nfs workloads do not use one. Grafana runs as
-    # uid 472 and writes to the provisioned directory directly.
+    # The chart's chown init container is not needed: the chart sets fsGroup 472
+    # and kubelet applies it when it mounts the block volume.
     initChownData:
       enabled: false
     # One pod at a time: SQLite must not be opened by two pods, and the old pod
