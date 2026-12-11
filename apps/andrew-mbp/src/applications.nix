@@ -20,22 +20,27 @@
 let
   # Nightjar (https://github.com/RamazanKara/nightjar), the Rubylight streaming
   # client. Neither a Homebrew cask nor a nixpkgs package exists for it, so the
-  # macOS arm64 desktop build from the GitHub release is packaged here, pinned by
-  # version and sha256 (the asset digest from the release, re-checked against a
-  # real download). The bundle is ad-hoc signed and fetchurl adds no quarantine
-  # attribute, so Gatekeeper does not block it. To upgrade, bump `version` and
-  # `hash`:
+  # macOS universal desktop DMG from the GitHub release is packaged here, pinned
+  # by version and sha256 (the asset digest from the release, re-checked against
+  # a real download). Releases before 7.4.0 shipped a per-arch arm64 zip; the DMG
+  # is the only macOS asset now. The bundle is ad-hoc signed and fetchurl adds no
+  # quarantine attribute, so Gatekeeper does not block it. To upgrade, bump
+  # `version` and `hash`:
   #   gh release view v<version> -R RamazanKara/nightjar --json assets
   nightjar = pkgs.stdenvNoCC.mkDerivation rec {
     pname = "nightjar";
-    version = "7.0.4";
+    version = "7.8.2";
 
     src = pkgs.fetchurl {
-      url = "https://github.com/RamazanKara/nightjar/releases/download/v${version}/nightjar-desktop-${version}-macos-arm64.zip";
-      hash = "sha256-6h0g14UxG+zj4wHBDHd4noZYEHteXr2gyyi7TC5DEVs=";
+      url = "https://github.com/RamazanKara/nightjar/releases/download/v${version}/nightjar-desktop-${version}-macos-universal.dmg";
+      hash = "sha256-fiVm6+82UH6ZCk5LjjRkQSpjYp1vzMccOGuLYwFH22Q=";
     };
 
-    nativeBuildInputs = [ pkgs.unzip ];
+    # The DMG is APFS, which undmg cannot read (HFS only); 7zip can. `-snld`
+    # keeps the /Applications symlink in the image as a link instead of
+    # following it. Only Nightjar.app is copied out below.
+    nativeBuildInputs = [ pkgs._7zz ];
+    unpackCmd = "7zz x -snld $curSrc";
     sourceRoot = ".";
     # Copying (not unpacking in place) keeps the ad-hoc code signature intact.
     installPhase = ''
