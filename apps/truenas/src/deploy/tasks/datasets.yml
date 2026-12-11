@@ -2,7 +2,10 @@
 # Creates the datasets named in truenas_datasets (vars/cloudsync.yml) that do
 # not exist yet. Reads pool.dataset.query first and writes only for a missing
 # dataset. It never updates a dataset's properties and never deletes anything.
-# A dataset is created with default properties and its missing parents.
+# The missing ones are created in the order of the list, so a parent listed
+# before its child gets its own properties and not the defaults.
+# A dataset is created with its missing parents and the properties listed for it
+# in truenas_dataset_properties, else the pool's defaults.
 - name: List the wanted datasets that exist
   ansible.builtin.command:
     argv:
@@ -18,7 +21,7 @@
 - name: Work out which datasets are missing
   ansible.builtin.set_fact:
     truenas_datasets_missing: >-
-      {{ truenas_datasets | difference((truenas_datasets_query.stdout | from_json) | map(attribute='id') | list) }}
+      {{ truenas_datasets | reject('in', (truenas_datasets_query.stdout | from_json) | map(attribute='id') | list) | list }}
 
 - name: Create the missing datasets
   ansible.builtin.command:
@@ -26,7 +29,7 @@
       - midclt
       - call
       - pool.dataset.create
-      - "{{ {'name': item, 'create_ancestors': true} | to_json }}"
+      - "{{ ({'name': item, 'create_ancestors': true} | combine(truenas_dataset_properties.get(item, {}))) | to_json }}"
   loop: "{{ truenas_datasets_missing }}"
 
 - name: Report what the datasets did

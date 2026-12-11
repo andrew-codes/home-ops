@@ -1,0 +1,77 @@
+---
+# Prepares the NFS service for the CSI driver's truenas-nfs StorageClass, which
+# creates one dataset and one NFS share per PVC under fast/nfs. The driver
+# creates the shares itself (limited to the node by nfs.networks in the
+# class), so only the service is needed here:
+#   - NFSv4 is among the protocols (added, never removed);
+#   - the service is enabled, so it starts at boot;
+#   - the service is running.
+# Reads nfs.config and service.query first and writes only on drift. The
+# fast/nfs dataset is created by tasks/datasets.yml. TrueNAS has no host
+# firewall, so TCP 2049 needs nothing here; a firewall elsewhere on the path
+# is not managed by this play.
+- name: Read the NFS configuration
+  ansible.builtin.command: midclt call nfs.config
+  register: truenas_nfs_config
+  changed_when: false
+  check_mode: false
+
+- name: Read the NFS service
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - service.query
+      - '[["service", "=", "nfs"]]'
+      - '{"select": ["service", "enable", "state"]}'
+  register: truenas_nfs_service
+  changed_when: false
+  check_mode: false
+
+- name: Work out what the NFS service needs
+  ansible.builtin.set_fact:
+    truenas_nfs_protocols: "{{ (truenas_nfs_config.stdout | from_json).protocols | default([]) }}"
+    truenas_nfs_enabled: "{{ (truenas_nfs_service.stdout | from_json | first).enable }}"
+    truenas_nfs_state: "{{ (truenas_nfs_service.stdout | from_json | first).state }}"
+
+- name: Add the missing NFS protocols
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - nfs.update
+      - "{{ {'protocols': truenas_nfs_protocols + truenas_nfs_protocols_missing} | to_json }}"
+  vars:
+    truenas_nfs_protocols_missing: "{{ truenas_nfs_protocols_required | difference(truenas_nfs_protocols) }}"
+  when: truenas_nfs_protocols_missing | length > 0
+
+- name: Start the NFS service at boot
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - service.update
+      - nfs
+      - '{"enable": true}'
+  when: not truenas_nfs_enabled
+
+- name: Start the NFS service
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - -j
+      - service.control
+      - START
+      - nfs
+      - "{}"
+  when: truenas_nfs_state != 'RUNNING'
+
+- name: Report what the NFS service did
+  ansible.builtin.debug:
+    msg: >-
+      nfs: protocols {{ truenas_nfs_protocols | union(truenas_nfs_protocols_required) | join(', ') }}
+      ({{ 'added ' ~ (truenas_nfs_protocols_required | difference(truenas_nfs_protocols) | join(', '))
+          if truenas_nfs_protocols_required | difference(truenas_nfs_protocols) | length > 0 else 'unchanged' }}),
+      {{ 'enabled at boot' if not truenas_nfs_enabled else 'already enabled at boot' }},
+      {{ 'started' if truenas_nfs_state != 'RUNNING' else 'already running' }}

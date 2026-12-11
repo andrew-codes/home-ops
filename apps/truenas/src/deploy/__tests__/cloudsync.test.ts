@@ -138,11 +138,22 @@ describe("dataset tasks", () => {
 
     expect(result.status).toBe(0)
     const creates = writes(result.calls)
-    expect(creates).toHaveLength(4)
+    expect(creates).toHaveLength(9)
     expect(creates.map(payload)).toContainEqual({
       name: "tank/backups/home-assistant",
       create_ancestors: true,
     })
+    expect(creates.map(payload)).toContainEqual({
+      name: "fast/nfs",
+      create_ancestors: true,
+      compression: "LZ4",
+      atime: "OFF",
+    })
+    // a parent is created before its child, so it keeps its own properties
+    const names = creates.map((call) => payload(call).name)
+    expect(names.indexOf("fast/nfs")).toBeLessThan(
+      names.indexOf("fast/nfs/home-assistant-config"),
+    )
     expect(result.output).toContain("tank/replicas: exists, unchanged")
     expect(result.output).toContain("tank/backups/home-assistant: created")
   })

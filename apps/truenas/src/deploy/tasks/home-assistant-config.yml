@@ -1,0 +1,270 @@
+---
+# The Home Assistant config volume as a fixed dataset (truenas_hac_dataset,
+# created by tasks/datasets.yml) with two shares: NFS for the cluster (the
+# Kubernetes node only, root not squashed so root-owned files stay root-owned)
+# and SMB for the captain. Reads before writing and never destroys:
+#   - the SMB user must already exist (users are manual on this NAS, and the
+#     play sets no password); the play fails with a message when it does not;
+#   - the SMB service is enabled and running;
+#   - the dataset ACL gets one inheritable full-control entry for that user, so
+#     files Home Assistant creates over NFS stay owned by root and the user can
+#     still read and write them over SMB. Entries already there are kept;
+#   - an NFS or SMB share that already exists for the path or name is left as it
+#     is, and one that differs from the wanted settings (NFS maproot, mapall,
+#     networks or disabled; SMB name, path or disabled) is reported as DRIFT in
+#     the play output and never changed;
+#   - a daily snapshot task is created when none exists for the dataset.
+- name: Look up the SMB user
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - user.query
+      - "{{ [['username', '=', truenas_smb_user]] | to_json }}"
+      - '{"select": ["id", "uid", "username", "smb", "locked"]}'
+  register: truenas_hac_user_query
+  changed_when: false
+  check_mode: false
+
+- name: Require the SMB user
+  ansible.builtin.assert:
+    that: (truenas_hac_user_query.stdout | from_json) | length == 1
+    fail_msg: >-
+      The TrueNAS user "{{ truenas_smb_user }}" does not exist. Create it in the
+      web interface (Credentials, Users) with an SMB password; this play creates
+      no users and sets no passwords. By default the user is truenas/username
+      from 1Password; override it with -e truenas_smb_user=<name>.
+
+- name: Remember the SMB user
+  ansible.builtin.set_fact:
+    truenas_hac_user: "{{ (truenas_hac_user_query.stdout | from_json) | first }}"
+
+- name: Warn when the SMB user cannot log in over SMB
+  ansible.builtin.debug:
+    msg: >-
+      {{ truenas_smb_user }} has no SMB password (or is locked), so it cannot
+      sign in to the share until you set one in the web interface.
+  when: not truenas_hac_user.smb or truenas_hac_user.locked
+
+- name: Read the dataset
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - pool.dataset.query
+      - "{{ [['id', '=', truenas_hac_dataset]] | to_json }}"
+      - '{"select": ["id"], "extra": {"flat": true, "retrieve_children": false}}'
+  register: truenas_hac_dataset_query
+  changed_when: false
+  check_mode: false
+
+- name: Require the dataset
+  # A check run cannot have created it yet.
+  when: not ansible_check_mode
+  ansible.builtin.assert:
+    that: (truenas_hac_dataset_query.stdout | from_json) | length == 1
+    fail_msg: "{{ truenas_hac_dataset }} does not exist; run the play without --tags so tasks/datasets.yml creates it."
+
+# --- SMB service ---
+- name: Read the SMB service
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - service.query
+      - '[["service", "=", "cifs"]]'
+      - '{"select": ["service", "enable", "state"]}'
+  register: truenas_hac_smb_service
+  changed_when: false
+  check_mode: false
+
+- name: Enable the SMB service at boot
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - service.update
+      - cifs
+      - '{"enable": true}'
+  when: not (truenas_hac_smb_service.stdout | from_json | first).enable
+
+- name: Start the SMB service
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - -j
+      - service.control
+      - START
+      - cifs
+      - "{}"
+  when: (truenas_hac_smb_service.stdout | from_json | first).state != 'RUNNING'
+
+# --- Dataset ACL ---
+- name: Read the dataset ACL
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - filesystem.getacl
+      - "{{ truenas_hac_path }}"
+  register: truenas_hac_acl_query
+  changed_when: false
+  check_mode: false
+  when: not ansible_check_mode or (truenas_hac_dataset_query.stdout | from_json) | length == 1
+
+- name: Work out the ACL
+  ansible.builtin.set_fact:
+    truenas_hac_acl_ok: '{{ (truenas_hac_acl_query.stdout | default(''{"acltype": "NFS4", "acl": []}'') | from_json).acltype == ''NFS4'' }}'
+    truenas_hac_acl_has_user: >-
+      {{ (truenas_hac_acl_query.stdout | default('{"acl": []}') | from_json).acl
+         | selectattr('tag', 'equalto', 'USER') | selectattr('id', 'equalto', truenas_hac_user.uid)
+         | selectattr('type', 'equalto', 'ALLOW') | selectattr('perms.BASIC', 'defined')
+         | selectattr('perms.BASIC', 'equalto', 'FULL_CONTROL') | list | length > 0 }}
+
+- name: Require NFSv4 ACLs on the dataset
+  ansible.builtin.assert:
+    that: truenas_hac_acl_ok
+    fail_msg: >-
+      {{ truenas_hac_dataset }} has POSIX ACLs, which SMB cannot use, and the
+      ACL type cannot be changed in place. Move its data aside, destroy the
+      dataset by hand and rerun so the play creates it with NFSv4 ACLs.
+
+- name: Give the SMB user full control, inherited by new files
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - -j
+      - filesystem.setacl
+      - "{{ {'path': truenas_hac_path, 'dacl': truenas_hac_dacl, 'options': {'recursive': false}} | to_json }}"
+  vars:
+    truenas_hac_existing: "{{ (truenas_hac_acl_query.stdout | from_json).acl }}"
+    truenas_hac_dacl: >-
+      {%- set ns = namespace(dacl=[]) -%}
+      {%- for ace in truenas_hac_existing -%}
+      {%- set ns.dacl = ns.dacl + [{'tag': ace.tag, 'id': ace.id, 'type': ace.type, 'perms': ace.perms, 'flags': ace.flags}] -%}
+      {%- endfor -%}
+      {{ ns.dacl + [{'tag': 'USER', 'id': truenas_hac_user.uid, 'type': 'ALLOW', 'perms': {'BASIC': 'FULL_CONTROL'}, 'flags': {'BASIC': 'INHERIT'}}] }}
+  when:
+    - not truenas_hac_acl_has_user
+    - truenas_hac_acl_query is not skipped
+
+# --- NFS share ---
+- name: Read the NFS share
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - sharing.nfs.query
+      - "{{ [['path', '=', truenas_hac_path]] | to_json }}"
+      - '{"select": ["id", "path", "networks", "hosts", "maproot_user", "maproot_group", "mapall_user", "mapall_group", "enabled"]}'
+  register: truenas_hac_nfs_query
+  changed_when: false
+  check_mode: false
+
+- name: Create the NFS share for the Kubernetes node
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - sharing.nfs.create
+      - "{{ {'path': truenas_hac_path, 'comment': 'Home Assistant config, static PV on the Kubernetes node', 'networks': truenas_hac_nfs_networks, 'maproot_user': 'root', 'maproot_group': 'root', 'enabled': true} | to_json }}"
+  when: (truenas_hac_nfs_query.stdout | from_json) | length == 0
+
+# --- SMB share ---
+- name: Read the SMB share
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - sharing.smb.query
+      - "[]"
+      - '{"select": ["id", "name", "path", "enabled"]}'
+  register: truenas_hac_smb_query
+  changed_when: false
+  check_mode: false
+
+- name: Find the SMB share by name or path
+  ansible.builtin.set_fact:
+    truenas_hac_smb_found: >-
+      {{ truenas_hac_smb_query.stdout | from_json
+         | selectattr('name', 'in', [truenas_hac_smb_share_name]) | list
+         + (truenas_hac_smb_query.stdout | from_json
+         | selectattr('path', 'in', [truenas_hac_path]) | list) }}
+
+- name: Create the SMB share
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - sharing.smb.create
+      - "{{ {'name': truenas_hac_smb_share_name, 'path': truenas_hac_path, 'purpose': 'DEFAULT_SHARE', 'comment': 'Home Assistant config', 'enabled': true} | to_json }}"
+  when: truenas_hac_smb_found | length == 0
+
+# --- Snapshot ---
+- name: Read the snapshot tasks of the dataset
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - pool.snapshottask.query
+      - "{{ [['dataset', '=', truenas_hac_dataset]] | to_json }}"
+      - '{"select": ["id", "dataset", "naming_schema"]}'
+  register: truenas_hac_snapshot_query
+  changed_when: false
+  check_mode: false
+
+- name: Create the daily snapshot task
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - pool.snapshottask.create
+      - "{{ truenas_hac_snapshot | combine({'dataset': truenas_hac_dataset, 'recursive': false, 'allow_empty': true, 'enabled': true}) | to_json }}"
+  when: (truenas_hac_snapshot_query.stdout | from_json) | length == 0
+
+- name: Work out how existing shares differ from the wanted settings
+  ansible.builtin.set_fact:
+    truenas_hac_nfs_drift: >-
+      {%- set found = truenas_hac_nfs_query.stdout | from_json -%}
+      {%- set ns = namespace(drift=[]) -%}
+      {%- if found | length > 0 -%}
+      {%- set s = found | first -%}
+      {%- if s.maproot_user != 'root' or s.maproot_group != 'root' -%}
+      {%- set ns.drift = ns.drift + ['maproot is ' ~ (s.maproot_user | default(none)) ~ ':' ~ (s.maproot_group | default(none)) ~ ', not root:root'] -%}
+      {%- endif -%}
+      {%- if s.mapall_user or s.mapall_group -%}
+      {%- set ns.drift = ns.drift + ['mapall is set, so root is squashed'] -%}
+      {%- endif -%}
+      {%- if (s.networks | default([])) | sort != truenas_hac_nfs_networks | sort -%}
+      {%- set ns.drift = ns.drift + ['networks are ' ~ ((s.networks | default([])) | join(', ')) ~ ', not ' ~ (truenas_hac_nfs_networks | join(', '))] -%}
+      {%- endif -%}
+      {%- if not s.enabled -%}
+      {%- set ns.drift = ns.drift + ['share is disabled'] -%}
+      {%- endif -%}
+      {%- endif -%}
+      {{ ns.drift }}
+    truenas_hac_smb_drift: >-
+      {%- set ns = namespace(drift=[]) -%}
+      {%- for s in truenas_hac_smb_found | unique -%}
+      {%- if s.name != truenas_hac_smb_share_name -%}
+      {%- set ns.drift = ns.drift + ['share for the path is named ' ~ s.name ~ ', not ' ~ truenas_hac_smb_share_name] -%}
+      {%- endif -%}
+      {%- if s.path != truenas_hac_path -%}
+      {%- set ns.drift = ns.drift + ['share ' ~ s.name ~ ' points at ' ~ s.path ~ ', not ' ~ truenas_hac_path] -%}
+      {%- endif -%}
+      {%- if not s.enabled -%}
+      {%- set ns.drift = ns.drift + ['share ' ~ s.name ~ ' is disabled'] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ ns.drift }}
+
+- name: Report what the Home Assistant config volume did
+  ansible.builtin.debug:
+    msg:
+      - "SMB user {{ truenas_smb_user }}: exists"
+      - "dataset ACL: {{ 'user entry already present' if truenas_hac_acl_has_user else 'user entry added' }}"
+      - "NFS share: {{ ('exists, left as is' ~ (', DRIFT: ' ~ (truenas_hac_nfs_drift | join('; ')) if truenas_hac_nfs_drift | length > 0 else ', matches')) if (truenas_hac_nfs_query.stdout | from_json) | length > 0 else 'created for ' ~ (truenas_hac_nfs_networks | join(', ')) }}"
+      - "SMB share: {{ ('exists, left as is' ~ (', DRIFT: ' ~ (truenas_hac_smb_drift | join('; ')) if truenas_hac_smb_drift | length > 0 else ', matches')) if truenas_hac_smb_found | length > 0 else 'created' }}"
+      - "snapshot task: {{ 'exists, unchanged' if (truenas_hac_snapshot_query.stdout | from_json) | length > 0 else 'created' }}"

@@ -1,6 +1,6 @@
 # Offsite backup
 
-Two paths put the data that cannot be recreated offsite. The local replication of `fast/k8s` to `tank/replicas/k8s` stays as it is, and it does not go offsite, because a zvol has no files for the TrueNAS cloud sync to upload (see [Backup caveat](../truenas-csi/README.md#backup-caveat)).
+Two paths put the data that cannot be recreated offsite. The local replication of `fast/k8s` to `tank/replicas/fast-k8s` stays as it is, and it does not go offsite, because a zvol has no files for the TrueNAS cloud sync to upload (see [Backup caveat](../truenas-csi/README.md#backup-caveat)).
 
 | Path                             | What it covers                                                                    | How it gets offsite                                              |
 | -------------------------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------- |

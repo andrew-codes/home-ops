@@ -1,0 +1,38 @@
+---
+# The NFS service and the local ZFS replication of the Kubernetes volume
+# datasets, read by tasks/nfs.yml and tasks/replication.yml. See the README
+# section "Kubernetes volumes".
+
+# Protocols the NFS service must offer. Only added, never removed: the service
+# may already serve NFSv3 to other clients (the Home Assistant backups mount).
+truenas_nfs_protocols_required:
+  - NFSV4
+
+# One entry per replication from a Kubernetes volume dataset to its replica on
+# the second pool. The snapshots come from the CSI driver, not from a
+# snapshot task here: each StorageClass takes a daily 02:00 snapshot of every
+# volume with the naming schema below (see infrastructure/base/truenas-csi),
+# so a task of ours on the parent would only collide with it. The replication
+# is recursive, runs after those snapshots, and copies only snapshots that match
+# naming_schema. An existing task with the same source, target and naming
+# schema is adopted as it is, whatever its name.
+truenas_replications:
+  - source: fast/k8s
+    target: tank/replicas/fast-k8s
+  - source: fast/nfs
+    target: tank/replicas/nfs
+
+truenas_replication_defaults:
+  # Same pattern the CSI StorageClasses use for their snapshots.
+  naming_schema: "auto-%Y-%m-%d_%H-%M"
+  # 03:00, after the 02:00 snapshots and before the 04:00 cloud sync uploads.
+  schedule:
+    minute: "0"
+    hour: "3"
+    dom: "*"
+    month: "*"
+    dow: "*"
+  # SOURCE: the replica keeps the snapshots the source still has (2 weeks). A
+  # first choice, open for review; CUSTOM with lifetime_value and lifetime_unit
+  # would keep the replica longer than the source.
+  retention_policy: SOURCE
