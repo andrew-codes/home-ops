@@ -1,0 +1,118 @@
+# Velero with CSI snapshots and the data mover (kopia). A backup snapshots each
+# in-scope PVC through the truenas-csi driver, clones the snapshot to a
+# temporary volume, and the node agent uploads the files to a Backblaze B2
+# bucket. The offsite copy is file level, so it restores onto any storage class.
+# See README.md in this directory for the bucket, the 1Password fields and the
+# restore check.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: velero
+  namespace: velero
+spec:
+  interval: 5m
+  chart:
+    spec:
+      chart: velero
+      version: 12.2.5
+      sourceRef:
+        kind: HelmRepository
+        name: vmware-tanzu
+        namespace: default
+  install:
+    # Until the sealed secret is committed the pods cannot start. Keep retrying
+    # instead of stalling.
+    remediation:
+      retries: -1
+  upgrade:
+    remediation:
+      retries: 3
+  # The bucket, endpoint and region are the captain's and live in the sealed
+  # Secret `velero` (1Password item velero), not in git in clear text.
+  valuesFrom:
+    - kind: Secret
+      name: velero
+      valuesKey: bucket
+      targetPath: configuration.backupStorageLocation[0].bucket
+    - kind: Secret
+      name: velero
+      valuesKey: s3-url
+      targetPath: configuration.backupStorageLocation[0].config.s3Url
+    - kind: Secret
+      name: velero
+      valuesKey: region
+      targetPath: configuration.backupStorageLocation[0].config.region
+  values:
+    initContainers:
+      - name: velero-plugin-for-aws
+        image: velero/velero-plugin-for-aws:v1.14.5
+        imagePullPolicy: IfNotPresent
+        volumeMounts:
+          - mountPath: /target
+            name: plugins
+    configuration:
+      backupStorageLocation:
+        - name: backblaze
+          provider: aws
+          default: true
+          # bucket, s3Url and region come from valuesFrom above.
+          prefix: k8s
+          config:
+            # Backblaze B2 is path-style S3 and rejects the default request
+            # checksums of the newer AWS SDK, so turn them off.
+            s3ForcePathStyle: "true"
+            checksumAlgorithm: ""
+      # CSI snapshots are the only volume backup path. There is no cloud volume
+      # snapshot provider on this cluster.
+      volumeSnapshotLocation: []
+      uploaderType: kopia
+      # Every in-scope PVC goes through the data mover, so the snapshot is
+      # uploaded as files and the backup does not depend on the TrueNAS pool.
+      defaultSnapshotMoveData: true
+      # Backups age out after 30 days, the same as the schedule below.
+      defaultBackupTTL: 720h
+    # Velero reads the credentials file from the key `cloud` of the Secret
+    # `velero`, which the seal generator builds from the B2 key id and key.
+    credentials:
+      useSecret: true
+      existingSecret: velero
+    snapshotsEnabled: false
+    deployNodeAgent: true
+    nodeAgent:
+      # The default pod security context runs the agent as root, which it needs
+      # for the hostPath mounts.
+      resources:
+        requests:
+          cpu: 50m
+          memory: 256Mi
+        limits:
+          memory: 2Gi
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        memory: 512Mi
+    # Back up only what cannot be recreated. A PVC is in scope when it carries
+    # the label below. The Schedule selects on it.
+    schedules:
+      offsite:
+        disabled: false
+        # 04:30 UTC. The pg_dump CronJob runs at 03:30 UTC and the TrueNAS cloud
+        # sync of the backups share at 07:00 local, so nothing overlaps.
+        schedule: "30 4 * * *"
+        template:
+          ttl: 720h
+          includedNamespaces:
+            - default
+          # Only the labelled PVCs, and the PVs they are bound to. No pods,
+          # Secrets or ConfigMaps: the manifests are in git.
+          labelSelector:
+            matchLabels:
+              backup.smith-simms.family/offsite: "true"
+          includedResources:
+            - persistentvolumeclaims
+            - persistentvolumes
+          snapshotVolumes: true
+          snapshotMoveData: true
+          storageLocation: backblaze

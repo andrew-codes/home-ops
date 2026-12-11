@@ -260,3 +260,32 @@ spec:
   path: ./infrastructure/production/truenas-csi
   prune: true
   wait: true
+---
+# Velero: offsite backup of the in-scope block volumes (PVCs labelled
+# backup.smith-simms.family/offsite) to Backblaze B2, through CSI snapshots and
+# the kopia data mover.
+#
+# suspend is on until the truenas-csi driver is on, the volumes have moved to
+# truenas-iscsi, the B2 bucket exists and the velero and velero-repo-credentials
+# sealed secrets are committed. See infrastructure/base/velero/README.md for how
+# to turn it on.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: velero
+  namespace: default
+spec:
+  suspend: true
+  interval: 10m0s
+  retryInterval: 1m
+  timeout: 10m
+  dependsOn:
+    - name: sealed-secrets
+    - name: snapshot-controller
+    - name: truenas-csi
+  sourceRef:
+    kind: GitRepository
+    name: default
+  path: ./infrastructure/production/velero
+  prune: true
+  wait: true

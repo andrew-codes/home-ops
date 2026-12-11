@@ -33,7 +33,30 @@ const SECRET_TARGETS: Record<string, { namespace: string; directory: string }> =
       namespace: "cert-manager",
       directory: "cert-manager-issuers",
     },
+    velero: {
+      namespace: "velero",
+      directory: "velero",
+    },
+    "velero-repo-credentials": {
+      namespace: "velero",
+      directory: "velero",
+    },
   }
+
+// Velero reads its object store credentials as an AWS shared credentials file in
+// the key `cloud`. 1Password holds the two values as separate fields, so the
+// file is built here and sealed next to them.
+const withVeleroCloudCredentials = (kv: Record<string, string>) => {
+  const keyId = kv["key-id"]
+  const applicationKey = kv["application-key"]
+  if (!keyId || !applicationKey) {
+    return kv
+  }
+  return {
+    ...kv,
+    cloud: `[default]\naws_access_key_id=${keyId}\naws_secret_access_key=${applicationKey}\n`,
+  }
+}
 
 const targetOf = (k8sName: string) => {
   const target: { namespace: string; directory: string } | undefined =
@@ -108,7 +131,9 @@ export async function secretsSealGenerator(
           `kubectl create secret docker-registry ${k8sName} --docker-server=${kv.server} --docker-username=${kv.username} --docker-email=${kv.email} --docker-password=${kv.password} --namespace ${namespace} --dry-run=client -o yaml`,
         )
       } else {
-        const values = Object.entries(kv)
+        const secretValues =
+          k8sName === "velero" ? withVeleroCloudCredentials(kv) : kv
+        const values = Object.entries(secretValues)
           .map(([k, v]) => `--from-literal='${k}=${v.replace(/\\n/g, "\n")}'`)
           .join(" ")
 

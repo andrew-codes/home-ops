@@ -5,3 +5,8 @@ resources:
   - pv.yaml
   - service.yaml
   - statefulset.yaml
+  - backup-cronjob.yaml
+configMapGenerator:
+  - name: home-assistant-postgres-backup
+    files:
+      - backup-dump.sh

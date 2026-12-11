@@ -3,6 +3,9 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: homebox-data
+  labels:
+    # Selected by the Velero offsite Schedule, see infrastructure/base/velero.
+    backup.smith-simms.family/offsite: "true"
   annotations:
     volume.beta.kubernetes.io/storage-provisioner: "cluster.local/nfs-subdir-external-provisioner"
     volume.kubernetes.io/storage-provisioner: "cluster.local/nfs-subdir-external-provisioner"
@@ -14,3 +17,4 @@ spec:
     - ReadWriteMany
   storageClassName: nfs
 ---
+

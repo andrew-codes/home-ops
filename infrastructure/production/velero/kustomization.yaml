@@ -1,0 +1,7 @@
+# The seal generator appends velero-sealed.yaml and velero-repo-credentials-sealed.yaml
+# to this list when the velero fields exist in 1Password, see
+# tools/nx-secrets-generators/src/generators/secrets-seal.ts.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base/velero

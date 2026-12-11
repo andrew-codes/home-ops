@@ -101,7 +101,7 @@ Not in this table: the Home Assistant PostgreSQL volume is a local PV today (`de
 
 ## Backup caveat
 
-The replication task copies the zvols to `tank/replicas/k8s` as ZFS volumes. That is a local backup on a second pool. The existing Backblaze cloud sync task for `tank/replicas` uploads files, and a zvol has no files in it, so the cloud sync does not upload these copies. Offsite backup of the block volumes needs another path, for example a backup job inside the cluster or a Proxmox Backup Server job. The migration change must settle this before the first volume moves.
+The replication task copies the zvols to `tank/replicas/k8s` as ZFS volumes. That is a local backup on a second pool. The existing Backblaze cloud sync task for `tank/replicas` uploads files, and a zvol has no files in it, so the cloud sync does not upload these copies. Offsite backup of the block volumes goes through Velero with CSI snapshots to Backblaze B2, and the Home Assistant database through a nightly `pg_dump` to the offsite-synced NFS share. See [`../velero`](../velero/README.md). The migration change turns Velero on once the in-scope volumes are on `truenas-iscsi`.
 
 ## TLS
 
