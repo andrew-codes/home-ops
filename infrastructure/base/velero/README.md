@@ -101,6 +101,15 @@ Then run the restore check below.
 
 ### Troubleshooting
 
+**The backup is `Completed` but there is no DataUpload (`no Completed DataUpload for ps5-config`).** The Velero server runs without the `EnableCSI` feature flag, so it takes no CSI snapshots and skips the data mover. `velero backup describe <backup> --details` shows `Snapshot Move Data: true` and `Velero-Native Snapshot PVs: true`, one warning per PV `VolumeSnapshotter plugin doesn't support data movement`, no CSI VolumeSnapshots, and `kubectl get datauploads -n velero` is empty. The HelmRelease sets `configuration.features: EnableCSI`, which the chart passes as `--features=EnableCSI` to both the `velero` Deployment and the `node-agent` DaemonSet. Check that the flag is on the running pods:
+
+```sh
+kubectl get deploy velero -n velero -o jsonpath='{.spec.template.spec.containers[0].args}'
+kubectl get ds node-agent -n velero -o jsonpath='{.spec.template.spec.containers[0].args}'
+```
+
+Both must contain `--features=EnableCSI`. If the Deployment has it and the backup still has no DataUpload, check that exactly one VolumeSnapshotClass carries `velero.io/csi-volumesnapshot-class: "true"` for the driver `csi.truenas.io` (`kubectl get volumesnapshotclass -L velero.io/csi-volumesnapshot-class`), and that the PVC is on `truenas-iscsi` and carries the offsite label. After a change, wait for Flux to roll both workloads, then take a new backup: an existing backup is not repaired.
+
 **`backblaze` is `Unavailable`: `failed to refresh cached credentials, no EC2 IMDS role found`.** The credentials file in the Secret `velero` (key `cloud`) is malformed, so the AWS SDK finds no key and falls back to the instance role. The usual cause is whitespace in the 1Password fields `velero/key-id` or `velero/application-key`, typically a leading or trailing newline from a paste. The `aws_access_key_id=` line is then empty and the key id sits on the next line. Check the sealed value without printing the secrets:
 
 ```sh
