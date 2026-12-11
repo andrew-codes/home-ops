@@ -44,34 +44,8 @@ function Install-OpenSshCapability {
   }
 }
 
-# The capability comes from Windows Update, which is often not ready at first logon.
-function Install-OpenSshFromGitHub {
-  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-  $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/PowerShell/Win32-OpenSSH/releases/latest' -UseBasicParsing
-  $asset = $release.assets | Where-Object { $_.name -eq 'OpenSSH-Win64.zip' } | Select-Object -First 1
-  if (-not $asset -or $asset.browser_download_url -notmatch '^https://github\.com/PowerShell/Win32-OpenSSH/') {
-    throw 'No OpenSSH-Win64.zip asset found in the latest Win32-OpenSSH release.'
-  }
-  $work = Join-Path $env:TEMP 'openssh-win64'
-  Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
-  New-Item -ItemType Directory -Path $work | Out-Null
-  $zip = Join-Path $work 'OpenSSH-Win64.zip'
-  Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing
-  Expand-Archive -Path $zip -DestinationPath $work -Force
-  $source = Join-Path $work 'OpenSSH-Win64'
-  $signature = Get-AuthenticodeSignature -FilePath (Join-Path $source 'sshd.exe')
-  if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
-    throw "sshd.exe from the release is not validly signed by Microsoft (status $($signature.Status))."
-  }
-  $target = Join-Path $env:ProgramFiles 'OpenSSH'
-  New-Item -ItemType Directory -Path $target -Force | Out-Null
-  Copy-Item -Path (Join-Path $source '*') -Destination $target -Recurse -Force
-  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $target 'install-sshd.ps1') | Out-Null
-  if (-not (Test-Sshd)) { throw 'install-sshd.ps1 did not register the sshd service.' }
-}
-
 # 1. The server. Windows Update and its helpers are started first, then the capability is
-#    tried a few times with a delay; the GitHub package is the fallback.
+#    tried a few times with a delay.
 if (-not (Test-Sshd)) {
   Invoke-Step 'Start the Windows Update services' {
     foreach ($name in 'wuauserv', 'bits', 'cryptsvc') {
@@ -82,9 +56,6 @@ if (-not (Test-Sshd)) {
   for ($attempt = 1; $attempt -le 5 -and -not (Test-Sshd); $attempt++) {
     Invoke-Step "Install the OpenSSH.Server capability (attempt $attempt of 5)" { Install-OpenSshCapability } | Out-Null
     if (-not (Test-Sshd) -and $attempt -lt 5) { Start-Sleep -Seconds 30 }
-  }
-  if (-not (Test-Sshd)) {
-    Invoke-Step 'Install OpenSSH-Win64 from GitHub' { Install-OpenSshFromGitHub } | Out-Null
   }
 } else {
   Write-Log 'SKIP install: the sshd service exists.'

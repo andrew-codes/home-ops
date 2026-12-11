@@ -70,8 +70,8 @@ labelled `AUTOUNATTEND`; Windows setup finds the answer file on any attached dri
 - **First logon.** One automatic logon runs two commands from the same ISO, in this order, so the
   guest tools installer (which may restart the network or the session) cannot keep SSH from
   being set up. [`enable-ssh.ps1`](src/provision/templates/enable-ssh.ps1.j2) installs the OpenSSH
-  server (the Windows capability, retried with a delay after starting the Windows Update services,
-  then the signature-checked `OpenSSH-Win64` package from GitHub), makes PowerShell its shell,
+  server (the Windows capability, retried with a delay after starting the Windows Update services),
+  makes PowerShell its shell,
   opens TCP 22 and authorizes the operator's key (`windows-dev/public`) for administrators. Each
   step is checked first and logged on its own, so a failure does not stop the next step and the
   script can run again: `C:\Windows\Temp\windows-dev-enable-ssh.log`.

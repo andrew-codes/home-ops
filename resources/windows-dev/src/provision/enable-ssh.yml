@@ -20,7 +20,7 @@
     pve_node: pve-next
     vm_id: "30000"
     guest_script_path: 'C:\Windows\Temp\enable-ssh.ps1'
-    # Seconds the guest may take: the capability install retries, then falls back to GitHub.
+    # Seconds the guest may take: the capability install retries with a delay.
     guest_exec_timeout: 900
 
   tasks:
