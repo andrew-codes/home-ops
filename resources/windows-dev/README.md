@@ -101,7 +101,12 @@ The answer file holds the account password. It is staged in a root-only director
 the way its README documents for Windows. For the user `windows-dev/username` it:
 
 1. Ensures **Git for Windows** is installed (`winget install Git.Git`, machine scope, the same
-   mechanism devtools uses; skipped when `Program Files\Git\cmd\git.exe` exists).
+   mechanism devtools uses; skipped when `Program Files\Git\cmd\git.exe` exists). The winget
+   logic is in `src/deployment/files/winget.ps1`, shared by any task that installs through winget:
+   it runs `winget source update` (and `source reset --force` only when that fails), retries, and
+   prints winget's own output on failure. If winget cannot open its sources, Git falls back to the
+   official installer from the latest git-for-windows GitHub release, run silently after its
+   Authenticode signature is checked.
 2. Creates `%USERPROFILE%\developer\repos`, where every repo on this machine lives.
 3. Clones `https://github.com/andrew-codes/devtools.git` into it. It is public, so no credential is
    involved. A clone that already exists is only fast-forwarded, and only when its working tree
@@ -301,6 +306,11 @@ or device was found`.** The key press missed the prompt (or the VM was created b
   below and run `provision` again.
 - **Setup cannot find a disk or the network.** The drive letter of the virtio ISO is none of
   `D:` to `H:`, or the virtio-win release has no `w11` directory. Check the ISO's layout.
+- **`deploy` fails at "Make sure Git for Windows is installed" with exit code -1978335157.**
+  That is winget's `FAILED_TO_OPEN_ALL_SOURCES`: on a fresh guest its sources are not set up for
+  the SSH session. `deploy` now repairs the sources, retries and falls back to the official
+  installer. If it still fails, the task output shows winget's own messages; run
+  `winget source update` in the guest (from an RDP session) and run `deploy` again.
 - **Remove it.** Stop the VM, remove the `prevent_destroy` guard, `terraform destroy`, then
   remove the mappings with `pvesh delete /cluster/mapping/pci/rtx5080-gpu` (and `-audio`).
 
