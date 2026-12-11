@@ -71,7 +71,7 @@ What the phases do:
 4. **swap**: deletes the old PVC (the PV and its data stay) and creates the new PVC on `truenas-iscsi`. The name stays the same.
 5. **copy**: a Job runs `rsync -aHAX --numeric-ids --exclude=/lost+found /src/ /dst/` as root. The old export is mounted read-only. There is no `--delete`, so a second run only adds.
 6. **verify**: a second Job mounts both sides read-only and compares file, directory and link counts, total bytes, the `uid:gid` histogram, the root directory owner and mode, and checksums. Small, critical volumes (`full`) checksum every file. The big ones sample 500 random files and the 20 largest with a fixed seed. It prints `PASS:` or `FAIL:` per check and the workload stays down until all pass.
-7. **cutover**: checks that `origin/main` has the new PVC, resumes Flux (and prints the Flux message and fails when a Kustomization reports Ready=False, instead of waiting), starts the workload from the saved replica count (a workload that was at 0, like AppDaemon today, stays at 0) and waits for it.
+7. **cutover**: checks that `origin/main` has the new PVC, resumes Flux (and, once Flux has handled the reconcile request, prints the Flux message and fails when a Kustomization still reports Ready=False, instead of waiting; a Ready=False from before the request is ignored), starts the workload from the saved replica count (a workload that was at 0, like AppDaemon today, stays at 0) and waits for it.
 8. **backup-check**: for Velero-scope units, `velero backup create --from-schedule velero-offsite`, then a Completed backup and a Completed DataUpload per PVC.
 
 ### Ownership, fsGroup and `lost+found`
