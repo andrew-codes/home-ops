@@ -23,7 +23,8 @@ const terraformDataDir = path.join(__dirname, "..", ".terraform")
  *
  * Creating: pve-prepare.yml checks the card and the ISOs on pve-next, makes the
  * PCI mappings and builds the autounattend ISO; then Terraform defines the VM,
- * which starts and installs Windows by itself.
+ * which starts and installs Windows by itself once press-boot-key.yml has
+ * answered the ISO's "Press any key to boot from CD or DVD" prompt.
  *
  * Finishing: Terraform detaches the ISOs and turns the guest agent on first, and
  * only then does the playbook delete the autounattend ISO, so the Windows
@@ -96,9 +97,23 @@ const run = async (
     )
   }
 
+  // The Windows ISO's boot image waits for a key and gives up on an empty disk,
+  // so nobody being there leaves the VM at "No bootable option". Answer it.
+  const pressBootKey = async (): Promise<void> => {
+    await runPlaybook(
+      path.join(provisionDir, "press-boot-key.yml"),
+      [pveHost],
+      {
+        pve_node: nodeName,
+        vm_id: vmId,
+      },
+    )
+  }
+
   if (installMedia) {
     await prepare()
     await applyVm()
+    await pressBootKey()
     logger.info(
       "windows-dev is created and Windows installs by itself. Watch it in the Proxmox console. When the desktop is up, run `nx run windows-dev:finish-install`, then `nx run windows-dev:deploy`.",
     )
