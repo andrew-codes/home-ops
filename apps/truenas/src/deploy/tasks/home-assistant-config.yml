@@ -11,7 +11,7 @@
 #     still read and write them over SMB. Entries already there are kept;
 #   - an NFS or SMB share that already exists for the path or name is left as it
 #     is, and one that differs from the wanted settings (NFS maproot, mapall,
-#     networks or disabled; SMB name, path or disabled) is reported as DRIFT in
+#     hosts, networks or disabled; SMB name, path or disabled) is reported as DRIFT in
 #     the play output and never changed;
 #   - a daily snapshot task is created when none exists for the dataset.
 - name: Look up the SMB user
@@ -169,7 +169,7 @@
       - midclt
       - call
       - sharing.nfs.create
-      - "{{ {'path': truenas_hac_path, 'comment': 'Home Assistant config, static PV on the Kubernetes node', 'networks': truenas_hac_nfs_networks, 'maproot_user': 'root', 'maproot_group': 'root', 'enabled': true} | to_json }}"
+      - "{{ {'path': truenas_hac_path, 'comment': 'Home Assistant config, static PV on the Kubernetes node', 'hosts': truenas_hac_nfs_hosts, 'networks': truenas_hac_nfs_networks, 'maproot_user': 'root', 'maproot_group': 'root', 'enabled': true} | to_json }}"
   when: (truenas_hac_nfs_query.stdout | from_json) | length == 0
 
 # --- SMB share ---
@@ -237,6 +237,9 @@
       {%- if s.mapall_user or s.mapall_group -%}
       {%- set ns.drift = ns.drift + ['mapall is set, so root is squashed'] -%}
       {%- endif -%}
+      {%- if (s.hosts | default([])) | sort != truenas_hac_nfs_hosts | sort -%}
+      {%- set ns.drift = ns.drift + ['hosts are ' ~ ((s.hosts | default([])) | join(', ')) ~ ', not ' ~ (truenas_hac_nfs_hosts | join(', '))] -%}
+      {%- endif -%}
       {%- if (s.networks | default([])) | sort != truenas_hac_nfs_networks | sort -%}
       {%- set ns.drift = ns.drift + ['networks are ' ~ ((s.networks | default([])) | join(', ')) ~ ', not ' ~ (truenas_hac_nfs_networks | join(', '))] -%}
       {%- endif -%}
@@ -265,6 +268,6 @@
     msg:
       - "SMB user {{ truenas_smb_user }}: exists"
       - "dataset ACL: {{ 'user entry already present' if truenas_hac_acl_has_user else 'user entry added' }}"
-      - "NFS share: {{ ('exists, left as is' ~ (', DRIFT: ' ~ (truenas_hac_nfs_drift | join('; ')) if truenas_hac_nfs_drift | length > 0 else ', matches')) if (truenas_hac_nfs_query.stdout | from_json) | length > 0 else 'created for ' ~ (truenas_hac_nfs_networks | join(', ')) }}"
+      - "NFS share: {{ ('exists, left as is' ~ (', DRIFT: ' ~ (truenas_hac_nfs_drift | join('; ')) if truenas_hac_nfs_drift | length > 0 else ', matches')) if (truenas_hac_nfs_query.stdout | from_json) | length > 0 else 'created for ' ~ ((truenas_hac_nfs_hosts + truenas_hac_nfs_networks) | join(', ')) }}"
       - "SMB share: {{ ('exists, left as is' ~ (', DRIFT: ' ~ (truenas_hac_smb_drift | join('; ')) if truenas_hac_smb_drift | length > 0 else ', matches')) if truenas_hac_smb_found | length > 0 else 'created' }}"
       - "snapshot task: {{ 'exists, unchanged' if (truenas_hac_snapshot_query.stdout | from_json) | length > 0 else 'created' }}"
