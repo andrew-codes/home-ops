@@ -6,9 +6,9 @@ metadata:
 spec:
   resources:
     requests:
-      # The nfs provisioner does not enforce this size. The enforced cap is
+      # The zvol is exactly this size. VictoriaLogs stays under it with
       # retentionMaxDiskSpaceUsageBytes on the VLSingle.
       storage: 50Gi
   accessModes:
     - ReadWriteOnce
-  storageClassName: nfs
+  storageClassName: truenas-iscsi
