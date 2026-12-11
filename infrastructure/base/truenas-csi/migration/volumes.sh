@@ -15,6 +15,8 @@
 #   V_PAUSE         operator custom resource to pause (VMSingle, VLSingle)
 #   V_STS           StatefulSet whose volumeClaimTemplate changes (postgres)
 #   V_STOP_FIRST    workloads that must stop before V_SCALE (Home Assistant)
+#   V_RECREATE      Deployments the PR switches to the Recreate strategy; quiesce
+#                   patches the live ones first (see phase_quiesce)
 #   V_VERIFY        full (every file checksummed) or sample
 #   V_VELERO        yes when the unit has PVCs in the Velero offsite scope
 #   V_VELERO_PVCS   the PVCs of the unit that are in that scope (default: all of V_PVCS)
@@ -39,13 +41,14 @@ VOLUME_ORDER=(
 
 load_volume() {
   V_PVCS="" V_MANIFEST="" V_GENERATED="" V_KUSTOMIZATION="" V_EXTRA_KS="" V_HELMRELEASE=""
-  V_SCALE="" V_PAUSE="" V_STS="" V_STOP_FIRST="" V_VERIFY="sample" V_VELERO="no" V_VELERO_PVCS="" V_GITCHECK="" V_TARGET_SIZE=""
+  V_SCALE="" V_RECREATE="" V_PAUSE="" V_STS="" V_STOP_FIRST="" V_VERIFY="sample" V_VELERO="no" V_VELERO_PVCS="" V_GITCHECK="" V_TARGET_SIZE=""
   case "$1" in
     remodel-gallery-captures)
       V_PVCS="remodel-gallery-captures"
       V_MANIFEST="deployments/production/remodel-gallery/volumes.yaml"
       V_KUSTOMIZATION="remodel-gallery"
       V_SCALE="deployment/remodel-gallery"
+      V_RECREATE="deployment/remodel-gallery"
       ;;
     grafana)
       V_PVCS="grafana"
@@ -62,6 +65,7 @@ load_volume() {
       V_MANIFEST="deployments/production/asset-catalog/volumes.yaml"
       V_KUSTOMIZATION="asset-catalog"
       V_SCALE="deployment/asset-catalog"
+      V_RECREATE="deployment/asset-catalog"
       ;;
     ps5-config)
       V_PVCS="ps5-config"
@@ -84,6 +88,7 @@ load_volume() {
       V_MANIFEST="deployments/production/homebox/volumes.yaml"
       V_KUSTOMIZATION="homebox"
       V_SCALE="deployment/homebox"
+      V_RECREATE="deployment/homebox"
       V_VELERO="yes"
       ;;
     golinks-data)
@@ -91,6 +96,7 @@ load_volume() {
       V_MANIFEST="deployments/production/golinks/volumes.yaml"
       V_KUSTOMIZATION="golinks"
       V_SCALE="deployment/golinks"
+      V_RECREATE="deployment/golinks"
       V_VELERO="yes"
       ;;
     victoria-logs-data)
@@ -112,6 +118,7 @@ load_volume() {
       V_MANIFEST="deployments/base/home-assistant/volumes.yaml"
       V_KUSTOMIZATION="home-assistant"
       V_SCALE="deployment/home-assistant-app-daemon"
+      V_RECREATE="deployment/home-assistant-app-daemon"
       V_VERIFY="full"
       V_VELERO="yes"
       ;;
@@ -120,6 +127,7 @@ load_volume() {
       V_MANIFEST="deployments/base/mqtt/volumes.yaml"
       V_KUSTOMIZATION="mqtt"
       V_SCALE="deployment/mqtt"
+      V_RECREATE="deployment/mqtt"
       V_VERIFY="full"
       V_VELERO="yes"
       ;;
@@ -128,6 +136,7 @@ load_volume() {
       V_MANIFEST="deployments/base/zwavejs/volumes.yaml"
       V_KUSTOMIZATION="zwavejs"
       V_SCALE="deployment/zwavejs"
+      V_RECREATE="deployment/zwavejs"
       V_VERIFY="full"
       V_VELERO="yes"
       ;;
