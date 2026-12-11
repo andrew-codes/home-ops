@@ -87,10 +87,10 @@ That runs [`src/setup.sh`](src/setup.sh) straight out of the working tree agains
 | `ADMIN_USERNAME`  | yes                              | macOS short name of the second administrator account |
 | `ADMIN_PASSWORD`  | yes                              | that account's login password                        |
 | `ADMIN_FULL_NAME` | no, defaults to `ADMIN_USERNAME` | name shown at the login window                       |
-| `NAS_HOST`        | yes                              | hostname or IP of the NAS                            |
+| `NAS_HOST`        | yes                              | hostname or IP of TrueNAS                            |
 | `NAS_USERNAME`    | yes                              | NAS account Time Machine backs up as                 |
 | `NAS_PASSWORD`    | yes                              | that account's password                              |
-| `NAS_SHARE`       | no, defaults to `backup`         | SMB share name on the NAS                            |
+| `NAS_SHARE`       | no, defaults to `tm-mba-13`      | SMB share name on TrueNAS                            |
 
 The `NAS_*` names are **the same as [`apps/andrew-mbp`](../andrew-mbp)'s** on purpose, so one runbook covers both Macs rather than each machine needing its own. See [Time Machine](#time-machine-backups-to-the-nas).
 
@@ -214,7 +214,7 @@ Not automated, and genuinely not automatable:
 
 ## Time Machine backups to the NAS
 
-Backs up to the NAS share at `/Volume1/backup` over SMB, automatically, every hour, on battery as well as mains.
+Backs up to the Time Machine share `tm-mba-13` on TrueNAS over SMB, automatically, every hour, on battery as well as mains.
 
 This is **machine-wide, not per-account**: the destination and its keychain entry live in `/Library`, so one configuration covers both accounts' data. It is the same backup arrangement the sibling [`apps/andrew-mbp`](../andrew-mbp) uses, with the same variable names and the same behaviour - this machine is a real, in-use laptop with documents on it, and having no backup was a gap rather than a decision.
 
@@ -222,9 +222,9 @@ This is **machine-wide, not per-account**: the destination and its keychain entr
 
 ### The NAS variables
 
-The `NAS_*` variables are in the [configuration table](#configuration) above. The three required ones - `NAS_HOST`, `NAS_USERNAME` and `NAS_PASSWORD` - are validated in the same up-front pass as the `ADMIN_*` ones, and `setup.sh` never prompts and never guesses a value for them, because a wrong Time Machine destination fails silently rather than loudly. `NAS_SHARE` is the one exception: it is optional and defaults to `backup`, the share both Macs already back up to.
+The `NAS_*` variables are in the [configuration table](#configuration) above. The three required ones - `NAS_HOST`, `NAS_USERNAME` and `NAS_PASSWORD` - are validated in the same up-front pass as the `ADMIN_*` ones, and `setup.sh` never prompts and never guesses a value for them, because a wrong Time Machine destination fails silently rather than loudly. `NAS_SHARE` is the one exception: it is optional and defaults to `tm-mba-13`, a Time Machine share on TrueNAS.
 
-**Protocol and share name.** `/Volume1/backup` is read as SMB share `backup` - on a Synology, `/volume1` is the underlying volume and `backup` is the shared folder, and an SMB URL addresses the share, not the volume path. `NAS_SHARE` overrides it if that ever stops holding.
+**Protocol and share name.** The NAS is TrueNAS (the old Synology share `backup` is gone), so `NAS_HOST` must be the TrueNAS name or address (`truenas/ip` in 1Password). The destination is the SMB share `tm-mba-13` (purpose Time Machine share, dataset `tank/backups/time-machine/mba-13`). **That mapping is an inference:** TrueNAS has two Time Machine shares, `tm-mbp-14` for the captain's Mac and `tm-mba-13`, and this is the other one. Confirm it, or set `NAS_SHARE`. A machine that still has the Synology destination is reconfigured on the next run, because the host and the share no longer match.
 
 ### Idempotency, including a moved NAS
 
