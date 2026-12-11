@@ -50,6 +50,10 @@
       ansible.builtin.import_tasks: tasks/gpu-passthrough.yml
       tags: [gpu]
 
+    - name: LXC configs (drop the deprecated lxc.cgroup.devices.allow)
+      ansible.builtin.import_tasks: tasks/lxc-cgroup.yml
+      tags: [lxc-cgroup]
+
     # A misconfigured NUT client can shut this host down unexpectedly - see
     # README.md#7-nut-ups-monitoring before merging changes here.
     - name: NUT client (UPS monitoring, auto-shutdown on FSD/low battery)

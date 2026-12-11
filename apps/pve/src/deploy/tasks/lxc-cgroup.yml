@@ -1,0 +1,20 @@
+---
+# Removes the deprecated `lxc.cgroup.devices.allow` from the LXC configs, keeping the cgroup v2
+# `lxc.cgroup2.devices.allow` form. Proxmox prints "lxc.cgroup.devices.allow is deprecated, this
+# will be a hard error in the future!" when a container with the old key stops. The script
+# (files/pve-lxc-cgroup.py) only edits the config files, after backing each one up to
+# /var/backups/pve-lxc-cgroup. It never starts, stops or reconfigures a container, and every other
+# config line is left alone. A container that is already running keeps its loaded settings.
+- name: Install the LXC cgroup config fixer
+  ansible.builtin.copy:
+    src: pve-lxc-cgroup.py
+    dest: /usr/local/lib/pve-lxc-cgroup.py
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Replace deprecated lxc.cgroup.devices.allow with lxc.cgroup2.devices.allow
+  ansible.builtin.command: /usr/local/lib/pve-lxc-cgroup.py --conf-dir /etc/pve/lxc --backup-dir /var/backups/pve-lxc-cgroup
+  register: pve_lxc_cgroup
+  changed_when: pve_lxc_cgroup.stdout_lines | last == 'changed'
+  when: not ansible_check_mode

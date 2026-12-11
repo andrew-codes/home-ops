@@ -119,6 +119,18 @@ After the first run root logs in with the key only. `deploy`, `deploy-gpu` and `
 key first and fall back to the password, so they work before and after. The Proxmox web UI login
 (PAM, port 8006) is not affected. Console access still accepts the root password.
 
+### 3c. LXC cgroup keys ([`tasks/lxc-cgroup.yml`](src/deploy/tasks/lxc-cgroup.yml))
+
+Tag `lxc-cgroup`. Proxmox prints `lxc.cgroup.devices.allow is deprecated, this will be a hard error in
+the future!` when a container whose config has the cgroup v1 key stops (seen on the old `k8s-main` LXC
+20144). The task installs [`files/pve-lxc-cgroup.py`](src/deploy/files/pve-lxc-cgroup.py) and runs it over
+`/etc/pve/lxc/*.conf`. In each config, and each snapshot section of it, the script turns the deprecated line into
+`lxc.cgroup2.devices.allow` with the same value, or drops it when that section already has that line. Every
+other line (`lxc.cap.drop` and the rest) stays as it is. It copies each config it changes to
+`/var/backups/pve-lxc-cgroup/<vmid>.conf.<timestamp>` first, edits only files and never starts, stops or
+reconfigures a container. A re-run changes nothing. A running container keeps its loaded settings until its
+next restart. Under `ansible-playbook --check` the run step is skipped, so a dry run touches no config.
+
 ### 4. ISO storage ([`tasks/storage-nas-iso.yml`](src/deploy/tasks/storage-nas-iso.yml))
 
 Registers a CIFS storage `nas-iso` for the TrueNAS SMB share that holds the `isos`
