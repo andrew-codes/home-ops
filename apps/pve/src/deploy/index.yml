@@ -62,3 +62,9 @@
     - name: Network (DHCP bridge, DNS servers, /etc/hosts - risks SSH access, see README)
       ansible.builtin.import_tasks: tasks/network.yml
       tags: [network]
+
+    # After everything else: the play connects with the root password until here, and
+    # this turns password logins off. It authorizes and checks the key first.
+    - name: SSH hardening (root key authorized, password logins off)
+      ansible.builtin.import_tasks: tasks/ssh-hardening.yml
+      tags: [ssh-hardening]

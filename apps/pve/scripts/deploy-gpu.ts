@@ -4,6 +4,8 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import path from "path"
 
+import { withOperatorIdentity } from "./operator-identity"
+
 /**
  * Prepares pve-next for the RTX 5080 passthrough and nothing else: the same GPU tasks
  * `deploy` runs under the tag `gpu`, without rewriting the network, storage or backup
@@ -20,6 +22,7 @@ const run = async (
 
   const pveNextHost = await configurationApi.get("pve-next/host")
   const rootPassword = await configurationApi.get("pve-next/password")
+  const sshPublicKey = await configurationApi.get("pve-next/public-key")
 
   const playbook = path.join(
     __dirname,
@@ -28,16 +31,18 @@ const run = async (
     "deploy",
     "gpu-passthrough.yml",
   )
-  await runPlaybook(
-    playbook,
-    [pveNextHost],
-    {
-      // Password login only: stops the SSH agent offering every key first.
-      ansible_ssh_common_args:
-        "-o PreferredAuthentications=password -o PubkeyAuthentication=no",
-    },
-    undefined,
-    { ansible_password: rootPassword },
+  await withOperatorIdentity(sshPublicKey, (sshCommonArgs) =>
+    runPlaybook(
+      playbook,
+      [pveNextHost],
+      {
+        // Key first, password as the fallback: the first run has only the password,
+        // and once the playbook has run, root accepts keys only.
+        ansible_ssh_common_args: sshCommonArgs,
+      },
+      undefined,
+      { ansible_password: rootPassword },
+    ),
   )
 }
 

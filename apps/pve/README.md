@@ -22,7 +22,8 @@ and the playbooks are syntax-checked, but no task has run on a Proxmox VE host -
    [Manual steps](#manual-steps-that-cannot-be-automated).
 3. **Create the 1Password entries this automation reads** - see [Secrets](#secrets).
 4. **Install `sshpass`** on the machine that runs the deploy. Ansible needs it to log in
-   with the root password, once, to create the admin user.
+   with the root password, to create the admin user and until SSH hardening turns
+   password logins off.
 5. **Run `nx run pve:deploy`** - see [Deploying](#deploying). Not from an agent session,
    see [AGENTS.md](AGENTS.md).
    To prepare only the GPU, before or without the rest, run
@@ -51,7 +52,7 @@ exactly how. Settings that are not secret and do not change per run are in
 [`src/deploy/vars/pve-next.yml`](src/deploy/vars/pve-next.yml).
 
 The order is: version check, repositories, time zone, SSH access, ISO storage, PBS
-storage, backup job, GPU, NUT, and the network last. The GPU step also runs alone, with its
+storage, backup job, GPU, NUT, the network, and SSH hardening last. The GPU step also runs alone, with its
 own pre-check and post-reboot verification: see
 [7. NVIDIA RTX 5080 GPU passthrough](#7-nvidia-rtx-5080-gpu-passthrough).
 
@@ -98,8 +99,25 @@ The root password is used once, to create the account every later run uses:
   `authorized_keys`, once, with `lineinfile`. The play stops if the value is not a public
   key (`ssh-`, `ecdsa-` or `sk-`).
 
-Root's own login is neither enabled nor disabled here, and root's `authorized_keys` is not
-touched.
+This task file leaves root alone; root's key and the password logins are handled last, in
+[3b. SSH hardening](#3b-ssh-hardening-tasksssh-hardeningyml).
+
+### 3b. SSH hardening ([`tasks/ssh-hardening.yml`](src/deploy/tasks/ssh-hardening.yml))
+
+Runs last in the play (tag `ssh-hardening`), because the rest of the play still logs in as root
+with the password. It:
+
+- Adds the same public key (`pve-next/public-key`) to `/root/.ssh/authorized_keys`, once, and
+  stops if the key is not a public key or is not in the file when read back.
+- Writes the drop-in `/etc/ssh/sshd_config.d/00-pve-hardening.conf` with
+  `PasswordAuthentication no`, `KbdInteractiveAuthentication no`, `PubkeyAuthentication yes` and
+  `PermitRootLogin prohibit-password`. The file is checked with `sshd -t -f` before it lands, the
+  whole configuration is checked with `sshd -t`, and `sshd -T` must show the key-only settings.
+- Reloads (not restarts) `ssh`, so open sessions stay up. A re-run changes nothing.
+
+After the first run root logs in with the key only. `deploy`, `deploy-gpu` and `verify-gpu` try the
+key first and fall back to the password, so they work before and after. The Proxmox web UI login
+(PAM, port 8006) is not affected. Console access still accepts the root password.
 
 ### 4. ISO storage ([`tasks/storage-nas-iso.yml`](src/deploy/tasks/storage-nas-iso.yml))
 

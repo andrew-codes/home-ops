@@ -1,0 +1,90 @@
+---
+# Authorizes the operator's key for root, then turns SSH password logins off. It runs
+# last in the play: the rest of the play still connects as root with the password, and
+# every later run connects with the key (see scripts/deploy.ts), so nothing here may
+# cut the password login until the key is in place and the new sshd config is valid.
+# The key is the same public key tasks/ssh.yml authorizes for the admin user
+# (pve-next/public-key); its private half never reaches this play.
+- name: Check that the operator's public key looks like an SSH public key
+  ansible.builtin.assert:
+    that:
+      - ssh_public_key is defined
+      - ssh_public_key | trim is match('^(ssh-|ecdsa-|sk-)')
+    fail_msg: >-
+      ssh_public_key is empty or is not a public key. Refusing to turn off password
+      logins without a key to log in with.
+    quiet: true
+
+- name: Ensure root's ~/.ssh exists with correct permissions
+  ansible.builtin.file:
+    path: /root/.ssh
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Ensure the operator's SSH public key is authorized for root
+  ansible.builtin.lineinfile:
+    path: /root/.ssh/authorized_keys
+    line: "{{ ssh_public_key | trim }}"
+    create: yes
+    state: present
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Read back root's authorized_keys
+  ansible.builtin.slurp:
+    src: /root/.ssh/authorized_keys
+  register: pve_root_authorized_keys
+  no_log: true
+
+# The play cannot log in with the key itself (the private key is not here), so the
+# check is that the key is in the file sshd reads. This stops the play before
+# password logins go off if the key did not land.
+- name: Verify the key is in root's authorized_keys before password logins are disabled
+  ansible.builtin.assert:
+    that:
+      - (ssh_public_key | trim) in (pve_root_authorized_keys.content | b64decode).splitlines()
+    fail_msg: The operator's key is not in /root/.ssh/authorized_keys. Password logins stay on.
+    quiet: true
+
+# A drop-in, not an edit of sshd_config. The Debian sshd_config includes
+# sshd_config.d/*.conf first and sshd keeps the first value it reads for a keyword, so
+# the 00- prefix makes these win over any later setting.
+- name: Allow only key logins for SSH (root by key, no passwords)
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/00-pve-hardening.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (apps/pve, tasks/ssh-hardening.yml).
+      PubkeyAuthentication yes
+      PermitRootLogin prohibit-password
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+    # A broken sshd config stops new logins, so the file is checked before it lands.
+    validate: /usr/sbin/sshd -t -f %s
+  notify: reload sshd
+
+- name: Check the whole sshd configuration is valid
+  ansible.builtin.command: /usr/sbin/sshd -t
+  changed_when: false
+
+- name: Read the effective sshd settings
+  ansible.builtin.command: /usr/sbin/sshd -T
+  register: pve_sshd_effective
+  changed_when: false
+
+- name: Verify key login stays on and password logins are off
+  ansible.builtin.assert:
+    that:
+      - "'pubkeyauthentication yes' in pve_sshd_effective.stdout_lines"
+      - "'passwordauthentication no' in pve_sshd_effective.stdout_lines"
+      - "'kbdinteractiveauthentication no' in pve_sshd_effective.stdout_lines"
+      - >-
+        ('permitrootlogin without-password' in pve_sshd_effective.stdout_lines)
+        or ('permitrootlogin prohibit-password' in pve_sshd_effective.stdout_lines)
+    fail_msg: sshd would not apply the key-only settings; check /etc/ssh/sshd_config and sshd_config.d.
+    quiet: true
