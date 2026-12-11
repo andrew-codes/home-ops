@@ -164,7 +164,7 @@ const secretNames = [
   // so the old host's proxmox/* and pve-nas-iso/* values stay what apps still read.
   "pve-next/host",
   "pve-next/password",
-  "pve-next/public-key",
+  "proxmox-ssh-key/public",
   "pve-next-iso/share",
   "pve-next-iso/username",
   "pve-next-iso/password",
