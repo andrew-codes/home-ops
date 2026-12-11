@@ -71,6 +71,7 @@ class PvePrepareTests(unittest.TestCase):
         self.tfvars = self.root / "windows-dev.auto.tfvars.json"
         self.sysfs = FakeSysfs(self.root / "sys")
         self.sysfs.card()
+        self.sysfs.kvm()
         self.env = dict(
             os.environ,
             PATH=f"{bin_dir}:{os.environ['PATH']}",
@@ -247,6 +248,7 @@ class PvePrepareTests(unittest.TestCase):
         shutil.rmtree(self.sysfs.root)
         self.sysfs = FakeSysfs(self.root / "sys")
         self.sysfs.card(driver="nouveau")
+        self.sysfs.kvm()
         result = self.run_play()
         self.assertNotEqual(result.returncode, 0)
         output = result.stdout + result.stderr
@@ -254,6 +256,33 @@ class PvePrepareTests(unittest.TestCase):
         self.assertIn("not vfio-pci", output)
         self.assertEqual(self.writes(), [])
         self.assertFalse(self.tfvars.exists())
+
+    def test_nested_virtualization_on_amd_passes_too(self):
+        shutil.rmtree(self.sysfs.root / "module")
+        self.sysfs.kvm("kvm_amd", "1")
+        self.assertSucceeded(self.run_play())
+
+    def test_nested_virtualization_off_stops_the_play_before_any_change(self):
+        for module, value in (("kvm_intel", "N"), ("kvm_amd", "0")):
+            shutil.rmtree(self.sysfs.root / "module", ignore_errors=True)
+            self.sysfs.kvm(module, value)
+            result = self.run_play()
+            self.assertNotEqual(result.returncode, 0)
+            output = result.stdout + result.stderr
+            self.assertIn("nested virtualization off", output)
+            self.assertIn("Hyper-V and nested virtualization", output)
+            self.assertEqual(self.writes(), [])
+            self.assertFalse(self.tfvars.exists())
+
+    def test_no_kvm_module_stops_the_play(self):
+        shutil.rmtree(self.sysfs.root / "module")
+        result = self.run_play()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("nested virtualization off", result.stdout + result.stderr)
+
+    def test_the_nested_check_is_skipped_once_windows_is_installed(self):
+        shutil.rmtree(self.sysfs.root / "module")
+        self.assertSucceeded(self.run_play({"install_media": False}))
 
     def test_two_virtio_isos_stop_the_play_and_name_both(self):
         self.listing([WINDOWS_ISO, VIRTIO_ISO, "nas-iso:iso/virtio-win-0.1.285.iso"])

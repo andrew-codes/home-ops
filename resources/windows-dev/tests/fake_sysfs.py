@@ -29,6 +29,12 @@ class FakeSysfs:
             driver_dir.mkdir(exist_ok=True)
             (directory / "driver").symlink_to(driver_dir)
 
+    def kvm(self, module="kvm_intel", nested="Y"):
+        """The KVM module's nested virtualization setting, as the kernel prints it."""
+        parameters = self.root / "module" / module / "parameters"
+        parameters.mkdir(parents=True, exist_ok=True)
+        (parameters / "nested").write_text(nested + "\n")
+
     def card(self, group=14, driver="vfio-pci", gpu_group=None, audio_group=None):
         self.device("0000:01:00.0", "0x10de", "0x2c02", "0x030000", gpu_group or group, driver)
         self.device("0000:01:00.1", "0x10de", "0x22e9", "0x040300", audio_group or group, driver)

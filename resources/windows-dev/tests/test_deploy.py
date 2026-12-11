@@ -49,14 +49,41 @@ class DevtoolsTasksTests(unittest.TestCase):
             "Turn User Account Control off",
             "Install the latest NVIDIA Game Ready driver",
             "Install the NVIDIA app",
-            "Reboot once when UAC changed or Windows asks for it",
+            "Enable the Hyper-V Windows features",
+            "Reboot once when UAC or Hyper-V changed or Windows asks for it",
             "Check the NVIDIA driver, the RTX 5080, RDP and UAC",
         ]
         positions = [names.index(name) for name in wanted]
         self.assertEqual(positions, sorted(positions))
         self.assertEqual(sum("Reboot" in n for n in names), 1)
 
+    def test_hyperv_is_enabled_before_the_reboot_and_checked_last(self):
+        names = self.names()
+        self.assertEqual(names[-2:], ["Check that Hyper-V runs and can manage VMs", "Report Hyper-V"])
+
+    def test_the_single_reboot_also_fires_when_the_hyperv_features_changed(self):
+        (reboot,) = [t for t in self.tasks() if "ansible.windows.win_reboot" in t]
+        self.assertIn("hyperv_feature.changed", reboot["when"])
+
+    def test_every_hyperv_feature_is_enabled_through_its_parent(self):
+        play = self.play()
+        self.assertEqual(play["vars"]["hyperv_parent_feature"], "Microsoft-Hyper-V-All")
+        for feature in (
+            "Microsoft-Hyper-V",
+            "Microsoft-Hyper-V-Hypervisor",
+            "Microsoft-Hyper-V-Services",
+            "Microsoft-Hyper-V-Management-PowerShell",
+        ):
+            self.assertIn(feature, play["vars"]["hyperv_features"])
+
     def tasks(self):
+        return [task for play in self.plays() for task in play["tasks"]]
+
+    def play(self):
+        (play,) = self.plays()
+        return play
+
+    def plays(self):
         out = subprocess.run(
             [
                 shutil.which("ansible"),
@@ -77,8 +104,7 @@ class DevtoolsTasksTests(unittest.TestCase):
             text=True,
             env={**os.environ, "ANSIBLE_LOCALHOST_WARNING": "false"},
         ).stdout
-        plays = json.loads(out[out.index("=>") + 2 :])["msg"]
-        return [task for play in plays for task in play["tasks"]]
+        return json.loads(out[out.index("=>") + 2 :])["msg"]
 
     # Tools setup/windows.sh installs through winget (plus Volta and Go): the contract the
     # devtools task must verify, taken from the user's intent that devtools ends up installed.
@@ -191,6 +217,111 @@ class DevtoolsTasksTests(unittest.TestCase):
         output = result.stdout + result.stderr
         self.assertIn("exit code 3", output)
         self.assertIn("setup output line", output)
+
+    def run_hyperv_task(self, name, prelude, params=None):
+        """Runs a Hyper-V task script under pwsh with stand-ins for the Windows cmdlets."""
+        (task,) = [t for t in self.tasks() if t.get("name") == name]
+        script = task["ansible.windows.win_powershell"]["script"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            harness = root / "harness.ps1"
+            harness.write_text(
+                "$ErrorActionPreference = 'Stop'\n"
+                "$Ansible = [pscustomobject]@{ Changed = $false; Result = $null }\n"
+                "$script:enableCalls = @()\n"
+                f"{prelude}\n"
+                f"$sb = [scriptblock]::Create(@'\n{script}\n'@)\n"
+                "try { & $sb " + (params or "") + " } catch { Write-Output \"THROWN=$($_.Exception.Message)\" }\n"
+                "Write-Output \"CHANGED=$($Ansible.Changed)\"\n"
+                "$Ansible.Result | ForEach-Object { Write-Output \"RESULT: $_\" }\n"
+                "Write-Output \"ENABLE_CALLS=$($script:enableCalls -join '|')\"\n"
+            )
+            return subprocess.run(
+                [PWSH, "-NoProfile", "-NonInteractive", "-File", str(harness)],
+                capture_output=True,
+                text=True,
+            ).stdout
+
+    ENABLE = "Enable the Hyper-V Windows features"
+    FEATURES = "@('Microsoft-Hyper-V','Microsoft-Hyper-V-Hypervisor','Microsoft-Hyper-V-Services')"
+
+    def enable(self, states, enable_body="$null"):
+        prelude = (
+            f"$states = @{{ {states} }}\n"
+            "function Get-WindowsOptionalFeature { param([switch]$Online, $FeatureName) [pscustomobject]@{ State = $states[$FeatureName] } }\n"
+            "function Enable-WindowsOptionalFeature { param([switch]$Online, $FeatureName, [switch]$All, [switch]$NoRestart)\n"
+            "  $script:enableCalls += \"$FeatureName all=$All norestart=$NoRestart\"\n"
+            f"  {enable_body} }}\n"
+        )
+        return self.run_hyperv_task(self.ENABLE, prelude, f"'Microsoft-Hyper-V-All' {self.FEATURES}")
+
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_hyperv_enable_installs_the_parent_without_restarting_when_a_feature_is_off(self):
+        out = self.enable("'Microsoft-Hyper-V'='Enabled'; 'Microsoft-Hyper-V-Hypervisor'='Disabled'; 'Microsoft-Hyper-V-Services'='Disabled'")
+        self.assertIn("CHANGED=True", out)
+        self.assertIn("ENABLE_CALLS=Microsoft-Hyper-V-All all=True norestart=True", out)
+        self.assertIn("Microsoft-Hyper-V-Hypervisor, Microsoft-Hyper-V-Services", out)
+
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_hyperv_enable_changes_nothing_when_every_feature_is_on(self):
+        out = self.enable("'Microsoft-Hyper-V'='Enabled'; 'Microsoft-Hyper-V-Hypervisor'='Enabled'; 'Microsoft-Hyper-V-Services'='Enabled'")
+        self.assertIn("CHANGED=False", out)
+        self.assertIn("ENABLE_CALLS=\n", out)
+
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_hyperv_enable_failure_points_at_nested_virtualization_in_the_readme(self):
+        out = self.enable(
+            "'Microsoft-Hyper-V'='Disabled'; 'Microsoft-Hyper-V-Hypervisor'='Disabled'; 'Microsoft-Hyper-V-Services'='Disabled'",
+            "throw 'The processor does not support virtualization.'",
+        )
+        self.assertIn("THROWN=Windows could not enable", out)
+        self.assertIn("The processor does not support virtualization.", out)
+        self.assertIn("Hyper-V and nested virtualization", out)
+        self.assertIn("CHANGED=False", out)
+
+    CHECK = "Check that Hyper-V runs and can manage VMs"
+
+    def check(self, hypervisor=True, vmms="Running", commands=("Get-VM", "New-VM"), get_vm="$null"):
+        service = (
+            "function Get-Service { param($Name, $ErrorAction) "
+            + (f"[pscustomobject]@{{ Status = '{vmms}' }}" if vmms else "$null")
+            + " }\n"
+        )
+        defined = "".join(f"function {c} {{ {get_vm if c == 'Get-VM' else '$null'} }}\n" for c in commands)
+        prelude = (
+            f"function Get-CimInstance {{ param($ClassName) [pscustomobject]@{{ HypervisorPresent = ${str(hypervisor).lower()} }} }}\n"
+            + service
+            + defined
+        )
+        return self.run_hyperv_task(self.CHECK, prelude)
+
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_hyperv_check_passes_when_the_hypervisor_runs_vmms_is_up_and_the_module_works(self):
+        out = self.check()
+        self.assertNotIn("THROWN=", out)
+        self.assertIn("RESULT: The hypervisor is running", out)
+        self.assertIn("RESULT: vmms is Running", out)
+        self.assertIn("CHANGED=False", out)
+
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_hyperv_check_names_nested_virtualization_and_the_readme_when_the_hypervisor_is_not_running(self):
+        out = self.check(hypervisor=False, vmms="Stopped")
+        self.assertIn("THROWN=Hyper-V is not running here", out)
+        self.assertIn("no running hypervisor", out)
+        self.assertIn("vmms) is Stopped", out)
+        self.assertIn("nested virtualization", out)
+        self.assertIn("resources/windows-dev/README.md", out)
+
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_hyperv_check_fails_when_the_features_or_the_module_are_missing(self):
+        out = self.check(vmms=None, commands=("Get-VM",))
+        self.assertIn("vmms) is not installed", out)
+        self.assertIn("New-VM is not available", out)
+
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_hyperv_check_fails_when_get_vm_fails(self):
+        out = self.check(get_vm="throw 'access denied'")
+        self.assertIn("Get-VM failed: access denied", out)
 
     def test_rdp_requires_network_level_authentication(self):
         regedit = "ansible.windows.win_regedit"
