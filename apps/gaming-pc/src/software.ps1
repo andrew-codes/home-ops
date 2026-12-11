@@ -518,7 +518,7 @@ function Install-MoonDeckBuddy {
 # against the SHA256SUMS the same release publishes. Bump it deliberately.
 # Rubylight also updates itself from its console, so an installed version at or
 # above the pin is left alone (its installer refuses downgrades anyway).
-$script:RubylightVersion = '7.0.2'
+$script:RubylightVersion = '7.8.5'
 $script:RubylightReleaseUrl = "https://github.com/RamazanKara/Rubylight/releases/download/v$($script:RubylightVersion)"
 
 # The installer registers itself under this HKLM uninstall key. The product was
