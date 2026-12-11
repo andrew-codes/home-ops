@@ -18,6 +18,12 @@ jest.mock("@ha/configuration-1password", () => {
     "tailscale-operator-oauth/client-secret",
     "cloudflare-dns/api-token",
     "truenas/csi-api-key",
+    "velero/bucket",
+    "velero/s3-url",
+    "velero/region",
+    "velero/key-id",
+    "velero/application-key",
+    "velero-repo-credentials/repository-password",
   ]
   return {
     sealedOnePasswordConfiguration: {
@@ -28,11 +34,16 @@ jest.mock("@ha/configuration-1password", () => {
   }
 })
 
-const writeTruenasCsiKustomization = (tree: Tree, env: string) =>
+const writeTruenasCsiKustomization = (tree: Tree, env: string) => {
   tree.write(
     `infrastructure/${env}/truenas-csi/kustomization.yaml`,
     "resources:\n  - ../../base/truenas-csi\n",
   )
+  tree.write(
+    `infrastructure/${env}/velero/kustomization.yaml`,
+    "resources:\n  - ../../base/velero\n",
+  )
+}
 
 // Secrets sealed for another namespace are appended to the Kustomization that
 // creates it, which must already exist.
@@ -237,6 +248,50 @@ resources:
     )
     expect(
       tree.exists(`infrastructure/${env}/secrets/truenas-sealed.yaml`),
+    ).toBe(false)
+  })
+
+  test("seals the Velero credentials, bucket settings and repository password into the velero namespace.", async () => {
+    const env = "production"
+    const tree = createTreeWithEmptyWorkspace()
+    writeIssuersKustomization(tree, env)
+    tree.write(
+      `infrastructure/${env}/tailscale-operator/kustomization.yaml`,
+      "resources:\n  - ../../base/tailscale-operator\n",
+    )
+    await secretsSealGenerator(tree, { env })
+
+    expect(consoleError).not.toHaveBeenCalled()
+    const sealed = tree
+      .read(`infrastructure/${env}/velero/velero-sealed.yaml`)
+      ?.toString()
+    expect(sealed).toMatch(/^kind: SealedSecret$/m)
+    expect(sealed).toMatch(/^ {2}name: velero$/m)
+    expect(sealed?.match(/^ {2,6}namespace: velero$/gm)).toHaveLength(2)
+    for (const key of [
+      "bucket",
+      "s3-url",
+      "region",
+      "key-id",
+      "application-key",
+      "cloud",
+    ]) {
+      expect(sealed).toMatch(new RegExp(`^ {4}${key}: `, "m"))
+    }
+
+    const repo = tree
+      .read(`infrastructure/${env}/velero/velero-repo-credentials-sealed.yaml`)
+      ?.toString()
+    expect(repo).toMatch(/^ {2}name: velero-repo-credentials$/m)
+    expect(repo).toMatch(/^ {4}repository-password: /m)
+
+    const kustomization = tree
+      .read(`infrastructure/${env}/velero/kustomization.yaml`)
+      ?.toString()
+    expect(kustomization).toContain("  - velero-sealed.yaml")
+    expect(kustomization).toContain("  - velero-repo-credentials-sealed.yaml")
+    expect(
+      tree.exists(`infrastructure/${env}/secrets/velero-sealed.yaml`),
     ).toBe(false)
   })
 })

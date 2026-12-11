@@ -104,6 +104,19 @@ const sealedSecretNames = [
   // The owner token for the couch-colors vote collector's /results endpoint
   // (deployments/production/couch-colors). Sealed into the default namespace.
   "couch-colors-results/token",
+  // Offsite backup of the block volumes to Backblaze B2 (infrastructure/base/velero).
+  // The velero item holds the bucket, its S3 endpoint and region, and a B2
+  // application key scoped to that bucket. The seal generator builds the
+  // credentials file `cloud` from key-id and application-key. The repository
+  // password encrypts the kopia repository in the bucket: losing it makes the
+  // backups unreadable. Sealed into the velero namespace, see
+  // tools/nx-secrets-generators/src/generators/secrets-seal.ts.
+  "velero/bucket",
+  "velero/s3-url",
+  "velero/region",
+  "velero/key-id",
+  "velero/application-key",
+  "velero-repo-credentials/repository-password",
 ] as const
 
 const secretNames = [
@@ -211,6 +224,19 @@ const secretNames = [
   // The owner token for the couch-colors vote collector's /results endpoint
   // (deployments/production/couch-colors). Sealed into the default namespace.
   "couch-colors-results/token",
+  // Offsite backup of the block volumes to Backblaze B2 (infrastructure/base/velero).
+  // The velero item holds the bucket, its S3 endpoint and region, and a B2
+  // application key scoped to that bucket. The seal generator builds the
+  // credentials file `cloud` from key-id and application-key. The repository
+  // password encrypts the kopia repository in the bucket: losing it makes the
+  // backups unreadable. Sealed into the velero namespace, see
+  // tools/nx-secrets-generators/src/generators/secrets-seal.ts.
+  "velero/bucket",
+  "velero/s3-url",
+  "velero/region",
+  "velero/key-id",
+  "velero/application-key",
+  "velero-repo-credentials/repository-password",
 ] as const
 
 const onePasswordConfiguration = createOnePasswordConfigurationApi(secretNames)

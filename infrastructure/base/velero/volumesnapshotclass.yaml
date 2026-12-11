@@ -1,0 +1,17 @@
+# The class Velero uses for CSI snapshots. Velero picks the class for a driver by
+# the label below, so only one class per driver may carry it.
+#
+# It is separate from `truenas-snapshotclass` (made by the truenas-csi chart,
+# deletionPolicy Retain) on purpose. With the data mover Velero snapshots a PVC,
+# uploads the snapshot to the bucket and then deletes the VolumeSnapshot. Under
+# Retain every one of those ZFS snapshots would stay on fast/k8s forever. Under
+# Delete the snapshot goes away once the upload is done. The offsite copy is the
+# bucket, so nothing is lost by deleting the temporary snapshot.
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: truenas-velero
+  labels:
+    velero.io/csi-volumesnapshot-class: "true"
+driver: csi.truenas.io
+deletionPolicy: Delete
