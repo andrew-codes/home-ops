@@ -146,6 +146,18 @@ tests:
               description: "Interface enp1s0 on the NAS has had no carrier for 5 minutes, after being up in the last 7 days. Check the cable, the switch port and the NIC."
               dashboard_url: https://grafana.smith-simms.family/dashboards?query=TrueNAS
 
+  # A USB NIC (enx<mac>, a new random name every boot, never carries traffic)
+  # loses its carrier without a cable to check: no alert.
+  - name: usb nic link down does not alert
+    interval: 1m
+    input_series:
+      - series: '{__name__="truenas.nas.net_carrier.enx6a7793c18774.up"}'
+        values: "1x20 0x40"
+    alert_rule_test:
+      - eval_time: 55m
+        alertname: TrueNASNetworkLinkDown
+        exp_alerts: []
+
   # Disk temperatures lag 15 to 20 minutes, with the odd 10 minute hole on top.
   # The newest sample is 25 to 40 minutes old here (the series ends at minute
   # 30, a sample every 5 minutes) and the collector is still working: the
