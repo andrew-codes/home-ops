@@ -36,7 +36,7 @@
 # Never run this with `set -x` or `bash -x`; it refuses to, since a trace would
 # print the values.
 #
-# Docs: https://docs.home.smith-simms.family/wiki/spaces/HA/pages/266436609
+# Docs: https://smithsimms.atlassian.net/wiki/spaces/HA/pages/266436609
 
 set -euo pipefail
 

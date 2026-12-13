@@ -3,7 +3,7 @@
 // JOB 1: inventory what reflection exposes to guests.
 // JOB 2: prove guests can reach ONLY the Apple TV.
 // Read-only: observes/probes, changes nothing. Requires: nmap (brew install nmap), dns-sd.
-// Source: https://docs.home.smith-simms.family/wiki/spaces/GRR/pages/200376321/Guest+Device+Streaming
+// Source: https://smithsimms.atlassian.net/wiki/spaces/GRR/pages/200376321/Guest+Device+Streaming
 //
 // Required env vars:
 //   GUEST_SUBNET   e.g. 192.168.30.0/24

@@ -3,7 +3,7 @@ Cloud ID: cca19622-1a7b-4310-bcfb-3f1d51db0dfd
 # Documentation
 
 Documentation lives in the Confluence space `HA` ("Home Ops"), published at
-https://docs.home.smith-simms.family/wiki/spaces/HA/overview
+https://smithsimms.atlassian.net/wiki/spaces/HA/overview
 (canonical: https://smithsimms.atlassian.net/wiki/spaces/HA).
 
 - Search that space for relevant documentation before starting work.

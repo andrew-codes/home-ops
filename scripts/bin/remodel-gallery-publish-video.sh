@@ -52,7 +52,7 @@
 # Large files go up over Stream's resumable (tus) upload in 50 MiB chunks. If a
 # chunk fails the script asks Stream where it stands and carries on from there.
 #
-# Docs: https://docs.home.smith-simms.family/wiki/spaces/HA/pages/266436609
+# Docs: https://smithsimms.atlassian.net/wiki/spaces/HA/pages/266436609
 
 set -euo pipefail
 

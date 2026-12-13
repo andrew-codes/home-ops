@@ -1,7 +1,7 @@
 # Managed by resources/pbs (scripts/deploy.yml). Edits are overwritten.
 [Unit]
 Description=Retry a failed Proxmox Backup Server garbage collection
-Documentation=https://docs.home.smith-simms.family/wiki/spaces/HA/overview
+Documentation=https://smithsimms.atlassian.net/wiki/spaces/HA/overview
 After=proxmox-backup.service
 
 [Service]
