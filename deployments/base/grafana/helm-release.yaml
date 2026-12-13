@@ -81,6 +81,49 @@ spec:
     deploymentStrategy:
       type: Recreate
 
+    # Settings that quiet log lines Grafana cannot act on here.
+    grafana.ini:
+      # The usage report goes to stats.grafana.org, which Pi-hole blocks, so every
+      # send fails with a warning. Nothing here reads the report.
+      analytics:
+        reporting_enabled: false
+      # Browsers dropped X-XSS-Protection. Grafana warns about the setting at every
+      # start, and the Content-Security-Policy header it also sends does the job.
+      security:
+        x_xss_protection: false
+      log:
+        # Grafana 13.3 logs "source listed zero manifests" at warn every few
+        # seconds, because the in-process search manifest watcher has no manifests
+        # to list on a single-tenant install. Newer Grafana logs it at debug.
+        # Failures of the watcher are still logged at error.
+        filters: search-manifest-watcher:error
+
+    # Runs after the chart's download-dashboards init container, on the same
+    # volume. The downloaded dashboards land in the persistent volume, so a
+    # dashboard removed from dashboards.default above would stay there and keep
+    # loading beside its replacement (the pods view did, as a duplicate uid).
+    # Delete any downloaded file this start did not rewrite. Also fix the mode of
+    # grafana.db, which the NFS copy left at 0777 and Grafana warns about.
+    extraInitContainers:
+      - name: prune-stale-dashboards
+        image: docker.io/curlimages/curl:8.23.0
+        command: ["/bin/sh", "-c"]
+        args:
+          - |
+            set -eu
+            find /var/lib/grafana/dashboards/default -type f -mmin +10 -print -delete
+            if [ -f /var/lib/grafana/grafana.db ]; then chmod 0640 /var/lib/grafana/grafana.db; fi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+          readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+          - name: storage
+            mountPath: /var/lib/grafana
+
     plugins:
       - victoriametrics-logs-datasource@0.34.0
 
