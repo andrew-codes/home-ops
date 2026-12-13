@@ -56,4 +56,4 @@ Keep the exclusion. JSON cannot carry a comment, which is why the reasoning is r
 
 ## Documentation
 
-Full project documentation lives on the [Home Ops docs site](https://docs.home.smith-simms.family/wiki/spaces/HA/overview).
+Full project documentation lives on the [Home Ops docs site](https://smithsimms.atlassian.net/wiki/spaces/HA/overview).

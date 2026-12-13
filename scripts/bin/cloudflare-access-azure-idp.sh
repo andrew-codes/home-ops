@@ -23,7 +23,7 @@
 #
 # Nothing is ever deleted. Old secrets are listed with their expiry so they can
 # be removed by hand once login works. Runbook:
-# https://docs.home.smith-simms.family/wiki/spaces/HA/pages/261816321
+# https://smithsimms.atlassian.net/wiki/spaces/HA/pages/261816321
 #
 # Usage:
 #   CLOUDFLARE_API_TOKEN=... scripts/bin/cloudflare-access-azure-idp.sh [options]

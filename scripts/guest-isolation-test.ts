@@ -1,6 +1,6 @@
 #!/usr/bin/env -S yarn exec tsx
 // Run FROM A LAPTOP ON THE GUEST NETWORK (macOS). Read-only. Requires nmap.
-// Source: https://docs.home.smith-simms.family/wiki/spaces/GRR/pages/200376321/Guest+Device+Streaming
+// Source: https://smithsimms.atlassian.net/wiki/spaces/GRR/pages/200376321/Guest+Device+Streaming
 //
 // Required env vars:
 //   GUEST_SUBNET       e.g. 192.168.30.0/24
