@@ -136,18 +136,21 @@ spec:
             dashboard_url: https://grafana.smith-simms.family/dashboards?query=TrueNAS
     - name: truenas-network
       rules:
-        # Physical interfaces only (names starting en or eth). VM taps (macvtap),
-        # bridges and the like are left out. An interface that was never up in
-        # the last 7 days, such as an unused port, is not alerted on.
+        # Physical interfaces only (names starting enp, eno, ens or eth). VM taps
+        # (macvtap), bridges and the like are left out. So is enx<mac>: that is the
+        # name of a USB NIC. The one on the NAS gets a new random MAC (and so a new
+        # name) every boot, has never carried a packet, and its carrier comes and
+        # goes with no cable to check. An interface that was never up in the last 7
+        # days, such as an unused port, is not alerted on.
         - alert: TrueNASNetworkLinkDown
           expr: >-
             (
               label_replace(
-                last_over_time({__name__=~"truenas[.]nas[.]net_carrier[.](en|eth)[a-z0-9]+[.]up"}[5m]),
+                last_over_time({__name__=~"truenas[.]nas[.]net_carrier[.](enp|eno|ens|eth)[a-z0-9]+[.]up"}[5m]),
                 "iface", "$1", "__name__", "truenas[.]nas[.]net_carrier[.](.+)[.]up") == 0
             and on(iface)
               label_replace(
-                max_over_time({__name__=~"truenas[.]nas[.]net_carrier[.](en|eth)[a-z0-9]+[.]up"}[7d]),
+                max_over_time({__name__=~"truenas[.]nas[.]net_carrier[.](enp|eno|ens|eth)[a-z0-9]+[.]up"}[7d]),
                 "iface", "$1", "__name__", "truenas[.]nas[.]net_carrier[.](.+)[.]up") == 1
             )
           for: 5m
