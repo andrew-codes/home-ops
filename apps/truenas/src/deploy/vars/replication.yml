@@ -9,22 +9,36 @@ truenas_nfs_protocols_required:
   - NFSV4
 
 # One entry per replication from a Kubernetes volume dataset to its replica on
-# the second pool. The snapshots come from the CSI driver, not from a
-# snapshot task here: each StorageClass takes a daily 02:00 snapshot of every
-# volume with the naming schema below (see infrastructure/base/truenas-csi),
-# so a task of ours on the parent would only collide with it. The replication
-# is recursive, runs after those snapshots, and copies only snapshots that match
-# naming_schema. An existing task with the same source, target and naming
-# schema is adopted as it is, whatever its name.
+# the second pool. The snapshots of the volumes come from the CSI driver, not
+# from a snapshot task here: each StorageClass takes a daily 02:00 snapshot of
+# every volume with the naming schema below (see infrastructure/base/truenas-csi).
+# The driver never snapshots the parent, and a recursive replication refuses to
+# run when the source dataset itself has no matching snapshot ("does not have
+# any matching snapshots to replicate"), so tasks/replication.yml also keeps a
+# non-recursive snapshot task on each source (truenas_replication_snapshot).
+# The replication is recursive, runs after those snapshots, and copies only
+# snapshots that match naming_schema. An existing task with the same source,
+# target and naming schema is adopted, and only its dataset properties and
+# encryption settings are corrected.
+#
+# properties is "Include Dataset Properties". It must be false for a source that
+# is encrypted: zettarepl refuses "Re-encrypting already encrypted source
+# dataset while preserving its properties" when a task both sends properties
+# and sets an encryption for the target, and the replicas must inherit the
+# encryption of tank/replicas. fast/k8s is encrypted (its zvols are the iSCSI
+# volumes), fast/nfs is not and keeps its properties, which matters for the
+# NFSv4 ACLs of fast/nfs/home-assistant-config.
 truenas_replications:
   - source: fast/k8s
     target: tank/replicas/fast-k8s
+    properties: false
   - source: fast/nfs
     target: tank/replicas/fast-nfs
 
 truenas_replication_defaults:
   # Same pattern the CSI StorageClasses use for their snapshots.
   naming_schema: "auto-%Y-%m-%d_%H-%M"
+  properties: true
   # 03:00, after the 02:00 snapshots and before the 04:00 cloud sync uploads.
   schedule:
     minute: "0"
@@ -36,3 +50,20 @@ truenas_replication_defaults:
   # first choice, open for review; CUSTOM with lifetime_value and lifetime_unit
   # would keep the replica longer than the source.
   retention_policy: SOURCE
+
+# The snapshot task kept on each replication source itself (not recursive: the
+# driver's per-volume tasks already snapshot the children, and a recursive task
+# would take the same snapshot name a second time). allow_empty is required:
+# the parents hold no data of their own, so without it no snapshot is ever taken
+# and the replication fails. 02:00 matches the driver's tasks, before the 03:00
+# replication.
+truenas_replication_snapshot:
+  naming_schema: "{{ truenas_replication_defaults.naming_schema }}"
+  lifetime_value: 2
+  lifetime_unit: WEEK
+  schedule:
+    minute: "0"
+    hour: "2"
+    dom: "*"
+    month: "*"
+    dow: "*"
