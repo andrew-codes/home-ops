@@ -102,17 +102,19 @@ spec:
     # volume. The downloaded dashboards land in the persistent volume, so a
     # dashboard removed from dashboards.default above would stay there and keep
     # loading beside its replacement (the pods view did, as a duplicate uid).
-    # Delete any downloaded file this start did not rewrite. Also fix the mode of
-    # grafana.db, which the NFS copy left at 0777 and Grafana warns about.
+    # Delete any downloaded file this start did not rewrite. This is housekeeping,
+    # so it must never keep Grafana from starting: a failure is logged and ignored.
+    # It only deletes files and does not touch grafana.db: the pod runs as uid 472
+    # and is not the owner of grafana.db, so chmod on it fails with "Operation not
+    # permitted", which crash-looped the pod before.
     extraInitContainers:
       - name: prune-stale-dashboards
         image: docker.io/curlimages/curl:8.23.0
         command: ["/bin/sh", "-c"]
         args:
           - |
-            set -eu
-            find /var/lib/grafana/dashboards/default -type f -mmin +10 -print -delete
-            if [ -f /var/lib/grafana/grafana.db ]; then chmod 0640 /var/lib/grafana/grafana.db; fi
+            find /var/lib/grafana/dashboards/default -type f -mmin +10 -print -delete \
+              || echo "could not prune stale dashboards, continuing"
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
