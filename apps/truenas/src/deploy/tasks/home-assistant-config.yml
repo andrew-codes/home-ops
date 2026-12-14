@@ -232,7 +232,7 @@
 - name: Work out what each account can do at the root
   ansible.builtin.include_tasks: home-assistant-config-access.yml
   vars:
-    hac_acl: "{{ (truenas_hac_acl_query.stdout | default('{\"acl\": []}') | from_json).acl }}"
+    hac_acl: '{{ (truenas_hac_acl_query.stdout | default(''{"acl": []}'') | from_json).acl }}'
     hac_require_inherit: true
 
 - name: Remember the root access
