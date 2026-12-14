@@ -1,0 +1,40 @@
+---
+# Guest setup of the firstmate VM, over SSH as the admin user cloud-init created,
+# with the operator's key. Transport settings (user, ssh, key) come from
+# scripts/guest.ts, so this stays connection agnostic. The admin password arrives
+# in admin_password from a private file. It never touches the Proxmox host. Every
+# task is safe to re-run.
+- name: Set up the firstmate guest
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: true
+
+  vars_files:
+    - vars/main.yml
+
+  tasks:
+    - name: Base packages and time zone
+      ansible.builtin.import_tasks: tasks/base.yml
+
+    - name: QEMU guest agent
+      ansible.builtin.import_tasks: tasks/guest-agent.yml
+
+    - name: Admin user, key and password
+      ansible.builtin.import_tasks: tasks/admin-user.yml
+
+    - name: Desktop and remote access
+      ansible.builtin.import_tasks: tasks/desktop.yml
+
+    - name: Infinitary
+      ansible.builtin.import_tasks: tasks/infinitary.yml
+
+    - name: devtools personal profile
+      ansible.builtin.import_tasks: tasks/devtools.yml
+
+  handlers:
+    - name: Restart xrdp
+      ansible.builtin.systemd:
+        name: xrdp
+        state: restarted

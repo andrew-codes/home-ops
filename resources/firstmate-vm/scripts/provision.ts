@@ -1,0 +1,96 @@
+import { runPlaybook } from "@ha/ansible"
+import type { ConfigurationApi } from "@ha/configuration-api"
+import type { Configuration } from "@ha/configuration-workspace"
+import { logger } from "@ha/logger"
+import * as terraform from "@ha/terraform"
+import path from "path"
+import { destructiveAddresses, logPlan } from "./plan-summary"
+import { loadProvisionSettings, terraformVars } from "./settings"
+import { assertOwnState } from "./state"
+import {
+  balloonMiB,
+  diskGiB,
+  diskStorage,
+  hostReserveMiB,
+  memoryMiB,
+  nodeName,
+  poolReserveGiB,
+  snippetName,
+  snippetStorage,
+  vmId,
+  vmName,
+} from "./vm"
+
+const provisionDir = path.join(__dirname, "..", "src", "provision")
+const terraformDataDir = path.join(__dirname, "..", ".terraform")
+
+/**
+ * Creates the firstmate VM, in this order:
+ *
+ *  1. pve-prepare.yml on pve-next: refuses to go on unless the running guests
+ *     plus this VM fit in the host's memory, the thin pool has room, the guest
+ *     id is free (or already this VM) and the Ubuntu template exists; then
+ *     writes the cloud-init snippet. The template is only read, and no other
+ *     guest is touched.
+ *  2. Terraform: plan (printed; refused if it deletes anything), then apply
+ *     of that saved plan. It defines this one VM, and
+ *     `assertOwnState` refuses a state that tracks anything else.
+ *  3. provision.yml: waits for the guest agent and for SSH.
+ *
+ * The admin password is not read here, so it cannot reach Terraform, its state
+ * or the snippet. `nx run firstmate-vm:deploy` sets it. The Proxmox API
+ * password reaches Terraform as a TF_VAR variable, as for resources/k8s.
+ */
+const run = async (
+  configurationApi: ConfigurationApi<Configuration>,
+): Promise<void> => {
+  await assertOwnState(provisionDir)
+  const settings = await loadProvisionSettings(configurationApi)
+
+  await runPlaybook(
+    path.join(provisionDir, "pve-prepare.yml"),
+    [settings.pveHost],
+    {
+      pve_node: nodeName,
+      vm_id: vmId,
+      vm_name: vmName,
+      template_id: settings.templateId,
+      snippet_storage: snippetStorage,
+      snippet_name: snippetName,
+      disk_storage: diskStorage,
+      memory_mib: memoryMiB,
+      balloon_mib: balloonMiB,
+      disk_gib: diskGiB,
+      host_reserve_mib: hostReserveMiB,
+      pool_reserve_gib: poolReserveGiB,
+      admin_username: settings.adminUsername,
+      ssh_public_keys: [settings.sshPublicKey],
+    },
+  )
+
+  const vars = terraformVars(settings)
+  const result = await terraform.plan(vars, provisionDir, terraformDataDir)
+  logPlan(result)
+  const destructive = destructiveAddresses(result)
+  if (destructive.length > 0) {
+    throw new Error(
+      `The plan would delete or replace ${destructive.join(", ")}. Nothing was applied. Remove prevent_destroy by hand only if you mean to rebuild.`,
+    )
+  }
+  await terraform.applyPlan(vars, provisionDir, terraformDataDir)
+
+  await runPlaybook(
+    path.join(provisionDir, "provision.yml"),
+    [settings.pveHost],
+    {
+      vm_id: vmId,
+      guest_ip: settings.ip,
+    },
+  )
+
+  logger.info(
+    "firstmate is created and answering on SSH. Next: `nx run firstmate-vm:deploy`, then `nx run firstmate-vm:verify`.",
+  )
+}
+
+export default run

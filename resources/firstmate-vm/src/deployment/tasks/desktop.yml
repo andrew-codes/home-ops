@@ -1,0 +1,110 @@
+---
+# XFCE on X11 (LightDM gives the Proxmox console a login on a real seat) and
+# xrdp, listening on the loopback address only. Nothing here opens a port to the
+# network beyond SSH.
+- name: Install the desktop and xrdp
+  ansible.builtin.apt:
+    install_recommends: false
+    name:
+      - adwaita-icon-theme
+      - dbus-x11
+      - fonts-dejavu-core
+      - lightdm
+      - lightdm-gtk-greeter
+      - libpam-gnome-keyring
+      - policykit-1-gnome
+      - thunar
+      - x11-xserver-utils
+      - xfce4
+      - xfce4-terminal
+      - xorgxrdp
+      - xrdp
+      - xserver-xorg-core
+      - xserver-xorg-input-libinput
+      - xserver-xorg-legacy
+
+- name: Boot to the graphical target
+  ansible.builtin.command: systemctl set-default graphical.target
+  register: set_default_target
+  changed_when: "'Created symlink' in set_default_target.stdout or 'Created symlink' in set_default_target.stderr"
+
+- name: Let xrdp's Xorg start for a non-console session
+  ansible.builtin.copy:
+    content: |
+      allowed_users=anybody
+      needs_root_rights=auto
+    dest: /etc/X11/Xwrapper.config
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Make xrdp listen on the loopback address only
+  ansible.builtin.lineinfile:
+    path: /etc/xrdp/xrdp.ini
+    regexp: '^port=(\d+|tcp://\S*)$'
+    line: "port=tcp://{{ xrdp_address }}:{{ xrdp_port }}"
+  notify: Restart xrdp
+
+- name: Require TLS for RDP
+  ansible.builtin.lineinfile:
+    path: /etc/xrdp/xrdp.ini
+    regexp: "^security_layer="
+    line: security_layer=tls
+  notify: Restart xrdp
+
+- name: Let xrdp read its TLS key
+  ansible.builtin.user:
+    name: xrdp
+    groups: ssl-cert
+    append: true
+  notify: Restart xrdp
+
+- name: Start XFCE for the admin user's RDP sessions
+  ansible.builtin.copy:
+    content: |
+      xfce4-session
+    dest: "{{ admin_home }}/.xsession"
+    owner: "{{ admin_username }}"
+    group: "{{ admin_username }}"
+    mode: "0644"
+
+- name: Stop xrdp sessions asking for a password to create a colour profile
+  ansible.builtin.copy:
+    content: |
+      polkit.addRule(function(action, subject) {
+        if ((action.id == "org.freedesktop.color-manager.create-device" ||
+             action.id == "org.freedesktop.color-manager.create-profile" ||
+             action.id == "org.freedesktop.color-manager.delete-device" ||
+             action.id == "org.freedesktop.color-manager.delete-profile" ||
+             action.id == "org.freedesktop.color-manager.modify-device" ||
+             action.id == "org.freedesktop.color-manager.modify-profile") &&
+            subject.isInGroup("{{ admin_username }}")) {
+          return polkit.Result.YES;
+        }
+      });
+    dest: /etc/polkit-1/rules.d/45-allow-colord.rules
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Run a polkit authentication agent in XFCE sessions
+  ansible.builtin.copy:
+    content: |
+      [Desktop Entry]
+      Type=Application
+      Name=PolicyKit Authentication Agent
+      Exec=/usr/lib/policykit-1-gnome/polkit-gnome-authentication-agent-1
+      OnlyShowIn=XFCE;
+    dest: /etc/xdg/autostart/polkit-gnome-authentication-agent-1-xfce.desktop
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Enable LightDM and xrdp
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: started
+    enabled: true
+  loop:
+    - lightdm
+    - xrdp

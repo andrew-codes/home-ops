@@ -1,0 +1,162 @@
+---
+# Gets pve-next ready for Terraform to create the firstmate VM. It checks first
+# and stops with the numbers when the VM would not fit, then writes the
+# cloud-init snippet the VM boots with. It logs in as the admin user that
+# `nx run pve:deploy` created (same as resources/k8s and resources/windows-dev),
+# and never starts, stops, resizes or reboots anything. It only reads the
+# Ubuntu template and every other guest.
+#
+# Checks (any failure stops the run before Terraform):
+#   1. the guest id is free, or is already a VM named vm_name (a re-run);
+#   2. the Ubuntu 24.04 template exists and is a template (it is built by
+#      resources/k8s's pve-prepare, which this play does not repeat);
+#   3. memory: the configured maximum of every running guest except this one,
+#      plus this VM's maximum, plus host_reserve_mib, fits in the host's RAM.
+#      Read live, so it holds before and after k8s-main and windows-dev are
+#      resized. Guests fill their memory with page cache, so the configured
+#      maximum is what each one will take;
+#   4. the thin pool has at least pool_reserve_gib free.
+- name: Prepare pve-next for the firstmate VM
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+
+  vars:
+    pve_node: pve-next
+    vm_id: "30100"
+    vm_name: firstmate
+    snippet_storage: local
+    snippet_name: "{{ vm_name }}-user.yaml"
+    disk_storage: local-lvm
+    memory_mib: 53248
+    balloon_mib: 24576
+    disk_gib: 500
+    host_reserve_mib: 8192
+    pool_reserve_gib: 150
+    # Proxmox keeps snippets in <storage path>/snippets and does not create the
+    # directory when it enables the content type, so the play reads the path
+    # from the storage and creates the directory itself.
+    snippet_dir: "{{ (snippet_storage_config.stdout | from_json)['path'] | default('/var/lib/vz') }}/snippets"
+    # Overridable so the tests can run the play as an unprivileged user.
+    snippet_owner: root
+    snippet_group: root
+
+  tasks:
+    - name: Require the values the play cannot guess
+      ansible.builtin.assert:
+        that:
+          - template_id is defined
+          - template_id | string | length > 0
+          - admin_username is defined
+          - admin_username | length > 0
+          - ssh_public_keys is defined
+          - ssh_public_keys | length > 0
+        fail_msg: template_id, admin_username and ssh_public_keys are required (nx run firstmate-vm:provision passes them).
+        quiet: true
+
+    - name: Look for a guest with the VM's id
+      ansible.builtin.command: qm config {{ vm_id }}
+      register: vm_config
+      failed_when: false
+      changed_when: false
+
+    - name: Refuse a guest id that belongs to something else
+      ansible.builtin.fail:
+        msg: Guest {{ vm_id }} exists and is not named {{ vm_name }}. Nothing was changed. Pick another id in resources/firstmate-vm/scripts/vm.ts.
+      when: "vm_config.rc == 0 and (vm_config.stdout | regex_search('(?m)^name:\\s*' ~ vm_name ~ '\\s*$')) is none"
+
+    - name: Look for the template
+      ansible.builtin.command: qm config {{ template_id }}
+      register: template_config
+      failed_when: false
+      changed_when: false
+
+    - name: Require the Ubuntu template
+      ansible.builtin.fail:
+        msg: >-
+          Template {{ template_id }} (proxmox/vm-template-id) is missing or is not a template. It is built by
+          resources/k8s's pve-prepare.yml; this play only clones it and never builds or changes it.
+      when: "template_config.rc != 0 or 'template: 1' not in template_config.stdout"
+
+    - name: Read the host's memory
+      ansible.builtin.command: pvesh get /nodes/{{ pve_node }}/status --output-format json
+      register: node_status
+      changed_when: false
+
+    - name: Read every guest on the host
+      ansible.builtin.command: pvesh get /cluster/resources --type vm --output-format json
+      register: guests
+      changed_when: false
+
+    - name: Work out the memory the other running guests are configured with
+      ansible.builtin.set_fact:
+        host_total_mib: "{{ ((node_status.stdout | from_json).memory.total / 1048576) | int }}"
+        other_guests: >-
+          {{ (guests.stdout | from_json)
+             | selectattr('status', 'equalto', 'running')
+             | rejectattr('vmid', 'equalto', vm_id | int)
+             | list }}
+
+    - name: Add the guests up
+      ansible.builtin.set_fact:
+        other_guests_mib: "{{ (other_guests | map(attribute='maxmem') | map('int') | sum / 1048576) | int }}"
+
+    - name: Report the memory budget
+      ansible.builtin.debug:
+        msg: >-
+          Host {{ host_total_mib }} MiB. Running guests: {{ other_guests | map(attribute='name') | join(', ') }}
+          = {{ other_guests_mib }} MiB configured. This VM {{ memory_mib }} MiB (floor {{ balloon_mib }}).
+          Reserve {{ host_reserve_mib }} MiB. Total {{ (other_guests_mib | int) + (memory_mib | int) + (host_reserve_mib | int) }} MiB.
+
+    - name: Stop when the VM does not fit in memory
+      ansible.builtin.fail:
+        msg: >-
+          Not enough host memory: running guests are configured with {{ other_guests_mib }} MiB, this VM needs
+          {{ memory_mib }} MiB and the host keeps {{ host_reserve_mib }} MiB for itself, which is
+          {{ (other_guests_mib | int) + (memory_mib | int) + (host_reserve_mib | int) }} MiB of {{ host_total_mib }} MiB.
+          Resize k8s-main (and windows-dev) first, in the order the README gives. Nothing was changed.
+      when: (other_guests_mib | int) + (memory_mib | int) + (host_reserve_mib | int) > (host_total_mib | int)
+
+    - name: Read the disk storage
+      ansible.builtin.command: pvesh get /nodes/{{ pve_node }}/storage/{{ disk_storage }}/status --output-format json
+      register: pool_status
+      changed_when: false
+
+    - name: Stop when the thin pool has no room
+      ansible.builtin.fail:
+        msg: >-
+          Storage {{ disk_storage }} has {{ ((pool_status.stdout | from_json).avail / 1073741824) | int }} GiB free and the
+          play keeps {{ pool_reserve_gib }} GiB in reserve (the disk is thin: {{ disk_gib }} GiB is a ceiling, not an
+          allocation). Free some space first. Nothing was changed.
+      when: (pool_status.stdout | from_json).avail / 1073741824 < pool_reserve_gib | int
+
+    - name: Read the content types of the snippet storage
+      ansible.builtin.command: pvesh get /storage/{{ snippet_storage }} --output-format json
+      register: snippet_storage_config
+      changed_when: false
+
+    - name: Enable snippets on the snippet storage
+      ansible.builtin.command: >-
+        pvesm set {{ snippet_storage }} --content
+        {{ ((snippet_storage_config.stdout | from_json).content.split(',') + ['snippets']) | unique | join(',') }}
+      when: "'snippets' not in (snippet_storage_config.stdout | from_json).content.split(',')"
+
+    - name: Create the snippets directory
+      ansible.builtin.file:
+        path: "{{ snippet_dir }}"
+        state: directory
+        owner: "{{ snippet_owner }}"
+        group: "{{ snippet_group }}"
+        mode: "0755"
+
+    - name: Write the cloud-init user-data snippet
+      ansible.builtin.copy:
+        content: "{{ lookup('template', 'templates/cloud-init-user.yaml.j2') }}"
+        dest: "{{ snippet_dir }}/{{ snippet_name }}"
+        owner: "{{ snippet_owner }}"
+        group: "{{ snippet_group }}"
+        mode: "0644"

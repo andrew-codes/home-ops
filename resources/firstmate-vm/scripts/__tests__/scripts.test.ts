@@ -1,0 +1,391 @@
+import { runPlaybook } from "@ha/ansible"
+import type { ConfigurationApi } from "@ha/configuration-api"
+import type { Configuration } from "@ha/configuration-workspace"
+import { logger } from "@ha/logger"
+import * as terraform from "@ha/terraform"
+import fs from "fs/promises"
+import os from "os"
+import path from "path"
+import deploy from "../deploy"
+import plan from "../plan"
+import provision from "../provision"
+import { canLogin, waitForPort } from "../ssh-probe"
+import verify from "../verify"
+
+jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
+jest.mock("@ha/terraform", () => ({ plan: jest.fn(), applyPlan: jest.fn() }))
+jest.mock("../ssh-probe", () => ({
+  canLogin: jest.fn(),
+  waitForPort: jest.fn(),
+}))
+jest.mock("@ha/logger", () => ({
+  logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+}))
+
+const PASSWORD = "admin pa$$word"
+const API_PASSWORD = "root-api-password"
+const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey operator"
+
+const values: Record<string, string> = {
+  "pve-next/host": "pve-next.local",
+  "pve-next/password": API_PASSWORD,
+  "firstmate-vm/ip": "10.2.0.182",
+  "firstmate-vm/username": "dev",
+  "firstmate-vm/password": PASSWORD,
+  "firstmate-vm/public": `${KEY}\n`,
+  "unifi/ip": "10.0.0.1",
+  "proxmox/nameserver": "10.2.0.130",
+  "proxmox/vm-template-id": "9000",
+}
+
+const configurationApi = (overrides: Record<string, string | null> = {}) => {
+  const all = { ...values, ...overrides }
+  const get = jest.fn(async (name: string) => {
+    const value = all[name]
+    if (value === null || value === undefined) {
+      throw new Error(`item ${name} not found`)
+    }
+    return value
+  })
+  return {
+    api: {
+      get,
+      getNames: () => Object.keys(all),
+      set: jest.fn(),
+    } as unknown as ConfigurationApi<Configuration>,
+    get,
+  }
+}
+
+const calls: string[] = []
+
+beforeEach(() => {
+  calls.length = 0
+  ;(runPlaybook as jest.Mock).mockReset().mockImplementation(async () => {
+    calls.push("playbook")
+  })
+  ;(canLogin as jest.Mock).mockReset().mockResolvedValue(true)
+  ;(waitForPort as jest.Mock).mockReset().mockResolvedValue(undefined)
+  ;(terraform.applyPlan as jest.Mock).mockReset().mockImplementation(async () => {
+    calls.push("apply")
+  })
+  ;(terraform.plan as jest.Mock).mockReset().mockImplementation(async () => {
+    calls.push("plan")
+    return { resource_changes: [] }
+  })
+})
+
+describe("provision", () => {
+  it("prepares the host, plans, applies, then waits for the guest", async () => {
+    await provision(configurationApi().api)
+
+    expect(calls).toEqual(["playbook", "plan", "apply", "playbook"])
+  })
+
+  it.each([["delete"], ["replace"]])(
+    "refuses a plan that would %s the VM, applies nothing and does not wait for the guest",
+    async (kind) => {
+      const actions = kind === "delete" ? ["delete"] : ["delete", "create"]
+      ;(terraform.plan as jest.Mock).mockResolvedValue({
+        resource_changes: [
+          {
+            address: "proxmox_vm_qemu.firstmate",
+            change: { actions },
+          },
+        ],
+      })
+
+      await expect(provision(configurationApi().api)).rejects.toThrow(
+        /proxmox_vm_qemu\.firstmate/,
+      )
+
+      expect(terraform.applyPlan).not.toHaveBeenCalled()
+      expect(runPlaybook).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it("runs the prepare playbook on pve-next with the VM's size and the admin account", async () => {
+    await provision(configurationApi().api)
+
+    const [playbook, hosts, vars] = (runPlaybook as jest.Mock).mock.calls[0]
+    expect(playbook).toMatch(/src\/provision\/pve-prepare\.yml$/)
+    expect(hosts).toEqual(["pve-next.local"])
+    expect(vars).toEqual({
+      pve_node: "pve-next",
+      vm_id: "30100",
+      vm_name: "firstmate",
+      template_id: "9000",
+      snippet_storage: "local",
+      snippet_name: "firstmate-user.yaml",
+      disk_storage: "local-lvm",
+      memory_mib: 53248,
+      balloon_mib: 24576,
+      disk_gib: 500,
+      host_reserve_mib: 8192,
+      pool_reserve_gib: 150,
+      admin_username: "dev",
+      ssh_public_keys: [KEY],
+    })
+  })
+
+  it("defines one VM with 32 cores, a 52 GiB ceiling and a 24 GiB balloon floor", async () => {
+    await provision(configurationApi().api)
+
+    const [vars, cwd] = (terraform.applyPlan as jest.Mock).mock.calls[0]
+    expect(vars).toEqual({
+      pmApiUrl: "https://pve-next.local:8006/api2/json",
+      pmUsername: "root@pam",
+      pmPassword: API_PASSWORD,
+      targetNode: "pve-next",
+      vmId: "30100",
+      vmName: "firstmate",
+      sourceTemplateId: "9000",
+      ip: "10.2.0.182/8",
+      gateway: "10.0.0.1",
+      nameserver: "10.2.0.130",
+      adminUsername: "dev",
+      sshKey: KEY,
+      cores: 32,
+      cpuUnits: 50,
+      memoryMiB: 53248,
+      balloonMiB: 24576,
+      diskGiB: 500,
+      diskStorage: "local-lvm",
+      snippetStorage: "local",
+      startupOrder: 5,
+    })
+    expect(cwd).toMatch(/src\/provision$/)
+  })
+
+  it("never reads the admin password, so it cannot reach Terraform, the snippet or a command line", async () => {
+    const { api, get } = configurationApi()
+    await provision(api)
+
+    expect(get).not.toHaveBeenCalledWith("firstmate-vm/password")
+    const everything = JSON.stringify([
+      (runPlaybook as jest.Mock).mock.calls,
+      (terraform.applyPlan as jest.Mock).mock.calls,
+      (terraform.plan as jest.Mock).mock.calls,
+    ])
+    expect(everything).not.toContain(PASSWORD)
+    for (const call of (runPlaybook as jest.Mock).mock.calls) {
+      expect(call[4]).toBeUndefined()
+    }
+  })
+
+  it.each([
+    ["an empty username", { "firstmate-vm/username": " " }],
+    ["a reserved username", { "firstmate-vm/username": "root" }],
+    ["a username with a space", { "firstmate-vm/username": "dev user" }],
+    ["a bad address", { "firstmate-vm/ip": "10.2.0" }],
+    ["two keys", { "firstmate-vm/public": `${KEY}\n${KEY}` }],
+    ["a key that is not a key", { "firstmate-vm/public": "hello" }],
+    ["a missing Proxmox password", { "pve-next/password": null }],
+  ])("stops before touching anything on %s", async (_name, overrides) => {
+    await expect(
+      provision(
+        configurationApi(overrides as Record<string, string | null>).api,
+      ),
+    ).rejects.toThrow()
+
+    expect(runPlaybook).not.toHaveBeenCalled()
+    expect(terraform.applyPlan).not.toHaveBeenCalled()
+  })
+
+  describe("terraform state", () => {
+    const stateFile = path.join(
+      __dirname,
+      "..",
+      "..",
+      "src",
+      "provision",
+      "terraform.tfstate",
+    )
+
+    afterEach(async () => {
+      await fs.rm(stateFile, { force: true })
+    })
+
+    it("refuses a state that tracks something other than the firstmate VM", async () => {
+      await fs.writeFile(
+        stateFile,
+        JSON.stringify({
+          resources: [
+            {
+              mode: "managed",
+              type: "proxmox_vm_qemu",
+              name: "k8s_main",
+              instances: [{ attributes: { vmid: 120144, name: "k8s-main" } }],
+            },
+          ],
+        }),
+      )
+
+      await expect(provision(configurationApi().api)).rejects.toThrow(
+        /not the firstmate VM/,
+      )
+      expect(runPlaybook).not.toHaveBeenCalled()
+      expect(terraform.applyPlan).not.toHaveBeenCalled()
+    })
+
+    it("accepts a state that tracks only the firstmate VM", async () => {
+      await fs.writeFile(
+        stateFile,
+        JSON.stringify({
+          resources: [
+            {
+              mode: "managed",
+              type: "proxmox_vm_qemu",
+              name: "firstmate",
+              instances: [{ attributes: { vmid: 30100, name: "firstmate" } }],
+            },
+          ],
+        }),
+      )
+
+      await provision(configurationApi().api)
+
+      expect(terraform.applyPlan).toHaveBeenCalledTimes(1)
+    })
+  })
+})
+
+describe("plan", () => {
+  it("logs each change and never applies", async () => {
+    ;(terraform.plan as jest.Mock).mockResolvedValue({
+      resource_changes: [
+        {
+          address: "proxmox_vm_qemu.firstmate",
+          change: { actions: ["create"] },
+        },
+      ],
+    })
+    await plan(configurationApi().api)
+
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.stringContaining("proxmox_vm_qemu.firstmate create"),
+    )
+    expect(terraform.applyPlan).not.toHaveBeenCalled()
+  })
+
+  it("only plans: no host preparation, no apply, no admin password", async () => {
+    const { api, get } = configurationApi()
+    await plan(api)
+
+    expect(terraform.plan).toHaveBeenCalledTimes(1)
+    expect(terraform.applyPlan).not.toHaveBeenCalled()
+    expect(runPlaybook).not.toHaveBeenCalled()
+    expect(get).not.toHaveBeenCalledWith("firstmate-vm/password")
+  })
+})
+
+describe("deploy", () => {
+  it("runs the deploy playbook on the guest as the admin user, over ssh", async () => {
+    await deploy(configurationApi().api)
+
+    const [playbook, hosts, vars] = (runPlaybook as jest.Mock).mock.calls[0]
+    expect(playbook).toMatch(/src\/deployment\/deploy\.yml$/)
+    expect(hosts).toEqual(["10.2.0.182"])
+    expect(vars).toMatchObject({
+      ansible_user: "dev",
+      ansible_connection: "ssh",
+      ansible_port: 22,
+      vm_name: "firstmate",
+      admin_username: "dev",
+      admin_ssh_public_key: KEY,
+    })
+    expect(vars.ansible_ssh_common_args).toContain("IdentitiesOnly=yes")
+  })
+
+  it("hands the admin password to the playbook only through the secret file", async () => {
+    await deploy(configurationApi().api)
+
+    const [, , vars, privateKey, secretVars] = (runPlaybook as jest.Mock).mock
+      .calls[0]
+    expect(secretVars).toEqual({ admin_password: PASSWORD })
+    expect(privateKey).toBeUndefined()
+    expect(JSON.stringify(vars)).not.toContain(PASSWORD)
+  })
+
+  it("leaves the devtools gate to the vars file unless asked", async () => {
+    await deploy(configurationApi().api)
+    expect((runPlaybook as jest.Mock).mock.calls[0][2]).not.toHaveProperty(
+      "devtools_enabled",
+    )
+
+    await deploy(configurationApi().api, undefined, { devtools: "true" })
+    expect((runPlaybook as jest.Mock).mock.calls[1][2]).toMatchObject({
+      devtools_enabled: true,
+    })
+
+    await deploy(configurationApi().api, undefined, { devtools: "false" })
+    expect((runPlaybook as jest.Mock).mock.calls[2][2]).toMatchObject({
+      devtools_enabled: false,
+    })
+  })
+
+  it("waits for SSH when the guest does not accept the key yet", async () => {
+    ;(canLogin as jest.Mock)
+      .mockReset()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true)
+
+    await deploy(configurationApi().api)
+
+    expect(waitForPort).toHaveBeenCalledWith(
+      "10.2.0.182",
+      22,
+      expect.any(Number),
+      expect.stringContaining("provision"),
+    )
+    expect(runPlaybook).toHaveBeenCalledTimes(1)
+  })
+
+  it("stops with a clear message when the guest rejects the key", async () => {
+    ;(canLogin as jest.Mock).mockReset().mockResolvedValue(false)
+
+    await expect(deploy(configurationApi().api)).rejects.toThrow(
+      /rejects the key in firstmate-vm\/public/,
+    )
+    expect(runPlaybook).not.toHaveBeenCalled()
+  })
+
+  it("stops when the password is missing, before it connects", async () => {
+    await expect(
+      deploy(configurationApi({ "firstmate-vm/password": " " }).api),
+    ).rejects.toThrow(/firstmate-vm\/password/)
+    expect(runPlaybook).not.toHaveBeenCalled()
+  })
+
+  it("does not echo the password in an error", async () => {
+    ;(canLogin as jest.Mock).mockReset().mockResolvedValue(false)
+
+    const error = await deploy(configurationApi().api).catch((e) => e)
+    expect(String(error.message)).not.toContain(PASSWORD)
+  })
+})
+
+describe("verify", () => {
+  it("runs the verify playbook without reading the password or using a secret file", async () => {
+    const { api, get } = configurationApi()
+    await verify(api)
+
+    const [playbook, hosts, , , secretVars] = (runPlaybook as jest.Mock).mock
+      .calls[0]
+    expect(playbook).toMatch(/src\/deployment\/verify\.yml$/)
+    expect(hosts).toEqual(["10.2.0.182"])
+    expect(secretVars).toBeUndefined()
+    expect(get).not.toHaveBeenCalledWith("firstmate-vm/password")
+  })
+})
+
+describe("scripts do not leak into the temp directory", () => {
+  it("leaves no operator key file behind", async () => {
+    await deploy(configurationApi().api)
+
+    const leftovers = (await fs.readdir(os.tmpdir())).filter((name) =>
+      name.startsWith("firstmate-vm-operator-key-"),
+    )
+    expect(leftovers).toEqual([])
+  })
+})

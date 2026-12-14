@@ -1,0 +1,87 @@
+import type { ConfigurationApi } from "@ha/configuration-api"
+import type { Configuration } from "@ha/configuration-workspace"
+import { requireConfig } from "./config"
+import {
+  apiUsername,
+  assertAdminUsername,
+  assertIpv4,
+  assertSshPublicKey,
+  balloonMiB,
+  cores,
+  cpuUnits,
+  diskGiB,
+  diskStorage,
+  memoryMiB,
+  nodeName,
+  snippetStorage,
+  startupOrder,
+  vmId,
+  vmName,
+} from "./vm"
+
+/**
+ * What `plan` and `provision` need. The admin password is deliberately not
+ * here: it is read only by `deploy`, so it can never reach Terraform, its
+ * state, the cloud-init snippet or the playbooks that touch the Proxmox host.
+ */
+type ProvisionSettings = {
+  pveHost: string
+  pmPassword: string
+  ip: string
+  gateway: string
+  nameserver: string
+  templateId: string
+  adminUsername: string
+  sshPublicKey: string
+}
+
+const loadProvisionSettings = async (
+  configurationApi: ConfigurationApi<Configuration>,
+): Promise<ProvisionSettings> => ({
+  pveHost: (await requireConfig(configurationApi, "pve-next/host")).trim(),
+  pmPassword: await requireConfig(configurationApi, "pve-next/password"),
+  ip: assertIpv4(await requireConfig(configurationApi, "firstmate-vm/ip")),
+  gateway: (await requireConfig(configurationApi, "unifi/ip")).trim(),
+  nameserver: (
+    await requireConfig(configurationApi, "proxmox/nameserver")
+  ).trim(),
+  templateId: (
+    await requireConfig(configurationApi, "proxmox/vm-template-id")
+  ).trim(),
+  adminUsername: assertAdminUsername(
+    await requireConfig(configurationApi, "firstmate-vm/username"),
+  ),
+  sshPublicKey: assertSshPublicKey(
+    await requireConfig(configurationApi, "firstmate-vm/public"),
+  ),
+})
+
+/**
+ * Terraform variables. Sizes come from vm.ts so the prepare playbook's budget
+ * check and the VM Terraform defines cannot disagree.
+ */
+const terraformVars = (settings: ProvisionSettings): Record<string, any> => ({
+  pmApiUrl: `https://${settings.pveHost}:8006/api2/json`,
+  pmUsername: apiUsername,
+  pmPassword: settings.pmPassword,
+  targetNode: nodeName,
+  vmId,
+  vmName,
+  sourceTemplateId: settings.templateId,
+  ip: `${settings.ip}/8`,
+  gateway: settings.gateway,
+  nameserver: settings.nameserver,
+  adminUsername: settings.adminUsername,
+  sshKey: settings.sshPublicKey,
+  cores,
+  cpuUnits,
+  memoryMiB,
+  balloonMiB,
+  diskGiB,
+  diskStorage,
+  snippetStorage,
+  startupOrder,
+})
+
+export { loadProvisionSettings, terraformVars }
+export type { ProvisionSettings }

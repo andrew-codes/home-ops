@@ -1,0 +1,98 @@
+---
+# devtools' personal profile for the admin user: Nix, then the repo, then
+# `./setup.sh --profile personal`, the same shape resources/windows-dev uses on
+# Windows. GATED OFF (devtools_enabled) until devtools supports Linux; see
+# vars/main.yml. Nothing here runs as root except the Nix install: the setup
+# runs as the admin user, who is also the SSH user, so there is no become.
+- name: Say that devtools is not applied
+  ansible.builtin.debug:
+    msg: >-
+      devtools is NOT applied: devtools_enabled is false because devtools has no Linux
+      path yet (its setup.sh, flake and home.nix cover macOS and Windows only; a separate
+      devtools PR adds Linux). `verify` reports it as FAIL until then. Run with
+      --devtools=true once that PR is merged.
+  when: not (devtools_enabled | bool)
+
+- name: Apply devtools
+  when: devtools_enabled | bool
+  block:
+    - name: Install Nix
+      ansible.builtin.shell: |
+        set -o pipefail
+        curl --proto '=https' --tlsv1.2 -sSf -L {{ nix_installer_url }} | sh -s -- install linux --no-confirm
+      args:
+        executable: /bin/bash
+        creates: "{{ nix_binary }}"
+
+    - name: Create the repos directory
+      become: false
+      ansible.builtin.file:
+        path: "{{ devtools_repos_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Clone devtools
+      become: false
+      ansible.builtin.command: git clone {{ devtools_url }} {{ devtools_dir }}
+      args:
+        creates: "{{ devtools_dir }}/.git"
+
+    - name: Check whether the devtools checkout has local work
+      become: false
+      ansible.builtin.command: git -C {{ devtools_dir }} status --porcelain
+      register: devtools_status
+      changed_when: false
+      check_mode: false
+
+    - name: Fast-forward devtools when the checkout is clean
+      become: false
+      ansible.builtin.command: git -C {{ devtools_dir }} pull --ff-only
+      register: devtools_pull
+      changed_when: "'Already up to date' not in devtools_pull.stdout"
+      when: devtools_status.stdout | trim | length == 0
+
+    - name: Create the log directory
+      become: false
+      ansible.builtin.file:
+        path: "{{ devtools_log | dirname }}"
+        state: directory
+        mode: "0700"
+
+    - name: "Install and configure devtools (watch it: tail -f {{ devtools_log }})"
+      become: false
+      ansible.builtin.shell: |
+        set -o pipefail
+        . {{ nix_profile_script }}
+        cd {{ devtools_dir }}
+        ./setup.sh --profile {{ devtools_profile }} 2>&1 | tee {{ devtools_log }}
+      args:
+        executable: /bin/bash
+      environment:
+        HOME: "{{ admin_home }}"
+      async: "{{ devtools_timeout }}"
+      poll: 30
+      changed_when: true
+
+    - name: Check that the tools devtools installs are on the PATH
+      become: false
+      ansible.builtin.shell: |
+        missing=""
+        for tool in {{ devtools_tools | join(' ') }}; do
+          command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+        done
+        echo "$missing"
+      args:
+        executable: /bin/bash
+      environment:
+        PATH: "{{ admin_home }}/.nix-profile/bin:/etc/profiles/per-user/{{ admin_username }}/bin:{{ admin_home }}/.volta/bin:{{ admin_home }}/go/bin:{{ admin_home }}/.local/bin:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin"
+      register: devtools_missing
+      changed_when: false
+      failed_when: devtools_missing.stdout | trim | length > 0
+
+    - name: What is left for you in the guest
+      ansible.builtin.debug:
+        msg:
+          - "Fill in the empty secret names devtools stubbed in ~/.env."
+          - "Run `twg login`."
+          - "Create ~/.gitconfig.local with the signing key and your author email."
+          - "Sign in to Infinitary and your AI accounts."

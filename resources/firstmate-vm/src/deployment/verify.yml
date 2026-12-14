@@ -1,0 +1,187 @@
+---
+# Read-only check of the firstmate guest: PASS or FAIL for each item, then the play
+# fails when any item failed. It changes nothing and does not read the admin
+# password (it checks the account has one set, not what it is). Run it with
+# `nx run firstmate-vm:verify`.
+- name: Verify the firstmate guest
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+
+  vars_files:
+    - vars/main.yml
+
+  vars:
+    # Overridable so the tests can point the play at stand-ins.
+    authorized_keys_file: "{{ admin_home }}/.ssh/authorized_keys"
+    devtools_profile_file: "{{ admin_home }}/.config/devtools/profile"
+    sudoers_file: /etc/sudoers.d/90-firstmate-admin
+
+  tasks:
+    - name: Require the admin account and its key
+      ansible.builtin.assert:
+        that:
+          - admin_username is defined
+          - admin_username | length > 0
+          - admin_ssh_public_key is defined
+        quiet: true
+
+    - name: Check the guest agent
+      ansible.builtin.command: systemctl is-active qemu-guest-agent
+      register: agent_active
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Look up the admin account
+      ansible.builtin.command: id -nG {{ admin_username }}
+      register: admin_groups
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Read the admin account's password status
+      ansible.builtin.command: passwd -S {{ admin_username }}
+      register: admin_passwd
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Read the authorised keys
+      ansible.builtin.slurp:
+        src: "{{ authorized_keys_file }}"
+      register: authorized_keys
+      failed_when: false
+      check_mode: false
+
+    - name: Check the sudoers rule
+      ansible.builtin.command: visudo -cf {{ sudoers_file }}
+      register: sudoers_check
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Read the effective sshd settings
+      ansible.builtin.command: sshd -T
+      register: sshd_settings
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Check the display manager and boot target
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - systemctl is-active lightdm
+        - systemctl get-default
+        - systemctl is-active xrdp
+      register: desktop_checks
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Read the RDP listener
+      ansible.builtin.command: ss -H -ltn "sport = :{{ xrdp_port }}"
+      register: rdp_listeners
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Read the installed Infinitary version and ask it for its own
+      ansible.builtin.shell: |
+        v="$(dpkg-query --show --showformat='${Version}' infinitary 2>/dev/null)" || exit 1
+        printf '%s\n' "$v"
+        infinitary --version 2>&1 | head -n 1
+      args:
+        executable: /bin/bash
+      register: infinitary_state
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Check Xvfb, Nix and the machine's size
+      ansible.builtin.shell: |
+        command -v Xvfb >/dev/null && echo xvfb=yes || echo xvfb=no
+        test -x {{ nix_binary }} && echo nix=yes || echo nix=no
+        echo cores=$(nproc)
+        echo disk_gib=$(df -BG --output=size / | tail -n 1 | tr -dc 0-9)
+      args:
+        executable: /bin/bash
+      register: machine
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Read the devtools profile record
+      ansible.builtin.slurp:
+        src: "{{ devtools_profile_file }}"
+      register: devtools_record
+      failed_when: false
+      check_mode: false
+
+    - name: Parse what the machine reported
+      ansible.builtin.set_fact:
+        machine_facts: >-
+          {{ dict(machine.stdout_lines | default([]) | map('split', '=') | list) }}
+
+    - name: Collect the results
+      ansible.builtin.set_fact:
+        results:
+          - name: the QEMU guest agent is running
+            ok: "{{ (agent_active.stdout | default('') | trim) == 'active' }}"
+          - name: "the admin user {{ admin_username }} exists and is in the sudo group"
+            ok: "{{ admin_groups.rc | default(1) == 0 and 'sudo' in (admin_groups.stdout | default('') | split(' ')) }}"
+          - name: the admin user has a password set
+            ok: "{{ (admin_passwd.stdout | default('') | split(' '))[1] | default('') == 'P' }}"
+          - name: the operator's SSH key is authorised for the admin user
+            ok: "{{ admin_ssh_public_key in (authorized_keys.content | default('') | b64decode | split('\n') | map('trim') | list) }}"
+          - name: the admin user has a valid passwordless sudo rule
+            ok: "{{ sudoers_check.rc | default(1) == 0 }}"
+          - name: SSH accepts no passwords
+            ok: "{{ (sshd_settings.stdout_lines | default([])) is contains('passwordauthentication no') }}"
+          - name: SSH accepts no root login with a password
+            ok: "{{ (sshd_settings.stdout_lines | default([])) | intersect(['permitrootlogin no', 'permitrootlogin prohibit-password', 'permitrootlogin without-password']) | length > 0 }}"
+          - name: LightDM is running
+            ok: "{{ (desktop_checks.results[0].stdout | default('') | trim) == 'active' }}"
+          - name: the machine boots to the graphical target
+            ok: "{{ (desktop_checks.results[1].stdout | default('') | trim) == 'graphical.target' }}"
+          - name: xrdp is running
+            ok: "{{ (desktop_checks.results[2].stdout | default('') | trim) == 'active' }}"
+          - name: "xrdp listens on {{ xrdp_address }}:{{ xrdp_port }} and nowhere else"
+            ok: >-
+              {{ (rdp_listeners.stdout_lines | default([])) | length > 0 and
+                 (rdp_listeners.stdout_lines | default([]))
+                   | reject('search', '\s' ~ (xrdp_address | regex_escape) ~ ':' ~ xrdp_port ~ '\s')
+                   | list | length == 0 }}
+          - name: "Infinitary {{ infinitary_version }} or newer is installed and answers --version"
+            ok: >-
+              {{ infinitary_state.rc | default(1) == 0 and
+                 (infinitary_state.stdout_lines | default([''])) | length > 1 and
+                 (infinitary_state.stdout_lines[0] | default('0')) is version(infinitary_version, '>=', strict=False) }}
+          - name: Xvfb is installed (Infinitary draws hidden windows on it)
+            ok: "{{ (machine_facts.xvfb | default('no')) == 'yes' }}"
+          - name: Nix is installed
+            ok: "{{ (machine_facts.nix | default('no')) == 'yes' }}"
+          - name: "the VM has {{ expected_cores }} CPUs"
+            ok: "{{ (machine_facts.cores | default('0')) == (expected_cores | string) }}"
+          - name: "the system disk is about {{ expected_disk_gib }} GiB (found {{ machine_facts.disk_gib | default('?') }})"
+            ok: "{{ (machine_facts.disk_gib | default('0') | int) >= ((expected_disk_gib | int) * 9 // 10) }}"
+          - name: "devtools personal profile is applied (devtools has no Linux support yet: the gate is {{ 'on' if devtools_enabled | bool else 'off' }})"
+            ok: >-
+              {{ (devtools_enabled | bool) and
+                 (devtools_record.content | default('') | b64decode | trim) == devtools_profile }}
+
+    - name: Report each check
+      ansible.builtin.debug:
+        msg: "{{ 'PASS' if item.ok else 'FAIL' }} - {{ item.name }}"
+      loop: "{{ results }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Fail when a check failed
+      ansible.builtin.fail:
+        msg: >-
+          {{ results | rejectattr('ok') | list | length }} of {{ results | length }}
+          firstmate checks failed.
+      when: results | rejectattr('ok') | list | length > 0
