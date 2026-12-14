@@ -27,6 +27,8 @@ type Nic = {
 type Nas = {
   nics: Nic[]
   pending?: boolean
+  // Output of has_pending_changes in place of True or False.
+  pendingRaw?: string
   portals?: Array<Record<string, unknown>>
   targets?: Array<Record<string, unknown>>
   sessions?: Array<Record<string, unknown>>
@@ -70,7 +72,7 @@ const runPlay = (
   // The real midclt prints a boolean Python-style, not as JSON.
   fs.writeFileSync(
     path.join(dir, "pending.json"),
-    (nas.pending ?? false) ? "True" : "False",
+    nas.pendingRaw ?? ((nas.pending ?? false) ? "True" : "False"),
   )
   write("portals.json", nas.portals ?? [])
   write("targets.json", nas.targets ?? [])
@@ -215,6 +217,32 @@ describe("storage network address", () => {
     expect(result.status).not.toBe(0)
     expect(result.writes).toEqual([])
     expect(result.output).toContain("is not a free storage port")
+  })
+
+  it("stops, and writes nothing, when it cannot read whether changes are staged", () => {
+    const result = runPlay(
+      "storage-network",
+      { nics: [mgmtNic(), storageNic()], pendingRaw: "unavailable" },
+      apply,
+    )
+
+    expect(result.status).not.toBe(0)
+    expect(result.writes).toEqual([])
+    expect(result.output).toContain(
+      "cannot tell whether network changes are staged",
+    )
+  })
+
+  it("reads a lower-case true as staged changes", () => {
+    const result = runPlay(
+      "storage-network",
+      { nics: [mgmtNic(), storageNic()], pendingRaw: "true" },
+      apply,
+    )
+
+    expect(result.status).not.toBe(0)
+    expect(result.writes).toEqual([])
+    expect(result.output).toContain("staged")
   })
 
   it("refuses to commit while other network changes are staged", () => {

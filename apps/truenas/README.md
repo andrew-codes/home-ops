@@ -227,7 +227,7 @@ The cutover adds the new address first (`both`), moves the cluster over, and onl
 
 **Verify.** `nx run truenas:storage-verify` ([`tasks/storage-verify.yml`](src/deploy/tasks/storage-verify.yml)) prints PASS or FAIL per check: the NIC and its address, link up (with the negotiated media), the portal listen list, every CSI target's `auth_networks`, and the sessions grouped by source address. It changes nothing. The link check fails until the cable is in, which is expected.
 
-Unconfirmed: the `interface.update`, `interface.commit` (with `rollback` and `checkin_timeout`), `interface.checkin` and `interface.has_pending_changes` method names and payloads on 27.0, and that `iscsi.global.sessions` reports the initiator address as `initiator_addr`. They come from the API reference and are tested only against a stand-in `midclt`. Check them with `midclt call core.get_methods` and a query before the first apply.
+Unconfirmed: the `interface.update`, `interface.commit` (with `rollback` and `checkin_timeout`), and `interface.checkin` method names and payloads on 27.0, and that `iscsi.global.sessions` reports the initiator address as `initiator_addr`. They come from the API reference and are tested only against a stand-in `midclt`. Check them with `midclt call core.get_methods` and a query before the first apply. `interface.has_pending_changes` is confirmed on 27.0: `midclt` prints it as `True` or `False`, not JSON, and the play stops on any other answer.
 
 ## Dashboard and alerts
 
