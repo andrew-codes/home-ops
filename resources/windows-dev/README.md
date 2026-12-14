@@ -239,13 +239,13 @@ The guest GPU check runs after the same reboot, so a Code 43 caused by Hyper-V's
 Read through [`packages/configuration-1password`](../../packages/configuration-1password)
 from the vault `home-ops`, like every other app. Create the item **`windows-dev`**:
 
-| Field         | Value                                                                                                                                                                                                |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `username`    | The local administrator the install creates.                                                                                                                                                         |
-| `password`    | Its password. Goes only into the autounattend ISO.                                                                                                                                                   |
-| `ip`          | The VM's address (a DHCP reservation for its MAC). Used by `deploy`.                                                                                                                                 |
+| Field         | Value                                                                                                                                                                                                                             |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `username`    | The local administrator the install creates.                                                                                                                                                                                      |
+| `password`    | Its password. Goes only into the autounattend ISO.                                                                                                                                                                                |
+| `ip`          | The VM's address (a DHCP reservation for its MAC). Used by `deploy`.                                                                                                                                                              |
 | `public`      | The operator's SSH **public** keys, one per line. Never read the private field. Authorized in the guest, and the keys `deploy` offers (`IdentitiesOnly`, one identity file per key, matched in the SSH agent by its public half). |
-| `product-key` | Optional. Without it Windows installs unactivated.                                                                                                                                                   |
+| `product-key` | Optional. Without it Windows installs unactivated.                                                                                                                                                                                |
 
 Already there and reused: `pve-next/host` and `pve-next/password` (the Proxmox API login is
 `root@pam`, the same account `nx run pve:deploy` uses; the old host's `proxmox/*` entries are
@@ -419,9 +419,7 @@ removed as described under [If it goes wrong](#if-it-goes-wrong).
   `OP_VAULT=home-ops nx run windows-dev:enable-ssh` still runs the repair on its own. Either way it runs `enable-ssh.ps1` in the guest with
   `qm guest exec`, authorizing every key of `windows-dev/public`.
 - **A key added to `windows-dev/public` after the install.** The first-logon script only runs once, at install, so
-  the autounattend ISO is not a backfill. On a healthy VM run `OP_VAULT=home-ops nx run windows-dev:enable-ssh`: it rewrites
-  `administrators_authorized_keys` with the whole list (so a key removed from the field is removed from the guest too), sets the
-  file's permissions again and restarts sshd, without reinstalling Windows. It needs the guest agent to answer.
+  the autounattend ISO is not a backfill. On a healthy VM run `OP_VAULT=home-ops nx run windows-dev:enable-ssh`: it adds every listed key that `administrators_authorized_keys` lacks and leaves the keys and permissions already there alone (a key removed from the field stays on the guest until you delete its line), then restarts sshd, without reinstalling Windows. The script exits non-zero, and so does the target, when it cannot write the keys or read them back. It needs the guest agent to answer.
 - **`provision` stops at the nested virtualization check, or `deploy` fails at the Hyper-V
   features or check.** See [Hyper-V and nested virtualization](#hyper-v-and-nested-virtualization).
 - **`provision` stops at the card check.** It lists why: a host driver on the card, another

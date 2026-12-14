@@ -4,7 +4,7 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import * as terraform from "@ha/terraform"
 import path from "path"
-import { parseSshPublicKeys } from "@ha/ssh-public-keys"
+import { ansibleKeyList, parseSshPublicKeys } from "@ha/ssh-public-keys"
 import { readOptional, requireConfig } from "./config"
 import {
   apiUsername,
@@ -53,10 +53,17 @@ const run = async (
     configurationApi,
     "windows-dev/password",
   )
-  const sshKeys = parseSshPublicKeys(
-    "windows-dev/public",
-    await requireConfig(configurationApi, "windows-dev/public"),
-  )
+  // Only the install writes the keys (into the autounattend media). Finish-install
+  // must still delete that media, which holds the Windows password, when the
+  // field is empty or invalid, so the field is not read there.
+  const sshKeys = installMedia
+    ? ansibleKeyList(
+        parseSshPublicKeys(
+          "windows-dev/public",
+          await requireConfig(configurationApi, "windows-dev/public"),
+        ),
+      )
+    : []
   // Optional: without a key Windows installs unactivated.
   const productKey = await readOptional(
     configurationApi,

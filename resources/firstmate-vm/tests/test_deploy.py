@@ -112,7 +112,7 @@ class DeployTaskTests(unittest.TestCase):
         block = re.sub(r"(?m)^\s*(owner|group): .*\n", "", block)
         keys = [
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto a: it's",
-            "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOPcCi7TXorFYSCuKiM/NcqDNNszgMqc2Thy4E0vkdYNsW0U5WTpBRWQsm0+o56+0hPS/LJbbQeGvEMRCZEnxh4=",
+            "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOPcCi7TXorFYSCuKiM/NcqDNNszgMqc2Thy4E0vkdYNsW0U5WTpBRWQsm0+o56+0hPS/LJbbQeGvEMRCZEnxh4= {{ 7 * 7 }} {% if x %}",
         ]
         with tempfile.TemporaryDirectory() as tmp:
             home = pathlib.Path(tmp)
@@ -123,7 +123,7 @@ class DeployTaskTests(unittest.TestCase):
                             + "".join("    " + l if l.strip() else l for l in block.splitlines(True)))
             extra = home / "v.json"
             extra.write_text(json.dumps({"admin_home": str(home), "admin_username": "x",
-                                         "admin_ssh_public_keys": keys,
+                                         "admin_ssh_public_keys": [{"__ansible_unsafe": k} for k in keys],
                                          "ansible_python_interpreter": sys.executable}))
             for _ in range(2):
                 subprocess.run([ANSIBLE, "-i", "localhost,", "-e", f"@{extra}", str(play)],

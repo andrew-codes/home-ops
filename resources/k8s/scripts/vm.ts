@@ -41,7 +41,6 @@ const vmSettings = async (
   return {
     ip,
     pveNextHost,
-    sshKey,
     sshPublicKeys,
     sourceTemplateId,
     terraformVars: {

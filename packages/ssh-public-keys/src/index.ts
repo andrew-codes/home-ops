@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process"
+import { createPublicKey } from "node:crypto"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -36,8 +38,15 @@ class SshPublicKeyError extends Error {
   }
 }
 
-// Length-prefixed fields each key type holds, the type string first.
-const blobFields: Record<string, number> = {
+const curveOf: Record<string, { crv: string; size: number }> = {
+  "ecdsa-sha2-nistp256": { crv: "P-256", size: 32 },
+  "ecdsa-sha2-nistp384": { crv: "P-384", size: 48 },
+  "ecdsa-sha2-nistp521": { crv: "P-521", size: 66 },
+  "sk-ecdsa-sha2-nistp256@openssh.com": { crv: "P-256", size: 32 },
+}
+
+// Fields after the type string: how many each key type holds.
+const fieldCount: Record<string, number> = {
   "ssh-ed25519": 2,
   "ssh-rsa": 3,
   "ecdsa-sha2-nistp256": 3,
@@ -47,38 +56,120 @@ const blobFields: Record<string, number> = {
   "sk-ecdsa-sha2-nistp256@openssh.com": 4,
 }
 
+// An ECDSA point must lie on its curve: Node refuses a JWK that does not, which
+// is the same check ssh-keygen makes when it loads the key.
+const pointIsOnCurve = (
+  type: string,
+  curve: string,
+  point: Buffer,
+): boolean => {
+  const { crv, size } = curveOf[type]
+  const expected = type.startsWith("sk-") ? "nistp256" : type.split("-")[2]
+  if (
+    curve !== expected ||
+    point.length !== 1 + 2 * size ||
+    point[0] !== 0x04
+  ) {
+    return false
+  }
+  try {
+    createPublicKey({
+      key: {
+        kty: "EC",
+        crv,
+        x: point.subarray(1, 1 + size).toString("base64url"),
+        y: point.subarray(1 + size).toString("base64url"),
+      },
+      format: "jwk",
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+// The fields must be well-formed for the key type, not only well-framed: a
+// truncated ed25519 key or an ECDSA point off its curve is read back by a
+// target as present yet can never authenticate.
+const fieldsAreKey = (type: string, fields: Buffer[]): boolean => {
+  switch (type) {
+    case "ssh-ed25519":
+      return fields[1].length === 32
+    case "sk-ssh-ed25519@openssh.com":
+      return fields[1].length === 32 && fields[2].length > 0
+    case "ssh-rsa": {
+      // mpint: big-endian, non-negative, with one leading zero only when the
+      // top bit would otherwise read as a sign.
+      const magnitude = (field: Buffer): bigint | undefined =>
+        field.length === 0 ||
+        field[0] >= 0x80 ||
+        (field[0] === 0 && (field.length === 1 || field[1] < 0x80))
+          ? undefined
+          : BigInt(`0x${field.toString("hex")}`)
+      const e = magnitude(fields[1])
+      const n = magnitude(fields[2])
+      return (
+        e !== undefined &&
+        n !== undefined &&
+        e >= 3n &&
+        e % 2n === 1n &&
+        n % 2n === 1n &&
+        n.toString(2).length >= 1024
+      )
+    }
+    case "sk-ecdsa-sha2-nistp256@openssh.com":
+      return (
+        fields[3].length > 0 &&
+        pointIsOnCurve(type, fields[1].toString("latin1"), fields[2])
+      )
+    default:
+      return pointIsOnCurve(type, fields[1].toString("latin1"), fields[2])
+  }
+}
+
 /**
  * The blob is a run of length-prefixed fields that starts with the key type.
- * Requiring the type to match and the fields to end exactly where the data
- * does rejects a truncated or damaged line that would otherwise reach a target.
+ * Requiring the type to match, the fields to end exactly where the data does and
+ * each field to be usable for its type rejects a damaged line that would
+ * otherwise reach a target.
  */
 const blobIsKey = (data: string, type: string): boolean => {
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data) || data.length % 4 !== 0) {
     return false
   }
   const blob = Buffer.from(data, "base64")
-  const fields: string[] = []
+  const fields: Buffer[] = []
   let offset = 0
   while (offset + 4 <= blob.length) {
     const length = blob.readUInt32BE(offset)
     if (offset + 4 + length > blob.length) {
       return false
     }
-    fields.push(
-      blob.subarray(offset + 4, offset + 4 + length).toString("latin1"),
-    )
+    fields.push(blob.subarray(offset + 4, offset + 4 + length))
     offset += 4 + length
   }
   return (
     offset === blob.length &&
-    fields[0] === type &&
-    fields.length === blobFields[type]
+    fields.length === fieldCount[type] &&
+    fields[0].toString("latin1") === type &&
+    fieldsAreKey(type, fields)
   )
 }
 
 const identity = (key: string): string => key.split(" ").slice(0, 2).join(" ")
 
 const parseLine = (field: string, number: number, text: string): string => {
+  // Python's splitlines (Proxmox read-back, Gaming PC) and PowerShell break a
+  // line at more characters than LF and CR do: a comment holding one would read
+  // as a second entry on the target. Comments are otherwise kept as data, so a
+  // template marker is safe only because Ansible receives keys as unsafe text.
+  if (/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/.test(text)) {
+    throw new SshPublicKeyError(
+      field,
+      number,
+      "the line holds a control or line-separator character",
+    )
+  }
   const match = /^(\S+)[ \t]+(\S+)(?:[ \t]+(.*))?$/.exec(text)
   if (!match || !keyTypes.has(match[1]) || !blobIsKey(match[2], match[1])) {
     throw new SshPublicKeyError(
@@ -88,15 +179,6 @@ const parseLine = (field: string, number: number, text: string): string => {
     )
   }
   const comment = match[3]?.trim()
-  // Ansible and Jinja templates render the key lines, so a comment holding a
-  // template marker would be evaluated on the target instead of copied.
-  if (comment && /\{[{%#]/.test(comment)) {
-    throw new SshPublicKeyError(
-      field,
-      number,
-      "the comment holds a template marker ({{, {% or {#)",
-    )
-  }
   return comment
     ? `${match[1]} ${match[2]} ${comment}`
     : `${match[1]} ${match[2]}`
@@ -155,43 +237,115 @@ const encodeSshPublicKeysForPowerShell = (
   keys: ReadonlyArray<string>,
 ): string => Buffer.from(keys.join("\n"), "utf8").toString("base64")
 
+/**
+ * The key list as Ansible variable data. Extra vars are templated when read, so
+ * a comment such as "{{ x }}" would be evaluated on the controller; the
+ * __ansible_unsafe wrapper makes Ansible keep each line as literal text.
+ */
+const ansibleKeyList = (
+  keys: ReadonlyArray<string>,
+): Array<{ __ansible_unsafe: string }> =>
+  keys.map((key) => ({ __ansible_unsafe: key }))
+
 /** For consumers that take one string, such as a Terraform variable. */
 const joinSshPublicKeys = (keys: ReadonlyArray<string>): string =>
   keys.join("\n")
 
+type SshIdentity = {
+  /** The ssh options that offer exactly the selected key. */
+  sshCommonArgs: string
+  /** The key a fresh connection logged in with; false when none did. */
+  found: boolean
+}
+
 /**
- * Builds the ssh options that offer exactly the operator keys: IdentitiesOnly
- * plus one public identity file per key makes ssh offer only the matching agent
- * keys, so a deploy never exhausts MaxAuthTries on other keys, and no private
- * key is read or exported. The files live in a private temp directory removed
- * when `use` finishes.
+ * Whether one fresh, non-interactive connection to `destination` (user@host) logs
+ * in with `sshCommonArgs`. Trusts no host key and writes no known_hosts entry; any
+ * failure (no route, rejected key, locked agent) reads as "no".
+ */
+const probeSshLogin = (
+  destination: string,
+  sshCommonArgs: string,
+  { connectTimeoutSeconds = 5, sshCommand = "ssh" } = {},
+): Promise<boolean> =>
+  new Promise((resolve) => {
+    execFile(
+      sshCommand,
+      [
+        ...sshCommonArgs.split(/\s+/).filter(Boolean),
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        `ConnectTimeout=${connectTimeoutSeconds}`,
+        "-o",
+        "StrictHostKeyChecking=no",
+        "-o",
+        "UserKnownHostsFile=/dev/null",
+        "-o",
+        "LogLevel=ERROR",
+        destination,
+        "exit",
+      ],
+      { timeout: (connectTimeoutSeconds + 10) * 1000 },
+      (error) => resolve(error === null),
+    )
+  })
+
+/**
+ * Hands `use` the ssh options for the operator keys and a way to pick one.
+ *
+ * `sshCommonArgs` offers every key (IdentitiesOnly plus one public identity file
+ * per key makes ssh offer only the matching agent keys, and no private key is
+ * read or exported). A long list can use up the server's MaxAuthTries on keys the
+ * host does not know before it reaches the one it does, or its password fallback,
+ * so `select(login)` tries the keys one per fresh connection, in list order, and
+ * returns the options for the first that `login` accepts. When none is accepted
+ * it returns the first key alone, so a host that still takes a password gets one
+ * rejected key and then the password. The files live in a private temp directory
+ * removed when `use` finishes.
  */
 const withSshPublicKeyIdentities = async <T>(
   keys: ReadonlyArray<string>,
   preferredAuthentications: string,
-  use: (sshCommonArgs: string) => Promise<T>,
+  use: (
+    sshCommonArgs: string,
+    select: (
+      login: (sshCommonArgs: string) => Promise<boolean>,
+    ) => Promise<SshIdentity>,
+  ) => Promise<T>,
 ): Promise<T> => {
   const directory = await mkdtemp(join(tmpdir(), "operator-keys-"))
   try {
-    const identityOptions: string[] = []
+    const identityFiles: string[] = []
     for (const [index, key] of keys.entries()) {
       const keyPath = join(directory, `operator-${index + 1}.pub`)
       await writeFile(keyPath, `${key}\n`, { mode: 0o600 })
-      identityOptions.push(`-o IdentityFile=${keyPath}`)
+      identityFiles.push(keyPath)
     }
-    return await use(
-      `-o PreferredAuthentications=${preferredAuthentications} -o IdentitiesOnly=yes ${identityOptions.join(" ")}`,
-    )
+    const argsFor = (paths: string[]): string =>
+      `-o PreferredAuthentications=${preferredAuthentications} -o IdentitiesOnly=yes ${paths.map((path) => `-o IdentityFile=${path}`).join(" ")}`
+    const select = async (
+      login: (sshCommonArgs: string) => Promise<boolean>,
+    ): Promise<SshIdentity> => {
+      for (const path of identityFiles) {
+        if (await login(argsFor([path]))) {
+          return { sshCommonArgs: argsFor([path]), found: true }
+        }
+      }
+      return { sshCommonArgs: argsFor(identityFiles.slice(0, 1)), found: false }
+    }
+    return await use(argsFor(identityFiles), select)
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
 }
 
 export {
+  probeSshLogin,
+  ansibleKeyList,
   encodeSshPublicKeysForPowerShell,
   withSshPublicKeyIdentities,
   SshPublicKeyError,
-  identity as sshPublicKeyIdentity,
   joinSshPublicKeys,
   parseSshPublicKeyFields,
   parseSshPublicKeys,

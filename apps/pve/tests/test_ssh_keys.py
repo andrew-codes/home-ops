@@ -30,7 +30,8 @@ ECDSA = (
     "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOPcCi7TXorFYSCuKiM/"
     "NcqDNNszgMqc2Thy4E0vkdYNsW0U5WTpBRWQsm0+o56+0hPS/LJbbQeGvEMRCZEnxh4="
 )
-KEYS = [f"{ED} andrew: laptop's key", ECDSA]
+# The second comment holds template markers: Ansible must copy it, not evaluate it.
+KEYS = [f"{ED} andrew: laptop's key", f"{ECDSA} {{{{ 7 * 7 }}}} {{% if x %}}"]
 EXISTING = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItheexistingkeynotinthelist other@host"
 
 SSHD_T = "\n".join(
@@ -67,7 +68,7 @@ class SshKeyTaskTests(unittest.TestCase):
         self.root_keys = self.root / "rootssh" / "authorized_keys"
         self.dropin = self.root / "00-pve-hardening.conf"
 
-    def blocks(self, task_file, names, drop_last_root_key=False):
+    def blocks(self, task_file, names, drop_root_key=None):
         text = (TASKS / task_file).read_text()
         parts = re.split(r"(?m)^(?=- name: )", text)
         chosen = [p for p in parts if any(p.startswith(f"- name: {n}") for n in names)]
@@ -81,13 +82,11 @@ class SshKeyTaskTests(unittest.TestCase):
         out = re.sub(r"(?m)^\s*validate: .*\n", "", out)
         out = re.sub(r"(?m)^\s*notify: .*\n", "", out)
         out = re.sub(r"(?m)^(\s*)(owner|group): .*$", lambda m: f"{m[1]}{m[2]}: {me}", out)
-        if drop_last_root_key:
-            # Simulates a key that did not land: the add step skips the last key.
-            out = out.replace(
-                'line: "{{ item | trim }}"\n    create: yes\n    state: present\n    owner: ' + me + '\n    group: ' + me + '\n    mode: "0600"\n  loop: "{{ ssh_public_keys }}"',
-                'line: "{{ item | trim }}"\n    create: yes\n    state: present\n    owner: ' + me + '\n    group: ' + me + '\n    mode: "0600"\n  loop: "{{ ssh_public_keys[:-1] }}"',
-            )
-            self.assertIn("[:-1]", out)
+        if drop_root_key is not None:
+            # Simulates a key that did not land: the add step skips the first or last key.
+            piece = {"first": "ssh_public_keys[1:]", "last": "ssh_public_keys[:-1]"}[drop_root_key]
+            out = out.replace('loop: "{{ ssh_public_keys }}"', f'loop: "{{{{ {piece} }}}}"')
+            self.assertIn(piece, out)
         return out
 
     def run_tasks(self, tasks_text, keys):
@@ -98,7 +97,7 @@ class SshKeyTaskTests(unittest.TestCase):
             "  vars: {pve_admin_user: andrew}\n  tasks:\n" + indented
         )
         extra = self.root / "vars.json"
-        extra.write_text(json.dumps({"ansible_python_interpreter": sys.executable, "ssh_public_keys": keys}))
+        extra.write_text(json.dumps({"ansible_python_interpreter": sys.executable, "ssh_public_keys": [{"__ansible_unsafe": k} for k in keys]}))
         return subprocess.run(
             [ANSIBLE, "-i", "localhost,", "-e", f"@{extra}", str(playbook)],
             env=self.env, capture_output=True, text=True, cwd=str(self.root),
@@ -141,12 +140,26 @@ class SshKeyTaskTests(unittest.TestCase):
         self.assertEqual(self.root_keys.read_text().splitlines(), KEYS)
         self.assertIn("PasswordAuthentication no", self.dropin.read_text())
 
+    def test_hardening_runs_again_with_an_unrelated_key_already_on_root(self):
+        self.root_keys.parent.mkdir(parents=True)
+        self.root_keys.write_text(EXISTING + "\n")
+        for _ in range(2):
+            result = self.run_tasks(self.hardening(), KEYS)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(self.root_keys.read_text().splitlines(), [EXISTING, *KEYS])
+
     def test_hardening_stops_before_password_logins_go_off_when_a_key_is_missing(self):
-        result = self.run_tasks(self.hardening(drop_last_root_key=True), KEYS)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Password logins stay on", result.stdout + result.stderr)
-        self.assertEqual(self.root_keys.read_text().splitlines(), KEYS[:-1])
-        self.assertFalse(self.dropin.exists())
+        # Intent: HOO-3. Either end of the list, with an unrelated key already on root.
+        for dropped, landed in (("last", KEYS[:-1]), ("first", KEYS[1:])):
+            with self.subTest(dropped=dropped):
+                self.root_keys.parent.mkdir(parents=True, exist_ok=True)
+                self.root_keys.write_text(EXISTING + "\n")
+                self.dropin.unlink(missing_ok=True)
+                result = self.run_tasks(self.hardening(drop_root_key=dropped), KEYS)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Password logins stay on", result.stdout + result.stderr)
+                self.assertEqual(self.root_keys.read_text().splitlines(), [EXISTING, *landed])
+                self.assertFalse(self.dropin.exists())
 
 
 if __name__ == "__main__":

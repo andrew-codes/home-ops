@@ -19,6 +19,8 @@ const run = async (
       path.join(__dirname, "..", "src", "deployment", "verify.yml"),
       [guest.ip],
       { ...guest.connectionVars, ...devtoolsGate(options) },
+      undefined,
+      guest.secretVars,
     )
   })
 }

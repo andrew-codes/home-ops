@@ -31,7 +31,7 @@ const run = async (
     "deploy",
     "storage-bridge.yml",
   )
-  await withOperatorIdentity(operatorKeys, (sshCommonArgs) =>
+  await withOperatorIdentity(operatorKeys, pveNextHost, (sshCommonArgs) =>
     runPlaybook(
       playbook,
       [pveNextHost],

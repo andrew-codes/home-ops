@@ -107,7 +107,7 @@ describe("provision", () => {
     expect(secretVars).toEqual({
       windows_password: PASSWORD,
       windows_product_key: PRODUCT_KEY,
-      authorized_ssh_keys: [KEY],
+      authorized_ssh_keys: [{ __ansible_unsafe: KEY }],
     })
     expect(privateKey).toBeUndefined()
     expect(JSON.stringify(vars)).not.toContain(PASSWORD)
@@ -161,6 +161,25 @@ describe("provision", () => {
       false,
     )
   })
+
+  // The autounattend ISO holds the Windows password, so finish-install has to
+  // delete it even when the SSH key field would be rejected: the keys are only
+  // written by the install.
+  it.each([
+    ["empty", ""],
+    ["malformed", "not a key"],
+  ])(
+    "finish-install still detaches and deletes the media when windows-dev/public is %s",
+    async (_name, value) => {
+      await provision(
+        configurationApi({ "windows-dev/public": value }),
+        undefined,
+        { installMedia: "false" },
+      )
+
+      expect(calls).toEqual(["terraform", "playbook"])
+    },
+  )
 
   it("treats a boolean false option like the string", async () => {
     await provision(configurationApi(), undefined, { installMedia: false })
@@ -243,7 +262,9 @@ describe("deploy", () => {
       vm_id: "30000",
       guest_ip: "10.2.0.181",
     })
-    expect(first[4]).toEqual({ authorized_ssh_keys: [KEY] })
+    expect(first[4]).toEqual({
+      authorized_ssh_keys: [{ __ansible_unsafe: KEY }],
+    })
     expect(second[0]).toMatch(/src\/deployment\/deploy\.yml$/)
     expect(waitForPort).toHaveBeenCalledWith(
       "10.2.0.181",
@@ -317,7 +338,9 @@ describe("enable-ssh", () => {
       vm_id: "30000",
       guest_ip: "10.2.0.181",
     })
-    expect(secretVars).toEqual({ authorized_ssh_keys: [KEY] })
+    expect(secretVars).toEqual({
+      authorized_ssh_keys: [{ __ansible_unsafe: KEY }],
+    })
     expect(JSON.stringify((runPlaybook as jest.Mock).mock.calls)).not.toContain(
       PASSWORD,
     )

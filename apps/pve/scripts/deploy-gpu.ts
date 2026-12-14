@@ -31,7 +31,7 @@ const run = async (
     "deploy",
     "gpu-passthrough.yml",
   )
-  await withOperatorIdentity(operatorKeys, (sshCommonArgs) =>
+  await withOperatorIdentity(operatorKeys, pveNextHost, (sshCommonArgs) =>
     runPlaybook(
       playbook,
       [pveNextHost],

@@ -2,6 +2,7 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import * as terraform from "@ha/terraform"
+import { ansibleKeyList } from "@ha/ssh-public-keys"
 import fs from "fs/promises"
 import path from "path"
 import deploy from "./deploy"
@@ -45,7 +46,7 @@ const run = async (
     },
     undefined,
     // A private vars file, so a comment holding a quote cannot break the command line.
-    { ssh_public_keys: sshPublicKeys },
+    { ssh_public_keys: ansibleKeyList(sshPublicKeys) },
   )
 
   await terraform.apply(

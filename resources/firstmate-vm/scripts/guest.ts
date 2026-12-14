@@ -2,6 +2,7 @@ import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import {
+  ansibleKeyList,
   parseSshPublicKeys,
   withSshPublicKeyIdentities,
 } from "@ha/ssh-public-keys"
@@ -14,9 +15,10 @@ const sshWaitMs = 120_000
 type Guest = {
   ip: string
   username: string
-  sshPublicKeys: string[]
   /** Variables that point Ansible at the guest over SSH as the admin user. */
   connectionVars: Record<string, any>
+  /** The operator keys as Ansible data, for runPlaybook's private vars file. */
+  secretVars: Record<string, any>
 }
 
 /**
@@ -44,8 +46,12 @@ const withGuest = async <T>(
   return withSshPublicKeyIdentities(
     sshPublicKeys,
     "publickey",
-    async (sshCommonArgs) => {
-      if (!(await canLogin(ip, username, sshCommonArgs))) {
+    async (_allKeys, select) => {
+      // One key per fresh connection, so a long list cannot use up the server's
+      // MaxAuthTries before the key the guest holds.
+      const login = (args: string) => canLogin(ip, username, args)
+      let identity = await select(login)
+      if (!identity.found) {
         logger.info(
           `${username}@${ip} does not accept an operator key yet; waiting for SSH.`,
         )
@@ -55,7 +61,8 @@ const withGuest = async <T>(
           sshWaitMs,
           `${vmName} (${ip}) does not answer on port 22 ${sshWaitMs / 1000}s after the run started. Run \`nx run firstmate-vm:provision\` first, or check the VM in the Proxmox console.`,
         )
-        if (!(await canLogin(ip, username, sshCommonArgs))) {
+        identity = await select(login)
+        if (!identity.found) {
           throw new Error(
             `SSH to ${username}@${ip} answers but rejects every key in firstmate-vm/public. The admin user and its key come from cloud-init when the VM is first created; check that 1Password holds the key the VM was provisioned with and that the agent has its private half.`,
           )
@@ -65,15 +72,14 @@ const withGuest = async <T>(
       return use({
         ip,
         username,
-        sshPublicKeys,
+        secretVars: { admin_ssh_public_keys: ansibleKeyList(sshPublicKeys) },
         connectionVars: {
           ansible_user: username,
           ansible_connection: "ssh",
-          ansible_ssh_common_args: sshCommonArgs,
+          ansible_ssh_common_args: identity.sshCommonArgs,
           ansible_port: 22,
           vm_name: vmName,
           admin_username: username,
-          admin_ssh_public_keys: sshPublicKeys,
         },
       })
     },

@@ -2,7 +2,7 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
-import { parseSshPublicKeyFields } from "@ha/ssh-public-keys"
+import { ansibleKeyList, parseSshPublicKeyFields } from "@ha/ssh-public-keys"
 import path from "path"
 import deploy from "./deploy"
 
@@ -62,9 +62,11 @@ const provisionOnTrueNAS = async (
       container_name: "pihole2",
       container_ip: ip2,
       container_gateway: gateway,
-      container_ssh_keys: sshKeys,
       container_nic_attach: nic,
     },
+    undefined,
+    // A private vars file, so a comment holding a quote cannot break the command line.
+    { container_ssh_keys: ansibleKeyList(sshKeys) },
   )
 }
 

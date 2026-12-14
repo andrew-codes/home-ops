@@ -38,8 +38,12 @@ const run = async (
   await withSshPublicKeyIdentities(
     sshPublicKeys,
     "publickey",
-    async (sshCommonArgs) => {
-      if (!(await canLogin(ip, username, sshCommonArgs))) {
+    async (_allKeys, select) => {
+      // One key per fresh connection, so a long list cannot use up the server's
+      // MaxAuthTries before the key the guest holds.
+      const login = (args: string) => canLogin(ip, username, args)
+      let identity = await select(login)
+      if (!identity.found) {
         logger.info(
           "SSH to windows-dev does not work yet: running enable-ssh through the guest agent first.",
         )
@@ -50,6 +54,7 @@ const run = async (
           sshWaitMs,
           `windows-dev (${ip}) still does not answer on port 22 ${sshWaitMs / 1000}s after enable-ssh. Read C:\\Windows\\Temp\\windows-dev-enable-ssh.log in the guest, see "No SSH" in resources/windows-dev/README.md.`,
         )
+        identity = await select(login)
       }
       await runPlaybook(
         path.join(__dirname, "..", "src", "deployment", "deploy.yml"),
@@ -57,7 +62,7 @@ const run = async (
         {
           ansible_user: username,
           ansible_connection: "ssh",
-          ansible_ssh_common_args: sshCommonArgs,
+          ansible_ssh_common_args: identity.sshCommonArgs,
           // Must match the DefaultShell the first-logon script sets.
           ansible_shell_type: "powershell",
           ansible_port: 22,

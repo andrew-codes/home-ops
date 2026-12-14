@@ -74,12 +74,21 @@ New-ItemProperty -Path HKLM:\SOFTWARE\OpenSSH -Name DefaultShell `
 
 # Authorize the Mac's public keys (1Password: dev/ssh-key/public, one per line).
 # Until the playbook installs its own sshd_config, administrators share one key
-# file. `pre-deploy` fills in the keys as base64 so a comment cannot break the string.
-$keys = '<one public key per line of dev/ssh-key/public>' -split "`n"
+# file. `pre-deploy` fills in the keys as base64 so a comment (an apostrophe, a
+# colon, non-ASCII text) cannot break the string; if you build the block by hand, make
+# the base64 on the Mac with `op read <reference> | base64`.
+$keys = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('<base64 of dev/ssh-key/public>')) -split "`n"
 $adminKeys = "$env:ProgramData\ssh\administrators_authorized_keys"
+$utf8 = New-Object System.Text.UTF8Encoding $false
+# UTF-8 without a byte order mark: Add-Content and Select-String use the ANSI
+# code page in Windows PowerShell and would garble a non-ASCII comment.
+$existing = ''
+if (Test-Path -LiteralPath $adminKeys) { $existing = [System.IO.File]::ReadAllText($adminKeys, $utf8) }
 foreach ($key in $keys) {
-  if (-not (Select-String -Path $adminKeys -SimpleMatch $key -ErrorAction SilentlyContinue)) {
-    Add-Content -Path $adminKeys -Value $key
+  if (-not $existing.Contains($key)) {
+    if ($existing -and -not $existing.EndsWith("`n")) { $existing += "`r`n" }
+    $existing += $key + "`r`n"
+    [System.IO.File]::WriteAllText($adminKeys, $existing, $utf8)
   }
 }
 icacls $adminKeys /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F'

@@ -28,7 +28,7 @@ const run = async (
     "deploy",
     "storage-probe.yml",
   )
-  await withOperatorIdentity(operatorKeys, (sshCommonArgs) =>
+  await withOperatorIdentity(operatorKeys, pveNextHost, (sshCommonArgs) =>
     runPlaybook(
       playbook,
       [pveNextHost],

@@ -3,7 +3,7 @@
 # password and is safe to run again: every step checks first, a failed step is logged
 # and does not stop the next one, and the log is appended to after each step, so a
 # killed or restarted session still leaves a trail. It exits 1 when nothing listens on
-# port 22 at the end.
+# port 22 or the operator keys could not be written.
 #
 # Two callers run this same file: the first logon after the unattended install
 # (autounattend.xml, before the virtio guest tools) and `nx run windows-dev:enable-ssh`
@@ -80,20 +80,41 @@ Invoke-Step 'Allow TCP 22 in the firewall on every profile' {
   }
 } | Out-Null
 
-# The operator's key, for an administrator account (sshd reads this file for them).
-Invoke-Step 'Authorize the operator key' {
+# The operator's keys, for an administrator account (sshd reads this file for them). Keys
+# already in the file stay: only a configured key whose type and key data are missing is
+# appended, and the file's ACL is set only when this step creates it. A failure to write or
+# to read every key back fails the script (exit 1), so nothing reports success without the keys.
+$keysOk = Invoke-Step 'Authorize the operator keys' {
   $directory = Join-Path $env:ProgramData 'ssh'
   New-Item -ItemType Directory -Path $directory -Force | Out-Null
   $keys = Join-Path $directory 'administrators_authorized_keys'
   # The keys travel as base64 of the newline-joined list, so no quote, colon or other
   # character of a key comment can end the PowerShell string or change the script.
   $encoded = '{{ authorized_ssh_keys | join("\n") | b64encode }}'
-  $lines = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($encoded)) -split "`n" |
+  $wanted = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($encoded)) -split "`n" |
     ForEach-Object { $_.Trim() } | Where-Object { $_ }
-  # UTF-8 without a byte order mark: sshd does not read a BOM as part of the first key.
-  [System.IO.File]::WriteAllText($keys, (($lines -join "`r`n") + "`r`n"), (New-Object System.Text.UTF8Encoding $false))
-  icacls.exe $keys /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' | Out-Null
-} | Out-Null
+  if (-not $wanted) { throw 'No operator key was given.' }
+  $identity = { param($line) (($line.Trim() -split '\s+')[0..1]) -join ' ' }
+  $created = -not (Test-Path -LiteralPath $keys)
+  $existing = ''
+  if (-not $created) { $existing = [System.IO.File]::ReadAllText($keys) }
+  $present = @($existing -split "`r?`n" | Where-Object { $_.Trim() } | ForEach-Object { & $identity $_ })
+  $missing = @($wanted | Where-Object { $present -notcontains (& $identity $_) })
+  if ($created -or $missing.Count -gt 0) {
+    if ($existing -and -not $existing.EndsWith("`n")) { $existing += "`r`n" }
+    $text = $existing + (($missing | ForEach-Object { $_ + "`r`n" }) -join '')
+    # UTF-8 without a byte order mark: sshd does not read a BOM as part of the first key.
+    [System.IO.File]::WriteAllText($keys, $text, (New-Object System.Text.UTF8Encoding $false))
+  }
+  if ($created) {
+    icacls.exe $keys /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls exited with $LASTEXITCODE." }
+  }
+  $written = @([System.IO.File]::ReadAllText($keys) -split "`r?`n" | Where-Object { $_.Trim() } | ForEach-Object { & $identity $_ })
+  foreach ($line in $wanted) {
+    if ($written -notcontains (& $identity $line)) { throw 'An operator key is missing from administrators_authorized_keys after writing it.' }
+  }
+}
 
 Invoke-Step 'Run sshd at boot and start it' {
   Set-Service -Name sshd -StartupType Automatic
@@ -106,9 +127,10 @@ for ($i = 0; $i -lt 10 -and -not $listening; $i++) {
   $listening = [bool](Get-NetTCPConnection -LocalPort 22 -State Listen -ErrorAction SilentlyContinue)
   if (-not $listening) { Start-Sleep -Seconds 3 }
 }
-if ($listening) {
-  Write-Log 'DONE: sshd listens on TCP 22.'
+if ($listening -and $keysOk) {
+  Write-Log 'DONE: sshd listens on TCP 22 and every operator key is authorized.'
   exit 0
 }
-Write-Log 'FAILED: nothing listens on TCP 22.'
+if (-not $keysOk) { Write-Log 'FAILED: the operator keys were not written.' }
+if (-not $listening) { Write-Log 'FAILED: nothing listens on TCP 22.' }
 exit 1

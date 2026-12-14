@@ -163,8 +163,8 @@ class PvePrepareTests(unittest.TestCase):
     def test_every_key_reaches_the_snippet_as_one_complete_yaml_line(self):
         # Intent: HOO-3. A comment such as "laptop's: second" holds a quote and a
         # colon-space that a bare YAML scalar would split into a mapping.
-        keys = [KEY, SECOND_KEY]
-        result = self.run_play({"ssh_public_keys": keys})
+        keys = [KEY, SECOND_KEY, SECOND_KEY.split(" ")[0] + " " + SECOND_KEY.split(" ")[1] + " {{ 7 * 7 }} {% if x %}"]
+        result = self.run_play({"ssh_public_keys": [{"__ansible_unsafe": k} for k in keys]})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         check = self.root / "check.yml"
         check.write_text(
@@ -173,7 +173,7 @@ class PvePrepareTests(unittest.TestCase):
             "        that: (lookup('file', snippet) | from_yaml).users[0].ssh_authorized_keys == keys\n"
         )
         extra = self.root / "check-vars.json"
-        extra.write_text(json.dumps({"snippet": str(self.snippet()), "keys": keys,
+        extra.write_text(json.dumps({"snippet": str(self.snippet()), "keys": [{"__ansible_unsafe": k} for k in keys],
                                      "ansible_python_interpreter": sys.executable}))
         verdict = subprocess.run(
             [ANSIBLE, "--inventory", "localhost,", "--extra-vars", f"@{extra}", str(check)],

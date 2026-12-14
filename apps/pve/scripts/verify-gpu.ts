@@ -24,7 +24,7 @@ const run = async (
   const operatorKeys = await configurationApi.get("proxmox-ssh-key/public")
 
   const playbook = path.join(__dirname, "..", "src", "deploy", "gpu-verify.yml")
-  await withOperatorIdentity(operatorKeys, (sshCommonArgs) =>
+  await withOperatorIdentity(operatorKeys, pveNextHost, (sshCommonArgs) =>
     runPlaybook(
       playbook,
       [pveNextHost],

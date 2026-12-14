@@ -72,10 +72,13 @@ const run = (
     snippet_group: String(process.getgid?.() ?? 0),
     hostname: "k8s-main",
     template_id: "9000",
+    // Keys reach Ansible as unsafe text, as runPlaybook's private vars file sends them:
+    // the third comment must not be evaluated.
     ssh_public_keys: [
       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMivw5ECHV4P1/8tysEjB1NJjVfPVXejSH9opyckEplJ proxmox",
       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto Andrew's laptop: second",
-    ],
+      "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOPcCi7TXorFYSCuKiM/NcqDNNszgMqc2Thy4E0vkdYNsW0U5WTpBRWQsm0+o56+0hPS/LJbbQeGvEMRCZEnxh4= {{ 7 * 7 }}",
+    ].map((key) => ({ __ansible_unsafe: key })),
     template_image_url: `file://${image}`,
     template_image_path: path.join(dir, "downloaded.img"),
     ...vars,
@@ -124,6 +127,9 @@ describe("pve-prepare.yml", () => {
     )
     expect(userData).toContain(
       '  - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto Andrew\'s laptop: second"',
+    )
+    expect(userData).toContain(
+      'nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOPcCi7TXorFYSCuKiM/NcqDNNszgMqc2Thy4E0vkdYNsW0U5WTpBRWQsm0+o56+0hPS/LJbbQeGvEMRCZEnxh4= {{ 7 * 7 }}"',
     )
     expect(result.calls).toContain(
       "pvesm set local --content iso,vztmpl,backup,snippets",

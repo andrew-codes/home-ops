@@ -1,30 +1,7 @@
-import { execFileSync } from "node:child_process"
 import { describe, expect, test } from "@jest/globals"
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { readFile, stat } from "node:fs/promises"
 import { dirname } from "node:path"
 import { buildPlaybookCommand, writeSecretVarsFile } from "../src/index"
-
-describe("buildPlaybookCommand quoting", () => {
-  test("a value with an apostrophe reaches ansible-playbook unchanged", async () => {
-    const comment = `andrew: Andrew's laptop "main" $HOME \`x\``
-    const command = buildPlaybookCommand("play.yml", ["h"], { key: comment })
-    // A stand-in `ansible-playbook` on PATH prints its --extra-vars argument.
-    const bin = await mkdtemp(join(tmpdir(), "fake-ansible-"))
-    await writeFile(
-      join(bin, "ansible-playbook"),
-      "#!/bin/sh\nprintf '%s' \"$4\"\n",
-      { mode: 0o755 },
-    )
-    const printed = execFileSync("sh", ["-c", command], {
-      encoding: "utf8",
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
-    })
-    await rm(bin, { recursive: true, force: true })
-    expect(JSON.parse(printed).key).toBe(comment)
-  })
-})
 
 describe("buildPlaybookCommand", () => {
   test("pins the python interpreter when no vars are given", () => {

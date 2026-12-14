@@ -3,6 +3,7 @@ import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import * as terraform from "@ha/terraform"
+import { ansibleKeyList } from "@ha/ssh-public-keys"
 import path from "path"
 import { destructiveAddresses, logPlan } from "./plan-summary"
 import { loadProvisionSettings, terraformVars } from "./settings"
@@ -67,7 +68,7 @@ const run = async (
     },
     undefined,
     // A private vars file, so a comment holding a quote cannot break the command line.
-    { ssh_public_keys: settings.sshPublicKeys },
+    { ssh_public_keys: ansibleKeyList(settings.sshPublicKeys) },
   )
 
   const vars = terraformVars(settings)

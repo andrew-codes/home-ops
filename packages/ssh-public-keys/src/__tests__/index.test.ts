@@ -1,12 +1,22 @@
 import {
   SshPublicKeyError,
+  ansibleKeyList,
   encodeSshPublicKeysForPowerShell,
   joinSshPublicKeys,
   parseSshPublicKeyFields,
   parseSshPublicKeys,
+  probeSshLogin,
   withSshPublicKeyIdentities,
 } from "../index"
-import { existsSync, readFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 // Disposable keys made with ssh-keygen for these tests; no private half is kept.
 const ED =
@@ -139,10 +149,87 @@ describe("parseSshPublicKeys", () => {
   })
 })
 
-test("rejects a comment that a template would evaluate", () => {
-  expect(message(() => parseSshPublicKeys("f", `${ED} x {{ y }}`))).toBe(
-    "f, line 1: the comment holds a template marker ({{, {% or {#)",
+// A key whose framing is right and whose contents are not: the line a target
+// would read back as present but could never authenticate.
+const framed = (type: string, ...fields: Buffer[]): string => {
+  const part = (b: Buffer): Buffer => {
+    const length = Buffer.alloc(4)
+    length.writeUInt32BE(b.length)
+    return Buffer.concat([length, b])
+  }
+  return `${type} ${Buffer.concat([type, ...fields].map((f) => part(typeof f === "string" ? Buffer.from(f) : f))).toString("base64")}`
+}
+
+describe("key data that is framed but unusable", () => {
+  test.each([
+    ["an ed25519 key of 31 bytes", framed("ssh-ed25519", Buffer.alloc(31, 7))],
+    [
+      "an ECDSA point off its curve",
+      framed(
+        "ecdsa-sha2-nistp256",
+        Buffer.from("nistp256"),
+        Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 1)]),
+      ),
+    ],
+    [
+      "an ECDSA curve that does not match the type",
+      framed(
+        "ecdsa-sha2-nistp256",
+        Buffer.from("nistp384"),
+        Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 1)]),
+      ),
+    ],
+    [
+      "an RSA modulus of 64 bits",
+      framed(
+        "ssh-rsa",
+        Buffer.from([1, 0, 1]),
+        Buffer.from([0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xf1]),
+      ),
+    ],
+  ])("rejects %s, as ssh-keygen would", (_name, bad) => {
+    expect(message(() => parseSshPublicKeys("f", `${ED}\n${bad}`))).toBe(
+      "f, line 2: not an OpenSSH public key (expected: <type> <base64 key> [comment])",
+    )
+  })
+})
+
+describe("comments", () => {
+  test.each([
+    ["Jinja expression", "{{ 7 * 7 }}"],
+    ["Jinja statement", "{% if x %}"],
+    ["Jinja comment", "{# x #}"],
+    ["shell and PowerShell syntax", "$(id) `x` $env:HOME \"q\" 'r'"],
+    ["non-ASCII", "Andrew’s Mac — 日本"],
+  ])("keeps a %s comment as data", (_name, comment) => {
+    expect(parseSshPublicKeys("f", `${ED} ${comment}`)).toEqual([
+      `${ED} ${comment}`,
+    ])
+  })
+
+  test.each([
+    ["a vertical tab", "\u000b"],
+    ["a form feed", "\u000c"],
+    ["a file separator", "\u001c"],
+    ["a next-line character", "\u0085"],
+    ["a line separator", "\u2028"],
+    ["a paragraph separator", "\u2029"],
+    ["a NUL", "\u0000"],
+  ])(
+    "rejects %s inside a comment, which Python and PowerShell split on",
+    (_name, ch) => {
+      expect(message(() => parseSshPublicKeys("f", `${ED} a${ch}b`))).toBe(
+        "f, line 1: the line holds a control or line-separator character",
+      )
+    },
   )
+})
+
+test("ansibleKeyList marks every line unsafe so a comment is never templated", () => {
+  expect(ansibleKeyList([ED, `${RSA} {{ x }}`])).toEqual([
+    { __ansible_unsafe: ED },
+    { __ansible_unsafe: `${RSA} {{ x }}` },
+  ])
 })
 
 describe("parseSshPublicKeyFields", () => {
@@ -199,5 +286,119 @@ describe("withSshPublicKeyIdentities", () => {
     expect(args).toContain("IdentitiesOnly=yes")
     expect(paths).toHaveLength(2)
     expect(paths.some((p) => existsSync(p))).toBe(false)
+  })
+
+  // Intent: the captain's choice on HOO-5, "Try keys in separate connections before
+  // deploying": a long list must not use up MaxAuthTries on one connection.
+  describe("select", () => {
+    const keys = [`${ED} first`, RSA, ECDSA]
+
+    test("tries each key on its own connection, in order, and offers only the first that logs in", async () => {
+      const tried: string[][] = []
+      const identity = await withSshPublicKeyIdentities(
+        keys,
+        "publickey,password",
+        (_all, select) =>
+          select(async (args) => {
+            const files = [...args.matchAll(/IdentityFile=(\S+)/g)].map(
+              (m) => m[1],
+            )
+            tried.push(files.map((f) => readFileSync(f, "utf8").trim()))
+            return tried.length === 2
+          }),
+      )
+      expect(tried).toEqual([[keys[0]], [keys[1]]])
+      expect(identity.found).toBe(true)
+      expect(identity.sshCommonArgs).toContain(
+        "PreferredAuthentications=publickey,password",
+      )
+      expect(identity.sshCommonArgs.match(/IdentityFile=/g)).toHaveLength(1)
+    })
+
+    test("offers the first key alone, keeping the password fallback, when no key logs in", async () => {
+      const identity = await withSshPublicKeyIdentities(
+        keys,
+        "publickey,password",
+        (_all, select) => select(async () => false),
+      )
+      expect(identity.found).toBe(false)
+      expect(identity.sshCommonArgs.match(/IdentityFile=/g)).toHaveLength(1)
+      expect(identity.sshCommonArgs).toContain("operator-1.pub")
+      expect(identity.sshCommonArgs).toContain("password")
+    })
+
+    test("a one-key list is probed once and offered unchanged", async () => {
+      let probes = 0
+      const all = await withSshPublicKeyIdentities(
+        [ED],
+        "publickey",
+        async (everyKey, select) => {
+          const identity = await select(async () => {
+            probes++
+            return true
+          })
+          return { everyKey, selected: identity.sshCommonArgs }
+        },
+      )
+      expect(probes).toBe(1)
+      expect(all.selected).toBe(all.everyKey)
+    })
+  })
+})
+
+describe("probeSshLogin", () => {
+  // A stand-in ssh records its arguments and answers with the exit code the test
+  // sets, so the probe's options are read from a real process.
+  const withStandInSsh = async (
+    exitCode: number,
+    run: (ssh: string, recorded: () => string[]) => Promise<void>,
+  ): Promise<void> => {
+    const directory = mkdtempSync(join(tmpdir(), "stand-in-ssh-"))
+    const log = join(directory, "args.txt")
+    const ssh = join(directory, "ssh")
+    writeFileSync(
+      ssh,
+      `#!/bin/sh\nprintf '%s\\n' "$@" > ${log}\nexit ${exitCode}\n`,
+      { mode: 0o755 },
+    )
+    try {
+      await run(ssh, () => readFileSync(log, "utf8").trim().split("\n"))
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  }
+
+  test("is true when one fresh non-interactive connection logs in", async () => {
+    await withStandInSsh(0, async (ssh, recorded) => {
+      await expect(
+        probeSshLogin("root@10.0.0.1", "-o IdentitiesOnly=yes", {
+          sshCommand: ssh,
+        }),
+      ).resolves.toBe(true)
+      expect(recorded()).toEqual([
+        "-o",
+        "IdentitiesOnly=yes",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=5",
+        "-o",
+        "StrictHostKeyChecking=no",
+        "-o",
+        "UserKnownHostsFile=/dev/null",
+        "-o",
+        "LogLevel=ERROR",
+        "root@10.0.0.1",
+        "exit",
+      ])
+    })
+  })
+
+  test("is false when ssh is rejected", async () => {
+    await withStandInSsh(255, async (ssh) => {
+      await expect(
+        probeSshLogin("root@10.0.0.1", "", { sshCommand: ssh }),
+      ).resolves.toBe(false)
+    })
   })
 })

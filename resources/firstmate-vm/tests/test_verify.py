@@ -201,7 +201,7 @@ class VerifyTests(unittest.TestCase):
                     "ansible_connection": "local",
                     "ansible_become": False,
                     "admin_username": "dev",
-                    "admin_ssh_public_keys": [KEY],
+                    "admin_ssh_public_keys": [{"__ansible_unsafe": KEY}],
                     "authorized_keys_file": str(self.keys),
                     "devtools_profile_file": str(self.profile),
                     "sudoers_file": str(self.root / "sudoers"),
@@ -282,7 +282,7 @@ class VerifyTests(unittest.TestCase):
 
     def test_every_operator_key_must_be_authorised(self):
         # Intent: HOO-3, several operator keys; one missing key is a failed check.
-        keys = {"admin_ssh_public_keys": [KEY, SECOND_KEY]}
+        keys = {"admin_ssh_public_keys": [{"__ansible_unsafe": KEY}, {"__ansible_unsafe": SECOND_KEY}]}
         self.keys.write_text(f"{KEY}\n")
         failing = self.failing(self.run_play(keys))
         self.assertTrue(any("SSH keys are authorised" in line for line in failing), failing)

@@ -3,7 +3,7 @@ import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import path from "path"
-import { parseSshPublicKeys } from "@ha/ssh-public-keys"
+import { ansibleKeyList, parseSshPublicKeys } from "@ha/ssh-public-keys"
 import { requireConfig } from "./config"
 import { nodeName, vmId } from "./vm"
 
@@ -33,7 +33,7 @@ const ensureSshServer = async (
       guest_ip: ip.trim(),
     },
     undefined,
-    { authorized_ssh_keys: sshKeys },
+    { authorized_ssh_keys: ansibleKeyList(sshKeys) },
   )
 }
 

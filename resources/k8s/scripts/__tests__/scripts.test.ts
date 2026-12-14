@@ -118,7 +118,9 @@ describe("k8s scripts read configuration values as strings", () => {
     const [, hosts, , , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
     expect(hosts).toEqual(["pve-next.local"])
     expect(secretVars).toEqual({
-      ssh_public_keys: [PROXMOX_KEY, DEV_KEY, DEV_KEY_2],
+      ssh_public_keys: [PROXMOX_KEY, DEV_KEY, DEV_KEY_2].map((key) => ({
+        __ansible_unsafe: key,
+      })),
     })
   })
 

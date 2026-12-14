@@ -79,7 +79,7 @@ describe("pihole:provision-pihole2", () => {
 
     expect(terraformApply).not.toHaveBeenCalled()
     expect(runPlaybook).toHaveBeenCalledTimes(1)
-    const [playbook, hosts, vars] = runPlaybook.mock.calls[0]
+    const [playbook, hosts, vars, , secretVars] = runPlaybook.mock.calls[0]
     expect(playbook).toMatch(/apps\/truenas\/src\/containers\/index\.yml$/)
     expect(hosts).toEqual(["10.0.0.50"])
     expect(vars).toMatchObject({
@@ -88,8 +88,14 @@ describe("pihole:provision-pihole2", () => {
       container_ip: "10.2.0.4",
       container_gateway: "10.0.0.1",
       container_nic_attach: "br0",
-      // The home-assistant field repeats the proxmox key: kept once, first comment.
-      container_ssh_keys: [PROXMOX_KEY, DEV_KEY, DEV_KEY_2, HA_KEY],
+    })
+    // The keys travel in the private vars file as literal text, never on the command
+    // line. The home-assistant field repeats the proxmox key: kept once, first comment.
+    expect(vars).not.toHaveProperty("container_ssh_keys")
+    expect(secretVars).toEqual({
+      container_ssh_keys: [PROXMOX_KEY, DEV_KEY, DEV_KEY_2, HA_KEY].map(
+        (key) => ({ __ansible_unsafe: key }),
+      ),
     })
     expect(deploy).toHaveBeenCalledWith(api)
     const keys = get.mock.calls.map(([k]) => k)
@@ -110,6 +116,8 @@ describe("pihole:provision", () => {
     expect(terraformApply).toHaveBeenCalledTimes(1)
     expect(terraformApply.mock.calls[0][0]).toMatchObject({
       pmApiUrl: "https://10.0.0.10/api2/json",
+      // One key per line, in field order, the repeat dropped.
+      sshKey: [PROXMOX_KEY, DEV_KEY, DEV_KEY_2, HA_KEY].join("\n"),
     })
     expect(runPlaybook).toHaveBeenCalledTimes(2)
     expect(deploy).toHaveBeenCalledWith(api)

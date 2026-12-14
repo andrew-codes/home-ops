@@ -170,9 +170,16 @@ New-ItemProperty -Path HKLM:\\SOFTWARE\\OpenSSH -Name DefaultShell \`
 # administrators share one key file; keys already in it are left alone.
 $keys = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${encodeSshPublicKeysForPowerShell(publicKeys)}')) -split "\`n"
 $adminKeys = "$env:ProgramData\\ssh\\administrators_authorized_keys"
+$utf8 = New-Object System.Text.UTF8Encoding $false
+# Read and append as UTF-8 without a byte order mark: Add-Content and Select-String
+# use the ANSI code page in Windows PowerShell and would garble a non-ASCII comment.
+$existing = ''
+if (Test-Path -LiteralPath $adminKeys) { $existing = [System.IO.File]::ReadAllText($adminKeys, $utf8) }
 foreach ($key in $keys) {
-  if (-not (Select-String -Path $adminKeys -SimpleMatch $key -ErrorAction SilentlyContinue)) {
-    Add-Content -Path $adminKeys -Value $key
+  if (-not $existing.Contains($key)) {
+    if ($existing -and -not $existing.EndsWith("\`n")) { $existing += "\`r\`n" }
+    $existing += $key + "\`r\`n"
+    [System.IO.File]::WriteAllText($adminKeys, $existing, $utf8)
   }
 }
 icacls $adminKeys /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F'`
