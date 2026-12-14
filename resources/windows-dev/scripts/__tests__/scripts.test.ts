@@ -287,21 +287,30 @@ describe("deploy", () => {
     expect(runPlaybook).toHaveBeenCalledTimes(1)
   })
 
-  it("offers one identity file per key of the list", async () => {
-    let files: string[] = []
+  it("tries each key on its own connection and offers only the one that logs in", async () => {
+    const identityFiles = (args: string) =>
+      [...args.matchAll(/IdentityFile=(\S+)/g)].map((m) =>
+        fs.readFileSync(m[1], "utf8"),
+      )
+    const probed: string[][] = []
+    ;(canLogin as jest.Mock).mockImplementation(
+      async (_ip: string, _user: string, args: string) => {
+        const files = identityFiles(args)
+        probed.push(files)
+        return files[0] === `${SECOND_KEY}\n`
+      },
+    )
+    let offered: string[] = []
     ;(runPlaybook as jest.Mock).mockImplementation(async (_p, _h, vars) => {
-      files = [
-        ...(vars.ansible_ssh_common_args as string).matchAll(
-          /IdentityFile=(\S+)/g,
-        ),
-      ].map((m) => fs.readFileSync(m[1], "utf8"))
+      offered = identityFiles(vars.ansible_ssh_common_args as string)
     })
 
     await deploy(
       configurationApi({ "windows-dev/public": `${KEY}\r\n${SECOND_KEY}\n` }),
     )
 
-    expect(files).toEqual([`${KEY}\n`, `${SECOND_KEY}\n`])
+    expect(probed).toEqual([[`${KEY}\n`], [`${SECOND_KEY}\n`]])
+    expect(offered).toEqual([`${SECOND_KEY}\n`])
   })
 
   it("stops before any login or write when the list holds a malformed line", async () => {
