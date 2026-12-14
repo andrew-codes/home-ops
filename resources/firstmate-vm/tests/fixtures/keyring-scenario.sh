@@ -5,6 +5,12 @@
 #   $2 what to run: helper (the credential helper alone) or kubectl (`kubectl auth whoami`
 #      with the README's kubeconfig against a stand-in API server)
 set -eu
+# The display comes before the bus: gnome-keyring-daemon and gcr-prompter are started by the
+# bus and take its environment, so only a DISPLAY set here lets an unlock prompt appear.
+Xvfb :99 >/dev/null 2>&1 &
+export DISPLAY=:99
+for _ in $(seq 50); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 0.2; done
+[ -S /tmp/.X11-unix/X99 ] || { echo "Xvfb did not start" >&2; exit 1; }
 # shellcheck disable=SC2016  # the inner script is expanded by the inner bash
 exec dbus-run-session -- bash -c '
   set -eu
@@ -21,13 +27,10 @@ exec dbus-run-session -- bash -c '
   fi
   if [ "$state" = locked ]; then
     # Restart: stop the daemon (the login keyring file stays) and let the next request start a
-    # new one, which has no password and so leaves the keyring locked. Xvfb gives gcr-prompter
-    # a display, so a lookup that asks to unlock would show a prompt nobody answers.
+    # new one, which has no password and so leaves the keyring locked. With the display set, a
+    # lookup that asks to unlock would show a prompt nobody answers.
     pkill -x gnome-keyring-d
     while pgrep -x gnome-keyring-d >/dev/null; do sleep 0.1; done
-    Xvfb :99 >/dev/null 2>&1 &
-    export DISPLAY=:99
-    sleep 1
   fi
   start=$(date +%s.%N)
   set +e
@@ -36,7 +39,7 @@ exec dbus-run-session -- bash -c '
     openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=fake-apiserver -addext "subjectAltName=IP:127.0.0.1" \
       -keyout /tmp/key.pem -out /tmp/cert.pem 2>/dev/null
     python3 /fake-apiserver.py 6443 /tmp/cert.pem /tmp/key.pem /tmp/expected-token &
-    sleep 1
+    for _ in $(seq 50); do (exec 3<>/dev/tcp/127.0.0.1/6443) 2>/dev/null && break; sleep 0.2; done
     export SERVER=https://127.0.0.1:6443 CA=$(base64 -w0 /tmp/cert.pem)
     mkdir -p /root/.kube
     sed -e "s|\$SERVER|$SERVER|" -e "s|\$CA|$CA|" /kubeconfig.template >/root/.kube/config
