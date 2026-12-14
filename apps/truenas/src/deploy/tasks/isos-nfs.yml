@@ -1,0 +1,52 @@
+---
+# Limits the NFS export of the isos dataset to the Proxmox host. It was open to
+# every host (hosts and networks empty). Proxmox mounts the dataset over SMB, so
+# no NFS client of it exists; the restriction cannot lock out a mounter that is
+# in use. An export that does not exist is left alone, and an empty host list
+# fails the play instead of leaving the export open. Reads first, writes only
+# when the hosts differ.
+- name: Refuse to run with no Proxmox host
+  ansible.builtin.assert:
+    that:
+      - truenas_isos_nfs_hosts | length > 0
+      - truenas_isos_nfs_hosts | select('equalto', '') | list | length == 0
+    fail_msg: >-
+      truenas_isos_nfs_hosts is empty. It is the Proxmox host (pve-next/host in
+      1Password), set by scripts/deploy.ts. Not restricting the isos export.
+
+- name: Read the NFS export of the isos dataset
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - sharing.nfs.query
+      - '{{ [["path", "=", truenas_isos_path]] | to_json }}'
+  register: truenas_isos_nfs_query
+  changed_when: false
+  check_mode: false
+
+- name: Work out the isos export
+  ansible.builtin.set_fact:
+    truenas_isos_nfs_shares: "{{ truenas_isos_nfs_query.stdout | from_json }}"
+
+- name: Limit the isos export to the Proxmox host
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - sharing.nfs.update
+      - "{{ item.id | string }}"
+      - "{{ {'hosts': truenas_isos_nfs_hosts, 'networks': []} | to_json }}"
+  loop: "{{ truenas_isos_nfs_shares }}"
+  loop_control:
+    label: "{{ item.path }} (id {{ item.id }})"
+  when: (item.hosts | default([])) | sort != truenas_isos_nfs_hosts | sort or (item.networks | default([])) | length > 0
+
+- name: Report the isos export
+  ansible.builtin.debug:
+    msg: >-
+      isos NFS: {{ 'no export for ' ~ truenas_isos_path ~ ', nothing to restrict'
+        if truenas_isos_nfs_shares | length == 0
+        else ((truenas_isos_nfs_shares | selectattr('hosts', 'equalto', truenas_isos_nfs_hosts | sort) | list | length > 0
+               and (truenas_isos_nfs_shares | map(attribute='networks') | flatten | length == 0))
+              | ternary('already limited to ', 'limited to ')) ~ (truenas_isos_nfs_hosts | join(', ')) }}
