@@ -1,5 +1,5 @@
 import https from "node:https"
-import type { PeerCertificate } from "node:tls"
+import tls from "node:tls"
 
 interface HttpRequest {
   method: string
@@ -37,6 +37,27 @@ const normalizeFingerprint = (value: string): string =>
  * An HTTPS transport for the UniFi controller. It never builds a shell command
  * and never writes anything to disk, unlike the curl based client it replaces.
  */
+type CreateConnection = (
+  options: tls.ConnectionOptions,
+  callback: (error: Error | null, socket?: tls.TLSSocket) => void,
+) => undefined
+
+class PinnedAgent extends https.Agent {
+  private readonly connect: CreateConnection
+
+  constructor(connect: CreateConnection) {
+    super({ keepAlive: false })
+    this.connect = connect
+  }
+
+  override createConnection(
+    options: tls.ConnectionOptions,
+    callback?: (error: Error | null, socket?: tls.TLSSocket) => void,
+  ): undefined {
+    return this.connect(options, callback as NonNullable<typeof callback>)
+  }
+}
+
 const createHttpsTransport = (options: HttpsTransportOptions): Transport => {
   const pinned = options.fingerprint
     ? normalizeFingerprint(options.fingerprint)
@@ -51,19 +72,34 @@ const createHttpsTransport = (options: HttpsTransportOptions): Transport => {
           method: request.method,
           path: request.path,
           headers: request.headers,
-          // The certificate is self-signed. Trust is decided by the pin below
-          // (or accepted knowingly when no pin is configured).
-          rejectUnauthorized: false,
-          checkServerIdentity: (_host: string, cert: PeerCertificate) => {
-            const seen = normalizeFingerprint(cert.fingerprint256 ?? "")
-            options.onCertificate?.(cert.fingerprint256 ?? "")
-            if (pinned && seen !== pinned) {
-              return new Error(
-                `The controller certificate fingerprint ${cert.fingerprint256} does not match the pinned one.`,
-              )
-            }
+          // The certificate is self-signed. Chain verification would always
+          // fail, so trust is decided by the pin, checked once the handshake is
+          // done and before any request byte is written.
+          agent: new PinnedAgent((
+            connectOptions: tls.ConnectionOptions,
+            callback: (error: Error | null, socket?: tls.TLSSocket) => void,
+          ) => {
+            const socket = tls.connect({
+              ...connectOptions,
+              rejectUnauthorized: false,
+            })
+            socket.once("error", (error) => callback(error))
+            socket.once("secureConnect", () => {
+              const seen = socket.getPeerCertificate().fingerprint256 ?? ""
+              options.onCertificate?.(seen)
+              if (pinned && normalizeFingerprint(seen) !== pinned) {
+                const error = new Error(
+                  `The controller certificate fingerprint ${seen} does not match the pinned one.`,
+                )
+                socket.destroy()
+                callback(error)
+                return
+              }
+              socket.removeAllListeners("error")
+              callback(null, socket)
+            })
             return undefined
-          },
+          }),
         },
         (res) => {
           const chunks: Buffer[] = []
