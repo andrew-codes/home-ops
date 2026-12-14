@@ -8,8 +8,8 @@ import { devtoolsGate, withGuest } from "./guest"
 
 /**
  * Sets up the guest over SSH as the admin user: guest agent, the admin account
- * (key and password hash), the desktop, Infinitary and, once devtools supports
- * Linux, the personal-profile devtools. Every task is safe to re-run.
+ * (key and password hash), the desktop, Infinitary and the personal-profile
+ * devtools (skip it with `--devtools=false`). Every task is safe to re-run.
  *
  * The password goes to the playbook through a private file
  * (`runPlaybook`'s `secretVars`, mode 0600, removed afterwards), never on a

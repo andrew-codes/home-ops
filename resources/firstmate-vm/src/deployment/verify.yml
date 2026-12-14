@@ -167,10 +167,9 @@
             ok: "{{ (machine_facts.cores | default('0')) == (expected_cores | string) }}"
           - name: "the system disk is about {{ expected_disk_gib }} GiB (found {{ machine_facts.disk_gib | default('?') }})"
             ok: "{{ (machine_facts.disk_gib | default('0') | int) >= ((expected_disk_gib | int) * 9 // 10) }}"
-          - name: "devtools personal profile is applied (devtools has no Linux support yet: the gate is {{ 'on' if devtools_enabled | bool else 'off' }})"
+          - name: "devtools personal profile is applied"
             ok: >-
-              {{ (devtools_enabled | bool) and
-                 (devtools_record.content | default('') | b64decode | trim) == devtools_profile }}
+              {{ (devtools_record.content | default('') | b64decode | trim) == devtools_profile }}
 
     - name: Report each check
       ansible.builtin.debug:
