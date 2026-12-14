@@ -31,7 +31,7 @@ Credentials come from the 1Password item `unifi` (`ip`, `username`, `password`),
 
 ### Pin the certificate
 
-The UDM serves a self-signed certificate. Without a pin the connection is accepted as it is, and each run logs a warning. `nx run unifi:probe` prints the certificate's SHA-256 fingerprint; export it as `UNIFI_TLS_FINGERPRINT` and a changed certificate stops the run.
+The UDM serves a self-signed certificate. Without a pin the connection is accepted as it is, and each run logs a warning. `nx run unifi:probe` prints the certificate's SHA-256 fingerprint; export it as `UNIFI_TLS_FINGERPRINT` and a changed certificate stops the run. A pin that is not 64 hex characters is rejected at start-up, not ignored.
 
 ## Two phases, and the cables
 

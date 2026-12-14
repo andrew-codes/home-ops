@@ -8,18 +8,38 @@ import path from "node:path"
 import { createHttpsTransport } from "../transport"
 
 const dir = mkdtempSync(path.join(tmpdir(), "unifi-transport-"))
-execFileSync("openssl", [
-  "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-  "-subj", "/CN=localhost",
-  "-keyout", path.join(dir, "key.pem"),
-  "-out", path.join(dir, "cert.pem"),
-], { stdio: "ignore" })
+execFileSync(
+  "openssl",
+  [
+    "req",
+    "-x509",
+    "-newkey",
+    "rsa:2048",
+    "-nodes",
+    "-days",
+    "1",
+    "-subj",
+    "/CN=localhost",
+    "-keyout",
+    path.join(dir, "key.pem"),
+    "-out",
+    path.join(dir, "cert.pem"),
+  ],
+  { stdio: "ignore" },
+)
 const key = readFileSync(path.join(dir, "key.pem"))
 const cert = readFileSync(path.join(dir, "cert.pem"))
 // Independent oracle: openssl computes the fingerprint, not the code under test.
 const fingerprint = execFileSync(
   "openssl",
-  ["x509", "-noout", "-fingerprint", "-sha256", "-in", path.join(dir, "cert.pem")],
+  [
+    "x509",
+    "-noout",
+    "-fingerprint",
+    "-sha256",
+    "-in",
+    path.join(dir, "cert.pem"),
+  ],
   { encoding: "utf8" },
 )
   .trim()
@@ -59,7 +79,9 @@ describe("createHttpsTransport with a self-signed certificate", () => {
 
   it("rejects a wrong pin without sending the request", async () => {
     const before = requests
-    await expect(get("00".repeat(32))).rejects.toThrow(/does not match the pinned/)
+    await expect(get("00".repeat(32))).rejects.toThrow(
+      /does not match the pinned/,
+    )
     expect(requests).toBe(before)
   })
 

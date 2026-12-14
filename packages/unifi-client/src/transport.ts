@@ -83,40 +83,45 @@ const createHttpsTransport = (options: HttpsTransportOptions): Transport => {
           // The certificate is self-signed. Chain verification would always
           // fail, so trust is decided by the pin, checked once the handshake is
           // done and before any request byte is written.
-          agent: new PinnedAgent((
-            connectOptions: tls.ConnectionOptions,
-            callback: (error: Error | null, socket?: tls.TLSSocket) => void,
-          ) => {
-            const socket = tls.connect({
-              ...connectOptions,
-              rejectUnauthorized: false,
-            })
-            const onError = (error: Error) => callback(error)
-            const onTimeout = () => {
-              const error = new Error("TLS handshake timed out")
-              socket.destroy()
-              callback(error)
-            }
-            socket.once("error", onError)
-            socket.setTimeout(timeoutMs, onTimeout)
-            socket.once("secureConnect", () => {
-              socket.setTimeout(0)
-              socket.off("timeout", onTimeout)
-              const seen = socket.getPeerCertificate().fingerprint256 ?? ""
-              options.onCertificate?.(seen)
-              if (pinned !== undefined && normalizeFingerprint(seen) !== pinned) {
-                const error = new Error(
-                  `The controller certificate fingerprint ${seen} does not match the pinned one.`,
-                )
+          agent: new PinnedAgent(
+            (
+              connectOptions: tls.ConnectionOptions,
+              callback: (error: Error | null, socket?: tls.TLSSocket) => void,
+            ) => {
+              const socket = tls.connect({
+                ...connectOptions,
+                rejectUnauthorized: false,
+              })
+              const onError = (error: Error) => callback(error)
+              const onTimeout = () => {
+                const error = new Error("TLS handshake timed out")
                 socket.destroy()
                 callback(error)
-                return
               }
-              socket.off("error", onError)
-              callback(null, socket)
-            })
-            return undefined
-          }),
+              socket.once("error", onError)
+              socket.setTimeout(timeoutMs, onTimeout)
+              socket.once("secureConnect", () => {
+                socket.setTimeout(0)
+                socket.off("timeout", onTimeout)
+                const seen = socket.getPeerCertificate().fingerprint256 ?? ""
+                options.onCertificate?.(seen)
+                if (
+                  pinned !== undefined &&
+                  normalizeFingerprint(seen) !== pinned
+                ) {
+                  const error = new Error(
+                    `The controller certificate fingerprint ${seen} does not match the pinned one.`,
+                  )
+                  socket.destroy()
+                  callback(error)
+                  return
+                }
+                socket.off("error", onError)
+                callback(null, socket)
+              })
+              return undefined
+            },
+          ),
         },
         (res) => {
           const chunks: Buffer[] = []
@@ -131,7 +136,9 @@ const createHttpsTransport = (options: HttpsTransportOptions): Transport => {
         },
       )
       req.on("error", reject)
-      req.setTimeout(timeoutMs, () => req.destroy(new Error("Request timed out")))
+      req.setTimeout(timeoutMs, () =>
+        req.destroy(new Error("Request timed out")),
+      )
       if (request.body !== undefined) {
         req.write(request.body)
       }
