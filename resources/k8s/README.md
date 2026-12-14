@@ -28,7 +28,8 @@ the deploy paths.
    multipath), `restore-state` (only with `--restore`), `setup-k8s` (kubeadm init,
    Flannel). It then saves the kubeconfig to `k8s/config`.
 
-Nothing here has been run against pve-next. Syntax and `terraform validate` pass; the first real run is the captain's.
+This is how the running VM was created. The VM (guest ID `120144`) runs on `pve-next` after the cut-over described
+[below](#migrating-from-the-lxc-container-ct-20144---done), and the old container is stopped.
 
 ## iSCSI initiator
 
@@ -50,7 +51,14 @@ takes effect at once and logs nothing out. The reasoning and the trade-off are i
   (`iscsi.initiators` in `infrastructure/base/truenas-csi/helm-release.yaml`), so the two must stay equal; a unit test
   checks it. A rebuilt VM gets the same name back.
 
-## Migrating from the LXC container (CT 20144)
+## Migrating from the LXC container (CT 20144) - done
+
+> **Historical record.** The cut-over has happened: `k8s-main` runs as the VM, the container CT 20144 is stopped (it is
+> kept, not destroyed) and the node object and PVCs in the cluster keep their original creation dates, so the etcd restore
+> carried across. The steps below are kept as the record of what was done and as the rebuild path for a fresh VM. Two
+> things changed after the cut-over: the Home Assistant PostgreSQL volume and the other volumes moved from NFS to TrueNAS
+> iSCSI, so `/mnt/data/home-assistant-postgres` and the local PV `home-assistant-postgres-pv` (now `Released`) are no
+> longer used; and the container's etcd is the copy from before the cut-over (see [Rollback](#rollback)).
 
 The cluster's objects (PVCs and the NFS paths they bind to, Secrets, the Sealed Secrets key, Flux state) live in etcd.
 The NFS provisioner names each volume directory after the PVC's UID, so an **empty** new cluster would create new, empty
@@ -99,16 +107,19 @@ directories and leave the existing data orphaned. The migration therefore carrie
 
 ### If a restore does not take
 
-The restore path is the part nobody has run. If `kubeadm init` fails after the restore, run
+If `kubeadm init` fails after the restore, run
 `nx run resource-k8s:deploy` (no `--restore`) to get an empty cluster, then recover each workload's data by pointing its
 PV at the old directory on the NAS (`/volume1/k8s-data/<namespace>-<pvc>-<pv>`), or use the rollback below.
 
 ### Rollback
 
+Rolling back returns the cluster to the container's etcd, which is the state at the cut-over. Later changes, such as the
+volumes that moved from NFS to TrueNAS iSCSI, are not in it, so roll back with that in mind.
+
 On pve-next: `qm shutdown 120144` (or `qm stop 120144`), `qm set 120144 --onboot 0`, then `pct start 20144` and
-`pct set 20144 --onboot 1`. The container's own disk and etcd are untouched, so the cluster comes back as it was. Only
-after a few days of the VM running well: `pct destroy 20144 --purge`, and remove the container from the PBS backup
-retention if you want the space.
+`pct set 20144 --onboot 1`. The container's own disk and etcd are untouched, so the cluster comes back as it was at the
+cut-over. Only once the VM has run well for a few days: `pct destroy 20144 --purge`, and remove the container from the PBS
+backup retention if you want the space.
 
 ## Not in scope
 

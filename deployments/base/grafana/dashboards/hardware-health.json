@@ -2227,7 +2227,7 @@
       "type": "stat",
       "title": "Machines with node_exporter",
       "id": 25,
-      "description": "k8s-main and the two Pi-holes. Their drives are not readable from inside an LXC guest, only their filesystem use.",
+      "description": "k8s-main (a VM) and the two Pi-holes (LXC guests). Their drives are not readable from inside a guest, only their filesystem use.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2309,7 +2309,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "**Not covered yet**\n\n- **Gaming PC per-drive wear, spare and temperature.** Its three NVMe drives are combined into one array in the BIOS (AMD RAID), so Windows reports only the array and smartctl cannot read per-drive SMART through the RAID driver. Only the array health (Healthy, Warning, Unhealthy) and size, and the free space of its volumes, are shown; a drive wearing out is not visible until the array degrades. Machines that expose their drives directly are read with smartctl as usual (every 5 minutes, see `apps/gaming-pc`), NVMe only: a SATA drive has no standard wear or spare field. The PC reports only while it is on, so its rows go empty 15 minutes after it shuts down.\n- **Proxmox Backup Server datastore.** `pbs_datastore_available` says whether it mounts, not how full or worn it is.\n- **Pi-hole, tailscale and k8s-main drives.** They are LXC guests on the pve NVMe drive and have no disk of their own: their wear is the pve drive's. Only their root filesystem use is shown.\n- **pve filesystem use.** The host has no node_exporter, so thin pool and root usage are not reported.\n- **UPS.** NUT runs on the TrueNAS host and pve is a client, but no battery charge, load or runtime is collected. The netdata `nut_ups` plugin on TrueNAS only reports its own run time.\n- **Hard disk temperature and age before the next TrueNAS deploy.** They appear once the updated health cron job has run on the NAS.\n"
+        "content": "**Not covered yet**\n\n- **Gaming PC per-drive wear, spare and temperature.** Its three NVMe drives are combined into one array in the BIOS (AMD RAID), so Windows reports only the array and smartctl cannot read per-drive SMART through the RAID driver. Only the array health (Healthy, Warning, Unhealthy) and size, and the free space of its volumes, are shown; a drive wearing out is not visible until the array degrades. Machines that expose their drives directly are read with smartctl as usual (every 5 minutes, see `apps/gaming-pc`), NVMe only: a SATA drive has no standard wear or spare field. The PC reports only while it is on, so its rows go empty 15 minutes after it shuts down.\n- **Proxmox Backup Server datastore.** `pbs_datastore_available` says whether it mounts, not how full or worn it is.\n- **Pi-hole, tailscale and k8s-main drives.** They are guests (k8s-main a VM, the others LXC containers) on the pve NVMe drive and have no disk of their own: their wear is the pve drive's. Only their root filesystem use is shown.\n- **pve filesystem use.** The host has no node_exporter, so thin pool and root usage are not reported.\n- **UPS.** NUT runs on the TrueNAS host and pve is a client, but no battery charge, load or runtime is collected. The netdata `nut_ups` plugin on TrueNAS only reports its own run time.\n- **Hard disk temperature and age before the next TrueNAS deploy.** They appear once the updated health cron job has run on the NAS.\n"
       }
     }
   ],
