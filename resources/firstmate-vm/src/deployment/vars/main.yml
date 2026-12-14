@@ -32,6 +32,24 @@ tailscale_repo_url: https://pkgs.tailscale.com/stable/ubuntu
 tailscale_key_url: https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg
 tailscale_key_sha256: 3e03dacf222698c60b8e2f990b809ca1b3e104de127767864284e6c228f1fb39
 tailscale_keyring_path: /usr/share/keyrings/tailscale-archive-keyring.gpg
+# Files the desktop session tasks edit, and verify reads, by their stock Ubuntu 24.04 paths.
+xsession_hook_name: 19firstmate-private-session-bus
+xsession_hook_file: "/etc/X11/Xsession.d/{{ xsession_hook_name }}"
+xrdp_ini_file: /etc/xrdp/xrdp.ini
+xrdp_pam_file: /etc/pam.d/xrdp-sesman
+# Owner of the files the desktop session tasks install (the tests run them as an ordinary user).
+system_file_owner: root
+system_file_group: root
+
+# What xrdp is told the RDP client's keyboard is, whatever the client reports
+# (xrdp.ini xrdp.override_keyboard_*): an IBM enhanced keyboard (type 4), standard
+# subtype (1, not the Macintosh subtype 3 that makes xrdp pick the X11 "us(mac)"
+# variant), US layout (0x409, which picks /etc/xrdp/km-00000409.ini for the login
+# screen and "us" for the session). The captain's Mac sends US Windows-style
+# scancodes, or characters in Unicode mode, so this is what both modes expect.
+xrdp_keyboard_type: "0x04"
+xrdp_keyboard_subtype: "0x01"
+xrdp_keyboard_layout: "0x00000409"
 
 # devtools (https://github.com/andrew-codes/devtools), the personal profile. On by
 # default; `--devtools=false` on `deploy` skips it for one run. The play runs

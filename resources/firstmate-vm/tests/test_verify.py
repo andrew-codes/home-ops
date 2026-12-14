@@ -1,7 +1,7 @@
 """Runs src/deployment/verify.yml on localhost against stand-in system commands.
 
 The stand-ins (`systemctl`, `id`, `passwd`, `visudo`, `sshd`, `ss`, `dpkg-query`,
-`infinitary`, `tailscale`, `Xvfb`, `nproc`, `df`) answer from a table, so the tests check the
+`infinitary`, `tailscale`, `Xvfb`, `nproc`, `df`, `run-parts`, `dbus-launch`, `dbus-send`, `seahorse`) answer from a table, so the tests check the
 playbook's own logic: which results PASS, which FAIL, that devtools shows as a
 named FAIL until its profile is recorded, and that the play fails when any check fails. Needs
 `ansible-playbook` (skipped without it). Run with `python3 -m unittest discover -s tests`
@@ -36,7 +36,31 @@ sys.stdout.write(answer.get("stdout", ""))
 sys.exit(answer.get("rc", 0))
 """
 
-COMMANDS = ("systemctl", "id", "passwd", "visudo", "sshd", "ss", "dpkg-query", "infinitary", "Xvfb", "nproc", "df", "tailscale")
+COMMANDS = (
+    "systemctl", "id", "passwd", "visudo", "sshd", "ss", "dpkg-query", "infinitary", "Xvfb", "nproc", "df", "tailscale",
+    "run-parts", "dbus-launch", "dbus-send", "seahorse",
+)
+HOOK_NAME = "19firstmate-private-session-bus"
+HOOK = APP / "src" / "deployment" / "files" / HOOK_NAME
+SESMAN_INI = "[Globals]\nEnableUserWindowManager=true\n\n[Sessions]\nKillDisconnected=false\n"
+XRDP_PAM = """@include common-auth
+-auth optional pam_gnome_keyring.so
+@include common-account
+@include common-session
+-session optional pam_gnome_keyring.so auto_start
+@include common-password
+"""
+XRDP_INI = """[Globals]
+xrdp.override_keyboard_type=0x04
+xrdp.override_keyboard_subtype=0x01
+xrdp.override_keylayout=0x00000409
+autorun=
+"""
+XSESSION_ORDER = (
+    "/etc/X11/Xsession.d/19firstmate-private-session-bus\n"
+    "/etc/X11/Xsession.d/20dbus_xdg-runtime\n"
+    "/etc/X11/Xsession.d/99x11-common_start\n"
+)
 
 HEALTHY = {
     "systemctl is-active qemu-guest-agent": {"stdout": "active\n"},
@@ -58,6 +82,7 @@ HEALTHY = {
     "Xvfb": {"stdout": ""},
     "nproc": {"stdout": "32\n"},
     "df -BG --output=size /": {"stdout": "Size\n 490G\n"},
+    "run-parts --list": {"stdout": XSESSION_ORDER},
 }
 
 
@@ -90,6 +115,19 @@ class VerifyTests(unittest.TestCase):
         self.nix.write_text("#!/bin/sh\n")
         self.nix.chmod(0o755)
         self.profile = self.root / "devtools-profile"
+        self.hook = self.root / HOOK_NAME
+        self.hook.write_text(HOOK.read_text())
+        self.sesman = self.root / "sesman.ini"
+        self.sesman.write_text(SESMAN_INI)
+        self.pam = self.root / "xrdp-sesman"
+        self.pam.write_text(XRDP_PAM)
+        self.xrdp_ini = self.root / "xrdp.ini"
+        self.xrdp_ini.write_text(XRDP_INI)
+        self.keymaps = self.root / "xrdp"
+        self.keymaps.mkdir()
+        (self.keymaps / "km-00000409.ini").write_text("[noshift]\n")
+        self.pam_module = self.root / "pam_gnome_keyring.so"
+        self.pam_module.write_text("")
 
     def run_play(self, variables=None):
         extra = self.root / "vars.json"
@@ -105,6 +143,13 @@ class VerifyTests(unittest.TestCase):
                     "devtools_profile_file": str(self.profile),
                     "sudoers_file": str(self.root / "sudoers"),
                     "nix_binary": str(self.nix),
+                    "xsession_dir": str(self.root / "Xsession.d"),
+                    "xsession_hook_file": str(self.hook),
+                    "sesman_ini_file": str(self.sesman),
+                    "xrdp_pam_file": str(self.pam),
+                    "xrdp_ini_file": str(self.xrdp_ini),
+                    "xrdp_keymap_dir": str(self.keymaps),
+                    "pam_keyring_module": str(self.pam_module),
                     **(variables or {}),
                 }
             )
@@ -233,6 +278,95 @@ class VerifyTests(unittest.TestCase):
     def test_does_not_need_the_tailscale_auth_key(self):
         result = self.run_play()
         self.assertNotIn("tailscale_auth_key", result.stdout + result.stderr)
+
+    def only_failure(self, fragment):
+        self.profile.write_text("personal\n")
+        result = self.run_play({"devtools_enabled": True})
+        failing = self.failing(result)
+        self.assertEqual(len(failing), 1, result.stdout)
+        self.assertIn(fragment, failing[0])
+
+    def test_reports_a_missing_session_bus_hook(self):
+        self.hook.unlink()
+        failing = self.failing(self.run_play({"devtools_enabled": True}))
+        self.assertTrue(any("own bus is installed" in line for line in failing), failing)
+
+    def test_reports_an_outdated_session_bus_hook(self):
+        self.hook.write_text("# an older version\n")
+        self.only_failure("own bus is installed and current")
+
+    def test_reports_a_session_bus_hook_that_is_not_valid_shell(self):
+        self.hook.write_text(HOOK.read_text() + "\nif then fi (\n")
+        self.profile.write_text("personal\n")
+        failing = self.failing(self.run_play({"devtools_enabled": True}))
+        self.assertTrue(any("own bus is installed" in line for line in failing), failing)
+
+    def test_reports_a_session_bus_hook_that_runs_after_the_shared_bus_is_chosen(self):
+        self.answers["run-parts --list"] = {
+            "stdout": "/etc/X11/Xsession.d/20dbus_xdg-runtime\n/etc/X11/Xsession.d/" + HOOK_NAME + "\n"
+        }
+        self.only_failure("runs before 20dbus_xdg-runtime")
+
+    def test_reports_a_session_bus_hook_that_is_not_listed_at_all(self):
+        self.answers["run-parts --list"] = {"stdout": "/etc/X11/Xsession.d/20dbus_xdg-runtime\n"}
+        self.only_failure("runs before 20dbus_xdg-runtime")
+
+    def test_reports_missing_dbus_tools(self):
+        (pathlib.Path(self.env["PATH"].split(":")[0]) / "dbus-launch").unlink()
+        self.only_failure("dbus-launch and dbus-send")
+
+    def test_reports_xrdp_killing_disconnected_sessions(self):
+        self.sesman.write_text("[Sessions]\nKillDisconnected=true\nDisconnectedTimeLimit=60\n")
+        self.only_failure("keeps disconnected sessions running")
+
+    def test_accepts_a_commented_out_kill_setting(self):
+        self.sesman.write_text("[Sessions]\n;KillDisconnected=true\nKillDisconnected = no\n")
+        self.profile.write_text("personal\n")
+        self.assertEqual(self.failing(self.run_play({"devtools_enabled": True})), [])
+
+    def test_reports_an_xrdp_session_policy_that_depends_on_the_window_size_or_address(self):
+        for policy in ("UBDI", "UBD", "UBI", "UBC", "UBDC"):
+            self.sesman.write_text(SESMAN_INI.replace("[Sessions]\n", f"[Sessions]\nPolicy={policy}\n"))
+            self.only_failure("reattaches a reconnect")
+
+    def test_accepts_the_default_session_policy_written_in_any_case(self):
+        self.sesman.write_text(SESMAN_INI.replace("[Sessions]\n", "[Sessions]\n;Policy=UBDI\nPolicy = default\n"))
+        self.profile.write_text("personal\n")
+        self.assertEqual(self.failing(self.run_play({"devtools_enabled": True})), [])
+
+    def test_reports_xrdp_not_pinned_to_the_us_pc_keyboard(self):
+        for old, new in (
+            ("xrdp.override_keyboard_subtype=0x01\n", ""),
+            ("xrdp.override_keyboard_subtype=0x01", "xrdp.override_keyboard_subtype=0x03"),
+            ("xrdp.override_keylayout=0x00000409", "#xrdp.override_keylayout=0x00000409"),
+            ("xrdp.override_keyboard_type=0x04", "xrdp.override_keyboard_type=0x07"),
+        ):
+            self.xrdp_ini.write_text(XRDP_INI.replace(old, new))
+            self.only_failure("assumes keyboard type")
+
+    def test_reports_the_login_screen_key_table_missing(self):
+        (self.keymaps / "km-00000409.ini").unlink()
+        self.only_failure("assumes keyboard type")
+
+    def test_reports_a_missing_keyring_auth_line_in_the_xrdp_pam_stack(self):
+        self.pam.write_text(XRDP_PAM.replace("-auth optional pam_gnome_keyring.so\n", ""))
+        self.only_failure("login keyring unlocks over RDP")
+
+    def test_reports_a_missing_keyring_session_line_in_the_xrdp_pam_stack(self):
+        self.pam.write_text(XRDP_PAM.replace("-session optional pam_gnome_keyring.so auto_start\n", ""))
+        self.only_failure("login keyring unlocks over RDP")
+
+    def test_reports_a_keyring_session_line_without_auto_start(self):
+        self.pam.write_text(XRDP_PAM.replace(" auto_start", ""))
+        self.only_failure("login keyring unlocks over RDP")
+
+    def test_reports_the_keyring_pam_module_missing(self):
+        self.pam_module.unlink()
+        self.only_failure("login keyring unlocks over RDP")
+
+    def test_reports_seahorse_missing(self):
+        (pathlib.Path(self.env["PATH"].split(":")[0]) / "seahorse").unlink()
+        self.only_failure("Seahorse")
 
     def test_does_not_need_the_admin_password(self):
         result = self.run_play()

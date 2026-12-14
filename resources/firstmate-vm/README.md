@@ -40,13 +40,13 @@ It follows [`resources/k8s`](../k8s/README.md) and [`resources/windows-dev`](../
 Ansible prepares the host, Terraform (Telmate `proxmox` provider, same pinned version, local state)
 defines the VM, Ansible sets up the guest.
 
-| Step | Tool      | File                                               | What it does                                                                                                                                                                        |
-| ---- | --------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml) | Checks the guest id, the Ubuntu template, the memory budget and the thin pool, enables snippets, writes the cloud-init user-data snippet. Reads every other guest and changes none. |
-| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Defines the one VM: q35, OVMF, `host` CPU, balloon, virtio disk and NIC, guest agent, cloud-init, `prevent_destroy`.                                                                |
-| 3    | Ansible   | [`provision.yml`](src/provision/provision.yml)     | Waits for the guest agent to answer and for port 22.                                                                                                                                |
-| 4    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, XFCE, LightDM, xrdp on loopback, Infinitary, then the [devtools](#devtools) step.                     |
-| 5    | Ansible   | [`verify.yml`](src/deployment/verify.yml)          | PASS or FAIL for each item. It fails the run when any item fails.                                                                                                                   |
+| Step | Tool      | File                                               | What it does                                                                                                                                                                                                                                                                                             |
+| ---- | --------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml) | Checks the guest id, the Ubuntu template, the memory budget and the thin pool, enables snippets, writes the cloud-init user-data snippet. Reads every other guest and changes none.                                                                                                                      |
+| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Defines the one VM: q35, OVMF, `host` CPU, balloon, virtio disk and NIC, guest agent, cloud-init, `prevent_destroy`.                                                                                                                                                                                     |
+| 3    | Ansible   | [`provision.yml`](src/provision/provision.yml)     | Waits for the guest agent to answer and for port 22.                                                                                                                                                                                                                                                     |
+| 4    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, XFCE, LightDM, xrdp on loopback, [console and RDP together](#using-rdp-and-the-console-together), the [keyring and keyboard](#keyring-and-keyboard-over-rdp) fixes, Infinitary, then the [devtools](#devtools) step. |
+| 5    | Ansible   | [`verify.yml`](src/deployment/verify.yml)          | PASS or FAIL for each item. It fails the run when any item fails.                                                                                                                                                                                                                                        |
 
 ## The VM
 
@@ -178,6 +178,105 @@ hostname `firstmate` ([`tasks/tailscale.yml`](src/deployment/tasks/tailscale.yml
 - `verify` checks that Tailscale is installed, `tailscaled` is active, and the node is `Running` with the
   tailnet name `firstmate` (a name collision would make it `firstmate-1`, which fails the check).
 
+### Using RDP and the console together
+
+**The rule: log in either way at any time, and log out (not just disconnect) of the one holding the
+keyring when you want the other to have it.**
+
+Both logins are the same Linux user, so both want the user's one D-Bus session bus
+(`/run/user/<uid>/bus`). XFCE's session manager (`xfce4-session`) owns the name `org.xfce.SessionManager`
+on that bus. A second `xfce4-session` on the same bus cannot get the name, quits at once with **exit
+code 0 and no error**, and LightDM shows the greeter again: you type the right password and land back on
+the login screen. A leftover RDP session (a disconnected one stays alive, which is what you want) caused
+exactly that at the console.
+
+`deploy` installs [`/etc/X11/Xsession.d/19firstmate-private-session-bus`](src/deployment/files/19firstmate-private-session-bus).
+Both logins run it (the console through LightDM, RDP through xrdp's `startwm.sh`, both end in
+`/etc/X11/Xsession`), before the snippet that picks the shared bus. When the shared bus already has a
+session manager on it, the new session starts a bus of its own (`dbus-launch --exit-with-session`) and
+says so in `~/.xsession-errors`. Otherwise nothing changes.
+
+| Case                                         | What happens                                                                                    |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| One session (RDP or console)                 | As before: the shared bus, the keyring, `systemd --user`.                                       |
+| RDP up (even disconnected), then the console | Both work. The console gets a private bus. The RDP session keeps running and keeps the keyring. |
+| Console up, then RDP                         | Both work. The RDP session gets a private bus.                                                  |
+| The session holding the shared bus logs out  | The other session keeps its private bus. The next login gets the shared bus again.              |
+
+Nothing ends a session: xrdp's `KillDisconnected` stays `false` (`verify` checks it), so an RDP
+disconnect never stops Infinitary or agent work running in the desktop.
+
+**What the session on the private bus does not have**, because both belong to the shared bus:
+
+- **No Secret Service.** `gnome-keyring` serves one bus per user, the shared one. Programs that look for a
+  keyring there (`gh auth`, `git` credential helpers, Infinitary's stored sign-ins) find none in the second
+  session. Do real work in the first session.
+- **No `systemd --user` D-Bus integration** (activation of user services over the bus). `systemctl --user`
+  talks to systemd's own socket and should still work (not tried).
+- **polkit works in both.** The authentication agent (`polkit-gnome`, autostarted by XFCE) registers with
+  polkit on the system bus for its own login session, not on the session bus, so each session answers its
+  own prompts (from how polkit-gnome and polkit work, not tried). The console is still the only _local_ seat.
+
+It also keeps the sessions from overwriting each other's `DISPLAY` in the shared bus's activation
+environment, which `dbus-update-activation-environment --systemd` otherwise does at every login.
+
+**For Infinitary's Secrets confirmation at the console**, make the console the first session: log out of
+RDP (Log Out in XFCE, not closing the RDP window), then log in at the console. Whether the confirmation
+itself needs the Secret Service is not known here, so treat it as needed.
+
+**If the console login loops** (password accepted, desktop gone at once, greeter again), a session is in
+the way and the hook is missing or old (`verify` says so). From SSH or a text console (Ctrl+Alt+F3):
+
+```sh
+loginctl list-sessions                        # find the stale x11 session of your user
+loginctl show-session c2 -p Service -p State  # Service=xrdp-sesman means an RDP session
+sudo loginctl terminate-session c2            # ends that session and what runs in it
+```
+
+**Reconnecting over RDP.** xrdp reattaches a reconnect to the user's existing session under its default
+policy, `Policy=Default` in `/etc/xrdp/sesman.ini` (Ubuntu 24.04 ships it and `deploy` does not change it):
+one session per user and colour depth, whatever the window size or address. The size-dependent policies
+(`UBD`, `UBDI`, `UBDC`) and the address-dependent ones (`UBI`, `UBDI`, `UBC`, `UBDC`) would open a second
+desktop when a client's window changes size or address; `verify` fails if the file has one. A reconnect
+that still opens a new desktop should show up as a second graphical session in `loginctl list-sessions`;
+set `LogLevel=DEBUG` in `[Logging]` of `sesman.ini` and read the `session_get_bydata` lines in
+`/var/log/xrdp-sesman.log` to see which of user, size, colour depth, type or address differed.
+
+### Keyring and keyboard over RDP
+
+**The login keyring.** LightDM's PAM file (`/etc/pam.d/lightdm`) has `pam_gnome_keyring.so` in its `auth`
+and `session` stacks, so a console login unlocks the keyring with the typed password. Ubuntu 24.04's
+`/etc/pam.d/xrdp-sesman` has neither (it only includes `common-*`), so over RDP the keyring prompt never
+unlocked. `deploy` adds the same two lines LightDM has, after `@include common-auth` and
+`@include common-session`:
+
+```text
+-auth    optional  pam_gnome_keyring.so
+-session optional  pam_gnome_keyring.so auto_start
+```
+
+The password typed at the xrdp login screen is then handed to the keyring, as at the console. A keyring
+created under an **older password** stays locked until its password matches the account's: open Seahorse
+(**Passwords and Keys**, installed by `deploy`), right-click **Login** and choose **Change Password**,
+give the old password and then the current account password. The keyring is a per-user daemon, so the
+session on the shared bus is the one that gets it (see above).
+
+**The keyboard.** xrdp 0.9.24 (Ubuntu 24.04) builds the X11 keyboard from what the RDP client reports:
+keyboard type, subtype and layout id. A Mac client reports subtype 3 (Macintosh), which makes xrdp pick the
+X11 variant `us(mac)` for the session, while the login screen uses the key table of the layout id
+(`/etc/xrdp/km-00000409.ini` for US). `deploy` pins all three in `/etc/xrdp/xrdp.ini`
+(`xrdp.override_keyboard_type=0x04`, `..._subtype=0x01`, `xrdp.override_keylayout=0x00000409`, values in
+[`vars/main.yml`](src/deployment/vars/main.yml)): a standard US PC keyboard whatever the client says. xrdp
+documents these three as debugging options; they are the only way to fix what it assumes. Change them for
+another layout.
+
+Set the client to match: in **Windows App on the Mac**, menu **Connections > Keyboard Mode**, choose
+**Unicode**. Then the Mac sends the character typed, and xrdp turns it into the key and Shift state of the
+US layout itself, so a Mac keyboard whose scancodes do not line up with a PC's (ISO against ANSI swaps the
+`` ` ``/`~` and `\`/`|` keys) still types `!`, `|` and `~`. If symbols are still wrong, try **Scancode**.
+`/var/log/xrdp.log` records what the client sent (`xrdp_load_keyboard_layout: Keyboard information sent by
+the RDP client, keyboard_type ... keyboard_subtype ... keylayout ...`) and what was overridden.
+
 ## Infinitary
 
 The stable Ubuntu package from `infinitary-labs/infinitary-apps` is installed from the GitHub release,
@@ -240,6 +339,21 @@ and `terraform validate`. These need the real host or guest and have not run:
   `tailscale` (connected, not connected, with and without a key), not a real tailnet.
 - XFCE, xrdp, `xorgxrdp` and the GNOME keyring unlocking through PAM, and Infinitary on software
   rendering under xrdp.
+- XFCE, xrdp, `xorgxrdp` and Infinitary on software rendering under xrdp.
+- **Console and RDP together.** The bug and the fix are reproduced and checked in an Ubuntu 24.04 container
+  (a second `xfce4-session` exits 0 in under a second on a shared bus; with the hook installed both run, each
+  owning `org.xfce.SessionManager` on its own bus), not on this VM, LightDM or xrdp. That the console login
+  through LightDM and xrdp's `startwm.sh` both source the hook is read from Debian's `/etc/X11/Xsession`,
+  not observed.
+- **The keyring unlocking over RDP.** The PAM lines are the ones LightDM has, and xrdp's session setup
+  passes the typed password on to PAM, but an RDP login unlocking the keyring has not been tried. Whether
+  Infinitary's Secrets confirmation needs the Secret Service, and so the first session, is not known.
+- **The keyboard.** What a Mac Windows App reports (type, subtype, layout id) and why `!`, `|` and `~` came out
+  wrong are not known: no RDP client was run. The overrides follow xrdp 0.9.24's source, and Unicode mode's
+  behaviour follows xrdp's `xrdp_wm_key_unicode` and Microsoft's description of **Keyboard Mode**. Treat the
+  symbol keys as untested until you type them.
+- The `Policy=Default` finding rests on the shipped `sesman.ini` and the xrdp source. Whether this VM's
+  reconnects reattach has not been seen.
 - `deploy.yml` end to end on a real guest. Its tasks were checked by syntax and by reading; `verify.yml`
   and `pve-prepare.yml` were run against stand-ins.
 - Idle memory and CPU of the guest, and the stop and start timing of the k8s-main resize.

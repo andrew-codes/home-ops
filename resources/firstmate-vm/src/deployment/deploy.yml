@@ -30,6 +30,9 @@
     - name: Desktop and remote access
       ansible.builtin.import_tasks: tasks/desktop.yml
 
+    - name: Desktop sessions, keyring and keyboard
+      ansible.builtin.import_tasks: tasks/desktop-session.yml
+
     - name: Infinitary
       ansible.builtin.import_tasks: tasks/infinitary.yml
 

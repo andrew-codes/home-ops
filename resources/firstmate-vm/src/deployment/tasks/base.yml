@@ -25,6 +25,7 @@
       - pkexec
       - polkitd
       - python3
+      - seahorse
       - unzip
       - xvfb
       - xz-utils
