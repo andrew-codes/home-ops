@@ -4,3 +4,4 @@ resources:
   - view-binding.yaml
   - cluster-scoped-read.yaml
   - cluster-scoped-binding.yaml
+  - velero-read.yaml
