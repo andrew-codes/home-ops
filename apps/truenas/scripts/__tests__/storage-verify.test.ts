@@ -1,0 +1,44 @@
+import path from "path"
+
+const runPlaybook = jest.fn().mockResolvedValue(undefined)
+
+jest.mock("@ha/ansible", () => ({ runPlaybook }))
+jest.mock("@ha/logger", () => ({ logger: { info: jest.fn() } }))
+
+import run from "../storage-verify"
+
+const config = (values: Record<string, string>) =>
+  ({ get: async (name: string) => values[name] }) as never
+
+describe("storage-verify", () => {
+  const env = process.env
+  beforeEach(() => {
+    runPlaybook.mockClear()
+    process.env = { ...env }
+  })
+  afterAll(() => {
+    process.env = env
+  })
+
+  test("runs the verify playbook against the NAS with its configuration", async () => {
+    process.env.TRUENAS_ISCSI_PATH = "both"
+    await run(
+      config({
+        "truenas/ip": "10.0.0.5",
+        "truenas/username": "admin",
+        "k8s/ip": "10.0.0.9",
+      }),
+    )
+
+    expect(runPlaybook).toHaveBeenCalledTimes(1)
+    const [playbook, hosts, vars] = runPlaybook.mock.calls[0]
+    expect(path.basename(playbook)).toBe("storage-verify.yml")
+    expect(hosts).toEqual(["10.0.0.5"])
+    expect(vars).toMatchObject({
+      ansible_user: "admin",
+      observability_host: "10.0.0.9",
+      truenas_iscsi_portal_ip: "10.0.0.5",
+      truenas_iscsi_path: "both",
+    })
+  })
+})
