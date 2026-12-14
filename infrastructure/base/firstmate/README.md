@@ -19,15 +19,15 @@ Read, in every namespace: everything `view` covers (workloads, Services, ConfigM
 
 - Roles and RoleBindings, Leases, `events.k8s.io` Events, APIServices, PriorityClasses, IngressClasses, RuntimeClasses, VolumeAttachments, VolumeAttributesClasses, CSIStorageCapacities, CertificateSigningRequests, FlowSchemas and PriorityLevelConfigurations, ComponentStatuses and PodTemplates.
 - Velero DownloadRequests and ServerStatusRequests, which `firstmate-readonly-velero` omits.
-- Installed CRD groups that no aggregated role covers: SealedSecrets (ciphertext only), Gateway API and VM Operator. When a new operator installs CRDs that `view` does not aggregate, add its group here.
+- Installed CRD groups that no aggregated role covers, named from what the repository installs: group snapshots (`groupsnapshot.storage.k8s.io`), the Traefik chart's `traefik.io` and `hub.traefik.io` kinds, the tailscale-operator kinds `peerrelays`, `proxygrouppolicies` and `tailnets`, and SealedSecrets (ciphertext only). When a new operator or a chart upgrade installs CRDs that `view` does not aggregate, add them here.
 
 Writes, and the one field the policy lets each change:
 
 | Write | Allowed change |
 | --- | --- |
 | `patch` Flux Kustomization, HelmRelease, OCIRepository, GitRepository, HelmRepository, HelmChart | The annotations `reconcile.fluxcd.io/requestedAt`, `forceAt` and `resetAt`, which is `flux reconcile`, a forced run and a reset. Nothing else in the object |
-| `patch` Deployment, StatefulSet, DaemonSet | The pod template annotation `kubectl.kubernetes.io/restartedAt`, which is `kubectl rollout restart`. The API server also moves the DaemonSet annotation `deprecated.daemonset.template.generation` on any template change, so that one may differ too |
-| `create` Velero Backup in `velero` | A Backup that carries the label `velero.io/schedule-name=velero-offsite` and the `includedNamespaces`, `includedResources`, `labelSelector` and `storageLocation` of the `velero-offsite` Schedule, which is `velero backup create --from-schedule velero-offsite` |
+| `patch` Deployment, StatefulSet, DaemonSet | The pod template annotation `kubectl.kubernetes.io/restartedAt`, which is `kubectl rollout restart`. The API server also moves the DaemonSet annotation `deprecated.daemonset.template.generation` when the template changes, so that one may differ too |
+| `create` Velero Backup in `velero` | A Backup that carries the label `velero.io/schedule-name=velero-offsite` and the `includedNamespaces`, `includedResources`, `labelSelector`, `storageLocation`, `snapshotVolumes`, `snapshotMoveData` and `ttl` of the `velero-offsite` Schedule, with no hooks. That is `velero backup create --from-schedule velero-offsite`. The extra fields keep a Backup from passing as an offsite run while it uploads nothing or lives for any time |
 
 The policy matches only `system:serviceaccount:default:firstmate`, denies, and has `failurePolicy: Fail`. A missing Schedule, a missing field or an expression error refuses the write, so Firstmate loses its writes and keeps its reads. Suspend and resume, deleting pods, Jobs and restores are not granted: suspending a Kustomization is a spec change, which the policy refuses.
 
@@ -35,7 +35,7 @@ The policy matches only `system:serviceaccount:default:firstmate`, denies, and h
 
 - Secrets: no `get`, `list` or `watch`, directly or through another role. Reading Secret values needs a decision of its own and a new role in a PR.
 - `pods/exec`, `pods/attach`, `pods/portforward`, `nodes/proxy` and `services/proxy`.
-- `impersonate`, `escalate` and `bind`, and wildcard resources or verbs outside Gateway API and VM Operator reads.
+- `impersonate`, `escalate` and `bind`, and wildcard resources or verbs.
 - `create`, `update` or `delete` on anything but the Backup create above, and no `delete` anywhere.
 
 # Check it
@@ -43,22 +43,15 @@ The policy matches only `system:serviceaccount:default:firstmate`, denies, and h
 [`verify/verify.sh`](verify/verify.sh) builds a throwaway kind cluster at Kubernetes 1.32 with the Flux and Velero CRDs, applies these manifests and, using the ServiceAccount's own token:
 
 1. Runs `kubectl auth can-i` for `get`, `list`, `watch`, `create`, `update`, `patch`, `delete` and `deletecollection` on every resource the API server lists, in `default` and `velero`, and checks it against the rule: readable except Secrets, writable only as granted above. It also checks the never-grants.
-2. Dry-runs (server side) each change the policy must allow and each it must deny, for all six Flux kinds, the three workload kinds and Backups, and checks that an admin is not affected.
+2. Dry-runs (server side) each change the policy must allow and each it must deny, for all six Flux kinds, the three workload kinds and Backups, and checks that an admin is not affected. It also runs the real `velero backup create --from-schedule velero-offsite` as firstmate.
 
-It needs docker, kind, kubectl, curl, tar and jq, and takes a few minutes. `FM_BREAK=<name>` breaks the manifests first (for example `read-secrets` or `policy-no-flux`); the run must then fail. Run it when you change this directory or add CRDs.
+The CRD sets are those of the versions this repository installs: Flux, Velero, external-snapshotter, the Traefik chart and the tailscale-operator. It needs docker, kind, kubectl, curl, tar and jq, and takes a few minutes. `FM_BREAK=<name>` breaks the manifests first (for example `read-secrets` or `policy-no-flux`); the run must then fail. Run it when you change this directory or add CRDs.
 
 # After the PR merges
 
-1. Wait for Flux: `flux get kustomization firstmate`.
-2. Read the token and the cluster CA with an admin kubeconfig:
-
-   ```sh
-   kubectl get secret firstmate-token -n default -o jsonpath='{.data.token}' | base64 -d
-   kubectl get secret firstmate-token -n default -o jsonpath='{.data.ca\.crt}'
-   ```
-
-3. Store the token on firstmate-vm as the VM's README describes (`resources/firstmate-vm/README.md`). Never write it to a file or a command line.
-4. Check it from firstmate-vm: `kubectl get pods -A` works, `kubectl get secrets -A` is denied, and `kubectl patch kustomization <name> --type merge -p '{"spec":{"suspend":true}}'` is refused by the policy.
+1. Wait for Flux: `flux get kustomization firstmate -n default`.
+2. Store the token on firstmate-vm as [`resources/firstmate-vm/README.md`](../../../resources/firstmate-vm/README.md) describes: pipe the token of the Secret `firstmate-token` over SSH into the keyring, so it is never printed, written to a file or put on a command line.
+3. Check it from firstmate-vm: `kubectl get pods -A` works, `kubectl get secrets -A` is denied, and `kubectl patch kustomization <name> -n default --type merge -p '{"spec":{"suspend":true}}' --dry-run=server` is refused by the policy.
 
 # Revoke
 

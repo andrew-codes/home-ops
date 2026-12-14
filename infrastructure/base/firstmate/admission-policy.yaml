@@ -5,13 +5,15 @@
 #                 forceAt and resetAt annotations (reconcile, force, reset).
 #   Workloads:    an update may change only the pod template annotation
 #                 kubectl.kubernetes.io/restartedAt (rollout restart). The API
-#                 server also bumps the DaemonSet annotation
-#                 deprecated.daemonset.template.generation on any template
-#                 change, so that one annotation may differ too.
+#                 server also moves the DaemonSet annotation
+#                 deprecated.daemonset.template.generation when the template
+#                 changes, so that one annotation may differ too.
 #   Backups:      a create must carry the label velero.io/schedule-name=velero-offsite
-#                 and the includedNamespaces, includedResources, labelSelector and
-#                 storageLocation of the velero-offsite Schedule, which is the
-#                 policy's parameter.
+#                 and the includedNamespaces, includedResources, labelSelector,
+#                 storageLocation, snapshotVolumes, snapshotMoveData and ttl of the
+#                 velero-offsite Schedule, which is the policy's parameter, and no
+#                 hooks. Otherwise a Backup could pass as an offsite run while it
+#                 uploads nothing or lives for any time.
 #
 # failurePolicy is Fail and the binding denies, so a CEL error, a missing
 # Schedule or a missing field refuses the write. Firstmate then loses its writes
@@ -132,7 +134,11 @@ spec:
           has(object.spec.includedNamespaces) && object.spec.includedNamespaces == params.spec.template.includedNamespaces &&
           has(object.spec.includedResources) && object.spec.includedResources == params.spec.template.includedResources &&
           has(object.spec.labelSelector) && object.spec.labelSelector == params.spec.template.labelSelector &&
-          has(object.spec.storageLocation) && object.spec.storageLocation == params.spec.template.storageLocation)
+          has(object.spec.storageLocation) && object.spec.storageLocation == params.spec.template.storageLocation &&
+          has(object.spec.snapshotVolumes) && object.spec.snapshotVolumes == params.spec.template.snapshotVolumes &&
+          has(object.spec.snapshotMoveData) && object.spec.snapshotMoveData == params.spec.template.snapshotMoveData &&
+          has(object.spec.ttl) && duration(object.spec.ttl) == duration(params.spec.template.ttl) &&
+          (!has(object.spec.hooks) || !has(object.spec.hooks.resources) || size(object.spec.hooks.resources) == 0))
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

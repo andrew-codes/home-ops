@@ -51,3 +51,5 @@ Flux and VictoriaMetrics CRDs are namespaced and already aggregated into `view` 
 ## Revoke
 
 Delete the `firstmate-readonly-token` Secret to invalidate the token, or delete the `firstmate-readonly-view`, `firstmate-readonly-cluster-scoped` and `firstmate-readonly-velero` bindings to remove all access. Flux recreates them, so remove them from this directory in a PR to make it permanent.
+
+The `firstmate` identity in [`infrastructure/base/firstmate`](../firstmate/README.md) binds the `firstmate-readonly-cluster-scoped` and `firstmate-readonly-velero` ClusterRoles and its Kustomization depends on this one. Removing them also cuts firstmate-vm's reads and stalls that Kustomization.

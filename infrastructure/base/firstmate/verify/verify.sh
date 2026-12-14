@@ -21,8 +21,11 @@ base=$here/..
 readonly_base=$here/../../firstmate-readonly
 cluster=${FM_CLUSTER:-fm-verify}
 node_image=kindest/node:v1.32.2
-flux_version=v2.10.2
-velero_version=v1.17.0
+flux_version=v2.9.5
+velero_version=v1.18.2
+snapshotter_version=v8.7.1
+traefik_chart_version=42.4.1
+tailscale_chart=tailscale-operator-1.104.7-1794525520-55d1df3c16b2ac1871908b78f37b4c341b963b3bb626ab1c18ed48b69620ef8b
 work=$(mktemp -d)
 export KUBECONFIG=$work/admin.kubeconfig
 fm_kubeconfig=$work/firstmate.kubeconfig
@@ -56,6 +59,17 @@ kubectl create --dry-run=client -f "$work/flux.yaml" -o json |
   jq -c 'select(.kind == "CustomResourceDefinition")' |
   kubectl apply --server-side -f - >/dev/null
 kubectl apply --server-side -f "$work/velero-crds.yaml" >/dev/null
+# The other CRD groups this repository installs, so can-i covers them too.
+# external-snapshotter is a kustomize remote in infrastructure/base/snapshot-controller.
+kubectl apply --server-side -k "github.com/kubernetes-csi/external-snapshotter/client/config/crd?ref=$snapshotter_version" >/dev/null
+mkdir "$work/traefik" "$work/tailscale"
+curl -sSL "https://traefik.github.io/charts/traefik/traefik-$traefik_chart_version.tgz" | tar xz -C "$work/traefik"
+kubectl apply --server-side -f "$work/traefik/traefik/crds" >/dev/null
+curl -sSL "https://pkgs.tailscale.com/helmcharts/$tailscale_chart.tgz" | tar xz -C "$work/tailscale"
+# The chart wraps each CRD in one `{{- if ... }}` and one `{{- end }}` line.
+for f in "$work"/tailscale/tailscale-operator/templates/tailscale.com_*.yaml; do
+  grep -v '^{{' "$f" | kubectl apply --server-side -f - >/dev/null
+done
 # The aggregated view roles Flux ships (flux-view-default); production has them.
 kubectl create --dry-run=client -f "$work/flux.yaml" -o json |
   jq -c 'select(.kind == "ClusterRole")' |
@@ -64,9 +78,8 @@ kubectl wait --for=condition=established crd --all --timeout=60s >/dev/null
 kubectl create namespace velero >/dev/null
 
 # --- manifests, optionally broken ------------------------------------------
-manifests=$work/manifests
-cp -r "$base/.." "$work/src"
-manifests=$work/src/firstmate
+manifests=$work/firstmate
+cp -r "$base" "$manifests"
 apply_break() {
   case "$1" in
   read-secrets) sed -i 's/resources: \[componentstatuses, podtemplates\]/resources: [componentstatuses, podtemplates, secrets]/' "$manifests/read-extra.yaml" ;;
@@ -78,6 +91,10 @@ apply_break() {
   policy-any-user) sed -i "s/== 'system:serviceaccount:default:firstmate'/!= 'nobody'/" "$manifests/admission-policy.yaml" ;;
   policy-ignore) sed -i 's/validationActions: \[Deny\]/validationActions: [Warn]/' "$manifests/admission-policy.yaml" ;;
   backup-labels) sed -i "s/object.metadata.labels\['velero.io\/schedule-name'\] == 'velero-offsite' &&/true \&\&/" "$manifests/admission-policy.yaml" ;;
+  backup-ttl) sed -i "s/has(object.spec.ttl) \&\& duration(object.spec.ttl) == duration(params.spec.template.ttl) \&\&/true \&\&/" "$manifests/admission-policy.yaml" ;;
+  backup-snapshot) sed -i "s/has(object.spec.snapshotMoveData) \&\& object.spec.snapshotMoveData == params.spec.template.snapshotMoveData \&\&/true \&\&/" "$manifests/admission-policy.yaml" ;;
+  backup-hooks) sed -i "s/(!has(object.spec.hooks) || !has(object.spec.hooks.resources) || size(object.spec.hooks.resources) == 0))/true)/" "$manifests/admission-policy.yaml" ;;
+  read-traefik) sed -i "s/apiGroups: \[traefik.io\]/apiGroups: [traefik.example]/" "$manifests/read-extra.yaml" ;;
   backup-storage) sed -i "s/has(object.spec.storageLocation) \&\& object.spec.storageLocation == params.spec.template.storageLocation/true/" "$manifests/admission-policy.yaml" ;;
   "") ;;
   *) echo "unknown break $1" >&2; exit 2 ;;
@@ -299,10 +316,18 @@ backup() { # backup <metadata labels json> <spec json>
 EOF
 }
 good_labels='{"velero.io/schedule-name":"velero-offsite"}'
-good_spec='{"includedNamespaces":["default"],"includedResources":["persistentvolumeclaims","persistentvolumes"],"labelSelector":{"matchLabels":{"backup.smith-simms.family/offsite":"true"}},"storageLocation":"backblaze","snapshotMoveData":true}'
+good_spec='{"includedNamespaces":["default"],"includedResources":["persistentvolumeclaims","persistentvolumes"],"labelSelector":{"matchLabels":{"backup.smith-simms.family/offsite":"true"}},"storageLocation":"backblaze","snapshotVolumes":true,"snapshotMoveData":true,"ttl":"720h0m0s","hooks":{}}'
 mut() { echo "$good_spec" | jq -c "$1"; }
 bk() { backup "$1" "$2" | fm create -n velero -f - "${@:3}"; }
 dry allow "backup matching schedule" bk "$good_labels" "$good_spec"
+dry allow "backup ttl as 720h" bk "$good_labels" "$(mut '.ttl="720h"')"
+dry deny "backup snapshotMoveData false" bk "$good_labels" "$(mut '.snapshotMoveData=false')"
+dry deny "backup no snapshotMoveData" bk "$good_labels" "$(mut 'del(.snapshotMoveData)')"
+dry deny "backup snapshotVolumes false" bk "$good_labels" "$(mut '.snapshotVolumes=false')"
+dry deny "backup no snapshotVolumes" bk "$good_labels" "$(mut 'del(.snapshotVolumes)')"
+dry deny "backup other ttl" bk "$good_labels" "$(mut '.ttl="8760h"')"
+dry deny "backup no ttl" bk "$good_labels" "$(mut 'del(.ttl)')"
+dry deny "backup hooks" bk "$good_labels" "$(mut '.hooks={"resources":[{"name":"h","post":[{"exec":{"command":["true"]}}]}]}')"
 dry deny "backup no label" bk '{}' "$good_spec"
 dry deny "backup wrong schedule label" bk '{"velero.io/schedule-name":"other"}' "$good_spec"
 dry deny "backup other namespaces" bk "$good_labels" "$(mut '.includedNamespaces=["kube-system"]')"
@@ -314,6 +339,12 @@ dry deny "backup other selector" bk "$good_labels" "$(mut '.labelSelector.matchL
 dry deny "backup no selector" bk "$good_labels" "$(mut 'del(.labelSelector)')"
 dry deny "backup other location" bk "$good_labels" "$(mut '.storageLocation="elsewhere"')"
 dry deny "backup no location" bk "$good_labels" "$(mut 'del(.storageLocation)')"
+# The real client: the command the README and the policy message name. It copies
+# the Schedule's template whole and needs no Velero controller. The cluster is
+# disposable, so this one creates a Backup.
+velero_cli=$work/velero-$velero_version-linux-amd64/velero
+check "velero backup create --from-schedule" allow "$("$velero_cli" backup create real-from-schedule --from-schedule velero-offsite --kubeconfig "$fm_kubeconfig" -n velero >/dev/null 2>&1 && echo allow || echo deny)"
+check "velero backup create with other namespaces" deny "$("$velero_cli" backup create real-wide --include-namespaces kube-system --labels velero.io/schedule-name=velero-offsite --storage-location backblaze --kubeconfig "$fm_kubeconfig" -n velero >/dev/null 2>&1 && echo allow || echo deny)"
 dry deny "backup in default namespace" fm create -n default -f - <<<"$(backup "$good_labels" "$good_spec")"
 dry deny "backup delete" fm delete backups.velero.io x -n velero
 
