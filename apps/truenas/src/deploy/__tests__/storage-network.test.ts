@@ -67,7 +67,11 @@ const runPlay = (
   const write = (name: string, value: unknown) =>
     fs.writeFileSync(path.join(dir, name), JSON.stringify(value))
   write("interfaces.json", nas.nics)
-  write("pending.json", nas.pending ?? false)
+  // The real midclt prints a boolean Python-style, not as JSON.
+  fs.writeFileSync(
+    path.join(dir, "pending.json"),
+    (nas.pending ?? false) ? "True" : "False",
+  )
   write("portals.json", nas.portals ?? [])
   write("targets.json", nas.targets ?? [])
   write("sessions.json", nas.sessions ?? [])
