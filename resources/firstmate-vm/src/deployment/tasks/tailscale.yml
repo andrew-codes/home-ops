@@ -78,8 +78,6 @@
       ansible.builtin.copy:
         content: "{{ tailscale_auth_key }}"
         dest: "{{ tailscale_key_dir.path }}/auth-key"
-        owner: root
-        group: root
         mode: "0600"
       no_log: true
 
