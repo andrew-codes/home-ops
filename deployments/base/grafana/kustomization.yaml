@@ -20,5 +20,6 @@ configMapGenerator:
       - dashboards/pihole.json
       - dashboards/tailscale-exit-node.json
       - dashboards/truenas.json
+      - dashboards/velero.json
 generatorOptions:
   disableNameSuffixHash: true

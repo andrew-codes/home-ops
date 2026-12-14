@@ -153,6 +153,44 @@ spec:
                 - "__meta_kubernetes_endpoint_port_name"
               action: "keep"
               regex: "default;kube-state-metrics;http"
+        # Velero's server metrics (infrastructure/base/velero): backup, restore and
+        # schedule counters, and the backup storage location status. The chart's
+        # Service `velero` exposes port 8085 as http-monitoring. As with
+        # kube-state-metrics, no namespace or pod target labels are added.
+        - job_name: "velero"
+          kubernetes_sd_configs:
+            - role: "endpoints"
+              namespaces:
+                names:
+                  - "velero"
+          relabel_configs:
+            - source_labels:
+                - "__meta_kubernetes_namespace"
+                - "__meta_kubernetes_service_name"
+                - "__meta_kubernetes_endpoint_port_name"
+              action: "keep"
+              regex: "velero;velero;http-monitoring"
+        # The node agent DaemonSet serves the data mover metrics (DataUpload and
+        # DataDownload counters) on the same port, but no Service fronts it, so it
+        # is scraped per pod. The pod label name=node-agent is set by the chart.
+        # The data mover series carry their own node label; both hold the node
+        # name, and vmagent keeps the series' value as exported_node.
+        - job_name: "velero-node-agent"
+          kubernetes_sd_configs:
+            - role: "pod"
+              namespaces:
+                names:
+                  - "velero"
+          relabel_configs:
+            - source_labels:
+                - "__meta_kubernetes_namespace"
+                - "__meta_kubernetes_pod_label_name"
+                - "__meta_kubernetes_pod_container_port_name"
+              action: "keep"
+              regex: "velero;node-agent;http-monitoring"
+            - source_labels:
+                - "__meta_kubernetes_pod_node_name"
+              target_label: "node"
         - job_name: "kubernetes-nodes"
           scheme: "https"
           tls_config:
