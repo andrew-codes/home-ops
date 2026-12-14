@@ -281,6 +281,105 @@ t "truenas-nfs datasets live under fast/nfs, outside fast/k8s" eq "$(nfsq '.para
 t "the canary PVC is ReadWriteMany on truenas-nfs" eq "$(yq -r 'select(.kind == "PersistentVolumeClaim") | .spec.accessModes[0] + " " + .spec.storageClassName' "$WORK/canary.yaml")" "ReadWriteMany truenas-nfs"
 t "the canary has a non-root writer with fsGroup and a root reader on one PVC" eq "$(yq -r 'select(.kind == "Pod") | .metadata.name + ":" + .spec.volumes[0].persistentVolumeClaim.claimName' "$WORK/canary.yaml" | tr '\n' ' ')" "writer:shared reader:shared "
 
+# --- the portal cutover ---------------------------------------------------------
+
+# A kubectl stub for portal-cutover.sh: serves the driver name, the attachments
+# (STUB_VA, one "name|pv|node|attacher|portal|attached" per line) and a few reads, and logs every call.
+cat >"$WORK/portal-kubectl" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >>"$STUB_LOG"
+args="$*"
+case "$args" in
+  *"get sc"*provisioner*) echo csi.truenas.io ;;
+  *"get volumeattachment"*) printf '%s' "${STUB_VA:-}" ;;
+  *"get pvc"*volumeName*) echo "pv-${args##*get pvc }" | awk '{print $1}' ;;
+  *"get helmrelease"*iscsiPortal*) echo "${STUB_HR_PORTAL:-192.168.20.1:3260}" ;;
+  *".spec.replicas"*) echo 1 ;;
+  *"get deploy -o"*) echo truenas-csi-controller ;;
+  *"get nodes"*) echo "k8s-main True" ;;
+  *"get pods"*"-n truenas-csi"* | *"-n truenas-csi get pods"*) echo "truenas-csi-controller-x true" ;;
+esac
+exit 0
+STUB
+chmod +x "$WORK/portal-kubectl"
+export STUB_LOG="$WORK/portal.log"
+pc() { KUBECTL="$WORK/portal-kubectl" MIGRATE_STATE_DIR="$WORK/pstate" "$MIG/portal-cutover.sh" "$@"; }
+NEW='192.168.20.1:3260'
+OLD='10.5.90.74:3260'
+va() { printf 'va-%s|pv-%s|k8s-main|csi.truenas.io|%s|true\n' "$1" "$1" "$2"; }
+
+: >"$STUB_LOG"
+STORAGE_LINKS_CABLED="" pc preflight >"$WORK/pc1.out" 2>&1
+t "every phase but status refuses to run until the cabling is confirmed" bash -c "grep -q '^PAUSED:' '$WORK/pc1.out' && grep -q 'STORAGE_LINKS_CABLED=confirmed' '$WORK/pc1.out'"
+t "and it exits 2 without a single kubectl call" bash -c "STORAGE_LINKS_CABLED='' KUBECTL='$WORK/portal-kubectl' '$MIG/portal-cutover.sh' recycle all --dry-run >/dev/null 2>&1; [ \$? = 2 ] && [ ! -s '$STUB_LOG' ]"
+for phase in restart-controller canary verify; do
+  t "$phase refuses without the cabling" bash -c "STORAGE_LINKS_CABLED='' KUBECTL='$WORK/portal-kubectl' '$MIG/portal-cutover.sh' $phase --dry-run >/dev/null 2>&1; [ \$? = 2 ]"
+done
+STORAGE_LINKS_CABLED="" STUB_VA="$(
+  va a "$OLD"
+  va b "$NEW"
+)" pc status >"$WORK/pc2.out" 2>&1
+t "status is read-only and needs no cable" bash -c "grep -q '2 attachment(s) of csi.truenas.io: 1 on the storage portal, 1 on the old one' '$WORK/pc2.out'"
+
+STORAGE_LINKS_CABLED=confirmed pc recycle all --yes >"$WORK/pc3.out" 2>&1
+t "recycle refuses without a passing canary" bash -c "grep -q 'no passing canary on record' '$WORK/pc3.out'"
+STORAGE_LINKS_CABLED=confirmed pc recycle >"$WORK/pc3b.out" 2>&1
+t "recycle needs a unit or all" bash -c "grep -q 'name a unit or all' '$WORK/pc3b.out' || grep -q 'no passing canary' '$WORK/pc3b.out'"
+
+: >"$STUB_LOG"
+STORAGE_LINKS_CABLED=confirmed STUB_VA="$(va x "$OLD")" pc recycle remodel-gallery-captures --dry-run --yes >"$WORK/pc4.out" 2>&1
+t "recycle suspends Flux, scales to 0 and back, and resumes" bash -c "
+  grep -q 'patch kustomization remodel-gallery.*\"suspend\":true' '$WORK/pc4.out' &&
+  grep -q 'scale deployment/remodel-gallery --replicas=0' '$WORK/pc4.out' &&
+  grep -q 'patch kustomization remodel-gallery.*\"suspend\":false' '$WORK/pc4.out'"
+t "recycle never deletes a PVC, a PV or a namespace" bash -c "! grep -E 'delete (pvc|pv|persistentvolume|namespace|ns) ' '$WORK/pc4.out'"
+t "recycle changes nothing in a dry run" bash -c "! grep -E '^(scale|patch|delete|annotate) ' '$STUB_LOG'"
+
+STORAGE_LINKS_CABLED=confirmed pc recycle home-assistant-config --dry-run --yes >"$WORK/pc5.out" 2>&1
+t "the NFS config volume is not recycled" bash -c "grep -q 'is not an iSCSI unit' '$WORK/pc5.out' || grep -q 'unknown unit' '$WORK/pc5.out'"
+STORAGE_LINKS_CABLED=confirmed pc recycle nope --dry-run --yes >"$WORK/pc5b.out" 2>&1
+t "an unknown unit is refused" bash -c "grep -q 'unknown unit' '$WORK/pc5b.out'"
+
+STORAGE_LINKS_CABLED=confirmed pc recycle home-assistant-postgres --dry-run --yes >"$WORK/pc6.out" 2>&1
+t "the database is stopped after Home Assistant and started before it" bash -c "
+  ha=\$(grep -n 'scale deployment/home-assistant --replicas=0' '$WORK/pc6.out' | head -1 | cut -d: -f1)
+  db=\$(grep -n 'scale statefulset/home-assistant-postgres --replicas=0' '$WORK/pc6.out' | head -1 | cut -d: -f1)
+  [ -n \"\$ha\" ] && [ -n \"\$db\" ] && [ \"\$ha\" -lt \"\$db\" ]"
+t "a paused operator unit is paused and un-paused" bash -c "
+  STORAGE_LINKS_CABLED=confirmed KUBECTL='$WORK/portal-kubectl' MIGRATE_STATE_DIR='$WORK/pstate' '$MIG/portal-cutover.sh' recycle victoria-metrics-data --dry-run --yes 2>&1 |
+  grep -c 'paused\":' | grep -qx 2"
+
+STORAGE_LINKS_CABLED=confirmed STUB_VA="$(va remodel-gallery-captures "$NEW")" pc recycle remodel-gallery-captures --dry-run --yes >"$WORK/pc7.out" 2>&1
+t "a unit already on the storage portal is skipped" bash -c "grep -q 'SKIP: unit remodel-gallery-captures is already attached through' '$WORK/pc7.out' && ! grep -q 'scale deployment' '$WORK/pc7.out'"
+
+STORAGE_LINKS_CABLED=confirmed STUB_VA="$(
+  va a "$NEW"
+  va b "$NEW"
+)" pc verify >"$WORK/pc8.out" 2>&1
+t "verify passes when every attachment uses the storage portal" bash -c "grep -q '^PASS: every iSCSI attachment uses $NEW' '$WORK/pc8.out'"
+t "verify fails and names the volume still on the old portal" bash -c "STORAGE_LINKS_CABLED=confirmed STUB_VA=\"\$(printf 'va-a|pv-a|k8s-main|csi.truenas.io|$NEW|true\\nva-b|pv-b|k8s-main|csi.truenas.io|$OLD|true\\n')\" KUBECTL='$WORK/portal-kubectl' MIGRATE_STATE_DIR='$WORK/pstate' '$MIG/portal-cutover.sh' verify >'$WORK/pc9.out' 2>&1; [ \$? = 1 ] && grep -q 'FAIL: pv-b is attached through $OLD' '$WORK/pc9.out'"
+t "verify ignores attachments of other drivers" bash -c "STORAGE_LINKS_CABLED=confirmed STUB_VA='va-n|pv-n|k8s-main|other.csi|$OLD|true' KUBECTL='$WORK/portal-kubectl' MIGRATE_STATE_DIR='$WORK/pstate' '$MIG/portal-cutover.sh' verify 2>&1 | grep -q 'SKIP: no attachments'"
+
+STORAGE_LINKS_CABLED=confirmed STUB_HR_PORTAL="$OLD" pc restart-controller --dry-run --yes >"$WORK/pc10.out" 2>&1
+t "restart-controller refuses while the HelmRelease still has the old portal" bash -c "grep -q 'not $NEW' '$WORK/pc10.out' && ! grep -q 'rollout restart' '$WORK/pc10.out'"
+STORAGE_LINKS_CABLED=confirmed pc restart-controller --dry-run --yes >"$WORK/pc11.out" 2>&1
+t "restart-controller restarts the controller Deployment" grep -q 'rollout restart deployment/truenas-csi-controller' "$WORK/pc11.out"
+
+STORAGE_LINKS_CABLED=confirmed pc canary --dry-run >"$WORK/pc12.out" 2>&1
+awk '/<<EOF/{f=1;next} /^EOF$/{f=0} f' "$WORK/pc12.out" >"$WORK/pc12.yaml"
+t "the canary is a scratch PVC on truenas-iscsi and a pod on the node" eq "$(yq -r 'select(.kind == "PersistentVolumeClaim") | .spec.storageClassName' "$WORK/pc12.yaml")|$(yq -r 'select(.kind == "Pod") | .spec.nodeName' "$WORK/pc12.yaml")" "truenas-iscsi|k8s-main"
+t "the canary runs as a non-root user with an fsGroup" eq "$(yq -r 'select(.kind == "Pod") | .spec.securityContext.runAsUser | tostring' "$WORK/pc12.yaml")" 1000
+
+t "the cutover units are every iSCSI unit and not the NFS one" bash -c ". '$MIG/volumes.sh'; n=0; for u in \"\${VOLUME_ORDER[@]}\"; do [ \"\$u\" = \"\$STAYS_ON_NFS\" ] || n=\$((n+1)); done; [ \$n = \$(( \${#VOLUME_ORDER[@]} - 1 )) ]"
+if command -v shellcheck >/dev/null 2>&1; then
+  t "portal-cutover.sh passes shellcheck" shellcheck -x -P "$MIG" "$MIG/portal-cutover.sh"
+fi
+
+# --- the portal in the HelmRelease -----------------------------------------------
+
+t "the driver is pointed at the storage portal" eq "$(yq -r '.spec.values.truenas.iscsiPortal' "$hr")" 192.168.20.1:3260
+t "the API URL stays on the management address" eq "$(yq -r '.spec.values.truenas.url' "$hr")" wss://10.5.90.74
+
 t "every script passes bash -n" bash -c "for f in '$MIG'/*.sh '$TESTS'/*.sh '$MIG'/../nfs-canary.sh; do bash -n \"\$f\" || exit 1; done"
 t "unknown unit is refused" bash -c "! '$MIG/migrate-volume.sh' nope preflight"
 

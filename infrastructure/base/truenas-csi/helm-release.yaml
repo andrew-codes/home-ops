@@ -34,8 +34,13 @@ spec:
       # to the tailnet gateway and not to the NAS.
       url: wss://10.5.90.74
       # The driver looks up an existing TrueNAS iSCSI portal on this address and
-      # does not create one. Without it, volume creation fails.
-      iscsiPortal: 10.5.90.74:3260
+      # does not create one. Without it, volume creation fails. This is the NAS on
+      # the storage network (VLAN 20, apps/truenas): the address a new volume's
+      # session is made to. Do not merge this change before the cutover reaches
+      # this point (README, "Moving iSCSI to the storage network"): the portal has
+      # to listen on this address first, or the controller cannot start. The API
+      # URL above stays on the management address.
+      iscsiPortal: 192.168.20.1:3260
       defaultPool: fast
       # The certificate TrueNAS ships with is self-signed and issued for
       # localhost only, so a CA bundle cannot make it verify. The connection
