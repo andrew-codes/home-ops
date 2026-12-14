@@ -183,20 +183,20 @@ The script restores the dump into a throwaway `postgres:18.3` container with Doc
 
 ## Alerts and monitoring
 
-Velero serves Prometheus metrics on port 8085 (`http-monitoring`), from the `velero` Service and from each `node-agent` pod. The HelmRelease needs no setting for it: the chart enables `metrics` by default. The vmagent jobs `velero` (endpoints of the `velero` Service) and `velero-node-agent` (pods labelled `name=node-agent`, with a `node` label) in [`deployments/base/metrics/helm-release.yaml`](../../../deployments/base/metrics/helm-release.yaml) scrape them, and a missing target shows up in `TargetDown`.
+Velero serves Prometheus metrics on port 8085 (`http-monitoring`), from the `velero` Service and from each `node-agent` pod. The HelmRelease needs no setting for it: the chart enables `metrics` by default. The vmagent jobs `velero` (endpoints of the `velero` Service) and `velero-node-agent` (pods labelled `name=node-agent`, with a `node` label) in [`deployments/base/metrics/helm-release.yaml`](../../../deployments/base/metrics/helm-release.yaml) scrape them. `TargetDown` (`up == 0`) fires for a scrape target that vmagent found and cannot reach; it does not fire when no target is found at all, so check the `Scrape targets up` panel too.
 
 The Grafana dashboard `Velero backups` (uid `velero-backups`, [`dashboards/velero.json`](../../../deployments/base/grafana/dashboards/velero.json)) reads them:
 
-| Panel                                | Series                                                                                                                                               |
-| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Hours since last backup              | `velero_backup_last_successful_timestamp` of `velero-offsite`, red past 26 hours                                                                     |
-| Last backup status                   | `velero_backup_last_status`                                                                                                                          |
-| Backblaze location                   | `velero_backup_location_status_gauge`                                                                                                                |
-| Backups per day, duration, items     | `velero_backup_{success,partial_failure,failure}_total`, `velero_backup_duration_seconds`, `velero_backup_items_total`, `velero_backup_items_errors` |
-| DataUploads per node                 | `podVolume_data_upload_{success,failure,cancel}_total`                                                                                               |
-| CSI snapshots, maintenance, restores | `velero_csi_snapshot_*_total`, `velero_repo_maintenance_*`, `velero_restore_*_total`                                                                 |
+| Panel                                | Series                                                                                                                                                                  |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Hours since last backup              | `velero_backup_last_successful_timestamp` of `velero-offsite`, red past 26 hours                                                                                        |
+| Failed backups, last 26 h            | `velero_backup_{failure,partial_failure,validation_failure}_total` of `velero-offsite`. Not `velero_backup_last_status`, which Velero resets to 1 on every resync       |
+| Backblaze location                   | `velero_backup_location_status_gauge`                                                                                                                                   |
+| Backups per day, duration, items     | `velero_backup_{success,partial_failure,failure,validation_failure}_total`, `velero_backup_duration_seconds`, `velero_backup_items_total`, `velero_backup_items_errors` |
+| DataUploads per node                 | `podVolume_data_upload_{success,failure,cancel}_total`                                                                                                                  |
+| CSI snapshots, maintenance, restores | `velero_csi_snapshot_*_total`, `velero_repo_maintenance_*`, `velero_restore_*_total`                                                                                    |
 
-Velero creates the counters of a schedule when it exists, so a panel is empty before the first backup, not broken. There are no alert rules on these series yet. A failed nightly dump leaves a failed Job (`kubectl get jobs -l app=home-assistant-postgres-backup`), and the last three are kept.
+Velero starts the counters of a schedule at 0 when the schedule exists, so only the last-success timestamp, duration and item panels are empty before the first backup. There are no alert rules on these series yet. A failed nightly dump leaves a failed Job (`kubectl get jobs -l app=home-assistant-postgres-backup`), and the last three are kept.
 
 ## Files
 

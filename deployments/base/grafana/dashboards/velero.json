@@ -88,8 +88,8 @@
     },
     {
       "type": "stat",
-      "title": "Last backup status",
-      "description": "velero_backup_last_status of the velero-offsite schedule: 1 when the latest backup succeeded, 0 when it did not.",
+      "title": "Failed backups, last 26 h",
+      "description": "Failed, partially failed and validation-failed backups of the velero-offsite schedule over the last 26 hours, from the velero_backup_*failure_total counters. It is not built from velero_backup_last_status: Velero resets that gauge to 1 on every schedule resync, so it reads success again a minute after a failed backup. 0 means no failure in the window, which does not by itself prove a backup ran; read Hours since last successful backup beside it.",
       "id": 3,
       "datasource": {
         "type": "prometheus",
@@ -108,7 +108,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(velero_backup_last_status{schedule=\"velero-offsite\"})",
+          "expr": "round(sum(increase(velero_backup_failure_total{schedule=\"velero-offsite\"}[26h]) + increase(velero_backup_partial_failure_total{schedule=\"velero-offsite\"}[26h]) + increase(velero_backup_validation_failure_total{schedule=\"velero-offsite\"}[26h])) or vector(0))",
           "legendFormat": "",
           "refId": "A",
           "instant": true
@@ -124,11 +124,11 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "red",
+                "color": "green",
                 "value": null
               },
               {
-                "color": "green",
+                "color": "red",
                 "value": 1
               }
             ]
@@ -138,13 +138,20 @@
               "type": "value",
               "options": {
                 "0": {
+                  "text": "No failures",
+                  "color": "green",
+                  "index": 0
+                }
+              }
+            },
+            {
+              "type": "range",
+              "options": {
+                "from": 1,
+                "to": 1000000,
+                "result": {
                   "text": "Failed",
                   "color": "red",
-                  "index": 0
-                },
-                "1": {
-                  "text": "Succeeded",
-                  "color": "green",
                   "index": 1
                 }
               }
@@ -323,7 +330,7 @@
     {
       "type": "timeseries",
       "title": "Backups per day by result",
-      "description": "Backups finished in the last 24 hours, by result, for the selected schedules. A partial failure is a backup that finished with errors.",
+      "description": "Backups finished in the last 24 hours, by result, for the selected schedules. A partial failure is a backup that finished with errors; a validation failure is one Velero rejected before running.",
       "id": 7,
       "datasource": {
         "type": "prometheus",
@@ -367,6 +374,17 @@
           "expr": "sum(increase(velero_backup_failure_total{schedule=~\"$schedule\"}[1d]))",
           "legendFormat": "failure",
           "refId": "C",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(velero_backup_validation_failure_total{schedule=~\"$schedule\"}[1d]))",
+          "legendFormat": "validation failure",
+          "refId": "D",
           "range": true
         }
       ],
@@ -424,6 +442,21 @@
             "matcher": {
               "id": "byName",
               "options": "failure"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "validation failure"
             },
             "properties": [
               {
