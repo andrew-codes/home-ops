@@ -19,11 +19,15 @@ truenas_hac_nfs_hosts:
   - "{{ observability_host }}"
 truenas_hac_nfs_networks: []
 
-# The TrueNAS user that gets full control through the dataset ACL. It must
-# exist and have an SMB password already; the play creates neither. It is the
-# SSH user from 1Password (truenas/username) unless overridden with
-# -e truenas_smb_user=<name>.
+# The TrueNAS accounts that must be able to edit the dataset. Each must exist
+# with SMB access already; the play creates no account and sets no password.
+# truenas_smb_user is the SSH user from 1Password (truenas/username) unless
+# overridden with -e truenas_smb_user=<name>. truenas_firstmate_user is the
+# account firstmate mounts the share with (firstmate-vm/truenas-username,
+# passed by scripts/deploy.ts); it is left out when empty.
 truenas_smb_user: "{{ ansible_user }}"
+truenas_firstmate_user: ""
+truenas_smb_users: "{{ ([truenas_smb_user] + ([truenas_firstmate_user] if truenas_firstmate_user | length > 0 else [])) | unique | list }}"
 
 # The daily snapshot of this dataset, which the CSI driver does not take
 # because it did not create the dataset. Same naming schema and retention as

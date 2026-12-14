@@ -8,7 +8,11 @@ import { storageVars } from "./storage-vars"
 
 const readOptional = async (
   configurationApi: ConfigurationApi<Configuration>,
-  name: "truenas/b2-key-id" | "truenas/b2-key" | "truenas/b2-bucket",
+  name:
+    | "truenas/b2-key-id"
+    | "truenas/b2-key"
+    | "truenas/b2-bucket"
+    | "firstmate-vm/truenas-username",
 ): Promise<string | undefined> => {
   try {
     const value = await configurationApi.get(name)
@@ -59,6 +63,19 @@ const run = async (
   const b2Key = await readOptional(configurationApi, "truenas/b2-key")
   const b2Bucket = await readOptional(configurationApi, "truenas/b2-bucket")
   const extraVars: Record<string, string> = {}
+  // The account firstmate mounts the Home Assistant config share with. Not a
+  // secret. Without it only truenas_smb_user is given access.
+  const firstmateUser = await readOptional(
+    configurationApi,
+    "firstmate-vm/truenas-username",
+  )
+  if (firstmateUser) {
+    extraVars.truenas_firstmate_user = firstmateUser
+  } else {
+    logger.warn(
+      "firstmate-vm/truenas-username is not set in 1Password; only the SSH user is given access to the Home Assistant config dataset.",
+    )
+  }
   if (b2KeyId && b2Key) {
     // Environment variables, not extra vars: the playbook command line is
     // visible in the process list and in logs. The playbook reads them with
