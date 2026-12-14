@@ -278,13 +278,14 @@
 
 # One path at a time, adding an entry and keeping the path's own: see the
 # script for why not filesystem.add_to_acl or a recursive filesystem.setacl.
-# It runs only while the sample file lacks edit access for an account, so once
-# the files are covered a rerun writes nothing. Every path is a midclt call, so
-# a large dataset takes a while; an interrupted run resumes where it stopped.
+# It runs only while the sample file lacks edit access for an account, and it
+# writes the sample last, so a covered sample means the walk finished and a rerun
+# writes nothing. Every path is a midclt call, so a large dataset takes a while;
+# an interrupted run leaves the sample uncovered and the next run finishes it.
 - name: Add the accounts that cannot edit existing files to every file and directory
   ansible.builtin.script:
     executable: python3
-    cmd: "{{ truenas_hac_acl_script }} {{ truenas_hac_walk_path | quote }} {{ truenas_hac_file_uids | join(' ') }}"
+    cmd: "{{ truenas_hac_acl_script }} {{ truenas_hac_walk_path | quote }} {{ truenas_hac_deep_file.stdout | trim | quote }} {{ truenas_hac_file_uids | join(' ') }}"
   vars:
     truenas_hac_file_uids: "{{ truenas_hac_file_access | rejectattr('ok') | rejectattr('denied_by') | map(attribute='uid') | list }}"
   register: truenas_hac_files_run

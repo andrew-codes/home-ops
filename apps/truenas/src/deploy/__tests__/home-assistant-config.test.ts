@@ -29,6 +29,8 @@ type Host = {
   pathAcls?: Record<string, unknown[]>
   // The NAS accepts a setacl below the root but does not keep it.
   dropPathWrites?: boolean
+  // The NAS refuses every setacl below the root after this many have worked.
+  failPathWritesAfter?: number
   groups?: unknown[]
   firstmateUser?: string
   nfsShares?: unknown[]
@@ -114,6 +116,7 @@ const runPlay = (host: Host = {}, prior?: Result): Result => {
   const state = path.join(dir, "state")
   const log = path.join(dir, "calls.log")
   fs.rmSync(log, { force: true })
+  fs.rmSync(path.join(dir, "path-writes"), { force: true })
   if (!prior) {
     fs.mkdirSync(bin)
     fs.mkdirSync(state)
@@ -141,6 +144,7 @@ const runPlay = (host: Host = {}, prior?: Result): Result => {
       fileAcl: host.fileAcl ?? FILE_ACL_CAPTAIN,
       pathAcls: host.pathAcls ?? {},
       dropPathWrites: host.dropPathWrites ?? false,
+      failAfter: host.failPathWritesAfter ?? null,
       nfs: host.nfsShares ?? [],
       smb: host.smbShares ?? [],
       snap: host.snapshotTasks ?? [],
@@ -222,6 +226,16 @@ elif method == "filesystem.setacl":
         print("a recursive setacl drops each path's own entries", file=sys.stderr)
         sys.exit(1)
     k = key(body["path"])
+    if k != "__root__":
+        if body["options"].get("validate_effective_acl", True):
+            print("[EPERM] validate_effective_acl refuses " + k, file=sys.stderr)
+            sys.exit(1)
+        counter = os.path.join(cfg["state"], "..", "path-writes")
+        done = int(open(counter).read()) if os.path.exists(counter) else 0
+        if cfg["failAfter"] is not None and done >= cfg["failAfter"]:
+            print("[EFAULT] the NAS refused " + k, file=sys.stderr)
+            sys.exit(1)
+        open(counter, "w").write(str(done + 1))
     if not (k != "__root__" and cfg["dropPathWrites"]):
         json.dump({"acltype": "NFS4", "acl": body["dacl"]}, open(state_file(k), "w"))
     print("{}")
@@ -504,6 +518,12 @@ describe("home-assistant-config tasks", () => {
           .map((e: any) => e.tag + e.id),
       ).toEqual(["owner@null", "group@null", "USER1000"])
       expect(paths).toHaveLength(TREE_PATHS.length)
+      paths.forEach((c) =>
+        expect(body(c).options).toEqual({
+          recursive: false,
+          validate_effective_acl: false,
+        }),
+      )
       const byPath = Object.fromEntries(
         paths.map((c) => [body(c).path.split("/tree/")[1], body(c).dacl]),
       )
@@ -570,6 +590,52 @@ describe("home-assistant-config tasks", () => {
       const made = aclWrites(result.calls)
       expect(made).toHaveLength(TREE_PATHS.length)
       expect(made.every((c) => body(c).path !== ROOT)).toBe(true)
+    })
+
+    it("finishes the tree on the next run when a run stops after some paths", () => {
+      const stopped = runPlay({
+        firstmateUser: "firstmate",
+        acl: [...DEFAULT_ACL, ace("USER", 1000, "FULL_CONTROL")],
+        failPathWritesAfter: 3,
+      })
+      expect(stopped.status).not.toBe(0)
+      expect(aclWrites(stopped.calls).slice(1)).toHaveLength(4)
+      expect(stopped.output).toContain("the NAS refused")
+
+      const next = runPlay(
+        {
+          firstmateUser: "firstmate",
+          acl: [...DEFAULT_ACL, ace("USER", 1000, "FULL_CONTROL")],
+        },
+        stopped,
+      )
+
+      expect(next.status).toBe(0)
+      const left = aclWrites(next.calls).map(
+        (c) => body(c).path.split("/tree/")[1],
+      )
+      expect(left).toHaveLength(TREE_PATHS.length - 3)
+      const third = runPlay(
+        {
+          firstmateUser: "firstmate",
+          acl: [...DEFAULT_ACL, ace("USER", 1000, "FULL_CONTROL")],
+        },
+        next,
+      )
+      expect(aclWrites(third.calls)).toEqual([])
+    })
+
+    it("names the path and the middleware's error when a write is refused", () => {
+      const result = runPlay({
+        firstmateUser: "firstmate",
+        acl: [...DEFAULT_ACL, ace("USER", 1000, "FULL_CONTROL")],
+        failPathWritesAfter: 0,
+      })
+
+      expect(result.status).not.toBe(0)
+      expect(result.output).toMatch(
+        /midclt call filesystem.setacl failed for \S+\/tree\/\S+: \[EFAULT\] the NAS refused/,
+      )
     })
 
     it("adds only to the root when the dataset holds no file yet", () => {

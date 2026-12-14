@@ -2,7 +2,11 @@
 """Adds a USER FULL_CONTROL entry to every existing file and directory under
 a dataset path, for each given uid, keeping every entry already there.
 
-Usage: add-user-to-acls.py <path> <uid> [<uid> ...]
+Usage: add-user-to-acls.py <path> <sample> <uid> [<uid> ...]
+
+The sample is the file the play reads afterwards to decide the work is done, so
+it is written last: a sample that holds the entry means every other path was
+written, and a run that stopped partway is finished by the next one.
 
 Why per path and not filesystem.setacl with recursive: a recursive setacl
 copies one ACL over every path and so drops the entries a path has of its own.
@@ -18,11 +22,11 @@ import subprocess
 import sys
 
 
-def midclt(*args):
-    out = subprocess.run(
-        ["midclt", "call", *args], check=True, capture_output=True, text=True
-    ).stdout
-    return json.loads(out) if out.strip() else None
+def midclt(path, *args):
+    done = subprocess.run(["midclt", "call", *args], capture_output=True, text=True)
+    if done.returncode != 0:
+        sys.exit("midclt call %s failed for %s: %s" % (args[0] if args[0] != "-j" else args[1], path, (done.stderr or done.stdout).strip()))
+    return json.loads(done.stdout) if done.stdout.strip() else None
 
 
 def entry(uid, is_dir):
@@ -46,16 +50,19 @@ def holds(acl, wanted):
 
 
 def main():
-    root, uids = sys.argv[1], [int(u) for u in sys.argv[2:]]
+    root, sample, uids = sys.argv[1], sys.argv[2], [int(u) for u in sys.argv[3:]]
     seen = changed = skipped = 0
     paths = []
     for base, dirs, files in os.walk(root, followlinks=False):
         paths += [os.path.join(base, n) for n in dirs + files]
+    # os.walk lists a folder before its children, so every folder has its entry
+    # before the paths under it.
+    paths = [p for p in paths if p != sample] + [p for p in paths if p == sample]
     for path in paths:
         if os.path.islink(path):
             continue
         seen += 1
-        current = midclt("filesystem.getacl", path)
+        current = midclt(path, "filesystem.getacl", path)
         if current["acltype"] != "NFS4":
             skipped += 1
             continue
@@ -67,8 +74,15 @@ def main():
             {k: ace[k] for k in ("tag", "id", "type", "perms", "flags")}
             for ace in current["acl"]
         ]
-        body = {"path": path, "dacl": kept + added, "options": {"recursive": False}}
-        midclt("-j", "filesystem.setacl", json.dumps(body))
+        # validate_effective_acl off, as the middleware's own add_to_acl does:
+        # the check wants every principal already in the ACL to pass through the
+        # parent folders, which is not what this play changes.
+        body = {
+            "path": path,
+            "dacl": kept + added,
+            "options": {"recursive": False, "validate_effective_acl": False},
+        }
+        midclt(path, "-j", "filesystem.setacl", json.dumps(body))
         changed += 1
     print(json.dumps({"seen": seen, "changed": changed, "skipped": skipped}))
 
