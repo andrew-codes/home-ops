@@ -45,6 +45,9 @@ const run = async (
     return
   }
   const observabilityHost = await configurationApi.get("k8s/ip")
+  // The Proxmox host, the only host the isos NFS export is open to
+  // (tasks/isos-nfs.yml). Not a secret; the same item apps/pve deploys to.
+  const proxmoxHost = await configurationApi.get("pve-next/host")
   // Directory on a pool dataset (under /mnt) that holds the health collector.
   // Required: the cron job's command is capped at 1024 characters, so it
   // cannot carry the script.
@@ -94,6 +97,13 @@ const run = async (
     ansible_user: truenasUsername,
     observability_host: observabilityHost,
     health_dir: healthDir,
+    truenas_isos_nfs_hosts: [proxmoxHost],
+    truenas_iscsi_portal_ip: truenasIp,
+    // The portal and target changes may drop live iSCSI sessions, so a normal
+    // deploy only reports them (tasks/iscsi-exposure.yml). The captain applies
+    // them with TRUENAS_ISCSI_EXPOSURE=apply.
+    truenas_iscsi_exposure_apply:
+      process.env.TRUENAS_ISCSI_EXPOSURE === "apply",
     ...extraVars,
   })
 }

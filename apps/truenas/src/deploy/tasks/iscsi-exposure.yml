@@ -1,0 +1,84 @@
+---
+# Reduces who can reach the iSCSI targets without changing any login:
+#   - the portal listens on the NAS address instead of 0.0.0.0;
+#   - every CSI target accepts logins from the Kubernetes node address only
+#     (iscsi.target auth_networks), in addition to the initiator IQN allow-list
+#     the driver sets.
+# It does not add authentication: the targets stay without CHAP, because the
+# truenas-csi driver cannot take its CHAP secret from a Secret (see README).
+#
+# Both changes make the iSCSI daemon reload, which may drop live sessions, so
+# they are only applied when truenas_iscsi_exposure_apply is true. Otherwise the
+# play prints what it would change. Targets go first (the node address is the
+# one the sessions already use), the portal last.
+- name: Read the iSCSI portals, targets and interfaces
+  ansible.builtin.command: "midclt call {{ item }}"
+  loop:
+    - iscsi.portal.query
+    - iscsi.target.query
+    - interface.query
+  register: truenas_iscsi_reads
+  changed_when: false
+  check_mode: false
+
+- name: Work out the iSCSI exposure
+  ansible.builtin.set_fact:
+    truenas_iscsi_portals: "{{ truenas_iscsi_reads.results[0].stdout | from_json }}"
+    truenas_iscsi_targets: "{{ truenas_iscsi_reads.results[1].stdout | from_json }}"
+    truenas_iscsi_addresses: >-
+      {{ (truenas_iscsi_reads.results[2].stdout | from_json)
+         | map(attribute='state.aliases') | flatten
+         | selectattr('type', 'equalto', 'INET') | map(attribute='address') | list }}
+
+- name: Refuse to bind the portal to an address the NAS does not have
+  ansible.builtin.assert:
+    that:
+      - truenas_iscsi_portal_ip in truenas_iscsi_addresses
+      - truenas_iscsi_allowed_networks | select('match', '^[0-9.]+/32$') | list | length == truenas_iscsi_allowed_networks | length
+    fail_msg: >-
+      The portal address '{{ truenas_iscsi_portal_ip }}' is not an IPv4 address of
+      the NAS ({{ truenas_iscsi_addresses | join(', ') }}), or the node address
+      '{{ truenas_iscsi_allowed_networks | join(', ') }}' is not an IPv4 /32. Nothing changed.
+
+- name: Find what differs
+  ansible.builtin.set_fact:
+    truenas_iscsi_targets_open: >-
+      {{ truenas_iscsi_targets
+         | selectattr('name', 'match', '^' ~ truenas_iscsi_target_prefix)
+         | rejectattr('auth_networks', 'equalto', truenas_iscsi_allowed_networks) | list }}
+    truenas_iscsi_portals_open: >-
+      {{ truenas_iscsi_portals
+         | rejectattr('listen', 'equalto', [{'ip': truenas_iscsi_portal_ip, 'port': 3260}]) | list }}
+
+- name: Limit the CSI targets to the Kubernetes node address
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - iscsi.target.update
+      - "{{ item.id | string }}"
+      - "{{ {'auth_networks': truenas_iscsi_allowed_networks} | to_json }}"
+  loop: "{{ truenas_iscsi_targets_open }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: truenas_iscsi_exposure_apply | bool
+
+- name: Bind the portal to the NAS address
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - iscsi.portal.update
+      - "{{ item.id | string }}"
+      - "{{ {'listen': [{'ip': truenas_iscsi_portal_ip}]} | to_json }}"
+  loop: "{{ truenas_iscsi_portals_open }}"
+  loop_control:
+    label: "portal {{ item.id }} {{ item.listen | map(attribute='ip') | join(',') }}"
+  when: truenas_iscsi_exposure_apply | bool
+
+- name: Report the iSCSI exposure
+  ansible.builtin.debug:
+    msg:
+      - "{{ truenas_iscsi_targets_open | length }} CSI target(s) not limited to {{ truenas_iscsi_allowed_networks | join(', ') }}{{ ' (limited now)' if truenas_iscsi_exposure_apply | bool else '' }}"
+      - "{{ truenas_iscsi_portals_open | length }} portal(s) not bound to {{ truenas_iscsi_portal_ip }}{{ ' (bound now)' if truenas_iscsi_exposure_apply | bool else '' }}"
+      - "{{ 'HELD: set TRUENAS_ISCSI_EXPOSURE=apply to change them, after the captain agrees.' if (truenas_iscsi_targets_open | length + truenas_iscsi_portals_open | length > 0) and not (truenas_iscsi_exposure_apply | bool) else 'Nothing held.' }}"

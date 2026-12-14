@@ -1,0 +1,27 @@
+---
+# Network exposure of the NAS, read by tasks/isos-nfs.yml and
+# tasks/iscsi-exposure.yml.
+
+# The dataset behind the Proxmox ISO storage. Proxmox mounts it over SMB
+# (apps/pve, storage nas-iso), so no NFS client of this export exists today.
+# The NFS export is kept, but limited to the Proxmox host. scripts/deploy.ts
+# passes the address as truenas_isos_nfs_hosts (pve-next/host in 1Password).
+truenas_isos_path: /mnt/tank/isos
+truenas_isos_nfs_hosts: []
+
+# The one address the iSCSI portal listens on, and the one source address the
+# targets accept. The portal address is the NAS itself (truenas/ip) and the
+# source is the Kubernetes node (k8s/ip, as observability_host). Both are passed
+# in by scripts/deploy.ts.
+truenas_iscsi_portal_ip: ""
+truenas_iscsi_allowed_networks:
+  - "{{ observability_host | default('') }}/32"
+
+# Targets the CSI driver creates are named csi-<pool>-<dataset path>-<pvc>.
+truenas_iscsi_target_prefix: csi-
+
+# The portal and target changes are only reported unless this is true.
+# scripts/deploy.ts sets it from TRUENAS_ISCSI_EXPOSURE=apply. Changing a portal
+# or a target restarts the iSCSI target daemon, which may drop live sessions, so
+# it is held for the captain.
+truenas_iscsi_exposure_apply: false
