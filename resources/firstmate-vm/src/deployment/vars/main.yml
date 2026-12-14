@@ -80,6 +80,7 @@ devtools_tools:
   - gh
   - lazygit
   - kubectl
+  - gcx
   - terraform
   - go
   - volta
@@ -95,6 +96,13 @@ devtools_tools:
   - google-chrome-stable
   - docker
   - zsh
+# PATH of the admin user's login shell, for checking that a command resolves there.
+devtools_path: "{{ admin_home }}/.nix-profile/bin:/etc/profiles/per-user/{{ admin_username }}/bin:{{ admin_home }}/.volta/bin:{{ admin_home }}/go/bin:{{ admin_home }}/.local/bin:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin"
+
+# The kubectl exec plugin that reads the firstmate cluster token from the GNOME keyring
+# (src/deployment/files/kubectl-keyring-credential), and the kubeconfig that names it.
+kubectl_keyring_helper: /usr/local/bin/kubectl-keyring-credential
+kubeconfig_file: "{{ admin_home }}/.kube/config"
 # Where Nix lands (setup/linux.sh installs it); `verify` checks for it.
 nix_binary: /nix/var/nix/profiles/default/bin/nix
 

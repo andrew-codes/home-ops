@@ -23,6 +23,7 @@
     sesman_ini_file: /etc/xrdp/sesman.ini
     xrdp_keymap_dir: /etc/xrdp
     pam_keyring_module: /usr/lib/x86_64-linux-gnu/security/pam_gnome_keyring.so
+    tool_path: "{{ devtools_path }}"
 
   tasks:
     - name: Require the admin account and its key
@@ -200,6 +201,28 @@
       failed_when: false
       check_mode: false
 
+    - name: Check that the keyring kubectl tools and gcx resolve for the admin user
+      ansible.builtin.shell: |
+        for tool in secret-tool {{ kubectl_keyring_helper | basename }} gcx; do
+          command -v "$tool" >/dev/null 2>&1 && echo "$tool=yes" || echo "$tool=no"
+        done
+      args:
+        executable: /bin/bash
+      environment:
+        PATH: "{{ tool_path }}"
+      register: keyring_tools
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Read the admin user's kubeconfig
+      ansible.builtin.slurp:
+        src: "{{ kubeconfig_file }}"
+      register: kubeconfig
+      failed_when: false
+      check_mode: false
+      no_log: true
+
     - name: Pick out the node's state and name
       ansible.builtin.set_fact:
         tailscale_state: >-
@@ -213,6 +236,15 @@
       ansible.builtin.set_fact:
         machine_facts: >-
           {{ dict(machine.stdout_lines | default([]) | map('split', '=') | list) }}
+
+    - name: Work out whether the kubeconfig holds a credential
+      ansible.builtin.set_fact:
+        kubeconfig_present: "{{ kubeconfig.content is defined }}"
+        kubeconfig_has_secret: >-
+          {{ (kubeconfig.content | default('') | b64decode)
+             is search('(?mi)(^|[\s{,])-?\s*"?(token|client-key-data|password)"?\s*:') }}
+        keyring_tool_facts: "{{ dict(keyring_tools.stdout_lines | default([]) | map('split', '=') | list) }}"
+      no_log: true
 
     - name: Work out the desktop session facts
       ansible.builtin.set_fact:
@@ -299,6 +331,14 @@
             ok: "{{ (machine_facts.cores | default('0')) == (expected_cores | string) }}"
           - name: "the system disk is about {{ expected_disk_gib }} GiB (found {{ machine_facts.disk_gib | default('?') }})"
             ok: "{{ (machine_facts.disk_gib | default('0') | int) >= ((expected_disk_gib | int) * 9 // 10) }}"
+          - name: secret-tool (libsecret-tools) is installed
+            ok: "{{ (keyring_tool_facts['secret-tool'] | default('no')) == 'yes' }}"
+          - name: "the kubectl keyring helper {{ kubectl_keyring_helper | basename }} is installed"
+            ok: "{{ (keyring_tool_facts[kubectl_keyring_helper | basename] | default('no')) == 'yes' }}"
+          - name: gcx is installed
+            ok: "{{ (keyring_tool_facts['gcx'] | default('no')) == 'yes' }}"
+          - name: "{{ kubeconfig_file }} holds no token, client-key-data or password"
+            ok: "{{ not kubeconfig_has_secret }}"
           - name: "devtools personal profile is applied"
             ok: >-
               {{ (devtools_record.content | default('') | b64decode | trim) == devtools_profile }}
@@ -309,6 +349,11 @@
       loop: "{{ results }}"
       loop_control:
         label: "{{ item.name }}"
+
+    - name: Say that the kubeconfig is not there yet
+      ansible.builtin.debug:
+        msg: "INFO - {{ kubeconfig_file }} does not exist yet (kubectl has no cluster until the README walk-through, section Cluster access, is done)"
+      when: not kubeconfig_present
 
     - name: Fail when a check failed
       ansible.builtin.fail:

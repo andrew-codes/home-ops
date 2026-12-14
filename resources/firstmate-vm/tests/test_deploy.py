@@ -52,6 +52,7 @@ class DeployTaskTests(unittest.TestCase):
             "Hand the login password to the GNOME keyring at the xrdp login (auth)",
             "Start and unlock the GNOME keyring at the xrdp login (session)",
             "Tell xrdp what keyboard the RDP client has",
+            "Install the kubectl keyring credential helper",
             "Download the Infinitary package",
             "Install the Infinitary package",
             "Say that devtools is skipped",
@@ -68,6 +69,20 @@ class DeployTaskTests(unittest.TestCase):
             self.assertRegex(desktop, rf"(?m)^\s+- {package}$", package)
         for package in ("gnome-keyring", "seahorse"):
             self.assertRegex(base, rf"(?m)^\s+- {package}$", package)
+
+    def test_the_keyring_helper_and_what_it_needs_are_installed_and_gcx_is_checked(self):
+        tasks = APP / "src" / "deployment" / "tasks"
+        base = (tasks / "base.yml").read_text()
+        for package in ("libsecret-tools", "libglib2.0-bin", "jq"):
+            self.assertRegex(base, rf"(?m)^\s+- {package}$", package)
+        helper = (tasks / "kubectl-keyring.yml").read_text()
+        self.assertIn("src: kubectl-keyring-credential", helper)
+        self.assertIn("{{ kubectl_keyring_helper }}", helper)
+        variables = (APP / "src" / "deployment" / "vars" / "main.yml").read_text()
+        self.assertRegex(variables, r"(?m)^kubectl_keyring_helper: /usr/local/bin/kubectl-keyring-credential$")
+        self.assertRegex(variables, r"(?m)^  - gcx$")
+        left = (tasks / "devtools.yml").read_text().split("What is left for you in the guest", 1)[1]
+        self.assertIn("gcx login", left)
 
     def test_the_password_is_hashed_before_it_is_set_and_never_logged(self):
         text = (APP / "src" / "deployment" / "tasks" / "admin-user.yml").read_text()

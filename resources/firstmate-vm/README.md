@@ -309,11 +309,104 @@ user, with a 90 minute limit and a log at `~/.firstmate-vm/devtools-setup.log`
 
 After the setup the play checks that these commands resolve on the PATH (`devtools_tools` in `vars/main.yml`,
 kept in step with step 8 of `setup/linux.sh` and the Linux packages in devtools' `home.nix`): `rg fd fzf jq
-nvim gh lazygit kubectl terraform go volta node starship tmux herdr claude codex twg treehouse no-mistakes
+nvim gh lazygit kubectl gcx terraform go volta node starship tmux herdr claude codex twg treehouse no-mistakes
 google-chrome-stable docker zsh`.
 
 Left for you in the guest either way (the same as on Windows): fill the empty secrets in `~/.env`, run
-`twg login`, create `~/.gitconfig.local` with the signing key and your author email.
+`twg login`, run `gcx login` and store the cluster token (see [Cluster access and
+Grafana](#cluster-access-and-grafana)), create `~/.gitconfig.local` with the signing key and your author email.
+
+## Cluster access and Grafana
+
+On this VM, and only here, `kubectl` (and `flux`, `k9s`) reach the cluster as the `firstmate` service
+account, and no cluster token sits on disk. `~/.kube/config` holds the API address, the cluster CA and a
+`users[].user.exec` entry that runs `kubectl-keyring-credential`. The helper (installed by `deploy` to
+`/usr/local/bin`, source in [`src/deployment/files`](src/deployment/files/kubectl-keyring-credential))
+prints a `client.authentication.k8s.io/v1` `ExecCredential` whose token it reads from the GNOME keyring
+item `service=kubernetes cluster=home-ops user=firstmate`. `secret-tool` comes from `libsecret-tools`,
+which `deploy` installs.
+
+The `firstmate` identity reads everything except Secret values and has three guarded writes: a Flux
+reconcile, a rollout restart and an on-demand Velero backup. The ServiceAccount, its token Secret
+`firstmate-token` in `default` and the admission policy live in the cluster repository, not here.
+
+**The helper fails fast.** It asks the Secret Service for the item with `SearchItems` first, which answers
+at once and says whether the item is locked. `secret-tool lookup` would try to unlock it and wait for a
+prompt nobody answers. A locked keyring therefore fails within seconds with `the keyring is locked`; a
+missing item fails with `no cluster token is stored`. Only the JSON goes to stdout; the token never
+reaches stderr, a log or a file.
+
+**After a restart the keyring is locked.** It is password-protected, so `kubectl` and `gcx` fail until you
+unlock it: Infinitary **Settings > Secrets**, or Seahorse (**Passwords and Keys**) over RDP. Nothing else
+needs doing.
+
+**Walk-through (once, from the Mac).** Run it in a terminal where `kubectl` uses your admin context, with
+the VM's keyring unlocked and `deploy` already run (it installs `secret-tool` and the helper). The token
+goes from the cluster to the keyring through a pipe; it is never shown, written to disk or put on a
+command line. `~/.kube/config` is written with no secret in it. Replace `andrew@firstmate` with the VM's
+SSH user and name.
+
+```sh
+set -e -o pipefail
+kubectl auth whoami
+kubectl -n default get serviceaccount firstmate
+kubectl -n default get secret firstmate-token -o go-template='{{.data.token | base64decode}}' \
+  | ssh andrew@firstmate 'export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus; secret-tool store --label="Kubernetes home-ops firstmate" service kubernetes cluster home-ops user firstmate'
+SERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+CA=$(kubectl -n default get secret firstmate-token -o jsonpath='{.data.ca\.crt}')
+ssh andrew@firstmate 'mkdir -p ~/.kube && umask 077 && cat > ~/.kube/config' <<EOF
+apiVersion: v1
+kind: Config
+clusters:
+  - name: home-ops
+    cluster:
+      server: $SERVER
+      certificate-authority-data: $CA
+users:
+  - name: firstmate
+    user:
+      exec:
+        apiVersion: client.authentication.k8s.io/v1
+        command: kubectl-keyring-credential
+        interactiveMode: Never
+contexts:
+  - name: firstmate@home-ops
+    context:
+      cluster: home-ops
+      user: firstmate
+      namespace: default
+current-context: firstmate@home-ops
+EOF
+ssh andrew@firstmate 'export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus; ~/.nix-profile/bin/kubectl auth whoami && ~/.nix-profile/bin/kubectl -n velero get pods'
+```
+
+The first command must name your admin user. The last must name `system:serviceaccount:default:firstmate`
+and list the Velero pods. The walk-through uses the Mac's admin context because the 1Password copy at
+`k8s/config` is stored with escaped newlines, so `kubectl` cannot read it directly.
+
+**Revoke.** Delete the Secret `firstmate-token` (`kubectl -n default delete secret firstmate-token` with
+your admin context). Flux recreates it with a new token, the old one stops working at once, and you run the
+`secret-tool store` step again. To cut this VM off without touching the cluster, delete the keyring item
+(Seahorse, or `secret-tool clear service kubernetes cluster home-ops user firstmate`).
+
+**gcx and Grafana.** `deploy` installs `gcx` through devtools (`go install` into `~/go/bin`) and checks it
+resolves. It has no Grafana login until you give it one, once, with a Viewer service account token:
+
+1. In Grafana (**Administration > Users and access > Service accounts**) add the service account
+   `firstmate` with role **Viewer**, then **Add service account token** named `firstmate-vm`. Copy it.
+2. Unlock the VM's keyring, then from the Mac:
+
+   ```sh
+   ssh -t andrew@firstmate 'export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus; gcx login home-ops --server https://grafana.smith-simms.family && gcx config check'
+   ```
+
+   Pick **Service account token** and paste the token; the prompt hides it. `gcx` stores it in the same
+   Secret Service keyring. With the keyring locked and a display set, `gcx` waits for an unlock prompt
+   with no deadline, so unlock first.
+
+`verify` reports `secret-tool`, `kubectl-keyring-credential` and `gcx` as PASS or FAIL, prints an `INFO`
+line when `~/.kube/config` does not exist yet, and FAILs when that file holds a `token`, `client-key-data`
+or `password`: a credential on disk defeats the keyring.
 
 ## Resizing, rebuilding, removing
 
@@ -354,6 +447,10 @@ and `terraform validate`. These need the real host or guest and have not run:
   symbol keys as untested until you type them.
 - The `Policy=Default` finding rests on the shipped `sesman.ini` and the xrdp source. Whether this VM's
   reconnects reattach has not been seen.
+- **The keyring helper on the VM.** `kubectl-keyring-credential` is run against a throwaway gnome-keyring in an
+  Ubuntu 24.04 container (unlocked, locked, missing; `tests/test_keyring_credential.py`), not on the guest, and
+  not against the real cluster. Whether Infinitary's locked-after-restart keyring answers `SearchItems` as the
+  container's does, and `gcx login` over SSH, are unseen until the walk-through is run.
 - `deploy.yml` end to end on a real guest. Its tasks were checked by syntax and by reading; `verify.yml`
   and `pve-prepare.yml` were run against stand-ins.
 - Idle memory and CPU of the guest, and the stop and start timing of the k8s-main resize.

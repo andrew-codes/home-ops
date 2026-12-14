@@ -21,7 +21,7 @@ Found in Jira `HO` project.
 
 `gcx` (Grafana CLI) is installed and already logged in to the production Grafana with a read-only token.
 Use it to troubleshoot: query logs (VictoriaLogs), metrics (VictoriaMetrics) and alert state.
-Never ask for, print or handle the token. gcx keeps it in the OS keychain.
+Never ask for, print or handle the token. gcx keeps it in the OS keychain (on firstmate-vm, the GNOME keyring that also holds the kubectl token; a locked keyring makes gcx wait for an unlock prompt with no deadline, so run it under `timeout 20`).
 
 ```sh
 gcx datasources list                                        # datasource UIDs
@@ -35,6 +35,12 @@ gcx api /api/datasources/proxy/uid/<victorialogs-uid>/select/logsql/query \
 ```
 
 # Diagnosing the cluster with kubectl
+
+On firstmate-vm (the Linux guest `resources/firstmate-vm` builds) run plain `kubectl`: `~/.kube/config` makes it the keyring-backed `firstmate` identity, with no 1Password. It reads everything except Secret values. Its only writes are `flux reconcile`, `kubectl rollout restart` and one on-demand Velero backup. Use a write only when the task needs one, and ask on a card first for production unless the brief asks for it.
+If kubectl says the keyring is locked or the token is missing, stop and report it; do not look for another credential, and never read the keyring item.
+Everywhere else keep the 1Password read-only path below.
+
+The rest of this section is for every computer except firstmate-vm.
 
 You have read-only Kubernetes access: no Secrets, no writes, no exec.
 The kubeconfig exists only in 1Password at `op://agents/k8s-firstmate-readonly/kubeconfig`.

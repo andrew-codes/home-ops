@@ -1,0 +1,12 @@
+---
+# kubectl on this VM takes its credential from the GNOME keyring through an exec
+# plugin (client.authentication.k8s.io/v1), so no cluster token sits on disk. The
+# plugin needs secret-tool (libsecret-tools, installed by base.yml). The token itself
+# and ~/.kube/config are stored by hand: see the README, section Cluster access.
+- name: Install the kubectl keyring credential helper
+  ansible.builtin.copy:
+    src: kubectl-keyring-credential
+    dest: "{{ kubectl_keyring_helper }}"
+    owner: "{{ system_file_owner }}"
+    group: "{{ system_file_group }}"
+    mode: "0755"
