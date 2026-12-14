@@ -297,7 +297,7 @@ class StorageTaskTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("pve_storage_nic is not set", result.stdout)
         self.assertFalse(self.storage_file.exists())
-        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.writes(), [])
 
     def test_it_refuses_the_port_the_management_bridge_uses(self):
         result = self.run_tasks(
