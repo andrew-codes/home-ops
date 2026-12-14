@@ -74,9 +74,11 @@ metrics over plain HTTP on port 2381; the `etcd` job in `deployments/base/metric
 scrapes each control plane node on its InternalIP, which only works once the etcd flag
 `listen-metrics-urls` includes the node address (set in `resources/k8s/src/deployment/templates/kubeadm-config.yaml.j2`
 for a fresh cluster; an existing cluster needs the manual edit in the PR that added it). Until then the
-`etcd` target is down and `TargetDown` fires for it. node-exporter reports the host's disks, because the
-node is an LXC container, so `nvme0n1` is the physical drive. The drive's health (wear, media errors) is
-reported by the Proxmox host itself, see [pve](../../../apps/pve/README.md#nvme-health-tasksnvme-healthyml).
+`etcd` target is down and `TargetDown` fires for it. The node is a VM (it was an LXC container, whose
+node-exporter saw the host's `nvme0n1`), so node-exporter now reports the VM's virtual disk `sda` and the iSCSI
+disks of its volumes, and no `nvme*` device. `NodeDiskWriteLatencyHigh` selects `nvme[0-9]+n[0-9]+`, so it matches
+nothing for the node. The physical drive's health (wear, media errors) is reported by the Proxmox host itself, see
+[pve](../../../apps/pve/README.md#nvme-health-tasksnvme-healthyml).
 
 The disk rules skip `tmpfs`, `overlay`, `squashfs`, read-only and network file systems. Network volumes
 (PVCs) are covered by the `PersistentVolume*` rules from the kubelet volume stats. A scrape target that
