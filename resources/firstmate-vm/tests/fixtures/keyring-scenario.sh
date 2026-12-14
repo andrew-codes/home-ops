@@ -16,14 +16,22 @@ exec dbus-run-session -- bash -c '
   set -eu
   state=$0 target=$1
   printf %s "throwaway-keyring-password" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
-  search="gdbus call --session --timeout 5 --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets --method org.freedesktop.Secret.Service.SearchItems {}"
-  # The Secret Service is started on demand; wait until it answers before using it.
-  for _ in $(seq 50); do $search >/dev/null 2>&1 && break; sleep 0.2; done
-  $search >/dev/null
+  # Wait for the daemon started by --unlock to own the Secret Service name. NameHasOwner starts
+  # nothing; a call to the service itself would make the bus start a second daemon if the first
+  # had not claimed the name yet, and with a display that one shows an unlock prompt.
+  owned=
+  for _ in $(seq 50); do
+    owned=$(timeout 10 gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+      --method org.freedesktop.DBus.NameHasOwner org.freedesktop.secrets 2>/dev/null) || owned=
+    [ "$owned" = "(true,)" ] && break
+    sleep 0.2
+  done
+  [ "$owned" = "(true,)" ] || { echo "the Secret Service never appeared on the bus" >&2; exit 1; }
   token=test-token-0123456789
   if [ "$state" != missing ]; then
     printf %s "$token" |
-      secret-tool store --label="Kubernetes home-ops firstmate" service kubernetes cluster home-ops user firstmate
+      timeout 10 secret-tool store --label="Kubernetes home-ops firstmate" service kubernetes cluster home-ops user firstmate ||
+      { echo "setup: storing the token failed or waited for a prompt" >&2; exit 1; }
   fi
   if [ "$state" = locked ]; then
     # Restart: stop the daemon (the login keyring file stays) and let the next request start a
