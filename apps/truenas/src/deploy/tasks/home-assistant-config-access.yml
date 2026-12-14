@@ -1,0 +1,42 @@
+---
+# Works out, for each account in truenas_hac_users, whether one ACL lets it
+# edit. Input: hac_acl (the ACL entries) and hac_require_inherit (true for the
+# dataset root, whose entry must reach new files). Output: the fact
+# hac_access, a list of {username, uid, ok, via, denied_by}.
+#
+# An entry applies to an account when it is its user entry, one of its groups'
+# entries or everyone@. It lets the account edit when it allows MODIFY or
+# FULL_CONTROL (or both WRITE_DATA and APPEND_DATA). A DENY entry that applies
+# and denies a write right blocks the account: TrueNAS keeps DENY entries first,
+# so an entry added later could never lift it, and the play reports it instead.
+# A DENY of read or traverse rights only does not block editing.
+- name: Work out what each account can do under this ACL
+  ansible.builtin.set_fact:
+    hac_access: >-
+      {%- set ns = namespace(out=[]) -%}
+      {%- for u in truenas_hac_users -%}
+      {%- set g = namespace(ids=[]) -%}
+      {%- if u.group is mapping -%}
+      {%- set g.ids = g.ids + [u.group.bsdgrp_gid | default(u.group.gid | default(none))] -%}
+      {%- endif -%}
+      {%- for gid in u.groups | default([]) -%}
+      {%- set g.ids = g.ids + [truenas_hac_gid_by_id[gid | string] | default(none)] -%}
+      {%- endfor -%}
+      {%- set r = namespace(allow=false, via='', denied='') -%}
+      {%- for ace in hac_acl -%}
+      {%- set applies = ace.tag == 'everyone@' or (ace.tag == 'USER' and ace.id == u.uid) or (ace.tag == 'GROUP' and ace.id in g.ids) -%}
+      {%- set perms = ace.perms | default({}) -%}
+      {%- set flags = ace.flags | default({}) -%}
+      {%- set writes = perms.BASIC | default('') in ['MODIFY', 'FULL_CONTROL'] or perms.WRITE_DATA | default(false) or perms.APPEND_DATA | default(false) -%}
+      {%- set edits = perms.BASIC | default('') in ['MODIFY', 'FULL_CONTROL'] or (perms.WRITE_DATA | default(false) and perms.APPEND_DATA | default(false)) -%}
+      {%- set inherits = flags.BASIC | default('') == 'INHERIT' or (flags.FILE_INHERIT | default(false) and flags.DIRECTORY_INHERIT | default(false)) -%}
+      {%- set who = ace.tag ~ (' ' ~ ace.id if ace.id is not none else '') -%}
+      {%- if applies and ace.type == 'DENY' and writes and not r.denied -%}{%- set r.denied = who -%}{%- endif -%}
+      {%- if applies and ace.type == 'ALLOW' and edits and (inherits or not hac_require_inherit) and not r.allow -%}
+      {%- set r.allow = true -%}
+      {%- set r.via = who -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set ns.out = ns.out + [{'username': u.username, 'uid': u.uid, 'ok': r.allow and not r.denied, 'via': r.via, 'denied_by': r.denied}] -%}
+      {%- endfor -%}
+      {{ ns.out }}

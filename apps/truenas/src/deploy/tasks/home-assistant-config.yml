@@ -12,9 +12,11 @@
 #   - the SMB service is enabled and running;
 #   - each account must be able to edit the dataset root and an existing deep
 #     file. The play reads both ACLs and only reports an account an entry already
-#     covers (TrueNAS's default gives builtin_users modify). For an account that
+#     covers (for example a group entry that allows modify). For an account that
 #     is not covered it adds one inheritable full-control entry at the root and,
-#     once, to the existing files. It only adds, never removes an entry;
+#     once, an entry to every existing file and directory, one path at a time
+#     (files/add-user-to-acls.py). It only adds, never removes an entry, and it
+#     reports an account that a DENY entry blocks instead of adding to it;
 #   - an NFS or SMB share that already exists for the path or name is left as it
 #     is, and one that differs from the wanted settings (NFS maproot, mapall,
 #     hosts, networks or disabled; SMB name, path or disabled) is reported as DRIFT in
@@ -162,11 +164,10 @@
 
 # --- Dataset ACL ---
 # Each account must be able to edit the dataset root (and new files, so the
-# root entry must inherit) and an existing deep file. An ACE counts when it
-# applies to the account (its user entry, one of its groups, or everyone@), allows
-# MODIFY or FULL_CONTROL (or both WRITE_DATA and APPEND_DATA) and no DENY entry
-# applies to the account. TrueNAS's default root ACL gives builtin_users MODIFY,
-# which already covers any SMB account.
+# root entry must inherit) and an existing deep file; the rules are in
+# home-assistant-config-access.yml. No default ACL is assumed: TrueNAS gives
+# builtin_users MODIFY only on SMB and apps datasets, not on one created with
+# the multiprotocol share type, so the root may hold no entry for the account.
 - name: Read the dataset ACL
   ansible.builtin.command:
     argv:
@@ -183,7 +184,7 @@
   ansible.builtin.command:
     argv:
       - find
-      - "{{ truenas_hac_path }}"
+      - "{{ truenas_hac_walk_path }}"
       - -mindepth
       - "2"
       - -type
@@ -228,53 +229,26 @@
       ACL type cannot be changed in place. Move its data aside, destroy the
       dataset by hand and rerun so the play creates it with NFSv4 ACLs.
 
-- name: Work out what each account can already do
+- name: Work out what each account can do at the root
+  ansible.builtin.include_tasks: home-assistant-config-access.yml
+  vars:
+    hac_acl: "{{ (truenas_hac_acl_query.stdout | default('{\"acl\": []}') | from_json).acl }}"
+    hac_require_inherit: true
+
+- name: Remember the root access
   ansible.builtin.set_fact:
-    truenas_hac_access: >-
-      {%- set root_acl = (truenas_hac_acl_query.stdout | default('{"acl": []}') | from_json).acl -%}
-      {%- set has_file = truenas_hac_file_acl_query is defined and truenas_hac_file_acl_query is not skipped -%}
-      {%- set file_acl = (truenas_hac_file_acl_query.stdout | from_json).acl if has_file else [] -%}
-      {%- set ns = namespace(out=[]) -%}
-      {%- for u in truenas_hac_users -%}
-      {%- set g = namespace(ids=[]) -%}
-      {%- if u.group is mapping -%}
-      {%- set g.ids = g.ids + [u.group.bsdgrp_gid | default(u.group.gid | default(none))] -%}
-      {%- endif -%}
-      {%- for gid in u.groups | default([]) -%}
-      {%- set g.ids = g.ids + [truenas_hac_gid_by_id[gid | string] | default(none)] -%}
-      {%- endfor -%}
-      {%- set gids = g.ids -%}
-      {%- set rns = namespace(allow=false, deny=false, inherit=false, via='') -%}
-      {%- for ace in root_acl -%}
-      {%- set applies = ace.tag == 'everyone@' or (ace.tag == 'USER' and ace.id == u.uid) or (ace.tag == 'GROUP' and ace.id in gids) -%}
-      {%- set perms = ace.perms | default({}) -%}
-      {%- set flags = ace.flags | default({}) -%}
-      {%- set edits = perms.BASIC | default('') in ['MODIFY', 'FULL_CONTROL'] or (perms.WRITE_DATA | default(false) and perms.APPEND_DATA | default(false)) -%}
-      {%- set inherits = flags.BASIC | default('') == 'INHERIT' or (flags.FILE_INHERIT | default(false) and flags.DIRECTORY_INHERIT | default(false)) -%}
-      {%- if applies and ace.type == 'DENY' -%}{%- set rns.deny = true -%}{%- endif -%}
-      {%- if applies and ace.type == 'ALLOW' and edits and inherits and not rns.allow -%}
-      {%- set rns.allow = true -%}
-      {%- set rns.via = (ace.tag ~ (' ' ~ ace.id if ace.id is not none else '')) -%}
-      {%- endif -%}
-      {%- endfor -%}
-      {%- set fns = namespace(allow=false, deny=false) -%}
-      {%- for ace in file_acl -%}
-      {%- set applies = ace.tag == 'everyone@' or (ace.tag == 'USER' and ace.id == u.uid) or (ace.tag == 'GROUP' and ace.id in gids) -%}
-      {%- set perms = ace.perms | default({}) -%}
-      {%- set edits = perms.BASIC | default('') in ['MODIFY', 'FULL_CONTROL'] or (perms.WRITE_DATA | default(false) and perms.APPEND_DATA | default(false)) -%}
-      {%- if applies and ace.type == 'DENY' -%}{%- set fns.deny = true -%}{%- endif -%}
-      {%- if applies and ace.type == 'ALLOW' and edits -%}{%- set fns.allow = true -%}{%- endif -%}
-      {%- endfor -%}
-      {%- set ns.out = ns.out + [{
-        'username': u.username,
-        'uid': u.uid,
-        'root_ok': rns.allow and not rns.deny,
-        'root_via': rns.via,
-        'has_file': has_file,
-        'file_ok': (not has_file) or (fns.allow and not fns.deny)
-      }] -%}
-      {%- endfor -%}
-      {{ ns.out }}
+    truenas_hac_root_access: "{{ hac_access }}"
+    truenas_hac_has_file: "{{ truenas_hac_file_acl_query is defined and truenas_hac_file_acl_query is not skipped }}"
+
+- name: Work out what each account can do to the existing file
+  ansible.builtin.include_tasks: home-assistant-config-access.yml
+  vars:
+    hac_acl: "{{ (truenas_hac_file_acl_query.stdout | from_json).acl if truenas_hac_has_file else [] }}"
+    hac_require_inherit: false
+
+- name: Remember the file access
+  ansible.builtin.set_fact:
+    truenas_hac_file_access: "{{ hac_access }}"
 
 - name: Add the accounts that cannot edit the root, inherited by new files
   ansible.builtin.command:
@@ -288,7 +262,7 @@
     truenas_hac_existing: "{{ (truenas_hac_acl_query.stdout | from_json).acl }}"
     truenas_hac_added: >-
       {%- set ns = namespace(added=[]) -%}
-      {%- for a in truenas_hac_access if not a.root_ok -%}
+      {%- for a in truenas_hac_root_access if not a.ok and not a.denied_by -%}
       {%- set ns.added = ns.added + [{'tag': 'USER', 'id': a.uid, 'type': 'ALLOW', 'perms': {'BASIC': 'FULL_CONTROL'}, 'flags': {'BASIC': 'INHERIT'}}] -%}
       {%- endfor -%}
       {{ ns.added }}
@@ -299,24 +273,55 @@
       {%- endfor -%}
       {{ ns.dacl + truenas_hac_added }}
   when:
-    - truenas_hac_access | rejectattr('root_ok') | list | length > 0
+    - truenas_hac_root_access | rejectattr('ok') | rejectattr('denied_by') | list | length > 0
     - truenas_hac_acl_query is not skipped
 
-# add_to_acl adds one entry to the ACL of every file under the path and keeps
-# the entries already there; setacl would replace each file's ACL with one
-# list. Run once per account, only while its deep file lacks edit access, so a
-# later run finds the files covered and does nothing.
-- name: Add the accounts that cannot edit existing files to those files
+# One path at a time, adding an entry and keeping the path's own: see the
+# script for why not filesystem.add_to_acl or a recursive filesystem.setacl.
+# It runs only while the sample file lacks edit access for an account, so once
+# the files are covered a rerun writes nothing. Every path is a midclt call, so
+# a large dataset takes a while; an interrupted run resumes where it stopped.
+- name: Add the accounts that cannot edit existing files to every file and directory
+  ansible.builtin.script:
+    executable: python3
+    cmd: "{{ truenas_hac_acl_script }} {{ truenas_hac_walk_path | quote }} {{ truenas_hac_file_uids | join(' ') }}"
+  vars:
+    truenas_hac_file_uids: "{{ truenas_hac_file_access | rejectattr('ok') | rejectattr('denied_by') | map(attribute='uid') | list }}"
+  register: truenas_hac_files_run
+  changed_when: (truenas_hac_files_run.stdout | from_json).changed > 0
+  become: "{{ truenas_hac_find_become | default(true) }}"
+  when:
+    - truenas_hac_has_file
+    - truenas_hac_file_uids | length > 0
+    - not ansible_check_mode
+
+- name: Read the ACL of that file again
   ansible.builtin.command:
     argv:
       - midclt
       - call
-      - -j
-      - filesystem.add_to_acl
-      - "{{ {'path': truenas_hac_path, 'entries': [{'id_type': 'USER', 'id': item.uid, 'access': 'FULL_CONTROL'}], 'options': {'force': true}} | to_json }}"
-  loop: "{{ truenas_hac_access | rejectattr('file_ok') | list }}"
-  loop_control:
-    label: "{{ item.username }}"
+      - filesystem.getacl
+      - "{{ truenas_hac_deep_file.stdout | trim }}"
+  register: truenas_hac_file_acl_after
+  changed_when: false
+  when:
+    - truenas_hac_files_run is not skipped
+
+- name: Work out what each account can do to the file now
+  ansible.builtin.include_tasks: home-assistant-config-access.yml
+  vars:
+    hac_acl: "{{ (truenas_hac_file_acl_after.stdout | from_json).acl }}"
+    hac_require_inherit: false
+  when: truenas_hac_files_run is not skipped
+
+- name: Require that the accounts can edit the file now
+  ansible.builtin.assert:
+    that: hac_access | rejectattr('ok') | rejectattr('denied_by') | list | length == 0
+    fail_msg: >-
+      After adding the entries, {{ hac_access | rejectattr('ok') | rejectattr('denied_by') | map(attribute='username') | join(', ') }}
+      still cannot edit {{ truenas_hac_deep_file.stdout | trim }}; read its ACL
+      with filesystem.getacl.
+  when: truenas_hac_files_run is not skipped
 
 # --- NFS share ---
 - name: Read the NFS share
@@ -418,10 +423,27 @@
       {{ ns.drift }}
     truenas_hac_access_report: >-
       {%- set ns = namespace(lines=[]) -%}
-      {%- for a in truenas_hac_access -%}
-      {%- set root = ('root already lets it edit (' ~ a.root_via ~ '), left as is') if a.root_ok else 'root entry added' -%}
-      {%- set files = 'no existing file to check' if not a.has_file else ('existing files already let it edit' if a.file_ok else 'entry added to existing files') -%}
-      {%- set ns.lines = ns.lines + ['dataset ACL for ' ~ a.username ~ ': ' ~ root ~ '; ' ~ files] -%}
+      {%- for r in truenas_hac_root_access -%}
+      {%- set f = (truenas_hac_file_access | selectattr('username', 'equalto', r.username) | list) | first -%}
+      {%- if r.denied_by -%}
+      {%- set root = 'BLOCKED by a DENY entry (' ~ r.denied_by ~ '), nothing added' -%}
+      {%- elif r.ok -%}
+      {%- set root = 'root already lets it edit (' ~ r.via ~ '), left as is' -%}
+      {%- else -%}
+      {%- set root = 'root entry added' -%}
+      {%- endif -%}
+      {%- if not truenas_hac_has_file -%}
+      {%- set files = 'no existing file to check' -%}
+      {%- elif f.denied_by -%}
+      {%- set files = 'sample file BLOCKED by a DENY entry (' ~ f.denied_by ~ '), nothing added' -%}
+      {%- elif f.ok -%}
+      {%- set files = 'existing files already let it edit (' ~ f.via ~ '), left as is' -%}
+      {%- elif truenas_hac_files_run is skipped -%}
+      {%- set files = 'existing files would get an entry (check mode)' -%}
+      {%- else -%}
+      {%- set files = 'entry added to existing files (' ~ (truenas_hac_files_run.stdout | from_json).changed ~ ' of ' ~ (truenas_hac_files_run.stdout | from_json).seen ~ ' paths)' -%}
+      {%- endif -%}
+      {%- set ns.lines = ns.lines + ['dataset ACL for ' ~ r.username ~ ': ' ~ root ~ '; ' ~ files] -%}
       {%- endfor -%}
       {{ ns.lines | join('\n') }}
     truenas_hac_smb_drift: >-
