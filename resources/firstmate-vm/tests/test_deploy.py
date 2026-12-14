@@ -7,10 +7,16 @@ drifting apart. Skipped without `ansible-playbook`. Run with
 `python3 -m unittest discover -s tests` from resources/firstmate-vm.
 """
 
+import grp
+import json
+import os
 import pathlib
+import pwd
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import unittest
 
 APP = pathlib.Path(__file__).resolve().parent.parent
@@ -55,6 +61,9 @@ class DeployTaskTests(unittest.TestCase):
             "Install the kubectl keyring credential helper",
             "Download the Infinitary package",
             "Install the Infinitary package",
+            "Log the admin user into XFCE at every boot",
+            "Keep the admin user's services running without a login",
+            "Make Infinitary start at boot",
             "Say that devtools is skipped",
             "Clone devtools",
         ]
@@ -124,6 +133,124 @@ class DeployTaskTests(unittest.TestCase):
             text=True,
         ).stdout
         self.assertRegex(out, r'"msg": \[\s*true,\s*"personal"\s*\]')
+
+
+STUB = """#!/bin/sh
+echo "$(basename "$0") $*" >> "$STUB_LOG"
+exit 0
+"""
+PLAY = """---
+- hosts: localhost
+  gather_facts: false
+  vars_files:
+    - "{deployment}/vars/main.yml"
+  tasks:
+    - ansible.builtin.import_tasks: "{deployment}/tasks/autologin-boot.yml"
+"""
+
+
+@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+class AutologinBootTaskTests(unittest.TestCase):
+    """HOO-6 autologin-boot: the drop-in, linger and `infinitary start-at-boot`, against stand-ins."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = pathlib.Path(self.dir.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.log = self.root / "calls.log"
+        self.log.write_text("")
+        for name in ("loginctl", "infinitary"):
+            (self.bin / name).write_text(STUB)
+            (self.bin / name).chmod(0o755)
+        self.dropin = self.root / "lightdm.conf.d" / "50-firstmate-autologin.conf"
+        self.dropin.parent.mkdir()
+        self.linger = self.root / "linger"
+        self.linger.mkdir()
+        self.home = self.root / "home"
+        self.unit_dir = self.home / ".config" / "systemd" / "user"
+        self.env = dict(
+            os.environ,
+            PATH=f"{self.bin}:{os.environ['PATH']}",
+            STUB_LOG=str(self.log),
+            ANSIBLE_LOCAL_TEMP=str(self.root / "tmp"),
+            ANSIBLE_HOME=str(self.root / "ansible-home"),
+            ANSIBLE_NOCOLOR="1",
+            ANSIBLE_LOCALHOST_WARNING="False",
+            ANSIBLE_INVENTORY_UNPARSED_WARNING="False",
+        )
+        (self.root / "play.yml").write_text(PLAY.format(deployment=APP / "src" / "deployment"))
+
+    def run_tasks(self):
+        extra = self.root / "vars.json"
+        extra.write_text(
+            json.dumps(
+                {
+                    "ansible_python_interpreter": sys.executable,
+                    "ansible_connection": "local",
+                    "ansible_become": False,
+                    "admin_username": "dev",
+                    "admin_home": str(self.home),
+                    "system_file_owner": pwd.getpwuid(os.getuid()).pw_name,
+                    "system_file_group": grp.getgrgid(os.getgid()).gr_name,
+                    "lightdm_autologin_file": str(self.dropin),
+                    "linger_dir": str(self.linger),
+                }
+            )
+        )
+        result = subprocess.run(
+            [ANSIBLE, "--inventory", "localhost,", "--extra-vars", f"@{extra}", str(self.root / "play.yml")],
+            env=self.env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return self.log.read_text().splitlines()
+
+    def make_service(self, link=True):
+        (self.unit_dir / "default.target.wants").mkdir(parents=True)
+        (self.unit_dir / "com.getinfinitary.infinitary.run.service").write_text("[Service]\n")
+        if link:
+            (self.unit_dir / "default.target.wants" / "com.getinfinitary.infinitary.run.service").write_text("")
+
+    def test_writes_the_lightdm_drop_in_for_the_admin_and_xfce(self):
+        self.run_tasks()
+        lines = [line for line in self.dropin.read_text().splitlines() if not line.startswith("#")]
+        self.assertEqual(lines, ["[Seat:*]", "autologin-user=dev", "autologin-user-timeout=0", "autologin-session=xfce"])
+
+    def test_never_restarts_lightdm_or_logs_anything_out(self):
+        calls = self.run_tasks()
+        self.assertFalse(any("lightdm" in call or "terminate" in call for call in calls), calls)
+        text = (APP / "src" / "deployment" / "tasks" / "autologin-boot.yml").read_text()
+        self.assertNotRegex(text, r"(?i)state:\s*restarted|systemctl\s+restart")
+
+    def test_turns_linger_on_once(self):
+        self.assertIn("loginctl enable-linger dev", self.run_tasks())
+        (self.linger / "dev").write_text("")
+        self.log.write_text("")
+        self.assertNotIn("loginctl enable-linger dev", self.run_tasks())
+
+    def test_runs_start_at_boot_when_the_service_is_missing(self):
+        self.assertIn("infinitary start-at-boot", self.run_tasks())
+
+    def test_runs_start_at_boot_when_only_the_enabling_link_is_missing(self):
+        self.make_service(link=False)
+        self.assertIn("infinitary start-at-boot", self.run_tasks())
+
+    def test_leaves_a_running_infinitary_alone_when_it_is_already_set_up(self):
+        # start-at-boot restarts the service, which would stop the first mate and every crewmate.
+        self.make_service()
+        self.assertNotIn("infinitary start-at-boot", self.run_tasks())
+
+    def test_a_second_run_changes_nothing(self):
+        self.run_tasks()
+        (self.linger / "dev").write_text("")
+        self.make_service()
+        before = self.dropin.read_text()
+        calls = self.run_tasks()
+        self.assertEqual(self.dropin.read_text(), before)
+        self.assertEqual([c for c in calls if c.startswith("infinitary")], ["infinitary start-at-boot"])
 
 
 class ConsistencyTests(unittest.TestCase):

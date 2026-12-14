@@ -39,6 +39,7 @@ sys.exit(answer.get("rc", 0))
 COMMANDS = (
     "systemctl", "id", "passwd", "visudo", "sshd", "ss", "dpkg-query", "infinitary", "Xvfb", "nproc", "df", "tailscale",
     "run-parts", "dbus-launch", "dbus-send", "seahorse", "secret-tool", "kubectl-keyring-credential", "gcx",
+    "loginctl",
 )
 HOOK_NAME = "19firstmate-private-session-bus"
 HOOK = APP / "src" / "deployment" / "files" / HOOK_NAME
@@ -83,7 +84,16 @@ HEALTHY = {
     "nproc": {"stdout": "32\n"},
     "df -BG --output=size /": {"stdout": "Size\n 490G\n"},
     "run-parts --list": {"stdout": XSESSION_ORDER},
+    "systemctl --user is-enabled com.getinfinitary.infinitary.run.service": {"stdout": "enabled\n"},
+    "systemctl --user is-active com.getinfinitary.infinitary.run.service": {"stdout": "active\n"},
+    "loginctl list-sessions": {"stdout": "c1 1000 dev seat0 tty7\n2 1000 dev - -\n"},
+    "loginctl show-session c1": {"stdout": "lightdm-autologin\n"},
 }
+AUTOLOGIN = """[Seat:*]
+autologin-user=dev
+autologin-user-timeout=0
+autologin-session=xfce
+"""
 
 
 @unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
@@ -129,6 +139,11 @@ class VerifyTests(unittest.TestCase):
         self.pam_module = self.root / "pam_gnome_keyring.so"
         self.pam_module.write_text("")
         self.kubeconfig = self.root / "kube-config"
+        self.autologin = self.root / "50-firstmate-autologin.conf"
+        self.autologin.write_text(AUTOLOGIN)
+        self.linger = self.root / "linger"
+        self.linger.mkdir()
+        (self.linger / "dev").write_text("")
 
     def run_play(self, variables=None):
         extra = self.root / "vars.json"
@@ -153,6 +168,8 @@ class VerifyTests(unittest.TestCase):
                     "pam_keyring_module": str(self.pam_module),
                     "devtools_path": self.env["PATH"].split(":")[0],
                     "kubeconfig_file": str(self.kubeconfig),
+                    "lightdm_autologin_file": str(self.autologin),
+                    "linger_dir": str(self.linger),
                     **(variables or {}),
                 }
             )
@@ -424,6 +441,49 @@ class VerifyTests(unittest.TestCase):
             json.dumps({"users": [{"name": "a", "user": {"exec": {}}}, {"name": "b", "user": {"token": "abc.def.ghi"}}]})
         )
         self.only_failure("gives every user only the keyring exec helper")
+    def test_reports_a_missing_autologin_drop_in(self):
+        self.autologin.unlink()
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("autologin drop-in" in line for line in failing), failing)
+
+    def test_reports_an_autologin_drop_in_for_another_user(self):
+        self.autologin.write_text(AUTOLOGIN.replace("=dev", "=someoneelse"))
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("autologin drop-in" in line for line in failing), failing)
+
+    def test_reports_an_autologin_drop_in_that_starts_another_session(self):
+        self.autologin.write_text(AUTOLOGIN.replace("=xfce", "=gnome"))
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("autologin drop-in" in line for line in failing), failing)
+
+    def test_reports_an_autologin_drop_in_with_a_timeout(self):
+        self.autologin.write_text(AUTOLOGIN.replace("timeout=0", "timeout=10"))
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("autologin drop-in" in line for line in failing), failing)
+
+    def test_reports_linger_off(self):
+        (self.linger / "dev").unlink()
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("linger is on" in line for line in failing), failing)
+
+    def test_reports_infinitarys_user_service_not_enabled(self):
+        self.answers["systemctl --user is-enabled com.getinfinitary.infinitary.run.service"] = {"stdout": "disabled\n", "rc": 1}
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("user service" in line for line in failing), failing)
+
+    def test_reports_infinitarys_user_service_not_running(self):
+        self.answers["systemctl --user is-active com.getinfinitary.infinitary.run.service"] = {"stdout": "inactive\n", "rc": 3}
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("user service" in line for line in failing), failing)
+
+    def test_a_console_session_not_started_by_the_automatic_login_is_information_only(self):
+        self.profile.write_text("personal\n")
+        self.answers["loginctl show-session c1"] = {"stdout": "lightdm\n"}
+        result = self.run_play()
+        self.assertEqual(self.failing(result), [], result.stdout)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("INFO - seat0 sessions", result.stdout)
+        self.assertIn("c1 lightdm", result.stdout)
 
     def test_does_not_need_the_admin_password(self):
         result = self.run_play()

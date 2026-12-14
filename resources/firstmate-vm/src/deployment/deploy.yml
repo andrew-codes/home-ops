@@ -39,6 +39,9 @@
     - name: Infinitary
       ansible.builtin.import_tasks: tasks/infinitary.yml
 
+    - name: Log in and start Infinitary at boot
+      ansible.builtin.import_tasks: tasks/autologin-boot.yml
+
     - name: devtools personal profile
       ansible.builtin.import_tasks: tasks/devtools.yml
 

@@ -12,6 +12,10 @@ Only `scripts/deploy.ts` reads `firstmate-vm/password`. It reaches the guest thr
 
 `src/provision/pve-prepare.yml` adds up the configured maximum of every running guest and refuses to go on when this VM does not fit. Do not raise `memoryMiB` in `scripts/vm.ts` without redoing the sums in the README, and change `pve-prepare.yml`'s defaults and the test that compares them in the same commit. Do not touch k8s-main, windows-dev or their Terraform state from this project.
 
+# Deploy Never Restarts LightDM Or Re-Runs `infinitary start-at-boot` On A Set-Up Guest
+
+`tasks/autologin-boot.yml` writes the console auto-login drop-in for the next boot only; restarting LightDM would end the admin's session and the crew running in it. `infinitary start-at-boot` restarts a running service (the first mate and every crewmate), so it runs only when the user unit or its `default.target.wants` link is missing. `tests/test_deploy.py` pins both.
+
 # devtools Is On By Default
 
 `devtools_enabled` in `src/deployment/vars/main.yml` is `true`; `--devtools=false` skips it for one run. `devtools_tools` mirrors step 8 of devtools' `setup/linux.sh`, so change them together.

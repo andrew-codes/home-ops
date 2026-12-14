@@ -40,13 +40,13 @@ It follows [`resources/k8s`](../k8s/README.md) and [`resources/windows-dev`](../
 Ansible prepares the host, Terraform (Telmate `proxmox` provider, same pinned version, local state)
 defines the VM, Ansible sets up the guest.
 
-| Step | Tool      | File                                               | What it does                                                                                                                                                                                                                                                                                       |
-| ---- | --------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml) | Checks the guest id, the Ubuntu template, the memory budget and the thin pool, enables snippets, writes the cloud-init user-data snippet. Reads every other guest and changes none.                                                                                                                |
-| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Defines the one VM: q35, OVMF, `host` CPU, balloon, virtio disk and NIC, guest agent, cloud-init, `prevent_destroy`.                                                                                                                                                                               |
-| 3    | Ansible   | [`provision.yml`](src/provision/provision.yml)     | Waits for the guest agent to answer and for port 22.                                                                                                                                                                                                                                               |
-| 4    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, XFCE, LightDM, xrdp on loopback, [console and RDP together](#using-rdp-and-the-console-together), the [keyring and keyboard](#keyring-and-keyboard-over-rdp) fixes, Infinitary, then the [devtools](#devtools) step. |
-| 5    | Ansible   | [`verify.yml`](src/deployment/verify.yml)          | PASS or FAIL for each item. It fails the run when any item fails.                                                                                                                                                                                                                                  |
+| Step | Tool      | File                                               | What it does                                                                                                                                                                                                                                                                                                                                                  |
+| ---- | --------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml) | Checks the guest id, the Ubuntu template, the memory budget and the thin pool, enables snippets, writes the cloud-init user-data snippet. Reads every other guest and changes none.                                                                                                                                                                           |
+| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Defines the one VM: q35, OVMF, `host` CPU, balloon, virtio disk and NIC, guest agent, cloud-init, `prevent_destroy`.                                                                                                                                                                                                                                          |
+| 3    | Ansible   | [`provision.yml`](src/provision/provision.yml)     | Waits for the guest agent to answer and for port 22.                                                                                                                                                                                                                                                                                                          |
+| 4    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, XFCE, LightDM, xrdp on loopback, [console and RDP together](#using-rdp-and-the-console-together), the [keyring and keyboard](#keyring-and-keyboard-over-rdp) fixes, Infinitary, the [boot login and Infinitary at boot](#after-a-restart), then the [devtools](#devtools) step. |
+| 5    | Ansible   | [`verify.yml`](src/deployment/verify.yml)          | PASS or FAIL for each item. It fails the run when any item fails.                                                                                                                                                                                                                                                                                             |
 
 ## The VM
 
@@ -125,7 +125,9 @@ only `firstmate-vm/public` is offered, and the agent holds the private half.
 
 ## Desktop and access
 
-- XFCE 4.18 on X11, with LightDM so the Proxmox console has a login on a real seat.
+- XFCE 4.18 on X11, with LightDM so the Proxmox console has a login on a real seat. LightDM logs the admin
+  user into XFCE on that console at every boot (see [After a restart](#after-a-restart)). RDP is the second
+  desktop: it works next to the console session, with the keyring (see the table below).
 - **Daily use: xrdp on the loopback address, through an SSH tunnel.** xrdp listens on `127.0.0.1:3389`
   only, so the VM opens no port beyond SSH (key only, passwords refused):
 
@@ -194,13 +196,17 @@ exactly that at the console.
 Both logins run it (the console through LightDM, RDP through xrdp's `startwm.sh`, both end in
 `/etc/X11/Xsession`), before the snippet that picks the shared bus. When the shared bus already has a
 session manager on it, the new session starts a bus of its own (`dbus-launch --exit-with-session`) and
-says so in `~/.xsession-errors`. Otherwise nothing changes.
+says so in `~/.xsession-errors`. The automatic login at boot (`loginctl show-session <id> -p Service` says
+`lightdm-autologin`) takes a private bus whether or not the shared one is taken, so that the daily RDP
+login gets the shared bus. Otherwise nothing changes.
 
 | Case                                         | What happens                                                                                    |
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| One session (RDP or console)                 | As before: the shared bus, the keyring, `systemd --user`.                                       |
+| One session (RDP or manual console login)    | As before: the shared bus, the keyring, `systemd --user`.                                       |
+| The automatic console login at boot          | Always a private bus, even alone, so the RDP login that follows keeps the shared bus.           |
+| Automatic console login, then RDP            | Both work. RDP has the shared bus and the keyring. The console has a private bus.               |
 | RDP up (even disconnected), then the console | Both work. The console gets a private bus. The RDP session keeps running and keeps the keyring. |
-| Console up, then RDP                         | Both work. The RDP session gets a private bus.                                                  |
+| Manual console login up, then RDP            | Both work. The RDP session gets a private bus.                                                  |
 | The session holding the shared bus logs out  | The other session keeps its private bus. The next login gets the shared bus again.              |
 
 Nothing ends a session: xrdp's `KillDisconnected` stays `false` (`verify` checks it), so an RDP
@@ -276,6 +282,36 @@ US layout itself, so a Mac keyboard whose scancodes do not line up with a PC's (
 `` ` ``/`~` and `\`/`|` keys) still types `!`, `|` and `~`. If symbols are still wrong, try **Scancode**.
 `/var/log/xrdp.log` records what the client sent (`xrdp_load_keyboard_layout: Keyboard information sent by
 the RDP client, keyboard_type ... keyboard_subtype ... keylayout ...`) and what was overridden.
+
+## After a restart
+
+With nobody there, a restart ends with the admin user logged into XFCE on the console and Infinitary
+running. `deploy` sets this up (`tasks/autologin-boot.yml`); the first restart after a deploy brings it
+into effect, because `deploy` never restarts LightDM (that would end the console session and what runs in
+it).
+
+1. **LightDM logs the admin user in.** `/etc/lightdm/lightdm.conf.d/50-firstmate-autologin.conf` sets
+   `autologin-user`, `autologin-user-timeout=0` and `autologin-session=xfce`. Infinitary's tests of
+   native desktop applications get a real desktop (`DISPLAY=:0`) without anyone logging in. There is no
+   screen lock.
+2. **Linger is on** (`loginctl enable-linger`), so the admin's `systemd --user` manager runs from boot.
+3. **Infinitary's own user service** (`com.getinfinitary.infinitary.run.service`, written by
+   `infinitary start-at-boot`) starts with it. `deploy` runs that command only when the unit or its link
+   under `default.target.wants` is missing, because the command restarts a running service, which would stop
+   the first mate and every crewmate.
+
+`verify` checks the drop-in (names the admin and `xfce`), linger, the service (enabled and active) and the
+hook, and prints an `INFO` line with the console seat's sessions. A `lightdm-autologin` session there means
+the boot login worked; another service after a manual login is not a fault.
+
+**The keyring stays password-protected.** The automatic login has no password to hand to PAM, so it does
+not unlock the "Default keyring" at boot, and the keyring keeps its password. Until it is unlocked,
+programs that want a secret from the Secret Service wait on an unlock prompt on the desktop. Infinitary
+and the crew keep working: the GitHub sign-in and the Claude login are files, not keyring items. To
+unlock, log in over RDP (the RDP session holds the shared bus, see the table above) and open Seahorse
+(**Passwords and Keys**, or use the prompt), right-click the keyring and choose **Unlock**. Doing
+this from the MacBook means connecting over RDP from it. Clearing the keyring password so it opens at boot is not done
+here.
 
 ## Infinitary
 
@@ -455,6 +491,12 @@ and `terraform validate`. These need the real host or guest and have not run:
   auth whoami` runs the README's own kubeconfig against a stand-in API server that accepts only the stored
   token (`tests/test_keyring_credential.py`). It has not run on the guest, against Infinitary's keyring, or
   against the real cluster, and `gcx login` over SSH is unseen until the walk-through is run.
+- **Restart.** The VM has never been restarted with the autologin drop-in, linger and the service in
+  place. Not seen: LightDM logging the user in at boot and again after a logout; `infinitary
+  start-at-boot` over SSH finding the user manager (it needs `XDG_RUNTIME_DIR`, which the SSH login's PAM
+  sets); Infinitary's Xvfb taking `:0` before LightDM's X server does once linger starts it at boot. The
+  hook's automatic-login case was checked in an Ubuntu 24.04 container against a stand-in `loginctl`,
+  not against a real LightDM session.
 - `deploy.yml` end to end on a real guest. Its tasks were checked by syntax and by reading; `verify.yml`
   and `pve-prepare.yml` were run against stand-ins.
 - Idle memory and CPU of the guest, and the stop and start timing of the k8s-main resize.

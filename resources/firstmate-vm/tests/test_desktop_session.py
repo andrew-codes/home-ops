@@ -41,6 +41,11 @@ echo "$@" >> "$STUB_LOG"
 [ "${STUB_SEND_FAILS:-}" = 1 ] && exit 1
 if [ "${STUB_OWNED:-}" = 1 ]; then echo "method return time=1 sender=:1.1 -> destination=:1.2 serial=3 reply_serial=2"; echo "   boolean true"; else echo "   boolean false"; fi
 """
+LOGINCTL = """#!/bin/sh
+echo "loginctl $@" >> "$STUB_LOG"
+[ "${STUB_LOGINCTL_FAILS:-}" = 1 ] && exit 1
+echo "${STUB_SERVICE:-}"
+"""
 DBUS_LAUNCH = f"""#!/bin/sh
 echo "dbus-launch $@" >> "$STUB_LOG"
 [ "${{STUB_LAUNCH_FAILS:-}}" = 1 ] && exit 1
@@ -61,7 +66,7 @@ class SessionBusHookTests(unittest.TestCase):
         self.root = pathlib.Path(self.dir.name)
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
-        for name, text in (("dbus-send", DBUS_SEND), ("dbus-launch", DBUS_LAUNCH)):
+        for name, text in (("dbus-send", DBUS_SEND), ("dbus-launch", DBUS_LAUNCH), ("loginctl", LOGINCTL)):
             (bin_dir / name).write_text(text)
             (bin_dir / name).chmod(0o755)
         # A real unix socket, because the hook tests for one with `[ -S ]`. The path stays
@@ -161,6 +166,70 @@ class SessionBusHookTests(unittest.TestCase):
         address, stderr = self.source(STUB_OWNED="1", STUB_LAUNCH_FAILS="1")
         self.assertEqual(address, "")
         self.assertNotIn("private bus", stderr)
+
+    def test_the_automatic_console_login_gets_a_private_bus_even_when_the_shared_bus_is_free(self):
+        # HOO-6 desktops=rdp-keeps-bus: the boot login must not take the shared bus and its
+        # keyring from the daily RDP login.
+        for shell in shells():
+            self.log.write_text("")
+            address, stderr = self.source(
+                shell, STUB_OWNED="0", STUB_SERVICE="lightdm-autologin", XDG_SESSION_ID="c1"
+            )
+            self.assertEqual(address, PRIVATE_BUS, shell)
+            self.assertIn("automatic console login", stderr)
+            self.assertIn("loginctl show-session c1 -p Service --value", self.calls())
+
+    def test_the_automatic_login_gets_a_private_bus_without_a_shared_bus_socket(self):
+        (self.runtime / "bus").unlink()
+        address, _ = self.source(STUB_SERVICE="lightdm-autologin", XDG_SESSION_ID="c1")
+        self.assertEqual(address, PRIVATE_BUS)
+
+    def test_a_manual_console_login_and_an_rdp_login_keep_the_shared_bus_while_it_is_free(self):
+        for service in ("lightdm", "xrdp-sesman", ""):
+            address, stderr = self.source(STUB_OWNED="0", STUB_SERVICE=service, XDG_SESSION_ID="c2")
+            self.assertEqual((address, stderr), ("", ""), service)
+
+    def test_a_bus_chosen_before_the_hook_is_left_alone_even_for_the_automatic_login(self):
+        address, _ = self.source(
+            STUB_SERVICE="lightdm-autologin", XDG_SESSION_ID="c1", DBUS_SESSION_BUS_ADDRESS="unix:path=/x"
+        )
+        self.assertEqual(address, "unix:path=/x")
+
+    def test_fails_open_when_loginctl_fails_for_the_automatic_login(self):
+        address, _ = self.source(STUB_OWNED="0", STUB_LOGINCTL_FAILS="1", XDG_SESSION_ID="c1")
+        self.assertEqual(address, "")
+
+    def test_without_a_session_id_loginctl_is_not_asked(self):
+        self.source(STUB_OWNED="0", STUB_SERVICE="lightdm-autologin")
+        self.assertFalse(any(call.startswith("loginctl") for call in self.calls()))
+
+    def test_bus_rule_over_every_login_order_up_to_three_sessions(self):
+        # Bounded check, every ordered sequence of up to three logins of the kinds
+        # {automatic console, manual console, rdp}, repeats allowed, no logouts.
+        # Rules: (1) no two sessions share the shared bus, because a second xfce4-session
+        # on it exits at once; (2) the automatic login never takes the shared bus;
+        # (3) the first RDP login after boot with no other non-automatic session holds it.
+        import itertools
+
+        kinds = {"auto": "lightdm-autologin", "console": "lightdm", "rdp": "xrdp-sesman"}
+        for length in (1, 2, 3):
+            for order in itertools.product(kinds, repeat=length):
+                shared_owned = False
+                on_shared = []
+                for index, kind in enumerate(order):
+                    address, _ = self.source(
+                        STUB_OWNED="1" if shared_owned else "0",
+                        STUB_SERVICE=kinds[kind],
+                        XDG_SESSION_ID=f"c{index}",
+                    )
+                    if address == "":
+                        on_shared.append(kind)
+                        shared_owned = True
+                self.assertLessEqual(len(on_shared), 1, order)
+                self.assertNotIn("auto", on_shared, order)
+                non_auto = [kind for kind in order if kind != "auto"]
+                if non_auto:
+                    self.assertEqual(on_shared, non_auto[:1], order)
 
     def test_never_stops_the_xsession_when_a_command_fails(self):
         # Xsession sources its snippets with `set +e`, but be safe under `set -e` too.
@@ -337,7 +406,7 @@ class StaticChecks(unittest.TestCase):
 
     def test_the_hook_never_kills_or_ends_a_session(self):
         text = HOOK.read_text()
-        for word in ("loginctl", "terminate", "pkill", "kill ", "exit "):
+        for word in ("terminate", "kill-session", "pkill", "kill ", "exit "):
             self.assertNotIn(word, text)
 
 

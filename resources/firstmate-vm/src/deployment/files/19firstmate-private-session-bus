@@ -7,21 +7,35 @@
 #
 # XFCE's session manager owns the name org.xfce.SessionManager on its session bus.
 # A second xfce4-session on the same bus cannot get the name, quits with exit
-# code 0 and no error, and LightDM shows the greeter again. So when the shared bus
-# already has a desktop session on it, this one gets a bus of its own. The first
-# session keeps the shared bus (Secret Service, systemd --user); the second one
-# works, with a private bus. Neither blocks the other, and neither is killed.
+# code 0 and no error, and LightDM shows the greeter again. So a session gets a
+# bus of its own in two cases:
+#   1. The shared bus already has a desktop session on it. The first session keeps
+#      the shared bus (Secret Service, systemd --user); the second one works, with
+#      a private bus. Neither blocks the other, and neither is killed.
+#   2. The session is LightDM's automatic login at boot (loginctl Service
+#      lightdm-autologin). It always starts first, so without this it would hold the
+#      shared bus and its keyring, and the daily RDP login would get the private bus.
+#      The automatic login takes the private bus instead and RDP keeps the shared one.
 #
 # This must stay POSIX sh and must fail open: when anything is missing or goes
 # wrong, the session carries on exactly as it did without this file.
-if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] &&
-  [ -S "$XDG_RUNTIME_DIR/bus" ] &&
-  dbus-send --bus="unix:path=$XDG_RUNTIME_DIR/bus" --print-reply --reply-timeout=5000 \
-    --dest=org.freedesktop.DBus /org/freedesktop/DBus \
-    org.freedesktop.DBus.NameHasOwner string:org.xfce.SessionManager 2>/dev/null |
-  grep -q 'boolean true'; then
-  firstmate_private_bus="$(dbus-launch --sh-syntax --exit-with-session 2>/dev/null)" &&
-    eval "$firstmate_private_bus" &&
-    echo "firstmate: another desktop session already owns the shared D-Bus session bus, so this one uses a private bus (no Secret Service, no systemd --user D-Bus)" >&2
-  unset firstmate_private_bus
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+  firstmate_why=
+  if [ -n "${XDG_SESSION_ID:-}" ] &&
+    [ "$(loginctl show-session "$XDG_SESSION_ID" -p Service --value 2>/dev/null)" = lightdm-autologin ]; then
+    firstmate_why="this is the automatic console login, which leaves the shared bus and the keyring to the RDP login"
+  elif [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -S "$XDG_RUNTIME_DIR/bus" ] &&
+    dbus-send --bus="unix:path=$XDG_RUNTIME_DIR/bus" --print-reply --reply-timeout=5000 \
+      --dest=org.freedesktop.DBus /org/freedesktop/DBus \
+      org.freedesktop.DBus.NameHasOwner string:org.xfce.SessionManager 2>/dev/null |
+    grep -q 'boolean true'; then
+    firstmate_why="another desktop session already owns the shared D-Bus session bus"
+  fi
+  if [ -n "$firstmate_why" ]; then
+    firstmate_private_bus="$(dbus-launch --sh-syntax --exit-with-session 2>/dev/null)" &&
+      eval "$firstmate_private_bus" &&
+      echo "firstmate: $firstmate_why, so this session uses a private bus (no Secret Service, no systemd --user D-Bus)" >&2
+    unset firstmate_private_bus
+  fi
+  unset firstmate_why
 fi
