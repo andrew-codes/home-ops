@@ -1,0 +1,61 @@
+---
+# What makes the console login and an RDP login of the same user work together, and
+# what each of them needs on Ubuntu 24.04: a session bus per desktop session, the
+# GNOME keyring unlocked at the xrdp login, and the keyboard layout xrdp assumes.
+# Kept apart from desktop.yml so the tests can run exactly these tasks against copies
+# of the stock files (tests/test_desktop_session.py). Paths come from vars/main.yml.
+
+# One user, one shared session bus (/run/user/<uid>/bus). xfce4-session owns
+# org.xfce.SessionManager on it, so a second desktop session of the same user (the
+# console while an RDP session is up, or the reverse) quits at once with exit code 0
+# and LightDM shows the greeter again. This hook, sourced by /etc/X11/Xsession for
+# both logins, gives the second session a private bus instead. See the README.
+- name: Give a second desktop session of the same user its own session bus
+  ansible.builtin.copy:
+    src: 19firstmate-private-session-bus
+    dest: "{{ xsession_hook_file }}"
+    owner: "{{ system_file_owner }}"
+    group: "{{ system_file_group }}"
+    mode: "0644"
+
+# LightDM's PAM file has these two lines, xrdp-sesman's does not, so the login
+# keyring never unlocked over RDP. Same lines, same place relative to the includes.
+- name: Hand the login password to the GNOME keyring at the xrdp login (auth)
+  ansible.builtin.lineinfile:
+    path: "{{ xrdp_pam_file }}"
+    regexp: '^-?auth\s+\S+\s+pam_gnome_keyring\.so'
+    insertafter: '^@include\s+common-auth'
+    firstmatch: true
+    line: "-auth optional pam_gnome_keyring.so"
+
+- name: Start and unlock the GNOME keyring at the xrdp login (session)
+  ansible.builtin.lineinfile:
+    path: "{{ xrdp_pam_file }}"
+    regexp: '^-?session\s+\S+\s+pam_gnome_keyring\.so'
+    insertafter: '^@include\s+common-session'
+    firstmatch: true
+    line: "-session optional pam_gnome_keyring.so auto_start"
+
+# xrdp 0.9.24 (Ubuntu 24.04) builds the keyboard from what the client reports:
+# type, subtype and layout id. Subtype 3 (Macintosh) selects the X11 variant
+# "us(mac)", the layout id selects the login screen's key table. Pinning all three
+# makes the login screen and the session independent of what a Mac client reports.
+# The commented lines in the stock xrdp.ini sit in [Globals]; insertbefore keeps a
+# missing line in that section too.
+- name: Tell xrdp what keyboard the RDP client has
+  ansible.builtin.lineinfile:
+    path: "{{ xrdp_ini_file }}"
+    regexp: "^#?{{ item.key | regex_escape }}="
+    insertbefore: "^autorun="
+    firstmatch: true
+    line: "{{ item.key }}={{ item.value }}"
+  loop:
+    - { key: xrdp.override_keyboard_type, value: "{{ xrdp_keyboard_type }}" }
+    - {
+        key: xrdp.override_keyboard_subtype,
+        value: "{{ xrdp_keyboard_subtype }}",
+      }
+    - { key: xrdp.override_keylayout, value: "{{ xrdp_keyboard_layout }}" }
+  loop_control:
+    label: "{{ item.key }}"
+  notify: Restart xrdp

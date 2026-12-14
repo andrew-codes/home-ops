@@ -48,6 +48,10 @@ class DeployTaskTests(unittest.TestCase):
             "Install the desktop and xrdp",
             "Make xrdp listen on the loopback address only",
             "Enable LightDM and xrdp",
+            "Give a second desktop session of the same user its own session bus",
+            "Hand the login password to the GNOME keyring at the xrdp login (auth)",
+            "Start and unlock the GNOME keyring at the xrdp login (session)",
+            "Tell xrdp what keyboard the RDP client has",
             "Download the Infinitary package",
             "Install the Infinitary package",
             "Say that devtools is skipped",
@@ -55,6 +59,15 @@ class DeployTaskTests(unittest.TestCase):
         ]
         positions = [names.index(next(n for n in names if n.endswith(w))) for w in wanted]
         self.assertEqual(positions, sorted(positions))
+
+    def test_the_desktop_and_base_packages_the_session_fixes_rely_on_are_installed(self):
+        tasks = APP / "src" / "deployment" / "tasks"
+        desktop = (tasks / "desktop.yml").read_text()
+        base = (tasks / "base.yml").read_text()
+        for package in ("dbus-bin", "dbus-user-session", "dbus-x11", "libpam-gnome-keyring", "policykit-1-gnome"):
+            self.assertRegex(desktop, rf"(?m)^\s+- {package}$", package)
+        for package in ("gnome-keyring", "seahorse"):
+            self.assertRegex(base, rf"(?m)^\s+- {package}$", package)
 
     def test_the_password_is_hashed_before_it_is_set_and_never_logged(self):
         text = (APP / "src" / "deployment" / "tasks" / "admin-user.yml").read_text()

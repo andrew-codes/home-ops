@@ -18,6 +18,11 @@
     authorized_keys_file: "{{ admin_home }}/.ssh/authorized_keys"
     devtools_profile_file: "{{ admin_home }}/.config/devtools/profile"
     sudoers_file: /etc/sudoers.d/90-firstmate-admin
+    xsession_dir: /etc/X11/Xsession.d
+    xsession_hook_source: "{{ playbook_dir }}/files/{{ xsession_hook_name }}"
+    sesman_ini_file: /etc/xrdp/sesman.ini
+    xrdp_keymap_dir: /etc/xrdp
+    pam_keyring_module: /usr/lib/x86_64-linux-gnu/security/pam_gnome_keyring.so
 
   tasks:
     - name: Require the admin account and its key
@@ -122,6 +127,9 @@
       ansible.builtin.shell: |
         command -v Xvfb >/dev/null && echo xvfb=yes || echo xvfb=no
         test -x {{ nix_binary }} && echo nix=yes || echo nix=no
+        command -v dbus-launch >/dev/null && echo dbus_launch=yes || echo dbus_launch=no
+        command -v dbus-send >/dev/null && echo dbus_send=yes || echo dbus_send=no
+        command -v seahorse >/dev/null && echo seahorse=yes || echo seahorse=no
         echo cores=$(nproc)
         echo disk_gib=$(df -BG --output=size / | tail -n 1 | tr -dc 0-9)
       args:
@@ -129,6 +137,60 @@
       register: machine
       changed_when: false
       failed_when: false
+      check_mode: false
+
+    - name: Read the Xsession hook that gives a second desktop session its own bus
+      ansible.builtin.slurp:
+        src: "{{ xsession_hook_file }}"
+      register: xsession_hook
+      failed_when: false
+      check_mode: false
+
+    - name: List the Xsession.d snippets in the order they run
+      ansible.builtin.command: run-parts --list {{ xsession_dir }}
+      register: xsession_order
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Check that the Xsession hook is valid shell
+      ansible.builtin.command: sh -n {{ xsession_hook_file }}
+      register: xsession_hook_syntax
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Read the xrdp session manager settings
+      ansible.builtin.slurp:
+        src: "{{ sesman_ini_file }}"
+      register: sesman_ini
+      failed_when: false
+      check_mode: false
+
+    - name: Read the xrdp PAM stack
+      ansible.builtin.slurp:
+        src: "{{ xrdp_pam_file }}"
+      register: xrdp_pam
+      failed_when: false
+      check_mode: false
+
+    - name: Read the xrdp settings
+      ansible.builtin.slurp:
+        src: "{{ xrdp_ini_file }}"
+      register: xrdp_ini
+      failed_when: false
+      check_mode: false
+
+    - name: Look for the xrdp login screen key table of the pinned layout
+      ansible.builtin.stat:
+        path: "{{ xrdp_keymap_dir }}/{{ 'km-%08x.ini' | format(xrdp_keyboard_layout | int(0, 16)) }}"
+      register: xrdp_keymap_stat
+      check_mode: false
+
+    - name: Look for the PAM keyring module
+      ansible.builtin.stat:
+        path: "{{ pam_keyring_module }}"
+      register: pam_keyring_module_stat
       check_mode: false
 
     - name: Read the devtools profile record
@@ -151,6 +213,14 @@
       ansible.builtin.set_fact:
         machine_facts: >-
           {{ dict(machine.stdout_lines | default([]) | map('split', '=') | list) }}
+
+    - name: Work out the desktop session facts
+      ansible.builtin.set_fact:
+        xrdp_pam_lines: "{{ xrdp_pam.content | default('') | b64decode | split('\n') | map('trim') | list }}"
+        sesman_policy_values: "{{ sesman_ini.content | default('') | b64decode | split('\n') | map('trim') | select('match', '(?i)^Policy\\s*=') | map('regex_replace', '(?i)^Policy\\s*=\\s*', '') | map('lower') | list }}"
+        sesman_kill_values: "{{ sesman_ini.content | default('') | b64decode | split('\n') | map('trim') | select('match', '(?i)^KillDisconnected\\s*=') | map('regex_replace', '(?i)^KillDisconnected\\s*=\\s*', '') | map('lower') | list }}"
+        xrdp_ini_lines: "{{ xrdp_ini.content | default('') | b64decode | split('\n') | map('trim') | list }}"
+        xsession_names: "{{ xsession_order.stdout_lines | default([]) | map('basename') | list }}"
 
     - name: Collect the results
       ansible.builtin.set_fact:
@@ -187,6 +257,35 @@
             ok: "{{ (tailscale_checks.results[1].stdout | default('') | trim) == 'active' }}"
           - name: "the node is connected to a tailnet as {{ tailscale_hostname }}"
             ok: "{{ (tailscale_state | default('')) == 'Running' and (tailscale_name | default('')) == tailscale_hostname }}"
+          - name: the Xsession hook that gives a second desktop session its own bus is installed and current
+            ok: >-
+              {{ (xsession_hook.content | default('') | b64decode | trim) ==
+                 (lookup('ansible.builtin.file', xsession_hook_source) | trim) and
+                 xsession_hook_syntax.rc | default(1) == 0 }}
+          - name: the hook runs before 20dbus_xdg-runtime points the session at the shared bus
+            ok: >-
+              {{ xsession_hook_name in xsession_names and
+                 ('20dbus_xdg-runtime' not in xsession_names or
+                  xsession_names.index(xsession_hook_name) < xsession_names.index('20dbus_xdg-runtime')) }}
+          - name: dbus-launch and dbus-send, which the hook uses, are installed
+            ok: "{{ (machine_facts.dbus_launch | default('no')) == 'yes' and (machine_facts.dbus_send | default('no')) == 'yes' }}"
+          - name: xrdp keeps disconnected sessions running (a disconnect must not end work in the desktop)
+            ok: "{{ (sesman_kill_values | last | default('false')) in ['false', '0', 'no'] }}"
+          - name: xrdp reattaches a reconnect to the user's session whatever the window size or address (Policy=Default)
+            ok: "{{ (sesman_policy_values | last | default('default')) == 'default' }}"
+          - name: the xrdp login hands the password to the GNOME keyring, so the login keyring unlocks over RDP
+            ok: >-
+              {{ (xrdp_pam_lines | select('match', '^-?auth\s+optional\s+pam_gnome_keyring\.so$') | list | length) > 0 and
+                 (xrdp_pam_lines | select('match', '^-?session\s+optional\s+pam_gnome_keyring\.so\s+auto_start$') | list | length) > 0 and
+                 pam_keyring_module_stat.stat.exists }}
+          - name: "xrdp assumes keyboard type {{ xrdp_keyboard_type }}, subtype {{ xrdp_keyboard_subtype }}, layout {{ xrdp_keyboard_layout }} whatever the client reports, and has its key table"
+            ok: >-
+              {{ ('xrdp.override_keyboard_type=' ~ xrdp_keyboard_type) in xrdp_ini_lines and
+                 ('xrdp.override_keyboard_subtype=' ~ xrdp_keyboard_subtype) in xrdp_ini_lines and
+                 ('xrdp.override_keylayout=' ~ xrdp_keyboard_layout) in xrdp_ini_lines and
+                 xrdp_keymap_stat.stat.exists }}
+          - name: Seahorse (Passwords and Keys) is installed to manage the login keyring
+            ok: "{{ (machine_facts.seahorse | default('no')) == 'yes' }}"
           - name: "Infinitary {{ infinitary_version }} or newer is installed and answers --version"
             ok: >-
               {{ infinitary_state.rc | default(1) == 0 and

@@ -1,0 +1,26 @@
+# Managed by the firstmate-vm deploy (src/deployment/tasks/desktop.yml). Do not edit by hand.
+#
+# Sourced by /etc/X11/Xsession for every X session, the console login (LightDM)
+# and the RDP login (xrdp) alike. It runs before 20dbus_xdg-runtime, the snippet
+# that points the session at the user's shared bus, /run/user/<uid>/bus.
+#
+# XFCE's session manager owns the name org.xfce.SessionManager on its session bus.
+# A second xfce4-session on the same bus cannot get the name, quits with exit
+# code 0 and no error, and LightDM shows the greeter again. So when the shared bus
+# already has a desktop session on it, this one gets a bus of its own. The first
+# session keeps the shared bus (Secret Service, systemd --user); the second one
+# works, with a private bus. Neither blocks the other, and neither is killed.
+#
+# This must stay POSIX sh and must fail open: when anything is missing or goes
+# wrong, the session carries on exactly as it did without this file.
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] &&
+  [ -S "$XDG_RUNTIME_DIR/bus" ] &&
+  dbus-send --bus="unix:path=$XDG_RUNTIME_DIR/bus" --print-reply --reply-timeout=5000 \
+    --dest=org.freedesktop.DBus /org/freedesktop/DBus \
+    org.freedesktop.DBus.NameHasOwner string:org.xfce.SessionManager 2>/dev/null |
+  grep -q 'boolean true'; then
+  firstmate_private_bus="$(dbus-launch --sh-syntax --exit-with-session 2>/dev/null)" &&
+    eval "$firstmate_private_bus" &&
+    echo "firstmate: another desktop session already owns the shared D-Bus session bus, so this one uses a private bus (no Secret Service, no systemd --user D-Bus)" >&2
+  unset firstmate_private_bus
+fi
