@@ -19,7 +19,7 @@ const run = async (
 
   const pveNextHost = await configurationApi.get("pve-next/host")
   const rootPassword = await configurationApi.get("pve-next/password")
-  const sshPublicKey = await configurationApi.get("proxmox-ssh-key/public")
+  const operatorKeys = await configurationApi.get("proxmox-ssh-key/public")
   const truenasHost = await configurationApi.get("truenas/ip")
   const isoShare = await configurationApi.get("pve-next-iso/share")
   const isoUsername = await configurationApi.get("pve-next-iso/username")
@@ -32,7 +32,7 @@ const run = async (
   const nutMonitorPassword = await configurationApi.get("nut/monitor-password")
 
   const deployPath = path.join(__dirname, "..", "src", "deploy")
-  await withOperatorIdentity(sshPublicKey, (sshCommonArgs) =>
+  await withOperatorIdentity(operatorKeys, (sshCommonArgs, sshPublicKeys) =>
     runPlaybook(
       path.join(deployPath, "index.yml"),
       [pveNextHost],
@@ -40,7 +40,6 @@ const run = async (
         // Key first, password as the fallback: the first run has only the password,
         // and once the playbook has run, root accepts keys only.
         ansible_ssh_common_args: sshCommonArgs,
-        ssh_public_key: sshPublicKey,
         nas_iso_host: truenasHost,
         nas_iso_share: isoShare,
         nas_iso_username: isoUsername,
@@ -55,6 +54,9 @@ const run = async (
       },
       undefined,
       {
+        // In the private vars file with the passwords, so a comment holding a quote
+        // or a colon cannot break the command line.
+        ssh_public_keys: sshPublicKeys,
         ansible_password: rootPassword,
         nas_iso_password: isoPassword,
         pbs_password: pbsPassword,

@@ -21,10 +21,10 @@ const run = async (
 
   const pveNextHost = await configurationApi.get("pve-next/host")
   const rootPassword = await configurationApi.get("pve-next/password")
-  const sshPublicKey = await configurationApi.get("proxmox-ssh-key/public")
+  const operatorKeys = await configurationApi.get("proxmox-ssh-key/public")
 
   const playbook = path.join(__dirname, "..", "src", "deploy", "gpu-verify.yml")
-  await withOperatorIdentity(sshPublicKey, (sshCommonArgs) =>
+  await withOperatorIdentity(operatorKeys, (sshCommonArgs) =>
     runPlaybook(
       playbook,
       [pveNextHost],
