@@ -25,6 +25,8 @@ the deploy paths.
    Ubuntu cloud image if the template ID does not exist yet.
 2. Terraform (`src/provision/provision.tf`): clones the template into the VM.
 3. `src/provision/provision.yml`: waits for SSH.
+
+The VM accepts every public key in `proxmox/ssh-key/public` and `dev/ssh-key/public` (one key per line, checked before any write, see [`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md)); each lands as one quoted line in the cloud-init user-data. cloud-init only runs when the VM is created, so a key added later does not reach a running k8s-main, and `provision` is not a way to add it (it resets kubeadm).
 4. `nx run resource-k8s:deploy` (`scripts/deploy.ts`): `reset-k8s` (skipped on a fresh VM with no kubeadm), `prepare` (packages, containerd, kubeadm, iSCSI,
    multipath), `restore-state` (only with `--restore`), `setup-k8s` (kubeadm init,
    Flannel). It then saves the kubeconfig to `k8s/config`.

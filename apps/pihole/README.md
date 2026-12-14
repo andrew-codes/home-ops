@@ -77,7 +77,8 @@ Run `nx run pihole:deploy` again: on a host with the `pihole` and `pihole-FTL` c
 `nx run pihole:provision-pihole2` runs the container play in
 [`apps/truenas/src/containers`](../truenas/src/containers/index.yml) to create Pi-hole 2 on the NAS, then runs
 `nx run pihole:deploy`. It reads only `truenas/ip`, `truenas/username`, `pihole2/ip`, `pihole2/nic`, `unifi/ip` and the SSH public
-keys, no Proxmox setting, and never runs Terraform. Use it for the Pi-hole 2 migration.
+keys, no Proxmox setting, and never runs Terraform.
+Each of `proxmox/ssh-key/public`, `dev/ssh-key/public` and `home-assistant/ssh-key-public` holds one public key per line ([`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md)); they are checked before anything is written, and a key two fields hold is authorized once. The container is seeded when it is created, so a key added later does not reach a running Pi-hole: add it to `/root/.ssh/authorized_keys` there, or recreate the container only when you mean to. Use it for the Pi-hole 2 migration.
 
 Pi-hole 2 takes the address of the old Proxmox container (`pihole2/ip`), so nothing that points at it
 changes: clients, the Tailscale exit node's resolvers, the vmagent scrape and probe jobs and the alerts all use that address.

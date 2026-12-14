@@ -7,6 +7,8 @@ uuid on every run and no Terraform state of the existing container is kept, so r
 with `CT 20170 already exists on node pve-next`. It cannot modify the existing container. Use it for a new exit node, and change
 the existing one in place (below).
 
+The new container accepts every public key in `proxmox/ssh-key/public` and `dev/ssh-key/public` (one key per line, checked before Terraform runs, see [`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md)). The keys are set when the container is created; a key added later reaches the live exit node only by adding it to `/root/.ssh/authorized_keys` in place.
+
 A freshly provisioned exit node resolves DNS through both Pi-holes: the `nameserver` variable in `src/provision/provision.tf`
 holds `pihole/ip` and `pihole2/ip` space-separated. tailscaled's peerapi forwards the phone's DNS queries with that
 resolver (the LXC's OS resolver, `/etc/resolv.conf`).

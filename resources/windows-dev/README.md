@@ -118,7 +118,7 @@ labelled `AUTOUNATTEND`; Windows setup finds the answer file on any attached dri
   being set up. [`enable-ssh.ps1`](src/provision/templates/enable-ssh.ps1.j2) installs the OpenSSH
   server (the Windows capability, retried with a delay after starting the Windows Update services),
   makes PowerShell its shell,
-  opens TCP 22 and authorizes the operator's key (`windows-dev/public`) for administrators. Each
+  opens TCP 22 and authorizes the operator's keys (`windows-dev/public`, one per line) for administrators. Each
   step is checked first and logged on its own, so a failure does not stop the next step and the
   script can run again: `C:\Windows\Temp\windows-dev-enable-ssh.log`.
   [`firstlogon.ps1`](src/provision/templates/firstlogon.ps1.j2) then installs the virtio guest
@@ -244,7 +244,7 @@ from the vault `home-ops`, like every other app. Create the item **`windows-dev`
 | `username`    | The local administrator the install creates.                                                                                                                                                         |
 | `password`    | Its password. Goes only into the autounattend ISO.                                                                                                                                                   |
 | `ip`          | The VM's address (a DHCP reservation for its MAC). Used by `deploy`.                                                                                                                                 |
-| `public`      | The operator's SSH **public** key, one line. Never read the private field. Authorized in the guest, and the one key `deploy` offers (`IdentitiesOnly`, matched in the SSH agent by its public half). |
+| `public`      | The operator's SSH **public** keys, one per line. Never read the private field. Authorized in the guest, and the keys `deploy` offers (`IdentitiesOnly`, one identity file per key, matched in the SSH agent by its public half). |
 | `product-key` | Optional. Without it Windows installs unactivated.                                                                                                                                                   |
 
 Already there and reused: `pve-next/host` and `pve-next/password` (the Proxmox API login is
@@ -417,7 +417,11 @@ removed as described under [If it goes wrong](#if-it-goes-wrong).
   rule's profile and the network category. On a VM set up before this fix, run
   `ssh root@10.0.207.204 qm guest exec 30000 -- powershell -NoProfile -Command Set-NetFirewallRule -Name OpenSSH-Server-In-TCP -Profile Any`.
   `OP_VAULT=home-ops nx run windows-dev:enable-ssh` still runs the repair on its own. Either way it runs `enable-ssh.ps1` in the guest with
-  `qm guest exec`, authorizing `windows-dev/public`.
+  `qm guest exec`, authorizing every key of `windows-dev/public`.
+- **A key added to `windows-dev/public` after the install.** The first-logon script only runs once, at install, so
+  the autounattend ISO is not a backfill. On a healthy VM run `OP_VAULT=home-ops nx run windows-dev:enable-ssh`: it rewrites
+  `administrators_authorized_keys` with the whole list (so a key removed from the field is removed from the guest too), sets the
+  file's permissions again and restarts sshd, without reinstalling Windows. It needs the guest agent to answer.
 - **`provision` stops at the nested virtualization check, or `deploy` fails at the Hyper-V
   features or check.** See [Hyper-V and nested virtualization](#hyper-v-and-nested-virtualization).
 - **`provision` stops at the card check.** It lists why: a host driver on the card, another
