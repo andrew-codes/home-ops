@@ -66,9 +66,11 @@ beforeEach(() => {
   })
   ;(canLogin as jest.Mock).mockReset().mockResolvedValue(true)
   ;(waitForPort as jest.Mock).mockReset().mockResolvedValue(undefined)
-  ;(terraform.applyPlan as jest.Mock).mockReset().mockImplementation(async () => {
-    calls.push("apply")
-  })
+  ;(terraform.applyPlan as jest.Mock)
+    .mockReset()
+    .mockImplementation(async () => {
+      calls.push("apply")
+    })
   ;(terraform.plan as jest.Mock).mockReset().mockImplementation(async () => {
     calls.push("plan")
     return { resource_changes: [] }
