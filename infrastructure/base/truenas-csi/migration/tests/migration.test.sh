@@ -294,7 +294,7 @@ case "$args" in
   *"get volumeattachment"*) printf '%s' "${STUB_VA:-}" ;;
   *"get pvc"*volumeName*) echo "pv-${args##*get pvc }" | awk '{print $1}' ;;
   *"get helmrelease"*iscsiPortal*) echo "${STUB_HR_PORTAL:-192.168.20.1:3260}" ;;
-  *".spec.replicas"*) echo 1 ;;
+  *".spec.replicas"*) echo "${STUB_REPLICAS:-1}" ;;
   *"get deploy -o"*) echo truenas-csi-controller ;;
   *"get nodes"*) echo "k8s-main True" ;;
   *"get pods"*"-n truenas-csi"* | *"-n truenas-csi get pods"*) echo "truenas-csi-controller-x true" ;;
@@ -340,6 +340,10 @@ echo "deployment/remodel-gallery 7" >"$WORK/pstate/portal-cutover/remodel-galler
 echo ok >"$WORK/pstate/portal-cutover/canary.ok"
 STORAGE_LINKS_CABLED=confirmed STUB_VA="$(va x "$OLD")" timeout 15 env KUBECTL="$WORK/portal-kubectl" MIGRATE_STATE_DIR="$WORK/pstate" "$MIG/portal-cutover.sh" recycle remodel-gallery-captures --yes >/dev/null 2>&1 </dev/null || true
 t "a stale replicas file from an earlier recycle does not pin the old count" eq "$(cat "$WORK/pstate/portal-cutover/remodel-gallery-captures/replicas.txt")" "deployment/remodel-gallery 1"
+RF="$WORK/pstate/portal-cutover/remodel-gallery-captures/replicas.txt"
+echo "deployment/remodel-gallery 7" >"$RF"
+STORAGE_LINKS_CABLED=confirmed STUB_REPLICAS=0 STUB_VA="$(va x "$OLD")" timeout 15 env KUBECTL="$WORK/portal-kubectl" MIGRATE_STATE_DIR="$WORK/pstate" "$MIG/portal-cutover.sh" recycle remodel-gallery-captures --yes >/dev/null 2>&1 </dev/null || true
+t "a rerun on a workload already at 0 keeps the saved replica count" eq "$(cat "$RF")" "deployment/remodel-gallery 7"
 rm -f "$WORK/pstate/portal-cutover/canary.ok"
 t "recycle changes nothing in a dry run" bash -c "! grep -E '^(scale|patch|delete|annotate) ' '$STUB_LOG'"
 

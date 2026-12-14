@@ -321,10 +321,17 @@ saved_replicas() { awk -v r="$1" '$1 == r { print $2 }' "$replicas_file" 2>/dev/
 save_replicas() {
   local r n
   for r in $V_STOP_FIRST $V_SCALE; do
-    grep -q "^$r " "$replicas_file" 2>/dev/null && continue
     n="$(k -n "$NS" get "$r" -o 'jsonpath={.spec.replicas}' 2>/dev/null)"
     [ -n "$n" ] || n=1
-    [ "$DRY_RUN" = 1 ] || echo "$r $n" >>"$replicas_file"
+    if [ "$n" = 0 ] && grep -q "^$r " "$replicas_file" 2>/dev/null; then
+      note "keeping saved replicas of $r: $(saved_replicas "$r")"
+      continue
+    fi
+    if [ "$DRY_RUN" != 1 ]; then
+      { grep -v "^$r " "$replicas_file" 2>/dev/null || true; } >"$replicas_file.new"
+      echo "$r $n" >>"$replicas_file.new"
+      mv "$replicas_file.new" "$replicas_file"
+    fi
     note "saved replicas of $r: $n"
   done
 }
@@ -389,7 +396,6 @@ recycle_unit() {
 
   confirm "Stop $V_SCALE for unit $unit (downtime starts, a few minutes)?"
   ACTIVE_UNIT="$unit"
-  [ "$DRY_RUN" = 1 ] || rm -f "$replicas_file"
   save_replicas
   local ks r
   for ks in $V_KUSTOMIZATION $V_EXTRA_KS; do
