@@ -6,15 +6,16 @@ Scripts the captain runs, one volume at a time, to move every PVC from the Synol
 
 ## The scripts
 
-| Script                                                             | What it does                                                                                              |
-| ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
-| [`measure.sh`](measure.sh)                                         | Read-only `du` pod per PVC. The NFS metrics show the whole Synology volume, so this is the only real size |
-| [`preflight.sh`](preflight.sh)                                     | Read-only checks: cluster, classes, data fits the target, backup gate, `pg_dump` freshness                |
-| [`velero-gate.sh`](velero-gate.sh)                                 | Read-only: Velero is on, storage is Available, and a first moved volume really reached the bucket         |
-| [`migrate-volume.sh`](migrate-volume.sh)                           | The move itself, in phases                                                                                |
-| [`volumes.sh`](volumes.sh)                                         | The table of units: PVCs, Flux Kustomization, workload, backup scope                                      |
-| [`jobs/copy.sh`](jobs/copy.sh), [`jobs/verify.sh`](jobs/verify.sh) | What runs inside the copy and the verify Job                                                              |
-| [`tests/migration.test.sh`](tests/migration.test.sh)               | Offline tests with a stub `kubectl`                                                                       |
+| Script                                                             | What it does                                                                                                                                                                                                                                |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`measure.sh`](measure.sh)                                         | Read-only `du` pod per PVC. The NFS metrics show the whole Synology volume, so this is the only real size                                                                                                                                   |
+| [`preflight.sh`](preflight.sh)                                     | Read-only checks: cluster, classes, data fits the target, backup gate, `pg_dump` freshness                                                                                                                                                  |
+| [`portal-cutover.sh`](portal-cutover.sh)                           | Moves the sessions of every volume to the storage network: status, preflight, controller restart, canary, recycle, verify. Paused until the cables are confirmed. See the [driver README](../README.md#moving-iscsi-to-the-storage-network) |
+| [`velero-gate.sh`](velero-gate.sh)                                 | Read-only: Velero is on, storage is Available, and a first moved volume really reached the bucket                                                                                                                                           |
+| [`migrate-volume.sh`](migrate-volume.sh)                           | The move itself, in phases                                                                                                                                                                                                                  |
+| [`volumes.sh`](volumes.sh)                                         | The table of units: PVCs, Flux Kustomization, workload, backup scope                                                                                                                                                                        |
+| [`jobs/copy.sh`](jobs/copy.sh), [`jobs/verify.sh`](jobs/verify.sh) | What runs inside the copy and the verify Job                                                                                                                                                                                                |
+| [`tests/migration.test.sh`](tests/migration.test.sh)               | Offline tests with a stub `kubectl`                                                                                                                                                                                                         |
 
 Every script prints `PASS:` or `FAIL:` per check and a last `PASS:` or `FAIL:` line, exits 1 on a failure, reads the cluster to see what is done already, and can be started again. `--dry-run` prints each change instead of making it. `--yes` skips the confirmation. State (the old PV name, the NFS path, the saved replica counts, the copy logs) is kept in `~/.local/state/home-ops-volume-migration/` (`MIGRATE_STATE_DIR`), outside git.
 
@@ -22,24 +23,24 @@ Every script prints `PASS:` or `FAIL:` per check and a last `PASS:` or `FAIL:` l
 
 One PR per unit. Merge and run them in this order, each one only after the previous finished. Every PR needs the first one (the scripts) on `main`.
 
-| #  | Unit                               | PVCs                                                                  | Velero scope                       |
-| -- | ---------------------------------- | --------------------------------------------------------------------- | ---------------------------------- |
-| 1  | (scripts and docs)                 | none                                                                  |                                    |
-| 2  | `remodel-gallery-captures`         | `remodel-gallery-captures` 100Gi to 50Gi                              |                                    |
-| 3  | `grafana`                          | `grafana` 1Gi (Helm release)                                          |                                    |
-| 4  | `asset-catalog-data`               | `asset-catalog-data` 500Gi                                            |                                    |
-|    | **Captain turns Velero on**        | bucket, 1Password, sealed secrets, PR removing `suspend`              |                                    |
-| 5  | `ps5-config`                       | `ps5-config` 1Gi                                                      | yes                                |
-| 6  | `couch-colors`                     | `couch-colors-data` 500Gi to 10Gi, `couch-colors-votes`               | yes (votes)                        |
-| 7  | `homebox-data`                     | `homebox-data` 10Gi                                                   | yes                                |
-| 8  | `golinks-data`                     | `golinks-data` 60Gi                                                   | yes                                |
-| 9  | `victoria-logs-data`               | `victoria-logs-data` 50Gi                                             |                                    |
-| 10 | `victoria-metrics-data`            | `victoria-metrics-data` 200Gi                                         |                                    |
-| 11 | `home-assistant-app-daemon-config` | `home-assistant-app-daemon-config` 10Gi                               | yes                                |
-| 12 | `mqtt-data`                        | `mqtt-data` 5Gi                                                       | yes                                |
-| 13 | `zwave`                            | `zwave` 5Gi                                                           | yes                                |
-| 14 | `home-assistant-config`            | `home-assistant-config` 150Gi, a static NFS PV on TrueNAS (see below) | no (ZFS snapshots and replication) |
-| 15 | `home-assistant-postgres`          | `data-home-assistant-postgres-0` 20Gi (local PV)                      | no (`pg_dump`)                     |
+| #   | Unit                               | PVCs                                                                  | Velero scope                       |
+| --- | ---------------------------------- | --------------------------------------------------------------------- | ---------------------------------- |
+| 1   | (scripts and docs)                 | none                                                                  |                                    |
+| 2   | `remodel-gallery-captures`         | `remodel-gallery-captures` 100Gi to 50Gi                              |                                    |
+| 3   | `grafana`                          | `grafana` 1Gi (Helm release)                                          |                                    |
+| 4   | `asset-catalog-data`               | `asset-catalog-data` 500Gi                                            |                                    |
+|     | **Captain turns Velero on**        | bucket, 1Password, sealed secrets, PR removing `suspend`              |                                    |
+| 5   | `ps5-config`                       | `ps5-config` 1Gi                                                      | yes                                |
+| 6   | `couch-colors`                     | `couch-colors-data` 500Gi to 10Gi, `couch-colors-votes`               | yes (votes)                        |
+| 7   | `homebox-data`                     | `homebox-data` 10Gi                                                   | yes                                |
+| 8   | `golinks-data`                     | `golinks-data` 60Gi                                                   | yes                                |
+| 9   | `victoria-logs-data`               | `victoria-logs-data` 50Gi                                             |                                    |
+| 10  | `victoria-metrics-data`            | `victoria-metrics-data` 200Gi                                         |                                    |
+| 11  | `home-assistant-app-daemon-config` | `home-assistant-app-daemon-config` 10Gi                               | yes                                |
+| 12  | `mqtt-data`                        | `mqtt-data` 5Gi                                                       | yes                                |
+| 13  | `zwave`                            | `zwave` 5Gi                                                           | yes                                |
+| 14  | `home-assistant-config`            | `home-assistant-config` 150Gi, a static NFS PV on TrueNAS (see below) | no (ZFS snapshots and replication) |
+| 15  | `home-assistant-postgres`          | `data-home-assistant-postgres-0` 20Gi (local PV)                      | no (`pg_dump`)                     |
 
 Sizes follow the request today, except the three the captain right-sized. Keep `golinks-data` at 60Gi and `victoria-metrics-data` at 200Gi until `measure.sh` shows the real use. A block volume can grow online but never shrink.
 
