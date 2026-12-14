@@ -11,12 +11,28 @@ afterAll(() => {
   tmpDirs.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true }))
 })
 
-type Result = { status: number | null; output: string; calls: string[] }
+type Result = {
+  status: number | null
+  output: string
+  calls: string[]
+  dir: string
+}
 
 type Host = {
   users?: unknown[]
   acltype?: string
   acl?: unknown[]
+  // ACL of every existing path under the root; null means the dataset holds
+  // no file yet.
+  fileAcl?: unknown[] | null
+  // ACL of single paths, by path under the root, in place of fileAcl.
+  pathAcls?: Record<string, unknown[]>
+  // The NAS accepts a setacl below the root but does not keep it.
+  dropPathWrites?: boolean
+  // The NAS refuses every setacl below the root after this many have worked.
+  failPathWritesAfter?: number
+  groups?: unknown[]
+  firstmateUser?: string
   nfsShares?: unknown[]
   smbShares?: unknown[]
   snapshotTasks?: unknown[]
@@ -45,59 +61,194 @@ const DEFAULT_ACL = [
   ace("owner@", null, "FULL_CONTROL"),
   ace("group@", null, "MODIFY"),
 ]
-const USER = { id: 1, uid: 1000, username: "captain", smb: true, locked: false }
+const USER = {
+  id: 1,
+  uid: 1000,
+  username: "captain",
+  smb: true,
+  locked: false,
+  group: { id: 10, bsdgrp_gid: 1000 },
+  groups: [3],
+}
+const FIRSTMATE = {
+  id: 2,
+  uid: 1001,
+  username: "firstmate",
+  smb: true,
+  locked: false,
+  group: { id: 11, bsdgrp_gid: 1001 },
+  groups: [3],
+}
+// builtin_users, TrueNAS's group for every local account.
+const GROUPS = [
+  { id: 3, gid: 545 },
+  { id: 10, gid: 1000 },
+  { id: 11, gid: 1001 },
+]
+const ROOT = "/mnt/fast/nfs/home-assistant-config"
+// The files the stand-in NAS holds under the root, besides the root itself.
+const TREE_FILES = [".storage/core.config", ".git/objects/ab/1234"]
+const TREE_PATHS = [
+  ".storage",
+  ".storage/core.config",
+  ".git",
+  ".git/objects",
+  ".git/objects/ab",
+  ".git/objects/ab/1234",
+]
+// A file ACL the deploy account already edits through, so a test about the
+// root does not also trigger the file step.
+const FILE_ACL_CAPTAIN = [...DEFAULT_ACL, ace("USER", 1000, "FULL_CONTROL")]
 
-// Runs tasks/home-assistant-config.yml against a stand-in midclt that prints
-// the given host state and logs every call. Rejects flags the real midclt does
-// not have. Needs ansible-playbook.
-const runPlay = (host: Host = {}): Result => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "truenas-hac-"))
-  tmpDirs.push(dir)
+// Runs tasks/home-assistant-config.yml against a stand-in midclt that keeps one
+// ACL per path, the way the NAS does: a setacl changes only the path it names,
+// and a later getacl reads it back. It logs every call and rejects flags the
+// real midclt does not have, a recursive setacl (it would drop each path's own
+// entries) and filesystem.add_to_acl (it writes nothing when the root already
+// holds the entry). Pass a earlier result to run again on the same NAS state.
+// Needs ansible-playbook and python3.
+const runPlay = (host: Host = {}, prior?: Result): Result => {
+  const dir =
+    prior?.dir ?? fs.mkdtempSync(path.join(os.tmpdir(), "truenas-hac-"))
+  if (!prior) tmpDirs.push(dir)
   const bin = path.join(dir, "bin")
-  fs.mkdirSync(bin)
+  const tree = path.join(dir, "tree")
+  const state = path.join(dir, "state")
   const log = path.join(dir, "calls.log")
-  const file = (name: string, value: unknown) => {
-    const p = path.join(dir, `${name}.json`)
-    fs.writeFileSync(p, JSON.stringify(value))
-    return p
+  fs.rmSync(log, { force: true })
+  fs.rmSync(path.join(dir, "path-writes"), { force: true })
+  if (!prior) {
+    fs.mkdirSync(bin)
+    fs.mkdirSync(state)
+    if (host.fileAcl !== null) {
+      TREE_FILES.forEach((f) => {
+        fs.mkdirSync(path.dirname(path.join(tree, f)), { recursive: true })
+        fs.writeFileSync(path.join(tree, f), "")
+      })
+    } else {
+      fs.mkdirSync(tree)
+    }
   }
-  const users = file("users", host.users ?? [USER])
-  const acl = file("acl", {
-    acltype: host.acltype ?? "NFS4",
-    acl: host.acl ?? DEFAULT_ACL,
-  })
-  const nfs = file("nfs", host.nfsShares ?? [])
-  const smb = file("smb", host.smbShares ?? [])
-  const snap = file("snap", host.snapshotTasks ?? [])
-  const service = file("service", [
-    { service: "cifs", ...(host.smb ?? { enable: true, state: "RUNNING" }) },
-  ])
-  const dataset = file("dataset", [
-    {
-      id: "fast/nfs/home-assistant-config",
-      quota: { parsed: host.quota === undefined ? QUOTA : host.quota },
-    },
-  ])
+  const config = path.join(dir, "config.json")
+  fs.writeFileSync(
+    config,
+    JSON.stringify({
+      log,
+      state,
+      root: ROOT,
+      tree,
+      users: host.users ?? (host.firstmateUser ? [USER, FIRSTMATE] : [USER]),
+      groups: host.groups ?? GROUPS,
+      acltype: host.acltype ?? "NFS4",
+      acl: host.acl ?? DEFAULT_ACL,
+      fileAcl: host.fileAcl ?? FILE_ACL_CAPTAIN,
+      pathAcls: host.pathAcls ?? {},
+      dropPathWrites: host.dropPathWrites ?? false,
+      failAfter: host.failPathWritesAfter ?? null,
+      nfs: host.nfsShares ?? [],
+      smb: host.smbShares ?? [],
+      snap: host.snapshotTasks ?? [],
+      service: [
+        {
+          service: "cifs",
+          ...(host.smb ?? { enable: true, state: "RUNNING" }),
+        },
+      ],
+      dataset: [
+        {
+          id: "fast/nfs/home-assistant-config",
+          quota: { parsed: host.quota === undefined ? QUOTA : host.quota },
+        },
+      ],
+    }),
+  )
   fs.writeFileSync(
     path.join(bin, "midclt"),
-    `#!/bin/sh
-[ "$1" = call ] || exit 2
-shift
-[ "$1" = -j ] && { job=1; shift; }
-case "$1" in -*) echo "midclt: unrecognized flag $1" >&2; exit 2 ;; esac
-echo "$*" >> '${log}'
-case "$1" in
-  user.query) cat '${users}' ;;
-  pool.dataset.query) cat '${dataset}' ;;
-  service.query) cat '${service}' ;;
-  filesystem.getacl) cat '${acl}' ;;
-  sharing.nfs.query) cat '${nfs}' ;;
-  sharing.smb.query) cat '${smb}' ;;
-  pool.snapshottask.query) cat '${snap}' ;;
-  filesystem.setacl|service.control) [ -n "$job" ] || { echo "$1 needs -j" >&2; exit 1; }; echo '{}' ;;
-  service.update|pool.dataset.update|sharing.nfs.create|sharing.smb.create|pool.snapshottask.create) echo '{}' ;;
-  *) echo "unexpected midclt call: $*" >&2; exit 1 ;;
-esac
+    `#!/usr/bin/env python3
+import json, os, sys
+cfg = json.load(open('${config}'))
+args = sys.argv[1:]
+if not args or args[0] != "call":
+    sys.exit(2)
+args = args[1:]
+job = False
+if args[0] == "-j":
+    job = True
+    args = args[1:]
+if args[0].startswith("-"):
+    print("midclt: unrecognized flag " + args[0], file=sys.stderr)
+    sys.exit(2)
+with open(cfg["log"], "a") as f:
+    f.write(" ".join(args) + "\\n")
+method = args[0]
+
+def key(p):
+    if p == cfg["root"]:
+        return "__root__"
+    if p.startswith(cfg["tree"] + "/"):
+        return p[len(cfg["tree"]) + 1:]
+    print("no such path " + p, file=sys.stderr)
+    sys.exit(1)
+
+def state_file(k):
+    return os.path.join(cfg["state"], k.replace("/", "%"))
+
+def getacl(p):
+    k = key(p)
+    if os.path.exists(state_file(k)):
+        return json.load(open(state_file(k)))
+    if k == "__root__":
+        return {"acltype": cfg["acltype"], "acl": cfg["acl"]}
+    return {"acltype": "NFS4", "acl": cfg["pathAcls"].get(k, cfg["fileAcl"])}
+
+if method == "user.query":
+    print(json.dumps(cfg["users"]))
+elif method == "group.query":
+    print(json.dumps(cfg["groups"]))
+elif method == "pool.dataset.query":
+    print(json.dumps(cfg["dataset"]))
+elif method == "service.query":
+    print(json.dumps(cfg["service"]))
+elif method == "filesystem.getacl":
+    print(json.dumps(getacl(args[1])))
+elif method == "sharing.nfs.query":
+    print(json.dumps(cfg["nfs"]))
+elif method == "sharing.smb.query":
+    print(json.dumps(cfg["smb"]))
+elif method == "pool.snapshottask.query":
+    print(json.dumps(cfg["snap"]))
+elif method == "filesystem.setacl":
+    if not job:
+        print("filesystem.setacl needs -j", file=sys.stderr)
+        sys.exit(1)
+    body = json.loads(args[1])
+    if body["options"].get("recursive"):
+        print("a recursive setacl drops each path's own entries", file=sys.stderr)
+        sys.exit(1)
+    k = key(body["path"])
+    if k != "__root__":
+        if body["options"].get("validate_effective_acl", True):
+            print("[EPERM] validate_effective_acl refuses " + k, file=sys.stderr)
+            sys.exit(1)
+        counter = os.path.join(cfg["state"], "..", "path-writes")
+        done = int(open(counter).read()) if os.path.exists(counter) else 0
+        if cfg["failAfter"] is not None and done >= cfg["failAfter"]:
+            print("[EFAULT] the NAS refused " + k, file=sys.stderr)
+            sys.exit(1)
+        open(counter, "w").write(str(done + 1))
+    if not (k != "__root__" and cfg["dropPathWrites"]):
+        json.dump({"acltype": "NFS4", "acl": body["dacl"]}, open(state_file(k), "w"))
+    print("{}")
+elif method == "service.control":
+    if not job:
+        print("service.control needs -j", file=sys.stderr)
+        sys.exit(1)
+    print("{}")
+elif method in ("service.update", "pool.dataset.update", "sharing.nfs.create", "sharing.smb.create", "pool.snapshottask.create"):
+    print("{}")
+else:
+    print("unexpected midclt call: " + " ".join(args), file=sys.stderr)
+    sys.exit(1)
 `,
     { mode: 0o755 },
   )
@@ -117,7 +268,11 @@ esac
   )
   const result = spawnSync(
     "ansible-playbook",
-    [playbook, "-e", "ansible_user=captain observability_host=10.5.90.20"],
+    [
+      playbook,
+      "-e",
+      `ansible_user=captain observability_host=10.5.90.20 truenas_hac_find_become=false truenas_firstmate_user=${host.firstmateUser ?? ""} truenas_hac_walk_path=${tree} truenas_hac_acl_script=${path.join(deploy, "files", "add-user-to-acls.py")}`,
+    ],
     {
       encoding: "utf8",
       env: {
@@ -136,6 +291,7 @@ esac
     status: result.status,
     output: `${result.stdout}${result.stderr}`,
     calls,
+    dir,
   }
 }
 
@@ -316,6 +472,251 @@ describe("home-assistant-config tasks", () => {
     expect(result.status).not.toBe(0)
     expect(result.output).toContain('The TrueNAS user "captain" does not exist')
     expect(writes(result.calls)).toEqual([])
+  })
+
+  describe("the firstmate account", () => {
+    const BUILTIN_USERS_MODIFY = ace("GROUP", 545, "MODIFY")
+    const aclWrites = (calls: string[]) =>
+      calls.filter((c) => c.startsWith("filesystem.setacl"))
+
+    it("only reports an account that a group entry already covers", () => {
+      const result = runPlay({
+        firstmateUser: "firstmate",
+        acl: [...DEFAULT_ACL, BUILTIN_USERS_MODIFY],
+        fileAcl: [...DEFAULT_ACL, BUILTIN_USERS_MODIFY],
+      })
+
+      expect(result.status).toBe(0)
+      expect(aclWrites(result.calls)).toEqual([])
+      expect(result.output).toContain(
+        "dataset ACL for firstmate: root already lets it edit (GROUP 545), left as is; existing files already let it edit (GROUP 545), left as is",
+      )
+    })
+
+    it("adds an entry at the root and to every existing path, and keeps every entry", () => {
+      const own = ace("USER", 4242, "READ", "NOINHERIT")
+      const result = runPlay({
+        firstmateUser: "firstmate",
+        acl: [...DEFAULT_ACL, ace("USER", 1000, "FULL_CONTROL")],
+        pathAcls: { ".git/objects/ab/1234": [...FILE_ACL_CAPTAIN, own] },
+      })
+
+      expect(result.status).toBe(0)
+      const [root, ...paths] = aclWrites(result.calls)
+      expect(body(root).path).toBe(ROOT)
+      expect(body(root).dacl).toHaveLength(4)
+      expect(body(root).dacl[3]).toEqual({
+        tag: "USER",
+        id: 1001,
+        type: "ALLOW",
+        perms: { BASIC: "FULL_CONTROL" },
+        flags: { BASIC: "INHERIT" },
+      })
+      expect(
+        body(root)
+          .dacl.slice(0, 3)
+          .map((e: any) => e.tag + e.id),
+      ).toEqual(["owner@null", "group@null", "USER1000"])
+      expect(paths).toHaveLength(TREE_PATHS.length)
+      paths.forEach((c) =>
+        expect(body(c).options).toEqual({
+          recursive: false,
+          validate_effective_acl: false,
+        }),
+      )
+      const byPath = Object.fromEntries(
+        paths.map((c) => [body(c).path.split("/tree/")[1], body(c).dacl]),
+      )
+      expect(Object.keys(byPath).sort()).toEqual([...TREE_PATHS].sort())
+      // the path's own entries stay, and one entry is added to each
+      expect(
+        byPath[".git/objects/ab/1234"].map((e: any) => e.tag + e.id),
+      ).toEqual([
+        "owner@null",
+        "group@null",
+        "USER1000",
+        "USER4242",
+        "USER1001",
+      ])
+      expect(byPath[".storage"].at(-1).flags).toEqual({ BASIC: "INHERIT" })
+      expect(byPath[".storage/core.config"].at(-1)).toEqual({
+        tag: "USER",
+        id: 1001,
+        type: "ALLOW",
+        perms: { BASIC: "FULL_CONTROL" },
+        flags: { BASIC: "NOINHERIT" },
+      })
+      expect(result.output).toContain(
+        "dataset ACL for firstmate: root entry added; entry added to existing files (6 of 6 paths)",
+      )
+      expect(result.output).toContain(
+        "dataset ACL for captain: root already lets it edit (USER 1000), left as is; existing files already let it edit (USER 1000), left as is",
+      )
+    })
+
+    it("writes nothing on a second run", () => {
+      const first = runPlay({
+        firstmateUser: "firstmate",
+        acl: [...DEFAULT_ACL, ace("USER", 1000, "FULL_CONTROL")],
+      })
+      expect(aclWrites(first.calls).length).toBeGreaterThan(0)
+
+      const second = runPlay(
+        {
+          firstmateUser: "firstmate",
+          acl: [...DEFAULT_ACL, ace("USER", 1000, "FULL_CONTROL")],
+        },
+        first,
+      )
+
+      expect(second.status).toBe(0)
+      expect(aclWrites(second.calls)).toEqual([])
+      expect(second.output).toContain(
+        "dataset ACL for firstmate: root already lets it edit (USER 1001), left as is; existing files already let it edit (USER 1001), left as is",
+      )
+    })
+
+    it("still reaches existing files when the root already holds the entry", () => {
+      const result = runPlay({
+        firstmateUser: "firstmate",
+        acl: [
+          ...DEFAULT_ACL,
+          ace("USER", 1000, "FULL_CONTROL"),
+          ace("USER", 1001, "FULL_CONTROL"),
+        ],
+      })
+
+      expect(result.status).toBe(0)
+      const made = aclWrites(result.calls)
+      expect(made).toHaveLength(TREE_PATHS.length)
+      expect(made.every((c) => body(c).path !== ROOT)).toBe(true)
+    })
+
+    it("finishes the tree on the next run when a run stops after some paths", () => {
+      const stopped = runPlay({
+        firstmateUser: "firstmate",
+        acl: [...DEFAULT_ACL, ace("USER", 1000, "FULL_CONTROL")],
+        failPathWritesAfter: TREE_PATHS.length - 1,
+      })
+      expect(stopped.status).not.toBe(0)
+      expect(aclWrites(stopped.calls).slice(1)).toHaveLength(TREE_PATHS.length)
+      expect(stopped.output).toContain("the NAS refused")
+
+      const next = runPlay(
+        {
+          firstmateUser: "firstmate",
+          acl: [...DEFAULT_ACL, ace("USER", 1000, "FULL_CONTROL")],
+        },
+        stopped,
+      )
+
+      expect(next.status).toBe(0)
+      const left = aclWrites(next.calls).map(
+        (c) => body(c).path.split("/tree/")[1],
+      )
+      // only the sample file is left: it is written last, so a covered sample
+      // means every other path was written
+      expect(left).toHaveLength(1)
+      expect(TREE_FILES).toContain(left[0])
+      const third = runPlay(
+        {
+          firstmateUser: "firstmate",
+          acl: [...DEFAULT_ACL, ace("USER", 1000, "FULL_CONTROL")],
+        },
+        next,
+      )
+      expect(aclWrites(third.calls)).toEqual([])
+    })
+
+    it("names the path and the middleware's error when a write is refused", () => {
+      const result = runPlay({
+        firstmateUser: "firstmate",
+        acl: [...DEFAULT_ACL, ace("USER", 1000, "FULL_CONTROL")],
+        failPathWritesAfter: 0,
+      })
+
+      expect(result.status).not.toBe(0)
+      expect(result.output).toMatch(
+        /midclt call filesystem.setacl failed for \S+\/tree\/\S+: \[EFAULT\] the NAS refused/,
+      )
+    })
+
+    it("adds only to the root when the dataset holds no file yet", () => {
+      const result = runPlay({
+        firstmateUser: "firstmate",
+        fileAcl: null,
+        acl: [...DEFAULT_ACL, ace("USER", 1000, "FULL_CONTROL")],
+      })
+
+      expect(result.status).toBe(0)
+      expect(aclWrites(result.calls).map((c) => body(c).path)).toEqual([ROOT])
+      expect(result.output).toContain("no existing file to check")
+    })
+
+    it("fails when an account still cannot edit the file after the entries were added", () => {
+      const result = runPlay({
+        firstmateUser: "firstmate",
+        acl: [...DEFAULT_ACL, ace("USER", 1000, "FULL_CONTROL")],
+        dropPathWrites: true,
+      })
+
+      expect(result.status).not.toBe(0)
+      expect(result.output).toContain("firstmate")
+      expect(result.output).toContain("still cannot edit")
+    })
+
+    it("reports an account that a write DENY blocks and adds nothing for it", () => {
+      const deny = { ...ace("USER", 1001, "MODIFY"), type: "DENY" }
+      const acl = [deny, ...DEFAULT_ACL, ace("USER", 1000, "FULL_CONTROL")]
+      const result = runPlay({
+        firstmateUser: "firstmate",
+        acl,
+        fileAcl: [deny, ...FILE_ACL_CAPTAIN],
+      })
+
+      expect(result.status).toBe(0)
+      expect(aclWrites(result.calls)).toEqual([])
+      expect(result.output).toContain(
+        "dataset ACL for firstmate: BLOCKED by a DENY entry (USER 1001), nothing added; sample file BLOCKED by a DENY entry (USER 1001), nothing added",
+      )
+    })
+
+    it("does not count a DENY of read rights as blocking an account a group entry covers", () => {
+      const deny = { ...ace("USER", 1001, "READ"), type: "DENY" }
+      const result = runPlay({
+        firstmateUser: "firstmate",
+        acl: [deny, ...DEFAULT_ACL, BUILTIN_USERS_MODIFY],
+        fileAcl: [deny, ...DEFAULT_ACL, BUILTIN_USERS_MODIFY],
+      })
+
+      expect(result.status).toBe(0)
+      expect(aclWrites(result.calls)).toEqual([])
+      expect(result.output).not.toContain("BLOCKED")
+    })
+
+    it("fails naming every missing account and creates none", () => {
+      const result = runPlay({ firstmateUser: "firstmate", users: [] })
+
+      expect(result.status).not.toBe(0)
+      expect(result.output).toContain(
+        'The TrueNAS user "captain" does not exist',
+      )
+      expect(result.output).toContain(
+        'The TrueNAS user "firstmate" does not exist',
+      )
+      expect(result.calls.filter((c) => /create|setacl/.test(c))).toEqual([])
+    })
+
+    it("fails when only the firstmate account is missing", () => {
+      const result = runPlay({ firstmateUser: "firstmate", users: [USER] })
+
+      expect(result.status).not.toBe(0)
+      expect(result.output).toContain(
+        'The TrueNAS user "firstmate" does not exist',
+      )
+      expect(result.output).not.toContain('user "captain" does not exist')
+      expect(writes(result.calls)).toEqual([])
+    })
   })
 
   it("fails when the dataset has POSIX ACLs", () => {

@@ -154,6 +154,10 @@ const secretNames = [
   "truenas/b2-key-id",
   "truenas/b2-key",
   "truenas/b2-bucket",
+  // The TrueNAS account firstmate mounts the Home Assistant config share with
+  // (resources/firstmate-vm). apps/truenas lets it edit that dataset beside
+  // the SSH user. Optional: absent until the account is created.
+  "firstmate-vm/truenas-username",
   "unifi/ip",
   "gaming-pc/ip",
   // The Tailscale address of the home gateway (the tailnet-only entry point for

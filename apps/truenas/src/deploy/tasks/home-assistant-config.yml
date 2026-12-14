@@ -3,51 +3,73 @@
 # created by tasks/datasets.yml) with two shares: NFS for the cluster (the
 # Kubernetes node only, root not squashed so root-owned files stay root-owned)
 # and SMB for the captain. Reads before writing and never destroys:
-#   - the SMB user must already exist (users are manual on this NAS, and the
-#     play sets no password); the play fails with a message when it does not;
+#   - every account in truenas_smb_users must already exist (users are manual on
+#     this NAS, and the play sets no password); the play fails naming each
+#     missing one and creates none;
 #   - the dataset quota is raised to the wanted one (truenas_dataset_properties in
 #     vars/cloudsync.yml) when it is lower, because datasets.yml only sets a quota
 #     at creation. A quota that is higher, or not set, is left as it is;
 #   - the SMB service is enabled and running;
-#   - the dataset ACL gets one inheritable full-control entry for that user, so
-#     files Home Assistant creates over NFS stay owned by root and the user can
-#     still read and write them over SMB. Entries already there are kept;
+#   - each account must be able to edit the dataset root and an existing deep
+#     file. The play reads both ACLs and only reports an account an entry already
+#     covers (for example a group entry that allows modify). For an account that
+#     is not covered it adds one inheritable full-control entry at the root and,
+#     once, an entry to every existing file and directory, one path at a time
+#     (files/add-user-to-acls.py). It only adds, never removes an entry, and it
+#     reports an account that a DENY entry blocks instead of adding to it;
 #   - an NFS or SMB share that already exists for the path or name is left as it
 #     is, and one that differs from the wanted settings (NFS maproot, mapall,
 #     hosts, networks or disabled; SMB name, path or disabled) is reported as DRIFT in
 #     the play output and never changed;
 #   - a daily snapshot task is created when none exists for the dataset.
-- name: Look up the SMB user
+- name: Look up the SMB accounts
   ansible.builtin.command:
     argv:
       - midclt
       - call
       - user.query
-      - "{{ [['username', '=', truenas_smb_user]] | to_json }}"
-      - '{"select": ["id", "uid", "username", "smb", "locked"]}'
+      - "{{ [['username', 'in', truenas_smb_users]] | to_json }}"
+      - '{"select": ["id", "uid", "username", "smb", "locked", "group", "groups"]}'
   register: truenas_hac_user_query
   changed_when: false
   check_mode: false
 
-- name: Require the SMB user
-  ansible.builtin.assert:
-    that: (truenas_hac_user_query.stdout | from_json) | length == 1
-    fail_msg: >-
-      The TrueNAS user "{{ truenas_smb_user }}" does not exist. Create it in the
-      web interface (Credentials, Users) with an SMB password; this play creates
-      no users and sets no passwords. By default the user is truenas/username
-      from 1Password; override it with -e truenas_smb_user=<name>.
-
-- name: Remember the SMB user
+- name: Work out which accounts exist
   ansible.builtin.set_fact:
-    truenas_hac_user: "{{ (truenas_hac_user_query.stdout | from_json) | first }}"
+    truenas_hac_users: "{{ (truenas_hac_user_query.stdout | from_json) | selectattr('username', 'in', truenas_smb_users) | list }}"
+    truenas_hac_missing: "{{ truenas_smb_users | difference((truenas_hac_user_query.stdout | from_json) | map(attribute='username') | list) }}"
 
-- name: Warn when the SMB user cannot log in over SMB
+- name: Require the SMB accounts
+  ansible.builtin.assert:
+    that: truenas_hac_missing | length == 0
+    fail_msg: >-
+      {% for name in truenas_hac_missing %}The TrueNAS user "{{ name }}" does not exist. {% endfor %}Create
+      each in the web interface (Credentials, Users) with an SMB password; this
+      play creates no users and sets no passwords. The accounts are
+      truenas_smb_user (by default truenas/username from 1Password) and, when
+      set, truenas_firstmate_user (firstmate-vm/truenas-username).
+
+- name: Warn when an SMB account cannot log in over SMB
   ansible.builtin.debug:
     msg: >-
-      {{ truenas_smb_user }} has no SMB password (or is locked), so it cannot
+      {{ item.username }} has no SMB password (or is locked), so it cannot
       sign in to the share until you set one in the web interface.
-  when: not truenas_hac_user.smb or truenas_hac_user.locked
+  loop: "{{ truenas_hac_users }}"
+  loop_control:
+    label: "{{ item.username }}"
+  when: not item.smb or item.locked
+
+- name: Read the groups
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - group.query
+      - "[]"
+      - '{"select": ["id", "gid"]}'
+  register: truenas_hac_group_query
+  changed_when: false
+  check_mode: false
 
 - name: Read the dataset
   ansible.builtin.command:
@@ -141,6 +163,11 @@
   when: (truenas_hac_smb_service.stdout | from_json | first).state != 'RUNNING'
 
 # --- Dataset ACL ---
+# Each account must be able to edit the dataset root (and new files, so the
+# root entry must inherit) and an existing deep file; the rules are in
+# home-assistant-config-access.yml. No default ACL is assumed: TrueNAS gives
+# builtin_users MODIFY only on SMB and apps datasets, not on one created with
+# the multiprotocol share type, so the root may hold no entry for the account.
 - name: Read the dataset ACL
   ansible.builtin.command:
     argv:
@@ -153,14 +180,46 @@
   check_mode: false
   when: not ansible_check_mode or (truenas_hac_dataset_query.stdout | from_json) | length == 1
 
+- name: Find an existing file deep in the dataset
+  ansible.builtin.command:
+    argv:
+      - find
+      - "{{ truenas_hac_walk_path }}"
+      - -mindepth
+      - "2"
+      - -type
+      - f
+      - -print
+      - -quit
+  register: truenas_hac_deep_file
+  changed_when: false
+  check_mode: false
+  become: "{{ truenas_hac_find_become | default(true) }}"
+  when: not ansible_check_mode or (truenas_hac_dataset_query.stdout | from_json) | length == 1
+
+- name: Read the ACL of that file
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - filesystem.getacl
+      - "{{ truenas_hac_deep_file.stdout | trim }}"
+  register: truenas_hac_file_acl_query
+  changed_when: false
+  check_mode: false
+  when:
+    - truenas_hac_deep_file is not skipped
+    - truenas_hac_deep_file.stdout | trim | length > 0
+
 - name: Work out the ACL
   ansible.builtin.set_fact:
     truenas_hac_acl_ok: '{{ (truenas_hac_acl_query.stdout | default(''{"acltype": "NFS4", "acl": []}'') | from_json).acltype == ''NFS4'' }}'
-    truenas_hac_acl_has_user: >-
-      {{ (truenas_hac_acl_query.stdout | default('{"acl": []}') | from_json).acl
-         | selectattr('tag', 'equalto', 'USER') | selectattr('id', 'equalto', truenas_hac_user.uid)
-         | selectattr('type', 'equalto', 'ALLOW') | selectattr('perms.BASIC', 'defined')
-         | selectattr('perms.BASIC', 'equalto', 'FULL_CONTROL') | list | length > 0 }}
+    truenas_hac_gid_by_id: >-
+      {%- set ns = namespace(m={}) -%}
+      {%- for g in truenas_hac_group_query.stdout | from_json -%}
+      {%- set ns.m = ns.m | combine({g.id | string: g.gid}) -%}
+      {%- endfor -%}
+      {{ ns.m }}
 
 - name: Require NFSv4 ACLs on the dataset
   ansible.builtin.assert:
@@ -170,7 +229,28 @@
       ACL type cannot be changed in place. Move its data aside, destroy the
       dataset by hand and rerun so the play creates it with NFSv4 ACLs.
 
-- name: Give the SMB user full control, inherited by new files
+- name: Work out what each account can do at the root
+  ansible.builtin.include_tasks: home-assistant-config-access.yml
+  vars:
+    hac_acl: '{{ (truenas_hac_acl_query.stdout | default(''{"acl": []}'') | from_json).acl }}'
+    hac_require_inherit: true
+
+- name: Remember the root access
+  ansible.builtin.set_fact:
+    truenas_hac_root_access: "{{ hac_access }}"
+    truenas_hac_has_file: "{{ truenas_hac_file_acl_query is defined and truenas_hac_file_acl_query is not skipped }}"
+
+- name: Work out what each account can do to the existing file
+  ansible.builtin.include_tasks: home-assistant-config-access.yml
+  vars:
+    hac_acl: "{{ (truenas_hac_file_acl_query.stdout | from_json).acl if truenas_hac_has_file else [] }}"
+    hac_require_inherit: false
+
+- name: Remember the file access
+  ansible.builtin.set_fact:
+    truenas_hac_file_access: "{{ hac_access }}"
+
+- name: Add the accounts that cannot edit the root, inherited by new files
   ansible.builtin.command:
     argv:
       - midclt
@@ -180,15 +260,69 @@
       - "{{ {'path': truenas_hac_path, 'dacl': truenas_hac_dacl, 'options': {'recursive': false}} | to_json }}"
   vars:
     truenas_hac_existing: "{{ (truenas_hac_acl_query.stdout | from_json).acl }}"
+    truenas_hac_added: >-
+      {%- set ns = namespace(added=[]) -%}
+      {%- for a in truenas_hac_root_access if not a.ok and not a.denied_by -%}
+      {%- set ns.added = ns.added + [{'tag': 'USER', 'id': a.uid, 'type': 'ALLOW', 'perms': {'BASIC': 'FULL_CONTROL'}, 'flags': {'BASIC': 'INHERIT'}}] -%}
+      {%- endfor -%}
+      {{ ns.added }}
     truenas_hac_dacl: >-
       {%- set ns = namespace(dacl=[]) -%}
       {%- for ace in truenas_hac_existing -%}
       {%- set ns.dacl = ns.dacl + [{'tag': ace.tag, 'id': ace.id, 'type': ace.type, 'perms': ace.perms, 'flags': ace.flags}] -%}
       {%- endfor -%}
-      {{ ns.dacl + [{'tag': 'USER', 'id': truenas_hac_user.uid, 'type': 'ALLOW', 'perms': {'BASIC': 'FULL_CONTROL'}, 'flags': {'BASIC': 'INHERIT'}}] }}
+      {{ ns.dacl + truenas_hac_added }}
   when:
-    - not truenas_hac_acl_has_user
+    - truenas_hac_root_access | rejectattr('ok') | rejectattr('denied_by') | list | length > 0
     - truenas_hac_acl_query is not skipped
+
+# One path at a time, adding an entry and keeping the path's own: see the
+# script for why not filesystem.add_to_acl or a recursive filesystem.setacl.
+# It runs only while the sample file lacks edit access for an account, and it
+# writes the sample last, so a covered sample means the walk finished and a rerun
+# writes nothing. Every path is a midclt call, so a large dataset takes a while;
+# an interrupted run leaves the sample uncovered and the next run finishes it.
+- name: Add the accounts that cannot edit existing files to every file and directory
+  ansible.builtin.script:
+    executable: python3
+    cmd: "{{ truenas_hac_acl_script }} {{ truenas_hac_walk_path | quote }} {{ truenas_hac_deep_file.stdout | trim | quote }} {{ truenas_hac_file_uids | join(' ') }}"
+  vars:
+    truenas_hac_file_uids: "{{ truenas_hac_file_access | rejectattr('ok') | rejectattr('denied_by') | map(attribute='uid') | list }}"
+  register: truenas_hac_files_run
+  changed_when: (truenas_hac_files_run.stdout | from_json).changed > 0
+  become: "{{ truenas_hac_find_become | default(true) }}"
+  when:
+    - truenas_hac_has_file
+    - truenas_hac_file_uids | length > 0
+    - not ansible_check_mode
+
+- name: Read the ACL of that file again
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - filesystem.getacl
+      - "{{ truenas_hac_deep_file.stdout | trim }}"
+  register: truenas_hac_file_acl_after
+  changed_when: false
+  when:
+    - truenas_hac_files_run is not skipped
+
+- name: Work out what each account can do to the file now
+  ansible.builtin.include_tasks: home-assistant-config-access.yml
+  vars:
+    hac_acl: "{{ (truenas_hac_file_acl_after.stdout | from_json).acl }}"
+    hac_require_inherit: false
+  when: truenas_hac_files_run is not skipped
+
+- name: Require that the accounts can edit the file now
+  ansible.builtin.assert:
+    that: hac_access | rejectattr('ok') | rejectattr('denied_by') | list | length == 0
+    fail_msg: >-
+      After adding the entries, {{ hac_access | rejectattr('ok') | rejectattr('denied_by') | map(attribute='username') | join(', ') }}
+      still cannot edit {{ truenas_hac_deep_file.stdout | trim }}; read its ACL
+      with filesystem.getacl.
+  when: truenas_hac_files_run is not skipped
 
 # --- NFS share ---
 - name: Read the NFS share
@@ -288,6 +422,31 @@
       {%- endif -%}
       {%- endif -%}
       {{ ns.drift }}
+    truenas_hac_access_report: >-
+      {%- set ns = namespace(lines=[]) -%}
+      {%- for r in truenas_hac_root_access -%}
+      {%- set f = (truenas_hac_file_access | selectattr('username', 'equalto', r.username) | list) | first -%}
+      {%- if r.denied_by -%}
+      {%- set root = 'BLOCKED by a DENY entry (' ~ r.denied_by ~ '), nothing added' -%}
+      {%- elif r.ok -%}
+      {%- set root = 'root already lets it edit (' ~ r.via ~ '), left as is' -%}
+      {%- else -%}
+      {%- set root = 'root entry added' -%}
+      {%- endif -%}
+      {%- if not truenas_hac_has_file -%}
+      {%- set files = 'no existing file to check' -%}
+      {%- elif f.denied_by -%}
+      {%- set files = 'sample file BLOCKED by a DENY entry (' ~ f.denied_by ~ '), nothing added' -%}
+      {%- elif f.ok -%}
+      {%- set files = 'existing files already let it edit (' ~ f.via ~ '), left as is' -%}
+      {%- elif truenas_hac_files_run is skipped -%}
+      {%- set files = 'existing files would get an entry (check mode)' -%}
+      {%- else -%}
+      {%- set files = 'entry added to existing files (' ~ (truenas_hac_files_run.stdout | from_json).changed ~ ' of ' ~ (truenas_hac_files_run.stdout | from_json).seen ~ ' paths)' -%}
+      {%- endif -%}
+      {%- set ns.lines = ns.lines + ['dataset ACL for ' ~ r.username ~ ': ' ~ root ~ '; ' ~ files] -%}
+      {%- endfor -%}
+      {{ ns.lines | join('\n') }}
     truenas_hac_smb_drift: >-
       {%- set ns = namespace(drift=[]) -%}
       {%- for s in truenas_hac_smb_found | unique -%}
@@ -306,9 +465,9 @@
 - name: Report what the Home Assistant config volume did
   ansible.builtin.debug:
     msg:
-      - "SMB user {{ truenas_smb_user }}: exists"
+      - "SMB accounts: {{ truenas_hac_users | map(attribute='username') | join(', ') }} exist"
       - "dataset quota: {{ 'raised from ' ~ truenas_hac_quota_current ~ ' to ' ~ truenas_hac_quota_wanted if (truenas_hac_quota_current is not none and truenas_hac_quota_current | int < truenas_hac_quota_wanted | int and truenas_hac_quota_query is not skipped) else 'left as is' }}"
-      - "dataset ACL: {{ 'user entry already present' if truenas_hac_acl_has_user else 'user entry added' }}"
+      - "{{ truenas_hac_access_report }}"
       - "NFS share: {{ ('exists, left as is' ~ (', DRIFT: ' ~ (truenas_hac_nfs_drift | join('; ')) if truenas_hac_nfs_drift | length > 0 else ', matches')) if (truenas_hac_nfs_query.stdout | from_json) | length > 0 else 'created for ' ~ ((truenas_hac_nfs_hosts + truenas_hac_nfs_networks) | join(', ')) }}"
       - "SMB share: {{ ('exists, left as is' ~ (', DRIFT: ' ~ (truenas_hac_smb_drift | join('; ')) if truenas_hac_smb_drift | length > 0 else ', matches')) if truenas_hac_smb_found | length > 0 else 'created' }}"
       - "snapshot task: {{ 'exists, unchanged' if (truenas_hac_snapshot_query.stdout | from_json) | length > 0 else 'created' }}"

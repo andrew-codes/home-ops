@@ -23,10 +23,20 @@
   changed_when: false
   check_mode: false
 
+# Anything but a boolean must stop the play: reading it as "nothing staged"
+# would let interface.commit apply someone else's staged changes.
+- name: Require a readable answer about staged network changes
+  ansible.builtin.assert:
+    that: (truenas_storage_reads.results[1].stdout | trim | lower) in ['true', 'false']
+    fail_msg: >-
+      interface.has_pending_changes printed "{{ truenas_storage_reads.results[1].stdout | trim }}",
+      not True or False, so the play cannot tell whether network changes are staged.
+
 - name: Find the storage NIC
   ansible.builtin.set_fact:
     truenas_storage_interfaces: "{{ truenas_storage_reads.results[0].stdout | from_json }}"
-    truenas_storage_pending: "{{ truenas_storage_reads.results[1].stdout | from_json }}"
+    # midclt prints a boolean Python-style (True, False), which is not JSON.
+    truenas_storage_pending: "{{ (truenas_storage_reads.results[1].stdout | trim | lower) == 'true' }}"
     truenas_storage_wanted_alias:
       type: INET
       address: "{{ truenas_storage_address }}"
