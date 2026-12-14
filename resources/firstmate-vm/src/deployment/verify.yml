@@ -207,6 +207,20 @@
       check_mode: false
 
     # The admin's own user manager, so no become. XDG_RUNTIME_DIR is set by the login.
+    - name: Look for Infinitary's boot service unit and its enabling link
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+        follow: "{{ item.follow }}"
+      loop:
+        - { path: "{{ infinitary_user_unit }}", follow: true }
+        - { path: "{{ infinitary_user_unit_link }}", follow: false }
+        - { path: "{{ infinitary_user_unit_link }}", follow: true }
+      loop_control:
+        label: "{{ item.path }}"
+      register: infinitary_boot_files
+      become: false
+      check_mode: false
+
     - name: Ask the admin's user manager about Infinitary's boot service
       ansible.builtin.command: "systemctl --user {{ item }} {{ infinitary_service }}"
       loop:
@@ -289,8 +303,20 @@
         sesman_policy_values: "{{ sesman_ini.content | default('') | b64decode | split('\n') | map('trim') | select('match', '(?i)^Policy\\s*=') | map('regex_replace', '(?i)^Policy\\s*=\\s*', '') | map('lower') | list }}"
         sesman_kill_values: "{{ sesman_ini.content | default('') | b64decode | split('\n') | map('trim') | select('match', '(?i)^KillDisconnected\\s*=') | map('regex_replace', '(?i)^KillDisconnected\\s*=\\s*', '') | map('lower') | list }}"
         xrdp_ini_lines: "{{ xrdp_ini.content | default('') | b64decode | split('\n') | map('trim') | list }}"
-        lightdm_autologin_lines: "{{ lightdm_autologin.content | default('') | b64decode | split('\n') | map('trim') | list }}"
+        lightdm_seat_settings: >-
+          {%- set ns = namespace(section='', found={}) -%}
+          {%- for line in lightdm_autologin.content | default('') | b64decode | split('\n') | map('trim') -%}
+          {%- if line is match('^\[.*\]$') -%}{%- set ns.section = line -%}
+          {%- elif ns.section == '[Seat:*]' and '=' in line and not line.startswith('#') -%}
+          {%- set ns.found = ns.found | combine({(line.split('=', 1)[0] | trim): (line.split('=', 1)[1] | trim)}) -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ ns.found | to_json }}
         xsession_names: "{{ xsession_order.stdout_lines | default([]) | map('basename') | list }}"
+
+    - name: Read the resolved automatic login settings of the seat section
+      ansible.builtin.set_fact:
+        lightdm_seat: "{{ lightdm_seat_settings if lightdm_seat_settings is mapping else lightdm_seat_settings | from_json }}"
 
     - name: Collect the results
       ansible.builtin.set_fact:
@@ -341,15 +367,17 @@
             ok: "{{ (machine_facts.dbus_launch | default('no')) == 'yes' and (machine_facts.dbus_send | default('no')) == 'yes' }}"
           - name: "LightDM logs {{ admin_username }} into XFCE at boot (autologin drop-in)"
             ok: >-
-              {{ '[Seat:*]' in lightdm_autologin_lines and
-                 ('autologin-user=' ~ admin_username) in lightdm_autologin_lines and
-                 'autologin-user-timeout=0' in lightdm_autologin_lines and
-                 'autologin-session=xfce' in lightdm_autologin_lines }}
+              {{ lightdm_seat['autologin-user'] | default('') == admin_username and
+                 lightdm_seat['autologin-user-timeout'] | default('') == '0' and
+                 lightdm_seat['autologin-session'] | default('') == 'xfce' }}
           - name: "linger is on for {{ admin_username }}, so the user manager runs from boot"
             ok: "{{ linger_stat.stat.exists }}"
-          - name: "Infinitary's user service {{ infinitary_service }} is enabled and active"
+          - name: "Infinitary's user service {{ infinitary_service }} is enabled (a working link) and active"
             ok: >-
-              {{ (infinitary_service_checks.results[0].stdout | default('') | trim) == 'enabled' and
+              {{ infinitary_boot_files.results[0].stat.exists and
+                 infinitary_boot_files.results[1].stat.islnk | default(false) and
+                 infinitary_boot_files.results[2].stat.exists and
+                 (infinitary_service_checks.results[0].stdout | default('') | trim) == 'enabled' and
                  (infinitary_service_checks.results[1].stdout | default('') | trim) == 'active' }}
           - name: xrdp keeps disconnected sessions running (a disconnect must not end work in the desktop)
             ok: "{{ (sesman_kill_values | last | default('false')) in ['false', '0', 'no'] }}"

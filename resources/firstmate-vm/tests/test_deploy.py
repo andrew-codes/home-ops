@@ -161,7 +161,7 @@ class AutologinBootTaskTests(unittest.TestCase):
         self.bin.mkdir()
         self.log = self.root / "calls.log"
         self.log.write_text("")
-        for name in ("loginctl", "infinitary"):
+        for name in ("loginctl", "infinitary", "systemctl", "service"):
             (self.bin / name).write_text(STUB)
             (self.bin / name).chmod(0o755)
         self.dropin = self.root / "lightdm.conf.d" / "50-firstmate-autologin.conf"
@@ -212,7 +212,9 @@ class AutologinBootTaskTests(unittest.TestCase):
         (self.unit_dir / "default.target.wants").mkdir(parents=True)
         (self.unit_dir / "com.getinfinitary.infinitary.run.service").write_text("[Service]\n")
         if link:
-            (self.unit_dir / "default.target.wants" / "com.getinfinitary.infinitary.run.service").write_text("")
+            (self.unit_dir / "default.target.wants" / "com.getinfinitary.infinitary.run.service").symlink_to(
+                self.unit_dir / "com.getinfinitary.infinitary.run.service"
+            )
 
     def test_writes_the_lightdm_drop_in_for_the_admin_and_xfce(self):
         self.run_tasks()
@@ -220,10 +222,24 @@ class AutologinBootTaskTests(unittest.TestCase):
         self.assertEqual(lines, ["[Seat:*]", "autologin-user=dev", "autologin-user-timeout=0", "autologin-session=xfce"])
 
     def test_never_restarts_lightdm_or_logs_anything_out(self):
+        # systemctl and service are stand-ins that log, so a restart regression (a command or
+        # an ansible systemd task) shows up in the calls without touching the test host.
+        self.make_service()
         calls = self.run_tasks()
+        self.assertEqual([c for c in calls if c.startswith(("systemctl", "service"))], [], calls)
         self.assertFalse(any("lightdm" in call or "terminate" in call for call in calls), calls)
-        text = (APP / "src" / "deployment" / "tasks" / "autologin-boot.yml").read_text()
-        self.assertNotRegex(text, r"(?i)state:\s*restarted|systemctl\s+restart")
+
+    def test_runs_start_at_boot_when_the_enabling_link_is_dangling(self):
+        self.make_service(link=False)
+        (self.unit_dir / "default.target.wants" / "com.getinfinitary.infinitary.run.service").symlink_to(
+            self.unit_dir / "gone.service"
+        )
+        self.assertIn("infinitary start-at-boot", self.run_tasks())
+
+    def test_runs_start_at_boot_when_the_enabling_entry_is_a_plain_file(self):
+        self.make_service(link=False)
+        (self.unit_dir / "default.target.wants" / "com.getinfinitary.infinitary.run.service").write_text("")
+        self.assertIn("infinitary start-at-boot", self.run_tasks())
 
     def test_turns_linger_on_once(self):
         self.assertIn("loginctl enable-linger dev", self.run_tasks())

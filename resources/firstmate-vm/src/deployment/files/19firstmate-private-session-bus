@@ -17,9 +17,19 @@
 #      shared bus and its keyring, and the daily RDP login would get the private bus.
 #      The automatic login takes the private bus instead and RDP keeps the shared one.
 #
+# Ubuntu's PAM (pam_systemd) can already point DBUS_SESSION_BUS_ADDRESS at the shared
+# bus, unix:path=$XDG_RUNTIME_DIR/bus, before this runs (and does once linger starts the
+# user manager early at boot). That address is treated like an unset one; any other
+# address was chosen on purpose and is left alone.
+#
 # This must stay POSIX sh and must fail open: when anything is missing or goes
 # wrong, the session carries on exactly as it did without this file.
-if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+firstmate_inherited="${DBUS_SESSION_BUS_ADDRESS:-}"
+case "$firstmate_inherited" in
+  "") firstmate_inherited=unset ;;
+  "unix:path=${XDG_RUNTIME_DIR:-/nonexistent}/bus" | "unix:path=${XDG_RUNTIME_DIR:-/nonexistent}/bus,"*) firstmate_inherited=unset ;;
+esac
+if [ "$firstmate_inherited" = unset ]; then
   firstmate_why=
   if [ -n "${XDG_SESSION_ID:-}" ] &&
     [ "$(loginctl show-session "$XDG_SESSION_ID" -p Service --value 2>/dev/null)" = lightdm-autologin ]; then
@@ -39,3 +49,4 @@ if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
   fi
   unset firstmate_why
 fi
+unset firstmate_inherited

@@ -198,7 +198,9 @@ Both logins run it (the console through LightDM, RDP through xrdp's `startwm.sh`
 session manager on it, the new session starts a bus of its own (`dbus-launch --exit-with-session`) and
 says so in `~/.xsession-errors`. The automatic login at boot (`loginctl show-session <id> -p Service` says
 `lightdm-autologin`) takes a private bus whether or not the shared one is taken, so that the daily RDP
-login gets the shared bus. Otherwise nothing changes.
+login gets the shared bus. A bus address the login already inherited counts as unset when it is the shared
+bus's own (pam_systemd can set it once linger starts the user manager at boot); any other address is kept.
+Otherwise nothing changes.
 
 | Case                                         | What happens                                                                                    |
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------- |
@@ -291,27 +293,42 @@ into effect, because `deploy` never restarts LightDM (that would end the console
 it).
 
 1. **LightDM logs the admin user in.** `/etc/lightdm/lightdm.conf.d/50-firstmate-autologin.conf` sets
-   `autologin-user`, `autologin-user-timeout=0` and `autologin-session=xfce`. Infinitary's tests of
-   native desktop applications get a real desktop (`DISPLAY=:0`) without anyone logging in. There is no
+   `autologin-user`, `autologin-user-timeout=0` and `autologin-session=xfce` in `[Seat:*]`. There is no
    screen lock.
 2. **Linger is on** (`loginctl enable-linger`), so the admin's `systemd --user` manager runs from boot.
 3. **Infinitary's own user service** (`com.getinfinitary.infinitary.run.service`, written by
-   `infinitary start-at-boot`) starts with it. `deploy` runs that command only when the unit or its link
-   under `default.target.wants` is missing, because the command restarts a running service, which would stop
-   the first mate and every crewmate.
+   `infinitary start-at-boot`) starts with it. `deploy` runs that command only when the unit is missing or
+   its entry under `default.target.wants` is not a symlink that resolves, because the command restarts a
+   running service, which would stop the first mate and every crewmate.
 
-`verify` checks the drop-in (names the admin and `xfce`), linger, the service (enabled and active) and the
-hook, and prints an `INFO` line with the console seat's sessions. A `lightdm-autologin` session there means
-the boot login worked; another service after a manual login is not a fault.
+`verify` checks the drop-in (the resolved `[Seat:*]` values name the admin, timeout 0 and `xfce`), linger,
+the service (a working enabling link, enabled and active) and the hook, and prints an `INFO` line with the
+console seat's sessions. A `lightdm-autologin` session there means the boot login worked; another service
+after a manual login is not a fault. Service health is not desktop acceptance: after the first restart,
+check that a real XFCE window opens on the display below.
+
+**Testing native desktop applications.** Do not assume the console is `:0`: once linger starts at boot,
+Infinitary's own Xvfb can claim `:0` before LightDM's X server does. Find the display of the XFCE session
+on `seat0` and its X authority:
+
+```sh
+loginctl list-sessions --no-legend                  # the session of your user on seat0
+loginctl show-session <id> -p Display -p Service    # Display=:N, Service=lightdm-autologin after boot
+tr '\0' '\n' < /proc/"$(pgrep -u "$USER" -o xfce4-session)"/environ | grep -E '^(DISPLAY|XAUTHORITY)='
+```
+
+Run the application with those two values (`DISPLAY=:N XAUTHORITY=... <app>`).
 
 **The keyring stays password-protected.** The automatic login has no password to hand to PAM, so it does
 not unlock the "Default keyring" at boot, and the keyring keeps its password. Until it is unlocked,
 programs that want a secret from the Secret Service wait on an unlock prompt on the desktop. Infinitary
-and the crew keep working: the GitHub sign-in and the Claude login are files, not keyring items. To
-unlock, log in over RDP (the RDP session holds the shared bus, see the table above) and open Seahorse
-(**Passwords and Keys**, or use the prompt), right-click the keyring and choose **Unlock**. Doing
-this from the MacBook means connecting over RDP from it. Clearing the keyring password so it opens at boot is not done
-here.
+and the crew keep working: the GitHub sign-in and the Claude login are files, not keyring items.
+
+To unlock it, open **Settings > Secrets** in Infinitary on the paired Mac and use **Unlock** for the GNOME
+Keyring (Infinitary 0.8.18 offers it). Unlocking the keyring is separate from approving a Secrets request.
+Fallback: connect over RDP (that session holds the shared bus, see the table above), open Seahorse
+(**Passwords and Keys**), right-click the keyring and choose **Unlock**. Clearing the keyring password so it
+opens at boot is not done here.
 
 ## Infinitary
 
@@ -495,8 +512,8 @@ and `terraform validate`. These need the real host or guest and have not run:
   place. Not seen: LightDM logging the user in at boot and again after a logout; `infinitary
   start-at-boot` over SSH finding the user manager (it needs `XDG_RUNTIME_DIR`, which the SSH login's PAM
   sets); Infinitary's Xvfb taking `:0` before LightDM's X server does once linger starts it at boot. The
-  hook's automatic-login case was checked in an Ubuntu 24.04 container against a stand-in `loginctl`,
-  not against a real LightDM session.
+  hook's automatic-login case was checked in an Ubuntu 24.04 container against a stand-in `loginctl`
+  (and in tests with an inherited shared address), not against a real LightDM session or pam_systemd.
 - `deploy.yml` end to end on a real guest. Its tasks were checked by syntax and by reading; `verify.yml`
   and `pve-prepare.yml` were run against stand-ins.
 - Idle memory and CPU of the guest, and the stop and start timing of the k8s-main resize.

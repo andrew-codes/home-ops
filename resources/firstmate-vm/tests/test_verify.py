@@ -141,6 +141,12 @@ class VerifyTests(unittest.TestCase):
         self.kubeconfig = self.root / "kube-config"
         self.autologin = self.root / "50-firstmate-autologin.conf"
         self.autologin.write_text(AUTOLOGIN)
+        self.unit_dir = self.root / "user"
+        (self.unit_dir / "default.target.wants").mkdir(parents=True)
+        self.unit = self.unit_dir / "com.getinfinitary.infinitary.run.service"
+        self.unit.write_text("[Service]\n")
+        self.unit_link = self.unit_dir / "default.target.wants" / "com.getinfinitary.infinitary.run.service"
+        self.unit_link.symlink_to(self.unit)
         self.linger = self.root / "linger"
         self.linger.mkdir()
         (self.linger / "dev").write_text("")
@@ -170,6 +176,8 @@ class VerifyTests(unittest.TestCase):
                     "kubeconfig_file": str(self.kubeconfig),
                     "lightdm_autologin_file": str(self.autologin),
                     "linger_dir": str(self.linger),
+                    "infinitary_user_unit": str(self.unit),
+                    "infinitary_user_unit_link": str(self.unit_link),
                     **(variables or {}),
                 }
             )
@@ -460,6 +468,27 @@ class VerifyTests(unittest.TestCase):
         self.autologin.write_text(AUTOLOGIN.replace("timeout=0", "timeout=10"))
         failing = self.failing(self.run_play())
         self.assertTrue(any("autologin drop-in" in line for line in failing), failing)
+
+    def test_reports_a_later_conflicting_autologin_user(self):
+        self.autologin.write_text(AUTOLOGIN + "autologin-user=someoneelse\n")
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("autologin drop-in" in line for line in failing), failing)
+
+    def test_reports_autologin_settings_outside_the_seat_section(self):
+        self.autologin.write_text("[LightDM]\n" + AUTOLOGIN.split("\n", 1)[1])
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("autologin drop-in" in line for line in failing), failing)
+
+    def test_reports_an_enabling_link_that_points_nowhere(self):
+        self.unit.unlink()
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("user service" in line for line in failing), failing)
+
+    def test_reports_an_enabling_entry_that_is_a_plain_file(self):
+        self.unit_link.unlink()
+        self.unit_link.write_text("[Service]\n")
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("user service" in line for line in failing), failing)
 
     def test_reports_linger_off(self):
         (self.linger / "dev").unlink()

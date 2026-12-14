@@ -27,19 +27,28 @@
     cmd: loginctl enable-linger {{ admin_username }}
     creates: "{{ linger_dir }}/{{ admin_username }}"
 
+# The unit must be a real file and the enabling entry a symlink that still resolves: a
+# plain file or a dangling link under default.target.wants enables nothing.
 - name: Look for Infinitary's boot service
   ansible.builtin.stat:
-    path: "{{ item }}"
+    path: "{{ item.path }}"
+    follow: "{{ item.follow }}"
   loop:
-    - "{{ infinitary_user_unit }}"
-    - "{{ infinitary_user_unit_link }}"
+    - { path: "{{ infinitary_user_unit }}", follow: true }
+    - { path: "{{ infinitary_user_unit_link }}", follow: false }
+    - { path: "{{ infinitary_user_unit_link }}", follow: true }
+  loop_control:
+    label: "{{ item.path }}"
   register: infinitary_boot_files
   become: false
 
 # `infinitary start-at-boot` writes and enables the user service, and restarts it when it
-# runs, which would stop the first mate and every crewmate. So only when it is missing.
+# runs, which would stop the first mate and every crewmate. So only when it is not set up.
 - name: Make Infinitary start at boot
   ansible.builtin.command:
     cmd: infinitary start-at-boot
   become: false
-  when: infinitary_boot_files.results | rejectattr('stat.exists') | list | length > 0
+  when: >-
+    not (infinitary_boot_files.results[0].stat.exists and
+         infinitary_boot_files.results[1].stat.islnk | default(false) and
+         infinitary_boot_files.results[2].stat.exists)

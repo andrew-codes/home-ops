@@ -203,33 +203,40 @@ class SessionBusHookTests(unittest.TestCase):
         self.source(STUB_OWNED="0", STUB_SERVICE="lightdm-autologin")
         self.assertFalse(any(call.startswith("loginctl") for call in self.calls()))
 
-    def test_bus_rule_over_every_login_order_up_to_three_sessions(self):
-        # Bounded check, every ordered sequence of up to three logins of the kinds
-        # {automatic console, manual console, rdp}, repeats allowed, no logouts.
-        # Rules: (1) no two sessions share the shared bus, because a second xfce4-session
-        # on it exits at once; (2) the automatic login never takes the shared bus;
-        # (3) the first RDP login after boot with no other non-automatic session holds it.
-        import itertools
+    def test_inherited_shared_bus_address_is_treated_as_unset_and_other_addresses_are_kept(self):
+        # pam_systemd can set the shared bus address before the hook runs (linger starts the
+        # user manager at boot). The automatic login must still get a private bus.
+        shared = f"unix:path={self.runtime}/bus"
+        for inherited in (shared, shared + ",guid=abc"):
+            address, _ = self.source(
+                STUB_OWNED="0", STUB_SERVICE="lightdm-autologin", XDG_SESSION_ID="c1", DBUS_SESSION_BUS_ADDRESS=inherited
+            )
+            self.assertEqual(address, PRIVATE_BUS, inherited)
+        address, _ = self.source(
+            STUB_OWNED="1", STUB_SERVICE="xrdp-sesman", XDG_SESSION_ID="c2", DBUS_SESSION_BUS_ADDRESS=shared
+        )
+        self.assertEqual(address, PRIVATE_BUS)
+        address, _ = self.source(
+            STUB_OWNED="0", STUB_SERVICE="xrdp-sesman", XDG_SESSION_ID="c2", DBUS_SESSION_BUS_ADDRESS=shared
+        )
+        self.assertEqual(address, shared)
 
-        kinds = {"auto": "lightdm-autologin", "console": "lightdm", "rdp": "xrdp-sesman"}
-        for length in (1, 2, 3):
-            for order in itertools.product(kinds, repeat=length):
-                shared_owned = False
-                on_shared = []
-                for index, kind in enumerate(order):
-                    address, _ = self.source(
-                        STUB_OWNED="1" if shared_owned else "0",
-                        STUB_SERVICE=kinds[kind],
-                        XDG_SESSION_ID=f"c{index}",
-                    )
-                    if address == "":
-                        on_shared.append(kind)
-                        shared_owned = True
-                self.assertLessEqual(len(on_shared), 1, order)
-                self.assertNotIn("auto", on_shared, order)
-                non_auto = [kind for kind in order if kind != "auto"]
-                if non_auto:
-                    self.assertEqual(on_shared, non_auto[:1], order)
+    def test_hook_decision_table_for_session_kind_inherited_address_and_reported_ownership(self):
+        # Every combination of what the hook reads: the session's loginctl Service, the
+        # address it inherited and whether the shared bus reports a session manager. Checks
+        # the hook's decision only, not that real sessions never share a bus.
+        shared = f"unix:path={self.runtime}/bus"
+        for service in ("lightdm-autologin", "lightdm", "xrdp-sesman"):
+            for inherited in ("", shared, "unix:path=/elsewhere/bus"):
+                for owned in ("0", "1"):
+                    env = {"STUB_OWNED": owned, "STUB_SERVICE": service, "XDG_SESSION_ID": "c1"}
+                    if inherited:
+                        env["DBUS_SESSION_BUS_ADDRESS"] = inherited
+                    address, _ = self.source(**env)
+                    other = inherited == "unix:path=/elsewhere/bus"
+                    private = not other and (service == "lightdm-autologin" or owned == "1")
+                    expected = PRIVATE_BUS if private else inherited
+                    self.assertEqual(address, expected, (service, inherited, owned))
 
     def test_never_stops_the_xsession_when_a_command_fails(self):
         # Xsession sources its snippets with `set +e`, but be safe under `set -e` too.
