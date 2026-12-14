@@ -107,13 +107,16 @@ describe("createOnePasswordConfigurationApi", () => {
 })
 
 describe("the firstmate VM's items", () => {
-  test("are readable names that map to the firstmate-vm item and its four fields.", async () => {
-    const { onePasswordConfiguration, toOnePasswordReference } = await import(
-      ".."
-    )
-    const names = ["ip", "username", "password", "public"].map(
-      (field) => `firstmate-vm/${field}`,
-    )
+  test("are readable names that map to the firstmate-vm item and its fields.", async () => {
+    const { onePasswordConfiguration, toOnePasswordReference } =
+      await import("..")
+    const names = [
+      "ip",
+      "username",
+      "password",
+      "public",
+      "tailscale-auth-key",
+    ].map((field) => `firstmate-vm/${field}`)
 
     for (const name of names) {
       expect(onePasswordConfiguration.getNames()).toContain(name)

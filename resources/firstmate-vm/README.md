@@ -20,7 +20,7 @@ before it changes anything if the VM does not fit.
    minutes.
 2. **Resize windows-dev** to a 32 GiB maximum (24 GiB minimum). It is a separate change and not part of
    this project.
-3. Create the four 1Password items below.
+3. Create the four 1Password items below (and the Tailscale auth key field, see [Tailscale](#tailscale)).
 4. `OP_VAULT=home-ops nx run firstmate-vm:plan` shows what Terraform would create and changes nothing.
 5. `OP_VAULT=home-ops nx run firstmate-vm:provision` creates the VM.
 6. `OP_VAULT=home-ops nx run firstmate-vm:deploy` sets up the guest. Run it again at any time.
@@ -99,12 +99,13 @@ Create the item `firstmate-vm` in the vault `OP_VAULT` points to (`home-ops`) wi
 rest is already there for k8s-main and windows-dev (`pve-next/host`, `pve-next/password`,
 `proxmox/nameserver`, `proxmox/vm-template-id`, `unifi/ip`).
 
-| Field      | Content                                                                                                                                           |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ip`       | The VM's static IPv4 address: free, outside the DHCP range, not `k8s/ip`.                                                                         |
-| `username` | The admin account. Lowercase letters, digits, `_` and `-`, starting with a letter or `_`, at most 31 characters, not `root`, `admin` or `ubuntu`. |
-| `password` | The account's password, one line. Concealed field.                                                                                                |
-| `public`   | One SSH public key line (`ssh-ed25519 AAAA...`). The private half stays in the 1Password SSH agent.                                               |
+| Field                | Content                                                                                                                                           |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ip`                 | The VM's static IPv4 address: free, outside the DHCP range, not `k8s/ip`.                                                                         |
+| `username`           | The admin account. Lowercase letters, digits, `_` and `-`, starting with a letter or `_`, at most 31 characters, not `root`, `admin` or `ubuntu`. |
+| `password`           | The account's password, one line. Concealed field.                                                                                                |
+| `public`             | One SSH public key line (`ssh-ed25519 AAAA...`). The private half stays in the 1Password SSH agent.                                               |
+| `tailscale-auth-key` | A Tailscale auth key, see [Tailscale](#tailscale). Optional once the node is on the tailnet.                                                      |
 
 The admin has passwordless `sudo`, so the password is for the desktop login (and the Proxmox console) only.
 
@@ -137,7 +138,45 @@ only `firstmate-vm/public` is offered, and the agent holds the private half.
 - **Break-glass: the Proxmox console** (`firstmate` in the web UI). It is a local seat, so it is the only
   place Infinitary's Secrets confirmation through polkit works. Through RDP or SSH the app treats the
   person as unconfirmed, and an enrolled Mac or phone has to approve instead.
-- Tailscale for reaching the VM away from home would work with the same tunnel. It is not set up here.
+- **Away from home: the same tunnel over Tailscale.** The VM joins the tailnet as `firstmate`, so the
+  tunnel works from anywhere on the tailnet with the MagicDNS name (or the `100.x` address) in place of
+  the LAN address. xrdp still listens on loopback only, so nothing new is exposed:
+
+  ```sh
+  ssh -N -L 3389:localhost:3389 <username>@firstmate
+  ```
+
+## Tailscale
+
+`deploy` installs Tailscale from its own apt repository for Ubuntu 24.04 and joins the tailnet with the
+hostname `firstmate` ([`tasks/tailscale.yml`](src/deployment/tasks/tailscale.yml)).
+
+- **Repository and key** are the ones tailscale.com's Ubuntu 24.04 instructions use:
+  `https://pkgs.tailscale.com/stable/ubuntu` (`noble main`), signed by
+  `https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg`. The key's SHA-256 is pinned in
+  [`vars/main.yml`](src/deployment/vars/main.yml), like the Infinitary package, so a rotated key stops
+  the deploy instead of being trusted unseen. To move the pin, change the checksum after checking the key
+  against Tailscale's docs.
+- **Only the join is configured.** No Tailscale SSH (SSH keeps its own key-only rules), no subnet routes,
+  no exit node, and DNS and every other setting keep Tailscale's defaults. The daemon is enabled at boot.
+- **The auth key** comes from 1Password through the configuration API, like the password. Add the field
+  `tailscale-auth-key` to the `firstmate-vm` item (`op://home-ops/firstmate-vm/tailscale-auth-key`; the
+  existing `tailscale/auth-key` belongs to the exit-node LXC and is not reused, so the two can differ in
+  tags and be revoked separately). Generate it in the Tailscale admin console under Settings, Keys:
+  **one-time use (not reusable)**, **pre-authorized** if device approval is on, **tag** it (for
+  example `tag:firstmate`, which must exist in the tailnet policy), and a short expiry such as 1 day,
+  since the key only matters for the first join. A tagged node has key expiry disabled; an untagged one
+  would need re-authenticating in the console after the node key expires.
+- **The key never leaves the secret path.** It reaches the play through `runPlaybook`'s `secretVars`
+  file, is written to a root-only 0600 file in a private temporary directory, handed to
+  `tailscale up --auth-key=file:...` and the directory is removed straight after (also when the join
+  fails). It is on no command line, in no log (`no_log: true`), not in Terraform or the cloud-init snippet.
+- **Idempotent.** When `tailscale status` says the node is `Running`, the join is skipped and the key is
+  not needed or read by the play, so a second deploy changes nothing and a revoked or expired key does no
+  harm. The field can be deleted after the first join. If the node is not connected and the field is
+  empty, the deploy stops with a message saying so.
+- `verify` checks that Tailscale is installed, `tailscaled` is active, and the node is `Running` with the
+  tailnet name `firstmate` (a name collision would make it `firstmate-1`, which fails the check).
 
 ## Infinitary
 
@@ -196,6 +235,9 @@ and `terraform validate`. These need the real host or guest and have not run:
   an EFI system partition and should boot. The fallback is SeaBIOS, as k8s-main uses.
 - Whether the host really has one NUMA node and 32 threads (`lscpu`, `numactl -H`), and the free space in
   the thin pool. `pve-prepare.yml` checks the pool.
+- Tailscale: the apt repository, the pinned key, `tailscale up --auth-key=file:...` joining the tailnet
+  as `firstmate`, and the tunnel over the tailnet name. The join logic was run against a stand-in
+  `tailscale` (connected, not connected, with and without a key), not a real tailnet.
 - XFCE, xrdp, `xorgxrdp` and the GNOME keyring unlocking through PAM, and Infinitary on software
   rendering under xrdp.
 - `deploy.yml` end to end on a real guest. Its tasks were checked by syntax and by reading; `verify.yml`

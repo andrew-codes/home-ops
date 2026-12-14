@@ -43,6 +43,8 @@ class DeployTaskTests(unittest.TestCase):
             "Install the QEMU guest agent",
             "Make sure the admin user exists",
             "Set the admin password hash",
+            "Install Tailscale",
+            "Connect to the tailnet",
             "Install the desktop and xrdp",
             "Make xrdp listen on the loopback address only",
             "Enable LightDM and xrdp",
@@ -61,6 +63,21 @@ class DeployTaskTests(unittest.TestCase):
             self.assertIn("no_log: true", block, name)
         self.assertNotIn("echo", text)
         self.assertIn("-stdin", text)
+
+    def test_tailscale_installs_from_the_pinned_official_repository(self):
+        out = subprocess.run(
+            [ANSIBLE.replace("ansible-playbook", "ansible"), "localhost", "--connection", "local",
+             "--module-name", "debug",
+             "--args", "msg={{ [tailscale_hostname, tailscale_key_url, tailscale_repo_url, tailscale_key_sha256] }}",
+             "--extra-vars", "@" + str(APP / "src" / "deployment" / "vars" / "main.yml")],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        self.assertIn('"firstmate"', out)
+        self.assertIn("https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg", out)
+        self.assertIn('"https://pkgs.tailscale.com/stable/ubuntu"', out)
+        self.assertRegex(out, r'"[0-9a-f]{64}"')
 
     def test_the_password_never_appears_in_the_cloud_init_snippet(self):
         template = (APP / "src" / "provision" / "templates" / "cloud-init-user.yaml.j2").read_text()

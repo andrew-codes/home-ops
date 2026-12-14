@@ -24,6 +24,9 @@
     - name: Admin user, key and password
       ansible.builtin.import_tasks: tasks/admin-user.yml
 
+    - name: Tailscale
+      ansible.builtin.import_tasks: tasks/tailscale.yml
+
     - name: Desktop and remote access
       ansible.builtin.import_tasks: tasks/desktop.yml
 

@@ -88,6 +88,24 @@
       failed_when: false
       check_mode: false
 
+    - name: Check Tailscale is installed and its daemon is running
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - tailscale version
+        - systemctl is-active tailscaled
+      register: tailscale_checks
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Ask Tailscale about this node
+      ansible.builtin.command: tailscale status --json
+      register: tailscale_status
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      no_log: true
+
     - name: Read the installed Infinitary version and ask it for its own
       ansible.builtin.shell: |
         v="$(dpkg-query --show --showformat='${Version}' infinitary 2>/dev/null)" || exit 1
@@ -119,6 +137,15 @@
       register: devtools_record
       failed_when: false
       check_mode: false
+
+    - name: Pick out the node's state and name
+      ansible.builtin.set_fact:
+        tailscale_state: >-
+          {{ (tailscale_status.stdout | default('{}', true) | from_json).BackendState | default('') }}
+        tailscale_name: >-
+          {{ ((tailscale_status.stdout | default('{}', true) | from_json).Self | default({})).DNSName | default('') | split('.') | first }}
+      when: tailscale_status.rc | default(1) == 0
+      no_log: true
 
     - name: Parse what the machine reported
       ansible.builtin.set_fact:
@@ -154,6 +181,12 @@
                  (rdp_listeners.stdout_lines | default([]))
                    | reject('search', '\s' ~ (xrdp_address | regex_escape) ~ ':' ~ xrdp_port ~ '\s')
                    | list | length == 0 }}
+          - name: Tailscale is installed
+            ok: "{{ tailscale_checks.results[0].rc | default(1) == 0 }}"
+          - name: tailscaled is running
+            ok: "{{ (tailscale_checks.results[1].stdout | default('') | trim) == 'active' }}"
+          - name: "the node is connected to a tailnet as {{ tailscale_hostname }}"
+            ok: "{{ (tailscale_state | default('')) == 'Running' and (tailscale_name | default('')) == tailscale_hostname }}"
           - name: "Infinitary {{ infinitary_version }} or newer is installed and answers --version"
             ok: >-
               {{ infinitary_state.rc | default(1) == 0 and

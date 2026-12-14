@@ -3,17 +3,18 @@ import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import path from "path"
-import { requireConfig } from "./config"
+import { optionalConfig, requireConfig } from "./config"
 import { devtoolsGate, withGuest } from "./guest"
 
 /**
  * Sets up the guest over SSH as the admin user: guest agent, the admin account
- * (key and password hash), the desktop, Infinitary and the personal-profile
+ * (key and password hash), Tailscale, the desktop, Infinitary and the personal-profile
  * devtools (skip it with `--devtools=false`). Every task is safe to re-run.
  *
- * The password goes to the playbook through a private file
+ * The password (and the Tailscale auth key, when 1Password has one) goes to the playbook through a private file
  * (`runPlaybook`'s `secretVars`, mode 0600, removed afterwards), never on a
- * command line, and the play hashes it on the guest from stdin. The other
+ * command line. The play hashes the password on the guest from stdin and gives
+ * the key to `tailscale up` from a 0600 file it removes. The other
  * values are not secrets.
  */
 const run = async (
@@ -26,13 +27,23 @@ const run = async (
     "firstmate-vm/password",
   )
 
+  // Only needed while the node is not on the tailnet yet; the play fails with a
+  // message when it has to join and this is empty. A connected node never uses it.
+  const tailscaleAuthKey = await optionalConfig(
+    configurationApi,
+    "firstmate-vm/tailscale-auth-key",
+  )
+
   await withGuest(configurationApi, async (guest) => {
     await runPlaybook(
       path.join(__dirname, "..", "src", "deployment", "deploy.yml"),
       [guest.ip],
       { ...guest.connectionVars, ...devtoolsGate(options) },
       undefined,
-      { admin_password: password },
+      {
+        admin_password: password,
+        ...(tailscaleAuthKey ? { tailscale_auth_key: tailscaleAuthKey } : {}),
+      },
     )
   })
 

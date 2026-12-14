@@ -24,6 +24,7 @@ jest.mock("@ha/logger", () => ({
 
 const PASSWORD = "admin pa$$word"
 const API_PASSWORD = "root-api-password"
+const TAILSCALE_KEY = "tskey-auth-kTestNotReal-abcdef"
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey operator"
 
 const values: Record<string, string> = {
@@ -164,6 +165,7 @@ describe("provision", () => {
     await provision(api)
 
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/password")
+    expect(get).not.toHaveBeenCalledWith("firstmate-vm/tailscale-auth-key")
     const everything = JSON.stringify([
       (runPlaybook as jest.Mock).mock.calls,
       (terraform.applyPlan as jest.Mock).mock.calls,
@@ -307,6 +309,40 @@ describe("deploy", () => {
     expect(secretVars).toEqual({ admin_password: PASSWORD })
     expect(privateKey).toBeUndefined()
     expect(JSON.stringify(vars)).not.toContain(PASSWORD)
+  })
+
+  it("hands the Tailscale auth key over only through the secret file", async () => {
+    await deploy(
+      configurationApi({ "firstmate-vm/tailscale-auth-key": TAILSCALE_KEY })
+        .api,
+    )
+
+    const [, , vars, privateKey, secretVars] = (runPlaybook as jest.Mock).mock
+      .calls[0]
+    expect(secretVars).toEqual({
+      admin_password: PASSWORD,
+      tailscale_auth_key: TAILSCALE_KEY,
+    })
+    expect(privateKey).toBeUndefined()
+    expect(JSON.stringify(vars)).not.toContain(TAILSCALE_KEY)
+  })
+
+  it("deploys without a Tailscale auth key, for a node that is already connected", async () => {
+    await deploy(configurationApi().api)
+
+    const [, , , , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
+    expect(secretVars).toEqual({ admin_password: PASSWORD })
+    expect(secretVars).not.toHaveProperty("tailscale_auth_key")
+  })
+
+  it("treats an empty Tailscale auth key as absent", async () => {
+    await deploy(
+      configurationApi({ "firstmate-vm/tailscale-auth-key": "  \n" }).api,
+    )
+
+    expect((runPlaybook as jest.Mock).mock.calls[0][4]).toEqual({
+      admin_password: PASSWORD,
+    })
   })
 
   it("leaves the devtools gate to the vars file unless asked", async () => {

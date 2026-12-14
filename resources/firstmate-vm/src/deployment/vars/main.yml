@@ -17,9 +17,21 @@ infinitary_deb_path: "/var/tmp/infinitary-{{ infinitary_version }}-linux-amd64.d
 admin_home: "/home/{{ admin_username }}"
 
 # Desktop access. xrdp listens on the loopback address only; reach it with
-# `ssh -L 3389:localhost:3389 <user>@<ip>` and an RDP client on localhost.
+# `ssh -L 3389:localhost:3389 <user>@<ip or tailnet name>` and an RDP client on localhost.
 xrdp_address: 127.0.0.1
 xrdp_port: 3389
+
+# Tailscale, from its own apt repository for Ubuntu 24.04 (noble). The repository and
+# key URLs are the ones tailscale.com's install instructions (and its install.sh) use
+# for noble. The key checksum pins the dearmored key the way the Infinitary package is
+# pinned: if Tailscale ever rotates the key the download fails loudly instead of
+# trusting a new key unseen. Only the join (scripts/deploy.ts hands the auth key over)
+# needs a secret; a node that is already connected needs none.
+tailscale_hostname: firstmate
+tailscale_repo_url: https://pkgs.tailscale.com/stable/ubuntu
+tailscale_key_url: https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg
+tailscale_key_sha256: 3e03dacf222698c60b8e2f990b809ca1b3e104de127767864284e6c228f1fb39
+tailscale_keyring_path: /usr/share/keyrings/tailscale-archive-keyring.gpg
 
 # devtools (https://github.com/andrew-codes/devtools), the personal profile. On by
 # default; `--devtools=false` on `deploy` skips it for one run. The play runs

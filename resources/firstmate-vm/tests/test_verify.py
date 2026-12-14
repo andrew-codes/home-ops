@@ -1,7 +1,7 @@
 """Runs src/deployment/verify.yml on localhost against stand-in system commands.
 
 The stand-ins (`systemctl`, `id`, `passwd`, `visudo`, `sshd`, `ss`, `dpkg-query`,
-`infinitary`, `Xvfb`, `nproc`, `df`) answer from a table, so the tests check the
+`infinitary`, `tailscale`, `Xvfb`, `nproc`, `df`) answer from a table, so the tests check the
 playbook's own logic: which results PASS, which FAIL, that devtools shows as a
 named FAIL until its profile is recorded, and that the play fails when any check fails. Needs
 `ansible-playbook` (skipped without it). Run with `python3 -m unittest discover -s tests`
@@ -36,7 +36,7 @@ sys.stdout.write(answer.get("stdout", ""))
 sys.exit(answer.get("rc", 0))
 """
 
-COMMANDS = ("systemctl", "id", "passwd", "visudo", "sshd", "ss", "dpkg-query", "infinitary", "Xvfb", "nproc", "df")
+COMMANDS = ("systemctl", "id", "passwd", "visudo", "sshd", "ss", "dpkg-query", "infinitary", "Xvfb", "nproc", "df", "tailscale")
 
 HEALTHY = {
     "systemctl is-active qemu-guest-agent": {"stdout": "active\n"},
@@ -48,6 +48,11 @@ HEALTHY = {
     "visudo -cf": {"stdout": "parsed OK\n"},
     "sshd -T": {"stdout": "port 22\npasswordauthentication no\npermitrootlogin without-password\n"},
     "ss -H -ltn": {"stdout": "LISTEN 0 128 127.0.0.1:3389 0.0.0.0:*\n"},
+    "tailscale version": {"stdout": "1.104.7\n"},
+    "systemctl is-active tailscaled": {"stdout": "active\n"},
+    "tailscale status --json": {
+        "stdout": json.dumps({"BackendState": "Running", "Self": {"DNSName": "firstmate.example.ts.net."}})
+    },
     "dpkg-query --show": {"stdout": "0.8.18\n"},
     "infinitary --version": {"stdout": "0.8.18\n"},
     "Xvfb": {"stdout": ""},
@@ -196,6 +201,38 @@ class VerifyTests(unittest.TestCase):
         self.answers["nproc"] = {"stdout": "8\n"}
         failing = self.failing(self.run_play())
         self.assertTrue(any("32 CPUs" in line for line in failing), failing)
+
+    def test_reports_tailscale_not_installed(self):
+        self.answers["tailscale version"] = {"rc": 127}
+        self.answers["tailscale status --json"] = {"rc": 127}
+        failing = self.failing(self.run_play({"devtools_enabled": True}))
+        self.assertTrue(any("Tailscale is installed" in line for line in failing), failing)
+
+    def test_reports_a_stopped_tailscaled(self):
+        self.answers["systemctl is-active tailscaled"] = {"stdout": "inactive\n", "rc": 3}
+        failing = self.failing(self.run_play({"devtools_enabled": True}))
+        self.assertTrue(any("tailscaled is running" in line for line in failing), failing)
+
+    def test_reports_a_node_that_is_not_connected(self):
+        self.answers["tailscale status --json"] = {"stdout": json.dumps({"BackendState": "NeedsLogin"})}
+        failing = self.failing(self.run_play({"devtools_enabled": True}))
+        self.assertTrue(any("connected to a tailnet as firstmate" in line for line in failing), failing)
+
+    def test_reports_a_daemon_that_does_not_answer(self):
+        self.answers["tailscale status --json"] = {"rc": 1}
+        failing = self.failing(self.run_play({"devtools_enabled": True}))
+        self.assertTrue(any("connected to a tailnet as firstmate" in line for line in failing), failing)
+
+    def test_reports_the_wrong_tailnet_name(self):
+        self.answers["tailscale status --json"] = {
+            "stdout": json.dumps({"BackendState": "Running", "Self": {"DNSName": "firstmate-1.example.ts.net."}})
+        }
+        failing = self.failing(self.run_play({"devtools_enabled": True}))
+        self.assertTrue(any("connected to a tailnet as firstmate" in line for line in failing), failing)
+
+    def test_does_not_need_the_tailscale_auth_key(self):
+        result = self.run_play()
+        self.assertNotIn("tailscale_auth_key", result.stdout + result.stderr)
 
     def test_does_not_need_the_admin_password(self):
         result = self.run_play()
