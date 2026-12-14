@@ -70,9 +70,15 @@ class DeployTaskTests(unittest.TestCase):
         self.assertIn("lock_passwd: true", code)
 
     def test_devtools_is_on_by_default(self):
-        text = (APP / "src" / "deployment" / "vars" / "main.yml").read_text()
-        self.assertRegex(text, r"(?m)^devtools_enabled: true$")
-        self.assertRegex(text, r"(?m)^devtools_profile: personal$")
+        out = subprocess.run(
+            [ANSIBLE.replace("ansible-playbook", "ansible"), "localhost", "--connection", "local",
+             "--module-name", "debug", "--args", "msg={{ [devtools_enabled, devtools_profile] }}",
+             "--extra-vars", "@" + str(APP / "src" / "deployment" / "vars" / "main.yml")],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        self.assertRegex(out, r'"msg": \[\s*true,\s*"personal"\s*\]')
 
 
 class ConsistencyTests(unittest.TestCase):
