@@ -1,0 +1,21 @@
+---
+# What the iSCSI portal listens on and what the CSI targets accept, for the
+# chosen truenas_iscsi_path (vars/storage-network.yml). Imported by
+# tasks/iscsi-exposure.yml and storage-verify.yml so both read one answer.
+- name: Check the iSCSI path
+  ansible.builtin.assert:
+    that:
+      - truenas_iscsi_path in ['mgmt', 'both', 'storage']
+    fail_msg: "truenas_iscsi_path is '{{ truenas_iscsi_path }}'; use mgmt, both or storage."
+    quiet: true
+
+- name: Work out the wanted portal addresses and node networks
+  ansible.builtin.set_fact:
+    truenas_iscsi_desired_portal_ips: >-
+      {{ {'mgmt': [truenas_iscsi_portal_ip],
+          'both': [truenas_iscsi_portal_ip, truenas_storage_address],
+          'storage': [truenas_storage_address]}[truenas_iscsi_path] }}
+    truenas_iscsi_desired_networks: >-
+      {{ {'mgmt': truenas_iscsi_allowed_networks,
+          'both': truenas_iscsi_allowed_networks + [truenas_storage_node_address ~ '/32'],
+          'storage': [truenas_storage_node_address ~ '/32']}[truenas_iscsi_path] }}

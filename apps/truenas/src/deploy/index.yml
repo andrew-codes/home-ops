@@ -10,6 +10,7 @@
     - vars/home-assistant-config.yml
     - vars/ups.yml
     - vars/exposure.yml
+    - vars/storage-network.yml
     - ../vars/health-cron.yml
   vars:
     # Where VictoriaMetrics (Graphite) and VictoriaLogs (syslog) are published
@@ -77,6 +78,12 @@
     - name: Limit the isos NFS export to the Proxmox host
       ansible.builtin.import_tasks: tasks/isos-nfs.yml
       tags: [isos-nfs, exposure]
+
+    # Before the iSCSI exposure: the storage address has to exist on the NAS
+    # before the portal can listen on it. Needs no cable.
+    - name: Storage network (address of the second 10G port, VLAN 20)
+      ansible.builtin.import_tasks: tasks/storage-network.yml
+      tags: [storage-network, exposure]
 
     - name: iSCSI exposure (portal address, source address of the CSI targets)
       ansible.builtin.import_tasks: tasks/iscsi-exposure.yml

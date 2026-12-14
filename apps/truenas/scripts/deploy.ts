@@ -4,6 +4,8 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import path from "path"
 
+import { storageVars } from "./storage-vars"
+
 const readOptional = async (
   configurationApi: ConfigurationApi<Configuration>,
   name: "truenas/b2-key-id" | "truenas/b2-key" | "truenas/b2-bucket",
@@ -104,6 +106,10 @@ const run = async (
     // them with TRUENAS_ISCSI_EXPOSURE=apply.
     truenas_iscsi_exposure_apply:
       process.env.TRUENAS_ISCSI_EXPOSURE === "apply",
+    // The second 10G port and the storage path of the iSCSI targets. The path
+    // stays mgmt unless TRUENAS_ISCSI_PATH says otherwise, and the paths that
+    // use the storage address wait for STORAGE_LINKS_CABLED=confirmed.
+    ...storageVars(process.env),
     ...extraVars,
   })
 }

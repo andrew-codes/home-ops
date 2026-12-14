@@ -1,0 +1,108 @@
+---
+# The NAS half of the storage network: gives the second 10G port its address on
+# the storage VLAN (vars/storage-network.yml) and nothing else. No gateway, no
+# DHCP, no route: only 192.168.20.0/29 is reachable through it. The management
+# port (the one that carries truenas/ip) is never touched.
+#
+# Reads interface.query first and writes only on drift, and only when
+# truenas_storage_apply is true (TRUENAS_STORAGE_NETWORK=apply); otherwise it
+# prints what it would change. Needs no cable: an address on a port without link
+# is valid. What puts the address into use for iSCSI waits for the cable, see
+# tasks/iscsi-exposure.yml.
+#
+# interface.update only stages the change. interface.commit applies it with a
+# rollback timer, and interface.checkin keeps it. The play refuses to start when
+# something else already has staged network changes, because the commit would
+# apply those too.
+- name: Read the interfaces and pending network changes
+  ansible.builtin.command: "midclt call {{ item }}"
+  loop:
+    - interface.query
+    - interface.has_pending_changes
+  register: truenas_storage_reads
+  changed_when: false
+  check_mode: false
+
+- name: Find the storage NIC
+  ansible.builtin.set_fact:
+    truenas_storage_interfaces: "{{ truenas_storage_reads.results[0].stdout | from_json }}"
+    truenas_storage_pending: "{{ truenas_storage_reads.results[1].stdout | from_json }}"
+    truenas_storage_wanted_alias:
+      type: INET
+      address: "{{ truenas_storage_address }}"
+      netmask: "{{ truenas_storage_prefix | int }}"
+
+- name: Work out which interface is the storage NIC and which carries the NAS address
+  ansible.builtin.set_fact:
+    truenas_storage_nic_found: "{{ truenas_storage_interfaces | selectattr('name', 'equalto', truenas_storage_nic) | list }}"
+    truenas_storage_mgmt_nics: >-
+      {% set names = [] %}{% for nic in truenas_storage_interfaces %}{% for alias in nic.state.aliases | default([]) %}{% if alias.address == truenas_iscsi_portal_ip %}{% set _ = names.append(nic.name) %}{% endif %}{% endfor %}{% endfor %}{{ names }}
+
+- name: Refuse to touch a NIC that is not the free storage port
+  ansible.builtin.assert:
+    that:
+      - truenas_storage_nic_found | length == 1
+      - truenas_storage_nic not in truenas_storage_mgmt_nics
+      - not (truenas_storage_nic_found[0].ipv4_dhcp | default(false))
+      - >-
+        truenas_storage_nic_found[0].aliases | default([])
+        | rejectattr('address', 'equalto', truenas_storage_address) | list | length == 0
+    fail_msg: >-
+      '{{ truenas_storage_nic }}' is not a free storage port: it is missing
+      ({{ truenas_storage_interfaces | map(attribute='name') | join(', ') }} exist), or it carries the NAS
+      address {{ truenas_iscsi_portal_ip }}, or it uses DHCP, or it already holds another address
+      ({{ (truenas_storage_nic_found | first | default({})).aliases | default([]) | map(attribute='address') | join(', ') }}).
+      Nothing changed. Check truenas_storage_nic in vars/storage-network.yml.
+    quiet: true
+
+- name: Find what differs on the storage NIC
+  ansible.builtin.set_fact:
+    truenas_storage_nic_id: "{{ truenas_storage_nic_found[0].id }}"
+    truenas_storage_needs_address: >-
+      {{ (truenas_storage_nic_found[0].aliases | default([]) | selectattr('address', 'equalto', truenas_storage_address)
+          | selectattr('netmask', 'equalto', truenas_storage_prefix | int) | list | length) == 0 }}
+    truenas_storage_link_state: "{{ (truenas_storage_nic_found[0].state | default({})).link_state | default('unknown') }}"
+
+- name: Refuse to apply while other network changes are staged
+  ansible.builtin.fail:
+    msg: >-
+      The NAS has network changes that someone staged and has not committed or rolled back.
+      Committing the storage address would apply them too. Nothing changed. Look at them in the web
+      interface under Network first.
+  when:
+    - truenas_storage_apply | bool
+    - truenas_storage_needs_address | bool
+    - truenas_storage_pending | bool
+
+- name: Stage the storage address on the NIC
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - interface.update
+      - "{{ truenas_storage_nic_id }}"
+      - "{{ {'ipv4_dhcp': false, 'aliases': [truenas_storage_wanted_alias]} | to_json }}"
+  when:
+    - truenas_storage_apply | bool
+    - truenas_storage_needs_address | bool
+  register: truenas_storage_staged
+
+- name: Apply the staged change with a rollback timer
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - interface.commit
+      - '{"rollback": true, "checkin_timeout": 60}'
+  when: truenas_storage_staged is changed
+
+- name: Keep the change
+  ansible.builtin.command: midclt call interface.checkin
+  when: truenas_storage_staged is changed
+
+- name: Report the storage network
+  ansible.builtin.debug:
+    msg:
+      - "{{ truenas_storage_nic }}: {{ 'needs' if truenas_storage_needs_address | bool else 'has' }} {{ truenas_storage_address }}/{{ truenas_storage_prefix }}{{ ' (set now)' if truenas_storage_staged is changed else '' }}"
+      - "link {{ truenas_storage_link_state }}{{ '' if truenas_storage_link_state == 'LINK_STATE_UP' else ' (expected until the cable is in)' }}"
+      - "{{ 'HELD: set TRUENAS_STORAGE_NETWORK=apply to set it.' if (truenas_storage_needs_address | bool) and not (truenas_storage_apply | bool) else 'Nothing held.' }}"

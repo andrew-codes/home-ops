@@ -1,0 +1,17 @@
+---
+# Read-only PASS/FAIL check of the NAS half of the storage network, run by
+# `nx run truenas:storage-verify` with the same login and path variables as the
+# deploy. Changes nothing. See tasks/storage-verify.yml.
+- name: Verify the NAS storage network
+  hosts: all
+  become: no
+  gather_facts: no
+  connection: ssh
+  vars_files:
+    - vars/exposure.yml
+    - vars/storage-network.yml
+
+  tasks:
+    - name: Verify the storage network
+      ansible.builtin.import_tasks: tasks/storage-verify.yml
+      tags: [storage-network]

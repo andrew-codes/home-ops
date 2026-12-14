@@ -1,0 +1,89 @@
+---
+# Read-only PASS/FAIL checks of the NAS half of the storage network. Changes
+# nothing. The link check needs the cable and is expected to FAIL until the
+# captain has plugged the NIC in. The result depends on truenas_iscsi_path:
+# on `storage` no session may come from the old node address and all of them
+# from the storage address; on `mgmt` none may come from the storage address.
+- name: Read the interfaces, portals, targets and sessions
+  ansible.builtin.command: "midclt call {{ item }}"
+  loop:
+    - interface.query
+    - iscsi.portal.query
+    - iscsi.target.query
+    - iscsi.global.sessions
+  register: truenas_verify_reads
+  changed_when: false
+  check_mode: false
+
+- name: Work out what the iSCSI path should be
+  ansible.builtin.import_tasks: iscsi-desired.yml
+
+- name: Collect what the NAS reports
+  ansible.builtin.set_fact:
+    truenas_verify_nics: "{{ (truenas_verify_reads.results[0].stdout | from_json) | selectattr('name', 'equalto', truenas_storage_nic) | list }}"
+    truenas_verify_portals: "{{ truenas_verify_reads.results[1].stdout | from_json }}"
+    truenas_verify_targets: >-
+      {{ (truenas_verify_reads.results[2].stdout | from_json)
+         | selectattr('name', 'match', '^' ~ truenas_iscsi_target_prefix) | list }}
+    truenas_verify_sessions: "{{ truenas_verify_reads.results[3].stdout | from_json }}"
+
+- name: Sort the sessions by the address they log in from
+  ansible.builtin.set_fact:
+    truenas_verify_old_node: "{{ truenas_iscsi_allowed_networks | map('regex_replace', '/32$', '') | list }}"
+    truenas_verify_sessions_old: >-
+      {{ truenas_verify_sessions | selectattr('initiator_addr', 'defined')
+         | selectattr('initiator_addr', 'in', truenas_iscsi_allowed_networks | map('regex_replace', '/32$', '') | list) | list }}
+    truenas_verify_sessions_storage: >-
+      {{ truenas_verify_sessions | selectattr('initiator_addr', 'defined')
+         | selectattr('initiator_addr', 'equalto', truenas_storage_node_address) | list }}
+    truenas_verify_sessions_unknown: "{{ truenas_verify_sessions | rejectattr('initiator_addr', 'defined') | list }}"
+
+- name: Collect the results
+  ansible.builtin.set_fact:
+    truenas_verify_results:
+      - name: "{{ truenas_storage_nic }} exists"
+        ok: "{{ truenas_verify_nics | length == 1 }}"
+      - name: "{{ truenas_storage_nic }} has {{ truenas_storage_address }}/{{ truenas_storage_prefix }} and no other address"
+        ok: >-
+          {{ truenas_verify_nics | length == 1
+             and (truenas_verify_nics[0].aliases | default([]) | map(attribute='address') | list) == [truenas_storage_address] }}
+      - name: "{{ truenas_storage_nic }} link is up (needs the cable; link is {{ ((truenas_verify_nics | first | default({})).state | default({})).link_state | default('unknown') }}, {{ ((truenas_verify_nics | first | default({})).state | default({})).active_media_subtype | default('speed unknown') }})"
+        ok: "{{ truenas_verify_nics | length == 1 and truenas_verify_nics[0].state.link_state | default('') == 'LINK_STATE_UP' }}"
+      - name: "every portal listens on exactly {{ truenas_iscsi_desired_portal_ips | join(', ') }}"
+        ok: >-
+          {{ truenas_verify_portals | length > 0
+             and (truenas_verify_portals | map(attribute='listen') | map('map', attribute='ip') | map('sort') | map('list') | unique | list)
+                 == [truenas_iscsi_desired_portal_ips | sort | list] }}
+      - name: "{{ truenas_verify_targets | length }} CSI target(s) accept exactly {{ truenas_iscsi_desired_networks | join(', ') }}"
+        ok: >-
+          {{ truenas_verify_targets | rejectattr('auth_networks', 'equalto', truenas_iscsi_desired_networks) | list | length == 0 }}
+      - name: "no session comes from {{ truenas_storage_node_address }} while the path is mgmt"
+        ok: "{{ truenas_iscsi_path != 'mgmt' or truenas_verify_sessions_storage | length == 0 }}"
+      - name: "no session comes from the old node address while the path is storage ({{ truenas_verify_sessions_old | length }} do)"
+        ok: "{{ truenas_iscsi_path != 'storage' or truenas_verify_sessions_old | length == 0 }}"
+      - name: "every session comes from {{ truenas_storage_node_address }} while the path is storage ({{ truenas_verify_sessions_storage | length }} of {{ truenas_verify_sessions | length }} do)"
+        ok: >-
+          {{ truenas_iscsi_path != 'storage'
+             or (truenas_verify_sessions_storage | length == truenas_verify_sessions | length) }}
+
+- name: Report each check
+  ansible.builtin.debug:
+    msg: "{{ 'PASS' if item.ok | bool else 'FAIL' }} - {{ item.name }}"
+  loop: "{{ truenas_verify_results }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Say when the sessions do not report an address
+  ansible.builtin.debug:
+    msg: >-
+      INFO - {{ truenas_verify_sessions_unknown | length }} session(s) do not report their address
+      (iscsi.global.sessions has no initiator_addr), so they are counted in neither group. Check
+      `iscsiadm -m session -P1` on the node.
+  when: truenas_verify_sessions_unknown | length > 0
+
+- name: Fail when a check failed
+  ansible.builtin.fail:
+    msg: >-
+      {{ truenas_verify_results | rejectattr('ok') | list | length }} of {{ truenas_verify_results | length }}
+      storage network checks failed.
+  when: truenas_verify_results | rejectattr('ok') | list | length > 0

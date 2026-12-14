@@ -1,9 +1,11 @@
 ---
 # Reduces who can reach the iSCSI targets without changing any login:
-#   - the portal listens on the NAS address instead of 0.0.0.0;
-#   - every CSI target accepts logins from the Kubernetes node address only
-#     (iscsi.target auth_networks), in addition to the initiator IQN allow-list
-#     the driver sets.
+#   - the portal listens on the addresses of truenas_iscsi_path instead of
+#     0.0.0.0 (the NAS address, and during the cutover also the storage
+#     address, see vars/storage-network.yml);
+#   - every CSI target accepts logins from the Kubernetes node addresses of that
+#     path only (iscsi.target auth_networks), in addition to the initiator IQN
+#     allow-list the driver sets.
 # It does not add authentication: the targets stay without CHAP, because the
 # truenas-csi driver cannot take its CHAP secret from a Secret (see README).
 #
@@ -11,66 +13,124 @@
 # they are only applied when truenas_iscsi_exposure_apply is true. Otherwise the
 # play prints what it would change. Targets go first (the node address is the
 # one the sessions already use), the portal last.
-- name: Read the iSCSI portals, targets and interfaces
+#
+# The `both` and `storage` paths put the storage address into use, so they wait
+# for the cable (truenas_links_cabled) and a NIC with link up. Without that they
+# are reported as PAUSED and, when applying, refused before anything is written.
+# The `storage` path also refuses while a session still comes from the old node
+# address, because removing the old address from the portal would cut it.
+- name: Read the iSCSI portals, targets, interfaces and sessions
   ansible.builtin.command: "midclt call {{ item }}"
   loop:
     - iscsi.portal.query
     - iscsi.target.query
     - interface.query
+    - iscsi.global.sessions
   register: truenas_iscsi_reads
   changed_when: false
   check_mode: false
+
+- name: Work out what the iSCSI path should be
+  ansible.builtin.import_tasks: iscsi-desired.yml
 
 - name: Work out the iSCSI exposure
   ansible.builtin.set_fact:
     truenas_iscsi_portals: "{{ truenas_iscsi_reads.results[0].stdout | from_json }}"
     truenas_iscsi_targets: "{{ truenas_iscsi_reads.results[1].stdout | from_json }}"
+    truenas_iscsi_sessions: "{{ truenas_iscsi_reads.results[3].stdout | from_json }}"
     truenas_iscsi_addresses: >-
       {{ (truenas_iscsi_reads.results[2].stdout | from_json)
          | map(attribute='state.aliases') | flatten
          | selectattr('type', 'equalto', 'INET') | map(attribute='address') | list }}
+    truenas_iscsi_storage_link_up: >-
+      {{ (truenas_iscsi_reads.results[2].stdout | from_json)
+         | selectattr('name', 'defined') | selectattr('name', 'equalto', truenas_storage_nic)
+         | map(attribute='state.link_state') | select('equalto', 'LINK_STATE_UP') | list | length > 0 }}
 
 - name: Refuse to bind the portal to an address the NAS does not have
   ansible.builtin.assert:
     that:
-      - truenas_iscsi_portal_ip in truenas_iscsi_addresses
-      - truenas_iscsi_allowed_networks | select('match', '^[0-9.]+/32$') | list | length == truenas_iscsi_allowed_networks | length
+      - truenas_iscsi_desired_portal_ips | difference(truenas_iscsi_addresses) | length == 0
+      - truenas_iscsi_desired_networks | select('match', '^[0-9.]+/32$') | list | length == truenas_iscsi_desired_networks | length
     fail_msg: >-
-      The portal address '{{ truenas_iscsi_portal_ip }}' is not an IPv4 address of
+      The portal address '{{ truenas_iscsi_desired_portal_ips | join(', ') }}' is not an IPv4 address of
       the NAS ({{ truenas_iscsi_addresses | join(', ') }}), or the node address
-      '{{ truenas_iscsi_allowed_networks | join(', ') }}' is not an IPv4 /32. Nothing changed.
+      '{{ truenas_iscsi_desired_networks | join(', ') }}' is not an IPv4 /32. Nothing changed.
+      The storage address exists once `TRUENAS_STORAGE_NETWORK=apply` has been run.
 
 - name: Find what differs
   ansible.builtin.set_fact:
     truenas_iscsi_targets_open: >-
       {{ truenas_iscsi_targets
          | selectattr('name', 'match', '^' ~ truenas_iscsi_target_prefix)
-         | rejectattr('auth_networks', 'equalto', truenas_iscsi_allowed_networks) | list }}
+         | rejectattr('auth_networks', 'equalto', truenas_iscsi_desired_networks) | list }}
     truenas_iscsi_portals_open: >-
-      {{ truenas_iscsi_portals
-         | rejectattr('listen', 'equalto', [{'ip': truenas_iscsi_portal_ip, 'port': 3260}]) | list }}
+      {% set differing = [] %}{% for portal in truenas_iscsi_portals %}{% if (portal.listen | map(attribute='ip') | sort | list) != (truenas_iscsi_desired_portal_ips | sort | list) %}{% set _ = differing.append(portal) %}{% endif %}{% endfor %}{{ differing }}
+    truenas_iscsi_listen_wanted: >-
+      {% set listen = [] %}{% for ip in truenas_iscsi_desired_portal_ips %}{% set _ = listen.append({'ip': ip}) %}{% endfor %}{{ listen }}
+    truenas_iscsi_old_sessions: >-
+      {{ truenas_iscsi_sessions | selectattr('initiator_addr', 'defined')
+         | selectattr('initiator_addr', 'in', truenas_iscsi_allowed_networks | map('regex_replace', '/32$', '') | list) | list }}
+    truenas_iscsi_sessions_unknown: >-
+      {{ truenas_iscsi_sessions | rejectattr('initiator_addr', 'defined') | list }}
 
-- name: Limit the CSI targets to the Kubernetes node address
+- name: The storage path is waiting for the cable
+  ansible.builtin.debug:
+    msg: >-
+      PAUSED: path '{{ truenas_iscsi_path }}' puts {{ truenas_storage_address }} into use, and
+      {{ 'STORAGE_LINKS_CABLED is not confirmed' if not (truenas_links_cabled | bool)
+         else truenas_storage_nic ~ ' has no link' }}.
+      Plug the cables in, set STORAGE_LINKS_CABLED=confirmed, and check the link with
+      `nx run truenas:storage-verify`.
+  when:
+    - truenas_iscsi_path != 'mgmt'
+    - not (truenas_links_cabled | bool) or not (truenas_iscsi_storage_link_up | bool)
+
+- name: Refuse to apply the storage path without the cable
+  ansible.builtin.fail:
+    msg: >-
+      Refused: path '{{ truenas_iscsi_path }}' needs STORAGE_LINKS_CABLED=confirmed and a link on
+      {{ truenas_storage_nic }} (confirmed: {{ truenas_links_cabled | bool }}, link up:
+      {{ truenas_iscsi_storage_link_up | bool }}). Nothing was changed.
+  when:
+    - truenas_iscsi_exposure_apply | bool
+    - truenas_iscsi_path != 'mgmt'
+    - not (truenas_links_cabled | bool) or not (truenas_iscsi_storage_link_up | bool)
+
+- name: Refuse to drop the old path while a session still uses it
+  ansible.builtin.fail:
+    msg: >-
+      Refused: {{ truenas_iscsi_old_sessions | length }} session(s) still log in from the old node
+      address ({{ truenas_iscsi_allowed_networks | join(', ') }}){{ '' if truenas_iscsi_sessions_unknown | length == 0
+      else ' and ' ~ (truenas_iscsi_sessions_unknown | length) ~ ' session(s) do not report their address, so the NAS cannot tell. Check `iscsiadm -m session -P1` on the node and set TRUENAS_OLD_PATH_CHECKED=yes if none uses the old portal' }}.
+      Recycle those workloads first (infrastructure/base/truenas-csi/migration/portal-cutover.sh).
+      Nothing was changed.
+  when:
+    - truenas_iscsi_exposure_apply | bool
+    - truenas_iscsi_path == 'storage'
+    - truenas_iscsi_old_sessions | length > 0 or (truenas_iscsi_sessions_unknown | length > 0 and not (truenas_iscsi_sessions_checked | bool))
+
+- name: Limit the CSI targets to the Kubernetes node addresses
   ansible.builtin.command:
     argv:
       - midclt
       - call
       - iscsi.target.update
       - "{{ item.id | string }}"
-      - "{{ {'auth_networks': truenas_iscsi_allowed_networks} | to_json }}"
+      - "{{ {'auth_networks': truenas_iscsi_desired_networks} | to_json }}"
   loop: "{{ truenas_iscsi_targets_open }}"
   loop_control:
     label: "{{ item.name }}"
   when: truenas_iscsi_exposure_apply | bool
 
-- name: Bind the portal to the NAS address
+- name: Bind the portal to the NAS addresses
   ansible.builtin.command:
     argv:
       - midclt
       - call
       - iscsi.portal.update
       - "{{ item.id | string }}"
-      - "{{ {'listen': [{'ip': truenas_iscsi_portal_ip}]} | to_json }}"
+      - "{{ {'listen': truenas_iscsi_listen_wanted} | to_json }}"
   loop: "{{ truenas_iscsi_portals_open }}"
   loop_control:
     label: "portal {{ item.id }} {{ item.listen | map(attribute='ip') | join(',') }}"
@@ -79,6 +139,6 @@
 - name: Report the iSCSI exposure
   ansible.builtin.debug:
     msg:
-      - "{{ truenas_iscsi_targets_open | length }} CSI target(s) not limited to {{ truenas_iscsi_allowed_networks | join(', ') }}{{ ' (limited now)' if truenas_iscsi_exposure_apply | bool else '' }}"
-      - "{{ truenas_iscsi_portals_open | length }} portal(s) not bound to {{ truenas_iscsi_portal_ip }}{{ ' (bound now)' if truenas_iscsi_exposure_apply | bool else '' }}"
+      - "{{ truenas_iscsi_targets_open | length }} CSI target(s) not limited to {{ truenas_iscsi_desired_networks | join(', ') }}{{ ' (limited now)' if truenas_iscsi_exposure_apply | bool else '' }}"
+      - "{{ truenas_iscsi_portals_open | length }} portal(s) not bound to {{ truenas_iscsi_desired_portal_ips | join(', ') }}{{ ' (bound now)' if truenas_iscsi_exposure_apply | bool else '' }}"
       - "{{ 'HELD: set TRUENAS_ISCSI_EXPOSURE=apply to change them, after the captain agrees.' if (truenas_iscsi_targets_open | length + truenas_iscsi_portals_open | length > 0) and not (truenas_iscsi_exposure_apply | bool) else 'Nothing held.' }}"
