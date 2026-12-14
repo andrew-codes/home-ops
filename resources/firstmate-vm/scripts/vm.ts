@@ -37,10 +37,10 @@ const cores = 32
 const cpuUnits = 50
 
 /**
- * Maximum memory, MiB (52 GiB). What fits once k8s-main is 24 GiB and windows-dev
+ * Maximum memory, MiB (48 GiB). What fits once k8s-main is 24 GiB and windows-dev
  * is 32 GiB (see the README's memory budget); 64 GiB does not fit.
  */
-const memoryMiB = 53248
+const memoryMiB = 49152
 
 /** Balloon floor, MiB (24 GiB): what the VM is squeezed to under host pressure. */
 const balloonMiB = 24576

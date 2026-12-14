@@ -83,7 +83,7 @@ class ConsistencyTests(unittest.TestCase):
         self.assertIn(f"memory_mib: {memory}", prepare)
         self.assertIn(f"balloon_mib: {balloon}", prepare)
         self.assertIn(f"disk_gib: {disk}", prepare)
-        self.assertEqual((memory, balloon), ("53248", "24576"))
+        self.assertEqual((memory, balloon), ("49152", "24576"))
 
     def test_verify_expects_the_size_terraform_creates(self):
         vars_text = (APP / "src" / "deployment" / "vars" / "main.yml").read_text()
@@ -96,7 +96,7 @@ class ConsistencyTests(unittest.TestCase):
         self.assertIn(f"vm_name: {vm_constant('vmName')}", prepare)
 
     def test_the_balloon_floor_and_ceiling_are_what_the_captain_decided(self):
-        self.assertEqual(int(vm_constant("memoryMiB")), 52 * 1024)
+        self.assertEqual(int(vm_constant("memoryMiB")), 48 * 1024)
         self.assertEqual(int(vm_constant("balloonMiB")), 24 * 1024)
         self.assertEqual(vm_constant("cores"), "32")
 

@@ -1,7 +1,7 @@
 # firstmate-vm
 
 The `firstmate` development VM on `pve-next`: Ubuntu 24.04 LTS with an XFCE desktop, 32 vCPUs
-(CPU type `host`), up to 52 GiB of memory (ballooned down to 24 GiB under host pressure) and a
+(CPU type `host`), up to 48 GiB of memory (ballooned down to 24 GiB under host pressure) and a
 500 GiB thin disk. It runs [Infinitary](https://getinfinitary.com/) and is where the day-to-day
 development happens, so it carries the QEMU guest agent, an admin account from 1Password and, once
 devtools can do it on Linux, the personal-profile devtools.
@@ -55,7 +55,7 @@ defines the VM, Ansible sets up the guest.
 | VM id, name       | `30100`, `firstmate`                                             | Outside the `1<ip>` (k8s-main) and `2<ip>` (containers) ranges, and next to windows-dev (`30000`).                               |
 | Clone             | the Ubuntu 24.04 template (`proxmox/vm-template-id`), full clone | The template is only read. It is built by `resources/k8s`.                                                                       |
 | CPU               | `host`, 1 socket x 32 cores, `units` 50                          | Every logical CPU on `pve-next`. Under contention k8s-main and windows-dev get twice firstmate's share; idle, it can use all 32. |
-| Memory            | 53248 MiB (52 GiB) maximum, 24576 MiB (24 GiB) balloon floor     | See [Memory budget](#memory-budget).                                                                                             |
+| Memory            | 49152 MiB (48 GiB) maximum, 24576 MiB (24 GiB) balloon floor     | See [Memory budget](#memory-budget).                                                                                             |
 | Machine, firmware | `q35`, OVMF with a 4m EFI disk                                   | As asked. See [Not verified](#not-verified) for cloning a SeaBIOS template.                                                      |
 | System disk       | 500 GiB on `local-lvm`, `scsi0`, virtio-scsi, discard, thin      | Only used blocks count. `pve-prepare.yml` stops when the pool has less than 150 GiB free.                                        |
 | Network           | virtio on `vmbr0`, static address from cloud-init                | As k8s-main: `firstmate-vm/ip`, gateway `unifi/ip`.                                                                              |
@@ -75,9 +75,9 @@ by GPU passthrough, the host takes about 6.3 GiB, the two containers about 5 GiB
 | Containers (pihole1, tailscale) | 5         |
 | windows-dev (after its resize)  | 32        |
 | k8s-main (after its resize)     | 24        |
-| firstmate maximum               | 52        |
-| **Total**                       | **119.3** |
-| Slack against 123.5             | about 4   |
+| firstmate maximum               | 48        |
+| **Total**                       | **115.3** |
+| Slack against 123.5             | about 8   |
 
 `pve-prepare.yml` is stricter on purpose: it adds the **configured maximum** of every running guest
 (not the 6.3 GiB the host really takes), this VM's maximum and an 8 GiB reserve, and stops when the
