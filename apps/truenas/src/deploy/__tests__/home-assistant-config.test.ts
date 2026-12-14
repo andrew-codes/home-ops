@@ -596,10 +596,10 @@ describe("home-assistant-config tasks", () => {
       const stopped = runPlay({
         firstmateUser: "firstmate",
         acl: [...DEFAULT_ACL, ace("USER", 1000, "FULL_CONTROL")],
-        failPathWritesAfter: 3,
+        failPathWritesAfter: TREE_PATHS.length - 1,
       })
       expect(stopped.status).not.toBe(0)
-      expect(aclWrites(stopped.calls).slice(1)).toHaveLength(4)
+      expect(aclWrites(stopped.calls).slice(1)).toHaveLength(TREE_PATHS.length)
       expect(stopped.output).toContain("the NAS refused")
 
       const next = runPlay(
@@ -614,7 +614,10 @@ describe("home-assistant-config tasks", () => {
       const left = aclWrites(next.calls).map(
         (c) => body(c).path.split("/tree/")[1],
       )
-      expect(left).toHaveLength(TREE_PATHS.length - 3)
+      // only the sample file is left: it is written last, so a covered sample
+      // means every other path was written
+      expect(left).toHaveLength(1)
+      expect(TREE_FILES).toContain(left[0])
       const third = runPlay(
         {
           firstmateUser: "firstmate",
