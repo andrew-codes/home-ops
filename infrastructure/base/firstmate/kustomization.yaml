@@ -1,0 +1,7 @@
+resources:
+  - service-account.yaml
+  - token-secret.yaml
+  - read-bindings.yaml
+  - read-extra.yaml
+  - write-roles.yaml
+  - admission-policy.yaml

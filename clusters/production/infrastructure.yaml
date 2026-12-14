@@ -211,6 +211,31 @@ spec:
   prune: true
   wait: true
 ---
+# The cluster identity of the first mate on firstmate-vm: reads everything but
+# Secrets and has a few writes held to one field each by an admission policy.
+# It binds the roles of firstmate-readonly and needs the velero namespace and
+# the Schedule CRD, so it waits for both.
+#
+# See infrastructure/base/firstmate/README.md.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: firstmate
+  namespace: default
+spec:
+  interval: 1h
+  retryInterval: 1m
+  timeout: 5m
+  dependsOn:
+    - name: firstmate-readonly
+    - name: velero
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./infrastructure/production/firstmate
+  prune: true
+  wait: true
+---
 # The external snapshot controller and the VolumeSnapshot CRDs, which the
 # truenas-csi driver needs for VolumeSnapshots.
 #
