@@ -120,7 +120,7 @@ describe("provision", () => {
       snippet_storage: "local",
       snippet_name: "firstmate-user.yaml",
       disk_storage: "local-lvm",
-      memory_mib: 53248,
+      memory_mib: 49152,
       balloon_mib: 24576,
       disk_gib: 500,
       host_reserve_mib: 8192,
@@ -130,7 +130,7 @@ describe("provision", () => {
     })
   })
 
-  it("defines one VM with 32 cores, a 52 GiB ceiling and a 24 GiB balloon floor", async () => {
+  it("defines one VM with 32 cores, a 48 GiB ceiling and a 24 GiB balloon floor", async () => {
     await provision(configurationApi().api)
 
     const [vars, cwd] = (terraform.applyPlan as jest.Mock).mock.calls[0]
@@ -149,7 +149,7 @@ describe("provision", () => {
       sshKey: KEY,
       cores: 32,
       cpuUnits: 50,
-      memoryMiB: 53248,
+      memoryMiB: 49152,
       balloonMiB: 24576,
       diskGiB: 500,
       diskStorage: "local-lvm",

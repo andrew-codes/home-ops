@@ -32,7 +32,7 @@
     snippet_storage: local
     snippet_name: "{{ vm_name }}-user.yaml"
     disk_storage: local-lvm
-    memory_mib: 53248
+    memory_mib: 49152
     balloon_mib: 24576
     disk_gib: 500
     host_reserve_mib: 8192

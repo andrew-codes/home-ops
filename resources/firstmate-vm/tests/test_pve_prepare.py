@@ -167,7 +167,7 @@ class PvePrepareTests(unittest.TestCase):
         self.assertFalse(self.snippet().exists())
 
     def test_the_budget_is_read_live_so_a_smaller_windows_dev_makes_room(self):
-        # k8s-main 24 GiB, windows-dev still 48 GiB: 24+48+4+1+52+8 = 137 GiB, too much.
+        # k8s-main 24 GiB, windows-dev still 48 GiB: 24+48+4+1+48+8 = 133 GiB, too much.
         self.guests([guest(120144, "k8s-main", 24576), guest(30000, "windows-dev", 49152)] + RESIZED[2:4])
         self.assertNotEqual(self.run_play().returncode, 0)
         # Once windows-dev is 32 GiB the same host fits (see RESIZED).
@@ -181,8 +181,8 @@ class PvePrepareTests(unittest.TestCase):
         self.assertNotIn("pihole2", result.stdout.split("Running guests:")[1].split("=")[0])
 
     def test_a_rerun_with_the_vm_already_there_does_not_count_it_twice(self):
-        self.answer("qm config 30100", "name: firstmate\nmemory: 53248\n")
-        self.guests(RESIZED + [guest(30100, "firstmate", 53248)])
+        self.answer("qm config 30100", "name: firstmate\nmemory: 49152\n")
+        self.guests(RESIZED + [guest(30100, "firstmate", 49152)])
         result = self.run_play()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
