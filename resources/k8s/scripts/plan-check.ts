@@ -1,9 +1,30 @@
 import type { TerraformPlan } from "@ha/terraform"
+import fs from "node:fs"
+import path from "node:path"
+import { parse } from "yaml"
+
+const storageVars = parse(
+  fs.readFileSync(
+    path.join(
+      __dirname,
+      "..",
+      "src",
+      "deployment",
+      "vars",
+      "storage-network.yml",
+    ),
+    "utf8",
+  ),
+) as { storage_nic_mac: string }
 
 /** The VM resource in provision.tf. */
 const VM_ADDRESS = "proxmox_vm_qemu.k8s-main-node"
-/** The storage NIC in provision.tf: its Terraform network id, bridge and fixed MAC. */
-const STORAGE_NIC = { id: 1, bridge: "vmbr1", macaddr: "02:00:00:20:00:02" }
+/** The storage NIC in provision.tf: its Terraform network id and bridge, and the MAC from vars/storage-network.yml. */
+const STORAGE_NIC = {
+  id: 1,
+  bridge: "vmbr1",
+  macaddr: storageVars.storage_nic_mac.toLowerCase(),
+}
 
 type Nic = {
   id?: unknown

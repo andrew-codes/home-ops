@@ -12,7 +12,7 @@ the deploy paths.
 | Guest ID        | `1` + the address digits (`120144`). The old container is CT `20144`; guest IDs are unique, so the container stays as the rollback                                                                       |
 | Size            | 16 cores (host CPU type), 64 GiB RAM, 320 GiB disk on `local-lvm`: the old container's limits. Starts at boot, order 3                                                                                   |
 | Boot            | Clone of the Ubuntu 24.04 cloud-image template `proxmox/vm-template-id`, cloud-init user-data from the `local` snippet storage                                                                           |
-| Storage network | A second NIC on `vmbr1` (fixed MAC `02:00:00:20:00:02`) at `192.168.20.2/29`, no gateway; see [Storage network](#storage-network)                                                                        |
+| Storage network | A second NIC on `vmbr1` (fixed MAC `storage_nic_mac` in [`vars/storage-network.yml`](src/deployment/vars/storage-network.yml)) at `192.168.20.2/29`, no gateway; see [Storage network](#storage-network)                                                                        |
 | iSCSI           | `open-iscsi` (`iscsid`) with a fixed initiator name, and `multipath-tools` (`multipathd`, `find_multipaths yes`), `iscsi_tcp` and `dm_multipath` loaded at boot; see [iSCSI initiator](#iscsi-initiator) |
 
 ## How it is provisioned
