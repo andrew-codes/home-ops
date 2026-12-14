@@ -12,7 +12,7 @@ the deploy paths.
 | Guest ID        | `1` + the address digits (`120144`). The old container is CT `20144`; guest IDs are unique, so the container stays as the rollback                                                                       |
 | Size            | 16 cores (host CPU type), 64 GiB RAM, 320 GiB disk on `local-lvm`: the old container's limits. Starts at boot, order 3                                                                                   |
 | Boot            | Clone of the Ubuntu 24.04 cloud-image template `proxmox/vm-template-id`, cloud-init user-data from the `local` snippet storage                                                                           |
-| Storage network | A second NIC on `vmbr1` (fixed MAC `storage_nic_mac` in [`vars/storage-network.yml`](src/deployment/vars/storage-network.yml)) at `192.168.20.2/29`, no gateway; see [Storage network](#storage-network)                                                                        |
+| Storage network | A second NIC on `vmbr1` (fixed MAC `storage_nic_mac` in [`vars/storage-network.yml`](src/deployment/vars/storage-network.yml)) at `192.168.20.2/29`, no gateway; see [Storage network](#storage-network) |
 | iSCSI           | `open-iscsi` (`iscsid`) with a fixed initiator name, and `multipath-tools` (`multipathd`, `find_multipaths yes`), `iscsi_tcp` and `dm_multipath` loaded at boot; see [iSCSI initiator](#iscsi-initiator) |
 
 ## How it is provisioned
@@ -78,7 +78,6 @@ The node reaches the NAS for iSCSI over its own network: VLAN 20, `192.168.20.0/
 Unconfirmed: that the telmate provider adds a NIC to a running VM in place (hot-plug) and shows no other diff, so that `vm-plan` passes; if it asks for a reboot or shows other changes, `vm-plan` refuses and says what. That the cloud image renders netplan with `systemd-networkd`, which `networkctl reload` assumes. None of this has run against the real VM.
 
 **Rollback.** Remove the `network` block with `id = 1` from `provision.tf` and run `vm-plan`: it will refuse (a removed NIC), so remove the NIC on pve-next with `qm set 120144 --delete net1` and delete `/etc/netplan/60-storage.yaml` on the node, then `networkctl reload`.
-
 
 ## Migrating from the LXC container (CT 20144) - done
 
