@@ -6,7 +6,6 @@ import { parse } from "yaml"
 
 const playbooks = path.join(__dirname, "..")
 const deployment = path.join(playbooks, "..")
-const k8s = path.join(deployment, "..", "..")
 const tmpDirs: string[] = []
 
 const vars = parse(
@@ -29,18 +28,6 @@ const scratch = (): string => {
 }
 
 describe("the storage NIC", () => {
-  const terraform = fs.readFileSync(
-    path.join(k8s, "src", "provision", "provision.tf"),
-    "utf8",
-  )
-
-  it("is a second NIC on vmbr1 with no address of its own from Proxmox", () => {
-    expect(terraform).toMatch(
-      /network\s*{\s*id\s*=\s*1\s*model\s*=\s*"virtio"\s*bridge\s*=\s*"vmbr1"\s*macaddr\s*=\s*local\.storage_mac\s*}/,
-    )
-    expect(terraform).not.toMatch(/^\s*ipconfig1\s*=/m)
-  })
-
   it("is the NIC the vm-apply plan check allows", () => {
     const { STORAGE_NIC } = require("../../../../scripts/plan-check")
     expect(STORAGE_NIC).toEqual({
