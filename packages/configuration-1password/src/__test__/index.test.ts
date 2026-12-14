@@ -105,3 +105,21 @@ describe("createOnePasswordConfigurationApi", () => {
     await expect(api.set("k8s/ip", "value")).rejects.toThrow("Not implemented")
   })
 })
+
+describe("the firstmate VM's items", () => {
+  test("are readable names that map to the firstmate-vm item and its four fields.", async () => {
+    const { onePasswordConfiguration, toOnePasswordReference } = await import(
+      ".."
+    )
+    const names = ["ip", "username", "password", "public"].map(
+      (field) => `firstmate-vm/${field}`,
+    )
+
+    for (const name of names) {
+      expect(onePasswordConfiguration.getNames()).toContain(name)
+      expect(toOnePasswordReference(name, "home-ops")).toEqual(
+        `op://home-ops/${name}`,
+      )
+    }
+  })
+})

@@ -1,0 +1,26 @@
+#cloud-config
+# Managed by Ansible (resources/firstmate-vm, src/provision/pve-prepare.yml). Proxmox
+# uses this file instead of the user-data it would generate from ciuser/sshkeys.
+# It holds no secret: the admin user is created with its public key and
+# passwordless sudo and a locked password; `nx run firstmate-vm:deploy` sets the
+# password hash later, over SSH.
+hostname: {{ vm_name }}
+manage_etc_hosts: true
+ssh_pwauth: false
+disable_root: true
+users:
+  - name: {{ admin_username }}
+    gecos: firstmate admin
+    groups: [sudo]
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    ssh_authorized_keys:
+{% for key in ssh_public_keys %}
+      - {{ key }}
+{% endfor %}
+package_update: true
+packages:
+  - qemu-guest-agent
+runcmd:
+  - systemctl enable --now qemu-guest-agent

@@ -1,0 +1,246 @@
+"""Runs src/provision/pve-prepare.yml with ansible-playbook against stand-in Proxmox commands.
+
+`qm`, `pvesh` and `pvesm` are stand-ins on PATH that record every call and answer from a
+table. The playbook runs on localhost, so the tests check what it decides (a re-run is
+fine, the VM must fit, nothing else may be touched), which commands it issues (reads
+only, apart from enabling snippets), that a second run changes nothing, and that no
+password and no template change can happen. Needs `ansible-playbook` (skipped
+without it). Run with `python3 -m unittest discover -s tests` from resources/firstmate-vm.
+"""
+
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+APP = pathlib.Path(__file__).resolve().parent.parent
+PLAYBOOK = APP / "src" / "provision" / "pve-prepare.yml"
+ANSIBLE = shutil.which("ansible-playbook")
+
+STUB = f"""#!{sys.executable}
+import json, os, sys
+argv = sys.argv[1:]
+name = os.path.basename(sys.argv[0])
+with open(os.environ["STUB_CALLS"], "a") as log:
+    log.write(json.dumps([name] + argv) + "\\n")
+answers = json.load(open(os.environ["STUB_ANSWERS"]))
+for length in range(len(argv), -1, -1):
+    answer = answers.get(" ".join([name] + argv[:length]))
+    if answer is not None:
+        break
+answer = answer or {{}}
+sys.stdout.write(answer.get("stdout", ""))
+sys.stderr.write(answer.get("stderr", ""))
+sys.exit(answer.get("rc", 0))
+"""
+
+GIB = 1024**3
+MIB = 1024**2
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOperatorKeyForTests operator"
+TEMPLATE = "qm config 9000"
+
+
+def guest(vmid, name, mib, status="running", kind="qemu"):
+    return {"vmid": vmid, "name": name, "maxmem": mib * MIB, "status": status, "type": kind}
+
+
+# pve-next after k8s-main (24 GiB) and windows-dev (32 GiB) are resized.
+RESIZED = [
+    guest(120144, "k8s-main", 24576),
+    guest(30000, "windows-dev", 32768),
+    guest(20130, "pihole1", 4096, kind="lxc"),
+    guest(20170, "tailscale", 1024, kind="lxc"),
+    guest(20131, "pihole2", 4096, "stopped", "lxc"),
+    guest(20144, "k8s-main", 65536, "stopped", "lxc"),
+]
+HOST_MIB = 126456  # 123.5 GiB, what pve-next reports
+
+
+@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+class PvePrepareTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = pathlib.Path(self.dir.name)
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        for command in ("qm", "pvesh", "pvesm"):
+            stub = bin_dir / command
+            stub.write_text(STUB)
+            stub.chmod(0o755)
+        self.calls_file = self.root / "calls.jsonl"
+        self.storage = self.root / "vz"
+        self.storage.mkdir()
+        self.env = dict(
+            os.environ,
+            PATH=f"{bin_dir}:{os.environ['PATH']}",
+            STUB_CALLS=str(self.calls_file),
+            STUB_ANSWERS=str(self.root / "answers.json"),
+            ANSIBLE_LOCAL_TEMP=str(self.root / "tmp"),
+            ANSIBLE_HOME=str(self.root / "home"),
+            ANSIBLE_NOCOLOR="1",
+            ANSIBLE_LOCALHOST_WARNING="False",
+            ANSIBLE_INVENTORY_UNPARSED_WARNING="False",
+        )
+        self.answers = {}
+        self.host(HOST_MIB)
+        self.guests(RESIZED)
+        self.pool(avail_gib=900)
+        self.template(True)
+        self.answer("qm config 30100", rc=2, stderr="Configuration file does not exist")
+        self.answer(
+            "pvesh get /storage/local",
+            json.dumps({"storage": "local", "type": "dir", "path": str(self.storage), "content": "iso,vztmpl,backup,snippets"}),
+        )
+
+    def answer(self, command, stdout="", rc=0, stderr=""):
+        self.answers[command] = {"stdout": stdout, "rc": rc, "stderr": stderr}
+
+    def host(self, mib):
+        self.answer("pvesh get /nodes/pve-next/status", json.dumps({"memory": {"total": mib * MIB}}))
+
+    def guests(self, listing):
+        self.answer("pvesh get /cluster/resources", json.dumps(listing))
+
+    def pool(self, avail_gib):
+        self.answer(
+            "pvesh get /nodes/pve-next/storage/local-lvm/status",
+            json.dumps({"total": 1700 * GIB, "avail": avail_gib * GIB}),
+        )
+
+    def template(self, ok):
+        self.answer(TEMPLATE, "name: ubuntu-2404-cloud\ntemplate: 1\n" if ok else "name: something\n")
+
+    def calls(self):
+        if not self.calls_file.exists():
+            return []
+        return [json.loads(line) for line in self.calls_file.read_text().splitlines()]
+
+    def run_play(self, variables=None):
+        extra = self.root / "vars.json"
+        extra.write_text(
+            json.dumps(
+                {
+                    "ansible_python_interpreter": sys.executable,
+                    "ansible_connection": "local",
+                    "ansible_become": False,
+                    "snippet_owner": pwd_user(),
+                    "snippet_group": str(os.getgid()),
+                    "template_id": "9000",
+                    "admin_username": "dev",
+                    "ssh_public_keys": [KEY],
+                    **(variables or {}),
+                }
+            )
+        )
+        (self.root / "answers.json").write_text(json.dumps(self.answers))
+        return subprocess.run(
+            [ANSIBLE, "--inventory", "localhost,", "--extra-vars", f"@{extra}", str(PLAYBOOK)],
+            env=self.env,
+            capture_output=True,
+            text=True,
+        )
+
+    def snippet(self):
+        return self.storage / "snippets" / "firstmate-user.yaml"
+
+    def test_prepares_when_the_vm_fits_after_the_resizes(self):
+        result = self.run_play()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        text = self.snippet().read_text()
+        self.assertIn("hostname: firstmate", text)
+        self.assertIn("name: dev", text)
+        self.assertIn(KEY, text)
+        self.assertIn("lock_passwd: true", text)
+        self.assertIn("NOPASSWD:ALL", text)
+        self.assertNotIn("passwd:", text.replace("lock_passwd", ""))
+
+    def test_stops_while_k8s_main_still_has_64_gib(self):
+        self.guests([guest(120144, "k8s-main", 65536)] + RESIZED[1:4])
+        result = self.run_play()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Not enough host memory", result.stdout + result.stderr)
+        self.assertFalse(self.snippet().exists())
+
+    def test_the_budget_is_read_live_so_a_smaller_windows_dev_makes_room(self):
+        # k8s-main 24 GiB, windows-dev still 48 GiB: 24+48+4+1+52+8 = 137 GiB, too much.
+        self.guests([guest(120144, "k8s-main", 24576), guest(30000, "windows-dev", 49152)] + RESIZED[2:4])
+        self.assertNotEqual(self.run_play().returncode, 0)
+        # Once windows-dev is 32 GiB the same host fits (see RESIZED).
+        self.guests(RESIZED)
+        self.assertEqual(self.run_play().returncode, 0)
+
+    def test_stopped_guests_do_not_count(self):
+        self.guests(RESIZED)
+        result = self.run_play()
+        self.assertIn("pihole1", result.stdout)
+        self.assertNotIn("pihole2", result.stdout.split("Running guests:")[1].split("=")[0])
+
+    def test_a_rerun_with_the_vm_already_there_does_not_count_it_twice(self):
+        self.answer("qm config 30100", "name: firstmate\nmemory: 53248\n")
+        self.guests(RESIZED + [guest(30100, "firstmate", 53248)])
+        result = self.run_play()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_refuses_a_guest_id_that_belongs_to_something_else(self):
+        self.answer("qm config 30100", "name: other-vm\n")
+        result = self.run_play()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("is not named firstmate", result.stdout + result.stderr)
+        self.assertFalse(self.snippet().exists())
+
+    def test_refuses_a_missing_template_and_never_builds_one(self):
+        self.answer(TEMPLATE, rc=2, stderr="does not exist")
+        result = self.run_play()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("missing or is not a template", result.stdout + result.stderr)
+        self.assertEqual([c for c in self.calls() if c[:2] in (["qm", "create"], ["qm", "template"])], [])
+
+    def test_refuses_a_guest_that_is_not_a_template(self):
+        self.template(False)
+        self.assertNotEqual(self.run_play().returncode, 0)
+
+    def test_stops_when_the_thin_pool_is_nearly_full(self):
+        self.pool(avail_gib=100)
+        result = self.run_play()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("has 100 GiB free", result.stdout + result.stderr)
+
+    def test_a_second_run_changes_nothing(self):
+        self.assertEqual(self.run_play().returncode, 0)
+        second = self.run_play()
+        self.assertEqual(second.returncode, 0)
+        recap = [line for line in second.stdout.splitlines() if "changed=" in line][0]
+        self.assertIn("changed=0", recap)
+
+    def test_it_only_reads_proxmox(self):
+        self.assertEqual(self.run_play().returncode, 0)
+        allowed = {
+            ("qm", "config"),
+            ("pvesh", "get"),
+        }
+        for call in self.calls():
+            self.assertIn(tuple(call[:2]), allowed, call)
+
+    def test_enables_snippets_only_when_missing(self):
+        self.answer(
+            "pvesh get /storage/local",
+            json.dumps({"storage": "local", "type": "dir", "path": str(self.storage), "content": "iso,vztmpl,backup"}),
+        )
+        self.assertEqual(self.run_play().returncode, 0)
+        enabled = [c for c in self.calls() if c[:2] == ["pvesm", "set"]]
+        self.assertEqual(enabled, [["pvesm", "set", "local", "--content", "iso,vztmpl,backup,snippets"]])
+
+
+def pwd_user():
+    import pwd
+
+    return pwd.getpwuid(os.getuid()).pw_name
+
+
+if __name__ == "__main__":
+    unittest.main()

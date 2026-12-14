@@ -1,0 +1,49 @@
+---
+# Settings of the firstmate guest that are not secrets and do not change per run.
+# Connection settings and the admin account come from scripts/guest.ts.
+
+timezone: America/New_York
+
+# Infinitary, the stable channel's Ubuntu package (infinitary-labs/infinitary-apps
+# releases). The version and the checksum are pinned together; the checksum is the
+# one the release publishes in infinitary-<version>-linux-amd64.deb.sha256. After the
+# first install Infinitary updates itself, so deploy never downgrades it.
+infinitary_version: "0.8.18"
+infinitary_deb_sha256: 93189fc4cbda3e65a76cc8b585542e2c179472516ef18fd1f5c410731a0a8c3a
+infinitary_deb_url: "https://github.com/infinitary-labs/infinitary-apps/releases/download/v{{ infinitary_version }}/infinitary-{{ infinitary_version }}-linux-amd64.deb"
+infinitary_deb_path: "/var/tmp/infinitary-{{ infinitary_version }}-linux-amd64.deb"
+
+# The admin user's home. The account itself comes from 1Password (firstmate-vm/username).
+admin_home: "/home/{{ admin_username }}"
+
+# Desktop access. xrdp listens on the loopback address only; reach it with
+# `ssh -L 3389:localhost:3389 <user>@<ip>` and an RDP client on localhost.
+xrdp_address: 127.0.0.1
+xrdp_port: 3389
+
+# devtools (https://github.com/andrew-codes/devtools), the personal profile. The
+# gate is OFF until devtools can apply a profile on Linux: its setup.sh, flake and
+# home.nix are macOS (nix-darwin) and Windows only today, and a separate devtools PR
+# adds the Linux path. Turn it on with `--devtools=true` on `deploy` and `verify`,
+# or by changing this default once that PR is merged. The contract this play relies
+# on is `./setup.sh --profile personal` working on Linux and being idempotent, and
+# the profile being recorded in ~/.config/devtools/profile.
+devtools_enabled: false
+devtools_url: https://github.com/andrew-codes/devtools.git
+devtools_profile: personal
+devtools_repos_dir: "{{ admin_home }}/developer/repos"
+devtools_dir: "{{ devtools_repos_dir }}/devtools"
+devtools_log: "{{ admin_home }}/.firstmate-vm/devtools-setup.log"
+# Seconds the devtools setup may run (Nix, Volta, Go builds).
+devtools_timeout: 5400
+# Commands devtools must have put on the PATH for the check to pass.
+devtools_tools:
+  [rg, fd, fzf, jq, nvim, gh, lazygit, kubectl, terraform, go, volta, starship]
+# Nix, installed with Determinate's installer, pinned to a tag. It manages the Nix daemon.
+nix_installer_url: https://install.determinate.systems/nix/tag/v3.25.0
+nix_profile_script: /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
+nix_binary: /nix/var/nix/profiles/default/bin/nix
+
+# What `verify` expects of the VM Terraform created (kept equal to scripts/vm.ts by a test).
+expected_cores: 32
+expected_disk_gib: 500

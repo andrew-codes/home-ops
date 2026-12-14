@@ -191,6 +191,15 @@ const secretNames = [
   "windows-dev/password",
   "windows-dev/product-key",
   "windows-dev/public",
+  // The firstmate VM (resources/firstmate-vm). The address is the static IPv4 the
+  // VM is given by cloud-init. The account is the admin user cloud-init creates
+  // (key only) and deploy then sets the password hash on. `public` is the
+  // operator's SSH public key, never the private field. The password never
+  // reaches Terraform, the cloud-init snippet or a command line.
+  "firstmate-vm/ip",
+  "firstmate-vm/username",
+  "firstmate-vm/password",
+  "firstmate-vm/public",
   "nut/monitor-username",
   "nut/monitor-password",
   "grafana-admin/admin-password",

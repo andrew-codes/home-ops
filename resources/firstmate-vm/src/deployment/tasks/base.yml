@@ -1,0 +1,40 @@
+---
+- name: Require Ubuntu 24.04 on x86_64
+  ansible.builtin.assert:
+    that:
+      - ansible_distribution == 'Ubuntu'
+      - ansible_distribution_version == '24.04'
+      - ansible_architecture == 'x86_64'
+    fail_msg: This play is written for Ubuntu 24.04 (Noble) on x86_64.
+    quiet: true
+
+- name: Install the base packages
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+    name:
+      - build-essential
+      - ca-certificates
+      - curl
+      - git
+      - gnome-keyring
+      - jq
+      - libfuse2t64
+      - libsecret-1-0
+      - openssl
+      - pkexec
+      - polkitd
+      - python3
+      - unzip
+      - xvfb
+      - xz-utils
+
+- name: Read the time zone
+  ansible.builtin.command: timedatectl show --property=Timezone --value
+  register: current_timezone
+  changed_when: false
+  check_mode: false
+
+- name: Set the time zone
+  ansible.builtin.command: timedatectl set-timezone {{ timezone }}
+  when: current_timezone.stdout | trim != timezone

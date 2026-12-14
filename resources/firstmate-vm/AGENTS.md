@@ -1,0 +1,24 @@
+This project defines the `firstmate` development VM on `pve-next` (Ubuntu 24.04, XFCE, Infinitary) and its guest setup. Read [README.md](README.md) before changing anything here.
+
+# Never Run `provision`, `deploy` Or `verify` From An Agent Session
+
+`nx run firstmate-vm:provision` writes a snippet to `pve-next`, runs `terraform apply` against it and creates a 500 GiB (thin) VM. `deploy` installs packages as root on a machine that holds the captain's day-to-day work, and `verify` logs in to it. The captain runs all three, and `nx run firstmate-vm:plan` is the only target that reads Proxmox without changing it. Validate with `nx run firstmate-vm:lint` and `nx run firstmate-vm:test`, which make no host contact. If `nx` hangs in a worktree, run the commands those targets wrap (`yarn jest`, `python3 -m unittest discover -s tests`, `ansible-playbook --syntax-check`, `terraform fmt -check`).
+
+# The Admin Password Stays Out Of Terraform, The Snippet And Command Lines
+
+Only `scripts/deploy.ts` reads `firstmate-vm/password`. It reaches the guest through `runPlaybook`'s `secretVars` file, is hashed on the guest from stdin, and only the hash is stored. Keep `no_log: true` on every task that touches it, keep it out of `scripts/settings.ts`, out of Terraform variables and out of `templates/cloud-init-user.yaml.j2` (that snippet is world-readable on `pve-next`). `scripts/__tests__/scripts.test.ts` and `tests/test_deploy.py` fail if any of that changes.
+
+# The Memory Budget Is Checked Against The Live Host
+
+`src/provision/pve-prepare.yml` adds up the configured maximum of every running guest and refuses to go on when this VM does not fit. Do not raise `memoryMiB` in `scripts/vm.ts` without redoing the sums in the README, and change `pve-prepare.yml`'s defaults and the test that compares them in the same commit. Do not touch k8s-main, windows-dev or their Terraform state from this project.
+
+# devtools Is Gated Off Until It Supports Linux
+
+`devtools_enabled` in `src/deployment/vars/main.yml` stays `false` until devtools can apply the personal profile on Linux, and `verify` reports it as a named `FAIL` until then. Turn it on there, not by editing the tasks.
+
+# Maintaining this file
+
+Keep this file for knowledge useful to almost every future agent session in this project.
+Do not repeat what the codebase already shows; point to the authoritative file or command instead.
+Prefer rewriting or pruning existing entries over appending new ones.
+When updating this file, preserve this bar for all agents and keep entries concise.

@@ -1,0 +1,114 @@
+"""Checks of src/deployment/deploy.yml and the settings the project keeps in several places.
+
+`--list-tasks` reads the playbook without running anything, so these check the order the
+tasks depend on and that the admin password never reaches a task that could print it.
+The consistency tests keep vm.ts, the playbooks' defaults and the Terraform file from
+drifting apart. Skipped without `ansible-playbook`. Run with
+`python3 -m unittest discover -s tests` from resources/firstmate-vm.
+"""
+
+import pathlib
+import re
+import shutil
+import subprocess
+import unittest
+
+APP = pathlib.Path(__file__).resolve().parent.parent
+PLAYBOOK = APP / "src" / "deployment" / "deploy.yml"
+ANSIBLE = shutil.which("ansible-playbook")
+VM_TS = (APP / "scripts" / "vm.ts").read_text()
+
+
+def vm_constant(name):
+    match = re.search(rf"const {name} = ([^\n]+)", VM_TS)
+    assert match, name
+    return match.group(1).strip().strip('"')
+
+
+@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+class DeployTaskTests(unittest.TestCase):
+    def names(self):
+        out = subprocess.run(
+            [ANSIBLE, "--list-tasks", "--inventory", "localhost,", str(PLAYBOOK)],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        return [line.split("TAGS:")[0].strip() for line in out.splitlines() if "TAGS:" in line]
+
+    def test_tasks_run_in_dependency_order(self):
+        names = self.names()
+        wanted = [
+            "Install the base packages",
+            "Install the QEMU guest agent",
+            "Make sure the admin user exists",
+            "Set the admin password hash",
+            "Install the desktop and xrdp",
+            "Make xrdp listen on the loopback address only",
+            "Enable LightDM and xrdp",
+            "Download the Infinitary package",
+            "Install the Infinitary package",
+            "Say that devtools is not applied",
+        ]
+        positions = [names.index(next(n for n in names if n.endswith(w))) for w in wanted]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_the_password_is_hashed_before_it_is_set_and_never_logged(self):
+        text = (APP / "src" / "deployment" / "tasks" / "admin-user.yml").read_text()
+        for name in ("Hash the admin password on the guest, from stdin", "Set the admin password hash", "Require the admin password"):
+            block = text.split(name, 1)[1].split("\n- name:", 1)[0]
+            self.assertIn("no_log: true", block, name)
+        self.assertNotIn("echo", text)
+        self.assertIn("-stdin", text)
+
+    def test_the_password_never_appears_in_the_cloud_init_snippet(self):
+        template = (APP / "src" / "provision" / "templates" / "cloud-init-user.yaml.j2").read_text()
+        code = "\n".join(line for line in template.splitlines() if not line.lstrip().startswith("#"))
+        self.assertNotIn("password", code.replace("lock_passwd", ""))
+        self.assertNotIn("passwd:", code.replace("lock_passwd:", ""))
+        self.assertIn("lock_passwd: true", code)
+
+    def test_devtools_is_off_by_default_until_devtools_supports_linux(self):
+        text = (APP / "src" / "deployment" / "vars" / "main.yml").read_text()
+        self.assertRegex(text, r"(?m)^devtools_enabled: false$")
+        self.assertRegex(text, r"(?m)^devtools_profile: personal$")
+
+
+class ConsistencyTests(unittest.TestCase):
+    def test_the_vm_size_is_the_same_in_every_place(self):
+        memory = vm_constant("memoryMiB")
+        balloon = vm_constant("balloonMiB")
+        disk = vm_constant("diskGiB")
+        prepare = (APP / "src" / "provision" / "pve-prepare.yml").read_text()
+        self.assertIn(f"memory_mib: {memory}", prepare)
+        self.assertIn(f"balloon_mib: {balloon}", prepare)
+        self.assertIn(f"disk_gib: {disk}", prepare)
+        self.assertEqual((memory, balloon), ("53248", "24576"))
+
+    def test_verify_expects_the_size_terraform_creates(self):
+        vars_text = (APP / "src" / "deployment" / "vars" / "main.yml").read_text()
+        self.assertIn(f"expected_cores: {vm_constant('cores')}", vars_text)
+        self.assertIn(f"expected_disk_gib: {vm_constant('diskGiB')}", vars_text)
+
+    def test_the_vm_id_and_name_are_the_ones_the_playbooks_default_to(self):
+        prepare = (APP / "src" / "provision" / "pve-prepare.yml").read_text()
+        self.assertIn(f'vm_id: "{vm_constant("vmId")}"', prepare)
+        self.assertIn(f"vm_name: {vm_constant('vmName')}", prepare)
+
+    def test_the_balloon_floor_and_ceiling_are_what_the_captain_decided(self):
+        self.assertEqual(int(vm_constant("memoryMiB")), 52 * 1024)
+        self.assertEqual(int(vm_constant("balloonMiB")), 24 * 1024)
+        self.assertEqual(vm_constant("cores"), "32")
+
+    def test_terraform_never_declares_a_password_variable_for_the_admin(self):
+        text = (APP / "src" / "provision" / "provision.tf").read_text()
+        self.assertNotIn("cipassword", text)
+        self.assertNotRegex(text, r'variable "admin[A-Za-z]*Password"')
+
+    def test_terraform_keeps_the_vm_from_being_destroyed(self):
+        text = (APP / "src" / "provision" / "provision.tf").read_text()
+        self.assertIn("prevent_destroy = true", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,42 @@
+---
+# The stable Ubuntu package, installed only when absent or older than the pinned
+# version. After that Infinitary updates itself, so a newer installed version is
+# left alone. The package brings git, xvfb, polkit and python3 as dependencies and
+# loads its own AppArmor profile for Ubuntu's user-namespace restriction.
+- name: Read the installed Infinitary version
+  ansible.builtin.command: dpkg-query --show --showformat=${Version} infinitary
+  register: infinitary_installed
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: Work out whether Infinitary needs installing
+  ansible.builtin.command: dpkg --compare-versions {{ infinitary_installed.stdout }} lt {{ infinitary_version }}
+  register: infinitary_older
+  when: infinitary_installed.rc == 0
+  failed_when: infinitary_older.rc not in [0, 1]
+  changed_when: false
+  check_mode: false
+
+- name: Remember the answer
+  ansible.builtin.set_fact:
+    infinitary_install: "{{ infinitary_installed.rc != 0 or (infinitary_older.rc | default(1)) == 0 }}"
+
+- name: Download the Infinitary package
+  ansible.builtin.get_url:
+    url: "{{ infinitary_deb_url }}"
+    dest: "{{ infinitary_deb_path }}"
+    checksum: "sha256:{{ infinitary_deb_sha256 }}"
+    mode: "0644"
+  when: infinitary_install | bool
+
+- name: Install the Infinitary package
+  ansible.builtin.apt:
+    deb: "{{ infinitary_deb_path }}"
+    state: present
+  when: infinitary_install | bool
+
+- name: Remove the downloaded package
+  ansible.builtin.file:
+    path: "{{ infinitary_deb_path }}"
+    state: absent

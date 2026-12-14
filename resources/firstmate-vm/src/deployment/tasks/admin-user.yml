@@ -1,0 +1,69 @@
+---
+# cloud-init created the admin user with its public key and passwordless sudo;
+# these tasks make that true on a VM that was created some other way, and set the
+# password. The password arrives in the variable admin_password from a private
+# file (scripts/deploy.ts), never on a command line. It is hashed on the guest
+# with `openssl passwd -6` from stdin and only the hash is stored. The salt is
+# fixed per VM, so the hash is the same on every run (idempotent) and a changed
+# password in 1Password changes the hash.
+- name: Require the admin password and a one-line value
+  ansible.builtin.assert:
+    that:
+      - admin_password is defined
+      - admin_password | length > 0
+      - '"\n" not in admin_password'
+      - '"\r" not in admin_password'
+    fail_msg: firstmate-vm/password is empty or has more than one line.
+    quiet: true
+  no_log: true
+
+- name: Make sure the admin user exists
+  ansible.builtin.user:
+    name: "{{ admin_username }}"
+    groups: sudo
+    append: true
+    shell: /bin/bash
+    create_home: true
+    state: present
+
+- name: Make sure the operator's key is authorised
+  ansible.builtin.lineinfile:
+    path: "{{ admin_home }}/.ssh/authorized_keys"
+    line: "{{ admin_ssh_public_key }}"
+    create: true
+    owner: "{{ admin_username }}"
+    group: "{{ admin_username }}"
+    mode: "0600"
+
+- name: Make sure the .ssh directory is private
+  ansible.builtin.file:
+    path: "{{ admin_home }}/.ssh"
+    state: directory
+    owner: "{{ admin_username }}"
+    group: "{{ admin_username }}"
+    mode: "0700"
+
+- name: Give the admin user passwordless sudo
+  ansible.builtin.copy:
+    content: "{{ admin_username }} ALL=(ALL) NOPASSWD:ALL\n"
+    dest: /etc/sudoers.d/90-firstmate-admin
+    owner: root
+    group: root
+    mode: "0440"
+    validate: /usr/sbin/visudo -cf %s
+
+- name: Hash the admin password on the guest, from stdin
+  ansible.builtin.command: openssl passwd -6 -salt {{ (vm_name ~ '-admin') | hash('sha256') | truncate(16, True, '') }} -stdin
+  args:
+    stdin: "{{ admin_password }}"
+  register: admin_password_hash
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Set the admin password hash
+  ansible.builtin.user:
+    name: "{{ admin_username }}"
+    password: "{{ admin_password_hash.stdout }}"
+    update_password: always
+  no_log: true
