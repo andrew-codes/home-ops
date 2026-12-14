@@ -2,7 +2,7 @@
 
 The official iXsystems driver ([`truenas/truenas-csi`](https://github.com/truenas/truenas-csi), `csi.truenas.io`) gives the cluster block volumes on TrueNAS over iSCSI. Each PVC becomes its own ZFS volume (zvol) under `fast/k8s`, with an iSCSI target, an initiator allow-list and a daily snapshot task. The driver creates all of it through the TrueNAS API.
 
-This change only installs the driver. It does not move a volume and does not remove anything. The `nfs-provisioner` Kustomization, the `nfs` StorageClass and every PVC and workload stay as they are, and they still use the Synology share `k8s-data-production` on `10.5.113.53`. The NFS provisioner stays after the migration as well, just in case. Moving each volume is a separate change.
+Every PVC of the deployed workloads has moved off the Synology: the block volumes are on `truenas-iscsi`, and `home-assistant-config` is a static NFS volume on a fixed TrueNAS dataset (see [Moving a volume](#moving-a-volume)). The `nfs-provisioner` Kustomization and the `nfs` StorageClass stay as the rollback path, and only the `alexa` PVCs, which are not deployed, still name the `nfs` class. Removing the provisioner is a separate decommission change that has not been made.
 
 ## What this installs
 
@@ -25,11 +25,9 @@ The StorageClass `truenas-iscsi` has these settings:
 
 The VolumeSnapshotClass uses deletion policy `Retain`, so a ZFS snapshot outlives its `VolumeSnapshot` object. Snapshots and clones are supported on iSCSI volumes. A snapshot of a mounted volume is crash-consistent, not application-consistent.
 
-## Merge is gated
+## Turn-on conditions
 
-The Flux Kustomizations `snapshot-controller` and `truenas-csi` in [`clusters/production/infrastructure.yaml`](../../../clusters/production/infrastructure.yaml) are no longer suspended. Once this change merges, Flux installs both. Nothing depends on them, and no live volume is touched.
-
-Do not merge until all of this is true:
+The Flux Kustomizations `snapshot-controller` and `truenas-csi` in [`clusters/production/infrastructure.yaml`](../../../clusters/production/infrastructure.yaml) are on, and every moved volume depends on them. They shipped suspended. To rebuild the driver on a new cluster, or to turn it back on after suspending it, all of this must be true first:
 
 1. The TrueNAS side and the node prerequisites below are done, and the API key is in 1Password.
 2. The sealed Secret is committed.
@@ -49,7 +47,7 @@ The playbook in [`apps/truenas`](../../../apps/truenas/README.md#kubernetes-volu
 
 ### NFS volumes (`truenas-nfs`)
 
-For the `truenas-nfs` class (protocol `nfs`, `datasetPath: nfs`, one dataset and share per PVC under `fast/nfs`) the playbook does all of this: the NFS service with NFSv4 on and start at boot, the datasets `fast/nfs` and `tank/replicas/fast-nfs`, and the recursive replication of `fast/nfs` to `tank/replicas/fast-nfs` (same schema, schedule and retention as `fast/k8s`). The driver creates a per-volume snapshot task from the class `snapshot.*` parameters (`schedule`, `retention`, `retentionUnit`, `naming`, `recursive`) when `snapshot.schedule` is set, and removes it with the volume (confirmed in the driver source for iSCSI and NFS). The `truenas-nfs` class, added by a separate change, must set them like `truenas-iscsi` does. A volume whose class lacks `snapshot.schedule` is neither snapshotted nor replicated. The driver creates each volume's share, limited to the node by the class. The Home Assistant config is a fixed dataset, `fast/nfs/home-assistant-config`, with an NFS share for the node and an SMB share for the captain's TrueNAS user, also from the playbook; see the [apps/truenas README](../../../apps/truenas/README.md#kubernetes-volumes).
+For the `truenas-nfs` class (protocol `nfs`, `datasetPath: nfs`, one dataset and share per PVC under `fast/nfs`) the playbook does all of this: the NFS service with NFSv4 on and start at boot, the datasets `fast/nfs` and `tank/replicas/fast-nfs`, and the recursive replication of `fast/nfs` to `tank/replicas/fast-nfs` (same schema, schedule and retention as `fast/k8s`). The driver creates a per-volume snapshot task from the class `snapshot.*` parameters (`schedule`, `retention`, `retentionUnit`, `naming`, `recursive`) when `snapshot.schedule` is set, and removes it with the volume (confirmed in the driver source for iSCSI and NFS). The `truenas-nfs` class sets them like `truenas-iscsi` does. A volume whose class lacks `snapshot.schedule` is neither snapshotted nor replicated. The driver creates each volume's share, limited to the node by the class. The Home Assistant config is a fixed dataset, `fast/nfs/home-assistant-config`, with an NFS share for the node and an SMB share for the captain's TrueNAS user, also from the playbook; see the [apps/truenas README](../../../apps/truenas/README.md#kubernetes-volumes).
 
 What stays manual:
 
@@ -142,7 +140,7 @@ Do this, in order, before the first volume of this class:
 
 1. TrueNAS side: run the TrueNAS playbook (`OP_VAULT=<vault> nx run truenas:deploy`, see [`apps/truenas`](../../../apps/truenas/README.md)). It enables the NFS service with NFSv4, creates the parent dataset `fast/nfs` and the replica target, and the replication task `fast/nfs` to `tank/replicas/fast-nfs`. It needs nothing from this change.
 2. Check that the node reaches TrueNAS on TCP 2049 (the router between them is not managed by the play).
-3. Merge this change, so Flux adds the class, and wait for the `truenas-csi` Kustomization to be Ready.
+3. Flux adds the class from `main`. Wait for the `truenas-csi` Kustomization to be Ready.
 4. Run the canary, with the TrueNAS check:
 
    ```sh
@@ -153,7 +151,7 @@ Do this, in order, before the first volume of this class:
 
 ## Backup caveat
 
-The replication task copies the zvols to `tank/replicas/fast-k8s` as ZFS volumes. That is a local backup on a second pool. The existing Backblaze cloud sync task for `tank/replicas` uploads files, and a zvol has no files in it, so the cloud sync does not upload these copies. Offsite backup of the block volumes goes through Velero with CSI snapshots to Backblaze B2, and the Home Assistant database through a nightly `pg_dump` to the offsite-synced NFS share. See [`../velero`](../velero/README.md). The migration change turns Velero on once the in-scope volumes are on `truenas-iscsi`.
+The replication task copies the zvols to `tank/replicas/fast-k8s` as ZFS volumes. That is a local backup on a second pool. The existing Backblaze cloud sync task for `tank/replicas` uploads files, and a zvol has no files in it, so the cloud sync does not upload these copies. Offsite backup of the block volumes goes through Velero with CSI snapshots to Backblaze B2, and the Home Assistant database through a nightly `pg_dump` to the offsite-synced NFS share. See [`../velero`](../velero/README.md). Velero is on, and every in-scope volume is on `truenas-iscsi`.
 
 ## TLS
 
@@ -182,7 +180,7 @@ kubectl -n truenas-csi rollout restart daemonset/truenas-csi-node
 
 ## First run
 
-Prove the whole path with a canary before any real volume moves:
+Prove the whole path with a canary after a change to the driver, the node or TrueNAS:
 
 1. In a scratch namespace, create a PVC on `truenas-iscsi` and a pod that writes a file as a non-root user with an `fsGroup`.
 2. On TrueNAS, check that the zvol `fast/k8s/pvc-<uid>` exists with the right size, and that its target allows only the node IQN.
@@ -195,7 +193,7 @@ The controller and node pods crash-loop while TrueNAS is unreachable, and they r
 
 ### Outage test
 
-Run this once with a canary PVC, before any real volume moves. It proves the [replacement timeout](#a-truenas-reboot-is-not-a-pause). A pod writes a timestamp every 3 seconds, the iSCSI service on TrueNAS stops for 3 minutes (longer than the 120-second default, so the test fails on a node that was not changed) and starts again, and the script reports whether the writes resumed, the volume stayed read-write and the pod was not restarted. Captain-run only. Every iSCSI volume goes down with the service for 3 minutes, and so does anything else on TrueNAS that uses iSCSI. On the node, `nx run resource-k8s:iscsi/verify` must pass first.
+Run this with a canary PVC after a change to the node or the iSCSI settings. It proves the [replacement timeout](#a-truenas-reboot-is-not-a-pause). A pod writes a timestamp every 3 seconds, the iSCSI service on TrueNAS stops for 3 minutes (longer than the 120-second default, so the test fails on a node that was not changed) and starts again, and the script reports whether the writes resumed, the volume stayed read-write and the pod was not restarted. Captain-run only. Every iSCSI volume goes down with the service for 3 minutes, and so does anything else on TrueNAS that uses iSCSI. On the node, `nx run resource-k8s:iscsi/verify` must pass first.
 
 The service is `iscsitarget` (confirm with `midclt call service.query '[["service","=","iscsitarget"]]'`). `OUTAGE_SECONDS` defaults to 180. The script needs `kubectl` for the cluster and SSH to a TrueNAS user that may run `midclt`. An exit trap starts the service again if the script is interrupted.
 
@@ -302,7 +300,7 @@ iSCSI moves from the flat network to its own: VLAN 20, `192.168.20.0/29`, the NA
 
 **Paused until the cable is in.** The NAS NIC 2 and the pve-next spare port are not cabled yet. Steps 1 to 4 need no cable and can go now. Everything from step 5 on needs it, and `portal-cutover.sh` refuses to run those phases (exit 2, `PAUSED`) until the captain sets `STORAGE_LINKS_CABLED=confirmed`. Today everything is on a 1G switch, so expect 1G until the rack install; a 2.5G pve-next port would cap the link at 2.5G.
 
-**The portal flip is a separate pull request.** This change leaves `truenas.iscsiPortal` at `10.5.90.74:3260`, so merging it changes nothing in the cluster. The one-line flip (`iscsiPortal: 192.168.20.1:3260`) lives on the local branch `fm/ho-storage-vlan-flip` and is opened as a pull request only at step 6, when the cabling is confirmed and the portal is proven to listen on both addresses. The driver looks up the portal by that address when it starts, so the flip is the step that moves traffic, and merging it earlier would stop the controller.
+**The portal flip is a separate pull request.** The merged storage-network changes leave `truenas.iscsiPortal` at `10.5.90.74:3260`, so they changed nothing in the cluster. The one-line flip (`iscsiPortal: 192.168.20.1:3260`) lives on the local branch `fm/ho-storage-vlan-flip` and is opened as a pull request only at step 6, when the cabling is confirmed and the portal is proven to listen on both addresses. The driver looks up the portal by that address when it starts, so the flip is the step that moves traffic, and merging it earlier would stop the controller.
 
 Why the order is add, move, remove: a volume's session is made at attach time, to the portal the controller was started with, and a VolumeAttachment keeps its old portal even across a node reboot. A volume only moves when its attachment is recreated, which means its workload stops. So the old address stays up until every attachment has moved.
 
@@ -336,4 +334,4 @@ Unconfirmed: that the controller reads `truenas.iscsiPortal` only at start (read
 
 ## Moving a volume
 
-The scripts in [`migration`](migration/README.md) move each PVC, one unit at a time. The `nfs-provisioner` and the `nfs` class stay as the rollback path until the final decommission change removes them. Before it deletes any PVC, set `persistentVolumeReclaimPolicy: Retain` on the old PV. The `nfs` class has `reclaimPolicy: Delete` and `archiveOnDelete: "false"`, so deleting a PVC deletes the Synology directory at once. A Flux `force` apply of a PVC with a new `storageClassName` deletes and recreates it, with the same result.
+The scripts in [`migration`](migration/README.md) moved each PVC, one unit at a time, and every deployed PVC is moved. They stay for rebuilds and rollbacks. The `nfs-provisioner` and the `nfs` class stay as the rollback path until the final decommission change removes them. Before it deletes any PVC, set `persistentVolumeReclaimPolicy: Retain` on the old PV. The `nfs` class has `reclaimPolicy: Delete` and `archiveOnDelete: "false"`, so deleting a PVC deletes the Synology directory at once. A Flux `force` apply of a PVC with a new `storageClassName` deletes and recreates it, with the same result.
