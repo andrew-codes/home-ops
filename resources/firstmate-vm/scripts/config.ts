@@ -20,4 +20,24 @@ const requireConfig = async (
   return value
 }
 
-export { requireConfig }
+/**
+ * Reads a configuration value the script can run without. A value that is
+ * missing, empty or unreadable gives `undefined`, so the caller decides whether
+ * that matters (the play fails only when it needs the value). Nothing about the
+ * value is logged.
+ */
+const optionalConfig = async (
+  configurationApi: ConfigurationApi<Configuration>,
+  name: keyof Configuration,
+): Promise<string | undefined> => {
+  try {
+    const value: unknown = await configurationApi.get(name)
+    return typeof value === "string" && value.trim() !== ""
+      ? value.trim()
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export { optionalConfig, requireConfig }

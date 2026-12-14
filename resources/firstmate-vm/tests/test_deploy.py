@@ -43,6 +43,8 @@ class DeployTaskTests(unittest.TestCase):
             "Install the QEMU guest agent",
             "Make sure the admin user exists",
             "Set the admin password hash",
+            "Install Tailscale",
+            "Connect to the tailnet",
             "Install the desktop and xrdp",
             "Make xrdp listen on the loopback address only",
             "Enable LightDM and xrdp",
@@ -61,6 +63,41 @@ class DeployTaskTests(unittest.TestCase):
             self.assertIn("no_log: true", block, name)
         self.assertNotIn("echo", text)
         self.assertIn("-stdin", text)
+
+    def test_the_tailscale_auth_key_never_reaches_a_command_line_or_a_log(self):
+        text = (APP / "src" / "deployment" / "tasks" / "tailscale.yml").read_text()
+        tasks = {block.split("\n", 1)[0]: block for block in text.split("- name: ")[1:]}
+        for name in (
+            "Work out whether the node needs joining",
+            "Require the Tailscale auth key and a one-line value",
+            "Write the auth key where only root can read it",
+            "Connect to the tailnet",
+            "Ask the daemon whether the node is connected",
+        ):
+            self.assertIn("no_log: true", tasks[name], name)
+        # tailscale reads the key from a file; the key itself is never in the command.
+        self.assertIn("--auth-key=file:", tasks["Connect to the tailnet"])
+        self.assertNotIn("tailscale_auth_key", tasks["Connect to the tailnet"])
+        self.assertIn('mode: "0600"', tasks["Write the auth key where only root can read it"])
+        # Only a node that is not connected needs the key, and the file is always removed.
+        self.assertIn("when: tailscale_join | bool", tasks["Join the tailnet"])
+        self.assertIn("always:", text)
+        self.assertIn("state: absent", tasks["Remove the auth key"])
+        self.assertLess(text.index("always:"), text.index("Remove the auth key"))
+        self.assertLess(text.index("Connect to the tailnet"), text.index("always:"))
+
+    def test_tailscale_switches_on_nothing_beyond_the_join(self):
+        text = (APP / "src" / "deployment" / "tasks" / "tailscale.yml").read_text()
+        code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+        for flag in ("--ssh", "--advertise", "--accept-routes", "--exit-node"):
+            self.assertNotIn(flag, code)
+
+    def test_tailscale_installs_from_the_pinned_official_repository(self):
+        text = (APP / "src" / "deployment" / "vars" / "main.yml").read_text()
+        self.assertRegex(text, r"(?m)^tailscale_hostname: firstmate$")
+        self.assertRegex(text, r"(?m)^tailscale_key_url: https://pkgs\.tailscale\.com/stable/ubuntu/noble\.noarmor\.gpg$")
+        self.assertRegex(text, r"(?m)^tailscale_repo_url: https://pkgs\.tailscale\.com/stable/ubuntu$")
+        self.assertRegex(text, r"(?m)^tailscale_key_sha256: [0-9a-f]{64}$")
 
     def test_the_password_never_appears_in_the_cloud_init_snippet(self):
         template = (APP / "src" / "provision" / "templates" / "cloud-init-user.yaml.j2").read_text()

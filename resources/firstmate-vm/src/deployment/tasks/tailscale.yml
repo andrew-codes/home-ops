@@ -1,0 +1,98 @@
+# Tailscale from its own apt repository (the Ubuntu 24.04 "noble" instructions on
+# tailscale.com), joined to the captain's tailnet as `tailscale_hostname`. Nothing
+# else is switched on: no Tailscale SSH, no subnet routes, no exit node. xrdp stays
+# on the loopback address, so RDP reaches the VM through an SSH tunnel to its
+# tailnet address (see the README).
+#
+# The auth key arrives in tailscale_auth_key from a private file (scripts/deploy.ts)
+# and is only needed while the node is not yet connected. A node that already
+# runs is left alone, so a second deploy neither re-authenticates nor needs the key.
+- name: Fetch the Tailscale signing key
+  ansible.builtin.get_url:
+    url: "{{ tailscale_key_url }}"
+    dest: "{{ tailscale_keyring_path }}"
+    checksum: "sha256:{{ tailscale_key_sha256 }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Add the Tailscale apt repository
+  ansible.builtin.copy:
+    content: "deb [signed-by={{ tailscale_keyring_path }}] {{ tailscale_repo_url }} noble main\n"
+    dest: /etc/apt/sources.list.d/tailscale.list
+    owner: root
+    group: root
+    mode: "0644"
+  register: tailscale_repo
+
+- name: Install Tailscale
+  ansible.builtin.apt:
+    name: tailscale
+    state: present
+    update_cache: "{{ tailscale_repo.changed }}"
+
+- name: Enable and start tailscaled
+  ansible.builtin.systemd:
+    name: tailscaled
+    enabled: true
+    state: started
+
+- name: Ask the daemon whether the node is connected
+  ansible.builtin.command: tailscale status --json
+  register: tailscale_status
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Work out whether the node needs joining
+  ansible.builtin.set_fact:
+    tailscale_join: >-
+      {{ tailscale_status.rc != 0 or
+         ((tailscale_status.stdout | from_json).BackendState | default('')) != 'Running' }}
+  no_log: true
+
+- name: Join the tailnet
+  when: tailscale_join | bool
+  block:
+    - name: Require the Tailscale auth key and a one-line value
+      ansible.builtin.assert:
+        that:
+          - tailscale_auth_key is defined
+          - tailscale_auth_key | length > 0
+          - '"\n" not in tailscale_auth_key'
+          - '"\r" not in tailscale_auth_key'
+        fail_msg: >-
+          The node is not connected to a tailnet and firstmate-vm/tailscale-auth-key
+          is empty or not set in 1Password. See the README.
+        quiet: true
+      no_log: true
+
+    - name: Make a private directory for the auth key
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: tailscale-
+      register: tailscale_key_dir
+
+    - name: Write the auth key where only root can read it
+      ansible.builtin.copy:
+        content: "{{ tailscale_auth_key }}"
+        dest: "{{ tailscale_key_dir.path }}/auth-key"
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+
+    - name: Connect to the tailnet
+      ansible.builtin.command: >-
+        tailscale up
+        --auth-key=file:{{ tailscale_key_dir.path }}/auth-key
+        --hostname={{ tailscale_hostname }}
+      no_log: true
+
+  always:
+    - name: Remove the auth key
+      ansible.builtin.file:
+        path: "{{ tailscale_key_dir.path }}"
+        state: absent
+      when: tailscale_key_dir.path is defined
