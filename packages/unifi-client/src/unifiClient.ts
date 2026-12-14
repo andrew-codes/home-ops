@@ -6,9 +6,9 @@ const { UNIFI_IP, UNIFI_PORT, UNIFI_PASSWORD, UNIFI_USERNAME } = process.env
 const unifiPort = parseInt(UNIFI_PORT || "8443", 10)
 
 interface Controller {
-  authorizeGuest: (mac: string, minutes: number) => void
-  getWLanSettings: () => any
-  setWLanSettings: (network: string, passPhrase: string) => void
+  authorizeGuest: (mac: string, minutes: number) => Promise<void>
+  getWLanSettings: () => Promise<unknown>
+  setWLanSettings: (network: string, passPhrase: string) => Promise<void>
 }
 
 let client: Controller | null

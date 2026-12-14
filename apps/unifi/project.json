@@ -1,0 +1,63 @@
+{
+  "name": "unifi",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "{projectRoot}/src",
+  "projectType": "application",
+  "targets": {
+    "probe": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/storage.ts",
+        "cwd": "{projectRoot}",
+        "mode": "probe"
+      }
+    },
+    "storage-plan": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/storage.ts",
+        "cwd": "{projectRoot}",
+        "mode": "plan"
+      }
+    },
+    "storage-apply": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/storage.ts",
+        "cwd": "{projectRoot}",
+        "mode": "apply"
+      }
+    },
+    "storage-verify": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/storage.ts",
+        "cwd": "{projectRoot}",
+        "mode": "verify"
+      }
+    },
+    "test": {
+      "executor": "nx:run-commands",
+      "outputs": ["{projectRoot}/.test-runs/unit"],
+      "options": {
+        "command": "jest",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "code-coverage": {
+      "executor": "@ha/nx-executors:upload-codecov",
+      "options": {
+        "coverageFilePath": "apps/unifi/.test-runs/unit/lcov.info"
+      }
+    },
+    "clean": {
+      "executor": "nx:run-commands",
+      "outputs": ["{projectRoot}/.test-runs/unit"],
+      "options": {
+        "command": "rm -rf dist .test-runs",
+        "cwd": "{projectRoot}"
+      }
+    }
+  },
+  "tags": []
+}
