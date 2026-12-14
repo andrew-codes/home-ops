@@ -242,7 +242,8 @@ describe("storage network address", () => {
 
     expect(result.status).not.toBe(0)
     expect(result.writes).toEqual([])
-    expect(result.output).toContain("staged")
+    expect(result.output).toContain("someone staged")
+    expect(result.output).not.toContain("cannot tell")
   })
 
   it("refuses to commit while other network changes are staged", () => {
@@ -254,7 +255,7 @@ describe("storage network address", () => {
 
     expect(result.status).not.toBe(0)
     expect(result.writes).toEqual([])
-    expect(result.output).toContain("staged")
+    expect(result.output).toContain("someone staged")
   })
 })
 
