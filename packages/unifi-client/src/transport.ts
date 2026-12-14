@@ -62,6 +62,11 @@ const createHttpsTransport = (options: HttpsTransportOptions): Transport => {
   const pinned = options.fingerprint
     ? normalizeFingerprint(options.fingerprint)
     : undefined
+  if (pinned !== undefined && !/^[0-9a-f]{64}$/.test(pinned)) {
+    throw new Error(
+      "The pinned controller certificate fingerprint must be 64 hex characters (SHA-256).",
+    )
+  }
 
   return (request) =>
     new Promise<HttpResponse>((resolve, reject) => {
@@ -87,7 +92,7 @@ const createHttpsTransport = (options: HttpsTransportOptions): Transport => {
             socket.once("secureConnect", () => {
               const seen = socket.getPeerCertificate().fingerprint256 ?? ""
               options.onCertificate?.(seen)
-              if (pinned && normalizeFingerprint(seen) !== pinned) {
+              if (pinned !== undefined && normalizeFingerprint(seen) !== pinned) {
                 const error = new Error(
                   `The controller certificate fingerprint ${seen} does not match the pinned one.`,
                 )

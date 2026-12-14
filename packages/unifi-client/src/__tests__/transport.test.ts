@@ -58,9 +58,18 @@ describe("createHttpsTransport with a self-signed certificate", () => {
 
   it("rejects a wrong pin without sending the request", async () => {
     const before = requests
-    await expect(get("00:11:22")).rejects.toThrow(/does not match the pinned/)
+    await expect(get("00".repeat(32))).rejects.toThrow(/does not match the pinned/)
     expect(requests).toBe(before)
   })
+
+  it.each([" ", "zz", "SHA256:", "00:11:22"])(
+    "refuses a malformed pin %j instead of disabling pinning",
+    (pin) => {
+      expect(() =>
+        createHttpsTransport({ host: "127.0.0.1", port, fingerprint: pin }),
+      ).toThrow(/64 hex/)
+    },
+  )
 
   it("reports the certificate when no pin is set", async () => {
     const seen: string[] = []
