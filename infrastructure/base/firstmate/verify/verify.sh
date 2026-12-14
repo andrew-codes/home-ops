@@ -93,6 +93,7 @@ apply_break() {
   backup-labels) sed -i "s/object.metadata.labels\['velero.io\/schedule-name'\] == 'velero-offsite' &&/true \&\&/" "$manifests/admission-policy.yaml" ;;
   backup-ttl) sed -i "s/has(object.spec.ttl) \&\& duration(object.spec.ttl) == duration(params.spec.template.ttl) \&\&/true \&\&/" "$manifests/admission-policy.yaml" ;;
   backup-snapshot) sed -i "s/has(object.spec.snapshotMoveData) \&\& object.spec.snapshotMoveData == params.spec.template.snapshotMoveData \&\&/true \&\&/" "$manifests/admission-policy.yaml" ;;
+  backup-snapshotvolumes) sed -i "s/has(object.spec.snapshotVolumes) \&\& object.spec.snapshotVolumes == params.spec.template.snapshotVolumes \&\&/true \&\&/" "$manifests/admission-policy.yaml" ;;
   backup-hooks) sed -i "s/(!has(object.spec.hooks) || !has(object.spec.hooks.resources) || size(object.spec.hooks.resources) == 0))/true)/" "$manifests/admission-policy.yaml" ;;
   read-traefik) sed -i "s/apiGroups: \[traefik.io\]/apiGroups: [traefik.example]/" "$manifests/read-extra.yaml" ;;
   backup-storage) sed -i "s/has(object.spec.storageLocation) \&\& object.spec.storageLocation == params.spec.template.storageLocation/true/" "$manifests/admission-policy.yaml" ;;
@@ -344,7 +345,16 @@ dry deny "backup no location" bk "$good_labels" "$(mut 'del(.storageLocation)')"
 # disposable, so this one creates a Backup.
 velero_cli=$work/velero-$velero_version-linux-amd64/velero
 check "velero backup create --from-schedule" allow "$("$velero_cli" backup create real-from-schedule --from-schedule velero-offsite --kubeconfig "$fm_kubeconfig" -n velero >/dev/null 2>&1 && echo allow || echo deny)"
-check "velero backup create with other namespaces" deny "$("$velero_cli" backup create real-wide --include-namespaces kube-system --labels velero.io/schedule-name=velero-offsite --storage-location backblaze --kubeconfig "$fm_kubeconfig" -n velero >/dev/null 2>&1 && echo allow || echo deny)"
+# The CLI reads the named BackupStorageLocation before it creates anything, so
+# the fixture lets the wide request reach the admission policy.
+kubectl apply -f - >/dev/null <<'EOF'
+apiVersion: velero.io/v1
+kind: BackupStorageLocation
+metadata: {name: backblaze, namespace: velero}
+spec: {provider: aws, objectStorage: {bucket: fixture}}
+EOF
+wide_out=$("$velero_cli" backup create real-wide --include-namespaces kube-system --labels velero.io/schedule-name=velero-offsite --storage-location backblaze --kubeconfig "$fm_kubeconfig" -n velero 2>&1 || true)
+check "velero backup create with other namespaces is refused by the policy" yes "$(grep -q firstmate-write-limits <<<"$wide_out" && echo yes || echo no)"
 dry deny "backup in default namespace" fm create -n default -f - <<<"$(backup "$good_labels" "$good_spec")"
 dry deny "backup delete" fm delete backups.velero.io x -n velero
 
