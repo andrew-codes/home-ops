@@ -20,6 +20,8 @@
       - gnome-keyring
       - jq
       - libfuse2t64
+      - libglib2.0-bin
+      - libsecret-tools
       - libsecret-1-0
       - openssl
       - pkexec

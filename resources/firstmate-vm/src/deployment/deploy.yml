@@ -33,6 +33,9 @@
     - name: Desktop sessions, keyring and keyboard
       ansible.builtin.import_tasks: tasks/desktop-session.yml
 
+    - name: kubectl keyring credential helper
+      ansible.builtin.import_tasks: tasks/kubectl-keyring.yml
+
     - name: Infinitary
       ansible.builtin.import_tasks: tasks/infinitary.yml
 

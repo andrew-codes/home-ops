@@ -38,7 +38,7 @@ sys.exit(answer.get("rc", 0))
 
 COMMANDS = (
     "systemctl", "id", "passwd", "visudo", "sshd", "ss", "dpkg-query", "infinitary", "Xvfb", "nproc", "df", "tailscale",
-    "run-parts", "dbus-launch", "dbus-send", "seahorse",
+    "run-parts", "dbus-launch", "dbus-send", "seahorse", "secret-tool", "kubectl-keyring-credential", "gcx",
 )
 HOOK_NAME = "19firstmate-private-session-bus"
 HOOK = APP / "src" / "deployment" / "files" / HOOK_NAME
@@ -128,6 +128,7 @@ class VerifyTests(unittest.TestCase):
         (self.keymaps / "km-00000409.ini").write_text("[noshift]\n")
         self.pam_module = self.root / "pam_gnome_keyring.so"
         self.pam_module.write_text("")
+        self.kubeconfig = self.root / "kube-config"
 
     def run_play(self, variables=None):
         extra = self.root / "vars.json"
@@ -150,6 +151,8 @@ class VerifyTests(unittest.TestCase):
                     "xrdp_ini_file": str(self.xrdp_ini),
                     "xrdp_keymap_dir": str(self.keymaps),
                     "pam_keyring_module": str(self.pam_module),
+                    "devtools_path": self.env["PATH"].split(":")[0],
+                    "kubeconfig_file": str(self.kubeconfig),
                     **(variables or {}),
                 }
             )
@@ -367,6 +370,60 @@ class VerifyTests(unittest.TestCase):
     def test_reports_seahorse_missing(self):
         (pathlib.Path(self.env["PATH"].split(":")[0]) / "seahorse").unlink()
         self.only_failure("Seahorse")
+
+    def test_reports_secret_tool_the_helper_and_gcx_missing_one_at_a_time(self):
+        bin_dir = pathlib.Path(self.env["PATH"].split(":")[0])
+        for command, fragment in (
+            ("secret-tool", "secret-tool (libsecret-tools) is installed"),
+            ("kubectl-keyring-credential", "kubectl keyring helper kubectl-keyring-credential is installed"),
+            ("gcx", "gcx is installed"),
+        ):
+            (bin_dir / command).rename(bin_dir / (command + ".away"))
+            self.only_failure(fragment)
+            (bin_dir / (command + ".away")).rename(bin_dir / command)
+
+    def test_a_missing_kubeconfig_is_information_not_a_failure(self):
+        self.profile.write_text("personal\n")
+        result = self.run_play()
+        self.assertEqual(self.failing(result), [], result.stdout)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("INFO - ", result.stdout)
+        self.assertIn("does not exist yet", result.stdout)
+
+    def test_a_kubeconfig_that_only_names_the_helper_passes_without_information(self):
+        self.profile.write_text("personal\n")
+        self.kubeconfig.write_text(
+            "users:\n  - name: firstmate\n    user:\n      exec:\n"
+            "        apiVersion: client.authentication.k8s.io/v1\n        command: kubectl-keyring-credential\n"
+            "        interactiveMode: Never\n"
+        )
+        result = self.run_play()
+        self.assertEqual(self.failing(result), [], result.stdout)
+        self.assertNotIn("INFO - ", result.stdout)
+
+    def test_reports_a_kubeconfig_that_holds_a_credential(self):
+        users = (
+            "users:\n  - name: firstmate\n    user:\n      exec:\n        command: kubectl-keyring-credential\n"
+        )
+        for line in (
+            "      token: abc.def.ghi",
+            "      tokenFile: /home/dev/token",
+            "      client-key-data: LS0tLS1CRUdJTg==",
+            "      client-key: /home/dev/key.pem",
+            "      password: hunter2",
+            "      auth-provider:\n        config:\n          id-token: abc.def.ghi",
+        ):
+            self.kubeconfig.write_text(users + line + "\n")
+            result = self.run_play()
+            self.only_failure("gives every user only the keyring exec helper")
+            self.assertNotIn("abc.def.ghi", result.stdout + result.stderr)
+            self.assertNotIn("hunter2", result.stdout + result.stderr)
+
+    def test_reports_a_credential_in_any_user_of_a_json_kubeconfig(self):
+        self.kubeconfig.write_text(
+            json.dumps({"users": [{"name": "a", "user": {"exec": {}}}, {"name": "b", "user": {"token": "abc.def.ghi"}}]})
+        )
+        self.only_failure("gives every user only the keyring exec helper")
 
     def test_does_not_need_the_admin_password(self):
         result = self.run_play()
