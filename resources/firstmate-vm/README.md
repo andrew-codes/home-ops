@@ -347,6 +347,7 @@ command line. `~/.kube/config` is written with no secret in it. Replace `andrew@
 SSH user and name.
 
 ```sh
+(
 set -e -o pipefail
 kubectl auth whoami
 kubectl -n default get serviceaccount firstmate
@@ -378,10 +379,11 @@ contexts:
 current-context: firstmate@home-ops
 EOF
 ssh andrew@firstmate 'export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus; ~/.nix-profile/bin/kubectl auth whoami && ~/.nix-profile/bin/kubectl -n velero get pods'
+)
 ```
 
 The first command must name your admin user. The last must name `system:serviceaccount:default:firstmate`
-and list the Velero pods. The walk-through uses the Mac's admin context because the 1Password copy at
+and list the Velero pods. The commands run in a subshell, so a failing step stops them without closing your terminal. The walk-through uses the Mac's admin context because the 1Password copy at
 `k8s/config` is stored with escaped newlines, so `kubectl` cannot read it directly.
 
 **Revoke.** Delete the Secret `firstmate-token` (`kubectl -n default delete secret firstmate-token` with
@@ -405,8 +407,9 @@ resolves. It has no Grafana login until you give it one, once, with a Viewer ser
    with no deadline, so unlock first.
 
 `verify` reports `secret-tool`, `kubectl-keyring-credential` and `gcx` as PASS or FAIL, prints an `INFO`
-line when `~/.kube/config` does not exist yet, and FAILs when that file holds a `token`, `client-key-data`
-or `password`: a credential on disk defeats the keyring.
+line when `~/.kube/config` does not exist yet, and FAILs when any user in that file holds anything besides
+the `exec` helper (a `token`, `tokenFile`, `client-key-data`, `client-key`, `password` or `auth-provider`
+puts a credential on disk and defeats the keyring).
 
 ## Resizing, rebuilding, removing
 
@@ -448,9 +451,10 @@ and `terraform validate`. These need the real host or guest and have not run:
 - The `Policy=Default` finding rests on the shipped `sesman.ini` and the xrdp source. Whether this VM's
   reconnects reattach has not been seen.
 - **The keyring helper on the VM.** `kubectl-keyring-credential` is run against a throwaway gnome-keyring in an
-  Ubuntu 24.04 container (unlocked, locked, missing; `tests/test_keyring_credential.py`), not on the guest, and
-  not against the real cluster. Whether Infinitary's locked-after-restart keyring answers `SearchItems` as the
-  container's does, and `gcx login` over SSH, are unseen until the walk-through is run.
+  Ubuntu 24.04 container (unlocked, locked as after a restart with a display present, missing), and `kubectl
+  auth whoami` runs the README's own kubeconfig against a stand-in API server that accepts only the stored
+  token (`tests/test_keyring_credential.py`). It has not run on the guest, against Infinitary's keyring, or
+  against the real cluster, and `gcx login` over SSH is unseen until the walk-through is run.
 - `deploy.yml` end to end on a real guest. Its tasks were checked by syntax and by reading; `verify.yml`
   and `pve-prepare.yml` were run against stand-ins.
 - Idle memory and CPU of the guest, and the stop and start timing of the k8s-main resize.

@@ -23,7 +23,6 @@
     sesman_ini_file: /etc/xrdp/sesman.ini
     xrdp_keymap_dir: /etc/xrdp
     pam_keyring_module: /usr/lib/x86_64-linux-gnu/security/pam_gnome_keyring.so
-    tool_path: "{{ devtools_path }}"
 
   tasks:
     - name: Require the admin account and its key
@@ -209,7 +208,7 @@
       args:
         executable: /bin/bash
       environment:
-        PATH: "{{ tool_path }}"
+        PATH: "{{ devtools_path }}"
       register: keyring_tools
       changed_when: false
       failed_when: false
@@ -241,8 +240,9 @@
       ansible.builtin.set_fact:
         kubeconfig_present: "{{ kubeconfig.content is defined }}"
         kubeconfig_has_secret: >-
-          {{ (kubeconfig.content | default('') | b64decode)
-             is search('(?mi)(^|[\s{,])-?\s*"?(token|client-key-data|password)"?\s*:') }}
+          {{ (((kubeconfig.content | default('e30=') | b64decode | from_yaml | default({}, true)).users | default([]))
+              | map(attribute='user') | map('default', {}, true) | map('list') | flatten
+              | difference(['exec']) | length) > 0 }}
         keyring_tool_facts: "{{ dict(keyring_tools.stdout_lines | default([]) | map('split', '=') | list) }}"
       no_log: true
 
@@ -337,7 +337,7 @@
             ok: "{{ (keyring_tool_facts[kubectl_keyring_helper | basename] | default('no')) == 'yes' }}"
           - name: gcx is installed
             ok: "{{ (keyring_tool_facts['gcx'] | default('no')) == 'yes' }}"
-          - name: "{{ kubeconfig_file }} holds no token, client-key-data or password"
+          - name: "{{ kubeconfig_file }} gives every user only the keyring exec helper (no token, key or password)"
             ok: "{{ not kubeconfig_has_secret }}"
           - name: "devtools personal profile is applied"
             ok: >-

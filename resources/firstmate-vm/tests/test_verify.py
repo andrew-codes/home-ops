@@ -151,7 +151,7 @@ class VerifyTests(unittest.TestCase):
                     "xrdp_ini_file": str(self.xrdp_ini),
                     "xrdp_keymap_dir": str(self.keymaps),
                     "pam_keyring_module": str(self.pam_module),
-                    "tool_path": self.env["PATH"].split(":")[0],
+                    "devtools_path": self.env["PATH"].split(":")[0],
                     "kubeconfig_file": str(self.kubeconfig),
                     **(variables or {}),
                 }
@@ -402,17 +402,28 @@ class VerifyTests(unittest.TestCase):
         self.assertNotIn("INFO - ", result.stdout)
 
     def test_reports_a_kubeconfig_that_holds_a_credential(self):
+        users = (
+            "users:\n  - name: firstmate\n    user:\n      exec:\n        command: kubectl-keyring-credential\n"
+        )
         for line in (
-            "    token: abc.def.ghi",
-            "    client-key-data: LS0tLS1CRUdJTg==",
-            "    password: hunter2",
-            "  - name: x\n    user: {\"token\": \"abc\"}",
+            "      token: abc.def.ghi",
+            "      tokenFile: /home/dev/token",
+            "      client-key-data: LS0tLS1CRUdJTg==",
+            "      client-key: /home/dev/key.pem",
+            "      password: hunter2",
+            "      auth-provider:\n        config:\n          id-token: abc.def.ghi",
         ):
-            self.kubeconfig.write_text(f"users:\n  - name: firstmate\n    user:\n{line}\n")
+            self.kubeconfig.write_text(users + line + "\n")
             result = self.run_play()
-            self.only_failure("holds no token, client-key-data or password")
+            self.only_failure("gives every user only the keyring exec helper")
             self.assertNotIn("abc.def.ghi", result.stdout + result.stderr)
             self.assertNotIn("hunter2", result.stdout + result.stderr)
+
+    def test_reports_a_credential_in_any_user_of_a_json_kubeconfig(self):
+        self.kubeconfig.write_text(
+            json.dumps({"users": [{"name": "a", "user": {"exec": {}}}, {"name": "b", "user": {"token": "abc.def.ghi"}}]})
+        )
+        self.only_failure("gives every user only the keyring exec helper")
 
     def test_does_not_need_the_admin_password(self):
         result = self.run_play()
