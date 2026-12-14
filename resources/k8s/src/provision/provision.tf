@@ -125,7 +125,7 @@ resource "proxmox_vm_qemu" "k8s-main-node" {
     sockets = 1
     cores   = 16
   }
-  memory = 65536
+  memory = 24576
 
   scsihw = "virtio-scsi-pci"
 

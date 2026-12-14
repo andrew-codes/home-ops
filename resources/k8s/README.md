@@ -10,7 +10,7 @@ the deploy paths.
 | Hostname        | `k8s-main` (fixed in `scripts/node.ts`: workloads and the local PV pin to this node name)                                                                                                                |
 | Address         | `k8s/ip` (10.2.0.144), the same as the old container                                                                                                                                                     |
 | Guest ID        | `1` + the address digits (`120144`). The old container is CT `20144`; guest IDs are unique, so the container stays as the rollback                                                                       |
-| Size            | 16 cores (host CPU type), 64 GiB RAM, 320 GiB disk on `local-lvm`: the old container's limits. Starts at boot, order 3                                                                                   |
+| Size            | 16 cores (host CPU type), 24 GiB RAM, 320 GiB disk on `local-lvm`. Starts at boot, order 3. The memory was 64 GiB, the old container's limit; see [Memory](#memory)                                      |
 | Boot            | Clone of the Ubuntu 24.04 cloud-image template `proxmox/vm-template-id`, cloud-init user-data from the `local` snippet storage                                                                           |
 | Storage network | A second NIC on `vmbr1` (fixed MAC `storage_nic_mac` in [`vars/storage-network.yml`](src/deployment/vars/storage-network.yml)) at `192.168.20.2/29`, no gateway; see [Storage network](#storage-network) |
 | iSCSI           | `open-iscsi` (`iscsid`) with a fixed initiator name, and `multipath-tools` (`multipathd`, `find_multipaths yes`), `iscsi_tcp` and `dm_multipath` loaded at boot; see [iSCSI initiator](#iscsi-initiator) |
@@ -78,6 +78,21 @@ The node reaches the NAS for iSCSI over its own network: VLAN 20, `192.168.20.0/
 Unconfirmed: that the telmate provider adds a NIC to a running VM in place (hot-plug) and shows no other diff, so that `vm-plan` passes; if it asks for a reboot or shows other changes, `vm-plan` refuses and says what. That the cloud image renders netplan with `systemd-networkd`, which `networkctl reload` assumes. None of this has run against the real VM.
 
 **Rollback.** Remove the `network` block with `id = 1` from `provision.tf` and run `vm-plan`: it will refuse (a removed NIC), so remove the NIC on pve-next with `qm set 120144 --delete net1` and delete `/etc/netplan/60-storage.yaml` on the node, then `networkctl reload`.
+
+## Memory
+
+The VM has 24 GiB. It had 64 GiB, the old container's limit, and the guest filled most of it with page cache that pve-next could not take back. Over 27 days of node metrics it used 6.8 GiB at its worst sustained moment and 21 GiB at the single worst container working-set peak, so 24 GiB leaves room for both. The memory that this frees is what lets [`resources/firstmate-vm`](../firstmate-vm/README.md) fit on the host.
+
+Lowering the memory of a running VM needs a stop and a start, because memory hotplug is not enabled. The cluster has one node, so everything is down for those minutes. Change the live VM first and merge this file after, so a later `provision` finds nothing to change:
+
+1. Check that Flux and the pods are healthy, and avoid 03:30 UTC (the pg_dump) and 04:30 UTC (the Velero run). On pve-next, `qm config 120144 | grep -E 'memory|balloon|hotplug|numa'` shows the current values.
+2. Optional, with no downtime: `echo 'balloon 24576' | qm monitor 120144` takes the guest down to 24 GiB now. The setting reverts when the VM restarts.
+3. `qm shutdown 120144`, then `qm set 120144 --memory 24576`, then `qm start 120144`.
+4. Check `qm config 120144`, `free -g` in the guest, `kubectl get nodes` and `kubectl get pods -A`.
+
+To roll back, stop the VM, run `qm set 120144 --memory 65536`, start it, and set `memory` in `provision.tf` back to `65536`.
+
+Do not run `nx run resource-k8s:provision` while `provision.tf` and the live VM disagree on memory. The Telmate provider reboots a VM on its own when it changes a setting that needs one (`automatic_reboot` defaults to on).
 
 ## Migrating from the LXC container (CT 20144) - done
 
