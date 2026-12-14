@@ -34,11 +34,6 @@ describe("the storage NIC", () => {
     "utf8",
   )
 
-  it("has the MAC Terraform gives it", () => {
-    // The two cannot share a file: one is HCL and the other an Ansible vars file.
-    expect(terraform).toContain(`storage_mac = "${vars.storage_nic_mac}"`)
-  })
-
   it("is a second NIC on vmbr1 with no address of its own from Proxmox", () => {
     expect(terraform).toMatch(
       /network\s*{\s*id\s*=\s*1\s*model\s*=\s*"virtio"\s*bridge\s*=\s*"vmbr1"\s*macaddr\s*=\s*local\.storage_mac\s*}/,

@@ -4,9 +4,8 @@
 # (apps/pve), which UniFi puts into VLAN 20 (apps/unifi). Read by tasks/storage-network.yml,
 # playbooks/storage-network.yml and playbooks/verify-storage-network.yml.
 
-# The MAC of the second NIC. It is fixed in src/provision/provision.tf (local.storage_mac), so
-# the guest finds the NIC by MAC whatever the kernel names it. A unit test
-# (playbooks/__tests__/storage-network.test.ts) fails when the two differ.
+# The MAC of the second NIC. src/provision/provision.tf reads it from here (local.storage_mac),
+# so the guest finds the NIC by MAC whatever the kernel names it.
 storage_nic_mac: "02:00:00:20:00:02"
 
 storage_subnet: 192.168.20.0/29

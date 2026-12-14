@@ -100,10 +100,9 @@ variable "sourceTemplateId" {
 }
 
 locals {
-  # The MAC of the storage NIC. Fixed (locally administered), so the guest finds the NIC by
-  # MAC (src/deployment/vars/storage-network.yml carries the same value, and a unit test keeps
-  # them equal) and a rebuilt VM gets the same NIC back.
-  storage_mac = "02:00:00:20:00:02"
+  # The MAC of the storage NIC is read from the Ansible vars file, so Terraform and the guest's
+  # netplan share one value, and a rebuilt VM gets the same NIC back.
+  storage_mac = yamldecode(file("${path.module}/../deployment/vars/storage-network.yml")).storage_nic_mac
 }
 
 resource "proxmox_vm_qemu" "k8s-main-node" {
