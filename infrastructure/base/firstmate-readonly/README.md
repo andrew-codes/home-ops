@@ -7,6 +7,7 @@ A ServiceAccount that lets Firstmate read cluster state and change nothing. Flux
 | ServiceAccount `firstmate-readonly` (default) | The identity Firstmate uses |
 | ClusterRoleBinding `firstmate-readonly-view` | Binds the built-in `view` ClusterRole: reads namespaced objects and pod logs, no Secrets, no writes |
 | ClusterRole and ClusterRoleBinding `firstmate-readonly-cluster-scoped` | `get`, `list` and `watch` on cluster-scoped objects `view` omits: nodes, namespaces, PVs, StorageClasses, webhook configurations, CRDs, ClusterRoles and bindings, cert-manager ClusterIssuers, Tailscale cluster resources |
+| ClusterRole and ClusterRoleBinding `firstmate-readonly-velero` | `get`, `list` and `watch` on Velero (`velero.io`) resources and CSI `volumesnapshots`, `volumesnapshotcontents` and `volumesnapshotclasses`, so the offsite backup can be verified |
 | Secret `firstmate-readonly-token` | `kubernetes.io/service-account-token`. The cluster fills in the token, so no secret value is committed |
 
 Flux and VictoriaMetrics CRDs are namespaced and already aggregated into `view` (Flux ships `flux-view-default`), so they need nothing extra. Never add Secrets, `pods/exec`, `pods/portforward`, write verbs, `impersonate` or wildcard resources to this role.
@@ -49,4 +50,4 @@ Flux and VictoriaMetrics CRDs are namespaced and already aggregated into `view` 
 
 ## Revoke
 
-Delete the `firstmate-readonly-token` Secret to invalidate the token, or delete the `firstmate-readonly-view` and `firstmate-readonly-cluster-scoped` bindings to remove all access. Flux recreates them, so remove them from this directory in a PR to make it permanent.
+Delete the `firstmate-readonly-token` Secret to invalidate the token, or delete the `firstmate-readonly-view`, `firstmate-readonly-cluster-scoped` and `firstmate-readonly-velero` bindings to remove all access. Flux recreates them, so remove them from this directory in a PR to make it permanent.
