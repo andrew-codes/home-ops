@@ -18,8 +18,6 @@ rules:
       - datauploads
       - datadownloads
       - deletebackuprequests
-      - downloadrequests
-      - serverstatusrequests
     verbs: [get, list, watch]
   - apiGroups: [snapshot.storage.k8s.io]
     resources: [volumesnapshots, volumesnapshotcontents, volumesnapshotclasses]
