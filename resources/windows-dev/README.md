@@ -1,11 +1,13 @@
 # windows-dev
 
 A Windows 11 development VM on `pve-next` with the RTX 5080 passed through: 16 cores
-(CPU type `host`), 48 GiB of memory, a 400 GiB SSD-emulated system disk. Windows installs
+(CPU type `host`), 32 GiB of memory, a 400 GiB SSD-emulated system disk. Windows installs
 itself from the Windows 11 and virtio-win ISOs that are already on the `nas-iso` storage.
 
-**Nothing here has been applied.** The VM does not exist, the host is not changed, and the
-parts that need the real host are listed in [Not verified](#not-verified).
+**The VM exists and is running** on `pve-next` (VM 30000). Terraform's memory setting is 32 GiB, but
+the running VM was built with 48 GiB and keeps it until it is stopped, resized and started, see
+[Resizing memory](#resizing-memory). The parts that were never checked on the real host are listed in
+[Not verified](#not-verified).
 
 ## How it is built
 
@@ -37,21 +39,65 @@ The split follows what each tool can do:
 
 ## The VM
 
-| Setting           | Value                                                                                     | Why                                                                                                                                                 |
-| ----------------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Machine, firmware | `q35`, OVMF (UEFI) with pre-enrolled keys                                                 | Windows 11 needs UEFI; the PCIe GPU needs q35.                                                                                                      |
-| TPM               | v2.0 state disk on `local-lvm`                                                            | Windows 11 needs a TPM. Real, not bypassed.                                                                                                         |
-| CPU, memory       | `host`, 1 socket x 16 cores, 49152 MiB                                                    | Type `host` also passes the CPU's virtualization extensions on, which Hyper-V in the guest needs (see [below](#hyper-v-and-nested-virtualization)). |
-| System disk       | 400 GiB on `local-lvm`, `scsi0`, `virtio-scsi-single`, discard, SSD emulation, I/O thread |                                                                                                                                                     |
-| Network           | virtio on `vmbr0`                                                                         | The driver loads from the virtio ISO during setup.                                                                                                  |
-| ISOs              | Windows 11 on `sata0`, virtio-win on `sata1`, autounattend on `sata2`                     | q35 is AHCI based, with room for all three. Windows setup reads SATA CD drives with its built-in driver.                                            |
-| Boot order        | `scsi0`, then `sata0`                                                                     | The empty disk is skipped on the first start, so the installer boots (after the key press, see below); afterwards the installed disk wins.          |
-| GPU               | `hostpci0` graphics function and `hostpci1` audio function, both `pcie=1`, `x-vga` off    | The emulated display stays, so the Proxmox console works during the install.                                                                        |
-| Guest agent       | off while the install media is attached, on after `finish-install`                        | The provider waits for an address from the agent, which cannot exist before Windows is in.                                                          |
-| Guard             | `prevent_destroy`                                                                         | A plan that would destroy 400 GiB of work stops instead.                                                                                            |
+| Setting           | Value                                                                                                      | Why                                                                                                                                                 |
+| ----------------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Machine, firmware | `q35`, OVMF (UEFI) with pre-enrolled keys                                                                  | Windows 11 needs UEFI; the PCIe GPU needs q35.                                                                                                      |
+| TPM               | v2.0 state disk on `local-lvm`                                                                             | Windows 11 needs a TPM. Real, not bypassed.                                                                                                         |
+| CPU, memory       | `host`, 1 socket x 16 cores, 32768 MiB (balloon floor 24576, not effective, see [below](#resizing-memory)) | Type `host` also passes the CPU's virtualization extensions on, which Hyper-V in the guest needs (see [below](#hyper-v-and-nested-virtualization)). |
+| System disk       | 400 GiB on `local-lvm`, `scsi0`, `virtio-scsi-single`, discard, SSD emulation, I/O thread                  |                                                                                                                                                     |
+| Network           | virtio on `vmbr0`                                                                                          | The driver loads from the virtio ISO during setup.                                                                                                  |
+| ISOs              | Windows 11 on `sata0`, virtio-win on `sata1`, autounattend on `sata2`                                      | q35 is AHCI based, with room for all three. Windows setup reads SATA CD drives with its built-in driver.                                            |
+| Boot order        | `scsi0`, then `sata0`                                                                                      | The empty disk is skipped on the first start, so the installer boots (after the key press, see below); afterwards the installed disk wins.          |
+| GPU               | `hostpci0` graphics function and `hostpci1` audio function, both `pcie=1`, `x-vga` off                     | The emulated display stays, so the Proxmox console works during the install.                                                                        |
+| Guest agent       | off while the install media is attached, on after `finish-install`                                         | The provider waits for an address from the agent, which cannot exist before Windows is in.                                                          |
+| Guard             | `prevent_destroy`                                                                                          | A plan that would destroy 400 GiB of work stops instead.                                                                                            |
 
 The VM id is `30000` ([`scripts/vm.ts`](scripts/vm.ts)), outside the ranges the containers
 (`2<ip>`) and k8s-main (`1<ip>`) use.
+
+## Resizing memory
+
+Terraform sets `memory = 32768` (32 GiB) and `balloon = 24576` (24 GiB). **Only the 32 GiB maximum is
+real.** The 24 GiB minimum cannot take effect on this VM:
+
+- Proxmox treats `balloon` as the floor of automatic memory allocation: with it below `memory`, the host
+  asks the guest's balloon driver to hand pages back when host RAM runs low ([Proxmox VE
+  docs, Memory](https://pve.proxmox.com/pve-docs/chapter-qm.html#qm_memory); the Telmate provider's
+  `balloon` argument sets it).
+- Passing the RTX 5080 through (VFIO) pins all of the guest's memory so the card can DMA into it. QEMU then
+  disables discarding guest RAM (`ram_block_discard_disable` in its VFIO code), and the balloon device
+  skips every request while that is on (`virtio_balloon_inhibited` in `hw/virtio/virtio-balloon.c`). The
+  host measured the VM's resident memory at a constant 48.4 GiB while the guest used 21 GiB on average,
+  which is what pinning looks like.
+- So the guest always holds the full 32 GiB, whatever `balloon` says. It is kept only so the
+  configuration matches what was asked for; no machinery was added around it. If it ever gets in the way,
+  delete the line.
+
+Why 32 GiB: `pve-next` is short of memory and the firstmate VM needs it. The guest used about 21 GiB on
+average, but it once peaked at 48 GiB (install day), so check the guest before shrinking it.
+
+The running VM was built with 48 GiB. Terraform changing `memory` on a running VM only writes a pending
+value; it takes effect after a full stop and start (a guest reboot is not enough). Nothing is applied by
+this repository's change, so do this by hand, in this order:
+
+1. **Pre-flight.** In the guest, check what it really uses now and over the last days, and that nothing
+   running needs more than 32 GiB (Task Manager, Performance, Memory; or over SSH
+   `Get-CimInstance Win32_OperatingSystem | % { [math]::Round(($_.TotalVisibleMemorySize - $_.FreePhysicalMemory)/1MB,1) }`
+   for GiB in use). Save open work, and stop Hyper-V guests and WSL (`wsl --shutdown`). On `pve-next`:
+   `qm config 30000 | grep -E '^(memory|balloon|hostpci)'` (expect `memory: 49152`, no `balloon`, two
+   `hostpci` lines) and `free -g`.
+2. **Stop.** `qm shutdown 30000 --timeout 180` (a clean Windows shutdown). Confirm with `qm status 30000`
+   (`status: stopped`). Use `qm stop 30000` only if the shutdown timed out and the guest is hung.
+3. **Resize.** `qm set 30000 --memory 32768 --balloon 24576`. This is the same value Terraform now holds,
+   so a later `terraform plan` shows no change for memory.
+4. **Start.** `qm start 30000`. The OVMF start with the card attached is slow; wait for the guest agent
+   (`qm agent 30000 ping`).
+5. **Verify.** `qm config 30000 | grep -E '^(memory|balloon)'` shows `memory: 32768` and `balloon: 24576`;
+   `free -g` on the host shows about 16 GiB more available; in the guest `Get-CimInstance
+Win32_ComputerSystem | % TotalPhysicalMemory` is about 32 GiB, `Get-PnpDevice -Class Display` lists
+   the NVIDIA card, and Remote Desktop and `ssh` work.
+6. **Roll back.** Stop as in step 2, then `qm set 30000 --memory 49152 --delete balloon`, start as in
+   step 4. (Check the host has 16 GiB free before this; it is the reason for the change.)
 
 ## The unattended install
 
@@ -409,7 +455,7 @@ or device was found`.** The key press missed the prompt (or the VM was created b
 
 ## Not verified
 
-Nothing here has run on `pve-next`. What was run: `terraform validate` against the pinned
+The VM has since been applied on `pve-next`, but this list was written before that and has not been re-checked. Before the first apply, nothing here had run there. What was run: `terraform validate` against the pinned
 provider (the schema, including the EFI, TPM, SATA CD-ROM and PCI mapping blocks), `terraform
 fmt`, `ansible-playbook --syntax-check`, and `nx run windows-dev:test` (stand-in commands, a fake
 sysfs, and a check that the generated answer file is well-formed XML). **Not run, and to check

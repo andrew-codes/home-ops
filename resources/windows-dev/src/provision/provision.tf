@@ -1,4 +1,4 @@
-# The windows-dev VM on pve-next: Windows 11, 16 host-type cores, 48 GiB of memory,
+# The windows-dev VM on pve-next: Windows 11, 16 host-type cores, 32 GiB of memory,
 # a 400 GiB SSD-emulated disk and the RTX 5080 passed through. Terraform only
 # defines the VM. Everything that has to exist before it starts (the autounattend
 # ISO, the PCI resource mappings, the check that the ISOs are on nas-iso) is done by
@@ -148,7 +148,12 @@ resource "proxmox_vm_qemu" "windows_dev" {
     sockets = 1
     cores   = 16
   }
-  memory = 49152
+  # 32 GiB is the real ceiling. balloon is the 24 GiB floor Proxmox would balloon down to,
+  # but the RTX 5080 is passed through (VFIO), which pins all guest memory and makes QEMU
+  # refuse balloon requests (ram_block_discard_disable), so the guest keeps all 32 GiB.
+  # The floor is set only so the configuration says what was asked for. See ../../README.md.
+  memory  = 32768
+  balloon = 24576
 
   # virtio-scsi-single gives the disk its own I/O thread.
   scsihw = "virtio-scsi-single"
