@@ -1,0 +1,38 @@
+---
+# The storage network between the NAS and k8s-main: VLAN 20, 192.168.20.0/29, no
+# gateway, no DHCP. UniFi carries the VLAN (apps/unifi); this file is the NAS
+# half. Read by tasks/storage-network.yml, tasks/iscsi-exposure.yml and
+# storage-verify.yml.
+
+# The second 10G port of the NAS. The health metrics report it as enp3s0f0np0
+# with no carrier; enp3s0f1np1 is the port that carries truenas/ip. The play
+# fails when this interface is missing, holds another address or is the one
+# that carries the management address, so a wrong name cannot move anything.
+truenas_storage_nic: enp3s0f0np0
+truenas_storage_address: 192.168.20.1
+truenas_storage_prefix: 29
+# The address k8s-main has on the storage network (resources/k8s).
+truenas_storage_node_address: 192.168.20.2
+
+# Which network the iSCSI targets are reachable on:
+#   mgmt    the NAS address (truenas/ip) only. Today's state.
+#   both    the NAS address and the storage address, for the cutover: every
+#           target accepts the node on either address.
+#   storage the storage address only. The old path is gone.
+# scripts/deploy.ts sets it from TRUENAS_ISCSI_PATH (default mgmt). `both` and
+# `storage` need the cable in (see truenas_links_cabled).
+truenas_iscsi_path: mgmt
+
+# The address of the NIC is only changed when this is true. scripts/deploy.ts
+# sets it from TRUENAS_STORAGE_NETWORK=apply. It needs no cable.
+truenas_storage_apply: false
+
+# The captain sets STORAGE_LINKS_CABLED=confirmed after plugging the NAS NIC 2
+# and the pve-next storage port in. Anything that makes the storage address
+# serve iSCSI waits for it, and then for the link of the NIC to be up.
+truenas_links_cabled: false
+
+# Set TRUENAS_OLD_PATH_CHECKED=yes only when `iscsiadm -m session` on the node
+# shows no session to the old portal address and the NAS cannot tell by itself
+# (see tasks/iscsi-exposure.yml).
+truenas_iscsi_sessions_checked: false

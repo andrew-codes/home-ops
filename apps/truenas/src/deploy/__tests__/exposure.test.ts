@@ -18,6 +18,12 @@ type Nas = {
   portals: Array<Record<string, unknown>>
   targets: Array<Record<string, unknown>>
   addresses: string[]
+  sessions?: Array<Record<string, unknown>>
+  // The storage NIC (enp3s0f0np0): its addresses and link state.
+  storageNic?: {
+    addresses: string[]
+    link: "LINK_STATE_UP" | "LINK_STATE_DOWN"
+  }
 }
 
 const NODE = "10.2.0.144"
@@ -59,11 +65,24 @@ const runPlay = (
   write("targets.json", nas.targets)
   write("interfaces.json", [
     {
+      name: "enp3s0f1np1",
       state: {
+        link_state: "LINK_STATE_UP",
         aliases: nas.addresses.map((address) => ({ type: "INET", address })),
       },
     },
+    {
+      name: "enp3s0f0np0",
+      state: {
+        link_state: nas.storageNic?.link ?? "LINK_STATE_DOWN",
+        aliases: (nas.storageNic?.addresses ?? []).map((address) => ({
+          type: "INET",
+          address,
+        })),
+      },
+    },
   ])
+  write("sessions.json", nas.sessions ?? [])
   fs.writeFileSync(
     path.join(bin, "midclt"),
     `#!/bin/sh
@@ -75,6 +94,7 @@ case "$1" in
   iscsi.portal.query) cat '${dir}/portals.json' ;;
   iscsi.target.query) cat '${dir}/targets.json' ;;
   interface.query) cat '${dir}/interfaces.json' ;;
+  iscsi.global.sessions) cat '${dir}/sessions.json' ;;
   sharing.nfs.update|iscsi.target.update|iscsi.portal.update) echo "$*" >> '${log}'; echo '{}' ;;
   *) echo "unexpected midclt call: $*" >&2; exit 1 ;;
 esac
@@ -90,6 +110,7 @@ esac
   connection: local
   vars_files:
     - ${path.join(deploy, "vars", "exposure.yml")}
+    - ${path.join(deploy, "vars", "storage-network.yml")}
   tasks:
     - ansible.builtin.import_tasks: ${path.join(deploy, "tasks", `${tasks}.yml`)}
 `,
@@ -254,5 +275,210 @@ describe("iSCSI exposure", () => {
     expect(result.status).not.toBe(0)
     expect(result.writes).toEqual([])
     expect(result.output).toContain("is not an IPv4 address of")
+  })
+})
+
+describe("iSCSI exposure on the storage path", () => {
+  const STORAGE_NAS = "192.168.20.1"
+  const STORAGE_NODE = "192.168.20.2"
+  const ready: Nas = {
+    ...base,
+    portals: [portal(NAS)],
+    targets: [target(4, [`${NODE}/32`]), target(5, [`${NODE}/32`])],
+    addresses: [NAS],
+    storageNic: { addresses: [STORAGE_NAS], link: "LINK_STATE_UP" },
+  }
+  const withStorage = { ...iscsiVars, truenas_links_cabled: true }
+
+  it("adds the storage address next to the old one on `both`, targets first", () => {
+    const result = runPlay(
+      "iscsi-exposure",
+      { ...ready, addresses: [NAS, STORAGE_NAS] },
+      {
+        ...withStorage,
+        truenas_iscsi_path: "both",
+        truenas_iscsi_exposure_apply: true,
+      },
+    )
+
+    expect(result.status).toBe(0)
+    expect(result.writes).toEqual([
+      `iscsi.target.update 4 {"auth_networks": ["${NODE}/32", "${STORAGE_NODE}/32"]}`,
+      `iscsi.target.update 5 {"auth_networks": ["${NODE}/32", "${STORAGE_NODE}/32"]}`,
+      `iscsi.portal.update 1 {"listen": [{"ip": "${NAS}"}, {"ip": "${STORAGE_NAS}"}]}`,
+    ])
+  })
+
+  it("only reports the storage path while the cables are not confirmed", () => {
+    const result = runPlay(
+      "iscsi-exposure",
+      { ...ready, addresses: [NAS, STORAGE_NAS] },
+      { ...iscsiVars, truenas_iscsi_path: "both" },
+    )
+
+    expect(result.status).toBe(0)
+    expect(result.writes).toEqual([])
+    expect(result.output).toContain("PAUSED")
+    expect(result.output).toContain("STORAGE_LINKS_CABLED is not confirmed")
+  })
+
+  it("refuses to apply the storage path without the cable confirmed", () => {
+    const result = runPlay(
+      "iscsi-exposure",
+      { ...ready, addresses: [NAS, STORAGE_NAS] },
+      {
+        ...iscsiVars,
+        truenas_iscsi_path: "both",
+        truenas_iscsi_exposure_apply: true,
+      },
+    )
+
+    expect(result.status).not.toBe(0)
+    expect(result.writes).toEqual([])
+    expect(result.output).toContain("needs STORAGE_LINKS_CABLED=confirmed")
+  })
+
+  it("refuses to apply the storage path when the link is down, even with the cable confirmed", () => {
+    const result = runPlay(
+      "iscsi-exposure",
+      {
+        ...ready,
+        addresses: [NAS, STORAGE_NAS],
+        storageNic: { addresses: [STORAGE_NAS], link: "LINK_STATE_DOWN" },
+      },
+      {
+        ...withStorage,
+        truenas_iscsi_path: "both",
+        truenas_iscsi_exposure_apply: true,
+      },
+    )
+
+    expect(result.status).not.toBe(0)
+    expect(result.writes).toEqual([])
+    expect(result.output).toContain("link up:")
+  })
+
+  it("refuses an address the NAS does not have yet", () => {
+    const result = runPlay(
+      "iscsi-exposure",
+      { ...ready, storageNic: { addresses: [], link: "LINK_STATE_UP" } },
+      {
+        ...withStorage,
+        truenas_iscsi_path: "both",
+        truenas_iscsi_exposure_apply: true,
+      },
+    )
+
+    expect(result.status).not.toBe(0)
+    expect(result.writes).toEqual([])
+    expect(result.output).toContain("TRUENAS_STORAGE_NETWORK=apply")
+  })
+
+  it("changes nothing when `both` is already in place", () => {
+    const result = runPlay(
+      "iscsi-exposure",
+      {
+        ...ready,
+        addresses: [NAS, STORAGE_NAS],
+        portals: [
+          {
+            id: 1,
+            listen: [
+              { ip: NAS, port: 3260 },
+              { ip: STORAGE_NAS, port: 3260 },
+            ],
+          },
+        ],
+        targets: [target(4, [`${NODE}/32`, `${STORAGE_NODE}/32`])],
+      },
+      {
+        ...withStorage,
+        truenas_iscsi_path: "both",
+        truenas_iscsi_exposure_apply: true,
+      },
+    )
+
+    expect(result.status).toBe(0)
+    expect(result.writes).toEqual([])
+  })
+
+  describe("removing the old path", () => {
+    const both: Nas = {
+      ...ready,
+      addresses: [NAS, STORAGE_NAS],
+      portals: [
+        {
+          id: 1,
+          listen: [
+            { ip: NAS, port: 3260 },
+            { ip: STORAGE_NAS, port: 3260 },
+          ],
+        },
+      ],
+      targets: [target(4, [`${NODE}/32`, `${STORAGE_NODE}/32`])],
+    }
+    const apply = {
+      ...withStorage,
+      truenas_iscsi_path: "storage",
+      truenas_iscsi_exposure_apply: true,
+    }
+
+    it("leaves only the storage address once no session uses the old one", () => {
+      const result = runPlay(
+        "iscsi-exposure",
+        { ...both, sessions: [{ initiator_addr: STORAGE_NODE }] },
+        apply,
+      )
+
+      expect(result.status).toBe(0)
+      expect(result.writes).toEqual([
+        `iscsi.target.update 4 {"auth_networks": ["${STORAGE_NODE}/32"]}`,
+        `iscsi.portal.update 1 {"listen": [{"ip": "${STORAGE_NAS}"}]}`,
+      ])
+    })
+
+    it("refuses while a session still logs in from the old node address", () => {
+      const result = runPlay(
+        "iscsi-exposure",
+        {
+          ...both,
+          sessions: [
+            { initiator_addr: STORAGE_NODE },
+            { initiator_addr: NODE },
+          ],
+        },
+        apply,
+      )
+
+      expect(result.status).not.toBe(0)
+      expect(result.writes).toEqual([])
+      expect(result.output).toContain("1 session(s) still log in")
+    })
+
+    it("refuses when the sessions do not say where they come from, unless the captain checked", () => {
+      const unknown = { ...both, sessions: [{ target: "iqn.x:csi-1" }] }
+
+      const refused = runPlay("iscsi-exposure", unknown, apply)
+      const checked = runPlay("iscsi-exposure", unknown, {
+        ...apply,
+        truenas_iscsi_sessions_checked: true,
+      })
+
+      expect(refused.status).not.toBe(0)
+      expect(refused.writes).toEqual([])
+      expect(refused.output).toContain("do not report their address")
+      expect(checked.status).toBe(0)
+      expect(checked.writes).toHaveLength(2)
+    })
+  })
+
+  it("rejects an unknown path", () => {
+    const result = runPlay("iscsi-exposure", base, {
+      ...iscsiVars,
+      truenas_iscsi_path: "both-ish",
+    })
+
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("use mgmt, both or storage")
   })
 })
