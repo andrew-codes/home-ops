@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Reports the network ports of pve-next to the storage bridge tasks.
+
+Read-only. It reads sysfs, the interfaces files and `ip -j` (all four are arguments so a
+test can point them at fake input) and prints one JSON document of facts, with no
+verdict:
+
+  nics                    every physical port: name, mac, operstate, carrier (true,
+                          false, or null when the kernel cannot say), negotiated speed
+                          in Mbit/s (null with no link), the bridge or bond it is a port
+                          of right now (master), its addresses, and every bridge the
+                          interfaces files configure it as a port of (configured_in)
+  bridges                 every bridge: its ports right now and its addresses
+  default_route_interface the interface that holds the default route
+
+The decisions made from these facts (is this port free, is the bridge right, is the link
+up) live in tasks/storage-bridge.yml and tasks/storage-verify.yml. Nothing here is
+hardcoded to one NIC: the captain reads the report to choose it (nx run pve:probe-storage).
+"""
+
+import argparse
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+
+
+def read(path):
+    """The stripped text of a sysfs file, or None when it is not there or the kernel refuses (no carrier)."""
+    try:
+        with open(path) as handle:
+            return handle.read().strip()
+    except OSError:
+        return None
+
+
+def ip_json(arguments, saved):
+    """The parsed output of `ip -j <arguments>`, or of the saved answer a test passes."""
+    if saved:
+        with open(saved) as handle:
+            return json.load(handle)
+    try:
+        result = subprocess.run(
+            ["ip", "-j", *arguments], capture_output=True, text=True, timeout=10
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    try:
+        return json.loads(result.stdout or "[]")
+    except ValueError:
+        return []
+
+
+def bridge_ports_configured(interfaces_files):
+    """Which bridge each interfaces file lists a port under: {port: [bridge, ...]}."""
+    configured = {}
+    for path in interfaces_files:
+        try:
+            with open(path) as handle:
+                lines = handle.read().splitlines()
+        except OSError:
+            continue
+        stanza = None
+        for line in lines:
+            match = re.match(r"^\s*iface\s+(\S+)", line)
+            if match:
+                stanza = match.group(1)
+                continue
+            match = re.match(r"^\s*bridge[-_]ports\s+(.+)$", line)
+            if match and stanza:
+                for port in match.group(1).split():
+                    if port != "none":
+                        configured.setdefault(port, []).append(stanza)
+    return configured
+
+
+def addresses_of(entry):
+    return [
+        f"{a['local']}/{a['prefixlen']}"
+        for a in entry.get("addr_info", [])
+        if a.get("family") == "inet" and "local" in a and "prefixlen" in a
+    ]
+
+
+def probe(sys_net, interfaces_files, addr_json, route_json):
+    addresses = {e["ifname"]: addresses_of(e) for e in ip_json(["addr", "show"], addr_json)}
+    configured = bridge_ports_configured(interfaces_files)
+    nics = []
+    bridges = []
+    for name in sorted(os.listdir(sys_net)):
+        base = os.path.join(sys_net, name)
+        if os.path.isdir(os.path.join(base, "bridge")):
+            ports = sorted(os.listdir(os.path.join(base, "brif"))) if os.path.isdir(
+                os.path.join(base, "brif")
+            ) else []
+            bridges.append({"name": name, "ports": ports, "addresses": addresses.get(name, [])})
+            continue
+        # A physical port has a `device` link to its PCI or USB parent; bridges, taps and veths do not.
+        if not os.path.exists(os.path.join(base, "device")):
+            continue
+        carrier = read(os.path.join(base, "carrier"))
+        speed = read(os.path.join(base, "speed"))
+        master = os.path.realpath(os.path.join(base, "master")) if os.path.islink(
+            os.path.join(base, "master")
+        ) else None
+        nics.append(
+            {
+                "name": name,
+                "mac": read(os.path.join(base, "address")),
+                "operstate": read(os.path.join(base, "operstate")),
+                "carrier": None if carrier is None else carrier == "1",
+                "speed_mbps": int(speed) if speed and speed.lstrip("-").isdigit() and int(speed) > 0 else None,
+                "master": os.path.basename(master) if master else None,
+                "addresses": addresses.get(name, []),
+                "configured_in": configured.get(name, []),
+            }
+        )
+    default = next((r.get("dev") for r in ip_json(["route", "show", "default"], route_json)), None)
+    return {"nics": nics, "bridges": bridges, "default_route_interface": default}
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--sys-net", default="/sys/class/net")
+    parser.add_argument(
+        "--interfaces-file",
+        action="append",
+        default=None,
+        help="an interfaces file to read; repeat. Default: /etc/network/interfaces and /etc/network/interfaces.d/*",
+    )
+    parser.add_argument("--addr-json", help="a saved `ip -j addr show`, for tests")
+    parser.add_argument("--route-json", help="a saved `ip -j route show default`, for tests")
+    arguments = parser.parse_args(argv)
+    files = arguments.interfaces_file or [
+        "/etc/network/interfaces",
+        *sorted(glob.glob("/etc/network/interfaces.d/*")),
+    ]
+    json.dump(
+        probe(arguments.sys_net, files, arguments.addr_json, arguments.route_json),
+        sys.stdout,
+        indent=2,
+    )
+    sys.stdout.write("\n")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

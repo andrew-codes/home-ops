@@ -1,0 +1,111 @@
+---
+# Gives pve-next the storage bridge: vmbr1 with the spare physical port in it, no address,
+# no VLAN tag. k8s-main gets its second NIC on this bridge (resources/k8s), and UniFi puts
+# the port into VLAN 20 (apps/unifi), so the guest sees the untagged storage network. The
+# management bridge (vmbr0) is not touched, and `ifreload --all` is never run: only
+# `ifup vmbr1`, so nothing on the management path is reloaded.
+#
+# pve_storage_nic has no default (vars/pve-next.yml). The play refuses a port that is
+# unknown, in a bridge, configured in another stanza or holding an address, so a wrong name
+# cannot take the host off the network. It writes only when pve_storage_apply is true
+# (PVE_STORAGE_BRIDGE=apply); otherwise it prints what it would do. It needs no cable: a
+# bridge over a port without a link is valid. The uplink check waits for the cable, see
+# tasks/storage-verify.yml.
+- name: Require the name of the spare port
+  ansible.builtin.assert:
+    that:
+      - pve_storage_nic is defined
+      - pve_storage_nic | string | length > 0
+      - pve_storage_nic is match('^[A-Za-z0-9_.-]+$')
+    fail_msg: >-
+      pve_storage_nic is not set. It has no default: run `nx run pve:probe-storage` to read the
+      ports of pve-next, then pass the spare one as PVE_STORAGE_NIC. Nothing changed.
+    quiet: true
+
+- name: Read the physical ports, the bridges and the default route
+  ansible.builtin.import_tasks: storage-facts.yml
+
+- name: Find the spare port and the bridge
+  ansible.builtin.set_fact:
+    storage_nic_found: "{{ storage_state.nics | selectattr('name', 'equalto', pve_storage_nic) | list }}"
+    storage_bridge_found: "{{ storage_state.bridges | selectattr('name', 'equalto', pve_storage_bridge) | list }}"
+
+- name: Refuse a port that is not the free spare port
+  ansible.builtin.assert:
+    that:
+      - storage_nic_found | length == 1
+      - storage_nic_found[0].master in [none, pve_storage_bridge]
+      - storage_nic_found[0].configured_in | difference([pve_storage_bridge]) | length == 0
+      - storage_nic_found[0].addresses | length == 0
+      - storage_bridge_found | length == 0 or (storage_bridge_found[0].ports | difference([pve_storage_nic]) | length == 0)
+      - storage_state.default_route_interface != pve_storage_bridge
+    fail_msg: >-
+      '{{ pve_storage_nic }}' is not a free spare port: it is not a physical port of this host
+      ({{ storage_state.nics | map(attribute='name') | join(', ') }} are), or it is already a port of
+      '{{ (storage_nic_found | first | default({})).master | default('') }}'
+      or configured as one of '{{ (storage_nic_found | first | default({})).configured_in | default([]) | join(', ') }}',
+      or it holds an address ({{ (storage_nic_found | first | default({})).addresses | default([]) | join(', ') }}),
+      or {{ pve_storage_bridge }} already has other ports. Nothing changed. Run
+      `nx run pve:probe-storage` and check PVE_STORAGE_NIC.
+    quiet: true
+
+- name: Read the storage interfaces file
+  ansible.builtin.slurp:
+    src: "{{ pve_storage_interfaces_file }}"
+  register: storage_file_current
+  failed_when: false
+  check_mode: false
+
+- name: Work out what differs
+  ansible.builtin.set_fact:
+    storage_file_wanted: "{{ lookup('ansible.builtin.template', 'storage-bridge.j2') }}"
+    storage_file_current_text: "{{ (storage_file_current.content | b64decode) if storage_file_current.content is defined else '' }}"
+    storage_bridge_up: "{{ (storage_bridge_found | length == 1) and (storage_bridge_found[0].ports == [pve_storage_nic]) }}"
+
+- name: Say what would change
+  ansible.builtin.debug:
+    msg:
+      - "{{ pve_storage_interfaces_file }}: {{ 'up to date' if storage_file_current_text == storage_file_wanted else 'needs ' ~ pve_storage_bridge ~ ' over ' ~ pve_storage_nic }}"
+      - "{{ pve_storage_bridge }}: {{ 'up with ' ~ pve_storage_nic if storage_bridge_up | bool else 'not up' }}"
+      - "{{ pve_storage_nic }}: link {{ 'up' if storage_nic_found[0].carrier else 'down' }}{{ ' (expected until the cable is in)' if not storage_nic_found[0].carrier else '' }}"
+      - "{{ 'HELD: set PVE_STORAGE_BRIDGE=apply to write it.' if (storage_file_current_text != storage_file_wanted or not (storage_bridge_up | bool)) and not (pve_storage_apply | bool) else 'Nothing held.' }}"
+
+- name: Write the storage bridge
+  when:
+    - pve_storage_apply | bool
+    - storage_file_current_text != storage_file_wanted or not (storage_bridge_up | bool)
+  block:
+    - name: Write the storage interfaces file
+      ansible.builtin.copy:
+        content: "{{ storage_file_wanted }}"
+        dest: "{{ pve_storage_interfaces_file }}"
+        mode: "0644"
+        backup: yes
+      register: storage_file_written
+
+    - name: Check the interfaces with ifupdown2's parser (warnings do not fail it)
+      ansible.builtin.import_tasks: interfaces-syntax-check.yml
+
+    - name: Bring up only the storage bridge
+      ansible.builtin.command: "ifup {{ pve_storage_bridge }}"
+      changed_when: true
+  rescue:
+    - name: Put the previous storage file back, or remove the new one
+      ansible.builtin.copy:
+        src: "{{ storage_file_written.backup_file }}"
+        dest: "{{ pve_storage_interfaces_file }}"
+        remote_src: yes
+        mode: "0644"
+      when: storage_file_written is defined and storage_file_written.backup_file is defined
+
+    - name: Remove the storage file that was not there before
+      ansible.builtin.file:
+        path: "{{ pve_storage_interfaces_file }}"
+        state: absent
+      when: storage_file_written is defined and storage_file_written is changed and storage_file_written.backup_file is not defined
+
+    - name: Stop, because the storage bridge could not be brought up
+      ansible.builtin.fail:
+        msg: >-
+          The storage bridge failed the syntax check or `ifup {{ pve_storage_bridge }}`, and the
+          previous storage file was put back. The management bridge was not touched.

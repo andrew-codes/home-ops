@@ -48,6 +48,10 @@ before each:
 At the final hop (1.36.3), also bump Flannel v0.26.4 -> v0.28.x (compatible with every
 intermediate line, so no rush to move it earlier). Confirm each target's exact latest patch again at hop time - these drift.
 
+# Add The Storage NIC With `vm-plan` And `vm-apply`, Never `provision`
+
+`nx run resource-k8s:provision` runs the deploy playbook, which resets kubeadm. The second NIC (storage network) is added to the live VM with Terraform only: `vm-plan` (read-only) then `vm-apply`, both refusing any plan that is more than that NIC. The cable-dependent checks wait for `STORAGE_LINKS_CABLED=confirmed`, which only the captain sets. See the README, Storage network.
+
 ## Maintaining this file
 
 Keep this file for knowledge useful to almost every future agent session in this project.

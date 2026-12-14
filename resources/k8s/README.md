@@ -5,14 +5,15 @@
 TrueNAS block storage works. Kubernetes is kubeadm on Ubuntu 24.04; see [AGENTS.md](AGENTS.md) for the version pin and
 the deploy paths.
 
-|          |                                                                                                                                                                                                          |
-| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Hostname | `k8s-main` (fixed in `scripts/node.ts`: workloads and the local PV pin to this node name)                                                                                                                |
-| Address  | `k8s/ip` (10.2.0.144), the same as the old container                                                                                                                                                     |
-| Guest ID | `1` + the address digits (`120144`). The old container is CT `20144`; guest IDs are unique, so the container stays as the rollback                                                                       |
-| Size     | 16 cores (host CPU type), 64 GiB RAM, 320 GiB disk on `local-lvm`: the old container's limits. Starts at boot, order 3                                                                                   |
-| Boot     | Clone of the Ubuntu 24.04 cloud-image template `proxmox/vm-template-id`, cloud-init user-data from the `local` snippet storage                                                                           |
-| iSCSI    | `open-iscsi` (`iscsid`) with a fixed initiator name, and `multipath-tools` (`multipathd`, `find_multipaths yes`), `iscsi_tcp` and `dm_multipath` loaded at boot; see [iSCSI initiator](#iscsi-initiator) |
+|                 |                                                                                                                                                                                                          |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Hostname        | `k8s-main` (fixed in `scripts/node.ts`: workloads and the local PV pin to this node name)                                                                                                                |
+| Address         | `k8s/ip` (10.2.0.144), the same as the old container                                                                                                                                                     |
+| Guest ID        | `1` + the address digits (`120144`). The old container is CT `20144`; guest IDs are unique, so the container stays as the rollback                                                                       |
+| Size            | 16 cores (host CPU type), 64 GiB RAM, 320 GiB disk on `local-lvm`: the old container's limits. Starts at boot, order 3                                                                                   |
+| Boot            | Clone of the Ubuntu 24.04 cloud-image template `proxmox/vm-template-id`, cloud-init user-data from the `local` snippet storage                                                                           |
+| Storage network | A second NIC on `vmbr1` (fixed MAC `storage_nic_mac` in [`vars/storage-network.yml`](src/deployment/vars/storage-network.yml)) at `192.168.20.2/29`, no gateway; see [Storage network](#storage-network) |
+| iSCSI           | `open-iscsi` (`iscsid`) with a fixed initiator name, and `multipath-tools` (`multipathd`, `find_multipaths yes`), `iscsi_tcp` and `dm_multipath` loaded at boot; see [iSCSI initiator](#iscsi-initiator) |
 
 ## How it is provisioned
 
@@ -46,10 +47,37 @@ takes effect at once and logs nothing out. The reasoning and the trade-off are i
 - `nx run resource-k8s:iscsi` applies it to the running node. Idempotent; it does not reboot the VM.
 - `nx run resource-k8s:iscsi/verify` changes nothing and prints PASS or FAIL for: `iscsiadm` and `iscsid` installed,
   `iscsid` running, `iscsi_tcp` loaded, the initiator name, the replacement timeout in `iscsid.conf` and on every live
-  session, and TCP 3260 and 443 from the node to `truenas/ip`. It exits non-zero when any item fails.
+  session, and TCP 3260 and 443 from the node to `truenas/ip`. It exits non-zero when any item fails. After the portal cutover run it with `TRUENAS_ISCSI_PATH=storage` (needs `STORAGE_LINKS_CABLED=confirmed`): it then checks TCP 3260 on `192.168.20.1` and that every live session connects there.
 - The IQN is `iscsi_initiator_name` in `src/deployment/vars/iscsi.yml`. The StorageClass allows only that name
   (`iscsi.initiators` in `infrastructure/base/truenas-csi/helm-release.yaml`), so the two must stay equal; a unit test
   checks it. A rebuilt VM gets the same name back.
+
+## Storage network
+
+The node reaches the NAS for iSCSI over its own network: VLAN 20, `192.168.20.0/29`, the NAS at `.1` and this node at `.2`, no gateway and no DHCP. Until now both sat on one flat network, so a UniFi firewall rule could not filter iSCSI. The pieces are in [apps/unifi](../../apps/unifi/README.md) (the VLAN and the switch ports), [apps/pve](../../apps/pve/README.md#12-storage-bridge) (the bridge `vmbr1` over pve-next's spare port), [apps/truenas](../../apps/truenas/README.md#storage-network) (the NAS address and portal) and here (the node's second NIC and address). The order, the cutover of the CSI driver and the rollback are in [`infrastructure/base/truenas-csi`](../../infrastructure/base/truenas-csi/README.md).
+
+**Paused until the cable is in.** Everything on this page up to the address needs no cable, because a virtio NIC is up whether or not the bridge behind it has a link. Reaching the NAS needs the NAS port and the pve-next spare port plugged into the switch, and the checks for that run only when the captain sets `STORAGE_LINKS_CABLED=confirmed`; they print `PAUSED` otherwise.
+
+| Step                                | Needs the cable     | How                                                                                          |
+| ----------------------------------- | ------------------- | -------------------------------------------------------------------------------------------- |
+| Add the NIC to the running VM       | No                  | `nx run resource-k8s:vm-plan`, read it, then `nx run resource-k8s:vm-apply`                  |
+| Address the NIC (`192.168.20.2/29`) | No                  | `nx run resource-k8s:storage-network`                                                        |
+| Check the node side                 | The NAS checks only | `STORAGE_LINKS_CABLED=confirmed nx run resource-k8s:storage-network/verify`                  |
+| Check iSCSI on the storage address  | Yes                 | `TRUENAS_ISCSI_PATH=storage STORAGE_LINKS_CABLED=confirmed nx run resource-k8s:iscsi/verify` |
+
+**Never use `provision` for this.** `provision` runs the deploy playbook, which resets kubeadm. `vm-plan` and `vm-apply` run Terraform only:
+
+- `vm-plan` plans, prints the change and checks it ([`scripts/plan-check.ts`](scripts/plan-check.ts)). It passes only when the plan adds the one NIC (id 1, `vmbr1`, the fixed MAC) to the VM in place. It fails on a destroy or replace of the VM, any other attribute that changes, a changed first NIC, or any other resource, and prints each. It changes nothing.
+- `vm-apply` plans again, runs the same check and applies that exact saved plan. It does not run the pve-prepare, provision or deploy playbooks.
+- The Terraform state of the VM has to be on the machine that runs them. A state that still tracks the old LXC container shows up as a destroy and is refused.
+
+**The address.** [`tasks/storage-network.yml`](src/deployment/tasks/storage-network.yml) writes `/etc/netplan/60-storage.yaml`: the NIC is matched by its MAC (`storage_nic_mac`, which `provision.tf` reads for `local.storage_mac`), so the kernel's name for it does not matter. It carries `192.168.20.2/29` only: no gateway, no DNS, no routes, `optional: true` so boot does not wait for it. The file is checked with `netplan generate`, put back when that fails, and applied with `networkctl reload`, which configures the new link without restarting the first NIC (`netplan apply` would). A fresh deploy gets the same tasks from `prepare.yml`. MTU stays 1500: UniFi, `vmbr1` and the NAS port change together or not at all.
+
+**Verify.** `storage-network/verify` ([`playbooks/verify-storage-network.yml`](src/deployment/playbooks/verify-storage-network.yml)) prints PASS or FAIL for the NIC by MAC, the netplan file, exactly `192.168.20.2/29` on it, no default route and no route but its own subnet through it, and the default route still on the first NIC. With the cable confirmed it also pings the NAS and checks TCP 3260 from the storage address.
+
+Unconfirmed: that the telmate provider adds a NIC to a running VM in place (hot-plug) and shows no other diff, so that `vm-plan` passes; if it asks for a reboot or shows other changes, `vm-plan` refuses and says what. That the cloud image renders netplan with `systemd-networkd`, which `networkctl reload` assumes. None of this has run against the real VM.
+
+**Rollback.** Remove the `network` block with `id = 1` from `provision.tf` and run `vm-plan`: it will refuse (a removed NIC), so remove the NIC on pve-next with `qm set 120144 --delete net1` and delete `/etc/netplan/60-storage.yaml` on the node, then `networkctl reload`.
 
 ## Migrating from the LXC container (CT 20144) - done
 

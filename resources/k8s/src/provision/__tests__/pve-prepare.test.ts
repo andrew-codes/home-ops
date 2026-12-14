@@ -47,7 +47,7 @@ type Run = {
 }
 
 const run = (
-  setup: (dir: string, vmState: string) => void = () => {},
+  setup: (dir: string, vmState: string) => void = () => undefined,
   vars: Record<string, unknown> = {},
 ): Run => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "k8s-pve-prepare-"))

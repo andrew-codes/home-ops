@@ -76,7 +76,7 @@ print("registry.k8s.io/etcd:3.5.24-0")
 const runPlaybook = (
   playbook: string,
   tools: string[],
-  setup: (dir: string) => void = () => {},
+  setup: (dir: string) => void = () => undefined,
   vars: Record<string, string> = {},
   env: Record<string, string> = {},
 ): Run => {
@@ -177,7 +177,7 @@ describe("backup-state.yml", () => {
     const run = runPlaybook(
       "backup-state.yml",
       ["etcdctl", "etcdutl"],
-      () => {},
+      () => undefined,
       {},
       { STANDIN_SNAPSHOT: "garbage" },
     )
@@ -193,7 +193,7 @@ describe("backup-state.yml", () => {
     const run = runPlaybook(
       "backup-state.yml",
       ["etcdctl"],
-      () => {},
+      () => undefined,
       {},
       { STANDIN_NO_ETCDCTL_STATUS: "1" },
     )
@@ -207,7 +207,7 @@ describe("backup-state.yml", () => {
     const run = runPlaybook(
       "backup-state.yml",
       ["etcdctl", "etcdutl"],
-      () => {},
+      () => undefined,
       {
         backupDir: "/proc/not-writable",
       },

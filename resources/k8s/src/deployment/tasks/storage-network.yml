@@ -1,0 +1,80 @@
+---
+# Gives k8s-main its address on the storage network: 192.168.20.2/29 on the second NIC,
+# found by its fixed MAC, with no gateway, no DNS and no default route, so the node's other
+# traffic keeps its path. Shared by the node prep playbook (playbooks/prepare.yml) and the
+# standalone playbooks/storage-network.yml, so there is one copy. Needs the vars in
+# vars/storage-network.yml.
+#
+# Needs no cable: a virtio NIC is up whether or not the bridge behind it has a link, and
+# the address only adds a connected route for 192.168.20.0/29. `optional: true` keeps boot
+# from waiting for the NIC. The file is checked with `netplan generate` and put back when
+# that fails; `networkctl reload` then configures only the matching link, so the first NIC
+# is not restarted (unlike `netplan apply`). Nothing here reboots the node or touches
+# kubeadm, containerd or iscsid.
+- name: Write the netplan file of the storage NIC
+  block:
+    - name: Keep the previous netplan file for this run
+      ansible.builtin.copy:
+        src: "{{ storage_netplan_file }}"
+        dest: "{{ storage_netplan_file }}.previous-run"
+        remote_src: true
+        mode: "0600"
+      failed_when: false
+      changed_when: false
+
+    - name: Write the netplan file
+      ansible.builtin.copy:
+        dest: "{{ storage_netplan_file }}"
+        mode: "0600"
+        content: |
+          # Managed by resources/k8s (home-ops). The storage network to the NAS: no gateway,
+          # no DNS, no default route. The NIC is found by its fixed MAC.
+          network:
+            version: 2
+            ethernets:
+              storage0:
+                match:
+                  macaddress: "{{ storage_nic_mac }}"
+                dhcp4: false
+                dhcp6: false
+                accept-ra: false
+                link-local: []
+                optional: true
+                addresses:
+                  - {{ storage_node_address }}/{{ storage_prefix }}
+      register: storage_netplan
+
+    - name: Check the netplan files
+      ansible.builtin.command: netplan generate
+      changed_when: false
+      when: storage_netplan is changed
+  rescue:
+    - name: Look for the previous netplan file
+      ansible.builtin.stat:
+        path: "{{ storage_netplan_file }}.previous-run"
+      register: storage_netplan_previous
+
+    - name: Put the previous netplan file back
+      ansible.builtin.copy:
+        src: "{{ storage_netplan_file }}.previous-run"
+        dest: "{{ storage_netplan_file }}"
+        remote_src: true
+        mode: "0600"
+      when: storage_netplan_previous.stat.exists
+
+    - name: Remove the netplan file that was not there before
+      ansible.builtin.file:
+        path: "{{ storage_netplan_file }}"
+        state: absent
+      when: not storage_netplan_previous.stat.exists
+
+    - name: Stop, because netplan rejected the storage file
+      ansible.builtin.fail:
+        msg: >-
+          `netplan generate` rejected {{ storage_netplan_file }} and the previous file was put
+          back. Nothing was reloaded.
+
+- name: Configure the storage NIC without restarting the others
+  ansible.builtin.command: networkctl reload
+  when: storage_netplan is changed
+  changed_when: true

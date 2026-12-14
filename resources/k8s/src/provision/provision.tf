@@ -99,6 +99,12 @@ variable "sourceTemplateId" {
   type = number
 }
 
+locals {
+  # The MAC of the storage NIC is read from the Ansible vars file, so Terraform and the guest's
+  # netplan share one value, and a rebuilt VM gets the same NIC back.
+  storage_mac = yamldecode(file("${path.module}/../deployment/vars/storage-network.yml")).storage_nic_mac
+}
+
 resource "proxmox_vm_qemu" "k8s-main-node" {
   # QoL runtime settings
   define_connection_info = false
@@ -129,6 +135,18 @@ resource "proxmox_vm_qemu" "k8s-main-node" {
     id     = 0
     model  = "virtio"
     bridge = "vmbr0"
+  }
+
+  # The storage network to the NAS (VLAN 20, 192.168.20.0/29): a second NIC on vmbr1, the
+  # bridge over pve-next's spare port (apps/pve), which UniFi puts into VLAN 20 (apps/unifi).
+  # No ipconfig1: the guest addresses it itself (tasks/storage-network.yml), with no gateway,
+  # so the default route stays on the first NIC. `nx run resource-k8s:vm-plan` shows the
+  # change and refuses anything that is not this NIC; `vm-apply` applies it.
+  network {
+    id      = 1
+    model   = "virtio"
+    bridge  = "vmbr1"
+    macaddr = local.storage_mac
   }
 
   # Define disks in a single block: primary scsi0 disk + cloud-init drive on ide2

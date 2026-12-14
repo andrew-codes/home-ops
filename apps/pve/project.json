@@ -11,6 +11,9 @@
           "ansible-playbook --syntax-check src/deploy/index.yml",
           "ansible-playbook --syntax-check src/deploy/gpu-passthrough.yml",
           "ansible-playbook --syntax-check src/deploy/gpu-verify.yml",
+          "ansible-playbook --syntax-check src/deploy/storage-bridge.yml",
+          "ansible-playbook --syntax-check src/deploy/storage-verify.yml",
+          "ansible-playbook --syntax-check src/deploy/storage-probe.yml",
           "ansible-playbook --syntax-check src/deploy/metrics.yml",
           "ansible-playbook --syntax-check src/deploy/observability.yml",
           "ansible-playbook --syntax-check src/deploy/guest-observability.yml"
@@ -48,6 +51,27 @@
       "executor": "@ha/nx-executors:invoke",
       "options": {
         "module": "scripts/verify-gpu.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "probe-storage": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/probe-storage.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "deploy-storage": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/deploy-storage.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "verify-storage": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/verify-storage.ts",
         "cwd": "{projectRoot}"
       }
     },

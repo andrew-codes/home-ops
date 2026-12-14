@@ -5,10 +5,8 @@ import * as terraform from "@ha/terraform"
 import fs from "fs/promises"
 import path from "path"
 import deploy from "./deploy"
-import { requireConfig } from "./config"
-import { nodeHostname, vmIdFromIp } from "./node"
-
-const provisionDir = path.join(__dirname, "..", "src", "provision")
+import { nodeHostname } from "./node"
+import { provisionDir, vmSettings } from "./vm"
 
 /**
  * Terraform state from the time k8s-main was an LXC container would make the
@@ -33,25 +31,8 @@ const run = async (
 ): Promise<void> => {
   await assertNoLxcState()
 
-  const ip = await requireConfig(configurationApi, "k8s/ip")
-  const gateway = await requireConfig(configurationApi, "unifi/ip")
-  const pveHost = await requireConfig(configurationApi, "proxmox/host/pve")
-  const pveNextHost = await requireConfig(configurationApi, "pve-next/host")
-  const pmUsername = await requireConfig(configurationApi, "proxmox/username")
-  const pmPassword = await requireConfig(configurationApi, "proxmox/password")
-  const proxmoxSshKey = await requireConfig(
-    configurationApi,
-    "proxmox/ssh-key/public",
-  )
-  const devSshKey = await requireConfig(configurationApi, "dev/ssh-key/public")
-  const sshKey = [proxmoxSshKey, devSshKey].join("\n")
-  const nameserver = await requireConfig(configurationApi, "proxmox/nameserver")
-  const sourceTemplateId = await requireConfig(
-    configurationApi,
-    "proxmox/vm-template-id",
-  )
-
-  const vmId = vmIdFromIp(ip)
+  const { ip, pveNextHost, sshKey, sourceTemplateId, terraformVars } =
+    await vmSettings(configurationApi)
 
   // Puts the cloud-init user-data snippet and the Ubuntu cloud-image template
   // on pve-next, so the clone below has something to boot from.
@@ -62,19 +43,7 @@ const run = async (
   })
 
   await terraform.apply(
-    {
-      ip: `${ip}/8`,
-      gateway,
-      pmApiUrl: `https://${pveHost}/api2/json`,
-      pmUsername: pmUsername,
-      pmPassword,
-      hostname: nodeHostname,
-      sshKey,
-      nameserver,
-      vmId,
-      targetNode: "pve-next",
-      sourceTemplateId,
-    },
+    terraformVars,
     provisionDir,
     path.join(__dirname, "..", ".terraform"),
   )

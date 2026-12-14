@@ -633,6 +633,41 @@ when `deploy` runs.
 - The ports, server id, organization and bucket are in
   [`vars/pve-next.yml`](src/deploy/vars/pve-next.yml).
 
+### 12. Storage bridge ([`tasks/storage-bridge.yml`](src/deploy/tasks/storage-bridge.yml))
+
+Carries the storage network between the NAS and k8s-main (VLAN 20, `192.168.20.0/29`, no gateway, no DHCP). iSCSI shares one flat network with everything else today, so a UniFi firewall rule cannot filter it; a separate segment can. The spare physical port of pve-next goes into its own bridge, `vmbr1`, with no address and no VLAN tag. UniFi puts the switch port into VLAN 20 ([apps/unifi](../unifi/README.md)), so the guest sees an untagged storage network, and k8s-main gets a second NIC on `vmbr1` ([resources/k8s](../../resources/k8s/README.md)). The host itself is not on the storage network. `vmbr0` and `/etc/network/interfaces` are not touched, and `ifreload --all` is never run: only `ifup vmbr1`.
+
+It is a separate playbook, not part of `deploy`, and the old `storage` tag of `index.yml` (Proxmox storage) is not used.
+
+**Paused until the cable is in.** The spare port is not plugged in yet. Writing the bridge needs no cable (a bridge over a port without a link is valid), so that step can go first. The link check waits for the captain to run it with `STORAGE_LINKS_CABLED=confirmed` and is reported as `PAUSED` otherwise. Nothing in this app moves traffic onto the storage network; that is the cutover in [`infrastructure/base/truenas-csi`](../../infrastructure/base/truenas-csi/README.md).
+
+**Which port is the spare one is not known to this repo, and there is no default.** Read it from the host first:
+
+```bash
+OP_VAULT=home-ops nx run pve:probe-storage            # read-only: every physical port, its link, speed, address and bridge
+PVE_STORAGE_NIC=<port> OP_VAULT=home-ops nx run pve:deploy-storage     # reports what it would write, writes nothing
+PVE_STORAGE_NIC=<port> PVE_STORAGE_BRIDGE=apply OP_VAULT=home-ops nx run pve:deploy-storage   # writes the bridge, brings up vmbr1
+PVE_STORAGE_NIC=<port> OP_VAULT=home-ops nx run pve:verify-storage     # PASS or FAIL per check, read-only
+STORAGE_LINKS_CABLED=confirmed PVE_STORAGE_NIC=<port> OP_VAULT=home-ops nx run pve:verify-storage   # once the cable is in: adds the link check
+```
+
+The spare port is the one that is in no bridge, has no address and is not configured as a port of any bridge. The probe also shows the speed: pve-next has a 10G and a 2.5G port, and a 2.5G port caps the storage link at 2.5G. Today everything sits on a 1G switch, so expect 1G until the rack install.
+
+What the play checks before it writes anything, and refuses on:
+
+- the port is not a physical port of the host, or does not exist;
+- the port is already a port of a bridge, or configured as one in any interfaces file (so the port `vmbr0` uses is refused);
+- the port holds an address;
+- `vmbr1` already has another port, or holds the default route.
+
+It writes `/etc/network/interfaces.d/storage` (picked up by the `source` line in `interfaces.j2`), checks it with `ifreload --all --syntax-check`, and runs `ifup vmbr1`. When the check or `ifup` fails the previous file is put back, or the new one removed. `verify-storage` checks that the port exists, `vmbr1` has exactly that port and no address, the file is what this app writes, the default route is still on the management bridge, and (with the cable confirmed) the link is up, with its speed.
+
+Unconfirmed: the name of the spare port and its speed; that `ifup vmbr1` brings the bridge up without touching `vmbr0` on the real host (it is the documented way to bring up a single ifupdown2 interface). The tests run the task files on localhost against a fake `/sys/class/net`, saved `ip -j` answers and stand-in `ifup` and `ifreload`; nothing here has run on pve-next.
+
+#### Storage bridge rollback
+
+At the console or over the management bridge: `ifdown vmbr1`, remove `/etc/network/interfaces.d/storage`, and remove the second NIC from k8s-main first (`nx run resource-k8s:vm-plan` shows the change). The management bridge is not involved.
+
 ### Proxmox guests
 
 [`src/deploy/guest-observability.yml`](src/deploy/guest-observability.yml) sends the logs of the
@@ -809,10 +844,13 @@ supervised actions with console access available as a fallback per
 | Target                       | What it does                                                                                                                                                                                                                                                                                                         |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `test`                       | Python unit tests (`python3 -m unittest`): the NVMe health and trim scripts, `gpu-inspect.py`, the playbook filters, `pve-host-network.py`, and the task files run against stand-in commands and a fake sysfs (needs `ansible-playbook`); then the `pve` alert rules with `vmalert-tool` in docker. No host contact. |
-| `lint`                       | `ansible-playbook --syntax-check` against all six playbooks - no host contact, safe to run anytime.                                                                                                                                                                                                                  |
+| `lint`                       | `ansible-playbook --syntax-check` against all nine playbooks - no host contact, safe to run anytime.                                                                                                                                                                                                                 |
 | `deploy`                     | Runs the full playbook against pve-next over SSH, as root with the password from 1Password. Not from an agent session - see [AGENTS.md](AGENTS.md).                                                                                                                                                                  |
 | `deploy-gpu`                 | Runs only the [GPU passthrough](#7-nvidia-rtx-5080-gpu-passthrough) preparation (read-only pre-check, then changes only what differs, never reboots), as root with the password from 1Password. Not from an agent session.                                                                                           |
 | `verify-gpu`                 | After the reboot `deploy-gpu` asks for: read-only `PASS`/`FAIL` checks that the IOMMU, kernel parameters, `vfio-pci` binding, group isolation and reset method are live. Not from an agent session.                                                                                                                  |
+| `probe-storage`              | Read-only: lists every physical port of pve-next with its link, speed, address and bridge, so the spare port can be chosen. Not from an agent session - it logs in to the host.                                                                                                                                      |
+| `deploy-storage`             | Adds the [storage bridge](#12-storage-bridge) over `PVE_STORAGE_NIC` (no default). Reports only unless `PVE_STORAGE_BRIDGE=apply`; needs no cable. Not from an agent session.                                                                                                                                        |
+| `verify-storage`             | Read-only `PASS`/`FAIL` checks of the storage bridge; the link check needs `STORAGE_LINKS_CABLED=confirmed`. Not from an agent session.                                                                                                                                                                              |
 | `deploy-metrics`             | Points pve-next's metric server at VictoriaMetrics on k8s-main, as the admin user `andrew` with your SSH key. Run it after k8s-main is up.                                                                                                                                                                           |
 | `deploy-observability`       | Runs only the [observability](#10-observability-tasksobservabilityyml) tasks against pve-next, as the admin user `andrew` with your SSH key. Run it after k8s-main is up. Not from an agent session.                                                                                                                 |
 | `deploy-guest-observability` | Runs only the log forwarding against the [Proxmox guests](#proxmox-guests) this repo manages. Not from an agent session.                                                                                                                                                                                             |

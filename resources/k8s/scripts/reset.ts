@@ -29,7 +29,9 @@ const run = async (
   try {
     await fs.unlink(path.join(__dirname, `../._secrets/${env}/.kube/config`))
     configurationApi.set("k8s/config", "")
-  } catch (e) {}
+  } catch {
+    // No kube config on disk: nothing to remove.
+  }
 }
 
 export default run
