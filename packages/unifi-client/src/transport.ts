@@ -28,6 +28,7 @@ interface HttpsTransportOptions {
    */
   fingerprint?: string | undefined
   onCertificate?: (fingerprint256: string) => void
+  timeoutMs?: number
 }
 
 const normalizeFingerprint = (value: string): string =>
@@ -68,6 +69,8 @@ const createHttpsTransport = (options: HttpsTransportOptions): Transport => {
     )
   }
 
+  const timeoutMs = options.timeoutMs ?? 30_000
+
   return (request) =>
     new Promise<HttpResponse>((resolve, reject) => {
       const req = https.request(
@@ -88,8 +91,17 @@ const createHttpsTransport = (options: HttpsTransportOptions): Transport => {
               ...connectOptions,
               rejectUnauthorized: false,
             })
-            socket.once("error", (error) => callback(error))
+            const onError = (error: Error) => callback(error)
+            const onTimeout = () => {
+              const error = new Error("TLS handshake timed out")
+              socket.destroy()
+              callback(error)
+            }
+            socket.once("error", onError)
+            socket.setTimeout(timeoutMs, onTimeout)
             socket.once("secureConnect", () => {
+              socket.setTimeout(0)
+              socket.off("timeout", onTimeout)
               const seen = socket.getPeerCertificate().fingerprint256 ?? ""
               options.onCertificate?.(seen)
               if (pinned !== undefined && normalizeFingerprint(seen) !== pinned) {
@@ -100,7 +112,7 @@ const createHttpsTransport = (options: HttpsTransportOptions): Transport => {
                 callback(error)
                 return
               }
-              socket.removeAllListeners("error")
+              socket.off("error", onError)
               callback(null, socket)
             })
             return undefined
@@ -119,7 +131,7 @@ const createHttpsTransport = (options: HttpsTransportOptions): Transport => {
         },
       )
       req.on("error", reject)
-      req.setTimeout(30_000, () => req.destroy(new Error("Request timed out")))
+      req.setTimeout(timeoutMs, () => req.destroy(new Error("Request timed out")))
       if (request.body !== undefined) {
         req.write(request.body)
       }

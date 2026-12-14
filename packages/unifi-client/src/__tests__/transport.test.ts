@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import https from "node:https"
+import net from "node:net"
 import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -70,6 +71,24 @@ describe("createHttpsTransport with a self-signed certificate", () => {
       ).toThrow(/64 hex/)
     },
   )
+
+  it("times out when the TLS handshake never completes", async () => {
+    const silent = net.createServer(() => undefined)
+    await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve))
+    const silentPort = (silent.address() as AddressInfo).port
+    try {
+      await expect(
+        createHttpsTransport({
+          host: "127.0.0.1",
+          port: silentPort,
+          timeoutMs: 100,
+        })({ method: "GET", path: "/", headers: {} }),
+      ).rejects.toThrow(/timed out/)
+    } finally {
+      silent.closeAllConnections?.()
+      silent.close()
+    }
+  })
 
   it("reports the certificate when no pin is set", async () => {
     const seen: string[] = []
