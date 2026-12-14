@@ -180,7 +180,7 @@ phase_preflight() {
   local portal
   portal="$(k -n "$CSI_NS" get helmrelease truenas-csi -o 'jsonpath={.spec.values.truenas.iscsiPortal}' 2>/dev/null)"
   [ "$portal" = "$STORAGE_PORTAL" ] && pass "the HelmRelease points the driver at $STORAGE_PORTAL" ||
-    fail "the HelmRelease has iscsiPortal '${portal:-unset}', not $STORAGE_PORTAL (merge the portal change first)"
+    fail "the HelmRelease has iscsiPortal '${portal:-unset}', not $STORAGE_PORTAL (merge the flip pull request first)"
 
   local bad total
   bad="$(k -n "$CSI_NS" get pods -o 'jsonpath={range .items[*]}{.metadata.name}{" "}{.status.containerStatuses[*].ready}{"\n"}{end}' 2>/dev/null | grep -c false)"
@@ -223,7 +223,7 @@ phase_restart_controller() {
   [ -n "$deploy" ] || die "no controller Deployment in namespace $CSI_NS"
   local portal
   portal="$(k -n "$CSI_NS" get helmrelease truenas-csi -o 'jsonpath={.spec.values.truenas.iscsiPortal}' 2>/dev/null)"
-  [ "$portal" = "$STORAGE_PORTAL" ] || die "the HelmRelease has iscsiPortal '${portal:-unset}', not $STORAGE_PORTAL. Merge the portal change and let Flux apply it first."
+  [ "$portal" = "$STORAGE_PORTAL" ] || die "the HelmRelease has iscsiPortal '${portal:-unset}', not $STORAGE_PORTAL. Merge the flip pull request and let Flux apply it first."
   confirm "Restart $deploy so it reads the new portal? (running volumes keep their sessions)"
   kw -n "$CSI_NS" rollout restart "deployment/$deploy" >/dev/null
   [ "$DRY_RUN" = 1 ] || kw -n "$CSI_NS" rollout status "deployment/$deploy" --timeout=300s >/dev/null && pass "$deploy restarted" || fail "$deploy did not roll out"
@@ -389,6 +389,7 @@ recycle_unit() {
 
   confirm "Stop $V_SCALE for unit $unit (downtime starts, a few minutes)?"
   ACTIVE_UNIT="$unit"
+  [ "$DRY_RUN" = 1 ] || rm -f "$replicas_file"
   save_replicas
   local ks r
   for ks in $V_KUSTOMIZATION $V_EXTRA_KS; do

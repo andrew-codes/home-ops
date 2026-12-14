@@ -323,8 +323,10 @@ t "status is read-only and needs no cable" bash -c "grep -q '2 attachment(s) of 
 
 STORAGE_LINKS_CABLED=confirmed pc recycle all --yes >"$WORK/pc3.out" 2>&1
 t "recycle refuses without a passing canary" bash -c "grep -q 'no passing canary on record' '$WORK/pc3.out'"
+mkdir -p "$WORK/pstate/portal-cutover" && echo ok >"$WORK/pstate/portal-cutover/canary.ok"
 STORAGE_LINKS_CABLED=confirmed pc recycle >"$WORK/pc3b.out" 2>&1
-t "recycle needs a unit or all" bash -c "grep -q 'name a unit or all' '$WORK/pc3b.out' || grep -q 'no passing canary' '$WORK/pc3b.out'"
+t "recycle needs a unit or all" bash -c "grep -q 'name a unit or all' '$WORK/pc3b.out'"
+rm -f "$WORK/pstate/portal-cutover/canary.ok"
 
 : >"$STUB_LOG"
 STORAGE_LINKS_CABLED=confirmed STUB_VA="$(va x "$OLD")" pc recycle remodel-gallery-captures --dry-run --yes >"$WORK/pc4.out" 2>&1
@@ -333,6 +335,12 @@ t "recycle suspends Flux, scales to 0 and back, and resumes" bash -c "
   grep -q 'scale deployment/remodel-gallery --replicas=0' '$WORK/pc4.out' &&
   grep -q 'patch kustomization remodel-gallery.*\"suspend\":false' '$WORK/pc4.out'"
 t "recycle never deletes a PVC, a PV or a namespace" bash -c "! grep -E 'delete (pvc|pv|persistentvolume|namespace|ns) ' '$WORK/pc4.out'"
+mkdir -p "$WORK/pstate/portal-cutover/remodel-gallery-captures"
+echo "deployment/remodel-gallery 7" >"$WORK/pstate/portal-cutover/remodel-gallery-captures/replicas.txt"
+echo ok >"$WORK/pstate/portal-cutover/canary.ok"
+STORAGE_LINKS_CABLED=confirmed STUB_VA="$(va x "$OLD")" timeout 15 env KUBECTL="$WORK/portal-kubectl" MIGRATE_STATE_DIR="$WORK/pstate" "$MIG/portal-cutover.sh" recycle remodel-gallery-captures --yes >/dev/null 2>&1 </dev/null || true
+t "a stale replicas file from an earlier recycle does not pin the old count" eq "$(cat "$WORK/pstate/portal-cutover/remodel-gallery-captures/replicas.txt")" "deployment/remodel-gallery 1"
+rm -f "$WORK/pstate/portal-cutover/canary.ok"
 t "recycle changes nothing in a dry run" bash -c "! grep -E '^(scale|patch|delete|annotate) ' '$STUB_LOG'"
 
 STORAGE_LINKS_CABLED=confirmed pc recycle home-assistant-config --dry-run --yes >"$WORK/pc5.out" 2>&1
@@ -377,7 +385,7 @@ fi
 
 # --- the portal in the HelmRelease -----------------------------------------------
 
-t "the driver is pointed at the storage portal" eq "$(yq -r '.spec.values.truenas.iscsiPortal' "$hr")" 192.168.20.1:3260
+t "the driver stays on the management portal until the flip" eq "$(yq -r '.spec.values.truenas.iscsiPortal' "$hr")" 10.5.90.74:3260
 t "the API URL stays on the management address" eq "$(yq -r '.spec.values.truenas.url' "$hr")" wss://10.5.90.74
 
 t "every script passes bash -n" bash -c "for f in '$MIG'/*.sh '$TESTS'/*.sh '$MIG'/../nfs-canary.sh; do bash -n \"\$f\" || exit 1; done"
