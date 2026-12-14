@@ -108,7 +108,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "round(sum(increase(velero_backup_failure_total{schedule=\"velero-offsite\"}[26h]) + increase(velero_backup_partial_failure_total{schedule=\"velero-offsite\"}[26h]) + increase(velero_backup_validation_failure_total{schedule=\"velero-offsite\"}[26h])) or vector(0))",
+          "expr": "round(sum(increase(velero_backup_failure_total{schedule=\"velero-offsite\"}[26h]) + increase(velero_backup_partial_failure_total{schedule=\"velero-offsite\"}[26h]) + increase(velero_backup_validation_failure_total{schedule=\"velero-offsite\"}[26h])))",
           "legendFormat": "",
           "refId": "A",
           "instant": true

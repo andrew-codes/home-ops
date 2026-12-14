@@ -196,7 +196,7 @@ The Grafana dashboard `Velero backups` (uid `velero-backups`, [`dashboards/veler
 | DataUploads per node                 | `podVolume_data_upload_{success,failure,cancel}_total`                                                                                                                  |
 | CSI snapshots, maintenance, restores | `velero_csi_snapshot_*_total`, `velero_repo_maintenance_*`, `velero_restore_*_total`                                                                                    |
 
-Velero starts the counters of a schedule at 0 when the schedule exists, so only the last-success timestamp, duration and item panels are empty before the first backup. There are no alert rules on these series yet. A failed nightly dump leaves a failed Job (`kubectl get jobs -l app=home-assistant-postgres-backup`), and the last three are kept.
+Velero starts the counters of a schedule at 0 when the schedule exists, so only the last-success timestamp and duration panels are empty before the first backup. There are no alert rules on these series yet. A failed nightly dump leaves a failed Job (`kubectl get jobs -l app=home-assistant-postgres-backup`), and the last three are kept.
 
 ## Files
 
