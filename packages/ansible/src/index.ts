@@ -12,6 +12,11 @@ const defaultVars: Record<string, any> = {
   ansible_python_interpreter: "/usr/bin/python3",
 }
 
+// The variables sit inside single quotes for the shell, so a quote in a value (an
+// SSH key comment such as "Andrew's laptop") must close, escape and reopen them.
+const shellSingleQuoted = (value: string): string =>
+  `'${value.replace(/'/g, `'\\''`)}'`
+
 const buildPlaybookCommand = (
   playbookPath: string,
   hosts: Array<string>,
@@ -21,7 +26,7 @@ const buildPlaybookCommand = (
 ): string =>
   `ansible-playbook --inventory "${hosts.join(
     ",",
-  )}," --extra-vars '${JSON.stringify({ ...defaultVars, ...vars })}' ${secretVarsPath ? `--extra-vars '@${secretVarsPath}'` : ""} ${privateKeyPath ? `--private-key ${privateKeyPath}` : ""} ${playbookPath};`
+  )}," --extra-vars ${shellSingleQuoted(JSON.stringify({ ...defaultVars, ...vars }))} ${secretVarsPath ? `--extra-vars '@${secretVarsPath}'` : ""} ${privateKeyPath ? `--private-key ${privateKeyPath}` : ""} ${playbookPath};`
 
 /**
  * Writes variables that must never appear on a command line (passwords) to a

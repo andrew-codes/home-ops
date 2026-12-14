@@ -1,5 +1,6 @@
 import {
   SshPublicKeyError,
+  encodeSshPublicKeysForPowerShell,
   joinSshPublicKeys,
   parseSshPublicKeyFields,
   parseSshPublicKeys,
@@ -162,6 +163,15 @@ describe("parseSshPublicKeyFields", () => {
       ]),
     ).toThrow("b: holds no public key")
   })
+})
+
+test("encodeSshPublicKeysForPowerShell keeps quotes and non-ASCII in data only", () => {
+  const keys = [`${ED} Andrew's laptop: “main”`, RSA]
+  const encoded = encodeSshPublicKeysForPowerShell(keys)
+  expect(encoded).toMatch(/^[A-Za-z0-9+/=]+$/)
+  expect(Buffer.from(encoded, "base64").toString("utf8").split("\n")).toEqual(
+    keys,
+  )
 })
 
 test("joinSshPublicKeys joins with newlines", () => {

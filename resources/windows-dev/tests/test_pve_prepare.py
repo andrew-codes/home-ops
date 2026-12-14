@@ -8,7 +8,9 @@ never reaches the output. Needs `ansible-playbook` (skipped without it). Run wit
 `python3 -m unittest discover -s tests` from resources/windows-dev.
 """
 
+import base64
 import json
+import re
 import os
 import pathlib
 import pwd
@@ -126,7 +128,7 @@ class PvePrepareTests(unittest.TestCase):
                     "tfvars_path": str(self.tfvars),
                     "windows_username": "dev",
                     "windows_password": SECRET,
-                    "authorized_ssh_key": "ssh-ed25519 AAAA dev'key",
+                    "authorized_ssh_keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto dev'key"],
                     **(variables or {}),
                 }
             )
@@ -200,7 +202,8 @@ class PvePrepareTests(unittest.TestCase):
         self.assertIn("pa$$ w0rd&lt;&amp;&gt;&#39;&#34;", answer)
         # The script keeps the key as one PowerShell string even with a quote in it.
         script = (self.staging / "enable-ssh.ps1").read_text()
-        self.assertIn("'ssh-ed25519 AAAA dev''key'", script)
+        payload = re.search(r"\$encoded = '([A-Za-z0-9+/=]*)'", script).group(1)
+        self.assertEqual(base64.b64decode(payload).decode(), "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto dev'key")
         self.assertNotIn("pa$$", script)
         self.assertNotIn("pa$$", (self.staging / "firstlogon.ps1").read_text())
         # SSH is set up first, in its own command, before the guest tools.

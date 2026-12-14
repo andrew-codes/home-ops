@@ -101,29 +101,10 @@ const assertIpv4 = (ip: string, key = "firstmate-vm/ip"): string => {
   return value
 }
 
-/**
- * A single SSH public key line. Anything with a newline would add a second
- * authorized key (or a cloud-init directive) through the snippet.
- */
-const assertSshPublicKey = (key: string): string => {
-  const value = key.trim()
-  if (
-    !/^(ssh-(ed25519|rsa)|ecdsa-sha2-nistp\d+|sk-[a-z0-9@.-]+) \S+( [^\r\n]*)?$/.test(
-      value,
-    )
-  ) {
-    throw new Error(
-      'Configuration value "firstmate-vm/public" must be one SSH public key line (for example "ssh-ed25519 AAAA... comment").',
-    )
-  }
-  return value
-}
-
 export {
   apiUsername,
   assertAdminUsername,
   assertIpv4,
-  assertSshPublicKey,
   balloonMiB,
   cores,
   cpuUnits,

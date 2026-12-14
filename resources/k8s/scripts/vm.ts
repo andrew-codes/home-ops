@@ -1,5 +1,6 @@
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
+import { joinSshPublicKeys, parseSshPublicKeyFields } from "@ha/ssh-public-keys"
 import path from "path"
 import { requireConfig } from "./config"
 import { nodeHostname, vmIdFromIp } from "./node"
@@ -25,7 +26,12 @@ const vmSettings = async (
     "proxmox/ssh-key/public",
   )
   const devSshKey = await requireConfig(configurationApi, "dev/ssh-key/public")
-  const sshKey = [proxmoxSshKey, devSshKey].join("\n")
+  // One public key per line in each field; checked before anything is written.
+  const sshPublicKeys = parseSshPublicKeyFields([
+    { field: "proxmox/ssh-key/public", value: proxmoxSshKey },
+    { field: "dev/ssh-key/public", value: devSshKey },
+  ])
+  const sshKey = joinSshPublicKeys(sshPublicKeys)
   const nameserver = await requireConfig(configurationApi, "proxmox/nameserver")
   const sourceTemplateId = await requireConfig(
     configurationApi,
@@ -36,6 +42,7 @@ const vmSettings = async (
     ip,
     pveNextHost,
     sshKey,
+    sshPublicKeys,
     sourceTemplateId,
     terraformVars: {
       ip: `${ip}/8`,

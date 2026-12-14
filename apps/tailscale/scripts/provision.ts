@@ -2,6 +2,7 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
+import { joinSshPublicKeys, parseSshPublicKeyFields } from "@ha/ssh-public-keys"
 import * as terraform from "@ha/terraform"
 import path from "path"
 import { v4 as uuid } from "uuid"
@@ -26,10 +27,20 @@ const run = async (
   const pihole2 = await configurationApi.get("pihole2/ip")
   const nameserver = `${pihole1} ${pihole2}`
 
-  const proxmoxSshKey = await configurationApi.get("proxmox/ssh-key/public")
-  const devSshKey = await configurationApi.get("dev/ssh-key/public")
-
-  const sshKey = [proxmoxSshKey, devSshKey].join("\n")
+  // One public key per line in each field; the container takes them as one
+  // newline-separated string.
+  const sshKey = joinSshPublicKeys(
+    parseSshPublicKeyFields([
+      {
+        field: "proxmox/ssh-key/public",
+        value: await configurationApi.get("proxmox/ssh-key/public"),
+      },
+      {
+        field: "dev/ssh-key/public",
+        value: await configurationApi.get("dev/ssh-key/public"),
+      },
+    ]),
+  )
 
   const vmId = ip1.split(".").slice(1).join("")
 

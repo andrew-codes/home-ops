@@ -72,7 +72,10 @@ const run = (
     snippet_group: String(process.getgid?.() ?? 0),
     hostname: "k8s-main",
     template_id: "9000",
-    ssh_public_keys: ["ssh-ed25519 AAA proxmox"],
+    ssh_public_keys: [
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMivw5ECHV4P1/8tysEjB1NJjVfPVXejSH9opyckEplJ proxmox",
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto Andrew's laptop: second",
+    ],
     template_image_url: `file://${image}`,
     template_image_path: path.join(dir, "downloaded.img"),
     ...vars,
@@ -114,7 +117,14 @@ describe("pve-prepare.yml", () => {
       "utf8",
     )
     expect(userData).toContain("hostname: k8s-main")
-    expect(userData).toContain("ssh-ed25519 AAA proxmox")
+    // Each key is one double-quoted YAML scalar, so a quote and a colon-space in a
+    // comment stay part of the key line.
+    expect(userData).toContain(
+      '  - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMivw5ECHV4P1/8tysEjB1NJjVfPVXejSH9opyckEplJ proxmox"',
+    )
+    expect(userData).toContain(
+      '  - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto Andrew\'s laptop: second"',
+    )
     expect(result.calls).toContain(
       "pvesm set local --content iso,vztmpl,backup,snippets",
     )

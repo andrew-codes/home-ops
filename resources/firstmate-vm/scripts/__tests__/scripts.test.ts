@@ -27,7 +27,11 @@ const API_PASSWORD = "root-api-password"
 const TAILSCALE_KEY = "tskey-auth-kTestNotReal-abcdef"
 const SMB_PASSWORD = "nas pa$$word,with=odd#chars"
 const SMB_USERNAME = "firstmate-nas"
-const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey operator"
+// Disposable keys made with ssh-keygen; the private halves were discarded.
+const KEY =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto operator"
+const SECOND_KEY =
+  "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOPcCi7TXorFYSCuKiM/NcqDNNszgMqc2Thy4E0vkdYNsW0U5WTpBRWQsm0+o56+0hPS/LJbbQeGvEMRCZEnxh4= Andrew's laptop: second"
 
 const values: Record<string, string> = {
   "pve-next/host": "pve-next.local",
@@ -113,7 +117,8 @@ describe("provision", () => {
   it("runs the prepare playbook on pve-next with the VM's size and the admin account", async () => {
     await provision(configurationApi().api)
 
-    const [playbook, hosts, vars] = (runPlaybook as jest.Mock).mock.calls[0]
+    const [playbook, hosts, vars, , secretVars] = (runPlaybook as jest.Mock)
+      .mock.calls[0]
     expect(playbook).toMatch(/src\/provision\/pve-prepare\.yml$/)
     expect(hosts).toEqual(["pve-next.local"])
     expect(vars).toEqual({
@@ -130,8 +135,18 @@ describe("provision", () => {
       host_reserve_mib: 8192,
       pool_reserve_gib: 150,
       admin_username: "dev",
-      ssh_public_keys: [KEY],
     })
+    expect(secretVars).toEqual({ ssh_public_keys: [KEY] })
+  })
+
+  it("passes every key of the list to cloud-init, the prepare playbook and the Terraform snippet", async () => {
+    const field = `${KEY}\r\n\r\n${SECOND_KEY}\n${KEY}\n`
+    await provision(configurationApi({ "firstmate-vm/public": field }).api)
+
+    const [, , , , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
+    expect(secretVars).toEqual({ ssh_public_keys: [KEY, SECOND_KEY] })
+    const [vars] = (terraform.applyPlan as jest.Mock).mock.calls[0]
+    expect(vars.sshKey).toBe(`${KEY}\n${SECOND_KEY}`)
   })
 
   it("defines one VM with 32 cores, a 48 GiB ceiling and a 24 GiB balloon floor", async () => {
@@ -178,7 +193,7 @@ describe("provision", () => {
     ])
     expect(everything).not.toContain(PASSWORD)
     for (const call of (runPlaybook as jest.Mock).mock.calls) {
-      expect(call[4]).toBeUndefined()
+      expect(Object.keys(call[4] ?? {})).not.toContain("admin_password")
     }
   })
 
@@ -187,8 +202,12 @@ describe("provision", () => {
     ["a reserved username", { "firstmate-vm/username": "root" }],
     ["a username with a space", { "firstmate-vm/username": "dev user" }],
     ["a bad address", { "firstmate-vm/ip": "10.2.0" }],
-    ["two keys", { "firstmate-vm/public": `${KEY}\n${KEY}` }],
+    ["an empty key field", { "firstmate-vm/public": " \n" }],
     ["a key that is not a key", { "firstmate-vm/public": "hello" }],
+    [
+      "a good key then a private key line",
+      { "firstmate-vm/public": `${KEY}\n-----BEGIN OPENSSH PRIVATE KEY-----` },
+    ],
     ["a missing Proxmox password", { "pve-next/password": null }],
   ])("stops before touching anything on %s", async (_name, overrides) => {
     await expect(
@@ -303,9 +322,22 @@ describe("deploy", () => {
       ansible_port: 22,
       vm_name: "firstmate",
       admin_username: "dev",
-      admin_ssh_public_key: KEY,
+      admin_ssh_public_keys: [KEY],
     })
     expect(vars.ansible_ssh_common_args).toContain("IdentitiesOnly=yes")
+    expect(vars.ansible_ssh_common_args).toContain(
+      "PreferredAuthentications=publickey ",
+    )
+  })
+
+  it("offers one identity file per key and authorizes the whole list", async () => {
+    await deploy(
+      configurationApi({ "firstmate-vm/public": `${KEY}\n${SECOND_KEY}` }).api,
+    )
+
+    const [, , vars] = (runPlaybook as jest.Mock).mock.calls[0]
+    expect(vars.admin_ssh_public_keys).toEqual([KEY, SECOND_KEY])
+    expect(vars.ansible_ssh_common_args.match(/IdentityFile=/g)).toHaveLength(2)
   })
 
   it("hands the admin password to the playbook only through the secret file", async () => {
@@ -452,7 +484,7 @@ describe("deploy", () => {
     ;(canLogin as jest.Mock).mockReset().mockResolvedValue(false)
 
     await expect(deploy(configurationApi().api)).rejects.toThrow(
-      /rejects the key in firstmate-vm\/public/,
+      /rejects every key in firstmate-vm\/public/,
     )
     expect(runPlaybook).not.toHaveBeenCalled()
   })

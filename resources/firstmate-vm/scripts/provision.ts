@@ -64,8 +64,10 @@ const run = async (
       host_reserve_mib: hostReserveMiB,
       pool_reserve_gib: poolReserveGiB,
       admin_username: settings.adminUsername,
-      ssh_public_keys: [settings.sshPublicKey],
     },
+    undefined,
+    // A private vars file, so a comment holding a quote cannot break the command line.
+    { ssh_public_keys: settings.sshPublicKeys },
   )
 
   const vars = terraformVars(settings)

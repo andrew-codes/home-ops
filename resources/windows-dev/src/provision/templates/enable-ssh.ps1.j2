@@ -85,7 +85,13 @@ Invoke-Step 'Authorize the operator key' {
   $directory = Join-Path $env:ProgramData 'ssh'
   New-Item -ItemType Directory -Path $directory -Force | Out-Null
   $keys = Join-Path $directory 'administrators_authorized_keys'
-  Set-Content -Path $keys -Value '{{ authorized_ssh_key | replace("'", "''") }}' -Encoding ascii
+  # The keys travel as base64 of the newline-joined list, so no quote, colon or other
+  # character of a key comment can end the PowerShell string or change the script.
+  $encoded = '{{ authorized_ssh_keys | join("\n") | b64encode }}'
+  $lines = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($encoded)) -split "`n" |
+    ForEach-Object { $_.Trim() } | Where-Object { $_ }
+  # UTF-8 without a byte order mark: sshd does not read a BOM as part of the first key.
+  [System.IO.File]::WriteAllText($keys, (($lines -join "`r`n") + "`r`n"), (New-Object System.Text.UTF8Encoding $false))
   icacls.exe $keys /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' | Out-Null
 } | Out-Null
 

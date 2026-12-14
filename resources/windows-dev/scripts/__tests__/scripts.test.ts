@@ -22,6 +22,12 @@ const PASSWORD = "windows pa$$word"
 const API_PASSWORD = "root-api-password"
 const PRODUCT_KEY = "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE"
 
+// Disposable keys made with ssh-keygen; the private halves were discarded.
+const KEY =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto windows-dev"
+const SECOND_KEY =
+  "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOPcCi7TXorFYSCuKiM/NcqDNNszgMqc2Thy4E0vkdYNsW0U5WTpBRWQsm0+o56+0hPS/LJbbQeGvEMRCZEnxh4= Andrew's laptop: second"
+
 const values: Record<string, string> = {
   "pve-next/host": "pve-next.local",
   "pve-next/password": API_PASSWORD,
@@ -29,7 +35,7 @@ const values: Record<string, string> = {
   "windows-dev/username": "dev",
   "windows-dev/password": PASSWORD,
   "windows-dev/product-key": PRODUCT_KEY,
-  "windows-dev/public": "ssh-ed25519 AAA windows-dev\n",
+  "windows-dev/public": `${KEY}\n`,
   "dev/ssh-key/public": "ssh-ed25519 BBB other-dev\n",
 }
 
@@ -90,7 +96,6 @@ describe("provision", () => {
       gpu_mapping_id: "rtx5080-gpu",
       gpu_audio_mapping_id: "rtx5080-audio",
       windows_username: "dev",
-      authorized_ssh_key: "ssh-ed25519 AAA windows-dev",
     })
   })
 
@@ -102,6 +107,7 @@ describe("provision", () => {
     expect(secretVars).toEqual({
       windows_password: PASSWORD,
       windows_product_key: PRODUCT_KEY,
+      authorized_ssh_keys: [KEY],
     })
     expect(privateKey).toBeUndefined()
     expect(JSON.stringify(vars)).not.toContain(PASSWORD)
@@ -199,9 +205,7 @@ describe("deploy", () => {
       expect(args).toContain("-o IdentitiesOnly=yes")
       expect(args).toContain("-o PreferredAuthentications=publickey")
       keyFile = args.match(/IdentityFile=(\S+)/)![1]
-      expect(fs.readFileSync(keyFile, "utf8")).toBe(
-        "ssh-ed25519 AAA windows-dev\n",
-      )
+      expect(fs.readFileSync(keyFile, "utf8")).toBe(`${KEY}\n`)
     })
 
     await deploy(configurationApi())
@@ -237,9 +241,9 @@ describe("deploy", () => {
     expect(first[2]).toEqual({
       pve_node: "pve-next",
       vm_id: "30000",
-      authorized_ssh_key: "ssh-ed25519 AAA windows-dev",
       guest_ip: "10.2.0.181",
     })
+    expect(first[4]).toEqual({ authorized_ssh_keys: [KEY] })
     expect(second[0]).toMatch(/src\/deployment\/deploy\.yml$/)
     expect(waitForPort).toHaveBeenCalledWith(
       "10.2.0.181",
@@ -260,6 +264,31 @@ describe("deploy", () => {
 
     await expect(deploy(configurationApi())).rejects.toThrow("port 22")
     expect(runPlaybook).toHaveBeenCalledTimes(1)
+  })
+
+  it("offers one identity file per key of the list", async () => {
+    let files: string[] = []
+    ;(runPlaybook as jest.Mock).mockImplementation(async (_p, _h, vars) => {
+      files = [
+        ...(vars.ansible_ssh_common_args as string).matchAll(
+          /IdentityFile=(\S+)/g,
+        ),
+      ].map((m) => fs.readFileSync(m[1], "utf8"))
+    })
+
+    await deploy(
+      configurationApi({ "windows-dev/public": `${KEY}\r\n${SECOND_KEY}\n` }),
+    )
+
+    expect(files).toEqual([`${KEY}\n`, `${SECOND_KEY}\n`])
+  })
+
+  it("stops before any login or write when the list holds a malformed line", async () => {
+    await expect(
+      deploy(configurationApi({ "windows-dev/public": `${KEY}\nnot a key` })),
+    ).rejects.toThrow("windows-dev/public, line 2")
+    expect(canLogin).not.toHaveBeenCalled()
+    expect(runPlaybook).not.toHaveBeenCalled()
   })
 
   it("stops, naming windows-dev/public, when the key is missing", async () => {
@@ -286,10 +315,9 @@ describe("enable-ssh", () => {
     expect(vars).toEqual({
       pve_node: "pve-next",
       vm_id: "30000",
-      authorized_ssh_key: "ssh-ed25519 AAA windows-dev",
       guest_ip: "10.2.0.181",
     })
-    expect(secretVars).toBeUndefined()
+    expect(secretVars).toEqual({ authorized_ssh_keys: [KEY] })
     expect(JSON.stringify((runPlaybook as jest.Mock).mock.calls)).not.toContain(
       PASSWORD,
     )

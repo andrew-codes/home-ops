@@ -146,6 +146,15 @@ const parseSshPublicKeyFields = (
   return [...keys.values()]
 }
 
+/**
+ * The key list as base64 of its newline-joined UTF-8 text, for a PowerShell
+ * script that decodes it. The script text then holds only base64 characters,
+ * so no quote or other character of a comment can end the string.
+ */
+const encodeSshPublicKeysForPowerShell = (
+  keys: ReadonlyArray<string>,
+): string => Buffer.from(keys.join("\n"), "utf8").toString("base64")
+
 /** For consumers that take one string, such as a Terraform variable. */
 const joinSshPublicKeys = (keys: ReadonlyArray<string>): string =>
   keys.join("\n")
@@ -179,6 +188,7 @@ const withSshPublicKeyIdentities = async <T>(
 }
 
 export {
+  encodeSshPublicKeysForPowerShell,
   withSshPublicKeyIdentities,
   SshPublicKeyError,
   identity as sshPublicKeyIdentity,

@@ -103,6 +103,36 @@ class DeployTaskTests(unittest.TestCase):
         self.assertNotIn("echo", text)
         self.assertIn("-stdin", text)
 
+    def test_every_operator_key_is_authorised_once_and_other_keys_stay(self):
+        # Intent: HOO-3. Runs the real lineinfile task of admin-user.yml on a temp file.
+        import json, sys, tempfile
+        text = (APP / "src" / "deployment" / "tasks" / "admin-user.yml").read_text()
+        block = text.split("- name: Make sure the operator's keys are authorised", 1)[1].split("\n- name:", 1)[0]
+        block = "- name: Make sure the operator's keys are authorised" + block
+        block = re.sub(r"(?m)^\s*(owner|group): .*\n", "", block)
+        keys = [
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto a: it's",
+            "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOPcCi7TXorFYSCuKiM/NcqDNNszgMqc2Thy4E0vkdYNsW0U5WTpBRWQsm0+o56+0hPS/LJbbQeGvEMRCZEnxh4=",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            (home / ".ssh").mkdir()
+            (home / ".ssh" / "authorized_keys").write_text("ssh-ed25519 AAAAexisting old\n")
+            play = home / "play.yml"
+            play.write_text("- hosts: localhost\n  connection: local\n  gather_facts: no\n  tasks:\n"
+                            + "".join("    " + l if l.strip() else l for l in block.splitlines(True)))
+            extra = home / "v.json"
+            extra.write_text(json.dumps({"admin_home": str(home), "admin_username": "x",
+                                         "admin_ssh_public_keys": keys,
+                                         "ansible_python_interpreter": sys.executable}))
+            for _ in range(2):
+                subprocess.run([ANSIBLE, "-i", "localhost,", "-e", f"@{extra}", str(play)],
+                               check=True, capture_output=True, text=True,
+                               env={**__import__("os").environ, "ANSIBLE_HOME": str(home / "h"),
+                                    "ANSIBLE_LOCAL_TEMP": str(home / "t")})
+            lines = (home / ".ssh" / "authorized_keys").read_text().splitlines()
+            self.assertEqual(lines, ["ssh-ed25519 AAAAexisting old", *keys])
+
     def test_tailscale_installs_from_the_pinned_official_repository(self):
         out = subprocess.run(
             [ANSIBLE.replace("ansible-playbook", "ansible"), "localhost", "--connection", "local",

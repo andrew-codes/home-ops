@@ -26,14 +26,15 @@
     create_home: true
     state: present
 
-- name: Make sure the operator's key is authorised
+- name: Make sure the operator's keys are authorised
   ansible.builtin.lineinfile:
     path: "{{ admin_home }}/.ssh/authorized_keys"
-    line: "{{ admin_ssh_public_key }}"
+    line: "{{ item | trim }}"
     create: true
     owner: "{{ admin_username }}"
     group: "{{ admin_username }}"
     mode: "0600"
+  loop: "{{ admin_ssh_public_keys }}"
 
 - name: Make sure the .ssh directory is private
   ansible.builtin.file:

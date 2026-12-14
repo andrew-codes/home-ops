@@ -4,6 +4,7 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import * as terraform from "@ha/terraform"
 import path from "path"
+import { parseSshPublicKeys } from "@ha/ssh-public-keys"
 import { readOptional, requireConfig } from "./config"
 import {
   apiUsername,
@@ -52,7 +53,10 @@ const run = async (
     configurationApi,
     "windows-dev/password",
   )
-  const sshKey = await requireConfig(configurationApi, "windows-dev/public")
+  const sshKeys = parseSshPublicKeys(
+    "windows-dev/public",
+    await requireConfig(configurationApi, "windows-dev/public"),
+  )
   // Optional: without a key Windows installs unactivated.
   const productKey = await readOptional(
     configurationApi,
@@ -69,12 +73,12 @@ const run = async (
         gpu_mapping_id: gpuMappingId,
         gpu_audio_mapping_id: gpuAudioMappingId,
         windows_username: windowsUsername,
-        authorized_ssh_key: sshKey.trim(),
       },
       undefined,
       {
         windows_password: windowsPassword,
         windows_product_key: productKey,
+        authorized_ssh_keys: sshKeys,
       },
     )
   }

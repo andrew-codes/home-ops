@@ -7,9 +7,11 @@ when `pwsh` is installed. Run with `python3 -m unittest discover -s tests` from
 resources/windows-dev.
 """
 
+import base64
 import json
 import os
 import pathlib
+import re
 import shutil
 import socket
 import subprocess
@@ -39,7 +41,8 @@ if name == "qm" and argv[:2] == ["guest", "exec"]:
 sys.exit(0)
 """
 
-KEY = "ssh-ed25519 AAAA windows-dev'key"
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto windows-dev's key: first"
+SECOND_KEY = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOPcCi7TXorFYSCuKiM/NcqDNNszgMqc2Thy4E0vkdYNsW0U5WTpBRWQsm0+o56+0hPS/LJbbQeGvEMRCZEnxh4= second"
 
 
 @unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
@@ -76,7 +79,7 @@ class EnableSshPlaybookTests(unittest.TestCase):
                     "ansible_python_interpreter": sys.executable,
                     "ansible_connection": "local",
                     "ansible_become": False,
-                    "authorized_ssh_key": KEY,
+                    "authorized_ssh_keys": [KEY, SECOND_KEY],
                     **extra_vars,
                 }
             )
@@ -101,7 +104,12 @@ class EnableSshPlaybookTests(unittest.TestCase):
         self.assertEqual(write[:3], ["pvesh", "create", "/nodes/pve-next/qemu/30000/agent/file-write"])
         self.assertEqual(write[write.index("--file") + 1], r"C:\Windows\Temp\enable-ssh.ps1")
         content = write[write.index("--content") + 1]
-        self.assertIn("'ssh-ed25519 AAAA windows-dev''key'", content)
+        # Intent: HOO-3. The keys travel as base64 data, so a quote or colon in a
+        # comment cannot reach the script text, and the decoded payload is the whole list.
+        match = re.search(r"\$encoded = '([A-Za-z0-9+/=]*)'", content)
+        self.assertIsNotNone(match)
+        self.assertEqual(base64.b64decode(match.group(1)).decode().split("\n"), [KEY, SECOND_KEY])
+        self.assertNotIn("windows-dev's", content)
         (run,) = [c for c in calls if c[:3] == ["qm", "guest", "exec"]]
         self.assertEqual(run[run.index("--") + 1 :][-2:], ["-File", r"C:\Windows\Temp\enable-ssh.ps1"])
         self.assertLess(calls.index(write), calls.index(run))
@@ -176,7 +184,7 @@ class ScriptSyntaxTests(unittest.TestCase):
     def render(self, name):
         # The only template expression in these scripts is the key (no jinja2 needed).
         text = (TEMPLATES / name).read_text()
-        return text.replace("""{{ authorized_ssh_key | replace("'", "''") }}""", KEY.replace("'", "''"))
+        return text.replace("""{{ authorized_ssh_keys | join("\\n") | b64encode }}""", base64.b64encode(KEY.encode()).decode())
 
     def parses(self, name):
         with tempfile.TemporaryDirectory() as directory:

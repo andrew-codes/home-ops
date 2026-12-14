@@ -1,11 +1,11 @@
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
+import { joinSshPublicKeys, parseSshPublicKeys } from "@ha/ssh-public-keys"
 import { requireConfig } from "./config"
 import {
   apiUsername,
   assertAdminUsername,
   assertIpv4,
-  assertSshPublicKey,
   balloonMiB,
   cores,
   cpuUnits,
@@ -32,7 +32,8 @@ type ProvisionSettings = {
   nameserver: string
   templateId: string
   adminUsername: string
-  sshPublicKey: string
+  /** One key per line in `firstmate-vm/public`. */
+  sshPublicKeys: string[]
 }
 
 const loadProvisionSettings = async (
@@ -51,7 +52,8 @@ const loadProvisionSettings = async (
   adminUsername: assertAdminUsername(
     await requireConfig(configurationApi, "firstmate-vm/username"),
   ),
-  sshPublicKey: assertSshPublicKey(
+  sshPublicKeys: parseSshPublicKeys(
+    "firstmate-vm/public",
     await requireConfig(configurationApi, "firstmate-vm/public"),
   ),
 })
@@ -72,7 +74,8 @@ const terraformVars = (settings: ProvisionSettings): Record<string, any> => ({
   gateway: settings.gateway,
   nameserver: settings.nameserver,
   adminUsername: settings.adminUsername,
-  sshKey: settings.sshPublicKey,
+  // Proxmox takes the keys as one newline-separated string.
+  sshKey: joinSshPublicKeys(settings.sshPublicKeys),
   cores,
   cpuUnits,
   memoryMiB,

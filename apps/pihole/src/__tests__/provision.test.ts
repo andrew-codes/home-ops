@@ -19,6 +19,16 @@ jest.mock("@ha/logger", () => ({
 import provision from "../../scripts/provision"
 import provisionPihole2 from "../../scripts/provision-pihole2"
 
+// Disposable keys made with ssh-keygen; the private halves were discarded.
+const PROXMOX_KEY =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMivw5ECHV4P1/8tysEjB1NJjVfPVXejSH9opyckEplJ proxmox"
+const DEV_KEY =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKNAMgbIuirqAb8/ldNSgYYDdzpQeKD4BKX4oFuVucXP dev"
+const DEV_KEY_2 =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto Andrew's laptop: second"
+const HA_KEY =
+  "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOPcCi7TXorFYSCuKiM/NcqDNNszgMqc2Thy4E0vkdYNsW0U5WTpBRWQsm0+o56+0hPS/LJbbQeGvEMRCZEnxh4= ha"
+
 const values: Record<string, string> = {
   "pihole/ip": "10.2.0.3",
   "pihole2/ip": "10.2.0.4",
@@ -30,9 +40,10 @@ const values: Record<string, string> = {
   "proxmox/ip": "10.0.0.10",
   "proxmox/username": "root@pam",
   "proxmox/password": "old-secret",
-  "proxmox/ssh-key/public": "ssh-ed25519 AAA proxmox\n",
-  "dev/ssh-key/public": "ssh-ed25519 BBB dev\n",
-  "home-assistant/ssh-key-public": "ssh-ed25519 CCC ha\n",
+  "proxmox/ssh-key/public": `${PROXMOX_KEY}\n`,
+  // Two keys on separate lines, one with a quote and a colon-space in its comment.
+  "dev/ssh-key/public": `${DEV_KEY}\r\n${DEV_KEY_2}\n`,
+  "home-assistant/ssh-key-public": `${HA_KEY}\n${PROXMOX_KEY}\n`,
 }
 
 // Like the real api, every value is a string; a key it does not have throws.
@@ -77,11 +88,8 @@ describe("pihole:provision-pihole2", () => {
       container_ip: "10.2.0.4",
       container_gateway: "10.0.0.1",
       container_nic_attach: "br0",
-      container_ssh_keys: [
-        "ssh-ed25519 AAA proxmox",
-        "ssh-ed25519 BBB dev",
-        "ssh-ed25519 CCC ha",
-      ],
+      // The home-assistant field repeats the proxmox key: kept once, first comment.
+      container_ssh_keys: [PROXMOX_KEY, DEV_KEY, DEV_KEY_2, HA_KEY],
     })
     expect(deploy).toHaveBeenCalledWith(api)
     const keys = get.mock.calls.map(([k]) => k)
