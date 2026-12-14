@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import uuid
 import unittest
 
 APP = pathlib.Path(__file__).resolve().parent.parent
@@ -67,19 +68,23 @@ class KeyringCredentialTests(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         kubeconfig = pathlib.Path(scratch.name) / "kubeconfig.template"
         kubeconfig.write_text(readme_kubeconfig())
-        result = subprocess.run(
-            [
-                DOCKER, "run", "--rm",
-                "--volume", f"{self.helper}:/usr/local/bin/kubectl-keyring-credential:ro",
-                "--volume", f"{FIXTURES / 'keyring-scenario.sh'}:/scenario.sh:ro",
-                "--volume", f"{FIXTURES / 'fake-apiserver.py'}:/fake-apiserver.py:ro",
-                "--volume", f"{kubeconfig}:/kubeconfig.template:ro",
-                IMAGE, "bash", "/scenario.sh", state, target,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
+        name = f"keyring-test-{uuid.uuid4().hex[:12]}"
+        command = [
+            DOCKER, "run", "--rm", "--name", name,
+            "--volume", f"{self.helper}:/usr/local/bin/kubectl-keyring-credential:ro",
+            "--volume", f"{FIXTURES / 'keyring-scenario.sh'}:/scenario.sh:ro",
+            "--volume", f"{FIXTURES / 'fake-apiserver.py'}:/fake-apiserver.py:ro",
+            "--volume", f"{kubeconfig}:/kubeconfig.template:ro",
+            IMAGE, "bash", "/scenario.sh", state, target,
+        ]
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            # A hang is a finding, not noise: say what the container was still running.
+            top = subprocess.run([DOCKER, "top", name], capture_output=True, text=True).stdout
+            logs = subprocess.run([DOCKER, "logs", name], capture_output=True, text=True)
+            subprocess.run([DOCKER, "rm", "--force", name], capture_output=True)
+            self.fail(f"the {state} {target} scenario did not finish in 120 s\n{top}\n{logs.stdout}\n{logs.stderr}")
         # Every assertion carries the whole run, so a rare failure names its own cause.
         self.raw = f"exit {result.returncode}\n{result.stdout}\n{result.stderr}"
         self.assertEqual(result.returncode, 0, self.raw)
