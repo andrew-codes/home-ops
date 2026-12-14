@@ -1,0 +1,138 @@
+---
+# Read-only check that k8s-main is on the storage network. It changes nothing on the node.
+# Every item reports PASS or FAIL, then the play fails when any item failed. Run it with
+# `nx run resource-k8s:storage-network/verify`.
+#
+# The address, the route and the default route need no cable. Reaching the NAS needs the
+# cable at both ends, the VLAN in UniFi and the NAS address, so those checks run only with
+# STORAGE_LINKS_CABLED=confirmed (storage_links_cabled) and are reported as PAUSED otherwise.
+- name: Verify the storage network
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: root
+
+  vars_files:
+    - "{{ playbook_dir }}/../vars/storage-network.yml"
+
+  vars:
+    storage_links_cabled: false
+    storage_iscsi_port: 3260
+    storage_connect_timeout: 5
+
+  tasks:
+    - name: Read the links, addresses and routes
+      ansible.builtin.command: "ip -j {{ item }}"
+      loop:
+        - addr show
+        - route show
+        - route show default
+      register: storage_ip
+      changed_when: false
+      check_mode: false
+
+    - name: Read the netplan file
+      ansible.builtin.slurp:
+        src: "{{ storage_netplan_file }}"
+      register: storage_netplan_read
+      failed_when: false
+      check_mode: false
+
+    - name: Find the storage NIC by its MAC
+      ansible.builtin.set_fact:
+        storage_links: "{{ storage_ip.results[0].stdout | from_json | selectattr('address', 'defined') | selectattr('address', 'equalto', storage_nic_mac) | list }}"
+        storage_routes: "{{ storage_ip.results[1].stdout | from_json }}"
+        storage_default_routes: "{{ storage_ip.results[2].stdout | from_json }}"
+
+    - name: Collect the results
+      ansible.builtin.set_fact:
+        storage_dev: "{{ (storage_links | first | default({})).ifname | default('') }}"
+        storage_addresses: >-
+          {{ (storage_links | first | default({})).addr_info | default([])
+             | selectattr('family', 'equalto', 'inet')
+             | map(attribute='local') | list }}
+        results:
+          - name: a NIC with MAC {{ storage_nic_mac }} exists
+            ok: "{{ storage_links | length == 1 }}"
+          - name: "{{ storage_netplan_file }} is present"
+            ok: "{{ storage_netplan_read.content is defined and (storage_nic_mac in (storage_netplan_read.content | b64decode)) }}"
+
+    - name: Add the address and route results
+      ansible.builtin.set_fact:
+        results: >-
+          {{ results + [
+            {
+              'name': 'the storage NIC has exactly ' ~ storage_node_address ~ '/' ~ storage_prefix
+                      ~ ' (found: ' ~ (storage_addresses | join(', ') | default('none', true)) ~ ')',
+              'ok': storage_addresses == [storage_node_address]
+            },
+            {
+              'name': 'the storage NIC carries no default route and no route but its own subnet',
+              'ok': (storage_routes | selectattr('dev', 'equalto', storage_dev)
+                     | rejectattr('dst', 'equalto', storage_subnet)
+                     | list | length == 0)
+                    and (storage_default_routes | selectattr('dev', 'equalto', storage_dev) | list | length == 0)
+            },
+            {
+              'name': 'the default route is still on another NIC',
+              'ok': storage_default_routes | length > 0 and storage_default_routes[0].dev != storage_dev
+            }
+          ] }}
+
+    - name: Reach the NAS on the storage network
+      ansible.builtin.command: "ping -c 3 -W {{ storage_connect_timeout }} -I {{ storage_node_address }} {{ storage_nas_address }}"
+      register: storage_ping
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: storage_links_cabled | bool
+
+    - name: Reach the iSCSI port on the storage network
+      ansible.builtin.wait_for:
+        host: "{{ storage_nas_address }}"
+        port: "{{ storage_iscsi_port }}"
+        timeout: "{{ storage_connect_timeout }}"
+      register: storage_iscsi
+      # Kept as failed on a timeout: the result is read below.
+      ignore_errors: true
+      check_mode: false
+      when: storage_links_cabled | bool
+
+    - name: Add the results that need the cable
+      ansible.builtin.set_fact:
+        results: >-
+          {{ results + [
+            {
+              'name': 'the NAS answers ping on ' ~ storage_nas_address,
+              'ok': (storage_ping.rc | default(1)) == 0
+            },
+            {
+              'name': 'TCP ' ~ storage_iscsi_port ~ ' on ' ~ storage_nas_address ~ ' is reachable from ' ~ storage_node_address,
+              'ok': not (storage_iscsi.failed | default(true))
+            }
+          ] }}
+      when: storage_links_cabled | bool
+
+    - name: Report each check
+      ansible.builtin.debug:
+        msg: "{{ 'PASS' if item.ok else 'FAIL' }} - {{ item.name }}"
+      loop: "{{ results }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Say that the NAS checks are waiting for the cable
+      ansible.builtin.debug:
+        msg: >-
+          PAUSED - reaching {{ storage_nas_address }}: STORAGE_LINKS_CABLED is not confirmed.
+          Plug the NAS and pve-next storage ports in, set STORAGE_LINKS_CABLED=confirmed and run this again.
+      when: not (storage_links_cabled | bool)
+
+    - name: Fail when a check failed
+      ansible.builtin.fail:
+        msg: >-
+          {{ results | rejectattr('ok') | list | length }} of {{ results | length }}
+          storage network checks failed.
+      when: results | rejectattr('ok') | list | length > 0

@@ -49,3 +49,27 @@ pve_trim_thin_pool: pve/data
 gpu_sys_root: /sys
 gpu_cmdline_file: /proc/cmdline
 gpu_grub_cfg: /boot/grub/grub.cfg
+
+# The storage network between the NAS and k8s-main (VLAN 20, 192.168.20.0/29, see
+# apps/truenas and resources/k8s). pve-next only carries it: a bridge with the spare
+# physical port in it, no address, no VLAN tag, so the guests see the untagged port that
+# UniFi puts into VLAN 20 (apps/unifi). The management bridge is not touched.
+#
+# pve_storage_nic has NO default: it is the name of the spare port, and which port that
+# is has to be read from the host (`nx run pve:probe-storage`). A wrong guess could take
+# the management port out of vmbr0, so tasks/storage-bridge.yml refuses a port that is
+# unknown, carries an address, belongs to another bridge or is configured in another
+# stanza. scripts/deploy-storage.ts passes it from PVE_STORAGE_NIC.
+pve_storage_bridge: vmbr1
+pve_storage_interfaces_file: /etc/network/interfaces.d/storage
+# Written only when true (PVE_STORAGE_BRIDGE=apply). Needs no cable: a bridge over a port
+# without a link is valid.
+pve_storage_apply: false
+# True when the captain set STORAGE_LINKS_CABLED=confirmed. The link check of
+# tasks/storage-verify.yml waits for it.
+pve_links_cabled: false
+
+# Where tasks/storage-facts.yml reads the ports from. Only the tests change these, to point
+# at a fake tree; an empty list means /etc/network/interfaces and interfaces.d/*.
+pve_sys_net: /sys/class/net
+pve_interfaces_files: []

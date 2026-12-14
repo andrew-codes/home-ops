@@ -59,6 +59,34 @@
         "module": "scripts/iscsi-verify.ts"
       }
     },
+    "vm-plan": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "cwd": "{projectRoot}",
+        "module": "scripts/vm-plan.ts"
+      }
+    },
+    "vm-apply": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "cwd": "{projectRoot}",
+        "module": "scripts/vm-apply.ts"
+      }
+    },
+    "storage-network": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "cwd": "{projectRoot}",
+        "module": "scripts/storage-network.ts"
+      }
+    },
+    "storage-network/verify": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "cwd": "{projectRoot}",
+        "module": "scripts/storage-network-verify.ts"
+      }
+    },
     "lint": {
       "executor": "nx:run-commands",
       "options": {
@@ -68,6 +96,8 @@
           "ansible-playbook --syntax-check src/deployment/deploy.yml",
           "ansible-playbook --syntax-check src/deployment/playbooks/iscsi.yml",
           "ansible-playbook --syntax-check src/deployment/playbooks/verify-iscsi.yml",
+          "ansible-playbook --syntax-check src/deployment/playbooks/storage-network.yml",
+          "ansible-playbook --syntax-check src/deployment/playbooks/verify-storage-network.yml",
           "ansible-playbook --syntax-check src/deployment/playbooks/backup-state.yml",
           "ansible-playbook --syntax-check src/deployment/playbooks/restore-state.yml",
           "terraform -chdir=src/provision fmt -check"

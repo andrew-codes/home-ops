@@ -1,0 +1,17 @@
+---
+# Checks, read-only, that the storage bridge is live on pve-next: PASS or FAIL per check,
+# and the link check once STORAGE_LINKS_CABLED=confirmed. Changes nothing.
+# See tasks/storage-verify.yml and README.md.
+- name: Verify the storage bridge on pve-next
+  hosts: all
+  become: no
+  gather_facts: no
+  connection: ssh
+  remote_user: root
+  vars_files:
+    - vars/pve-next.yml
+
+  tasks:
+    - name: Verify the storage bridge on pve-next
+      ansible.builtin.import_tasks: tasks/storage-verify.yml
+      tags: [storage]

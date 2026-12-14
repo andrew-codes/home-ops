@@ -1,0 +1,19 @@
+---
+# Adds the storage bridge (vmbr1) over the spare port, and nothing else, so the network,
+# storage and backup steps of index.yml are not touched. Same login as gpu-passthrough.yml.
+# Writes only with PVE_STORAGE_BRIDGE=apply; needs no cable; never reloads vmbr0. The port
+# is PVE_STORAGE_NIC, which has no default: read it with storage-probe.yml first.
+# See tasks/storage-bridge.yml and README.md.
+- name: Add the storage bridge to pve-next
+  hosts: all
+  become: no
+  gather_facts: no
+  connection: ssh
+  remote_user: root
+  vars_files:
+    - vars/pve-next.yml
+
+  tasks:
+    - name: Add the storage bridge to pve-next
+      ansible.builtin.import_tasks: tasks/storage-bridge.yml
+      tags: [storage]

@@ -1,0 +1,110 @@
+import type { TerraformPlan } from "@ha/terraform"
+
+/** The VM resource in provision.tf. */
+const VM_ADDRESS = "proxmox_vm_qemu.k8s-main-node"
+/** The storage NIC in provision.tf: its Terraform network id, bridge and fixed MAC. */
+const STORAGE_NIC = { id: 1, bridge: "vmbr1", macaddr: "02:00:00:20:00:02" }
+
+type Nic = {
+  id?: unknown
+  bridge?: unknown
+  model?: unknown
+  macaddr?: unknown
+}
+
+type Verdict = { ok: boolean; summary: string[]; problems: string[] }
+
+const nics = (value: unknown): Nic[] => (Array.isArray(value) ? value : [])
+
+const same = (a: unknown, b: unknown): boolean =>
+  JSON.stringify(a) === JSON.stringify(b)
+
+/**
+ * Decides whether a Terraform plan is the storage NIC and nothing else.
+ *
+ * `provision` also resets kubeadm, so the live VM is changed with `vm-apply` only, and only
+ * for a plan that adds the second NIC to the VM in place. Anything else is refused and
+ * listed: a destroy or replace of the VM (which would take the cluster with it), any other
+ * attribute that changes, a changed or removed first NIC, or any other resource.
+ */
+const checkPlan = (plan: TerraformPlan): Verdict => {
+  const problems: string[] = []
+  const summary: string[] = []
+  const changes = plan.resource_changes ?? []
+
+  for (const { address, change } of changes) {
+    const actions = change.actions.join("+")
+    if (actions === "no-op" || actions === "read") continue
+    summary.push(`${address}: ${actions}`)
+
+    if (address !== VM_ADDRESS) {
+      problems.push(`${address} would change (${actions}); only the VM may.`)
+      continue
+    }
+    if (actions !== "update") {
+      problems.push(
+        `${address} would be ${actions}. That takes the VM and the cluster with it. Refusing.`,
+      )
+      continue
+    }
+
+    const before = change.before ?? {}
+    const after = change.after ?? {}
+    const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])]
+    const changed = keys.filter((key) => !same(before[key], after[key]))
+    const others = changed.filter((key) => key !== "network")
+    if (others.length > 0) {
+      problems.push(
+        `${address} would also change: ${others.join(", ")}. Only the network may.`,
+      )
+    }
+
+    const beforeNics = nics(before.network)
+    const afterNics = nics(after.network)
+    const added = afterNics.filter(
+      (nic) => !beforeNics.some((old) => old.id === nic.id),
+    )
+    const removed = beforeNics.filter(
+      (old) => !afterNics.some((nic) => nic.id === old.id),
+    )
+    const kept = afterNics.filter((nic) =>
+      beforeNics.some((old) => old.id === nic.id),
+    )
+
+    if (removed.length > 0) {
+      problems.push(
+        `${address} would remove network ${removed.map((n) => n.id).join(", ")}.`,
+      )
+    }
+    for (const nic of kept) {
+      const old = beforeNics.find((o) => o.id === nic.id)
+      if (old && (old.bridge !== nic.bridge || old.model !== nic.model)) {
+        problems.push(
+          `${address} would change network ${String(nic.id)} (bridge ${String(old.bridge)} to ${String(nic.bridge)}).`,
+        )
+      }
+    }
+    if (
+      added.length !== 1 ||
+      added[0].id !== STORAGE_NIC.id ||
+      added[0].bridge !== STORAGE_NIC.bridge ||
+      String(added[0].macaddr).toLowerCase() !== STORAGE_NIC.macaddr
+    ) {
+      problems.push(
+        `${address} must add exactly one NIC: id ${STORAGE_NIC.id} on ${STORAGE_NIC.bridge} with MAC ${STORAGE_NIC.macaddr}. The plan adds ${added.length === 0 ? "none" : JSON.stringify(added)}.`,
+      )
+    } else {
+      summary.push(
+        `  adds network ${STORAGE_NIC.id} on ${STORAGE_NIC.bridge} (${STORAGE_NIC.macaddr})`,
+      )
+    }
+  }
+
+  if (summary.length === 0) {
+    summary.push("Nothing to change: the VM already has the storage NIC.")
+  }
+  return { ok: problems.length === 0, summary, problems }
+}
+
+export { checkPlan, STORAGE_NIC, VM_ADDRESS }
+export type { Verdict }

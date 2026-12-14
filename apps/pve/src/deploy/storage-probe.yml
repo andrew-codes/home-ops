@@ -1,0 +1,16 @@
+---
+# Prints every physical port of pve-next with its link, speed, address and bridge, so the
+# captain can choose the spare port. Read-only. See tasks/storage-probe.yml and README.md.
+- name: Probe the ports of pve-next
+  hosts: all
+  become: no
+  gather_facts: no
+  connection: ssh
+  remote_user: root
+  vars_files:
+    - vars/pve-next.yml
+
+  tasks:
+    - name: Probe the ports of pve-next
+      ansible.builtin.import_tasks: tasks/storage-probe.yml
+      tags: [storage]

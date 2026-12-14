@@ -1,0 +1,22 @@
+---
+# Gives the running k8s-main its address on the storage network (second NIC, 192.168.20.2/29,
+# no gateway). Idempotent, and it never reboots or restarts the VM or touches kubeadm. Needs
+# the NIC first (`nx run resource-k8s:vm-apply`) but no cable. Run it with
+# `nx run resource-k8s:storage-network`, then check the result with
+# `nx run resource-k8s:storage-network/verify`. A fresh deploy gets the same tasks from
+# prepare.yml.
+- name: Address the storage NIC
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: root
+
+  vars_files:
+    - "{{ playbook_dir }}/../vars/storage-network.yml"
+
+  tasks:
+    - name: Configure the storage network
+      ansible.builtin.import_tasks: ../tasks/storage-network.yml

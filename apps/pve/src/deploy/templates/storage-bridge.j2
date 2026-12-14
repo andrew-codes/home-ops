@@ -1,0 +1,14 @@
+{{ ansible_managed | comment }}
+# Managed by apps/pve (home-ops). The storage network between the NAS and k8s-main:
+# VLAN 20, carried untagged on the spare port {{ pve_storage_nic }}. The bridge has no
+# address and no gateway, so the host itself is not on the storage network; only the
+# k8s-main guest is, through its second NIC (resources/k8s). The management bridge is
+# in /etc/network/interfaces and is not touched.
+
+iface {{ pve_storage_nic }} inet manual
+
+auto {{ pve_storage_bridge }}
+iface {{ pve_storage_bridge }} inet manual
+    bridge-ports {{ pve_storage_nic }}
+    bridge-stp off
+    bridge-fd 0

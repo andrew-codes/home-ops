@@ -1,0 +1,56 @@
+import type { ConfigurationApi } from "@ha/configuration-api"
+import type { Configuration } from "@ha/configuration-workspace"
+import path from "path"
+import { requireConfig } from "./config"
+import { nodeHostname, vmIdFromIp } from "./node"
+
+const provisionDir = path.join(__dirname, "..", "src", "provision")
+
+/**
+ * Everything Terraform and the provision playbooks need to describe the k8s-main VM,
+ * read from configuration. Shared by `provision`, `vm-plan` and `vm-apply`, so the three
+ * describe the same VM.
+ */
+const vmSettings = async (
+  configurationApi: ConfigurationApi<Configuration>,
+) => {
+  const ip = await requireConfig(configurationApi, "k8s/ip")
+  const gateway = await requireConfig(configurationApi, "unifi/ip")
+  const pveHost = await requireConfig(configurationApi, "proxmox/host/pve")
+  const pveNextHost = await requireConfig(configurationApi, "pve-next/host")
+  const pmUsername = await requireConfig(configurationApi, "proxmox/username")
+  const pmPassword = await requireConfig(configurationApi, "proxmox/password")
+  const proxmoxSshKey = await requireConfig(
+    configurationApi,
+    "proxmox/ssh-key/public",
+  )
+  const devSshKey = await requireConfig(configurationApi, "dev/ssh-key/public")
+  const sshKey = [proxmoxSshKey, devSshKey].join("\n")
+  const nameserver = await requireConfig(configurationApi, "proxmox/nameserver")
+  const sourceTemplateId = await requireConfig(
+    configurationApi,
+    "proxmox/vm-template-id",
+  )
+
+  return {
+    ip,
+    pveNextHost,
+    sshKey,
+    sourceTemplateId,
+    terraformVars: {
+      ip: `${ip}/8`,
+      gateway,
+      pmApiUrl: `https://${pveHost}/api2/json`,
+      pmUsername,
+      pmPassword,
+      hostname: nodeHostname,
+      sshKey,
+      nameserver,
+      vmId: vmIdFromIp(ip),
+      targetNode: "pve-next",
+      sourceTemplateId,
+    },
+  }
+}
+
+export { provisionDir, vmSettings }

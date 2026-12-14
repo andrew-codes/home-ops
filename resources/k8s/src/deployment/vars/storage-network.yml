@@ -1,0 +1,19 @@
+---
+# The storage network between k8s-main and the NAS: VLAN 20, 192.168.20.0/29, no gateway and
+# no DHCP (the NAS is .1, this node is .2). The VM's second NIC sits on pve-next's vmbr1
+# (apps/pve), which UniFi puts into VLAN 20 (apps/unifi). Read by tasks/storage-network.yml,
+# playbooks/storage-network.yml and playbooks/verify-storage-network.yml.
+
+# The MAC of the second NIC. It is fixed in src/provision/provision.tf (local.storage_mac), so
+# the guest finds the NIC by MAC whatever the kernel names it. A unit test
+# (playbooks/__tests__/storage-network.test.ts) fails when the two differ.
+storage_nic_mac: "02:00:00:20:00:02"
+
+storage_subnet: 192.168.20.0/29
+storage_node_address: 192.168.20.2
+storage_prefix: 29
+storage_nas_address: 192.168.20.1
+
+# Standard MTU on purpose: UniFi, vmbr1 and the NAS port are all at 1500, and a jumbo frame
+# change has to be made on every hop together. Revisit once the 10G switch is in.
+storage_netplan_file: /etc/netplan/60-storage.yaml

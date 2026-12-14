@@ -1,0 +1,17 @@
+---
+# Reads the ports and bridges of the running host and sets `storage_state` (the facts
+# files/pve-storage-nic.py prints). Read-only. The sysfs path and the interfaces files are
+# variables only so the tests can point them at a fake tree.
+- name: Read the physical ports, the bridges and the default route
+  ansible.builtin.script:
+    cmd: >-
+      pve-storage-nic.py --sys-net {{ pve_sys_net | quote }}
+      {% for file in pve_interfaces_files %}--interfaces-file {{ file | quote }} {% endfor %}
+    executable: "{{ ansible_python_interpreter | default('/usr/bin/python3') }}"
+  changed_when: false
+  check_mode: false
+  register: storage_inspect
+
+- name: Record the ports of the host
+  ansible.builtin.set_fact:
+    storage_state: "{{ storage_inspect.stdout | from_json }}"

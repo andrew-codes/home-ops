@@ -1,0 +1,33 @@
+---
+# Prints every physical port of pve-next with its link, speed, address and bridge, and the
+# bridges with their ports, so the captain can choose the spare port (PVE_STORAGE_NIC) and
+# check that it is free. Read-only: nothing here writes. See README.md.
+- name: Read the physical ports and bridges
+  ansible.builtin.import_tasks: storage-facts.yml
+
+- name: Report each physical port
+  ansible.builtin.debug:
+    msg: >-
+      {{ item.name }}: {{ item.mac | default('no mac') }},
+      link {{ 'up' if item.carrier else ('down' if item.carrier == false else 'unknown') }}{{ ' at ' ~ item.speed_mbps ~ ' Mbit/s' if item.speed_mbps else '' }},
+      {{ 'port of ' ~ item.master if item.master else 'in no bridge' }},
+      {{ 'address ' ~ item.addresses | join(', ') if item.addresses else 'no address' }}{{ ', configured as a port of ' ~ item.configured_in | join(', ') if item.configured_in else '' }}
+  loop: "{{ storage_state.nics }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Report each bridge
+  ansible.builtin.debug:
+    msg: >-
+      {{ item.name }}: ports {{ item.ports | join(', ') if item.ports else 'none' }},
+      {{ 'address ' ~ item.addresses | join(', ') if item.addresses else 'no address' }}{{ ' (holds the default route)' if item.name == storage_state.default_route_interface else '' }}
+  loop: "{{ storage_state.bridges }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Say how to choose the spare port
+  ansible.builtin.debug:
+    msg: >-
+      The spare port is the one that is in no bridge, has no address and is not configured
+      as a port of any bridge. Pass it as PVE_STORAGE_NIC to `nx run pve:deploy-storage`.
+      A port with no link ("down") is normal until the cable is in.

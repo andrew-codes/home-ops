@@ -1,1 +1,1 @@
-test.skip("Code coverage reporting", () => {})
+test.skip("Code coverage reporting", () => undefined)

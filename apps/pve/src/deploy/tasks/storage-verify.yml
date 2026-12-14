@@ -1,0 +1,76 @@
+---
+# Checks, read-only, that the storage bridge is live on pve-next. Prints PASS or FAIL per
+# check and fails when any check fails. Changes nothing. The link check needs the cable, so
+# it runs only with STORAGE_LINKS_CABLED=confirmed (pve_links_cabled) and is reported as
+# PAUSED otherwise; the rest is checked either way. See README.md.
+- name: Require the name of the spare port
+  ansible.builtin.assert:
+    that:
+      - pve_storage_nic is defined
+      - pve_storage_nic | string | length > 0
+    fail_msg: "pve_storage_nic is not set. Pass PVE_STORAGE_NIC (see `nx run pve:probe-storage`)."
+    quiet: true
+
+- name: Read the physical ports, the bridges and the default route
+  ansible.builtin.import_tasks: storage-facts.yml
+
+- name: Read the storage interfaces file
+  ansible.builtin.slurp:
+    src: "{{ pve_storage_interfaces_file }}"
+  register: storage_file_current
+  failed_when: false
+  check_mode: false
+
+- name: Collect the facts the checks need
+  ansible.builtin.set_fact:
+    storage_nic_found: "{{ storage_state.nics | selectattr('name', 'equalto', pve_storage_nic) | list }}"
+    storage_bridge_found: "{{ storage_state.bridges | selectattr('name', 'equalto', pve_storage_bridge) | list }}"
+    storage_file_wanted: "{{ lookup('ansible.builtin.template', 'storage-bridge.j2') }}"
+    storage_file_current_text: "{{ (storage_file_current.content | b64decode) if storage_file_current.content is defined else '' }}"
+
+- name: Collect the results
+  ansible.builtin.set_fact:
+    storage_results:
+      - name: "{{ pve_storage_nic }} is a physical port of this host"
+        ok: "{{ storage_nic_found | length == 1 }}"
+      - name: "{{ pve_storage_bridge }} exists and has exactly {{ pve_storage_nic }} as its port"
+        ok: "{{ storage_bridge_found | length == 1 and storage_bridge_found[0].ports == [pve_storage_nic] }}"
+      - name: "{{ pve_storage_bridge }} and {{ pve_storage_nic }} hold no address"
+        ok: "{{ storage_bridge_found | length == 1 and storage_bridge_found[0].addresses | length == 0 and storage_nic_found | length == 1 and storage_nic_found[0].addresses | length == 0 }}"
+      - name: "{{ pve_storage_interfaces_file }} is what apps/pve writes"
+        ok: "{{ storage_file_current_text == storage_file_wanted }}"
+      - name: "the default route is not on {{ pve_storage_bridge }}, and {{ pve_storage_nic }} is not a port of it"
+        ok: >-
+          {{ storage_state.default_route_interface is not none
+             and storage_state.default_route_interface != pve_storage_bridge
+             and not (storage_bridge_found | selectattr('name', 'equalto', storage_state.default_route_interface)
+                      | selectattr('ports', 'contains', pve_storage_nic) | list | length > 0) }}
+
+- name: Add the link check once the cable is confirmed
+  ansible.builtin.set_fact:
+    storage_results: >-
+      {{ storage_results + [{
+        'name': pve_storage_nic ~ ' link is up (carrier ' ~ ((storage_nic_found | first | default({})).carrier | default('unknown')) ~ ', '
+                ~ (((storage_nic_found | first | default({})).speed_mbps | default(0)) | string) ~ ' Mbit/s)',
+        'ok': storage_nic_found | length == 1 and storage_nic_found[0].carrier == true
+      }] }}
+  when: pve_links_cabled | bool
+
+- name: Report each check
+  ansible.builtin.debug:
+    msg: "{{ 'PASS' if item.ok | bool else 'FAIL' }} - {{ item.name }}"
+  loop: "{{ storage_results }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Say that the link check is waiting for the cable
+  ansible.builtin.debug:
+    msg: >-
+      PAUSED - {{ pve_storage_nic }} link check: STORAGE_LINKS_CABLED is not confirmed. Plug the
+      spare port into the switch, set STORAGE_LINKS_CABLED=confirmed and run this again.
+  when: not (pve_links_cabled | bool)
+
+- name: Fail when a check failed
+  ansible.builtin.fail:
+    msg: "{{ storage_results | rejectattr('ok') | list | length }} of {{ storage_results | length }} storage bridge checks failed."
+  when: storage_results | rejectattr('ok') | list | length > 0
