@@ -1,4 +1,5 @@
-# Managed by the firstmate-vm deploy (src/deployment/tasks/desktop.yml). Do not edit by hand.
+# shellcheck shell=sh
+# Managed by the firstmate-vm deploy (src/deployment/tasks/desktop-session.yml). Do not edit by hand.
 #
 # Sourced by /etc/X11/Xsession for every X session, the console login (LightDM)
 # and the RDP login (xrdp) alike. It runs before 20dbus_xdg-runtime, the snippet
