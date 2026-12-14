@@ -14,6 +14,7 @@ truenas_isos_nfs_hosts: []
 # source is the Kubernetes node (k8s/ip, as observability_host). Both are passed
 # in by scripts/deploy.ts.
 truenas_iscsi_portal_ip: ""
+# Another cluster node is a one-line addition to this list.
 truenas_iscsi_allowed_networks:
   - "{{ observability_host | default('') }}/32"
 
