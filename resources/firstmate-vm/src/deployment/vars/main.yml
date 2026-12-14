@@ -21,27 +21,51 @@ admin_home: "/home/{{ admin_username }}"
 xrdp_address: 127.0.0.1
 xrdp_port: 3389
 
-# devtools (https://github.com/andrew-codes/devtools), the personal profile. The
-# gate is OFF until devtools can apply a profile on Linux: its setup.sh, flake and
-# home.nix are macOS (nix-darwin) and Windows only today, and a separate devtools PR
-# adds the Linux path. Turn it on with `--devtools=true` on `deploy` and `verify`,
-# or by changing this default once that PR is merged. The contract this play relies
-# on is `./setup.sh --profile personal` working on Linux and being idempotent, and
-# the profile being recorded in ~/.config/devtools/profile.
-devtools_enabled: false
+# devtools (https://github.com/andrew-codes/devtools), the personal profile. On by
+# default; `--devtools=false` on `deploy` skips it for one run. The play runs
+# `./setup.sh --profile personal`, which on Linux is setup/linux.sh: it installs
+# Determinate Nix, applies the standalone home-manager profile, installs Chrome,
+# Docker and zsh with apt (sudo, passwordless for the admin), then herdr, Claude
+# Code and Codex, and records the profile in ~/.config/devtools/profile. Every
+# step is a no-op on a second run.
+devtools_enabled: true
+# Public repository, so the clone needs no credentials.
 devtools_url: https://github.com/andrew-codes/devtools.git
 devtools_profile: personal
 devtools_repos_dir: "{{ admin_home }}/developer/repos"
 devtools_dir: "{{ devtools_repos_dir }}/devtools"
 devtools_log: "{{ admin_home }}/.firstmate-vm/devtools-setup.log"
-# Seconds the devtools setup may run (Nix, Volta, Go builds).
+# Seconds the devtools setup may run (Nix, the home-manager build, apt, Go builds).
 devtools_timeout: 5400
-# Commands devtools must have put on the PATH for the check to pass.
+# Commands that must be on the PATH after the setup: the ones setup/linux.sh step 8
+# requires for the personal profile (claude herdr tmux node nvim twg treehouse
+# no-mistakes codex, plus google-chrome-stable docker zsh where apt ran), and the
+# tools home.nix puts on the Linux profile.
 devtools_tools:
-  [rg, fd, fzf, jq, nvim, gh, lazygit, kubectl, terraform, go, volta, starship]
-# Nix, installed with Determinate's installer, pinned to a tag. It manages the Nix daemon.
-nix_installer_url: https://install.determinate.systems/nix/tag/v3.25.0
-nix_profile_script: /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
+  - rg
+  - fd
+  - fzf
+  - jq
+  - nvim
+  - gh
+  - lazygit
+  - kubectl
+  - terraform
+  - go
+  - volta
+  - node
+  - starship
+  - tmux
+  - herdr
+  - claude
+  - codex
+  - twg
+  - treehouse
+  - no-mistakes
+  - google-chrome-stable
+  - docker
+  - zsh
+# Where Nix lands (setup/linux.sh installs it); `verify` checks for it.
 nix_binary: /nix/var/nix/profiles/default/bin/nix
 
 # What `verify` expects of the VM Terraform created (kept equal to scripts/vm.ts by a test).

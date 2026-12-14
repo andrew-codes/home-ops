@@ -48,7 +48,8 @@ class DeployTaskTests(unittest.TestCase):
             "Enable LightDM and xrdp",
             "Download the Infinitary package",
             "Install the Infinitary package",
-            "Say that devtools is not applied",
+            "Say that devtools is skipped",
+            "Clone devtools",
         ]
         positions = [names.index(next(n for n in names if n.endswith(w))) for w in wanted]
         self.assertEqual(positions, sorted(positions))
@@ -68,9 +69,9 @@ class DeployTaskTests(unittest.TestCase):
         self.assertNotIn("passwd:", code.replace("lock_passwd:", ""))
         self.assertIn("lock_passwd: true", code)
 
-    def test_devtools_is_off_by_default_until_devtools_supports_linux(self):
+    def test_devtools_is_on_by_default(self):
         text = (APP / "src" / "deployment" / "vars" / "main.yml").read_text()
-        self.assertRegex(text, r"(?m)^devtools_enabled: false$")
+        self.assertRegex(text, r"(?m)^devtools_enabled: true$")
         self.assertRegex(text, r"(?m)^devtools_profile: personal$")
 
 

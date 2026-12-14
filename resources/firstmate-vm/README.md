@@ -3,8 +3,8 @@
 The `firstmate` development VM on `pve-next`: Ubuntu 24.04 LTS with an XFCE desktop, 32 vCPUs
 (CPU type `host`), up to 48 GiB of memory (ballooned down to 24 GiB under host pressure) and a
 500 GiB thin disk. It runs [Infinitary](https://getinfinitary.com/) and is where the day-to-day
-development happens, so it carries the QEMU guest agent, an admin account from 1Password and, once
-devtools can do it on Linux, the personal-profile devtools.
+development happens, so it carries the QEMU guest agent, an admin account from 1Password and the
+personal-profile devtools.
 
 **Nothing here has been applied.** The VM does not exist, and an agent session must never create it
 (see [AGENTS.md](AGENTS.md)). What the code and tests could not check is listed in
@@ -30,7 +30,7 @@ before it changes anything if the VM does not fit.
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------- |
 | `plan`                            | `terraform init` and `terraform plan` only.                                                                              | No                |
 | `provision`                       | Prepares the host, then Terraform plan and apply, then waits for the guest agent and SSH.                                | Yes               |
-| `deploy`                          | Ansible over SSH as the admin user. Pass `--devtools=true` to apply devtools once it supports Linux.                     | Yes               |
+| `deploy`                          | Ansible over SSH as the admin user. Applies devtools too; pass `--devtools=false` to skip it for one run.                | Yes               |
 | `verify`                          | Read-only checks over SSH. Exits non-zero when any check fails.                                                          | No                |
 | `clean/provision`, `lint`, `test` | Drop the local Terraform state, check syntax and formatting, run the jest and Python tests. None of them touches a host. | Local only        |
 
@@ -45,7 +45,7 @@ defines the VM, Ansible sets up the guest.
 | 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml) | Checks the guest id, the Ubuntu template, the memory budget and the thin pool, enables snippets, writes the cloud-init user-data snippet. Reads every other guest and changes none. |
 | 2    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Defines the one VM: q35, OVMF, `host` CPU, balloon, virtio disk and NIC, guest agent, cloud-init, `prevent_destroy`.                                                                |
 | 3    | Ansible   | [`provision.yml`](src/provision/provision.yml)     | Waits for the guest agent to answer and for port 22.                                                                                                                                |
-| 4    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, XFCE, LightDM, xrdp on loopback, Infinitary, then the gated [devtools](#devtools) step.               |
+| 4    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, XFCE, LightDM, xrdp on loopback, Infinitary, then the [devtools](#devtools) step.                     |
 | 5    | Ansible   | [`verify.yml`](src/deployment/verify.yml)          | PASS or FAIL for each item. It fails the run when any item fails.                                                                                                                   |
 
 ## The VM
@@ -152,27 +152,27 @@ Sign in to Infinitary and your AI accounts by hand after the first deploy.
 
 ## devtools
 
-The play to apply the personal-profile devtools exists and is **switched off**: `devtools_enabled` is
-`false` in [`vars/main.yml`](src/deployment/vars/main.yml). devtools has no Linux path yet (its `setup.sh`
-refuses Linux, and its flake and `home.nix` cover macOS and Windows), and a separate devtools change adds
-it. `verify` reports a named **FAIL** for it so it cannot be forgotten:
+`deploy` applies the personal-profile devtools by default (`devtools_enabled: true` in
+[`vars/main.yml`](src/deployment/vars/main.yml)). Pass `--devtools=false` to skip it for one run;
+`verify` then reports the devtools profile as a **FAIL**, because nothing recorded it.
 
-```text
-FAIL - devtools personal profile is applied (devtools has no Linux support yet: the gate is off)
-```
+The play clones `andrew-codes/devtools` over its public https URL into `~/developer/repos/devtools`,
+fast-forwards it only when the checkout is clean, and runs `./setup.sh --profile personal` as the admin
+user, with a 90 minute limit and a log at `~/.firstmate-vm/devtools-setup.log`
+(`tail -f` it while `deploy` runs). On Linux that is devtools' `setup/linux.sh`:
 
-The contract with devtools is: `./setup.sh --profile personal` works on Linux, is idempotent, and records
-`personal` in `~/.config/devtools/profile`. Once that is merged, run:
+- It installs Determinate Nix itself, applies the standalone home-manager profile, then installs Chrome,
+  Docker Engine and zsh with apt, and herdr, Claude Code and Codex as release binaries.
+- It needs `sudo` without a terminal. The admin has passwordless `sudo`, so `sudo -n` works over Ansible's
+  SSH session.
+- It is a no-op on a second run, so `deploy` can be repeated. The login shell and the `docker` group take
+  effect at the next login.
+- It records the profile in `~/.config/devtools/profile`. `verify` checks that file says `personal`.
 
-```sh
-OP_VAULT=home-ops nx run firstmate-vm:deploy --devtools=true
-OP_VAULT=home-ops nx run firstmate-vm:verify --devtools=true
-```
-
-and then set `devtools_enabled: true` so it stays on. The play installs Nix with Determinate's
-installer, clones `andrew-codes/devtools` into `~/developer/repos/devtools`, fast-forwards it only when the
-checkout is clean, runs the setup with a 90 minute limit and a log at `~/.firstmate-vm/devtools-setup.log`,
-and checks that the tools are on the PATH.
+After the setup the play checks that these commands resolve on the PATH (`devtools_tools` in `vars/main.yml`,
+kept in step with step 8 of `setup/linux.sh` and the Linux packages in devtools' `home.nix`): `rg fd fzf jq
+nvim gh lazygit kubectl terraform go volta node starship tmux herdr claude codex twg treehouse no-mistakes
+google-chrome-stable docker zsh`.
 
 Left for you in the guest either way (the same as on Windows): fill the empty secrets in `~/.env`, run
 `twg login`, create `~/.gitconfig.local` with the signing key and your author email.

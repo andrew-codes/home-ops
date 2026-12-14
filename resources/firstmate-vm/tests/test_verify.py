@@ -2,8 +2,8 @@
 
 The stand-ins (`systemctl`, `id`, `passwd`, `visudo`, `sshd`, `ss`, `dpkg-query`,
 `infinitary`, `Xvfb`, `nproc`, `df`) answer from a table, so the tests check the
-playbook's own logic: which results PASS, which FAIL, that the devtools gate shows as a
-named FAIL while it is off, and that the play fails when any check fails. Needs
+playbook's own logic: which results PASS, which FAIL, that devtools shows as a
+named FAIL until its profile is recorded, and that the play fails when any check fails. Needs
 `ansible-playbook` (skipped without it). Run with `python3 -m unittest discover -s tests`
 from resources/firstmate-vm.
 """
@@ -123,79 +123,78 @@ class VerifyTests(unittest.TestCase):
     def failing(self, result):
         return [line for line in self.lines(result) if line.startswith("FAIL")]
 
-    def test_everything_passes_but_devtools_while_it_is_off(self):
+    def test_fails_on_devtools_alone_while_no_profile_is_recorded(self):
         result = self.run_play()
         failing = self.failing(result)
         self.assertEqual(len(failing), 1, result.stdout)
         self.assertIn("devtools personal profile is applied", failing[0])
-        self.assertIn("no Linux support yet", failing[0])
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("1 of", result.stdout)
 
-    def test_passes_completely_once_devtools_is_enabled_and_recorded(self):
+    def test_passes_completely_once_the_profile_is_recorded(self):
         self.profile.write_text("personal\n")
-        result = self.run_play({"devtools_enabled": True})
+        result = self.run_play()
         self.assertEqual(self.failing(result), [], result.stdout)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_enabled_but_a_different_profile_recorded_fails(self):
+    def test_a_different_profile_recorded_fails(self):
         self.profile.write_text("work\n")
-        result = self.run_play({"devtools_enabled": True})
+        result = self.run_play()
         self.assertEqual(len(self.failing(result)), 1)
 
     def test_reports_a_stopped_guest_agent(self):
         self.answers["systemctl is-active qemu-guest-agent"] = {"stdout": "inactive\n", "rc": 3}
-        failing = self.failing(self.run_play({"devtools_enabled": True}))
+        failing = self.failing(self.run_play())
         self.assertTrue(any("guest agent" in line for line in failing), failing)
 
     def test_reports_a_missing_password(self):
         self.answers["passwd -S dev"] = {"stdout": "dev L 2026-12-14 0 99999 7 -1\n"}
-        failing = self.failing(self.run_play({"devtools_enabled": True}))
+        failing = self.failing(self.run_play())
         self.assertTrue(any("has a password set" in line for line in failing), failing)
 
     def test_reports_a_missing_operator_key(self):
         self.keys.write_text("ssh-ed25519 AAAAsomeoneelse other\n")
-        failing = self.failing(self.run_play({"devtools_enabled": True}))
+        failing = self.failing(self.run_play())
         self.assertTrue(any("SSH key is authorised" in line for line in failing), failing)
 
     def test_reports_ssh_passwords_allowed(self):
         self.answers["sshd -T"] = {"stdout": "passwordauthentication yes\npermitrootlogin yes\n"}
         self.profile.write_text("personal\n")
-        failing = self.failing(self.run_play({"devtools_enabled": True}))
+        failing = self.failing(self.run_play())
         self.assertEqual(len(failing), 2, failing)
 
     def test_reports_xrdp_listening_beyond_loopback(self):
         self.answers["ss -H -ltn"] = {
             "stdout": "LISTEN 0 128 127.0.0.1:3389 0.0.0.0:*\nLISTEN 0 128 0.0.0.0:3389 0.0.0.0:*\n"
         }
-        failing = self.failing(self.run_play({"devtools_enabled": True}))
+        failing = self.failing(self.run_play())
         self.assertTrue(any("listens on" in line for line in failing), failing)
 
     def test_reports_no_xrdp_listener(self):
         self.answers["ss -H -ltn"] = {"stdout": ""}
-        failing = self.failing(self.run_play({"devtools_enabled": True}))
+        failing = self.failing(self.run_play())
         self.assertTrue(any("listens on" in line for line in failing), failing)
 
     def test_reports_infinitary_older_than_the_pinned_version(self):
         self.answers["dpkg-query --show"] = {"stdout": "0.8.2\n"}
         self.answers["infinitary --version"] = {"stdout": "0.8.2\n"}
-        failing = self.failing(self.run_play({"devtools_enabled": True}))
+        failing = self.failing(self.run_play())
         self.assertTrue(any("Infinitary" in line for line in failing), failing)
 
     def test_accepts_infinitary_newer_than_the_pinned_version_after_a_self_update(self):
         self.answers["dpkg-query --show"] = {"stdout": "0.9.1\n"}
         self.answers["infinitary --version"] = {"stdout": "0.9.1\n"}
         self.profile.write_text("personal\n")
-        self.assertEqual(self.failing(self.run_play({"devtools_enabled": True})), [])
+        self.assertEqual(self.failing(self.run_play()), [])
 
     def test_reports_infinitary_not_installed(self):
         self.answers["dpkg-query --show"] = {"stdout": "", "rc": 1}
-        failing = self.failing(self.run_play({"devtools_enabled": True}))
+        failing = self.failing(self.run_play())
         self.assertTrue(any("Infinitary" in line for line in failing), failing)
 
     def test_reports_the_wrong_cpu_count(self):
         self.answers["nproc"] = {"stdout": "8\n"}
-        failing = self.failing(self.run_play({"devtools_enabled": True}))
+        failing = self.failing(self.run_play())
         self.assertTrue(any("32 CPUs" in line for line in failing), failing)
 
     def test_does_not_need_the_admin_password(self):

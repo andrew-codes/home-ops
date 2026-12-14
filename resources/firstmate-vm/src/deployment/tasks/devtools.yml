@@ -1,29 +1,19 @@
----
-# devtools' personal profile for the admin user: Nix, then the repo, then
-# `./setup.sh --profile personal`, the same shape resources/windows-dev uses on
-# Windows. GATED OFF (devtools_enabled) until devtools supports Linux; see
-# vars/main.yml. Nothing here runs as root except the Nix install: the setup
-# runs as the admin user, who is also the SSH user, so there is no become.
-- name: Say that devtools is not applied
+# devtools' personal profile for the admin user: clone the repo, then
+# `./setup.sh --profile personal`, which on Linux is setup/linux.sh (Nix, home-manager,
+# apt packages, herdr, Claude Code, Codex). The setup runs as the admin user, who is
+# also the SSH user, so there is no become here: setup/linux.sh calls sudo itself and
+# needs no tty, because the admin has passwordless sudo (`sudo -n true` succeeds).
+# Skipped with `--devtools=false`.
+- name: Say that devtools is skipped
   ansible.builtin.debug:
     msg: >-
-      devtools is NOT applied: devtools_enabled is false because devtools has no Linux
-      path yet (its setup.sh, flake and home.nix cover macOS and Windows only; a separate
-      devtools PR adds Linux). `verify` reports it as FAIL until then. Run with
-      --devtools=true once that PR is merged.
+      devtools is NOT applied: devtools_enabled is false (--devtools=false). Run deploy
+      again without it to install it.
   when: not (devtools_enabled | bool)
 
 - name: Apply devtools
   when: devtools_enabled | bool
   block:
-    - name: Install Nix
-      ansible.builtin.shell: |
-        set -o pipefail
-        curl --proto '=https' --tlsv1.2 -sSf -L {{ nix_installer_url }} | sh -s -- install linux --no-confirm
-      args:
-        executable: /bin/bash
-        creates: "{{ nix_binary }}"
-
     - name: Create the repos directory
       become: false
       ansible.builtin.file:
@@ -62,7 +52,6 @@
       become: false
       ansible.builtin.shell: |
         set -o pipefail
-        . {{ nix_profile_script }}
         cd {{ devtools_dir }}
         ./setup.sh --profile {{ devtools_profile }} 2>&1 | tee {{ devtools_log }}
       args:

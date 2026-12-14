@@ -12,9 +12,9 @@ Only `scripts/deploy.ts` reads `firstmate-vm/password`. It reaches the guest thr
 
 `src/provision/pve-prepare.yml` adds up the configured maximum of every running guest and refuses to go on when this VM does not fit. Do not raise `memoryMiB` in `scripts/vm.ts` without redoing the sums in the README, and change `pve-prepare.yml`'s defaults and the test that compares them in the same commit. Do not touch k8s-main, windows-dev or their Terraform state from this project.
 
-# devtools Is Gated Off Until It Supports Linux
+# devtools Is On By Default
 
-`devtools_enabled` in `src/deployment/vars/main.yml` stays `false` until devtools can apply the personal profile on Linux, and `verify` reports it as a named `FAIL` until then. Turn it on there, not by editing the tasks.
+`devtools_enabled` in `src/deployment/vars/main.yml` is `true`; `--devtools=false` skips it for one run. `devtools_tools` mirrors step 8 of devtools' `setup/linux.sh`, so change them together.
 
 # Maintaining this file
 
