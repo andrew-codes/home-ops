@@ -1,0 +1,129 @@
+import type { PortTarget } from "./config"
+import { normalizeMac } from "./config"
+import type { Check, Observed } from "./plan"
+import { currentProfileId } from "./plan"
+import { STORAGE } from "./settings"
+
+/**
+ * Read-only PASS/FAIL checks of what the storage setup looks like on the
+ * controller. The link speed of each port is reported, not assumed: it reads
+ * 1000 on the current 1G switch and has to read 10000 (or 2500 on the 2.5G
+ * pve-next port) before anyone calls the link fast.
+ */
+const verifyStorage = (
+  observed: Observed,
+  targets: PortTarget[],
+): { checks: Check[]; notes: string[] } => {
+  const checks: Check[] = []
+  const notes: string[] = []
+
+  const network = observed.networks.find(
+    (entry) => entry.name === STORAGE.networkName,
+  )
+  checks.push({
+    name: `network "${STORAGE.networkName}" exists`,
+    ok: network !== undefined,
+  })
+  if (network) {
+    checks.push({
+      name: `network is vlan-only on VLAN ${STORAGE.vlan} and enabled (found ${network.purpose}, VLAN ${network.vlan}, enabled ${network.enabled})`,
+      ok:
+        network.purpose === "vlan-only" &&
+        Number(network.vlan) === STORAGE.vlan &&
+        network.enabled !== false,
+    })
+    checks.push({
+      name: "network has no gateway subnet",
+      ok: !network.ip_subnet,
+    })
+  }
+
+  const profile = observed.profiles.find(
+    (entry) => entry.name === STORAGE.profileName,
+  )
+  checks.push({
+    name: `port profile "${STORAGE.profileName}" exists`,
+    ok: profile !== undefined,
+  })
+  if (profile && network) {
+    checks.push({
+      name: `profile has "${STORAGE.networkName}" as native network and blocks tagged VLANs`,
+      ok:
+        profile.native_networkconf_id === network._id &&
+        profile.tagged_vlan_mgmt === "block_all",
+    })
+  }
+
+  if (targets.length === 0) {
+    notes.push("No ports are listed in ports.json yet, so no port was checked.")
+  }
+
+  for (const target of targets) {
+    const label = `${target.role} (${target.switchMac} port ${target.port})`
+    const config = observed.devices.find(
+      (device) => normalizeMac(device.mac) === target.switchMac,
+    )
+    const state = observed.states.find(
+      (device) => normalizeMac(device.mac) === target.switchMac,
+    )
+    const port = state?.port_table?.find(
+      (entry) => entry.port_idx === target.port,
+    )
+    checks.push({
+      name: `${label}: the port exists on an adopted switch`,
+      ok: config !== undefined && port !== undefined,
+    })
+    if (!config || !port) {
+      continue
+    }
+    checks.push({
+      name: `${label}: has profile "${STORAGE.profileName}"`,
+      ok:
+        profile !== undefined &&
+        currentProfileId(config, state, target.port) === profile._id,
+    })
+    checks.push({
+      name: `${label}: link is up`,
+      ok: port.up === true,
+    })
+    notes.push(`${label}: link speed ${port.speed ?? 0} Mbit/s`)
+
+    const behind = observed.clients.filter(
+      (client) =>
+        client.sw_mac !== undefined &&
+        normalizeMac(client.sw_mac) === target.switchMac &&
+        client.sw_port === target.port,
+    )
+    if (target.expectedMacs) {
+      for (const mac of target.expectedMacs) {
+        checks.push({
+          name: `${label}: ${mac} is seen on the port`,
+          ok: behind.some((client) => normalizeMac(client.mac) === mac),
+        })
+      }
+    }
+  }
+
+  const expected = new Set(
+    targets.flatMap((target) => target.expectedMacs ?? []),
+  )
+  if (expected.size > 0) {
+    const onNetwork = observed.clients.filter(
+      (client) => client.network === STORAGE.networkName,
+    )
+    const strangers = onNetwork.filter(
+      (client) => !expected.has(normalizeMac(client.mac)),
+    )
+    checks.push({
+      name: `only the expected hosts are on "${STORAGE.networkName}"${
+        strangers.length
+          ? ` (also ${strangers.map((c) => c.mac).join(", ")})`
+          : ""
+      }`,
+      ok: strangers.length === 0,
+    })
+  }
+  return { checks, notes }
+}
+
+export { verifyStorage }

@@ -1,0 +1,352 @@
+import type { UnifiSession } from "@ha/unifi-client"
+
+import { run } from "../run"
+import {
+  SWITCH,
+  allProfile,
+  defaultNetwork,
+  switchConfig,
+  switchState,
+  targets,
+} from "../test-support/fixtures"
+
+const BASE = "/proxy/network/api/s/default"
+
+/** An in-memory controller: the endpoints the client calls, with real writes. */
+const fakeController = (version = "11.1.61") => {
+  const state = {
+    networks: [{ ...defaultNetwork }] as Array<Record<string, unknown>>,
+    profiles: [{ ...allProfile }] as Array<Record<string, unknown>>,
+    device: switchConfig() as Record<string, unknown>,
+    ports: [
+      { idx: 6, up: true, speed: 1000 },
+      { idx: 7, up: true, speed: 1000 },
+    ],
+    writes: [] as string[],
+    nextId: 1,
+  }
+  const deviceState = () => {
+    const base = switchState(state.ports)
+    const overrides = (state.device.port_overrides ?? []) as Array<{
+      port_idx: number
+      portconf_id?: string
+    }>
+    return {
+      ...base,
+      port_table: (base.port_table ?? []).map((port) => ({
+        ...port,
+        portconf_id:
+          overrides.find((o) => o.port_idx === port.port_idx)?.portconf_id ??
+          port.portconf_id,
+      })),
+    }
+  }
+  const session = {
+    get: async (path: string) => {
+      switch (path) {
+        case `${BASE}/stat/sysinfo`:
+          return { data: [{ version, build: "x" }] }
+        case `${BASE}/rest/networkconf`:
+          return { data: state.networks }
+        case `${BASE}/rest/portconf`:
+          return { data: state.profiles }
+        case `${BASE}/rest/device`:
+          return { data: [state.device] }
+        case `${BASE}/stat/device`:
+          return { data: [deviceState()] }
+        case `${BASE}/stat/sta`:
+          return { data: [] }
+      }
+      throw new Error(`GET ${path}`)
+    },
+    post: async (path: string, body: Record<string, unknown>) => {
+      state.writes.push(`POST ${path}`)
+      const created = { _id: `new-${state.nextId++}`, ...body }
+      if (path === `${BASE}/rest/networkconf`) state.networks.push(created)
+      else if (path === `${BASE}/rest/portconf`) state.profiles.push(created)
+      else throw new Error(`POST ${path}`)
+      return { data: [created] }
+    },
+    put: async (path: string, body: Record<string, unknown>) => {
+      state.writes.push(`PUT ${path}`)
+      if (path === `${BASE}/rest/device/dev-1`) {
+        state.device = { ...state.device, ...body }
+      } else if (path.startsWith(`${BASE}/rest/portconf/`)) {
+        const id = path.split("/").pop()
+        const profile = state.profiles.find((p) => p._id === id)
+        Object.assign(profile ?? {}, body)
+      } else if (path.startsWith(`${BASE}/rest/networkconf/`)) {
+        const id = path.split("/").pop()
+        Object.assign(state.networks.find((n) => n._id === id) ?? {}, body)
+      } else throw new Error(`PUT ${path}`)
+      return { data: [] }
+    },
+    delete: async (path: string) => {
+      state.writes.push(`DELETE ${path}`)
+      const id = path.split("/").pop()
+      if (path.includes("/rest/portconf/")) {
+        state.profiles = state.profiles.filter((p) => p._id !== id)
+      } else if (path.includes("/rest/networkconf/")) {
+        state.networks = state.networks.filter((n) => n._id !== id)
+      } else throw new Error(`DELETE ${path}`)
+      return { data: [] }
+    },
+  }
+  return { state, session: session as unknown as UnifiSession }
+}
+
+const go = async (
+  controller: ReturnType<typeof fakeController>,
+  mode: Parameters<typeof run>[0],
+  env: NodeJS.ProcessEnv,
+  withPorts = true,
+) => {
+  const lines: string[] = []
+  const ok = await run(mode, {
+    session: controller.session,
+    targets: withPorts ? targets : [],
+    env,
+    out: (line) => lines.push(line),
+  })
+  return { ok, text: lines.join("\n") }
+}
+
+describe("plan and apply", () => {
+  test("plan reads only", async () => {
+    const controller = fakeController()
+
+    const { ok, text } = await go(controller, "plan", {})
+
+    expect(ok).toBe(true)
+    expect(controller.state.writes).toEqual([])
+    expect(text).toContain('would: create network "Storage"')
+    expect(text).toContain("PAUSED until the cables are in")
+  })
+
+  test("apply without UNIFI_STORAGE=apply writes nothing", async () => {
+    const controller = fakeController()
+
+    const { text } = await go(controller, "apply", {})
+
+    expect(controller.state.writes).toEqual([])
+    expect(text).toContain("HELD: nothing was written")
+  })
+
+  test("apply creates the network and profile but holds the ports until the cables are confirmed", async () => {
+    const controller = fakeController()
+
+    const { ok, text } = await go(controller, "apply", {
+      UNIFI_STORAGE: "apply",
+    })
+
+    expect(ok).toBe(true)
+    expect(controller.state.writes).toEqual([
+      `POST ${BASE}/rest/networkconf`,
+      `POST ${BASE}/rest/portconf`,
+    ])
+    expect(text).toContain("HELD: PAUSED until the cables are in")
+    expect(controller.state.device.port_overrides).toEqual([])
+  })
+
+  test("the profile points at the id of the network it was created with", async () => {
+    const controller = fakeController()
+
+    await go(controller, "apply", { UNIFI_STORAGE: "apply" })
+
+    const network = controller.state.networks.find((n) => n.name === "Storage")
+    const profile = controller.state.profiles.find(
+      (p) => p.name === "Storage access",
+    )
+    expect(network).toMatchObject({ purpose: "vlan-only", vlan: 20 })
+    expect(profile).toMatchObject({
+      native_networkconf_id: network?._id,
+      tagged_vlan_mgmt: "block_all",
+    })
+  })
+
+  test("with the cables confirmed it assigns both ports and keeps the other overrides", async () => {
+    const controller = fakeController()
+    controller.state.device = switchConfig([
+      { port_idx: 1, portconf_id: "x", name: "uplink", poe_mode: "off" },
+    ])
+    const env = { UNIFI_STORAGE: "apply", STORAGE_LINKS_CABLED: "confirmed" }
+    await go(controller, "apply", { UNIFI_STORAGE: "apply" })
+    controller.state.writes.length = 0
+
+    const { ok } = await go(controller, "apply", env)
+
+    const profile = controller.state.profiles.find(
+      (p) => p.name === "Storage access",
+    )
+    expect(ok).toBe(true)
+    expect(controller.state.device.port_overrides).toEqual([
+      { port_idx: 1, portconf_id: "x", name: "uplink", poe_mode: "off" },
+      { port_idx: 6, portconf_id: profile?._id },
+      { port_idx: 7, portconf_id: profile?._id },
+    ])
+    expect(controller.state.writes).toEqual([`PUT ${BASE}/rest/device/dev-1`])
+  })
+
+  test("a second apply changes nothing", async () => {
+    const controller = fakeController()
+    const env = { UNIFI_STORAGE: "apply", STORAGE_LINKS_CABLED: "confirmed" }
+    await go(controller, "apply", { UNIFI_STORAGE: "apply" })
+    await go(controller, "apply", env)
+    controller.state.writes.length = 0
+
+    const { ok, text } = await go(controller, "apply", env)
+
+    expect(ok).toBe(true)
+    expect(controller.state.writes).toEqual([])
+    expect(text).toContain("Ports already assigned.")
+  })
+
+  test("refuses to touch any port when a link is down, even with the cables confirmed", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", { UNIFI_STORAGE: "apply" })
+    controller.state.ports = [
+      { idx: 6, up: false, speed: 0 },
+      { idx: 7, up: true, speed: 1000 },
+    ]
+    controller.state.writes.length = 0
+
+    const { ok, text } = await go(controller, "apply", {
+      UNIFI_STORAGE: "apply",
+      STORAGE_LINKS_CABLED: "confirmed",
+    })
+
+    expect(ok).toBe(false)
+    expect(controller.state.writes).toEqual([])
+    expect(text).toContain("FAIL - nas-nic2")
+    expect(text).toContain("REFUSED: a port check failed")
+  })
+
+  test("refuses to write on a Network version it was not written for", async () => {
+    const controller = fakeController("9.0.1")
+
+    await expect(
+      go(controller, "apply", { UNIFI_STORAGE: "apply" }),
+    ).rejects.toThrow("not one this was written for")
+    expect(controller.state.writes).toEqual([])
+  })
+
+  test("refuses when VLAN 20 belongs to another network", async () => {
+    const controller = fakeController()
+    controller.state.networks.push({
+      _id: "iot",
+      name: "IoT",
+      purpose: "corporate",
+      vlan: 20,
+    })
+
+    const { ok, text } = await go(controller, "apply", {
+      UNIFI_STORAGE: "apply",
+    })
+
+    expect(ok).toBe(false)
+    expect(controller.state.writes).toEqual([])
+    expect(text).toContain("REFUSED: a network check failed")
+  })
+})
+
+describe("remove", () => {
+  test("puts the ports back and deletes the profile and the network", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", { UNIFI_STORAGE: "apply" })
+    await go(controller, "apply", {
+      UNIFI_STORAGE: "apply",
+      STORAGE_LINKS_CABLED: "confirmed",
+    })
+
+    const { text } = await go(controller, "apply", { UNIFI_STORAGE: "remove" })
+
+    expect(controller.state.device.port_overrides).toEqual([])
+    expect(controller.state.profiles.map((p) => p.name)).toEqual(["All"])
+    expect(controller.state.networks.map((n) => n.name)).toEqual(["Default"])
+    expect(text).toContain('deleted network "Storage"')
+  })
+
+  test("restores an override that carries other settings instead of dropping it", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", { UNIFI_STORAGE: "apply" })
+    const profile = controller.state.profiles.find(
+      (p) => p.name === "Storage access",
+    )
+    controller.state.device = switchConfig([
+      {
+        port_idx: 6,
+        portconf_id: profile?._id as string,
+        name: "NAS NIC 2",
+        poe_mode: "off",
+      },
+    ])
+
+    await go(controller, "apply", { UNIFI_STORAGE: "remove" })
+
+    expect(controller.state.device.port_overrides).toEqual([
+      {
+        port_idx: 6,
+        portconf_id: "prof-all",
+        name: "NAS NIC 2",
+        poe_mode: "off",
+      },
+    ])
+  })
+
+  test("says so when nothing is there", async () => {
+    const controller = fakeController()
+
+    const { text } = await go(controller, "apply", { UNIFI_STORAGE: "remove" })
+
+    expect(text).toBe("Nothing to remove.")
+  })
+})
+
+describe("verify", () => {
+  test("passes after a full apply and reports the link speed", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", { UNIFI_STORAGE: "apply" })
+    await go(controller, "apply", {
+      UNIFI_STORAGE: "apply",
+      STORAGE_LINKS_CABLED: "confirmed",
+    })
+
+    const { ok, text } = await go(controller, "verify", {})
+
+    expect(ok).toBe(true)
+    expect(text).not.toContain("FAIL")
+    expect(text).toContain("link speed 1000 Mbit/s")
+  })
+
+  test("fails on a controller that was never set up", async () => {
+    const controller = fakeController()
+
+    const { ok, text } = await go(controller, "verify", {}, false)
+
+    expect(ok).toBe(false)
+    expect(text).toContain('FAIL - network "Storage" exists')
+  })
+})
+
+describe("probe", () => {
+  test("lists switches, ports and the free ones, and prints the certificate to pin", async () => {
+    const controller = fakeController()
+    const lines: string[] = []
+
+    const ok = await run("probe", {
+      session: controller.session,
+      targets: [],
+      env: { UNIFI_PROBE_SWITCH_MAC: SWITCH.toUpperCase() },
+      out: (line) => lines.push(line),
+      fingerprint: () => "AA:BB",
+    })
+
+    expect(ok).toBe(true)
+    const text = lines.join("\n")
+    expect(text).toContain("Network application 11.1.61")
+    expect(text).toContain("AA:BB")
+    expect(text).toContain(`mac ${SWITCH}`)
+    expect(text).toContain("port 6")
+    expect(controller.state.writes).toEqual([])
+  })
+})
