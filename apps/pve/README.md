@@ -795,8 +795,9 @@ missing - it does not silently skip a step.
 - `withOperatorIdentity` hands each play the SSH variables (`ansible_ssh_common_args` and the Ansible
   settings that keep commands and transfers on one connection) for the one operator key that logs in
   to root on its own fresh connection, with the password as the fallback while no key works yet, so a
-  long key list cannot use up the server's `MaxAuthTries` first. Your other ssh keys and certificates
-  are not offered to root.
+  long key list cannot use up the server's `MaxAuthTries` first. Your other agent keys and
+  certificates are not offered to root; a key file your ssh configuration names for the host may still
+  be tried after the selected key, but it never counts when the deploy picks its key.
 
 ## Deploying
 

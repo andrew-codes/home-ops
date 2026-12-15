@@ -10,7 +10,7 @@ import {
 } from "node:fs"
 import net from "node:net"
 import { tmpdir, userInfo } from "node:os"
-import { join } from "node:path"
+import { join, relative } from "node:path"
 
 // Intent: the captain's choices on HOO-5 (one key per fresh connection; keep the user's
 // ssh setup and have deploys ignore other keys) and HOO-3's "preserve routing and
@@ -163,7 +163,11 @@ const freePort = (): Promise<number> =>
         "  ProxyJump jumpalias",
         `  IdentityFile ${join(dir, "kx")}`,
         `  CertificateFile ${join(dir, "kx-cert.pub")}`,
-        ...(name === "tgtb" ? [`  IdentityFile ${join(dir, "k3")}`] : []),
+        ...(name === "tgtb"
+          ? [
+              `  IdentityFile ~/${relative(userInfo().homedir, join(dir, "k3"))}`,
+            ]
+          : []),
         "  StrictHostKeyChecking no",
         "  UserKnownHostsFile /dev/null",
         "  LogLevel ERROR",

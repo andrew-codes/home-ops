@@ -3,7 +3,7 @@ import { createHash, createPublicKey } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import net from "node:net"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { tmpdir, userInfo } from "node:os"
 import { join } from "node:path"
 
 /**
@@ -349,6 +349,8 @@ const probeSshLogin = async (
       ...args,
       "-v",
       "-o",
+      "FingerprintHash=sha256",
+      "-o",
       "ControlMaster=no",
       "-o",
       "ControlPath=none",
@@ -380,7 +382,9 @@ const askAgent = (socket: string, request: Buffer): Promise<Buffer> =>
   new Promise((resolve) => {
     let received = Buffer.alloc(0)
     const connection = net.connect(socket)
+    // A closed socket without a full reply must still answer ssh, which then moves on.
     connection.on("error", () => resolve(agentFailure))
+    connection.on("close", () => resolve(agentFailure))
     connection.on("data", (chunk) => {
       received = Buffer.concat([received, chunk])
       if (
@@ -424,7 +428,10 @@ const startKeyAgent = async (
   upstream: string | undefined,
   blob: Buffer,
 ): Promise<{ close: () => Promise<void> }> => {
+  const open = new Set<net.Socket>()
   const server = net.createServer((connection) => {
+    open.add(connection)
+    connection.once("close", () => open.delete(connection))
     let pending: Buffer = Buffer.alloc(0)
     let queue = Promise.resolve()
     connection.on("error", () => connection.destroy())
@@ -439,15 +446,20 @@ const startKeyAgent = async (
         queue = queue.then(async () => {
           const type = request[4]
           let reply: Buffer = agentFailure
-          if (upstream !== undefined && type === 11) {
-            reply = onlyKeyOf(await askAgent(upstream, request), blob)
-          } else if (type === 11) {
-            reply = onlyKeyOf(agentFailure, blob)
-          } else if (upstream !== undefined && type === 13) {
-            const keyLength = request.readUInt32BE(5)
-            if (request.subarray(9, 9 + keyLength).equals(blob)) {
-              reply = await askAgent(upstream, request)
+          try {
+            if (upstream !== undefined && type === 11) {
+              reply = onlyKeyOf(await askAgent(upstream, request), blob)
+            } else if (type === 11) {
+              reply = onlyKeyOf(agentFailure, blob)
+            } else if (upstream !== undefined && type === 13) {
+              const keyLength = request.readUInt32BE(5)
+              if (request.subarray(9, 9 + keyLength).equals(blob)) {
+                reply = await askAgent(upstream, request)
+              }
             }
+          } catch {
+            // A malformed reply from the user's agent answers as a failure, not a crash.
+            reply = agentFailure
           }
           connection.write(reply)
         })
@@ -459,7 +471,12 @@ const startKeyAgent = async (
     server.listen(socket, resolve)
   })
   return {
-    close: () => new Promise((resolve) => server.close(() => resolve())),
+    // server.close waits for clients; a lingering ssh must not hold the deploy's cleanup.
+    close: () =>
+      new Promise((resolve) => {
+        server.close(() => resolve())
+        open.forEach((connection) => connection.destroy())
+      }),
   }
 }
 
@@ -486,7 +503,15 @@ const configuredFor = async (
   } else if (named.toLowerCase() !== "none") {
     agent = named
   }
-  return { agent: agent || undefined, identityFiles: values("identityfile") }
+  // ssh -G prints identity files as written; OpenSSH expands ~ and %d (the account's
+  // home, not $HOME) only when it connects.
+  const home = userInfo().homedir
+  const identityFiles = values("identityfile").map((file) =>
+    file.startsWith("~/")
+      ? join(home, file.slice(2))
+      : file.replace(/%d/g, home),
+  )
+  return { agent: agent || undefined, identityFiles }
 }
 
 type Connection = { close: () => Promise<void> }
@@ -510,6 +535,8 @@ const openConnection = async (
       "-M",
       "-N",
       "-v",
+      "-o",
+      "FingerprintHash=sha256",
       ...identityArgs,
       "-o",
       `ControlPath=${controlPath}`,
@@ -563,15 +590,17 @@ type Isolation = { destination: string; sshCommand?: string }
  * A long list can use up the server's MaxAuthTries on keys the host does not know
  * before it reaches the one it does, so `select(login)` tries the keys one per
  * fresh connection, in list order (`login` runs the probe with that key's options).
- * Each key's options isolate the target's authentication from the user's own ssh
- * configuration, which is otherwise left alone (route, jump hosts and their
- * logins, host verification): the key is the only identity ssh is given, through a
- * private agent socket that lists just that key and forwards its signing to the
- * user's agent, certificates are not offered, and when the user's configuration
- * names that key's private file it is used by its name. Because the options
- * themselves carry this, a new login the deploy makes, such as after a reboot,
- * can only use the selected key too. For the first key that logs in, the deploy
- * also opens one control-master connection and multiplexes its commands and
+ * Each key's options put it first for the target: IdentitiesOnly, a private agent
+ * socket that lists just that key and forwards its signing to the user's agent
+ * (so the user's other agent keys are not offered), certificate algorithms off,
+ * and, when the user's configuration names that key's private file, that file by
+ * its name. The rest of the ssh configuration (route, jump hosts and their logins,
+ * host verification) is left alone, so a key file it names for the target may
+ * still be tried after the selected key; such a login never counts, because the
+ * probe and the first connection check the accepted key's fingerprint. A later
+ * reconnect is not checked, but it tries the selected key first. For the first
+ * key that logs in, the deploy also opens one control-master connection and
+ * multiplexes its commands and
  * transfers over it. When no key logs in, the deploy gets password options if
  * `preferredAuthentications` allows a password (the Proxmox first run) and
  * otherwise the first key's options, which fail on their own.

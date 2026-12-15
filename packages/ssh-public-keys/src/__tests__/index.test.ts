@@ -16,6 +16,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { execFileSync } from "node:child_process"
+import net from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -380,6 +381,69 @@ describe("withSshPublicKeyIdentities", () => {
     expect(identity.sshCommonArgs).toContain(
       "PubkeyAcceptedAlgorithms=-*-cert-v01@openssh.com",
     )
+  })
+
+  // Intent: the review of HOO-5: when the user's agent closes without answering, or
+  // answers with garbage, ssh must get an answer and the deploy must survive.
+  describe.each([
+    ["closes without answering", () => undefined],
+    [
+      "answers with a truncated identities list",
+      () => Buffer.from([0, 0, 0, 9, 12, 0, 0, 0, 1]),
+    ],
+  ])("when the user's agent %s", (_name, answer) => {
+    test("the private agent replies with an empty identities list", async () => {
+      const directory = mkdtempSync(join(tmpdir(), "agent-"))
+      const upstreamSocket = join(directory, "up")
+      const upstream = net.createServer((connection) => {
+        connection.once("data", () => {
+          const reply = answer()
+          if (reply) connection.write(reply)
+          connection.end()
+        })
+      })
+      await new Promise<void>((resolve) =>
+        upstream.listen(upstreamSocket, resolve),
+      )
+      const ssh = join(directory, "ssh")
+      writeFileSync(
+        ssh,
+        `#!/bin/sh\n[ "$1" = "-G" ] && echo "identityagent ${upstreamSocket}"\nexit 0\n`,
+        { mode: 0o755 },
+      )
+      try {
+        const reply = await withSshPublicKeyIdentities(
+          keys,
+          "publickey",
+          async (select) => {
+            let agentSocket = ""
+            await select(async (args) => {
+              agentSocket = /IdentityAgent=(\S+)/.exec(args)?.[1] as string
+              return false
+            })
+            // The agent of the first key is stopped after a refused login, so ask the
+            // fallback options' agent, which stays up.
+            const identity = await select(async () => false)
+            agentSocket = /IdentityAgent=(\S+)/.exec(
+              identity.sshCommonArgs,
+            )?.[1] as string
+            return new Promise<Buffer>((resolve, reject) => {
+              const client = net.connect(agentSocket)
+              client.setTimeout(3000, () =>
+                reject(new Error("the private agent never replied")),
+              )
+              client.once("data", resolve)
+              client.write(Buffer.from([0, 0, 0, 1, 11]))
+            })
+          },
+          { destination: "root@target", sshCommand: ssh },
+        )
+        expect([...reply]).toEqual([0, 0, 0, 5, 12, 0, 0, 0, 0])
+      } finally {
+        upstream.close()
+        rmSync(directory, { recursive: true, force: true })
+      }
+    })
   })
 
   test("removes the key files after use", async () => {
