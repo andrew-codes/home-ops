@@ -557,8 +557,8 @@ and `terraform validate`. These need the real host or guest and have not run:
   give the same bus address). Not seen: LightDM logging the user in again after a logout; `infinitary
   start-at-boot` over SSH finding the user manager (it needs `XDG_RUNTIME_DIR`, which the SSH login's PAM
   sets). The hook's automatic-login case ran on the Dec 15 boot's real LightDM session. Not observed: its xrdp
-  case and the inherited shared address case, which were checked in an Ubuntu 24.04 container against a
-  stand-in `loginctl` (and in tests with an inherited shared address), not against a real xrdp login or pam_systemd.
+  case was checked in an Ubuntu 24.04 container against a stand-in `loginctl`, not against a real xrdp login. The
+  inherited shared address case was checked in tests only, not against an address pam_systemd set.
 - `deploy.yml` end to end on a real guest. Its tasks were checked by syntax and by reading; `verify.yml`
   and `pve-prepare.yml` were run against stand-ins.
 - Idle memory and CPU of the guest, and the stop and start timing of the k8s-main resize.
