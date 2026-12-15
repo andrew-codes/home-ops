@@ -2,7 +2,7 @@
   "annotations": {
     "list": []
   },
-  "description": "Velero backups: the velero-offsite schedule's freshness and status, the Backblaze location, backup results, duration, items and errors, data mover uploads per node, CSI snapshots, repository maintenance and restores. Series come from the velero and velero-node-agent vmagent jobs (deployments/base/metrics).",
+  "description": "Velero backups: the velero-offsite schedule's freshness and status, the Backblaze location, backup results, duration, items and errors, data mover uploads per node and per backup, repository maintenance and restores. Series come from the velero, velero-node-agent and kube-state-metrics vmagent jobs (deployments/base/metrics).",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -747,8 +747,8 @@
     },
     {
       "type": "timeseries",
-      "title": "CSI snapshots",
-      "description": "CSI snapshots of the backups that started in the last 24 hours, by result, for the selected schedules. Backups here set snapshotMoveData, so each CSI snapshot is one item operation of its backup: the snapshot and the DataUpload that moves it to the bucket. The counts come from each Backup's status, which kube-state-metrics exports; a deleted Backup still counts until its 24 hours are over, and the panel shows No data when no Backup is exported at all. Velero's velero_csi_snapshot_* counters stay at 0 with snapshotMoveData.",
+      "title": "Data-mover operations of backups started in last 24 h",
+      "description": "Data-mover operations of the backups that started in the last 24 hours, by result, for the selected schedules. With snapshotMoveData, each CSI snapshot is one item operation of its backup: the snapshot and the DataUpload that moves its data to the bucket. The counts come from each Backup's status, which kube-state-metrics exports, so a result stays on the panel for its backup's 24 hours, not for 24 hours after it happened. A deleted Backup still counts until its 24 hours are over, and the panel shows No data when no Backup is exported at all. A CSI snapshot that fails before its DataUpload starts never becomes an item operation, so it does not show here. Its backup ends partially failed or failed, which Failed backups, last 26 h counts for velero-offsite. Velero's velero_csi_snapshot_* counters stay at 0 with snapshotMoveData.",
       "id": 13,
       "datasource": {
         "type": "prometheus",
