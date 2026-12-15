@@ -954,7 +954,7 @@
     {
       "type": "timeseries",
       "title": "Repository maintenance duration",
-      "description": "Mean duration of the repository maintenance jobs that finished in the last 7 days, per repository: completion minus creation time of each Job, which kube-state-metrics exports. A Velero restart does not reset it, and a run still counts after Velero deletes its Job. A failed Job has no completion time, so it does not count here. Repository maintenance counts failures, but it can miss one around a Velero restart.",
+      "description": "Mean duration of the repository maintenance jobs that finished in the last 7 days, per repository: completion minus creation time of each Job, which kube-state-metrics exports. A Velero restart does not reset it, and a run still counts after Velero deletes its Job. The repository comes from Velero's label on the Job. Velero names the Jobs of every repository with a name longer than 36 characters repo-maintain-job-<time>, so such a run without a recorded label shows as unattributed. A failed Job has no completion time, so it does not count here. Repository maintenance counts failures, but it can miss one around a Velero restart.",
       "id": 16,
       "datasource": {
         "type": "prometheus",
@@ -973,7 +973,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "avg by (repository_name) (label_replace(max by (job_name) ((last_over_time(kube_job_status_completion_time{namespace=\"velero\", job_name=~\".+-maintain-job-[0-9]+\"}[7d]) - last_over_time(kube_job_created{namespace=\"velero\", job_name=~\".+-maintain-job-[0-9]+\"}[7d])) and (time() - last_over_time(kube_job_status_completion_time{namespace=\"velero\", job_name=~\".+-maintain-job-[0-9]+\"}[7d]) < 604800)), \"repository_name\", \"$1\", \"job_name\", \"(.+)-maintain-job-[0-9]+\"))",
+          "expr": "avg by (repository_name) (((max by (job_name) (last_over_time(kube_job_status_completion_time{namespace=\"velero\", job_name=~\".+-maintain-job-[0-9]+\"}[7d])) > time() - 604800) - max by (job_name) (last_over_time(kube_job_created{namespace=\"velero\", job_name=~\".+-maintain-job-[0-9]+\"}[7d]))) * on (job_name) group_left (repository_name) (label_replace(group by (job_name, label_velero_io_repo_name) (last_over_time(kube_job_labels{namespace=\"velero\", label_velero_io_repo_name!=\"\"}[7d])), \"repository_name\", \"$1\", \"label_velero_io_repo_name\", \"(.+)\") or on (job_name) label_replace(label_replace(group by (job_name) (last_over_time(kube_job_created{namespace=\"velero\", job_name=~\".+-maintain-job-[0-9]+\"}[7d])), \"repository_name\", \"$1\", \"job_name\", \"(.+)-maintain-job-[0-9]+\"), \"repository_name\", \"unattributed\", \"job_name\", \"repo-maintain-job-[0-9]+\")))",
           "legendFormat": "{{repository_name}}",
           "refId": "A",
           "range": true

@@ -29,6 +29,11 @@ spec:
         - apiGroups: ["velero.io"]
           resources: ["backups"]
           verbs: ["list", "watch"]
+    # Exports kube_job_labels, which names the repository of each Velero
+    # maintenance Job for the Velero backups dashboard. The Job name cannot: it
+    # starts with "repo" for every repository name longer than 36 characters.
+    metricLabelsAllowlist:
+      - jobs=[velero.io/repo-name]
     # Each Velero Backup as kube_velero_backup_* series, labelled with the
     # Backup's schedule, for the Velero backups dashboard. Velero's own metrics
     # cannot do this: its CSI snapshot counters stay at 0 when snapshot data is
