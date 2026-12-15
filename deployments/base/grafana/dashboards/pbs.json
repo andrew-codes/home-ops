@@ -2327,7 +2327,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "time() - timestamp(last_over_time(memory_memtotal[1h]))",
+          "expr": "time() - tlast_over_time(memory_memtotal{object=\"host\"}[1h])",
           "legendFormat": "",
           "refId": "A",
           "range": true
@@ -2372,7 +2372,7 @@
         "textMode": "auto",
         "orientation": "auto"
       },
-      "description": "Time since PBS last pushed host metrics. PBS pushes every 10 seconds; the alert fires after 10 minutes of silence."
+      "description": "Time since PBS last pushed host metrics. PBS pushes every 10 seconds; the alert fires after 15 minutes of silence."
     },
     {
       "type": "stat",

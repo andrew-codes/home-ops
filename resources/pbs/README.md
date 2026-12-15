@@ -126,6 +126,8 @@ What PBS pushes is shown in Grafana (`Proxmox Backup Server`, [`deployments/base
 | `blockstat_total`, `blockstat_used`, `blockstat_avail`                                                             | `object="host"`, `host`, and `datastore` for one | bytes of the file system. With no `datastore` label it is the root file system of the host.                  |
 | `blockstat_read_bytes`, `blockstat_write_bytes`, `blockstat_read_ios`, `blockstat_write_ios`, `blockstat_io_ticks` | same                                             | cumulative block device counters, only when the file system has a local block device (an NFS mount has none) |
 
+A Proxmox VE node pushes some of the same series names (`memory_memtotal` among them) with `object="nodes"`. Every alert rule and dashboard panel about the backup server therefore filters on `object="host"`, which only PBS sends, or on a label or series only PBS has (`datastore`, `pbs_*`). A bare `memory_memtotal` also matches the Proxmox VE nodes, so it would show the backup server as reporting while it is down.
+
 PBS leaves a datastore out of these while it is in maintenance mode or, for a removable datastore, unmounted. PBS pushes every 10 seconds. To list what the cluster actually received, run this from a machine that can reach the node, and compare it with the table:
 
 ```sh

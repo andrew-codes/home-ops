@@ -93,13 +93,18 @@ tests:
           exp_alerts: [],
         }
 
-  # The host goes down: every series stops. Only PBSMetricsMissing speaks; the
-  # health timer's own alert stays quiet because the host is the reason.
-  - name: host stops reporting
+  # The host goes down: every series of it stops. Only PBSMetricsMissing speaks;
+  # the health timer's own alert stays quiet because the host is the reason. The
+  # Proxmox VE node pushes memory_memtotal too and goes on reporting. In a real
+  # outage of half an hour that kept PBSMetricsMissing quiet, and the two warnings
+  # blamed the timer and the datastores.
+  - name: host stops reporting while a Proxmox VE node still does
     interval: 1m
     input_series:
       - series: 'memory_memtotal{object="host",host="pbs"}'
         values: "8000000000x30"
+      - series: 'memory_memtotal{object="nodes",host="pve"}'
+        values: "128000000000x60"
       - series: "pbs_health_push_timestamp_seconds"
         values: "1x30"
       - series: 'blockstat_total{object="host",host="pbs",datastore="main"}'
