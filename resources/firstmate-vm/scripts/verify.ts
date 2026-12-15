@@ -5,8 +5,9 @@ import path from "path"
 import { devtoolsGate, withGuest } from "./guest"
 
 /**
- * Read-only check of the guest: PASS or FAIL for each item, a non-zero exit when
- * any fails. Changes nothing and does not read the admin password.
+ * Check of the guest: PASS or FAIL for each item, a non-zero exit when any fails.
+ * Its only write is one probe file, created and removed in the Home Assistant
+ * share's .git. It does not read the admin password.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,

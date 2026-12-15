@@ -116,6 +116,8 @@ describe("the firstmate VM's items", () => {
       "password",
       "public",
       "tailscale-auth-key",
+      "truenas-username",
+      "truenas",
     ].map((field) => `firstmate-vm/${field}`)
 
     for (const name of names) {

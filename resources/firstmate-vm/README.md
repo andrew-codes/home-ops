@@ -20,7 +20,7 @@ before it changes anything if the VM does not fit.
    minutes.
 2. **Resize windows-dev** to a 32 GiB maximum (24 GiB minimum). It is a separate change and not part of
    this project.
-3. Create the four 1Password items below (and the Tailscale auth key field, see [Tailscale](#tailscale)).
+3. Create the four 1Password items below, the Tailscale auth key field (see [Tailscale](#tailscale)) and the two TrueNAS fields the first `deploy` needs (see [Home Assistant config share](#home-assistant-config-share)).
 4. `OP_VAULT=home-ops nx run firstmate-vm:plan` shows what Terraform would create and changes nothing.
 5. `OP_VAULT=home-ops nx run firstmate-vm:provision` creates the VM.
 6. `OP_VAULT=home-ops nx run firstmate-vm:deploy` sets up the guest. Run it again at any time.
@@ -31,7 +31,7 @@ before it changes anything if the VM does not fit.
 | `plan`                            | `terraform init` and `terraform plan` only.                                                                              | No                |
 | `provision`                       | Prepares the host, then Terraform plan and apply, then waits for the guest agent and SSH.                                | Yes               |
 | `deploy`                          | Ansible over SSH as the admin user. Applies devtools too; pass `--devtools=false` to skip it for one run.                | Yes               |
-| `verify`                          | Read-only checks over SSH. Exits non-zero when any check fails.                                                          | No                |
+| `verify`                          | Checks over SSH. Exits non-zero when any check fails. Its only write is one probe file, created and removed in the share's `.git`. | Probe file only  |
 | `clean/provision`, `lint`, `test` | Drop the local Terraform state, check syntax and formatting, run the jest and Python tests. None of them touches a host. | Local only        |
 
 ## How it is built
@@ -45,7 +45,7 @@ defines the VM, Ansible sets up the guest.
 | 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml) | Checks the guest id, the Ubuntu template, the memory budget and the thin pool, enables snippets, writes the cloud-init user-data snippet. Reads every other guest and changes none.                                                                                                                                                                           |
 | 2    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Defines the one VM: q35, OVMF, `host` CPU, balloon, virtio disk and NIC, guest agent, cloud-init, `prevent_destroy`.                                                                                                                                                                                                                                          |
 | 3    | Ansible   | [`provision.yml`](src/provision/provision.yml)     | Waits for the guest agent to answer and for port 22.                                                                                                                                                                                                                                                                                                          |
-| 4    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, XFCE, LightDM, xrdp on loopback, [console and RDP together](#using-rdp-and-the-console-together), the [keyring and keyboard](#keyring-and-keyboard-over-rdp) fixes, Infinitary, the [boot login and Infinitary at boot](#after-a-restart), then the [devtools](#devtools) step. |
+| 4    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, the [Home Assistant config share](#home-assistant-config-share), XFCE, LightDM, xrdp on loopback, [console and RDP together](#using-rdp-and-the-console-together), the [keyring and keyboard](#keyring-and-keyboard-over-rdp) fixes, Infinitary, the [boot login and Infinitary at boot](#after-a-restart), then the [devtools](#devtools) step. |
 | 5    | Ansible   | [`verify.yml`](src/deployment/verify.yml)          | PASS or FAIL for each item. It fails the run when any item fails.                                                                                                                                                                                                                                                                                             |
 
 ## The VM
@@ -97,7 +97,7 @@ changes nothing.
 
 Create the item `firstmate-vm` in the vault `OP_VAULT` points to (`home-ops`) with these fields. The
 rest is already there for k8s-main and windows-dev (`pve-next/host`, `pve-next/password`,
-`proxmox/nameserver`, `proxmox/vm-template-id`, `unifi/ip`).
+`proxmox/nameserver`, `proxmox/vm-template-id`, `unifi/ip`, and `truenas/ip` for the Home Assistant config share).
 
 | Field                | Content                                                                                                                                           |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -106,6 +106,8 @@ rest is already there for k8s-main and windows-dev (`pve-next/host`, `pve-next/p
 | `password`           | The account's password, one line. Concealed field.                                                                                                |
 | `public`             | One SSH public key line (`ssh-ed25519 AAAA...`). The private half stays in the 1Password SSH agent.                                               |
 | `tailscale-auth-key` | A Tailscale auth key, see [Tailscale](#tailscale). Optional once the node is on the tailnet.                                                      |
+| `truenas-username`   | The TrueNAS account that mounts the Home Assistant config share, see [Home Assistant config share](#home-assistant-config-share).                 |
+| `truenas`            | That account's SMB password, one line. Concealed field. Optional once the guest holds its credentials file.                                       |
 
 The admin has passwordless `sudo`, so the password is for the desktop login (and the Proxmox console) only.
 
@@ -122,6 +124,38 @@ The admin has passwordless `sudo`, so the password is for the desktop login (and
 
 SSH uses the operator key pinning in [`scripts/operator-identity.ts`](scripts/operator-identity.ts):
 only `firstmate-vm/public` is offered, and the agent holds the private half.
+
+## Home Assistant config share
+
+The Home Assistant project is a git repository that exists only on TrueNAS, in the `home-assistant-config`
+SMB share (the live `/config` of Home Assistant, not the stale copy on the Synology). `deploy` mounts it at
+`/mnt/home-assistant-config` at every boot, so the crew can work on it.
+
+- **One `/etc/fstab` line**, type `cifs`, with `x-systemd.automount`, `_netdev`, `nofail` and
+  `x-systemd.mount-timeout=30`: systemd mounts the share on first access, and a NAS that is down never holds the
+  boot up. The mount is owned by the admin (`uid` and `gid` of the admin account) and uses SMB `vers=3.1.1`. The
+  address is `truenas/ip`.
+- **The login is in a root-only file**, `/etc/firstmate-vm/home-assistant-config.smb` (mode 0600, in a 0700
+  folder), which the fstab line names, so the password is never in fstab, on a command line or in a log. `deploy`
+  reads `firstmate-vm/truenas-username` and `firstmate-vm/truenas` and hands them to Ansible only through
+  `runPlaybook`'s private `secretVars` file; a `no_log` task writes the file when both arrive. With neither in
+  1Password and no file on the guest the play stops and names both fields; with a file already there it keeps it.
+  Change the password in 1Password and run `deploy` again to rewrite the file.
+- **A mounted share is never unmounted or remounted** by `deploy`. A changed option applies at the next boot (or
+  when you unmount the share yourself).
+- **No `mfsymlinks`.** The repository tracks no symlink: its git index, read from the live copy, held only
+  regular files (mode 100644, none 120000). Add `mfsymlinks` to `ha_config_mount_options` in
+  `src/deployment/vars/main.yml` if that ever changes.
+- **The mount unit has no start limit** (a drop-in sets `StartLimitIntervalSec=0`). With systemd's default of
+  five starts in ten seconds, a NAS that answers before SMB is up would put the automount out of action until
+  the next restart; now the next access tries again. The mount point itself is created by systemd.
+- The account needs to be able to edit the dataset: `apps/truenas` makes sure of that for the account in
+  `firstmate-vm/truenas-username`.
+- `verify` checks cifs-utils, the credentials file's owner and mode, the fstab line, the automount, that listing
+  the folder mounts it as `cifs`, `.git`, `git rev-parse HEAD` as the admin, and that one probe file can be created
+  and removed inside `.git`. It writes nothing to the working tree.
+- Git on the share: the file mode of every file shows as the mount's (`file_mode` is the cifs default), so keep
+  `core.filemode` false in the repository, as it is on the NAS.
 
 ## Desktop and access
 
@@ -492,6 +526,8 @@ and `terraform validate`. These need the real host or guest and have not run:
 - Tailscale: the apt repository, the pinned key, `tailscale up --auth-key=file:...` joining the tailnet
   as `firstmate`, and the tunnel over the tailnet name. The join logic was run against a stand-in
   `tailscale` (connected, not connected, with and without a key), not a real tailnet.
+- The Home Assistant share: the cifs mount on the guest, the account's permissions on the NAS and git over the
+  mount. The credentials, fstab, automount and verify logic ran against stand-in commands only.
 - XFCE, xrdp, `xorgxrdp` and the GNOME keyring unlocking through PAM, and Infinitary on software
   rendering under xrdp.
 - XFCE, xrdp, `xorgxrdp` and Infinitary on software rendering under xrdp.

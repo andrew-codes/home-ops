@@ -158,6 +158,11 @@ const secretNames = [
   // (resources/firstmate-vm). apps/truenas lets it edit that dataset beside
   // the SSH user. Optional: absent until the account is created.
   "firstmate-vm/truenas-username",
+  // That account's SMB password. Optional: only read by `deploy` (resources/firstmate-vm),
+  // handed to the play through its private secret file, never to Terraform, the
+  // cloud-init snippet or a command line. Once the guest holds its credentials file,
+  // deploy runs without it.
+  "firstmate-vm/truenas",
   "unifi/ip",
   "gaming-pc/ip",
   // The Tailscale address of the home gateway (the tailnet-only entry point for

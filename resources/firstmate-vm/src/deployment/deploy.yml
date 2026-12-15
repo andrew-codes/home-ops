@@ -2,7 +2,8 @@
 # Guest setup of the firstmate VM, over SSH as the admin user cloud-init created,
 # with the operator's key. Transport settings (user, ssh, key) come from
 # scripts/guest.ts, so this stays connection agnostic. The admin password arrives
-# in admin_password from a private file. It never touches the Proxmox host. Every
+# in admin_password from a private file (the TrueNAS login for the Home Assistant
+# config share likewise). It never touches the Proxmox host. Every
 # task is safe to re-run.
 - name: Set up the firstmate guest
   hosts: all
@@ -26,6 +27,9 @@
 
     - name: Tailscale
       ansible.builtin.import_tasks: tasks/tailscale.yml
+
+    - name: Home Assistant config share
+      ansible.builtin.import_tasks: tasks/home-assistant-config.yml
 
     - name: Desktop and remote access
       ansible.builtin.import_tasks: tasks/desktop.yml

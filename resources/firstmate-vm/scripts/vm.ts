@@ -86,8 +86,8 @@ const assertAdminUsername = (username: string): string => {
   return name
 }
 
-/** An IPv4 address, four octets 0-255. */
-const assertIpv4 = (ip: string): string => {
+/** An IPv4 address, four octets 0-255. `key` names the 1Password field in the error. */
+const assertIpv4 = (ip: string, key = "firstmate-vm/ip"): string => {
   const value = ip.trim()
   const octets = value.split(".")
   const valid =
@@ -95,7 +95,7 @@ const assertIpv4 = (ip: string): string => {
     octets.every((o) => /^\d{1,3}$/.test(o) && Number(o) <= 255)
   if (!valid) {
     throw new Error(
-      'Configuration value "firstmate-vm/ip" must be an IPv4 address such as 10.2.0.150.',
+      `Configuration value "${key}" must be an IPv4 address such as 10.2.0.150.`,
     )
   }
   return value
