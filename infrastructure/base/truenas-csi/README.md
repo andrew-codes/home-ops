@@ -94,23 +94,42 @@ An iSCSI volume is a disk that one node mounts. These limits apply to every volu
 
 ### A TrueNAS reboot is not a pause
 
-With NFS a `hard` mount stalls and resumes. With iSCSI the kernel gives up on a lost session after `node.session.timeo.replacement_timeout`, 120 seconds by default. It then fails the pending I/O, ext4 can remount read-only (or abort the journal), and the pods need a restart. A TrueNAS update reboot is longer than that. The PBS VM runs on the same TrueNAS.
+With NFS a `hard` mount stalls and resumes. With iSCSI two limits in the node's kernel end the wait, and both must outlast the outage. Their defaults do not outlast a TrueNAS update reboot. The PBS VM runs on the same TrueNAS.
 
-The node Ansible raises the timeout to `iscsi_replacement_timeout` in [`vars/iscsi.yml`](../../../resources/k8s/src/deployment/vars/iscsi.yml), **3600 seconds**, in `/etc/iscsi/iscsid.conf`:
+| Limit                                                                         | Default                  | Set here                                                 | When it passes                                                               |
+| ----------------------------------------------------------------------------- | ------------------------ | -------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| **Session.** `node.session.timeo.replacement_timeout` of open-iscsi           | 120 seconds              | 3600 seconds (`iscsi_replacement_timeout`)               | The kernel gives up on the lost session and fails all pending I/O.           |
+| **Command.** Six times the `timeout` of the SCSI disk (one try, five retries) | 6 x 30 = **180 seconds** | 6 x 630 = **3780 seconds** (`iscsi_command_timeout` 630) | The session comes back, but the writes that were in flight at the drop fail. |
 
-- **Where it applies.** The node plugin creates a session with `iscsiadm -m node --op new` and a login. A new node record copies its `node.*` values from `iscsid.conf` at that moment, so volumes attached after the change get the new timeout. A node record that exists already keeps its old value, and a running session keeps what it logged in with. The playbook therefore also runs `iscsiadm -m node -o update` on the existing records and writes the value to `/sys/class/iscsi_session/session*/recovery_tmo` of live sessions. That write is immediate and logs nothing out, so a mounted volume sees no interruption. `nx run resource-k8s:iscsi/verify` checks `iscsid.conf` and every live session.
+Either way ext4 can abort its journal and stop writing, and the volume must be unmounted and mounted again, with a filesystem check. The node Ansible sets both values from [`vars/iscsi.yml`](../../../resources/k8s/src/deployment/vars/iscsi.yml).
+
+- **Why the command limit matters.** On every new session TrueNAS answers the first command to a disk with "power on, reset, or bus device reset occurred". That is normal and the kernel sends the command again, but only while the command is younger than its limit. The clock keeps running while the session is down. With the default of 30 the limit is 3 minutes. A write in flight at the drop then fails at the reconnect, even when the session limit has not passed. On 2026-12-15 this broke at least two of the five volumes that needed a repair. Their sessions had waited 42 minutes of the hour, and the kernel logged `timing out command, waited 180s` at the reconnect. A cache flush gets double the limit, so a quiet volume can survive 6 minutes.
+- **Where the session limit applies.** The node plugin creates a session with `iscsiadm -m node --op new` and a login. A new node record copies its `node.*` values from `iscsid.conf` at that moment, so volumes attached after the change get the new timeout. A node record that exists already keeps its old value, and a running session keeps what it logged in with. The playbook therefore also runs `iscsiadm -m node -o update` on the existing records and writes the value to `/sys/class/iscsi_session/session*/recovery_tmo` of live sessions.
+- **Where the command limit applies.** open-iscsi has no setting for it. The udev rule `/etc/udev/rules.d/99-iscsi-command-timeout.rules` sets it on each iSCSI disk as it appears, before the volume is mounted. The playbook writes it to the disks that are attached already. The VM's own disks keep the default of 30.
+- **Applying them interrupts nothing.** Both writes take effect at once, log nothing out and do not restart `iscsid`, so a mounted volume sees no pause. `nx run resource-k8s:iscsi/verify` checks the saved settings, every live session and every attached disk.
 - **Why one hour.** It covers an update reboot with margin and a long outage, and it is still finite. A value close to infinity (an NFS `hard` mount waits forever) gives no signal at all when TrueNAS is gone for good, and it blocks node shutdown, drain and `umount` for that long.
-- **The noop settings stay at the open-iscsi defaults** (`noop_out_interval` 5, `noop_out_timeout` 5). They decide how fast a dead connection is noticed, about 10 seconds. The replacement timer starts then, so lengthening them would only delay the start of the wait.
+- **Why 630.** Six times the value must stay above the session limit plus the seconds it takes to notice the drop and log in again. A unit test in `resources/k8s` checks it, so change the two together. The cost: TrueNAS can keep the connection alive and still not answer a command. The kernel now aborts such a command after 10.5 minutes, not after the default 30 seconds.
+- **The noop settings stay at the open-iscsi defaults** (`noop_out_interval` 5, `noop_out_timeout` 5). They decide how fast a dead connection is noticed, about 10 seconds. The session limit starts then, so lengthening them would only delay the start of the wait.
+- **Discards keep the 180 seconds.** The kernel gives `fstrim` a fixed timeout, so a trim in flight during a longer outage fails. That comes from the kernel source and is not tested. No file data depends on it, and the volumes are not mounted with `discard`.
 
-The trade-off: during a TrueNAS outage, pods that write to a block volume **hang** instead of failing. Their writes block in uninterruptible sleep and probes may time out. A liveness restart does not help, because the volume is still gone. In return the filesystem stays read-write and the pod continues where it was when TrueNAS answers again, like an NFS hard mount. If TrueNAS is down for longer than the timeout, the session fails as before, so a longer planned outage needs the pods scaled down first. While the session is stuck, a pod on the volume can hang in `Terminating` until the session recovers or the timeout passes.
+The trade-off: during a TrueNAS outage, pods that write to a block volume **hang** instead of failing. Their writes block in uninterruptible sleep and probes may time out. A liveness restart does not help, because the volume is still gone. In return the filesystem stays read-write and the pod continues where it was when TrueNAS answers again, like an NFS hard mount. If TrueNAS is down for longer than the hour, the session fails as before, so a longer planned outage needs the pods scaled down first. While the session is stuck, a pod on the volume can hang in `Terminating` until the session recovers or the timeout passes.
 
-Check the live value on the node:
+Check the live values on the node, 3600 for every session and 630 for every disk:
 
 ```sh
-iscsiadm -m session -P 3 | grep -E 'Target:|Recovery Timeout'
+grep . /sys/class/iscsi_session/session*/recovery_tmo
+grep . /sys/class/iscsi_session/session*/device/target*/*:*/timeout
 ```
 
-The [outage test](#outage-test) proves it, but it stops the shared iSCSI service. Do not make it a routine check: run it before the cluster carries production volumes, or in a maintenance window the captain has approved.
+After an outage, look in the node's kernel log for volumes that lost writes. `/proc/mounts` does not show them: it can still say `rw` for a filesystem that has stopped writing. In VictoriaLogs (Grafana, or `gcx` as in [AGENTS.md](../../../AGENTS.md#troubleshooting-with-gcx)):
+
+```text
+hostname:=k8s-node app_name:=kernel ("timing out command" or "I/O error" or "Aborting journal")
+```
+
+Use the `timestamp` field of those lines. When the log database was down as well, they arrive late and `_time` is the time of arrival.
+
+The [outage test](#outage-test) proves the wait, but it stops the shared iSCSI service. Do not make it a routine check: run it before the cluster carries production volumes, or in a maintenance window the captain has approved.
 
 ### Current volumes that the limits affect
 
@@ -193,9 +212,9 @@ The controller and node pods crash-loop while TrueNAS is unreachable, and they r
 
 ### Outage test
 
-Run this with a canary PVC before the cluster carries production volumes, or in a maintenance window the captain has approved. It is not a routine check, because it stops the iSCSI service for every volume. It proves the [replacement timeout](#a-truenas-reboot-is-not-a-pause). A pod writes a timestamp every 3 seconds, the iSCSI service on TrueNAS stops for 3 minutes (longer than the 120-second default, so the test fails on a node that was not changed) and starts again, and the script reports whether the writes resumed, the volume stayed read-write and the pod was not restarted. Captain-run only. Every iSCSI volume goes down with the service for 3 minutes, and so does anything else on TrueNAS that uses iSCSI. On the node, `nx run resource-k8s:iscsi/verify` must pass first.
+Run this with a canary PVC before the cluster carries production volumes, or in a maintenance window the captain has approved. It is not a routine check, because it stops the iSCSI service for every volume. It proves both [limits](#a-truenas-reboot-is-not-a-pause). A pod writes a timestamp every 3 seconds. Four loops in it also overwrite a file each with direct I/O, so that writes are in flight when the service stops. Without those loops the test can pass on a node that loses the writes of a busy volume. The iSCSI service on TrueNAS stops for 7 minutes and starts again. That is longer than both default limits, also for a cache flush (6 minutes), so the test fails on a node that was not changed. The script reports whether the writes resumed, no write failed and the pod was not restarted. Captain-run only. Every iSCSI volume goes down with the service for 7 minutes, and so does anything else on TrueNAS that uses iSCSI. On the node, `nx run resource-k8s:iscsi/verify` must pass first.
 
-The service is `iscsitarget` (confirm with `midclt call service.query '[["service","=","iscsitarget"]]'`). `OUTAGE_SECONDS` defaults to 180. The script needs `kubectl` for the cluster and SSH to a TrueNAS user that may run `midclt`. An exit trap starts the service again if the script is interrupted.
+The service is `iscsitarget` (confirm with `midclt call service.query '[["service","=","iscsitarget"]]'`). `OUTAGE_SECONDS` defaults to 420. The script needs `kubectl` for the cluster and SSH to a TrueNAS user that may run `midclt`. An exit trap starts the service again if the script is interrupted.
 
 ```sh
 #!/usr/bin/env bash
@@ -203,7 +222,7 @@ The service is `iscsitarget` (confirm with `midclt call service.query '[["servic
 set -euo pipefail
 
 NS=iscsi-outage-canary
-OUTAGE_SECONDS="${OUTAGE_SECONDS:-180}"
+OUTAGE_SECONDS="${OUTAGE_SECONDS:-420}"
 RECOVERY_SECONDS="${RECOVERY_SECONDS:-300}"
 : "${TRUENAS_SSH:?set TRUENAS_SSH, for example admin@10.5.90.74}"
 
@@ -240,7 +259,13 @@ spec:
       command:
         - sh
         - -c
-        - 'while true; do date +%s >> /data/ticks && sync; sleep 3; done'
+        - |
+          pages() {
+            while dd if=/dev/zero of=/data/pages-$1 bs=64k count=256 conv=notrunc oflag=direct 2>/tmp/dd-$1; do :; done
+            echo "writer $1: $(cat /tmp/dd-$1)" >> /tmp/failed
+          }
+          for i in 1 2 3 4; do pages $i & done
+          while true; do date +%s >> /data/ticks && sync; sleep 3; done
       volumeMounts:
         - name: data
           mountPath: /data
@@ -271,28 +296,28 @@ for _ in $(seq $((RECOVERY_SECONDS / 5))); do
   sleep 5
 done
 
-mode=$(kc exec ticker -- sh -c "awk '\$2==\"/data\"{print \$4}' /proc/mounts" | cut -d, -f1)
+failed=$(kc exec ticker -- sh -c 'cat /tmp/failed 2>/dev/null || true')
 restarts=$(kc get pod ticker -o jsonpath='{.status.containerStatuses[0].restartCount}')
 uid_after=$(kc get pod ticker -o jsonpath='{.metadata.uid}')
 gap=$(kc exec ticker -- awk 'NR>1{d=$1-p; if(d>m)m=d} {p=$1} END{print m+0}' /data/ticks)
 
 echo
 echo "writes resumed:      $resumed"
-echo "mount mode:          $mode (want rw)"
+echo "failed writes:       ${failed:-none} (want none)"
 echo "container restarts:  $restarts (want 0)"
 echo "pod replaced:        $([ "$uid_before" = "$uid_after" ] && echo no || echo yes) (want no)"
 echo "longest write gap:   ${gap}s (about the outage plus recovery)"
 echo "ticks before/after:  $ticks_before / $(kc exec ticker -- wc -l /data/ticks | awk '{print $1}')"
 
-if [ "$resumed" = yes ] && [ "$mode" = rw ] && [ "$restarts" = 0 ] && [ "$uid_before" = "$uid_after" ]; then
+if [ "$resumed" = yes ] && [ -z "$failed" ] && [ "$restarts" = 0 ] && [ "$uid_before" = "$uid_after" ]; then
   echo "PASS: the volume rode out the outage"
 else
-  echo "FAIL: see the values above, and check dmesg on the node for 'Remounting filesystem read-only'"
+  echo "FAIL: see the values above, and check dmesg on the node for 'timing out command' and 'Aborting journal'"
   exit 1
 fi
 ```
 
-Afterwards delete the namespace and remove the canary zvol and its target on TrueNAS by hand, as in step 6 above (`Retain` keeps it). If the test fails with a read-only mount or a restart, the live sessions did not get the timeout: run `iscsiadm -m session -P 3 | grep 'Recovery Timeout'` on the node.
+Afterwards delete the namespace and remove the canary zvol and its target on TrueNAS by hand, as in step 6 above (`Retain` keeps it). If the test fails, the session or the disk did not get its value: run `nx run resource-k8s:iscsi/verify`, which names the one that is wrong.
 
 ## Moving iSCSI to the storage network
 
@@ -332,7 +357,7 @@ What is not touched: the PV objects. `volumeAttributes.targetPortal` on the exis
 
 **Rollback.** Before step 9, revert the flip pull request (`iscsiPortal` back to `10.5.90.74:3260`), restart the controller and recycle the workloads again. The old address still serves them. After step 9, run `TRUENAS_ISCSI_PATH=both` first to bring the old address back. If a recycle stops half way, the trap restores the replicas and resumes Flux; check with `portal-cutover.sh status`.
 
-Unconfirmed: that the controller reads `truenas.iscsiPortal` only at start (read from the driver source, 1.4.0, not run), that `rollout restart` is enough for it to pick up the new value, and the time each recycle takes (an estimate: 2 to 5 minutes, and `replacement_timeout` is 3600 seconds, so a reload stalls rather than fails). None of it has run on the cluster.
+Unconfirmed: that the controller reads `truenas.iscsiPortal` only at start (read from the driver source, 1.4.0, not run), that `rollout restart` is enough for it to pick up the new value, and the time each recycle takes (an estimate: 2 to 5 minutes, and [both outage limits](#a-truenas-reboot-is-not-a-pause) are longer than an hour, so a reload stalls rather than fails). None of it has run on the cluster.
 
 ### Before the second cable
 

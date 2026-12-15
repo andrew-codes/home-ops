@@ -6,8 +6,9 @@ import { requireConfig } from "./config"
 
 /**
  * Applies the iSCSI initiator prerequisites of the TrueNAS CSI driver to the
- * running node (open-iscsi, iscsi_tcp, the fixed initiator name, iscsid).
- * Idempotent, and it does not reboot the VM. Run `iscsi/verify` afterwards.
+ * running node (open-iscsi, iscsi_tcp, the fixed initiator name, iscsid, the
+ * timeouts that outlast a TrueNAS outage). Idempotent, and it does not reboot
+ * the VM. Run `iscsi/verify` afterwards.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,

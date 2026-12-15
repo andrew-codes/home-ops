@@ -7,7 +7,7 @@
 # Shared by the node prep playbook (playbooks/prepare.yml) and the standalone
 # playbooks/iscsi.yml, so there is one copy. Safe to re-run: iscsid is
 # restarted only when the initiator name file changes. Needs the vars in
-# vars/iscsi.yml. Nothing here reboots the node, restarts iscsid for the
+# vars/iscsi.yml. Nothing here reboots the node, restarts iscsid for a
 # timeout, or logs a session out.
 - name: Install open-iscsi
   ansible.builtin.apt:
@@ -75,5 +75,38 @@
     done
   environment:
     TIMEOUT: "{{ iscsi_replacement_timeout }}"
+    SESSIONS: "{{ iscsi_session_sysfs | default('/sys/class/iscsi_session') }}"
+  changed_when: false
+
+# The kernel gives every new SCSI disk its default timeout, and open-iscsi has no
+# setting for it, so a udev rule sets it. The DEVPATH is that of a software iSCSI
+# session, so the VM's own disk keeps the default. udev handles the SCSI device
+# before its block device, whose link the CSI driver waits for, so the value is
+# there before the volume is mounted.
+- name: Set the command timeout of new iSCSI disks
+  ansible.builtin.copy:
+    dest: "{{ iscsi_udev_rule_file | default('/etc/udev/rules.d/99-iscsi-command-timeout.rules') }}"
+    content: |
+      ACTION=="add|change", SUBSYSTEM=="scsi", ENV{DEVTYPE}=="scsi_device", DEVPATH=="/devices/platform/host*/session*/target*", ATTR{timeout}="{{ iscsi_command_timeout }}"
+    owner: root
+    group: root
+    mode: "0644"
+  register: iscsi_udev_rule
+
+- name: Reload the udev rules after the command timeout changed
+  ansible.builtin.command: udevadm control --reload
+  when: iscsi_udev_rule is changed
+
+# A disk that is attached already got no event, so write its value. It applies to
+# the next command, with no logout. It writes the same value on every run, so it
+# never reports a change.
+- name: Apply the command timeout to the attached iSCSI disks
+  ansible.builtin.shell: |
+    for f in "$SESSIONS"/session*/device/target*/*:*/timeout; do
+      [ -e "$f" ] || continue
+      echo "$TIMEOUT" > "$f" || exit 1
+    done
+  environment:
+    TIMEOUT: "{{ iscsi_command_timeout }}"
     SESSIONS: "{{ iscsi_session_sysfs | default('/sys/class/iscsi_session') }}"
   changed_when: false
