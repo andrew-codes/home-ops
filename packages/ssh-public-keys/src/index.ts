@@ -375,18 +375,56 @@ const probeSshLogin = async (
 }
 
 /**
- * The deploy runs through Ansible's ssh connection. Its own `ssh_args` come before
- * the options passed here, and a `private_key_file` or an identity, certificate,
- * config-file, jump or control option in `ssh_args` or an `*_extra_args` setting
- * would offer another key or reuse another session; they cannot be overridden from
- * here, so a deploy that sets one is refused. `ssh_common_args` and `control_path`
- * are not checked: the deploy passes both itself (the extra var wins over the
- * setting, and an explicit ControlPath stops Ansible adding its own). When
- * `ansible-config` cannot be read, the restriction cannot be verified and the
- * deploy stops.
+ * The deploy runs through Ansible's ssh connection. Its own `ssh_args` and
+ * `*_extra_args` come on the same command line as the options passed here, and ssh
+ * keeps the first value of an option, so any of them can switch off IdentitiesOnly,
+ * change the control socket, add an identity or replace the configuration file. A
+ * `private_key_file` or another `ssh_executable` does the same. They cannot be
+ * overridden from here, so the deploy runs only when those settings hold nothing but
+ * options that touch neither login nor sessions (ControlMaster and ControlPersist,
+ * keepalives, compression, timeouts, host-key checking and log level). `ssh_common_args`
+ * and `control_path` are not checked: the deploy passes both itself (the extra var wins
+ * over the setting, and an explicit ControlPath stops Ansible adding its own). When
+ * `ansible-config` cannot be read, the restriction cannot be verified and the deploy
+ * stops.
  */
-const conflictingSshOption =
-  /(^|\s)-[iFJ](\s|$)|IdentityFile|CertificateFile|ControlPath|ProxyCommand|ProxyJump|PKCS11Provider|SecurityKeyProvider|Include\b/i
+const harmlessSshOptions = new Set(
+  [
+    "ControlMaster",
+    "ControlPersist",
+    "ServerAliveInterval",
+    "ServerAliveCountMax",
+    "TCPKeepAlive",
+    "Compression",
+    "ConnectTimeout",
+    "ConnectionAttempts",
+    "StrictHostKeyChecking",
+    "UserKnownHostsFile",
+    "LogLevel",
+    "HostKeyAlgorithms",
+  ].map((name) => name.toLowerCase()),
+)
+const harmlessSshFlags = new Set(["-C", "-q", "-v", "-vv", "-vvv", "-4", "-6"])
+
+/** The first option of an ssh argument string that could change who logs in or over which session. */
+const unsafeSshArgument = (value: string): string | undefined => {
+  const tokens = value.split(/\s+/).filter(Boolean)
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index]
+    if (harmlessSshFlags.has(token)) continue
+    const option =
+      token === "-o"
+        ? tokens[++index]
+        : token.startsWith("-o")
+          ? token.slice(2)
+          : undefined
+    if (option === undefined) return token
+    const name = option.split(/[=\s]/)[0].toLowerCase()
+    if (!harmlessSshOptions.has(name)) return option
+  }
+  return undefined
+}
+
 const assertAnsibleHonoursSelection = async (): Promise<void> => {
   const changed = await run(
     "ansible-config",
@@ -403,8 +441,7 @@ const assertAnsibleHonoursSelection = async (): Promise<void> => {
     /^(\w+)\([^)]*\)\s*=\s*(.*)$/gm,
   )) {
     const name = match[1].toLowerCase()
-    const value = match[2]
-    if (name === "private_key_file" || name === "private_key") {
+    if (["private_key_file", "private_key", "ssh_executable"].includes(name)) {
       conflicts.add(name)
     } else if (
       [
@@ -413,7 +450,7 @@ const assertAnsibleHonoursSelection = async (): Promise<void> => {
         "sftp_extra_args",
         "scp_extra_args",
       ].includes(name) &&
-      conflictingSshOption.test(value)
+      unsafeSshArgument(match[2]) !== undefined
     ) {
       conflicts.add(name)
     }
@@ -474,6 +511,17 @@ const routeSettings = [
   "proxyjump",
   "proxycommand",
   "proxyusefdpass",
+  "knownhostscommand",
+  "hostkeyalgorithms",
+  "kexalgorithms",
+  "ciphers",
+  "macs",
+  "pubkeyacceptedalgorithms",
+  "pubkeyauthentication",
+  "passwordauthentication",
+  "kbdinteractiveauthentication",
+  "gssapiauthentication",
+  "numberofpasswordprompts",
 ]
 /** What a jump host needs to log in with, which the deploy leaves as configured. */
 const jumpLoginSettings = [
@@ -483,15 +531,19 @@ const jumpLoginSettings = [
   "pkcs11provider",
   "securitykeyprovider",
   "addkeystoagent",
-  "pubkeyauthentication",
-  "passwordauthentication",
-  "kbdinteractiveauthentication",
-  "gssapiauthentication",
-  "numberofpasswordprompts",
   "preferredauthentications",
 ]
 const listSettings = new Set(["userknownhostsfile", "globalknownhostsfile"])
-const restOfLineSettings = new Set(["proxycommand", "proxyjump"])
+const restOfLineSettings = new Set([
+  "proxycommand",
+  "proxyjump",
+  "knownhostscommand",
+  "hostkeyalgorithms",
+  "kexalgorithms",
+  "ciphers",
+  "macs",
+  "pubkeyacceptedalgorithms",
+])
 
 const configLine = (name: string, value: string): string => {
   if (listSettings.has(name) || restOfLineSettings.has(name)) {
@@ -544,7 +596,11 @@ const buildIsolatedConfig = async (
     const lines = [`Host ${host}`]
     for (const name of names) {
       for (const value of resolved.get(name) ?? []) {
-        if (value === "none" && name !== "identityagent") continue
+        // "none" for these means the setting is absent; for the others it is a value
+        // (IdentityFile none turns the default identities off).
+        if (value === "none" && ["proxyjump", "proxycommand"].includes(name)) {
+          continue
+        }
         lines.push(configLine(name, value))
       }
     }

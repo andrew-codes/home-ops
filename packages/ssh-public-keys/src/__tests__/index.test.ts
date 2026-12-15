@@ -16,7 +16,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs"
-import { execFile } from "node:child_process"
+import { execFile, spawnSync } from "node:child_process"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -369,7 +369,11 @@ describe("withSshPublicKeyIdentities", () => {
     ["ssh_args", "-o IdentityFile=/home/u/.ssh/other"],
     ["ssh_args", "-F /home/u/ansible-ssh-config"],
     ["ssh_args", "-o ControlPath=/tmp/shared-%C"],
+    ["ssh_args", "-C -o IdentitiesOnly=no"],
+    ["ssh_args", "-oIdentitiesOnly=no"],
+    ["ssh_args", "-S /tmp/shared-socket"],
     ["ssh_extra_args", "-i /home/u/.ssh/other"],
+    ["ssh_executable", "/usr/local/bin/other-ssh"],
     ["private_key_file", "/home/u/.ssh/other"],
   ])(
     "refuses a deploy whose ansible configuration sets %s to %s",
@@ -395,10 +399,36 @@ describe("withSshPublicKeyIdentities", () => {
         "publickey",
         async () => "used",
         plainConfig,
-        "ssh:\n___\nssh_args(env) = -C -o ControlMaster=auto -o ControlPersist=60s\ncontrol_path(env) = /tmp/x-%C\nssh_common_args(env) = -o ProxyJump=other",
+        "ssh:\n___\nssh_args(env) = -C -o ControlMaster=auto -o ControlPersist=60s -o ServerAliveInterval=30\ncontrol_path(env) = /tmp/x-%C\nssh_common_args(env) = -o ProxyJump=other",
       ),
     ).resolves.toBe("used")
   })
+
+  // Intent: HOO-22's finding - the check reads what Ansible really resolves, so an
+  // environment setting that would switch IdentitiesOnly off before the deploy's own
+  // options is caught with the machine's own ansible-config.
+  const hasAnsibleConfig =
+    spawnSync("ansible-config", ["--version"]).status === 0
+  ;(hasAnsibleConfig ? test : test.skip)(
+    "refuses an ANSIBLE_SSH_ARGS that switches IdentitiesOnly off, as the real ansible-config reports it",
+    async () => {
+      const before = process.env.ANSIBLE_SSH_ARGS
+      process.env.ANSIBLE_SSH_ARGS = "-C -o IdentitiesOnly=no"
+      try {
+        await withUserSsh(plainConfig, async (sshCommand) => {
+          await expect(
+            withSshPublicKeyIdentities([ED], "publickey", async () => "used", {
+              destination: "root@target",
+              sshCommand,
+            }),
+          ).rejects.toThrow(/sets ssh_args/)
+        })
+      } finally {
+        if (before === undefined) delete process.env.ANSIBLE_SSH_ARGS
+        else process.env.ANSIBLE_SSH_ARGS = before
+      }
+    },
+  )
 
   test("stops when ansible's settings cannot be read", async () => {
     let error: unknown
@@ -483,13 +513,15 @@ describe("withSshPublicKeyIdentities", () => {
       '  IdentityAgent "/run/my agent.sock"',
       "  IdentityFile /home/u/.ssh/same-key-other-name",
       "  CertificateFile /home/u/.ssh/id-cert.pub",
+      "  PasswordAuthentication no",
       "  ControlMaster auto",
       "  ControlPath /tmp/shared-%C",
       "Host jumpalias",
       "  HostName 127.0.0.1",
       "  Port 2",
       "  User hop",
-      "  IdentityFile /home/u/.ssh/jump_key",
+      "  IdentityFile none",
+      "  KnownHostsCommand /usr/local/bin/jump-hostkeys %H",
       "",
     ].join("\n")
 
@@ -536,14 +568,17 @@ describe("withSshPublicKeyIdentities", () => {
               expect(target.get("controlpath")?.[0]).toMatch(
                 /^\/tmp\/ssh-cp-\w+\//,
               )
+              // The jump host's ssh gets the configuration file, not the target's options.
               const jump = await resolve(
                 sshCommand,
-                identity.sshCommonArgs,
+                `-F ${/-F (\S+)/.exec(identity.sshCommonArgs)?.[1]}`,
                 "jumpalias",
               )
-              expect(jump.get("identityfile")).toContain(
-                "/home/u/.ssh/jump_key",
-              )
+              expect(jump.get("identityfile")).toEqual(["none"])
+              expect(jump.get("knownhostscommand")).toEqual([
+                "/usr/local/bin/jump-hostkeys %H",
+              ])
+              expect(target.get("passwordauthentication")).toEqual(["no"])
               expect(jump.get("user")).toEqual(["hop"])
               expect(jump.get("port")).toEqual(["2"])
             },
