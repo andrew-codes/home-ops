@@ -109,7 +109,7 @@ The policies, in the order the firewall evaluates them:
 1. SSH in (TCP 22 to the runner network) from the cluster node (`k8s/ip`), from firstmate (`firstmate-vm/ip`) and, because the plan's answer for the Mac is own-shared, from the captain's own computers (`RUNNER_CAPTAIN_IPS`, comma separated, required). One policy for each source.
 2. DNS (TCP and UDP 53) to the gateway's own address only (`192.168.40.1`). Nothing else in the Gateway zone is reachable.
 3. Block every private range (`10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `169.254/16`) towards the External zone, before the one allow, so a name that resolves to a private address is not reachable.
-4. HTTPS (TCP 443) to the names in `ALLOWED_DOMAINS` (`src/runner/settings.ts`): GitHub, its container registry and the package sources. By name, not by address.
+4. HTTPS (TCP 443) to the names in `ALLOWED_DOMAINS` (`src/runner/settings.ts`): GitHub, its container registry, the package sources and Apple's update servers (`apple.com`, `cdn-apple.com`, so the Mac keeps getting macOS updates). By name, not by address.
 5. Block to every other zone (Internal, External, Gateway, VPN and any later one), one policy each, for IPv4 and IPv6 alike, so the LAN, the NAS, Home Assistant, the Kubernetes API and the Proxmox API are out. A zone added later gets its block the next time the plan runs.
 
 The addresses of the cluster node, firstmate and the captain's computers come from 1Password and the environment, not from this repository.

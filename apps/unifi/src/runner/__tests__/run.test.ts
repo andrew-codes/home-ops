@@ -450,6 +450,10 @@ describe("apply", () => {
       port: "443",
     })
     expect(https.destination.web_domains).toContain("github.com")
+    // macOS updates: the Mac gets none once its port moves unless Apple's servers are named
+    expect(https.destination.web_domains).toEqual(
+      expect.arrayContaining(["apple.com", "cdn-apple.com"]),
+    )
     expect(privateBlock.destination.ips).toEqual([
       "10.0.0.0/8",
       "172.16.0.0/12",

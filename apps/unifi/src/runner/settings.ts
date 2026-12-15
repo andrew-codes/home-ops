@@ -59,6 +59,8 @@ const ALLOWED_DOMAINS = [
   "go.dev",
   "rubygems.org",
   "swift.org",
+  "apple.com",
+  "cdn-apple.com",
 ]
 
 /** A write on any other version is refused until someone has probed it and added it here. */
