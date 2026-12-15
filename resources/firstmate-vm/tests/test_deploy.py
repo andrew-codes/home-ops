@@ -67,6 +67,9 @@ class DeployTaskTests(unittest.TestCase):
             "Keep the admin user's services running without a login",
             "Make Infinitary start at boot",
             "Enable the nightly Infinitary update's timer",
+            "Fetch the Microsoft signing key",
+            "Add the Microsoft apt repository",
+            "Install PowerShell",
             "Say that devtools is skipped",
             "Clone devtools",
         ]
@@ -188,8 +191,7 @@ class TaskFileTests(unittest.TestCase):
     def variables(self):
         return {}
 
-    def run_tasks(self):
-        """The stand-in commands the tasks ran, oldest first."""
+    def run_play(self):
         extra = self.root / "vars.json"
         extra.write_text(
             json.dumps(
@@ -204,12 +206,16 @@ class TaskFileTests(unittest.TestCase):
                 }
             )
         )
-        result = subprocess.run(
+        return subprocess.run(
             [ANSIBLE, "--inventory", "localhost,", "--extra-vars", f"@{extra}", str(self.root / "play.yml")],
             env=self.env,
             capture_output=True,
             text=True,
         )
+
+    def run_tasks(self):
+        """The stand-in commands the tasks ran, oldest first."""
+        result = self.run_play()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.output = result.stdout
         return self.log.read_text().splitlines()
@@ -360,6 +366,35 @@ class InfinitaryUpdateTaskTests(TaskFileTests):
         self.log.write_text("")
         self.assertEqual(self.changes(self.run_tasks()), [])
         self.assertRegex(self.output, r"changed=0\b")
+
+
+@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+class PowerShellTaskTests(TaskFileTests):
+    """Stops at the key, so it needs neither root nor apt, which the install itself does."""
+
+    tasks = "powershell.yml"
+    stand_ins = {}
+
+    def setUp(self):
+        super().setUp()
+        self.served = self.root / "served.asc"
+        self.served.write_text("not the pinned key\n")
+        self.keyring = self.root / "microsoft-prod.asc"
+        self.source = self.root / "microsoft-prod.list"
+
+    def variables(self):
+        return {
+            "microsoft_key_url": self.served.as_uri(),
+            "microsoft_keyring_path": str(self.keyring),
+            "microsoft_apt_source_file": str(self.source),
+        }
+
+    def test_another_key_than_the_pinned_one_is_not_trusted_and_the_source_is_not_added(self):
+        result = self.run_play()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("checksum", result.stdout + result.stderr)
+        self.assertFalse(self.keyring.exists())
+        self.assertFalse(self.source.exists())
 
 
 class ConsistencyTests(unittest.TestCase):

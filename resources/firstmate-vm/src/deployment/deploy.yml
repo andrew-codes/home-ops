@@ -49,6 +49,9 @@
     - name: Update Infinitary every night
       ansible.builtin.import_tasks: tasks/infinitary-update.yml
 
+    - name: PowerShell
+      ansible.builtin.import_tasks: tasks/powershell.yml
+
     - name: devtools personal profile
       ansible.builtin.import_tasks: tasks/devtools.yml
 
