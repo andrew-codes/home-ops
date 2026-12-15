@@ -108,6 +108,38 @@ describe("parseSshPublicKeys", () => {
     },
   )
 
+  // Intent: the captain's 1Password app folded the line breaks of a four-key field into
+  // one line, and the parser kept only the first key without an error. A run-together
+  // line must stop the deploy, naming the field and line, with no key text.
+  describe.each([
+    ["spaces", " "],
+    ["nothing", ""],
+    ["a tab", "\t"],
+  ])("keys joined by %s on one line", (_name, joiner) => {
+    test.each([
+      ["with comments", `${ED} first: one`, `${RSA} second's comment`],
+      ["with no comments", ED, ECDSA],
+    ])(
+      "is refused %s, naming the field and line, without key text",
+      (_label, first, second) => {
+        const text = `${first}${joiner}${second}`
+        const reason = message(() =>
+          parseSshPublicKeys("proxmox-ssh-key/public", `${ED}\n${text}`),
+        )
+        expect(reason).toBe(
+          "proxmox-ssh-key/public, line 2: the line holds more than one key run together; put each key on its own line",
+        )
+        expect(reason).not.toContain("AAAA")
+      },
+    )
+  })
+
+  test("a comment that only mentions a key type is not a second key", () => {
+    expect(
+      parseSshPublicKeys("f", `${ED} the ssh-rsa key of the old laptop`),
+    ).toEqual([`${ED} the ssh-rsa key of the old laptop`])
+  })
+
   test("the error carries the field and line", () => {
     try {
       parseSshPublicKeys("f", `${ED}\nnope`)

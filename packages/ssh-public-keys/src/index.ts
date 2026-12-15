@@ -165,6 +165,11 @@ const blobIsKey = (data: string, type: string): boolean => {
 
 const identity = (key: string): string => key.split(" ").slice(0, 2).join(" ")
 
+const runTogetherKey = new RegExp(
+  `(?:${[...keyTypes].map((type) => type.replace(/[.]/g, "\\.")).join("|")})[ \\t]+AAAA`,
+  "g",
+)
+
 const parseLine = (field: string, number: number, text: string): string => {
   // Python's splitlines (Proxmox read-back, Gaming PC) and PowerShell break a
   // line at more characters than LF and CR do: a comment holding one would read
@@ -175,6 +180,21 @@ const parseLine = (field: string, number: number, text: string): string => {
       field,
       number,
       "the line holds a control or line-separator character",
+    )
+  }
+  // Editors that fold line breaks (the 1Password app's field editor did) leave several
+  // keys on one line, joined by spaces or by nothing. The first would be authorized and
+  // the rest silently dropped, so a line that starts as a key and holds a second key type followed by key data stops
+  // the run (an options prefix is still refused as not a key);
+  // a line is never split on a guess.
+  if (
+    keyTypes.has(text.split(/[ \t]/)[0]) &&
+    [...text.matchAll(runTogetherKey)].some((found) => found.index > 0)
+  ) {
+    throw new SshPublicKeyError(
+      field,
+      number,
+      "the line holds more than one key run together; put each key on its own line",
     )
   }
   const match = /^(\S+)[ \t]+(\S+)(?:[ \t]+(.*))?$/.exec(text)
