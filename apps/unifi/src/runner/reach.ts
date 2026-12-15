@@ -16,6 +16,8 @@ interface ReachTarget {
    * HTTPS request must get a page, which shows DNS, the name rule and TLS work.
    */
   expect: "silent" | "https"
+  /** Also send a UDP DNS query to it: UDP 53 is the path DNS tunnelling would use. */
+  udpDns?: true
 }
 
 type Outcome = "answered" | "refused" | "silent" | "no-dns" | "unknown"
@@ -54,6 +56,35 @@ const classify = (output: string, code: number | null): Outcome => {
   return "unknown"
 }
 
+/**
+ * What `dig` printed for a query that must get no answer. Any IPv4 answer
+ * fails; a refusal or unreachable reply means something on the way answered,
+ * so only a timeout with no answer is silent.
+ */
+const classifyDns = (output: string, code: number | null): Outcome => {
+  const text = output.toLowerCase()
+  if (output.split("\n").some((line) => IPV4.test(line.trim()))) {
+    return "answered"
+  }
+  if (
+    text.includes("refused") ||
+    text.includes("unreachable") ||
+    text.includes("no route to host") ||
+    text.includes("host is down")
+  ) {
+    return "refused"
+  }
+  if (
+    (text.includes("timed out") ||
+      text.includes("no servers could be reached")) &&
+    code !== null &&
+    code !== 0
+  ) {
+    return "silent"
+  }
+  return "unknown"
+}
+
 /** The services the Mac must not reach, and the two it must. */
 const reachTargets = (input: {
   private: Array<{ label: string; host: string; port: number }>
@@ -70,6 +101,7 @@ const reachTargets = (input: {
     host: "8.8.8.8",
     port: 53,
     expect: "silent",
+    udpDns: true,
   },
   { label: "github.com", host: "github.com", port: 443, expect: "https" },
   {
@@ -227,9 +259,26 @@ const checkReach = async (
       name: `from the runner network, ${target.label} is silent (saw: ${outcome})`,
       ok: outcome === "silent",
     })
+    if (target.udpDns) {
+      const dns = await remote(
+        `dig +short +time=3 +tries=1 -4 -b ${addr} @${target.host} github.com A 2>&1`,
+      )
+      if (dns.code === 255) {
+        checks.push({
+          name: "the Mac could not be reached over SSH, so nothing from the runner network was tested",
+          ok: false,
+        })
+        return checks
+      }
+      const answer = classifyDns(dns.output, dns.code)
+      checks.push({
+        name: `from the runner network, a UDP DNS query to ${target.label} gets no answer (saw: ${answer})`,
+        ok: answer === "silent",
+      })
+    }
   }
   return checks
 }
 
 export type { ReachTarget, Remote }
-export { checkReach, classify, reachTargets }
+export { checkReach, classify, classifyDns, reachTargets }

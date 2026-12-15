@@ -139,6 +139,7 @@ const fakeController = (
     clients: [] as Row[],
     writes: [] as string[],
     violations: [] as string[],
+    deviceReads: 0,
     nextId: 1,
     nextIndex: 10001,
   }
@@ -180,6 +181,29 @@ const fakeController = (
     if (web?.enabled === true && !denies) {
       state.violations.push(`HTTPS allow on without every deny, after ${after}`)
     }
+    for (const name of DENIES) {
+      const deny = state.policies.find((p) => p.name === name)
+      if (deny && deny.enabled !== true) {
+        state.violations.push(
+          `${name} is present but not enabled, after ${after}`,
+        )
+      }
+    }
+    if (
+      web?.enabled === true &&
+      (web.destination?.matching_target !== "WEB" ||
+        (web.destination?.web_domains ?? []).length === 0)
+    ) {
+      state.violations.push(
+        `HTTPS allow on without its domain match, after ${after}`,
+      )
+    }
+    const block = state.policies.find((p) => p.name.includes("block private"))
+    if (web && block && !(block.index < web.index)) {
+      state.violations.push(
+        `private block is not ahead of the HTTPS allow, after ${after}`,
+      )
+    }
     const runnerProfile = state.profiles.find((p) => p.name === "Runner access")
     const attached = ((state.device.port_overrides ?? []) as Row[]).some(
       (o) => o.portconf_id === runnerProfile?._id,
@@ -216,6 +240,7 @@ const fakeController = (
         case `${LEGACY}/rest/portconf`:
           return { data: state.profiles }
         case `${LEGACY}/stat/device`:
+          state.deviceReads++
           return { data: [deviceState()] }
         case `${LEGACY}/stat/sta`:
           return { data: state.clients }
@@ -720,7 +745,7 @@ describe("apply", () => {
     const { ok, text } = await go(controller, "apply", APPLY)
 
     expect(ok).toBe(false)
-    expect(text).toContain("would be added after later policies")
+    expect(text).toContain("would be added after")
     expect(controller.state.writes).toEqual([])
   })
 
@@ -1106,6 +1131,87 @@ describe("rollback", () => {
     expect(again.state.writes).toEqual([])
   })
 
+  test("keeps a policy that only borrows a managed name, and the zone it refers to", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", CABLED)
+    const zone = controller.state.zones.find((z) => z.name === "Runners")
+    controller.state.policies.push({
+      _id: "p-borrowed",
+      name: `${PREFIX}block to Mars`,
+      action: "ALLOW",
+      source: { zone_id: zone?._id },
+      destination: { zone_id: "z-ext" },
+    })
+
+    const { text } = await go(controller, "apply", REMOVE)
+
+    expect(text).toContain(`KEPT: policy "${PREFIX}block to Mars"`)
+    expect(text).toContain("a policy that is not ours still refers to the zone")
+    expect(controller.state.policies.map((p) => p._id)).toContain("p-borrowed")
+    expect(controller.state.zones.map((z) => z.name)).toContain("Runners")
+  })
+
+  test("releases only the configured port and keeps the firewall while another port holds the profile", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", CABLED)
+    const profile = runnerProfile(controller)
+    controller.state.device.port_overrides = [
+      ...(controller.state.device.port_overrides ?? []),
+      { port_idx: 9, portconf_id: profile?._id },
+    ]
+
+    const { text } = await go(controller, "apply", REMOVE)
+
+    const left = controller.state.device.port_overrides as Row[]
+    expect(left.some((o) => o.port_idx === 6)).toBe(false)
+    expect(left.find((o) => o.port_idx === 9)?.portconf_id).toBe(profile?._id)
+    expect(text).toContain("is still on a port")
+    expect(ours(controller).length).toBeGreaterThan(0)
+  })
+
+  test("refuses to guess the Mac's port when none is configured but a port holds the profile", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", CABLED)
+    controller.state.writes.length = 0
+
+    const { ok, text } = await go(controller, "apply", REMOVE, {
+      ports: false,
+    })
+
+    expect(ok).toBe(false)
+    expect(text).toContain("no port is configured")
+    expect(controller.state.writes).toEqual([])
+  })
+
+  test("puts the port back on a controller that has no All profile, keeping the port's own settings", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", CABLED)
+    controller.state.profiles = controller.state.profiles.filter(
+      (p) => p.name !== "All",
+    )
+    const overrides = controller.state.device.port_overrides as Row[]
+    const mine = overrides.find((o) => o.port_idx === 6) as Row
+    mine.name = "mac mini"
+
+    const { ok } = await go(controller, "apply", REMOVE)
+
+    expect(ok).toBe(true)
+    expect(controller.state.device.port_overrides).toEqual([
+      { port_idx: 6, name: "mac mini" },
+    ])
+    expect(ours(controller)).toEqual([])
+  })
+
+  test("removes the network when no port holds the profile and the Mac was not confirmed stopped", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", APPLY)
+
+    const { ok } = await go(controller, "apply", { UNIFI_RUNNER: "remove" })
+
+    expect(ok).toBe(true)
+    expect(ours(controller)).toEqual([])
+  })
+
   test("removes what apply made, detaching the Mac's port before the firewall goes, and nothing that is not ours", async () => {
     const controller = fakeController()
     controller.state.policies.push({
@@ -1217,6 +1323,7 @@ describe("verify", () => {
         gw?: string
         dhcp?: string
         dns?: string
+        udpDns?: { code: number; output: string }
         /** The interface the Mac's route to a host leaves through, when not en0. */
         via?: Record<string, string>
         nc?: Record<string, { output: string; code: number }>
@@ -1229,6 +1336,15 @@ describe("verify", () => {
           code: 0,
           output: `if=en0\naddr=${options.addr ?? MAC_ADDRESS}\ngw=${options.gw ?? "192.168.40.1"}\ndhcp=${options.dhcp ?? "192.168.40.1"}\n`,
         }
+      }
+      if (command.startsWith("dig ") && command.includes("@8.8.8.8")) {
+        return (
+          options.udpDns ?? {
+            code: 9,
+            output:
+              ";; communications error to 8.8.8.8#53: timed out\n;; no servers could be reached\n",
+          }
+        )
       }
       if (command.startsWith("dig ")) {
         return { code: 0, output: options.dns ?? "140.82.112.3\n" }
@@ -1254,6 +1370,12 @@ describe("verify", () => {
   const applied = async () => {
     const controller = fakeController()
     await go(controller, "apply", CABLED)
+    controller.state.clients.push({
+      mac: "aa:bb:cc:00:00:01",
+      ip: MAC_ADDRESS,
+      sw_mac: SWITCH,
+      sw_port: 6,
+    })
     return controller
   }
 
@@ -1626,6 +1748,161 @@ describe("probe", () => {
 
     expect(text).toContain(
       "Compatibility: NOT seen on any existing object: policy.",
+    )
+  })
+})
+
+describe("round three repairs", () => {
+  const UDP_ANSWER = { code: 0, output: "140.82.112.3\n" }
+  const REFUSED = {
+    code: 9,
+    output: ";; communications error to 8.8.8.8#53: connection refused\n",
+  }
+  const probed = async (
+    options: {
+      udpDns?: { code: number; output: string }
+      client?: Row | null
+    } = {},
+  ) => {
+    const controller = fakeController()
+    await go(controller, "apply", CABLED)
+    if (options.client !== null) {
+      controller.state.clients.push(
+        options.client ?? {
+          mac: "aa:bb:cc:00:00:01",
+          ip: MAC_ADDRESS,
+          sw_mac: SWITCH,
+          sw_port: 6,
+        },
+      )
+    }
+    const remote: Remote = async (command) => {
+      if (command.includes("ipconfig getifaddr")) {
+        return {
+          code: 0,
+          output: `if=en0\naddr=${MAC_ADDRESS}\ngw=192.168.40.1\ndhcp=192.168.40.1\n`,
+        }
+      }
+      if (command.startsWith("dig ") && command.includes("@8.8.8.8")) {
+        return (
+          options.udpDns ?? {
+            code: 9,
+            output: ";; communications error to 8.8.8.8#53: timed out\n",
+          }
+        )
+      }
+      if (command.startsWith("dig ")) {
+        return { code: 0, output: "140.82.112.3\n" }
+      }
+      if (command.startsWith("route ")) {
+        return { code: 0, output: "en0\n" }
+      }
+      if (command.includes("curl")) {
+        return { code: 0, output: "http=200" }
+      }
+      return {
+        code: 1,
+        output:
+          "nc: connect to host port 443 (tcp) failed: Operation timed out\n",
+      }
+    }
+    return go(controller, "verify", {}, { remote })
+  }
+
+  test("verify passes when a UDP DNS query to a public resolver times out", async () => {
+    const { ok, text } = await probed()
+    expect(text).toContain(
+      "a UDP DNS query to a public DNS resolver, 8.8.8.8 gets no answer (saw: silent)",
+    )
+    expect(ok).toBe(true)
+  })
+
+  test("verify fails when a UDP DNS query to a public resolver is answered", async () => {
+    const { ok, text } = await probed({ udpDns: UDP_ANSWER })
+    expect(ok).toBe(false)
+    expect(text).toContain("gets no answer (saw: answered)")
+  })
+
+  test("verify fails when a UDP DNS query is refused, because a refusal is an answer", async () => {
+    const { ok, text } = await probed({ udpDns: REFUSED })
+    expect(ok).toBe(false)
+    expect(text).toContain("gets no answer (saw: refused)")
+  })
+
+  test("verify fails when the controller lists no client at the probed address", async () => {
+    const { ok, text } = await probed({ client: null })
+    expect(ok).toBe(false)
+    expect(text).toContain("FAIL - the controller lists a client at")
+  })
+
+  test("verify fails when the client at the probed address is on another port", async () => {
+    const { ok, text } = await probed({
+      client: {
+        mac: "aa:bb:cc:00:00:01",
+        ip: MAC_ADDRESS,
+        sw_mac: SWITCH,
+        sw_port: 3,
+      },
+    })
+    expect(ok).toBe(false)
+    expect(text).toContain("FAIL - the client at")
+  })
+
+  test("a run reads stat/device once per observation, so the port decision is one moment", async () => {
+    const controller = fakeController()
+    const { observeRunner } = await import("../apply")
+    const before = controller.state.deviceReads
+
+    await observeRunner(controller.session)
+
+    expect(controller.state.deviceReads - before).toBe(1)
+  })
+
+  const failWebCreate = (controller: Controller, message: string) => {
+    const post = controller.session.post.bind(controller.session)
+    controller.session.post = (async (path: string, body: Row) => {
+      if (body?.name?.includes("https to")) {
+        throw new Error(message)
+      }
+      return post(path, body)
+    }) as typeof controller.session.post
+  }
+
+  test("a lost answer on the HTTPS rule is an unknown outcome, not a controller that cannot match by name", async () => {
+    const controller = fakeController()
+    failWebCreate(controller, "socket hang up")
+
+    const { ok, text } = await go(controller, "apply", CABLED)
+
+    expect(ok).toBe(false)
+    expect(text).toContain("could not be confirmed")
+    expect(text).not.toContain("cannot match HTTPS by name")
+    expect(controller.state.violations).toEqual([])
+  })
+
+  test("a controller rejection of the HTTPS rule asks whether general HTTPS is acceptable", async () => {
+    const controller = fakeController()
+    failWebCreate(controller, "POST firewall-policies failed: HTTP 400")
+
+    const { ok, text } = await go(controller, "apply", CABLED)
+
+    expect(ok).toBe(false)
+    expect(text).toContain("cannot match HTTPS by name")
+    expect(controller.state.violations).toEqual([])
+  })
+
+  test("an enabled HTTPS rule that has drifted is switched off before anything else is written", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", CABLED)
+    const web = byName(controller, "https to GitHub and package sources")
+    web.destination = { ...web.destination, web_domains: ["example.org"] }
+    byName(controller, "block private addresses").enabled = false
+    controller.state.writes.length = 0
+
+    await go(controller, "apply", APPLY)
+
+    expect(controller.state.writes[0]).toBe(
+      `PUT ${V2}/firewall-policies/${web._id}`,
     )
   })
 })

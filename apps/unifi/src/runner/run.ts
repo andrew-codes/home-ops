@@ -18,7 +18,7 @@ import { describeFirewall } from "./probe"
 import type { ReachTarget, Remote } from "./reach"
 import { checkReach } from "./reach"
 import { CABLE_ENV, KNOWN_MAJOR_VERSIONS, linkCabled } from "./settings"
-import { verifyRunner } from "./verify"
+import { checkProbedClient, verifyRunner } from "./verify"
 
 type Mode = "probe" | "plan" | "apply" | "verify"
 
@@ -134,6 +134,7 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
     } else {
       checks.push(
         ...(await checkReach(deps.remote, deps.reach, deps.sshHost ?? "")),
+        ...checkProbedClient(observed, ports, deps.sshHost ?? ""),
       )
     }
     for (const check of checks) {
@@ -156,6 +157,7 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
       ;(
         await removeRunner(session, {
           stopped: env[STOPPED_ENV] === "confirmed",
+          ports,
         })
       ).forEach(out)
     } catch (error) {

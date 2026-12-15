@@ -168,4 +168,42 @@ const verifyRunner = (
   return { checks, notes }
 }
 
-export { verifyRunner }
+/**
+ * Joins the address the probes ran from to the controller's own client list:
+ * the client that holds that address has to be on the configured switch and
+ * port (and be one of the expected MACs when those are set). Without the
+ * join, a probe from any machine at that address could stand for the Mac.
+ */
+const checkProbedClient = (
+  observed: RunnerObserved,
+  ports: RunnerPort[],
+  sshHost: string,
+): Check[] => {
+  const client = observed.clients.find((entry) => entry.ip === sshHost)
+  if (!client) {
+    return [
+      {
+        name: `the controller lists a client at ${sshHost || "no address"}, so the probes can be tied to a port`,
+        ok: false,
+      },
+    ]
+  }
+  const onPort = ports.some(
+    (target) =>
+      client.sw_mac !== undefined &&
+      normalizeMac(client.sw_mac) === normalizeMac(target.switchMac) &&
+      client.sw_port === target.port &&
+      (!target.expectedMacs?.length ||
+        target.expectedMacs
+          .map(normalizeMac)
+          .includes(normalizeMac(client.mac))),
+  )
+  return [
+    {
+      name: `the client at ${sshHost} is on the configured switch port (controller saw switch ${client.sw_mac ?? "none"} port ${client.sw_port ?? "none"})`,
+      ok: onPort,
+    },
+  ]
+}
+
+export { checkProbedClient, verifyRunner }

@@ -28,7 +28,8 @@ const assignProfile = (
  * Puts every port that has the profile back on the default profile, or clears
  * the profile when there is no default to point at. An entry whose keys are all
  * in `droppable` carried nothing but the profile and is dropped; one with any
- * other setting keeps it. Each caller names what it may drop, so a port name
+ * other setting keeps it. With `onlyPort`, other ports that carry the profile
+ * are left alone. Each caller names what it may drop, so a port name
  * one task kept stays unless its own rollback has always removed it.
  */
 const releaseProfile = (
@@ -36,9 +37,13 @@ const releaseProfile = (
   profileId: string,
   defaultProfileId: string | undefined,
   droppable: string[],
+  onlyPort?: number,
 ): PortOverride[] =>
   overrides.flatMap((override): PortOverride[] => {
-    if (override.portconf_id !== profileId) {
+    if (
+      override.portconf_id !== profileId ||
+      (onlyPort !== undefined && override.port_idx !== onlyPort)
+    ) {
       return [override]
     }
     if (Object.keys(override).every((key) => droppable.includes(key))) {

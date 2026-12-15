@@ -26,6 +26,13 @@ const RUNNER = {
  */
 const MAC_ANSWER: "own-shared" | "own-ci" = "own-shared"
 
+/** The SSH sources, in policy order; rollback names its policies from these without their addresses. */
+const SSH_LABELS = [
+  "the cluster node",
+  "firstmate",
+  "the captain's computers",
+] as const
+
 /** Addresses no runner may reach: RFC 1918, carrier-grade NAT and link-local. */
 const PRIVATE_RANGES = [
   "10.0.0.0/8",
@@ -80,5 +87,6 @@ export {
   MAC_ANSWER,
   PRIVATE_RANGES,
   RUNNER,
+  SSH_LABELS,
   linkCabled,
 }

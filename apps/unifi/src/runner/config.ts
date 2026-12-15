@@ -1,4 +1,4 @@
-import { MAC_ANSWER } from "./settings"
+import { MAC_ANSWER, SSH_LABELS } from "./settings"
 import ports from "./ports.json"
 
 interface RunnerPort {
@@ -93,8 +93,8 @@ const parseSshSources = (input: {
   captainIps: string | undefined
 }): SshSource[] => {
   const sources: SshSource[] = [
-    { label: "the cluster node", ips: ipList("k8s/ip", input.clusterIp) },
-    { label: "firstmate", ips: ipList("firstmate-vm/ip", input.firstmateIp) },
+    { label: SSH_LABELS[0], ips: ipList("k8s/ip", input.clusterIp) },
+    { label: SSH_LABELS[1], ips: ipList("firstmate-vm/ip", input.firstmateIp) },
   ]
   if (MAC_ANSWER === "own-shared") {
     const captain = ipList("RUNNER_CAPTAIN_IPS", input.captainIps)
@@ -103,7 +103,7 @@ const parseSshSources = (input: {
         "RUNNER_CAPTAIN_IPS is empty. The Mac is shared, so the captain's own computers need SSH in: set it to their addresses, comma separated.",
       )
     }
-    sources.push({ label: "the captain's computers", ips: captain })
+    sources.push({ label: SSH_LABELS[2], ips: captain })
   }
   for (const source of sources) {
     if (source.ips.length === 0) {

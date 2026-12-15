@@ -17,6 +17,7 @@ import {
   KNOWN_MAJOR_VERSIONS,
   PRIVATE_RANGES,
   RUNNER,
+  SSH_LABELS,
 } from "./settings"
 
 interface RunnerObserved extends Observed {
@@ -369,36 +370,55 @@ const diffPolicies = (
   })
 
 /**
+ * Whether two wanted policies can match the same traffic: the same source and
+ * destination zone with opposite actions. Only those need an order.
+ */
+const contest = (a: FirewallPolicyBody, b: FirewallPolicyBody): boolean =>
+  a.action !== b.action &&
+  a.source?.zone_id === b.source?.zone_id &&
+  a.destination?.zone_id === b.destination?.zone_id
+
+/**
  * The controller evaluates by index and appends a new policy at the end. Ours
- * are only safe if the ones that exist keep the planned order and every
- * missing one belongs after them. Otherwise a recreated private block would sit
- * behind the HTTPS allow, so the run stops and the rollback is the way out.
+ * are only safe if, for every pair that can match the same zone pair, the
+ * earlier one in the wanted list is evaluated first. A missing earlier policy
+ * would be appended behind a later one that exists, which is refused. Pairs of
+ * different zones do not compete, so a block for a zone added later is simply
+ * appended.
  */
 const orderProblem = (
   existing: FirewallPolicy[],
   wanted: FirewallPolicyBody[],
 ): string | undefined => {
-  const present = wanted.flatMap((policy, at) => {
-    const found = existing.find((entry) => entry.name === policy.name)
-    return found ? [{ at, index: found.index, name: policy.name }] : []
-  })
-  const unindexed = present.find((entry) => typeof entry.index !== "number")
-  if (unindexed) {
-    return `the controller reports no order (index) for "${unindexed.name}"`
-  }
-  for (let i = 1; i < present.length; i++) {
-    if ((present[i]?.index as number) <= (present[i - 1]?.index as number)) {
-      return `"${present[i]?.name}" is evaluated before "${present[i - 1]?.name}"`
+  const found = (policy: FirewallPolicyBody) =>
+    existing.find((entry) => entry.name === policy.name)
+  for (let later = 1; later < wanted.length; later++) {
+    const second = wanted[later] as FirewallPolicyBody
+    const secondFound = found(second)
+    if (!secondFound) {
+      continue
+    }
+    for (let earlier = 0; earlier < later; earlier++) {
+      const first = wanted[earlier] as FirewallPolicyBody
+      if (!contest(first, second)) {
+        continue
+      }
+      const firstFound = found(first)
+      if (!firstFound) {
+        return `"${first.name}" is missing but would be added after "${second.name}", which it must come before`
+      }
+      if (
+        typeof firstFound.index !== "number" ||
+        typeof secondFound.index !== "number"
+      ) {
+        return `the controller reports no order (index) for "${typeof firstFound.index !== "number" ? first.name : second.name}"`
+      }
+      if (firstFound.index >= secondFound.index) {
+        return `"${second.name}" is evaluated before "${first.name}"`
+      }
     }
   }
-  const last = present.at(-1)?.at ?? -1
-  const gap = wanted.findIndex(
-    (policy, at) =>
-      at < last && !existing.some((entry) => entry.name === policy.name),
-  )
-  return gap === -1
-    ? undefined
-    : `"${wanted[gap]?.name}" is missing but would be added after later policies`
+  return undefined
 }
 
 const get = (value: unknown, path: string): unknown =>
@@ -433,6 +453,7 @@ const POLICY_PATHS = [
 const NETWORK_PATHS = [
   "purpose",
   "networkgroup",
+  "enabled",
   "vlan_enabled",
   "vlan",
   "ip_subnet",
@@ -483,7 +504,7 @@ const shapeEvidence = (
     ).map((path) => `profile.${path}`),
   ]
   const notes: string[] = [
-    `Not required up front, and confirmed by reading each rule back after it is written: ${READ_BACK_FIELDS.join("; ")}.`,
+    `Seen up front: every other key apply writes. Not seen up front, and only confirmed by reading each rule back after it is written: ${READ_BACK_FIELDS.join("; ")}. The domain rule is written disabled and enabled after the read-back; the SSH allows are written enabled and read back before the Mac's port is touched.`,
   ]
   if (
     !observed.policies.some(
@@ -498,18 +519,39 @@ const shapeEvidence = (
 }
 
 /**
- * Whether a policy name is one this makes. Rollback has no SSH source list, so
- * it cannot rebuild the wanted names and tests the shape of the name instead.
+ * Whether a stored policy is exactly one this makes: a generated name, with
+ * the zones that name implies at each end. Rollback has no SSH addresses, so
+ * it tests the name set and the zones, and nothing with a plausible prefix and
+ * a different shape is taken as ours.
  */
-const isOurPolicyName = (name: string): boolean =>
-  ["ssh from ", "block to ", "block from "].some((prefix) =>
-    name.startsWith(policyName(prefix)),
-  ) ||
-  [
-    "dns to the gateway",
-    "block private addresses",
-    "https to GitHub and package sources",
-  ].some((suffix) => name === policyName(suffix))
+const isOurPolicy = (
+  policy: FirewallPolicy,
+  runners: FirewallZone,
+  zones: FirewallZone[],
+): boolean => {
+  const from = policy.source?.zone_id
+  const to = policy.destination?.zone_id
+  const named = (suffix: string) => policy.name === policyName(suffix)
+  if (SSH_LABELS.some((label) => named(`ssh from ${label}`))) {
+    return to === runners._id && from !== runners._id
+  }
+  if (named("dns to the gateway") || named("block private addresses")) {
+    return from === runners._id
+  }
+  if (named("https to GitHub and package sources")) {
+    return from === runners._id
+  }
+  return zones.some(
+    (zone) =>
+      zone._id !== runners._id &&
+      ((named(`block to ${zone.name}`) &&
+        from === runners._id &&
+        to === zone._id) ||
+        (named(`block from ${zone.name}`) &&
+          from === zone._id &&
+          to === runners._id)),
+  )
+}
 
 /** Names that more than one stored policy of ours carries: ownership is ambiguous. */
 const duplicateNames = (policies: FirewallPolicy[]): string[] => {
@@ -809,7 +851,7 @@ export {
   diffPolicies,
   duplicateNames,
   failed,
-  isOurPolicyName,
+  isOurPolicy,
   isOurNetwork,
   managedProfileFields,
   networkDrift,
