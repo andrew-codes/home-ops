@@ -297,9 +297,11 @@ it).
    screen lock.
 2. **Linger is on** (`loginctl enable-linger`), so the admin's `systemd --user` manager runs from boot.
 3. **Infinitary's own user service** (`com.getinfinitary.infinitary.run.service`, written by
-   `infinitary start-at-boot`) starts with it. `deploy` runs that command only when the unit is missing or
-   its entry under `default.target.wants` is not a symlink that resolves, because the command restarts a
-   running service, which would stop the first mate and every crewmate.
+   `infinitary start-at-boot`) starts with it. `deploy` leaves an already set-up guest alone: it runs
+   `infinitary start-at-boot` only when the unit file is missing or the entry under `default.target.wants`
+   is not a symlink to that same unit file (missing, a plain file, a hard link, a dangling link or a link to
+   another file all count). The command restarts a running service, so a wrong link on a live guest does
+   stop the first mate and every crewmate once, while it is repaired.
 
 `verify` checks the drop-in (the resolved `[Seat:*]` values name the admin, timeout 0 and `xfce`), linger,
 the service (a working enabling link, enabled and active) and the hook, and prints an `INFO` line with the

@@ -339,8 +339,21 @@ class VerifyTests(unittest.TestCase):
         self.answers["run-parts --list"] = {"stdout": "/etc/X11/Xsession.d/20dbus_xdg-runtime\n"}
         self.only_failure("runs before 20dbus_xdg-runtime")
 
+    def remove_tool(self, name):
+        """Make `name` unavailable: drop its stand-in and put the host's other tools on a
+        PATH without it, so a real copy installed on the machine running the tests is not found."""
+        bin_dir, *host_dirs = self.env["PATH"].split(":")
+        (pathlib.Path(bin_dir) / name).unlink()
+        others = self.root / "host-tools"
+        others.mkdir()
+        for directory in host_dirs:
+            for entry in pathlib.Path(directory).glob("*") if pathlib.Path(directory).is_dir() else []:
+                if entry.name != name and not (others / entry.name).exists():
+                    (others / entry.name).symlink_to(entry)
+        self.env["PATH"] = f"{bin_dir}:{others}"
+
     def test_reports_missing_dbus_tools(self):
-        (pathlib.Path(self.env["PATH"].split(":")[0]) / "dbus-launch").unlink()
+        self.remove_tool("dbus-launch")
         self.only_failure("dbus-launch and dbus-send")
 
     def test_reports_xrdp_killing_disconnected_sessions(self):
@@ -393,7 +406,7 @@ class VerifyTests(unittest.TestCase):
         self.only_failure("login keyring unlocks over RDP")
 
     def test_reports_seahorse_missing(self):
-        (pathlib.Path(self.env["PATH"].split(":")[0]) / "seahorse").unlink()
+        self.remove_tool("seahorse")
         self.only_failure("Seahorse")
 
     def test_reports_secret_tool_the_helper_and_gcx_missing_one_at_a_time(self):

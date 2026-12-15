@@ -14,7 +14,7 @@ Only `scripts/deploy.ts` reads `firstmate-vm/password`. It reaches the guest thr
 
 # Deploy Never Restarts LightDM Or Re-Runs `infinitary start-at-boot` On A Set-Up Guest
 
-`tasks/autologin-boot.yml` writes the console auto-login drop-in for the next boot only; restarting LightDM would end the admin's session and the crew running in it. `infinitary start-at-boot` restarts a running service (the first mate and every crewmate), so it runs only when the user unit or its `default.target.wants` link is missing. `tests/test_deploy.py` pins both.
+`tasks/autologin-boot.yml` writes the console auto-login drop-in for the next boot only; restarting LightDM would end the admin's session and the crew running in it. `infinitary start-at-boot` restarts a running service (the first mate and every crewmate), so it runs only when the user unit is missing or its `default.target.wants` entry is not a symlink to that same unit file (a missing, plain, hard, dangling or wrong-target entry all trigger it). `tests/test_deploy.py` pins both.
 
 # devtools Is On By Default
 
