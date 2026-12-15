@@ -139,7 +139,6 @@
       ansible.builtin.shell: |
         command -v Xvfb >/dev/null && echo xvfb=yes || echo xvfb=no
         test -x {{ nix_binary }} && echo nix=yes || echo nix=no
-        command -v pwsh >/dev/null && echo pwsh=yes || echo pwsh=no
         command -v dbus-launch >/dev/null && echo dbus_launch=yes || echo dbus_launch=no
         command -v dbus-send >/dev/null && echo dbus_send=yes || echo dbus_send=no
         command -v seahorse >/dev/null && echo seahorse=yes || echo seahorse=no
@@ -320,6 +319,17 @@
       environment:
         PATH: "{{ devtools_path }}"
       register: keyring_tools
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # As the admin user, whose tests run it, and started rather than only looked up.
+    - name: Ask PowerShell for its version as the admin user
+      ansible.builtin.command: pwsh --version
+      environment:
+        PATH: "{{ devtools_path }}"
+      register: powershell_version
+      become: false
       changed_when: false
       failed_when: false
       check_mode: false
@@ -617,8 +627,8 @@
             ok: "{{ (machine_facts.xvfb | default('no')) == 'yes' }}"
           - name: Nix is installed
             ok: "{{ (machine_facts.nix | default('no')) == 'yes' }}"
-          - name: PowerShell (pwsh) is installed for the gaming-pc tests
-            ok: "{{ (machine_facts.pwsh | default('no')) == 'yes' }}"
+          - name: "PowerShell (pwsh) starts for {{ admin_username }}, for the gaming-pc tests"
+            ok: "{{ powershell_version.rc | default(1) == 0 }}"
           - name: "the VM has {{ expected_cores }} CPUs"
             ok: "{{ (machine_facts.cores | default('0')) == (expected_cores | string) }}"
           - name: "the system disk is about {{ expected_disk_gib }} GiB (found {{ machine_facts.disk_gib | default('?') }})"

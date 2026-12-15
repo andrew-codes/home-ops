@@ -120,6 +120,7 @@ HEALTHY = {
     "systemd-escape --path --suffix=automount": {"stdout": MOUNT_UNIT + "\n"},
     "systemctl is-active " + MOUNT_UNIT: {"stdout": "active\n"},
     "findmnt -n -o FSTYPE --mountpoint": {"stdout": "autofs\ncifs\n"},
+    "pwsh --version": {"stdout": "PowerShell 7.7.1\n"},
 }
 AUTOLOGIN = """[Seat:*]
 autologin-user=dev
@@ -513,7 +514,11 @@ class VerifyTests(unittest.TestCase):
 
     def test_reports_powershell_missing(self):
         self.remove_tool("pwsh")
-        self.only_failure("PowerShell (pwsh) is installed")
+        self.only_failure("PowerShell (pwsh) starts")
+
+    def test_reports_powershell_that_is_installed_but_does_not_start(self):
+        self.answers["pwsh --version"] = {"rc": 134}
+        self.only_failure("PowerShell (pwsh) starts")
 
     def test_reports_secret_tool_the_helper_and_gcx_missing_one_at_a_time(self):
         bin_dir = pathlib.Path(self.env["PATH"].split(":")[0])

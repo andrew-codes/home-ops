@@ -67,11 +67,13 @@ class DeployTaskTests(unittest.TestCase):
             "Keep the admin user's services running without a login",
             "Make Infinitary start at boot",
             "Enable the nightly Infinitary update's timer",
-            "Fetch the Microsoft signing key",
-            "Add the Microsoft apt repository",
-            "Install PowerShell",
             "Say that devtools is skipped",
             "Clone devtools",
+            "Check that the tools devtools installs are on the PATH",
+            "Fetch the Microsoft signing key",
+            "Take only PowerShell from the Microsoft apt repository",
+            "Add the Microsoft apt repository",
+            "Install PowerShell",
         ]
         positions = [names.index(next(n for n in names if n.endswith(w))) for w in wanted]
         self.assertEqual(positions, sorted(positions))
@@ -369,10 +371,11 @@ class InfinitaryUpdateTaskTests(TaskFileTests):
 
 
 @unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
-class PowerShellTaskTests(TaskFileTests):
-    """Stops at the key, so it needs neither root nor apt, which the install itself does."""
+class PowerShellRepositoryTaskTests(TaskFileTests):
+    """Where PowerShell comes from. The install is in a file of its own, powershell.yml, so
+    that no failure here can reach the apt of the machine running the tests."""
 
-    tasks = "powershell.yml"
+    tasks = "powershell-repository.yml"
     stand_ins = {}
 
     def setUp(self):
@@ -381,12 +384,14 @@ class PowerShellTaskTests(TaskFileTests):
         self.served.write_text("not the pinned key\n")
         self.keyring = self.root / "microsoft-prod.asc"
         self.source = self.root / "microsoft-prod.list"
+        self.preferences = self.root / "microsoft-prod.pref"
 
     def variables(self):
         return {
             "microsoft_key_url": self.served.as_uri(),
             "microsoft_keyring_path": str(self.keyring),
             "microsoft_apt_source_file": str(self.source),
+            "microsoft_apt_preferences_file": str(self.preferences),
         }
 
     def test_another_key_than_the_pinned_one_is_not_trusted_and_the_source_is_not_added(self):

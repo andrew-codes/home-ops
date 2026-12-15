@@ -1,29 +1,16 @@
 ---
-# PowerShell (`pwsh`) from Microsoft's apt repository. Nothing on the guest needs it to run:
-# the tests of apps/gaming-pc do, so without it neither gaming-pc:test nor the repository's
-# full test run can pass here. It comes after everything the guest itself relies on, so a
-# problem at Microsoft's repository cannot keep those from being set up.
-- name: Fetch the Microsoft signing key
-  ansible.builtin.get_url:
-    url: "{{ microsoft_key_url }}"
-    dest: "{{ microsoft_keyring_path }}"
-    checksum: "sha256:{{ microsoft_key_sha256 }}"
-    owner: "{{ system_file_owner }}"
-    group: "{{ system_file_group }}"
-    mode: "0644"
-
-- name: Add the Microsoft apt repository
-  ansible.builtin.copy:
-    content: "deb [arch=amd64 signed-by={{ microsoft_keyring_path }}] {{ microsoft_repo_url }} noble main\n"
-    dest: "{{ microsoft_apt_source_file }}"
-    owner: "{{ system_file_owner }}"
-    group: "{{ system_file_group }}"
-    mode: "0644"
-
-# Refreshes the package lists on every run, not only when the source above changed: if a
-# refresh fails, the next run finds the source in place but apt still knows no powershell.
+# PowerShell (`pwsh`), which the tests of apps/gaming-pc run: without it neither gaming-pc:test
+# nor the repository's full test run can pass here. The package lists are refreshed on every
+# run, not only when the source is new: if a refresh fails, the next run finds the source in
+# place but apt still knows no powershell.
+#
+# After a package install Ubuntu's needrestart restarts every service that still runs an
+# outdated library, whatever was installed, and restarting xrdp ends the RDP desktop. Mode l
+# only lists them.
 - name: Install PowerShell
   ansible.builtin.apt:
     name: powershell
     state: present
     update_cache: true
+  environment:
+    NEEDRESTART_MODE: l

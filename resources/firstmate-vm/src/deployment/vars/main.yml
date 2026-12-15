@@ -39,10 +39,12 @@ tailscale_keyring_path: /usr/share/keyrings/tailscale-archive-keyring.gpg
 # docs prefer. The key checksum pins the key the way Tailscale's does. The key is served
 # ASCII-armored, which apt reads only from a file ending in .asc.
 microsoft_repo_url: https://packages.microsoft.com/ubuntu/24.04/prod
+microsoft_repo_origin: microsoft-ubuntu-noble-prod noble
 microsoft_key_url: https://packages.microsoft.com/keys/microsoft.asc
 microsoft_key_sha256: 2fa9c05d591a1582a9aba276272478c262e95ad00acf60eaee1644d93941e3c6
 microsoft_keyring_path: /usr/share/keyrings/microsoft-prod.asc
 microsoft_apt_source_file: /etc/apt/sources.list.d/microsoft-prod.list
+microsoft_apt_preferences_file: /etc/apt/preferences.d/microsoft-prod.pref
 
 # Files the desktop session tasks edit, and verify reads, by their stock Ubuntu 24.04 paths.
 xsession_hook_name: 19firstmate-private-session-bus

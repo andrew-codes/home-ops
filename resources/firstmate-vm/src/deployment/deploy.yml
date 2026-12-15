@@ -49,9 +49,6 @@
     - name: Update Infinitary every night
       ansible.builtin.import_tasks: tasks/infinitary-update.yml
 
-    - name: PowerShell
-      ansible.builtin.import_tasks: tasks/powershell.yml
-
     - name: devtools personal profile
       ansible.builtin.import_tasks: tasks/devtools.yml
 
@@ -60,3 +57,24 @@
       ansible.builtin.systemd:
         name: xrdp
         state: restarted
+
+# PowerShell is for the repository's tests; the guest itself does not need it. It has its own
+# play so that everything above, devtools and the handlers included, is finished before
+# Microsoft's repository is asked for anything: a problem there fails the deploy, but leaves
+# nothing else undone.
+- name: Install what the repository's tests need
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+
+  vars_files:
+    - vars/main.yml
+
+  tasks:
+    - name: Microsoft's apt repository, for PowerShell only
+      ansible.builtin.import_tasks: tasks/powershell-repository.yml
+
+    - name: PowerShell
+      ansible.builtin.import_tasks: tasks/powershell.yml
