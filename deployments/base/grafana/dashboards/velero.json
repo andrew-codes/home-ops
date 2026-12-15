@@ -504,7 +504,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "label_replace(avg by (schedule) (max by (namespace, backup, schedule) ((last_over_time(kube_velero_backup_completion_timestamp_seconds{schedule=~\"$schedule\"}[1d]) - last_over_time(kube_velero_backup_start_timestamp_seconds{schedule=~\"$schedule\"}[1d])) and (time() - last_over_time(kube_velero_backup_completion_timestamp_seconds{schedule=~\"$schedule\"}[1d]) < 86400))), \"schedule\", \"no schedule\", \"schedule\", \"\")",
+          "expr": "label_replace(avg by (schedule) (max by (namespace, backup, schedule, start_time) ((last_over_time(kube_velero_backup_completion_timestamp_seconds{schedule=~\"$schedule\"}[1d]) - last_over_time(kube_velero_backup_start_timestamp_seconds{schedule=~\"$schedule\"}[1d])) and (time() - last_over_time(kube_velero_backup_completion_timestamp_seconds{schedule=~\"$schedule\"}[1d]) < 86400))), \"schedule\", \"no schedule\", \"schedule\", \"\")",
           "legendFormat": "{{schedule}}",
           "refId": "A",
           "range": true
@@ -767,7 +767,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(max by (namespace, backup) (last_over_time(kube_velero_backup_item_operations_attempted{schedule=~\"$schedule\"}[1d])) and on (namespace, backup) (time() - last_over_time(kube_velero_backup_start_timestamp_seconds{schedule=~\"$schedule\"}[1d]) < 86400)) or on () (0 * group(kube_velero_backup_item_operations_attempted))",
+          "expr": "sum(max by (namespace, backup, start_time) (last_over_time(kube_velero_backup_item_operations_attempted{schedule=~\"$schedule\"}[1d])) and on (namespace, backup, start_time) (time() - last_over_time(kube_velero_backup_start_timestamp_seconds{schedule=~\"$schedule\"}[1d]) < 86400)) or on () (0 * group(kube_velero_backup_item_operations_attempted))",
           "legendFormat": "attempted",
           "refId": "A",
           "range": true
@@ -778,7 +778,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(max by (namespace, backup) (last_over_time(kube_velero_backup_item_operations_completed{schedule=~\"$schedule\"}[1d])) and on (namespace, backup) (time() - last_over_time(kube_velero_backup_start_timestamp_seconds{schedule=~\"$schedule\"}[1d]) < 86400)) or on () (0 * group(kube_velero_backup_item_operations_attempted))",
+          "expr": "sum(max by (namespace, backup, start_time) (last_over_time(kube_velero_backup_item_operations_completed{schedule=~\"$schedule\"}[1d])) and on (namespace, backup, start_time) (time() - last_over_time(kube_velero_backup_start_timestamp_seconds{schedule=~\"$schedule\"}[1d]) < 86400)) or on () (0 * group(kube_velero_backup_item_operations_attempted))",
           "legendFormat": "success",
           "refId": "B",
           "range": true
@@ -789,7 +789,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(max by (namespace, backup) (last_over_time(kube_velero_backup_item_operations_failed{schedule=~\"$schedule\"}[1d])) and on (namespace, backup) (time() - last_over_time(kube_velero_backup_start_timestamp_seconds{schedule=~\"$schedule\"}[1d]) < 86400)) or on () (0 * group(kube_velero_backup_item_operations_attempted))",
+          "expr": "sum(max by (namespace, backup, start_time) (last_over_time(kube_velero_backup_item_operations_failed{schedule=~\"$schedule\"}[1d])) and on (namespace, backup, start_time) (time() - last_over_time(kube_velero_backup_start_timestamp_seconds{schedule=~\"$schedule\"}[1d]) < 86400)) or on () (0 * group(kube_velero_backup_item_operations_attempted))",
           "legendFormat": "failure",
           "refId": "C",
           "range": true

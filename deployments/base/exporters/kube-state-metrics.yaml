@@ -46,10 +46,14 @@ spec:
                 version: v1
                 kind: Backup
               metricNamePrefix: kube_velero_backup
+              # The start time tells two runs with one name apart: a name can be
+              # used again after a delete. The uid cannot, because a Backup that
+              # Velero syncs back from the bucket gets a new one.
               labelsFromPath:
                 namespace: [metadata, namespace]
                 backup: [metadata, name]
                 schedule: [metadata, labels, velero.io/schedule-name]
+                start_time: [status, startTimestamp]
               metrics:
                 # Velero sets no start time on a queued Backup, nor ever on
                 # one that failed validation. Neither is an error worth a log
