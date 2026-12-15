@@ -482,7 +482,9 @@ there.
 - **The install restarts no service.** After any package install Ubuntu's `needrestart` restarts the services
   that still run an outdated library, xrdp among them. [`tasks/powershell.yml`](src/deployment/tasks/powershell.yml)
   makes it only list them.
-- **A problem at Microsoft's repository** fails the deploy at its end, with everything else already set up.
+- **If Microsoft's repository is down,** the first deploy fails at its end, with everything else already set up.
+  A later deploy can stop much earlier, at the base packages: the source is registered by then, and the refresh of
+  the package lists fails when one source does. Run `deploy` again when the repository is back.
 - `verify` runs `pwsh --version` as the admin user.
 
 To run the repository's full test run on the VM:
