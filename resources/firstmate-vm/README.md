@@ -367,8 +367,10 @@ Infinitary and the crew otherwise keep working: the GitHub sign-in and the Claud
 To unlock it, connect over RDP from the Mac (that session holds the shared bus, see the table above), open
 **Passwords and Keys** (Seahorse), right-click **Default keyring**, choose **Unlock** and type its password.
 Infinitary 0.8.18 shows no Unlock button for the keyring after a restart, so do not look for one in
-**Settings > Secrets**. If Secrets then says **Recovery needed**, close Infinitary's window and reopen it on
-the Mac; the stored secrets are still there. Do not choose **Start over**: it erases the stored secrets.
+**Settings > Secrets**. If Secrets then says **Recovery needed**, close Infinitary's window with ⌘W and click
+Infinitary in the Dock to open it again. Do not quit the app: quitting stops the crew working on that Mac.
+If it still says **Recovery needed**, leave **Start over** and **Restore** alone. Start over erases the stored
+secrets; Restore replaces them from a backup and resets saved permissions and approved devices.
 Clearing the keyring password so it opens at boot is not done here.
 
 ## Infinitary
@@ -538,8 +540,12 @@ and `terraform validate`. These need the real host or guest and have not run:
   through LightDM sources the hook is observed: the Dec 15 boot's X session log has the hook's message. That
   xrdp's `startwm.sh` sources it is read from Debian's `/etc/X11/Xsession`, not observed.
 - **The keyring unlocking over RDP.** The PAM lines are the ones LightDM has, and xrdp's session setup
-  passes the typed password on to PAM, but an RDP login unlocking the keyring has not been tried. Whether
-  Infinitary's Secrets confirmation needs the Secret Service, and so the first session, is not known.
+  passes the typed password on to PAM, but an RDP login unlocking the Login keyring has not been tried.
+  Whether Infinitary's Secrets confirmation needs the Secret Service, and so the first session, is not known.
+- **The Default keyring steps on the guest.** Unlocking the Default keyring in Passwords and Keys over RDP, and
+  reopening Infinitary's window after it, have not been run on the VM. The helper's locked-keyring message is
+  checked in a container with a throwaway keyring: that shows the message and the fast failure, not that the
+  Default keyring is the locked one on the guest.
 - **The keyboard.** What a Mac Windows App reports (type, subtype, layout id) and why `!`, `|` and `~` came out
   wrong are not known: no RDP client was run. The overrides follow xrdp 0.9.24's source, and Unicode mode's
   behaviour follows xrdp's `xrdp_wm_key_unicode` and Microsoft's description of **Keyboard Mode**. Treat the
