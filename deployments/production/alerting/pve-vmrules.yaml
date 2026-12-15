@@ -149,13 +149,15 @@ spec:
             severity: warning
           annotations:
             summary: "Proxmox host pve-next memory is {{ $value | humanize }}% used"
-            description: "Less than 3% of the host's memory is available and has been for 30 minutes. The kernel is about to reclaim from or kill a guest. See which guest grew in the Guests row of the dashboard, and lower the memory of a guest or stop one."
+            description: "Less than 3% of the host's memory has been available for 30 minutes. Find the cause before stopping or resizing a guest: see which guest grew in the Guests row of the dashboard, and check swap and the kernel log on the host for memory pressure."
             dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
         # local-lvm holds every guest disk. A thin pool that fills freezes its
-        # guests, so it warns at 80% and turns critical at 90%, and the
-        # warning ends where the critical alert begins so one pool does not push twice.
+        # guests, so it warns at 80% and turns critical at 90%. The warning has no
+        # upper bound: a jump from 85% to 92% must not clear it while the critical
+        # alert is still pending its 30 minutes. Alertmanager hides the warning
+        # once the critical one fires (inhibit rule in vmalertmanager.yaml).
         - alert: PVELocalLVMHigh
-          expr: 100 * last_over_time(system_used{object="storages",host="local-lvm",nodename="pve-next"}[5m]) / last_over_time(system_total{object="storages",host="local-lvm",nodename="pve-next"}[5m]) > 80 <= 90
+          expr: 100 * last_over_time(system_used{object="storages",host="local-lvm",nodename="pve-next"}[5m]) / last_over_time(system_total{object="storages",host="local-lvm",nodename="pve-next"}[5m]) > 80
           for: 30m
           labels:
             severity: warning

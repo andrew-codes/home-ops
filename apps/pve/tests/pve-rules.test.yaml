@@ -309,6 +309,46 @@ tests:
         alertname: PVEDriveWriteSlow
         exp_alerts: []
 
+  # Each value is just inside its limit: 3.1% memory available (96.9% used), 79.9% of
+  # local-lvm, 89.9 C and 90 ms per write.
+  - name: values just inside every limit stay quiet
+    interval: 1m
+    input_series:
+      - series: 'memory_memtotal{object="nodes",host="pve-next"}'
+        values: "132607143936x120"
+      - series: 'memory_memavailable{object="nodes",host="pve-next"}'
+        values: "4110821462x120"
+      - series: 'system_total{object="storages",host="local-lvm",nodename="pve-next",type="lvmthin"}'
+        values: "1836111101952x120"
+      - series: 'system_used{object="storages",host="local-lvm",nodename="pve-next",type="lvmthin"}'
+        values: "1467003000000x120"
+      - series: 'node_uname_info{instance="a:9100",release="7.0.14-30-pve"}'
+        values: "1x120"
+      - series: 'node_hwmon_temp_celsius{instance="a:9100",chip="pci0000:00_0000:00:18_3",sensor="temp1"}'
+        values: "89.9x120"
+      - series: 'node_uname_info{instance="a:9100",release="7.0.14-30-pve"}'
+        values: "1x120"
+      - series: 'node_disk_write_time_seconds_total{instance="a:9100",device="nvme0n1"}'
+        values: "0+54x120"
+      - series: 'node_disk_writes_completed_total{instance="a:9100",device="nvme0n1"}'
+        values: "0+600x120"
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: PVEMemoryHigh
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: PVELocalLVMHigh
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: PVELocalLVMCritical
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: PVECPUTemperatureHigh
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: PVEDriveWriteSlow
+        exp_alerts: []
+
   - name: a host that stopped reporting fires and a backup server that reports does not mute it
     interval: 1m
     input_series:
@@ -332,17 +372,19 @@ tests:
               description: "No host metrics have arrived from the Proxmox metric stream for 10 minutes. The host may be down or unreachable, or the InfluxDB metric server entry in the Proxmox datacenter settings may be gone. The host, guest and storage panels of the dashboard are blank until it reports again."
               dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
 
-  - name: memory above 97% for half an hour fires, 95% for hours and a short spike do not
+  # The other host is above 97% for the whole run and must not fire; pve-next is at
+  # 98% for 60 minutes, so only it does. After 20 minutes at 98% it is still pending.
+  - name: memory above 97% for half an hour fires for pve-next only, a short spike does not
     interval: 1m
     input_series:
       - series: 'memory_memtotal{object="nodes",host="pve-next"}'
         values: "132607143936x120"
       - series: 'memory_memavailable{object="nodes",host="pve-next"}'
-        values: "26499665920x10 1326071439x60 26499665920x50"
+        values: "26499665920x10 2652142878x60 26499665920x50"
       - series: 'memory_memtotal{object="nodes",host="other"}'
         values: "132607143936x120"
       - series: 'memory_memavailable{object="nodes",host="other"}'
-        values: "6630357197x120"
+        values: "2652142878x120"
     alert_rule_test:
       - eval_time: 25m
         alertname: PVEMemoryHigh
@@ -355,24 +397,38 @@ tests:
               object: nodes
               host: pve-next
             exp_annotations:
-              summary: "Proxmox host pve-next memory is 99% used"
-              description: "Less than 3% of the host's memory is available and has been for 30 minutes. The kernel is about to reclaim from or kill a guest. See which guest grew in the Guests row of the dashboard, and lower the memory of a guest or stop one."
+              summary: "Proxmox host pve-next memory is 98% used"
+              description: "Less than 3% of the host's memory has been available for 30 minutes. Find the cause before stopping or resizing a guest: see which guest grew in the Guests row of the dashboard, and check swap and the kernel log on the host for memory pressure."
               dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
       - eval_time: 100m
         alertname: PVEMemoryHigh
         exp_alerts: []
 
-  - name: local-lvm warns above 80% and turns critical above 90%, other storages stay quiet
+  - name: a short memory spike stays quiet
+    interval: 1m
+    input_series:
+      - series: 'memory_memtotal{object="nodes",host="pve-next"}'
+        values: "132607143936x120"
+      - series: 'memory_memavailable{object="nodes",host="pve-next"}'
+        values: "26499665920x10 2652142878x20 26499665920x90"
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: PVEMemoryHigh
+        exp_alerts: []
+
+  # 85% from the start, 92% from minute 50: the warning keeps firing through the jump
+  # and the critical alert fires 30 minutes after it. Another storage at 95% is ignored.
+  - name: local-lvm warns above 80% and keeps warning while the critical alert is pending
     interval: 1m
     input_series:
       - series: 'system_total{object="storages",host="local-lvm",nodename="pve-next",type="lvmthin"}'
         values: "1836111101952x120"
       - series: 'system_used{object="storages",host="local-lvm",nodename="pve-next",type="lvmthin"}'
-        values: "1560694436659x50 1689222213796x70x120"
+        values: "1560694436659x50 1689222213796x70"
       - series: 'system_total{object="storages",host="local",nodename="pve-next",type="lvmthin"}'
         values: "1836111101952x120"
       - series: 'system_used{object="storages",host="local",nodename="pve-next",type="lvmthin"}'
-        values: "1744305047854x120x120"
+        values: "1744305047854x120"
     alert_rule_test:
       - eval_time: 20m
         alertname: PVELocalLVMHigh
@@ -396,9 +452,35 @@ tests:
       - eval_time: 40m
         alertname: PVELocalLVMCritical
         exp_alerts: []
+      - eval_time: 65m
+        alertname: PVELocalLVMHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              object: storages
+              host: local-lvm
+              nodename: pve-next
+              type: lvmthin
+            exp_annotations:
+              summary: "Proxmox storage local-lvm on pve-next is 92% full"
+              description: "The local-lvm thin pool, which holds every guest disk, has been above 80% for 30 minutes. Delete old snapshots and unused disks, or move a guest to other storage, before it reaches 100% and freezes its guests."
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+      - eval_time: 65m
+        alertname: PVELocalLVMCritical
+        exp_alerts: []
       - eval_time: 100m
         alertname: PVELocalLVMHigh
-        exp_alerts: []
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              object: storages
+              host: local-lvm
+              nodename: pve-next
+              type: lvmthin
+            exp_annotations:
+              summary: "Proxmox storage local-lvm on pve-next is 92% full"
+              description: "The local-lvm thin pool, which holds every guest disk, has been above 80% for 30 minutes. Delete old snapshots and unused disks, or move a guest to other storage, before it reaches 100% and freezes its guests."
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
       - eval_time: 100m
         alertname: PVELocalLVMCritical
         exp_alerts:
@@ -465,13 +547,27 @@ tests:
               description: "The CPU control temperature (Tctl) has been above 90 C for 15 minutes. Check the CPU cooler and the case airflow, and the CPU use in the Host row of the dashboard."
               dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
 
-  - name: writes averaging 150 ms for 2 minutes fire, a healthy drive, an idle drive and the NAS pi-hole do not
+  - name: a CPU hot for 10 minutes stays quiet
+    interval: 1m
+    input_series:
+      - series: 'node_uname_info{instance="a:9100",release="7.0.14-30-pve"}'
+        values: "1x120"
+      - series: 'node_hwmon_temp_celsius{instance="a:9100",chip="pci0000:00_0000:00:18_3",sensor="temp1"}'
+        values: "70x10 92.5x10 70x100"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: PVECPUTemperatureHigh
+        exp_alerts: []
+
+  # Writes average 150 ms from minute 31 to 61. The 5 minute rate needs about 3
+  # minutes to cross 100 ms and the rule 2 more, so minute 33 is still quiet.
+  - name: writes averaging 150 ms fire after the average and the wait, a healthy drive, an idle drive and the NAS pi-hole do not
     interval: 1m
     input_series:
       - series: 'node_uname_info{instance="a:9100",release="7.0.14-30-pve"}'
         values: "1x120"
       - series: 'node_disk_write_time_seconds_total{instance="a:9100",device="nvme0n1"}'
-        values: "0+90x40 3600+0.9x80"
+        values: "0+0.9x30 27+90x30 2727+0.9x60"
       - series: 'node_disk_writes_completed_total{instance="a:9100",device="nvme0n1"}'
         values: "0+600x120"
       - series: 'node_uname_info{instance="c:9100",release="6.1.0-nas"}'
@@ -485,7 +581,10 @@ tests:
       - series: 'node_disk_writes_completed_total{instance="a:9100",device="sda"}'
         values: "0+600x120"
     alert_rule_test:
-      - eval_time: 30m
+      - eval_time: 33m
+        alertname: PVEDriveWriteSlow
+        exp_alerts: []
+      - eval_time: 45m
         alertname: PVEDriveWriteSlow
         exp_alerts:
           - exp_labels:
