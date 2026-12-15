@@ -662,7 +662,7 @@ What the play checks before it writes anything, and refuses on:
 
 It writes `/etc/network/interfaces.d/storage` (picked up by the `source` line in `interfaces.j2`), checks it with `ifreload --all --syntax-check`, and runs `ifup vmbr1`. When the check or `ifup` fails the previous file is put back, or the new one removed. `verify-storage` checks that the port exists, `vmbr1` has exactly that port and no address, the file is what this app writes, the default route is still on the management bridge, and (with the cable confirmed) the link is up, with its speed.
 
-Confirmed on 2026-12-15: the spare port is nic1 and it linked at 1000 Mbit/s. Unconfirmed: that `ifup vmbr1` brings the bridge up without touching `vmbr0` on the real host (it is the documented way to bring up a single ifupdown2 interface). The tests run the task files on localhost against a fake `/sys/class/net`, saved `ip -j` answers and stand-in `ifup` and `ifreload`; the bridge has not been written on pve-next, and only the read-only probe has run there.
+Confirmed on 2026-12-15: the spare port is nic1, it sits in its own bridge `vmbr1` that round 1 wrote and brought up on pve-next, and it linked at 1000 Mbit/s. Unconfirmed: that `ifup vmbr1` leaves `vmbr0` untouched on the real host, which the link and bridge checks above would show. The tests run the task files on localhost against a fake `/sys/class/net`, saved `ip -j` answers and stand-in `ifup` and `ifreload`, so they do not show the real host's behaviour.
 
 #### Storage bridge rollback
 

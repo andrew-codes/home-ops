@@ -338,12 +338,37 @@ Unconfirmed: that the controller reads `truenas.iscsiPortal` only at start (read
 
 Nothing in this section is run by an agent. Each step is the captain's, on the NAS web page or at the switch.
 
-1. **The second cable is already in.** Pull it before step 3 changes the second port's address, and put it back after step 3, before step 4.
+1. **The second cable is already in.** Pull it before the order table's step 3 changes the second port's address, and put it back after that step, before the order table's step 4. "Step 3" and "step 4" in this list mean the order table above, not the numbers of this list.
 2. **Give the NAS's main port a saved fixed address, with its gateway and DNS servers, before the second port is cabled.** On the NAS web page, Network, edit the main port, turn DHCP off, enter the main address (its value is `truenas/ip` in 1Password) with its existing mask, the gateway, and the DNS servers in use. Save.
-3. **Give the second port its storage address before its cable goes in.** Step 3 above does this (`192.168.20.1/29`, no gateway, no DHCP).
-4. **Then cable the second port.** Step 4 above.
+3. **Give the second port its storage address before its cable goes in.** The order table's step 3 does this (`192.168.20.1/29`, no gateway, no DHCP).
+4. **Then cable the second port.** The order table's step 4.
 
 **Why.** With no saved network settings, TrueNAS asks the router for an address on every cabled port. On 2026-12-15 the NAS's second port was cabled on the same network as the main port, and the main port lost its address: the NAS moved to another address and the cluster lost iSCSI and NFS until the main address was restored. The likeliest cause is the two ports asking the router for addresses on the same network, which is inferred from the readings and not seen directly. A fixed address on the main port is what stops the router from handing one out.
+
+### Checking the storage addresses are separate
+
+The captain runs these commands in their own terminal, never from a crew shell. Run them on a Linux machine on the main network; the first mate's host works, and its main interface is `eth0`. Install the `iputils-arping` package if `arping` is missing (it is not installed there today) and run the commands as root.
+
+`arping` sends ARP requests straight out of the interface, so the answer comes from whichever port holds the address on the main network's broadcast domain, whatever the router does. Every reply line names the hardware address that answered in square brackets. List every one.
+
+**Run 1, before the storage ports are assigned**, with the NAS's second cable in and its storage address set:
+
+```
+arping -c 3 -w 5 -I eth0 <nas-storage-address>
+```
+
+The NAS's second port must answer, with the hardware address listed as `expectedMacs` in [`ports.json`](../../../apps/unifi/src/storage/ports.json). If it does not answer, this check proves nothing, so stop and find out why before the assignment.
+
+**Run 2, after the storage ports are assigned**:
+
+```
+arping -c 3 -w 5 -I eth0 <nas-storage-address>
+arping -c 3 -w 5 -I eth0 <node-storage-address>
+```
+
+Neither address may answer with the NAS's second-port hardware address, or with the cluster VM's storage NIC address (`storage_nic_mac` in [`vars/storage-network.yml`](../../../resources/k8s/src/deployment/vars/storage-network.yml)). An answer from the NAS's main port is harmless. The spare port on pve-next has no address, so it never answers and is not part of this check.
+
+Use the storage addresses from this section and the Kubernetes storage network section (the NAS at `.1` and the cluster VM at `.2` of the storage subnet), never the main-network ones.
 
 ### What is cabled now, and how to recognize a moved address
 
@@ -363,7 +388,7 @@ Check from a machine on the main network: the main address should answer ping an
 ### Recovering a moved address
 
 1. Unplug the second port's cable if it is still in. If the main address comes back when the cable is out, the second port was the cause.
-2. Put the main address back as a fixed address on the main port, with the gateway and DNS servers (see step 1 of [Before the second cable](#before-the-second-cable)).
+2. Put the main address back as a fixed address on the main port, with the gateway and DNS servers (see step 2 of [Before the second cable](#before-the-second-cable)).
 3. In TrueNAS, set the test timer on the Network page to 600 seconds before pressing Test Changes. The default of 60 seconds undid each save before the page could be saved again on 2026-12-15, so the timer must be long enough to open the page at the address and press Save Changes. Save asks once more.
 4. If the page cannot be reached at its usual address, open it at the address the NAS currently answers on, and save both port forms there. Then run the commit from the Shell in the background, so a frozen page does not stop it: `nohup midclt call interface.commit '{"rollback": false}' &`. Run it only after the fixed address is saved on the form.
 5. Confirm the main address answers, then wait for the truenas-csi pods to retry: the controller reconnects on its own within a few minutes. Do not restart the cluster before the address answers.
