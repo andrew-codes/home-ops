@@ -1,0 +1,195 @@
+#!/usr/bin/python3 -I
+"""Asks Infinitary to update itself, once a night, and reports how it went.
+
+    infinitary-update run --service UNIT
+        One night's update. Exits 0 only when the app says it runs the newest stable version.
+    infinitary-update finish --service UNIT --push URL --host NAME
+        Runs after every ending of `run`, a kill and the time limit included: leaves the app
+        started and pushes the result to VictoriaMetrics.
+
+The app does the update itself when asked (`inf:home-update:*`, the requests a paired phone
+uses): it lets the crew's running steps finish, has its package's own updater check and
+install the release, starts again and carries the work on. Nothing here downloads, installs,
+stops or restarts anything. infinitary-update.timer starts it, see tasks/infinitary-update.yml.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+
+STATUS = "inf:home-update:status"
+INSTALL = "inf:home-update:install"
+CHECK = "inf:update:check"
+
+# Seconds between two looks at an update under way.
+POLL = 5
+# Seconds the app may go without answering. It is closed for about 15 while it restarts.
+ANSWER_LIMIT = 300
+# Another package job holding apt's lock, or a release host that does not answer, is
+# usually over a few minutes later.
+ATTEMPTS = 3
+RETRY_PAUSE = 300
+PUSH_ATTEMPTS = 3
+PUSH_PAUSE = 60
+
+STABLE_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+# Where the app rests. Every other step, one a later version adds included, is an update
+# or a restart still under way.
+SETTLED = ("current", "offered", "elsewhere", "failed")
+
+
+class UpdateFailed(Exception):
+    """This attempt did not end with the newest version. Trying again can help."""
+
+
+class UpdateRefused(Exception):
+    """Trying again tonight cannot help, or would go against what a person chose."""
+
+
+class Infinitary:
+    def __init__(self, service):
+        self.service = service
+        self.silence = ""
+
+    def start(self):
+        """Starts the app's user service. A service that is already running is left alone."""
+        # A system service has no login session, so it does not get the variable that
+        # `systemctl --user` finds the account's own service manager by.
+        runtime = {"XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}"}
+        subprocess.run(["systemctl", "--user", "start", self.service], env={**os.environ, **runtime}, check=True, timeout=120)
+
+    def ask(self, request):
+        """The app's answer to one request, or None when it gave none."""
+        try:
+            result = subprocess.run(
+                ["infinitary-axi", "api", request, "--json"], capture_output=True, text=True, timeout=60
+            )
+            if result.returncode == 0:
+                return json.loads(result.stdout)["value"]
+            self.silence = ((result.stdout + result.stderr).strip() or f"exit {result.returncode}").splitlines()[0]
+        except (OSError, subprocess.TimeoutExpired, ValueError, KeyError) as error:
+            self.silence = str(error)
+        return None
+
+    def wait(self, seconds):
+        time.sleep(seconds)
+
+
+def answer(app, request):
+    """The app's answer, waiting for an app that is starting."""
+    waited = 0
+    while (value := app.ask(request)) is None:
+        if waited >= ANSWER_LIMIT:
+            raise UpdateFailed(f"Infinitary has not answered for {ANSWER_LIMIT} seconds: {app.silence}")
+        app.wait(POLL)
+        waited += POLL
+    return value
+
+
+def settled(app, target=None):
+    """The app's update status once nothing is under way, or once it runs `target`."""
+    said = None
+    while True:
+        status = answer(app, STATUS)
+        if status["step"] in SETTLED or status["version"] == target:
+            return status
+        doing = (status["step"], status["waitingFor"])
+        if doing != said:
+            print(status["step"], *status["waitingFor"], sep=": ", flush=True)
+            said = doing
+        app.wait(POLL)
+
+
+def attempt(app):
+    """One try. Returns the version the app runs when that is the newest."""
+    checked = answer(app, CHECK)
+    if checked.get("phase") == "error":
+        raise UpdateFailed(checked.get("problem") or "the check for updates failed")
+    if not checked["updateAvailable"]:
+        return checked["currentVersion"]
+
+    status = settled(app)
+    if status["step"] == "current":
+        return status["version"]
+    target = status["offered"]
+    if status["step"] == "elsewhere" or target is None:
+        raise UpdateRefused(f"Infinitary cannot install the update by itself: {status['problem']}")
+    if not STABLE_VERSION.fullmatch(target):
+        raise UpdateRefused(f"Infinitary offers {target}, which is not a stable release; it follows {status['channel']}")
+
+    print(f"updating {status['version']} to {target}", flush=True)
+    if app.ask(INSTALL) is None:
+        raise UpdateFailed(f"Infinitary did not take the request to update: {app.silence}")
+    status = settled(app, target)
+    if status["version"] == target or status["step"] == "current":
+        return status["version"]
+    if status["step"] == "offered":
+        raise UpdateRefused(f"the update to {target} was put off in Infinitary")
+    raise UpdateFailed(status["problem"] or f"Infinitary still runs {status['version']}")
+
+
+def run(app):
+    app.start()
+    for number in range(1, ATTEMPTS + 1):
+        try:
+            return attempt(app)
+        except UpdateFailed as error:
+            if number == ATTEMPTS:
+                raise
+            print(f"attempt {number} of {ATTEMPTS} failed: {error}", file=sys.stderr, flush=True)
+            app.wait(RETRY_PAUSE)
+
+
+def push(url, host, success):
+    labels = '{host="%s"}' % host
+    body = f"infinitary_update_success{labels} {int(success)}\n"
+    body += f"infinitary_update_last_run_timestamp_seconds{labels} {int(time.time())}\n"
+    for number in range(1, PUSH_ATTEMPTS + 1):
+        try:
+            urllib.request.urlopen(urllib.request.Request(url, data=body.encode(), method="POST"), timeout=15).close()
+            return
+        except OSError as error:
+            if number == PUSH_ATTEMPTS:
+                raise
+            print(f"could not push the result: {error}", file=sys.stderr, flush=True)
+            time.sleep(PUSH_PAUSE)
+
+
+def finish(app, url, host):
+    # systemd says how `run` ended: success, exit-code, signal, timeout and so on.
+    success = os.environ.get("SERVICE_RESULT") == "success"
+    try:
+        app.start()
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"could not start Infinitary: {error}", file=sys.stderr, flush=True)
+        success = False
+    push(url, host, success)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("run", "finish"):
+        command = commands.add_parser(name)
+        command.add_argument("--service", required=True)
+        if name == "finish":
+            command.add_argument("--push", required=True)
+            command.add_argument("--host", required=True)
+    options = parser.parse_args()
+    app = Infinitary(options.service)
+    if options.command == "finish":
+        finish(app, options.push, options.host)
+        return
+    try:
+        print(f"Infinitary runs {run(app)}, and no newer stable version is out")
+    except (UpdateFailed, UpdateRefused, subprocess.SubprocessError) as error:
+        sys.exit(f"error: {error}")
+
+
+if __name__ == "__main__":
+    main()

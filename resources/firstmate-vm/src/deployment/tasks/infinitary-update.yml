@@ -1,0 +1,58 @@
+---
+# Infinitary's nightly update: a systemd timer at 11 PM Eastern starts a small script that
+# asks the running app to update itself (files/infinitary-update says how), and pushes the
+# result to VictoriaMetrics for the alerts in
+# deployments/production/alerting/infinitary-update-vmrules.yaml. Only the timer is enabled
+# and started here. Never start infinitary-update.service from deploy: it updates and
+# restarts Infinitary, and the crew with it.
+- name: Create the folders of the nightly Infinitary update
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ system_file_owner }}"
+    group: "{{ system_file_group }}"
+    mode: "0755"
+  loop:
+    - "{{ infinitary_update_script | dirname }}"
+    - "{{ infinitary_update_needrestart_file | dirname }}"
+
+- name: Install the nightly Infinitary update's script
+  ansible.builtin.copy:
+    src: infinitary-update
+    dest: "{{ infinitary_update_script }}"
+    owner: "{{ system_file_owner }}"
+    group: "{{ system_file_group }}"
+    mode: "0755"
+
+- name: Keep needrestart from restarting other services during the nightly Infinitary update
+  ansible.builtin.copy:
+    src: infinitary-update-needrestart.conf
+    dest: "{{ infinitary_update_needrestart_file }}"
+    owner: "{{ system_file_owner }}"
+    group: "{{ system_file_group }}"
+    mode: "0644"
+
+- name: Install the nightly Infinitary update's service
+  ansible.builtin.template:
+    src: infinitary-update.service.j2
+    dest: "{{ infinitary_update_unit_dir }}/infinitary-update.service"
+    owner: "{{ system_file_owner }}"
+    group: "{{ system_file_group }}"
+    mode: "0644"
+  register: infinitary_update_service_unit
+
+- name: Install the nightly Infinitary update's timer
+  ansible.builtin.copy:
+    src: infinitary-update.timer
+    dest: "{{ infinitary_update_unit_dir }}/infinitary-update.timer"
+    owner: "{{ system_file_owner }}"
+    group: "{{ system_file_group }}"
+    mode: "0644"
+  register: infinitary_update_timer_unit
+
+- name: Enable the nightly Infinitary update's timer
+  ansible.builtin.systemd:
+    name: infinitary-update.timer
+    enabled: true
+    state: started
+    daemon_reload: "{{ infinitary_update_service_unit is changed or infinitary_update_timer_unit is changed }}"

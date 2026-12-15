@@ -20,6 +20,10 @@ Only `scripts/deploy.ts` reads `firstmate-vm/password`. It reaches the guest thr
 
 `tasks/autologin-boot.yml` writes the console auto-login drop-in for the next boot only; restarting LightDM would end the admin's session and the crew running in it. `infinitary start-at-boot` restarts a running service (the first mate and every crewmate), so it runs only when the user unit is missing or its `default.target.wants` entry is not a symlink to that same unit file (a missing, plain, hard, dangling or wrong-target entry all trigger it). `tests/test_deploy.py` pins both.
 
+# Never Start `infinitary-update.service` From Deploy Or An Agent Session
+
+It updates and restarts the running Infinitary, and the crew with it. `tasks/infinitary-update.yml` only enables its timer, and `tests/test_deploy.py` pins that. The update belongs to the app: `files/infinitary-update` asks for it and reports, so do not add a download, an install, a service stop or a root right to it. Test it in a disposable container (README, [Nightly update](README.md#nightly-update)).
+
 # devtools Is On By Default
 
 `devtools_enabled` in `src/deployment/vars/main.yml` is `true`; `--devtools=false` skips it for one run. `devtools_tools` mirrors step 8 of devtools' `setup/linux.sh`, so change them together.

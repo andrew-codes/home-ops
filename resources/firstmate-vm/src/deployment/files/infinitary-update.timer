@@ -1,0 +1,13 @@
+# Managed by the firstmate-vm deploy (src/deployment/tasks/infinitary-update.yml). Do not edit by hand.
+[Unit]
+Description=Update Infinitary every night at 11 PM Eastern
+
+[Timer]
+# The zone is named so the time holds through daylight saving whatever the machine's own zone is.
+OnCalendar=*-*-* 23:00:00 America/New_York
+AccuracySec=1s
+# No Persistent=: a night missed while the VM was off alerts (InfinitaryUpdateMissed)
+# instead of restarting Infinitary in the middle of the next day's work.
+
+[Install]
+WantedBy=timers.target

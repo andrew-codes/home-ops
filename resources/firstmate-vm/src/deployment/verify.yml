@@ -26,6 +26,15 @@
     pam_keyring_module: /usr/lib/x86_64-linux-gnu/security/pam_gnome_keyring.so
     # The mount and its settings come from vars/main.yml; the tests point them at stand-ins.
     ha_config_probe: "{{ ha_config_mount }}/.git/firstmate-verify-probe"
+    infinitary_update_files:
+      - path: "{{ infinitary_update_script }}"
+        wanted: "{{ lookup('ansible.builtin.file', 'infinitary-update', rstrip=false) }}"
+      - path: "{{ infinitary_update_needrestart_file }}"
+        wanted: "{{ lookup('ansible.builtin.file', 'infinitary-update-needrestart.conf', rstrip=false) }}"
+      - path: "{{ infinitary_update_unit_dir }}/infinitary-update.timer"
+        wanted: "{{ lookup('ansible.builtin.file', 'infinitary-update.timer', rstrip=false) }}"
+      - path: "{{ infinitary_update_unit_dir }}/infinitary-update.service"
+        wanted: "{{ lookup('ansible.builtin.template', 'infinitary-update.service.j2') }}"
 
   tasks:
     - name: Require the admin account and its key
@@ -230,6 +239,38 @@
         - is-enabled
         - is-active
       register: infinitary_service_checks
+      become: false
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Read the nightly Infinitary update's installed files
+      ansible.builtin.slurp:
+        src: "{{ item.path }}"
+      loop: "{{ infinitary_update_files }}"
+      loop_control:
+        label: "{{ item.path }}"
+      register: infinitary_update_installed
+      failed_when: false
+      check_mode: false
+
+    - name: Ask about the nightly Infinitary update's timer and its last run
+      ansible.builtin.command: "systemctl {{ item }}"
+      loop:
+        - is-enabled infinitary-update.timer
+        - is-active infinitary-update.timer
+        - show infinitary-update.timer --property=NextElapseUSecRealtime --value
+        - show infinitary-update.service --property=Result --value
+      register: infinitary_update_units
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # The same request the nightly update makes, so this also shows that Infinitary takes
+    # commands from this account's shell. It only reads.
+    - name: Ask Infinitary whether it can update with nobody there
+      ansible.builtin.command: infinitary-axi api inf:home-update:status --json
+      register: infinitary_update_status
       become: false
       changed_when: false
       failed_when: false
@@ -537,6 +578,21 @@
               {{ infinitary_state.rc | default(1) == 0 and
                  (infinitary_state.stdout_lines | default([''])) | length > 1 and
                  (infinitary_state.stdout_lines[0] | default('0')) is version(infinitary_version, '>=', strict=False) }}
+          - name: the nightly Infinitary update's script, service, timer and needrestart setting are installed and current
+            ok: >-
+              {{ infinitary_update_installed.results | map(attribute='content', default='') | map('b64decode') | list
+                 == infinitary_update_files | map(attribute='wanted') | list }}
+          - name: the nightly Infinitary update's timer is on and runs next at 11 PM Eastern
+            ok: >-
+              {{ (infinitary_update_units.results[0].stdout | default('')) == 'enabled' and
+                 (infinitary_update_units.results[1].stdout | default('')) == 'active' and
+                 (infinitary_update_units.results[2].stdout | default('')) is search(' 23:00:00 E[DS]T$') }}
+          - name: the last nightly Infinitary update did not fail (journalctl -u infinitary-update says why)
+            ok: "{{ (infinitary_update_units.results[3].stdout | default('')) == 'success' }}"
+          - name: Infinitary takes the nightly update's requests and can install one with nobody there
+            ok: >-
+              {{ infinitary_update_status.rc | default(1) == 0 and
+                 (infinitary_update_status.stdout | from_json).value.step != 'elsewhere' }}
           - name: Xvfb is installed (Infinitary draws hidden windows on it)
             ok: "{{ (machine_facts.xvfb | default('no')) == 'yes' }}"
           - name: Nix is installed

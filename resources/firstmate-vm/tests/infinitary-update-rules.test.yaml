@@ -1,0 +1,79 @@
+# vmalert-tool unit tests for deployments/production/alerting/infinitary-update-vmrules.yaml.
+# scripts/test-rules.sh extracts the rule groups into infinitary-update-rules.yaml next to
+# this file's copy and runs `vmalert-tool unittest`. Intent: "Make a failed or missed update
+# visible instead of silent". The tool's clock starts at 2000-01-01 00:00 UTC (946684800), so a
+# run that ends at hour 1 pushes the timestamp 946688400. `_` is an hour with no push.
+rule_files:
+  - infinitary-update-rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - name: a failed run alerts at once and the next good one clears it
+    interval: 1h
+    input_series:
+      - series: 'infinitary_update_success{host="firstmate"}'
+        values: "_ 0 _x23 1 _x2"
+      - series: 'infinitary_update_last_run_timestamp_seconds{host="firstmate"}'
+        values: "_ 946688400 _x23 946774800 _x2"
+    alert_rule_test:
+      - eval_time: 59m
+        alertname: InfinitaryUpdateFailed
+        exp_alerts: []
+      - eval_time: 61m
+        alertname: InfinitaryUpdateFailed
+        exp_alerts: &failed
+          - exp_labels:
+              severity: warning
+              host: firstmate
+            exp_annotations:
+              summary: "Infinitary did not update on firstmate"
+              description: "The last nightly update on firstmate did not end with the newest stable Infinitary. `journalctl -u infinitary-update --since yesterday` on firstmate says why. It tries again at 11 PM. To try now, run `sudo systemctl start infinitary-update` there, or press Update and restart in Infinitary under Settings > General."
+      - eval_time: 24h
+        alertname: InfinitaryUpdateFailed
+        exp_alerts: *failed
+      - eval_time: 1501m
+        alertname: InfinitaryUpdateFailed
+        exp_alerts: []
+      - eval_time: 1501m
+        alertname: InfinitaryUpdateMissed
+        exp_alerts: []
+
+  # A good run at hour 1, then the machine is off.
+  - name: a night without a run alerts after 27 hours
+    interval: 1h
+    input_series:
+      - series: 'infinitary_update_success{host="firstmate"}'
+        values: "_ 1 _x40"
+      - series: 'infinitary_update_last_run_timestamp_seconds{host="firstmate"}'
+        values: "_ 946688400 _x40"
+    alert_rule_test:
+      # 26 hours and 5 minutes after the run: the longest two good runs can be apart.
+      - eval_time: 1625m
+        alertname: InfinitaryUpdateMissed
+        exp_alerts: []
+      - eval_time: 29h
+        alertname: InfinitaryUpdateMissed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: firstmate
+            exp_annotations:
+              summary: "Infinitary's nightly update did not run on firstmate"
+              description: "firstmate last reported a nightly Infinitary update 1d 4h 0m 0s ago. Either it was off at 11 PM, its timer is off or it could not reach VictoriaMetrics. Check `systemctl list-timers infinitary-update.timer` and `journalctl -u infinitary-update` on firstmate."
+      - eval_time: 29h
+        alertname: InfinitaryUpdateFailed
+        exp_alerts: []
+
+  - name: nothing fires for a machine that has not pushed yet
+    interval: 1h
+    input_series:
+      - series: 'up{job="node-exporter"}'
+        values: "1x40"
+    alert_rule_test:
+      - eval_time: 30h
+        alertname: InfinitaryUpdateMissed
+        exp_alerts: []
+      - eval_time: 30h
+        alertname: InfinitaryUpdateFailed
+        exp_alerts: []

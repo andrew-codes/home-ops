@@ -6,10 +6,12 @@ timezone: America/New_York
 
 # Infinitary, the stable channel's Ubuntu package (infinitary-labs/infinitary-apps
 # releases). The version and the checksum are pinned together; the checksum is the
-# one the release publishes in infinitary-<version>-linux-amd64.deb.sha256. After the
-# first install Infinitary updates itself, so deploy never downgrades it.
-infinitary_version: "0.8.18"
-infinitary_deb_sha256: 93189fc4cbda3e65a76cc8b585542e2c179472516ef18fd1f5c410731a0a8c3a
+# one the release publishes in infinitary-<version>-linux-amd64.deb.sha256. The pin is
+# only where a guest starts: the nightly update below moves it on, and deploy never
+# downgrades it. Keep it at 0.8.19 or newer, the first release that can install an update
+# with nobody there.
+infinitary_version: "0.8.19"
+infinitary_deb_sha256: 8884ba00f44db432d361c50e57fd92599630845707bdc5ce315e4d95cfa5e159
 infinitary_deb_url: "https://github.com/infinitary-labs/infinitary-apps/releases/download/v{{ infinitary_version }}/infinitary-{{ infinitary_version }}-linux-amd64.deb"
 infinitary_deb_path: "/var/tmp/infinitary-{{ infinitary_version }}-linux-amd64.deb"
 
@@ -118,6 +120,14 @@ linger_dir: /var/lib/systemd/linger
 infinitary_service: com.getinfinitary.infinitary.run.service
 infinitary_user_unit: "{{ admin_home }}/.config/systemd/user/{{ infinitary_service }}"
 infinitary_user_unit_link: "{{ admin_home }}/.config/systemd/user/default.target.wants/{{ infinitary_service }}"
+
+# The nightly Infinitary update (tasks/infinitary-update.yml). Its result goes to the same
+# VictoriaMetrics import endpoint the other hosts push to; the address is k8s/ip, handed
+# over by scripts/guest.ts as observability_host.
+infinitary_update_script: /usr/local/lib/infinitary-update/infinitary-update
+infinitary_update_unit_dir: /etc/systemd/system
+infinitary_update_needrestart_file: /etc/needrestart/conf.d/infinitary-update.conf
+observability_port: 30080
 
 # The Home Assistant config share (tasks/home-assistant-config.yml). The address comes
 # from scripts/deploy.ts (truenas/ip). The login is in a root-only file written from
