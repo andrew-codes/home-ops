@@ -304,14 +304,16 @@
         sesman_kill_values: "{{ sesman_ini.content | default('') | b64decode | split('\n') | map('trim') | select('match', '(?i)^KillDisconnected\\s*=') | map('regex_replace', '(?i)^KillDisconnected\\s*=\\s*', '') | map('lower') | list }}"
         xrdp_ini_lines: "{{ xrdp_ini.content | default('') | b64decode | split('\n') | map('trim') | list }}"
         lightdm_seat_settings: >-
-          {%- set ns = namespace(section='', found={}) -%}
+          {%- set ns = namespace(section='', found={}, seat0=[]) -%}
           {%- for line in lightdm_autologin.content | default('') | b64decode | split('\n') | map('trim') -%}
           {%- if line is match('^\[.*\]$') -%}{%- set ns.section = line -%}
           {%- elif ns.section == '[Seat:*]' and '=' in line and not line.startswith('#') -%}
           {%- set ns.found = ns.found | combine({(line.split('=', 1)[0] | trim): (line.split('=', 1)[1] | trim)}) -%}
+          {%- elif ns.section == '[Seat:seat0]' and line.startswith('autologin-') -%}
+          {%- set ns.seat0 = ns.seat0 + [line] -%}
           {%- endif -%}
           {%- endfor -%}
-          {{ ns.found | to_json }}
+          {{ ns.found | combine({'seat0-autologin-overrides': ns.seat0 | length | string}) | to_json }}
         xsession_names: "{{ xsession_order.stdout_lines | default([]) | map('basename') | list }}"
 
     - name: Read the resolved automatic login settings of the seat section
@@ -369,7 +371,8 @@
             ok: >-
               {{ lightdm_seat['autologin-user'] | default('') == admin_username and
                  lightdm_seat['autologin-user-timeout'] | default('') == '0' and
-                 lightdm_seat['autologin-session'] | default('') == 'xfce' }}
+                 lightdm_seat['autologin-session'] | default('') == 'xfce' and
+                 lightdm_seat['seat0-autologin-overrides'] == '0' }}
           - name: "linger is on for {{ admin_username }}, so the user manager runs from boot"
             ok: "{{ linger_stat.stat.exists }}"
           - name: "Infinitary's user service {{ infinitary_service }} is enabled (a working link) and active"
@@ -377,6 +380,7 @@
               {{ infinitary_boot_files.results[0].stat.exists and
                  infinitary_boot_files.results[1].stat.islnk | default(false) and
                  infinitary_boot_files.results[2].stat.exists and
+                 infinitary_boot_files.results[2].stat.inode | default(0) == infinitary_boot_files.results[0].stat.inode | default(-1) and
                  (infinitary_service_checks.results[0].stdout | default('') | trim) == 'enabled' and
                  (infinitary_service_checks.results[1].stdout | default('') | trim) == 'active' }}
           - name: xrdp keeps disconnected sessions running (a disconnect must not end work in the desktop)

@@ -236,6 +236,13 @@ class AutologinBootTaskTests(unittest.TestCase):
         )
         self.assertIn("infinitary start-at-boot", self.run_tasks())
 
+    def test_runs_start_at_boot_when_the_enabling_link_reaches_some_other_file(self):
+        self.make_service(link=False)
+        other = self.unit_dir / "other.service"
+        other.write_text("[Service]\n")
+        (self.unit_dir / "default.target.wants" / "com.getinfinitary.infinitary.run.service").symlink_to(other)
+        self.assertIn("infinitary start-at-boot", self.run_tasks())
+
     def test_runs_start_at_boot_when_the_enabling_entry_is_a_plain_file(self):
         self.make_service(link=False)
         (self.unit_dir / "default.target.wants" / "com.getinfinitary.infinitary.run.service").write_text("")

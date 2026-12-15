@@ -305,16 +305,19 @@ it).
 the service (a working enabling link, enabled and active) and the hook, and prints an `INFO` line with the
 console seat's sessions. A `lightdm-autologin` session there means the boot login worked; another service
 after a manual login is not a fault. Service health is not desktop acceptance: after the first restart,
-check that a real XFCE window opens on the display below.
+check that a real XFCE window opens on the display below (the RDP session is a second `xfce4-session`, so pick the one by session id, not the oldest).
 
 **Testing native desktop applications.** Do not assume the console is `:0`: once linger starts at boot,
 Infinitary's own Xvfb can claim `:0` before LightDM's X server does. Find the display of the XFCE session
 on `seat0` and its X authority:
 
 ```sh
-loginctl list-sessions --no-legend                  # the session of your user on seat0
+loginctl list-sessions --no-legend                  # the session of your user on seat0, its id is <id>
 loginctl show-session <id> -p Display -p Service    # Display=:N, Service=lightdm-autologin after boot
-tr '\0' '\n' < /proc/"$(pgrep -u "$USER" -o xfce4-session)"/environ | grep -E '^(DISPLAY|XAUTHORITY)='
+for pid in $(pgrep -u "$USER" xfce4-session); do    # the xfce4-session that belongs to that session,
+  tr '\0' '\n' < /proc/$pid/environ | grep -qx "XDG_SESSION_ID=<id>" &&   # not the RDP one
+    tr '\0' '\n' < /proc/$pid/environ | grep -E '^(DISPLAY|XAUTHORITY)='
+done
 ```
 
 Run the application with those two values (`DISPLAY=:N XAUTHORITY=... <app>`).

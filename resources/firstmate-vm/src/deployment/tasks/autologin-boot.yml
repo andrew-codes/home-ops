@@ -28,7 +28,8 @@
     creates: "{{ linger_dir }}/{{ admin_username }}"
 
 # The unit must be a real file and the enabling entry a symlink that still resolves: a
-# plain file or a dangling link under default.target.wants enables nothing.
+# plain file, a dangling link or a link to some other file under default.target.wants
+# enables nothing (the link and the unit must be the same inode).
 - name: Look for Infinitary's boot service
   ansible.builtin.stat:
     path: "{{ item.path }}"
@@ -51,4 +52,5 @@
   when: >-
     not (infinitary_boot_files.results[0].stat.exists and
          infinitary_boot_files.results[1].stat.islnk | default(false) and
-         infinitary_boot_files.results[2].stat.exists)
+         infinitary_boot_files.results[2].stat.exists and
+         infinitary_boot_files.results[2].stat.inode | default(0) == infinitary_boot_files.results[0].stat.inode | default(-1))

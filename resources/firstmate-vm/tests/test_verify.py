@@ -490,6 +490,19 @@ class VerifyTests(unittest.TestCase):
         failing = self.failing(self.run_play())
         self.assertTrue(any("user service" in line for line in failing), failing)
 
+    def test_reports_a_seat0_override_of_the_automatic_login(self):
+        self.autologin.write_text(AUTOLOGIN + "[Seat:seat0]\nautologin-user=someoneelse\n")
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("autologin drop-in" in line for line in failing), failing)
+
+    def test_reports_an_enabling_link_to_some_other_file(self):
+        other = self.unit_dir / "other.service"
+        other.write_text("[Service]\n")
+        self.unit_link.unlink()
+        self.unit_link.symlink_to(other)
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("user service" in line for line in failing), failing)
+
     def test_reports_linger_off(self):
         (self.linger / "dev").unlink()
         failing = self.failing(self.run_play())

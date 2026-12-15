@@ -222,21 +222,31 @@ class SessionBusHookTests(unittest.TestCase):
         self.assertEqual(address, shared)
 
     def test_hook_decision_table_for_session_kind_inherited_address_and_reported_ownership(self):
-        # Every combination of what the hook reads: the session's loginctl Service, the
-        # address it inherited and whether the shared bus reports a session manager. Checks
-        # the hook's decision only, not that real sessions never share a bus.
-        shared = f"unix:path={self.runtime}/bus"
-        for service in ("lightdm-autologin", "lightdm", "xrdp-sesman"):
-            for inherited in ("", shared, "unix:path=/elsewhere/bus"):
-                for owned in ("0", "1"):
-                    env = {"STUB_OWNED": owned, "STUB_SERVICE": service, "XDG_SESSION_ID": "c1"}
-                    if inherited:
-                        env["DBUS_SESSION_BUS_ADDRESS"] = inherited
-                    address, _ = self.source(**env)
-                    other = inherited == "unix:path=/elsewhere/bus"
-                    private = not other and (service == "lightdm-autologin" or owned == "1")
-                    expected = PRIVATE_BUS if private else inherited
-                    self.assertEqual(address, expected, (service, inherited, owned))
+        # The hook's decision for every combination of what it reads: the session's loginctl
+        # Service, the address it inherited ("-" unset, "shared", "other") and whether the shared
+        # bus reports a session manager. The expectations are typed, not computed. This checks the
+        # hook's decisions only, not that real sessions never share a bus.
+        P, K = "private", "keeps"
+        table = {
+            # service, inherited, owned: decision
+            ("lightdm-autologin", "-", "0"): P, ("lightdm-autologin", "-", "1"): P,
+            ("lightdm-autologin", "shared", "0"): P, ("lightdm-autologin", "shared", "1"): P,
+            ("lightdm-autologin", "other", "0"): K, ("lightdm-autologin", "other", "1"): K,
+            ("lightdm", "-", "0"): K, ("lightdm", "-", "1"): P,
+            ("lightdm", "shared", "0"): K, ("lightdm", "shared", "1"): P,
+            ("lightdm", "other", "0"): K, ("lightdm", "other", "1"): K,
+            ("xrdp-sesman", "-", "0"): K, ("xrdp-sesman", "-", "1"): P,
+            ("xrdp-sesman", "shared", "0"): K, ("xrdp-sesman", "shared", "1"): P,
+            ("xrdp-sesman", "other", "0"): K, ("xrdp-sesman", "other", "1"): K,
+        }
+        addresses = {"-": "", "shared": f"unix:path={self.runtime}/bus", "other": "unix:path=/elsewhere/bus"}
+        for (service, inherited, owned), decision in table.items():
+            env = {"STUB_OWNED": owned, "STUB_SERVICE": service, "XDG_SESSION_ID": "c1"}
+            if addresses[inherited]:
+                env["DBUS_SESSION_BUS_ADDRESS"] = addresses[inherited]
+            address, _ = self.source(**env)
+            expected = PRIVATE_BUS if decision == P else addresses[inherited]
+            self.assertEqual(address, expected, (service, inherited, owned))
 
     def test_never_stops_the_xsession_when_a_command_fails(self):
         # Xsession sources its snippets with `set +e`, but be safe under `set -e` too.
