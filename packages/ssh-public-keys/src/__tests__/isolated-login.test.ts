@@ -1,6 +1,12 @@
 import { probeSshLogin, withSshPublicKeyIdentities } from "../index"
 import { execFileSync, spawn, spawnSync } from "node:child_process"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import net from "node:net"
 import { tmpdir, userInfo } from "node:os"
 import { join } from "node:path"
@@ -66,10 +72,16 @@ const freePort = (): Promise<number> =>
         ])
       }
       const socket = join(dir, "agent.sock")
-      const agentPid = Number(
-        /SSH_AGENT_PID=(\d+)/.exec(sh("ssh-agent", ["-a", socket]))?.[1],
-      )
-      cleanups.push(() => process.kill(agentPid))
+      // Run in the foreground as a child, so its pid never depends on the shell
+      // flavour ssh-agent prints for.
+      const agentProcess = spawn("ssh-agent", ["-D", "-a", socket], {
+        stdio: "ignore",
+      })
+      cleanups.push(() => agentProcess.kill())
+      for (let wait = 0; !existsSync(socket); wait++) {
+        if (wait > 100) throw new Error("ssh-agent did not create its socket")
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
       const agent = { SSH_AUTH_SOCK: socket }
       for (const name of ["k1", "k2", "k3", "kx"]) {
         sh("ssh-add", [join(dir, name)], agent)
@@ -189,12 +201,20 @@ const freePort = (): Promise<number> =>
         }
       }
     } finally {
+      // Every cleanup runs; a process that already ended is fine, any other
+      // failure is reported after the rest have run.
+      const failures: unknown[] = []
       for (const cleanup of cleanups.reverse()) {
         try {
           cleanup()
-        } catch {
-          // the process already ended
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
+            failures.push(error)
+          }
         }
+      }
+      if (failures.length > 0) {
+        throw new AggregateError(failures, "fixture cleanup failed")
       }
     }
   },
