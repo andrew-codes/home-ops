@@ -118,3 +118,14 @@ linger_dir: /var/lib/systemd/linger
 infinitary_service: com.getinfinitary.infinitary.run.service
 infinitary_user_unit: "{{ admin_home }}/.config/systemd/user/{{ infinitary_service }}"
 infinitary_user_unit_link: "{{ admin_home }}/.config/systemd/user/default.target.wants/{{ infinitary_service }}"
+
+# The Home Assistant config share (tasks/home-assistant-config.yml). The address comes
+# from scripts/deploy.ts (truenas/ip). The login is in a root-only file written once
+# from 1Password and named by the fstab line. The mount is lazy (x-systemd.automount)
+# and never holds boot up (nofail, x-systemd.mount-timeout). No mfsymlinks: nothing
+# here relies on SMB symlink emulation.
+ha_config_share: home-assistant-config
+ha_config_mount: /mnt/home-assistant-config
+ha_config_credentials_file: /etc/firstmate-vm/home-assistant-config.smb
+ha_config_fstab_file: /etc/fstab
+ha_config_mount_options: _netdev,nofail,x-systemd.automount,x-systemd.mount-timeout=30

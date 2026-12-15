@@ -25,6 +25,8 @@ jest.mock("@ha/logger", () => ({
 const PASSWORD = "admin pa$$word"
 const API_PASSWORD = "root-api-password"
 const TAILSCALE_KEY = "tskey-auth-kTestNotReal-abcdef"
+const SMB_PASSWORD = "nas pa$$word,with=odd#chars"
+const SMB_USERNAME = "firstmate-nas"
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey operator"
 
 const values: Record<string, string> = {
@@ -34,6 +36,7 @@ const values: Record<string, string> = {
   "firstmate-vm/username": "dev",
   "firstmate-vm/password": PASSWORD,
   "firstmate-vm/public": `${KEY}\n`,
+  "truenas/ip": "192.0.2.50",
   "unifi/ip": "10.0.0.1",
   "proxmox/nameserver": "10.2.0.130",
   "proxmox/vm-template-id": "9000",
@@ -165,6 +168,8 @@ describe("provision", () => {
     await provision(api)
 
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/password")
+    expect(get).not.toHaveBeenCalledWith("firstmate-vm/truenas")
+    expect(get).not.toHaveBeenCalledWith("firstmate-vm/truenas-username")
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/tailscale-auth-key")
     const everything = JSON.stringify([
       (runPlaybook as jest.Mock).mock.calls,
@@ -280,6 +285,8 @@ describe("plan", () => {
     expect(terraform.applyPlan).not.toHaveBeenCalled()
     expect(runPlaybook).not.toHaveBeenCalled()
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/password")
+    expect(get).not.toHaveBeenCalledWith("firstmate-vm/truenas")
+    expect(get).not.toHaveBeenCalledWith("firstmate-vm/truenas-username")
   })
 })
 
@@ -343,6 +350,60 @@ describe("deploy", () => {
     expect((runPlaybook as jest.Mock).mock.calls[0][4]).toEqual({
       admin_password: PASSWORD,
     })
+  })
+
+  it("hands the TrueNAS login to the playbook only through the secret file", async () => {
+    await deploy(
+      configurationApi({
+        "firstmate-vm/truenas-username": SMB_USERNAME,
+        "firstmate-vm/truenas": SMB_PASSWORD,
+      }).api,
+    )
+
+    const [, , vars, privateKey, secretVars] = (runPlaybook as jest.Mock).mock
+      .calls[0]
+    expect(secretVars).toEqual({
+      admin_password: PASSWORD,
+      truenas_smb_username: SMB_USERNAME,
+      truenas_smb_password: SMB_PASSWORD,
+    })
+    expect(vars).toMatchObject({ truenas_ip: "192.0.2.50" })
+    expect(privateKey).toBeUndefined()
+    expect(JSON.stringify(vars)).not.toContain(SMB_PASSWORD)
+    expect(JSON.stringify(vars)).not.toContain(SMB_USERNAME)
+    expect(JSON.stringify((logger.info as jest.Mock).mock.calls)).not.toContain(
+      SMB_PASSWORD,
+    )
+  })
+
+  it("deploys without a TrueNAS login, for a guest that already holds its credentials file", async () => {
+    await deploy(configurationApi().api)
+
+    expect((runPlaybook as jest.Mock).mock.calls[0][4]).toEqual({
+      admin_password: PASSWORD,
+    })
+    expect(logger.warn).not.toHaveBeenCalled()
+  })
+
+  it("sends neither half of a TrueNAS login that is only half there, and says which, without a value", async () => {
+    await deploy(
+      configurationApi({ "firstmate-vm/truenas": SMB_PASSWORD }).api,
+    )
+
+    expect((runPlaybook as jest.Mock).mock.calls[0][4]).toEqual({
+      admin_password: PASSWORD,
+    })
+    expect(logger.warn).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify((logger.warn as jest.Mock).mock.calls)).not.toContain(
+      SMB_PASSWORD,
+    )
+  })
+
+  it("stops without the TrueNAS address, before it connects", async () => {
+    await expect(
+      deploy(configurationApi({ "truenas/ip": null }).api),
+    ).rejects.toThrow(/truenas\/ip/)
+    expect(runPlaybook).not.toHaveBeenCalled()
   })
 
   it("leaves the devtools gate to the vars file unless asked", async () => {
@@ -414,6 +475,8 @@ describe("verify", () => {
     expect(hosts).toEqual(["10.2.0.182"])
     expect(secretVars).toBeUndefined()
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/password")
+    expect(get).not.toHaveBeenCalledWith("firstmate-vm/truenas")
+    expect(get).not.toHaveBeenCalledWith("firstmate-vm/truenas-username")
   })
 })
 

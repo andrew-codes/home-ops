@@ -8,6 +8,7 @@ named FAIL until its profile is recorded, and that the play fails when any check
 from resources/firstmate-vm.
 """
 
+import getpass
 import json
 import os
 import pathlib
@@ -39,7 +40,7 @@ sys.exit(answer.get("rc", 0))
 COMMANDS = (
     "systemctl", "id", "passwd", "visudo", "sshd", "ss", "dpkg-query", "infinitary", "Xvfb", "nproc", "df", "tailscale",
     "run-parts", "dbus-launch", "dbus-send", "seahorse", "secret-tool", "kubectl-keyring-credential", "gcx",
-    "loginctl",
+    "loginctl", "findmnt", "systemd-escape",
 )
 HOOK_NAME = "19firstmate-private-session-bus"
 HOOK = APP / "src" / "deployment" / "files" / HOOK_NAME
@@ -63,6 +64,14 @@ XSESSION_ORDER = (
     "/etc/X11/Xsession.d/99x11-common_start\n"
 )
 
+MOUNT_UNIT = "mnt-home\\x2dassistant\\x2dconfig.automount"
+FSTAB_OPTIONS = (
+    "credentials={creds},uid=1000,gid=1000,vers=3.1.1,_netdev,nofail,x-systemd.automount,x-systemd.mount-timeout=30"
+)
+GIT_IDENTITY = {
+    "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.com",
+    "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com",
+}
 HEALTHY = {
     "systemctl is-active qemu-guest-agent": {"stdout": "active\n"},
     "systemctl is-active lightdm": {"stdout": "active\n"},
@@ -88,6 +97,12 @@ HEALTHY = {
     "systemctl --user is-active com.getinfinitary.infinitary.run.service": {"stdout": "active\n"},
     "loginctl list-sessions": {"stdout": "c1 1000 dev seat0 tty7\n2 1000 dev - -\n"},
     "loginctl show-session c1": {"stdout": "lightdm-autologin\n"},
+    "dpkg-query --show --showformat=${Status} cifs-utils": {"stdout": "install ok installed"},
+    "id -u dev": {"stdout": "1000\n"},
+    "id -g dev": {"stdout": "1000\n"},
+    "systemd-escape --path --suffix=automount": {"stdout": MOUNT_UNIT + "\n"},
+    "systemctl is-active " + MOUNT_UNIT: {"stdout": "active\n"},
+    "findmnt -n -o FSTYPE --mountpoint": {"stdout": "autofs\ncifs\n"},
 }
 AUTOLOGIN = """[Seat:*]
 autologin-user=dev
@@ -147,9 +162,32 @@ class VerifyTests(unittest.TestCase):
         self.unit.write_text("[Service]\n")
         self.unit_link = self.unit_dir / "default.target.wants" / "com.getinfinitary.infinitary.run.service"
         self.unit_link.symlink_to(self.unit)
+        self.mount = self.root / "mount"
+        (self.mount / "automations").mkdir(parents=True)
+        (self.mount / "configuration.yaml").write_text("homeassistant:\n")
+        self.git(["init", "--quiet", "--initial-branch=main"])
+        self.git(["add", "."])
+        self.git(["commit", "--quiet", "--message", "first"])
+        self.creds_dir = self.root / "etc-firstmate-vm"
+        self.creds_dir.mkdir(mode=0o700)
+        self.creds_dir.chmod(0o700)
+        self.creds = self.creds_dir / "home-assistant-config.smb"
+        self.creds.write_text("username=firstmate\npassword=not-a-real-password\n")
+        self.creds.chmod(0o600)
+        self.fstab = self.root / "fstab"
+        self.fstab.write_text(
+            "# <file system> <mount point> <type> <options> <dump> <pass>\n"
+            "UUID=abcd / ext4 defaults 0 1\n"
+            f"//192.0.2.10/home-assistant-config {self.mount} cifs "
+            + FSTAB_OPTIONS.format(creds=self.creds)
+            + " 0 0\n"
+        )
         self.linger = self.root / "linger"
         self.linger.mkdir()
         (self.linger / "dev").write_text("")
+
+    def git(self, args):
+        subprocess.run(["git", "-c", "commit.gpgsign=false", "-C", str(self.mount), *args], check=True, capture_output=True, env=dict(os.environ, **GIT_IDENTITY))
 
     def run_play(self, variables=None):
         extra = self.root / "vars.json"
@@ -176,6 +214,11 @@ class VerifyTests(unittest.TestCase):
                     "kubeconfig_file": str(self.kubeconfig),
                     "lightdm_autologin_file": str(self.autologin),
                     "linger_dir": str(self.linger),
+                    "ha_config_mount": str(self.mount),
+                    "ha_config_credentials_file": str(self.creds),
+                    "ha_config_fstab_file": str(self.fstab),
+                    "system_file_owner": getpass.getuser(),
+                    "system_file_group": getpass.getuser(),
                     "infinitary_user_unit": str(self.unit),
                     "infinitary_user_unit_link": str(self.unit_link),
                     **(variables or {}),
@@ -342,7 +385,7 @@ class VerifyTests(unittest.TestCase):
     # What the verify play's own shell snippets and ansible need besides the stand-ins.
     HOST_TOOLS = ("bash", "sh", "env", "python3", "tail", "tr", "awk", "grep", "cat", "sed", "head",
                   "mktemp", "rm", "mkdir", "chmod", "dirname", "basename", "sleep", "uname", "sort",
-                  "wc", "cut", "readlink", "ls", "true", "false", "test")
+                  "wc", "cut", "readlink", "ls", "true", "false", "test", "git")
 
     def remove_tool(self, name):
         """Make `name` unavailable even when the machine running the tests has a real copy:
@@ -544,6 +587,106 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("INFO - seat0 sessions", result.stdout)
         self.assertIn("c1 lightdm", result.stdout)
+
+    def tree(self):
+        return sorted(
+            (str(path.relative_to(self.mount)), path.read_bytes() if path.is_file() else None)
+            for path in self.mount.rglob("*")
+        )
+
+    def test_the_share_checks_all_pass_on_a_healthy_mount(self):
+        self.profile.write_text("personal\n")
+        result = self.run_play()
+        passed = [line for line in self.lines(result) if line.startswith("PASS")]
+        for fragment in (
+            "cifs-utils is installed",
+            "credentials file is owned by",
+            "has one cifs line for",
+            "automount for",
+            "mounts the share as cifs",
+            "/.git is present",
+            "git rev-parse HEAD works",
+            "create and remove a file inside the share's .git",
+        ):
+            self.assertTrue(any(fragment in line for line in passed), fragment)
+
+    def test_checking_the_share_writes_nothing_to_the_working_tree_and_leaves_no_probe(self):
+        self.profile.write_text("personal\n")
+        before = self.tree()
+        self.assertEqual(self.failing(self.run_play()), [])
+        self.assertEqual(self.tree(), before)
+
+    def test_reports_cifs_utils_missing(self):
+        self.answers["dpkg-query --show --showformat=${Status} cifs-utils"] = {"stdout": "", "rc": 1}
+        self.only_failure("cifs-utils is installed")
+
+    def test_reports_a_credentials_file_others_can_read(self):
+        self.creds.chmod(0o644)
+        self.only_failure("credentials file is owned by")
+
+    def test_reports_a_credentials_folder_others_can_enter(self):
+        self.creds_dir.chmod(0o755)
+        self.only_failure("credentials file is owned by")
+
+    def test_reports_a_missing_credentials_file(self):
+        self.creds.unlink()
+        self.only_failure("credentials file is owned by")
+
+    def test_reports_a_missing_fstab_line(self):
+        self.fstab.write_text("UUID=abcd / ext4 defaults 0 1\n")
+        self.only_failure("has one cifs line for")
+
+    def test_reports_a_commented_out_fstab_line(self):
+        *others, line = self.fstab.read_text().splitlines()
+        self.fstab.write_text("\n".join([*others, "#" + line]) + "\n")
+        self.only_failure("has one cifs line for")
+
+    def test_reports_an_fstab_line_without_nofail(self):
+        self.fstab.write_text(self.fstab.read_text().replace(",nofail", ""))
+        self.only_failure("has one cifs line for")
+
+    def test_reports_an_fstab_line_for_the_admin_ids_of_someone_else(self):
+        self.fstab.write_text(self.fstab.read_text().replace("uid=1000", "uid=0"))
+        self.only_failure("has one cifs line for")
+
+    def test_reports_an_fstab_line_for_another_share(self):
+        self.fstab.write_text(self.fstab.read_text().replace("home-assistant-config ", "k8s-data "))
+        self.only_failure("has one cifs line for")
+
+    def test_reports_two_fstab_lines_for_the_mount_point(self):
+        self.fstab.write_text(self.fstab.read_text() * 2)
+        self.only_failure("has one cifs line for")
+
+    def test_reports_an_inactive_automount(self):
+        self.answers["systemctl is-active " + MOUNT_UNIT] = {"stdout": "inactive\n", "rc": 3}
+        self.only_failure("automount for")
+
+    def test_reports_a_listing_that_does_not_mount_the_share_as_cifs(self):
+        self.answers["findmnt -n -o FSTYPE --mountpoint"] = {"stdout": "autofs\n"}
+        self.only_failure("mounts the share as cifs")
+
+    def test_reports_a_folder_that_cannot_be_listed(self):
+        self.mount.chmod(0)
+        self.addCleanup(self.mount.chmod, 0o755)
+        failing = self.failing(self.run_play({"devtools_enabled": True}))
+        self.assertTrue(any("mounts the share as cifs" in line for line in failing), failing)
+
+    def test_reports_a_share_without_git(self):
+        shutil.rmtree(self.mount / ".git")
+        failing = self.failing(self.run_play({"devtools_enabled": True}))
+        for fragment in ("/.git is present", "git rev-parse HEAD works", "inside the share's .git"):
+            self.assertTrue(any(fragment in line for line in failing), (fragment, failing))
+        self.assertFalse((self.mount / ".git").exists())
+
+    def test_reports_a_repository_git_cannot_read(self):
+        (self.mount / ".git" / "HEAD").write_text("garbage\n")
+        self.only_failure("git rev-parse HEAD works")
+
+    @unittest.skipIf(os.getuid() == 0, "root can write anywhere")
+    def test_reports_a_git_folder_the_admin_cannot_write_to(self):
+        (self.mount / ".git").chmod(0o555)
+        self.addCleanup((self.mount / ".git").chmod, 0o755)
+        self.only_failure("inside the share's .git")
 
     def test_does_not_need_the_admin_password(self):
         result = self.run_play()

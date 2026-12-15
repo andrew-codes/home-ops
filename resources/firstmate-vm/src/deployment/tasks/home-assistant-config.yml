@@ -1,0 +1,109 @@
+# The Home Assistant config share on TrueNAS (the live /config; a git working tree
+# the firstmate crew works on), mounted at ha_config_mount at every boot. One
+# /etc/fstab line makes systemd mount it on first use (x-systemd.automount), so a
+# NAS that is down at boot never holds the boot up, and the mount appears as soon as
+# the NAS answers.
+#
+# The login arrives in truenas_smb_username and truenas_smb_password from a private
+# file (scripts/deploy.ts). They are written once to a root-only credentials file the
+# fstab line names, so the password is never in /etc/fstab, on a command line or in a
+# log, and a later deploy without them keeps the file. A share that is already mounted
+# is never unmounted or remounted here: changed mount options apply at the next boot.
+- name: Install the SMB client
+  ansible.builtin.apt:
+    name: cifs-utils
+    state: present
+
+- name: Look for the credentials file
+  ansible.builtin.stat:
+    path: "{{ ha_config_credentials_file }}"
+  register: ha_config_credentials
+
+- name: Work out whether a login arrived
+  ansible.builtin.set_fact:
+    ha_config_login_arrived: >-
+      {{ (truenas_smb_username | default('') | length > 0) and
+         (truenas_smb_password | default('') | length > 0) }}
+  no_log: true
+
+- name: Require a login to write, or a credentials file to keep
+  ansible.builtin.assert:
+    that: ha_config_login_arrived | bool or ha_config_credentials.stat.exists
+    fail_msg: >-
+      The guest has no login for the Home Assistant config share yet. Set
+      firstmate-vm/truenas-username and firstmate-vm/truenas in 1Password
+      and run deploy again.
+    quiet: true
+
+- name: Require a one-line account name and password
+  ansible.builtin.assert:
+    that:
+      - '"\n" not in truenas_smb_username'
+      - '"\r" not in truenas_smb_username'
+      - '"\n" not in truenas_smb_password'
+      - '"\r" not in truenas_smb_password'
+    fail_msg: firstmate-vm/truenas-username or firstmate-vm/truenas has more than one line.
+    quiet: true
+  when: ha_config_login_arrived | bool
+  no_log: true
+
+- name: Make the credentials folder private
+  ansible.builtin.file:
+    path: "{{ ha_config_credentials_file | dirname }}"
+    state: directory
+    owner: "{{ system_file_owner }}"
+    group: "{{ system_file_group }}"
+    mode: "0700"
+
+- name: Write the credentials file where only root can read it
+  ansible.builtin.copy:
+    content: |
+      username={{ truenas_smb_username }}
+      password={{ truenas_smb_password }}
+    dest: "{{ ha_config_credentials_file }}"
+    owner: "{{ system_file_owner }}"
+    group: "{{ system_file_group }}"
+    mode: "0600"
+  when: ha_config_login_arrived | bool
+  no_log: true
+
+- name: Look up the admin's user and group ids
+  ansible.builtin.command: "id -{{ item }} {{ admin_username }}"
+  loop: [u, g]
+  register: admin_ids
+  changed_when: false
+  check_mode: false
+
+# No owner, group or mode here: on a mounted share those would change the share's own root.
+- name: Make sure the mount point exists
+  ansible.builtin.file:
+    path: "{{ ha_config_mount }}"
+    state: directory
+
+- name: Mount the share at boot (automount)
+  ansible.builtin.lineinfile:
+    path: "{{ ha_config_fstab_file }}"
+    regexp: '^\S+\s+{{ ha_config_mount | regex_escape }}\s'
+    line: >-
+      //{{ truenas_ip }}/{{ ha_config_share }} {{ ha_config_mount }} cifs
+      credentials={{ ha_config_credentials_file }},uid={{ admin_ids.results[0].stdout }},gid={{ admin_ids.results[1].stdout }},vers=3.1.1,{{ ha_config_mount_options }}
+      0 0
+  register: ha_config_fstab
+
+- name: Let systemd read the new fstab line
+  ansible.builtin.command: systemctl daemon-reload
+  when: ha_config_fstab.changed
+
+- name: Name the automount unit
+  ansible.builtin.command: systemd-escape --path --suffix=automount {{ ha_config_mount }}
+  register: ha_config_automount_unit
+  changed_when: false
+  check_mode: false
+
+# Starting an automount that is already active does nothing, and one over a mounted
+# share leaves the mount alone. The unit name holds backslashes (\x2d), which a command
+# string would lose, so it goes in as an argument list.
+- name: Start the automount
+  ansible.builtin.command:
+    argv: [systemctl, start, "{{ ha_config_automount_unit.stdout | trim }}"]
+  changed_when: false

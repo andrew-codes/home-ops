@@ -51,6 +51,8 @@ class DeployTaskTests(unittest.TestCase):
             "Set the admin password hash",
             "Install Tailscale",
             "Connect to the tailnet",
+            "Install the SMB client",
+            "Start the automount",
             "Install the desktop and xrdp",
             "Make xrdp listen on the loopback address only",
             "Enable LightDM and xrdp",
@@ -314,6 +316,30 @@ class ConsistencyTests(unittest.TestCase):
         text = (APP / "src" / "provision" / "provision.tf").read_text()
         self.assertNotIn("cipassword", text)
         self.assertNotRegex(text, r'variable "admin[A-Za-z]*Password"')
+
+    def test_the_nas_login_stays_out_of_terraform_the_snippet_and_the_settings(self):
+        # Intent (HOO-21, vm-mount): the Home Assistant share's login goes only through
+        # deploy's secret file.
+        for path in (
+            APP / "src" / "provision" / "provision.tf",
+            APP / "src" / "provision" / "provision.yml",
+            APP / "src" / "provision" / "templates" / "cloud-init-user.yaml.j2",
+            APP / "scripts" / "settings.ts",
+            APP / "scripts" / "provision.ts",
+        ):
+            text = path.read_text().lower()
+            for word in ("truenas", "smb", "cifs"):
+                self.assertNotIn(word, text, f"{word} in {path.name}")
+
+    def test_every_task_that_touches_the_nas_login_hides_its_output(self):
+        text = (APP / "src" / "deployment" / "tasks" / "home-assistant-config.yml").read_text()
+        text = "\n".join(line for line in text.splitlines() if not line.startswith("#"))
+        blocks = [b for b in re.split(r"\n(?=- name:)", text) if "truenas_smb_" in b]
+        self.assertGreaterEqual(len(blocks), 3)
+        for block in blocks:
+            self.assertIn("no_log: true", block, block.splitlines()[0])
+        for block in re.split(r"\n(?=- name:)", text):
+            self.assertNotIn("echo", block)
 
     def test_terraform_keeps_the_vm_from_being_destroyed(self):
         text = (APP / "src" / "provision" / "provision.tf").read_text()

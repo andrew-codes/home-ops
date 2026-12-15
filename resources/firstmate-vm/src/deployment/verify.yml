@@ -23,6 +23,8 @@
     sesman_ini_file: /etc/xrdp/sesman.ini
     xrdp_keymap_dir: /etc/xrdp
     pam_keyring_module: /usr/lib/x86_64-linux-gnu/security/pam_gnome_keyring.so
+    # The mount and its settings come from vars/main.yml; the tests point them at stand-ins.
+    ha_config_probe: "{{ ha_config_mount }}/.git/firstmate-verify-probe"
 
   tasks:
     - name: Require the admin account and its key
@@ -265,6 +267,96 @@
       failed_when: false
       check_mode: false
 
+    # The Home Assistant config share (tasks/home-assistant-config.yml). Everything that
+    # touches the share runs as the admin, the account that works on it. The only write
+    # is one probe file inside .git, removed again; the working tree is never written to.
+    - name: Check cifs-utils is installed
+      ansible.builtin.command: dpkg-query --show --showformat='${Status}' cifs-utils
+      register: cifs_utils
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Look at the Home Assistant share's credentials file and folder
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ ha_config_credentials_file }}"
+        - "{{ ha_config_credentials_file | dirname }}"
+      register: ha_config_credential_stats
+      check_mode: false
+
+    - name: Read fstab
+      ansible.builtin.slurp:
+        src: "{{ ha_config_fstab_file }}"
+      register: fstab
+      failed_when: false
+      check_mode: false
+
+    - name: Look up the admin's user and group ids
+      ansible.builtin.command: "id -{{ item }} {{ admin_username }}"
+      loop: [u, g]
+      register: admin_ids
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Name the Home Assistant share's automount unit
+      ansible.builtin.command: systemd-escape --path --suffix=automount {{ ha_config_mount }}
+      register: ha_config_automount_unit
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Ask whether the automount is active
+      ansible.builtin.command:
+        argv: [systemctl, is-active, "{{ ha_config_automount_unit.stdout | trim }}"]
+      register: ha_config_automount
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # Listing the folder is what makes the automount mount the share.
+    - name: List the share and read the file systems mounted on it
+      ansible.builtin.shell: |
+        ls -A {{ ha_config_mount | quote }} >/dev/null && findmnt -n -o FSTYPE --mountpoint {{ ha_config_mount | quote }}
+      args:
+        executable: /bin/bash
+      register: ha_config_listing
+      become: false
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Look for the repository's .git
+      ansible.builtin.stat:
+        path: "{{ ha_config_mount }}/.git"
+      register: ha_config_git
+      become: false
+      failed_when: false
+      check_mode: false
+
+    - name: Ask git for the checked-out commit
+      ansible.builtin.command: git -C {{ ha_config_mount }} rev-parse HEAD
+      register: ha_config_head
+      become: false
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # One file, only under .git (git writes there itself), and nothing is left behind.
+    - name: Create and remove one probe file inside .git
+      ansible.builtin.shell: |
+        : > {{ ha_config_probe | quote }} && rm {{ ha_config_probe | quote }}
+      args:
+        executable: /bin/bash
+      register: ha_config_probe_result
+      become: false
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: ha_config_git.stat.exists | default(false)
+
     - name: Read the admin user's kubeconfig
       ansible.builtin.slurp:
         src: "{{ kubeconfig_file }}"
@@ -319,6 +411,25 @@
     - name: Read the resolved automatic login settings of the seat section
       ansible.builtin.set_fact:
         lightdm_seat: "{{ lightdm_seat_settings if lightdm_seat_settings is mapping else lightdm_seat_settings | from_json }}"
+
+    - name: Work out whether fstab mounts the Home Assistant share as expected
+      ansible.builtin.set_fact:
+        ha_config_fstab_lines: >-
+          {{ (fstab.content | default('') | b64decode).splitlines() | map('trim')
+             | reject('match', '^#') | select('match', '^\S+\s+' ~ (ha_config_mount | regex_escape) ~ '\s') | list }}
+        ha_config_wanted_options: >-
+          {{ ['credentials=' ~ ha_config_credentials_file,
+              'uid=' ~ (admin_ids.results[0].stdout | default('')),
+              'gid=' ~ (admin_ids.results[1].stdout | default('')),
+              'vers=3.1.1'] + ha_config_mount_options | split(',') }}
+
+    - name: Read the fstab line's fields
+      ansible.builtin.set_fact:
+        ha_config_fstab_ok: >-
+          {{ ha_config_fstab_lines | length == 1 and
+             (ha_config_fstab_lines[0] | split(' '))[0] is match('^//\S+/' ~ (ha_config_share | regex_escape) ~ '$') and
+             (ha_config_fstab_lines[0] | split(' '))[2] == 'cifs' and
+             ((ha_config_fstab_lines[0] | split(' '))[3] | split(',')) is superset(ha_config_wanted_options) }}
 
     - name: Collect the results
       ansible.builtin.set_fact:
@@ -396,6 +507,28 @@
                  ('xrdp.override_keyboard_subtype=' ~ xrdp_keyboard_subtype) in xrdp_ini_lines and
                  ('xrdp.override_keylayout=' ~ xrdp_keyboard_layout) in xrdp_ini_lines and
                  xrdp_keymap_stat.stat.exists }}
+          - name: cifs-utils is installed (the SMB client for the Home Assistant config share)
+            ok: "{{ (cifs_utils.stdout | default('')) == 'install ok installed' }}"
+          - name: "the Home Assistant share's credentials file is owned by {{ system_file_owner }} and mode 0600, in a 0700 folder"
+            ok: >-
+              {{ ha_config_credential_stats.results[0].stat.exists and ha_config_credential_stats.results[0].stat.isreg
+                 and ha_config_credential_stats.results[0].stat.pw_name == system_file_owner
+                 and ha_config_credential_stats.results[0].stat.mode == '0600'
+                 and ha_config_credential_stats.results[1].stat.exists
+                 and ha_config_credential_stats.results[1].stat.pw_name == system_file_owner
+                 and ha_config_credential_stats.results[1].stat.mode == '0700' }}
+          - name: "/etc/fstab has one cifs line for {{ ha_config_mount }} (this credentials file, the admin's ids, SMB 3.1.1, automount, nofail)"
+            ok: "{{ ha_config_fstab_ok }}"
+          - name: "the automount for {{ ha_config_mount }} is active"
+            ok: "{{ (ha_config_automount.stdout | default('') | trim) == 'active' }}"
+          - name: "listing {{ ha_config_mount }} as {{ admin_username }} mounts the share as cifs"
+            ok: "{{ ha_config_listing.rc | default(1) == 0 and 'cifs' in (ha_config_listing.stdout_lines | default([])) }}"
+          - name: "{{ ha_config_mount }}/.git is present"
+            ok: "{{ ha_config_git.stat.exists | default(false) }}"
+          - name: "git rev-parse HEAD works in the Home Assistant share as {{ admin_username }}"
+            ok: "{{ ha_config_head.rc | default(1) == 0 and (ha_config_head.stdout | default('') | trim) is match('^[0-9a-f]{40}$') }}"
+          - name: "{{ admin_username }} can create and remove a file inside the share's .git"
+            ok: "{{ ha_config_probe_result.rc | default(1) == 0 }}"
           - name: Seahorse (Passwords and Keys) is installed to manage the login keyring
             ok: "{{ (machine_facts.seahorse | default('no')) == 'yes' }}"
           - name: "Infinitary {{ infinitary_version }} or newer is installed and answers --version"
