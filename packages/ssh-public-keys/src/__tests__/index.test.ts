@@ -356,7 +356,7 @@ describe("withSshPublicKeyIdentities", () => {
       expect(inside).toMatchObject({
         sftp: "",
         transport: "ssh",
-        privateKey: "",
+        privateKey: "/dev/null",
       })
       expect(process.env.ANSIBLE_SSH_ARGS).toBe("-o IdentitiesOnly=no")
       expect(process.env.ANSIBLE_SFTP_EXTRA_ARGS).toBeUndefined()

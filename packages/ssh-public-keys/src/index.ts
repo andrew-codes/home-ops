@@ -431,7 +431,8 @@ const deployAnsibleSettings = (sshCommand: string): Record<string, string> => ({
   ANSIBLE_SSH_EXTRA_ARGS: "",
   ANSIBLE_SFTP_EXTRA_ARGS: "",
   ANSIBLE_SCP_EXTRA_ARGS: "",
-  ANSIBLE_PRIVATE_KEY_FILE: "",
+  // Ansible turns an empty value into the working directory, so name a path no key is in.
+  ANSIBLE_PRIVATE_KEY_FILE: "/dev/null",
 })
 
 type Isolation = { destination: string; sshCommand?: string }
