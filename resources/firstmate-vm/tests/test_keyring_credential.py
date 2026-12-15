@@ -111,8 +111,7 @@ class KeyringCredentialTests(unittest.TestCase):
         self.assertLess(seconds, FAST_SECONDS, self.raw)
         self.assertEqual(stdout, "", self.raw)
         self.assertIn("locked", stderr, self.raw)
-        self.assertIn("Infinitary Settings > Secrets", stderr, self.raw)
-        self.assertIn("Seahorse over RDP", stderr, self.raw)
+        self.assertIn("Default keyring in Passwords and Keys over RDP", stderr, self.raw)
 
     def test_a_missing_item_fails_and_points_to_the_walk_through(self):
         status, seconds, stdout, stderr = self.run_scenario("missing")
@@ -132,7 +131,7 @@ class KeyringCredentialTests(unittest.TestCase):
         status, seconds, stdout, stderr = self.run_scenario("locked", "kubectl")
         self.assertNotEqual(status, 0, self.raw)
         self.assertLess(seconds, FAST_SECONDS, self.raw)
-        self.assertIn("Infinitary Settings > Secrets", stderr, self.raw)
+        self.assertIn("Default keyring in Passwords and Keys over RDP", stderr, self.raw)
 
 
 if __name__ == "__main__":
