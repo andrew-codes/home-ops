@@ -1,0 +1,11 @@
+# Shared by the node prep playbook (playbooks/prepare.yml) and the standalone
+# playbooks/kernel-limits.yml. It takes effect at once, survives a restart and
+# restarts nothing. Needs the vars in vars/kernel-limits.yml.
+- name: Raise the inotify instance limit
+  ansible.posix.sysctl:
+    name: fs.inotify.max_user_instances
+    value: "{{ inotify_max_user_instances }}"
+    state: present
+    sysctl_set: true
+    reload: true
+    sysctl_file: "{{ inotify_sysctl_file | default('/etc/sysctl.d/90-inotify.conf') }}"

@@ -6,6 +6,8 @@ import deploy from "../deploy"
 import deployUpgrade from "../deploy-upgrade"
 import iscsi from "../iscsi"
 import iscsiVerify from "../iscsi-verify"
+import kernelLimits from "../kernel-limits"
+import kernelLimitsVerify from "../kernel-limits-verify"
 import provision from "../provision"
 import reset from "../reset"
 
@@ -67,6 +69,8 @@ describe("k8s scripts read configuration values as strings", () => {
     ["deploy", deploy],
     ["iscsi", iscsi],
     ["iscsi-verify", iscsiVerify],
+    ["kernel-limits", kernelLimits],
+    ["kernel-limits-verify", kernelLimitsVerify],
   ])("%s runs its playbook against the k8s/ip host", async (_name, script) => {
     await (script as any)(createApi(), {}, {})
 
@@ -122,6 +126,8 @@ describe("k8s scripts fail fast on a missing configuration value", () => {
     ["iscsi", iscsi, "k8s/ip"],
     ["iscsi-verify", iscsiVerify, "k8s/ip"],
     ["iscsi-verify", iscsiVerify, "truenas/ip"],
+    ["kernel-limits", kernelLimits, "k8s/ip"],
+    ["kernel-limits-verify", kernelLimitsVerify, "k8s/ip"],
     ["provision", provision, "proxmox/nameserver"],
     ["provision", provision, "proxmox/vm-template-id"],
     ["provision", provision, "dev/ssh-key/public"],

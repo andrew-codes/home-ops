@@ -56,6 +56,18 @@ once, logs nothing out and leaves the VM's own disks alone. The reasoning and th
   (`iscsi.initiators` in `infrastructure/base/truenas-csi/helm-release.yaml`), so the two must stay equal; a unit test
   checks it. A rebuilt VM gets the same name back.
 
+## Kernel limits
+
+The node allows each user 8192 inotify instances (`fs.inotify.max_user_instances`, see `vars/kernel-limits.yml`), where the
+kernel default is 128. The container runtime takes one as root for every container, so the default runs out as pods are
+added, and an app then fails to restart with `EMFILE: too many open files, watch`. `src/deployment/tasks/kernel-limits.yml`
+writes `/etc/sysctl.d/90-inotify.conf` and applies it at once, with no restart. `prepare.yml` (fresh deploy and worker
+nodes) and `playbooks/kernel-limits.yml` share it.
+
+- `nx run resource-k8s:kernel-limits` applies it to the running node. Idempotent.
+- `nx run resource-k8s:kernel-limits/verify` changes nothing and prints PASS or FAIL for the live value and the file, and
+  how many instances root holds. It exits non-zero when either fails.
+
 ## Storage network
 
 The node reaches the NAS for iSCSI over its own network: VLAN 20, `192.168.20.0/29`, the NAS at `.1` and this node at `.2`, no gateway and no DHCP. Until now both sat on one flat network, so a UniFi firewall rule could not filter iSCSI. The pieces are in [apps/unifi](../../apps/unifi/README.md) (the VLAN and the switch ports), [apps/pve](../../apps/pve/README.md#12-storage-bridge) (the bridge `vmbr1` over pve-next's spare port), [apps/truenas](../../apps/truenas/README.md#storage-network) (the NAS address and portal) and here (the node's second NIC and address). The order, the cutover of the CSI driver and the rollback are in [`infrastructure/base/truenas-csi`](../../infrastructure/base/truenas-csi/README.md).
