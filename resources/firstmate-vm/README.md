@@ -494,7 +494,8 @@ GIT_CONFIG_GLOBAL=/dev/null node .yarn/releases/yarn-*.cjs run test/all
 
 It calls the Yarn release the repository carries, because plain `yarn` does not work on the VM: Volta has no
 Yarn set up. `GIT_CONFIG_GLOBAL=/dev/null` leaves out your global git settings, because the Pi-hole tests fail
-when those sign tags.
+when those sign tags. On Linux `install` swaps the macOS packages in the checked-in `.yarn/cache` for Linux ones;
+do not commit that.
 
 ## Cluster access and Grafana
 
