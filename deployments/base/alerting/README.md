@@ -214,7 +214,7 @@ The gaming PC (`apps/gaming-pc`, see its [README](../../../apps/gaming-pc/README
 
 ## Pi-hole
 
-The two Pi-holes (`apps/pihole`, see its [README](../../../apps/pihole/README.md#observability)) are watched by three vmagent jobs, all labelled `pihole` (`pihole-1`, `pihole-2`): `pihole-dns` (a DNS query for `example.com` sent from the cluster through the blackbox exporter), `pihole-host` (node_exporter on each host) and `pihole-exporter` (the Pi-hole v6 API). The `Pi-hole` dashboard in Grafana shows them next to the FTL log. The rules are the `pihole` VMRule in `deployments/production/alerting/pihole-vmrules.yaml`.
+The two Pi-holes (`apps/pihole`, see its [README](../../../apps/pihole/README.md#observability)) are watched by three vmagent jobs, all labelled `pihole` (`pihole-1`, `pihole-2`): `pihole-dns` (a DNS query for `example.com` sent from the cluster through the blackbox exporter), `pihole-host` (node_exporter on each host: memory, disk and `up`) and `pihole-exporter` (the Pi-hole v6 API). The `Pi-hole` dashboard in Grafana shows them next to the FTL log. The rules are the `pihole` VMRule in `deployments/production/alerting/pihole-vmrules.yaml`.
 
 | Rule                    | Severity | Fires when                                                                                                 |
 | ----------------------- | -------- | ---------------------------------------------------------------------------------------------------------- |
@@ -222,12 +222,13 @@ The two Pi-holes (`apps/pihole`, see its [README](../../../apps/pihole/README.md
 | `PiholeHostDown`        | critical | a Pi-hole host's metrics have not been scraped for 3 minutes                                               |
 | `PiholeDnsSlow`         | warning  | a Pi-hole still answers, but takes more than 0.5 seconds for 10 minutes (cached answers take milliseconds) |
 | `PiholeQueryRateHigh`   | warning  | a Pi-hole averaged more than 30 queries per second over the last 10 minute slots, for 15 minutes           |
-| `PiholeHighLoad`        | warning  | the five minute load is above 1.5 per core for 10 minutes                                                  |
+| `PiholeHighLoad`        | warning  | a Pi-hole's own container averages more than 1 CPU core over 5 minutes, for 10 minutes                     |
 | `PiholeMemoryLow`       | warning  | under 10% of the host's memory is available for 10 minutes                                                 |
 
 - **"Is it answering" is the probe, not `up`.** A Pi-hole whose FTL has stopped still has a host that answers node_exporter, so `PiholeDnsNotAnswering` and `PiholeHostDown` are separate. The exporter keeps its last values when the API stops answering, so no rule reads its series to decide a Pi-hole is down.
+- **`PiholeHighLoad` reads the container's own CPU, never node_exporter's.** Inside these containers node_exporter reports the host's load, CPU time and pressure (`node_load*`, `node_cpu_*`, `node_pressure_*`), so a busy neighbour on the same hypervisor made the old load rule fire for a Pi-hole that used about 0.01 cores. The rule reads the hypervisor's view instead: Pi-hole 1 from Proxmox (`system_cpu` times `system_cpus` for `host="pihole1"`) and Pi-hole 2 from TrueNAS (the container's `cpu.user` plus `cpu.system` cgroup series, in percent, matched by a pattern on the series name because the container id is in it). Never use Proxmox's `host="pihole2"`: it is a stopped container that always reads 0. Do not wrap the TrueNAS series in a subquery: that reads about five times too low. The `pihole` label is added in the rule, because neither series has it. The same two readings feed the CPU panels on the `Pi-hole` dashboard, which also shows the time each container spends waiting for CPU. There is no load-average rule for a Pi-hole: slow answers are `PiholeDnsSlow`.
 - **`TargetDown` still covers the exporter and the blackbox exporter** (jobs `pihole-exporter` and `pihole-dns`: a down target there means the monitoring broke, not a Pi-hole). It skips `pihole-host`, which `PiholeHostDown` covers with the Pi-hole's name and a critical severity.
-- **Before the secrets exist there are no targets**, so no alert fires: the probe job drops a target with no address instead of probing `:53`.
+- **Before the secrets exist there are no targets**, so the target-based alerts do not fire (`PiholeHighLoad` reads the hypervisor's series and does not need them): the probe job drops a target with no address instead of probing `:53`.
 - **Unit tests.** `apps/pihole/tests/pihole-rules.test.yaml` runs the rules through `vmalert-tool` (`apps/pihole/scripts/test-rules.sh`, or `yarn nx test pihole`; needs Docker).
 
 ## Tailscale exit node
