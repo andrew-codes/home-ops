@@ -377,9 +377,7 @@
             ok: "{{ linger_stat.stat.exists }}"
           - name: "Infinitary's user service {{ infinitary_service }} is enabled (a working link) and active"
             ok: >-
-              {{ infinitary_boot_files.results[0].stat.exists and
-                 infinitary_boot_files.results[1].stat.islnk | default(false) and
-                 infinitary_boot_files.results[2].stat.exists and
+              {{ infinitary_boot_files.results[1].stat.islnk | default(false) and
                  infinitary_boot_files.results[2].stat.inode | default(0) == infinitary_boot_files.results[0].stat.inode | default(-1) and
                  (infinitary_service_checks.results[0].stdout | default('') | trim) == 'enabled' and
                  (infinitary_service_checks.results[1].stdout | default('') | trim) == 'active' }}

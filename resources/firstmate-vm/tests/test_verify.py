@@ -497,9 +497,9 @@ class VerifyTests(unittest.TestCase):
         failing = self.failing(self.run_play())
         self.assertTrue(any("user service" in line for line in failing), failing)
 
-    def test_reports_an_enabling_entry_that_is_a_plain_file(self):
+    def test_reports_an_enabling_entry_that_is_a_hard_link_not_a_symlink(self):
         self.unit_link.unlink()
-        self.unit_link.write_text("[Service]\n")
+        os.link(self.unit, self.unit_link)
         failing = self.failing(self.run_play())
         self.assertTrue(any("user service" in line for line in failing), failing)
 

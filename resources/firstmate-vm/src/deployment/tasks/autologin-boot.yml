@@ -50,7 +50,5 @@
     cmd: infinitary start-at-boot
   become: false
   when: >-
-    not (infinitary_boot_files.results[0].stat.exists and
-         infinitary_boot_files.results[1].stat.islnk | default(false) and
-         infinitary_boot_files.results[2].stat.exists and
+    not (infinitary_boot_files.results[1].stat.islnk | default(false) and
          infinitary_boot_files.results[2].stat.inode | default(0) == infinitary_boot_files.results[0].stat.inode | default(-1))
