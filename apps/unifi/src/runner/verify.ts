@@ -144,7 +144,7 @@ const verifyRunner = (
     )
     checks.push({
       name: `${label}: the port exists on an adopted switch`,
-      ok: config !== undefined && port !== undefined,
+      ok: config?.adopted === true && port !== undefined,
     })
     if (!config || !port) {
       continue

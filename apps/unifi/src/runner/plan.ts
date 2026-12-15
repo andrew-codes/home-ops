@@ -644,7 +644,7 @@ const buildPlan = (
     )
     portChecks.push({
       name: `${label}: the switch is adopted`,
-      ok: config !== undefined,
+      ok: config?.adopted === true,
     })
     const portState = state?.port_table?.find(
       (entry) => entry.port_idx === target.port,

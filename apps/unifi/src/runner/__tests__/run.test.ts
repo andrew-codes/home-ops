@@ -132,6 +132,9 @@ const fakeController = (
     const overrides = (state.device.port_overrides ?? []) as Row[]
     return {
       ...base,
+      _id: state.device._id,
+      adopted: state.device.adopted,
+      port_overrides: state.device.port_overrides,
       port_table: (base.port_table ?? []).map((port) => ({
         ...port,
         is_uplink: options.uplink === true,
@@ -195,8 +198,6 @@ const fakeController = (
           return { data: state.networks }
         case `${LEGACY}/rest/portconf`:
           return { data: state.profiles }
-        case `${LEGACY}/rest/device`:
-          return { data: [state.device] }
         case `${LEGACY}/stat/device`:
           return { data: [deviceState()] }
         case `${LEGACY}/stat/sta`:
@@ -323,6 +324,16 @@ const runnerProfile = (controller: Controller): Row | undefined =>
   controller.state.profiles.find((p) => p.name === "Runner access")
 
 describe("plan", () => {
+  test("fails for a switch the controller lists but has not adopted", async () => {
+    const controller = fakeController()
+    controller.state.device = { ...controller.state.device, adopted: false }
+
+    const { text } = await go(controller, "plan", {})
+
+    expect(text).toContain("FAIL")
+    expect(text).toContain("the switch is adopted")
+  })
+
   test("reads only and says what it would create", async () => {
     const controller = fakeController()
 
