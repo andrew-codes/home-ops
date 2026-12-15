@@ -63,7 +63,13 @@ const classify = (output: string, code: number | null): Outcome => {
  */
 const classifyDns = (output: string, code: number | null): Outcome => {
   const text = output.toLowerCase()
-  if (output.split("\n").some((line) => IPV4.test(line.trim()))) {
+  // Any line that is not a dig comment is an answer, even when a timeout
+  // follows it.
+  if (
+    output
+      .split("\n")
+      .some((line) => line.trim() !== "" && !line.trim().startsWith(";"))
+  ) {
     return "answered"
   }
   if (

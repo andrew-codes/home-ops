@@ -584,9 +584,21 @@ const conflictingAllows = (
         policy.destination?.zone_id === zoneId),
   )
 
-const ancestry = (policy: FirewallPolicy, zone: FirewallZone): boolean =>
-  policy.source?.zone_id === zone._id ||
-  policy.destination?.zone_id === zone._id
+/**
+ * Policies under our name prefix that are not exactly ours: ownership is
+ * judged by name and zone ends together, and a duplicated name is ambiguous.
+ * With no runner zone yet, none can be ours.
+ */
+const foreignPolicies = (
+  policies: FirewallPolicy[],
+  zone: FirewallZone | undefined,
+  zones: FirewallZone[],
+): FirewallPolicy[] =>
+  policies.filter(
+    (policy) =>
+      policy.name.startsWith(RUNNER.policyPrefix) &&
+      (!zone || !isOurPolicy(policy, zone, zones)),
+  )
 
 const buildPlan = (
   observed: RunnerObserved,
@@ -602,7 +614,7 @@ const buildPlan = (
   })
   const shape = shapeEvidence(observed)
   checks.push({
-    name: `the controller already holds objects with every field apply writes${shape.missing.length ? ` (not seen: ${shape.missing.join(", ")})` : ""}`,
+    name: `the controller holds objects showing the fields apply writes, bar those only confirmed after writing${shape.missing.length ? ` (not seen: ${shape.missing.join(", ")})` : ""}`,
     ok: shape.missing.length === 0,
   })
 
@@ -722,10 +734,7 @@ const buildPlan = (
       ),
       sources: options.sources,
     })
-    const known = new Set(wanted.map((policy) => policy.name))
-    const stray = prefixed.filter(
-      (policy) => !known.has(policy.name) || !zone || !ancestry(policy, zone),
-    )
+    const stray = foreignPolicies(prefixed, zone, observed.zones)
     const duplicated = duplicateNames(prefixed)
     checks.push({
       name: `every policy named "${RUNNER.policyPrefix}..." is one of ours, tied to the runner zone and listed once${stray.length ? ` (found ${stray.map((p) => p.name).join(", ")})` : ""}${duplicated.length ? ` (twice: ${duplicated.join(", ")})` : ""}`,
@@ -851,6 +860,7 @@ export {
   diffPolicies,
   duplicateNames,
   failed,
+  foreignPolicies,
   isOurPolicy,
   isOurNetwork,
   managedProfileFields,

@@ -37,6 +37,7 @@ import {
   diffPolicies,
   duplicateNames,
   failed,
+  foreignPolicies,
   isOurNetwork,
   isOurPolicy,
   managedProfileFields,
@@ -194,21 +195,33 @@ const ensurePolicies = async (
   const ours = (await listFirewallPolicies(session)).filter((policy) =>
     policy.name.startsWith(RUNNER.policyPrefix),
   )
-  const problem = orderProblem(ours, wanted)
+  // Ownership comes before any write: a policy under our prefix that is not
+  // exactly ours would otherwise be updated in place by name.
+  const unowned = [
+    ...foreignPolicies(ours, runners, zones).map((policy) => policy.name),
+    ...duplicateNames(ours),
+  ]
+  const problem =
+    unowned.length > 0
+      ? `a policy named ${unowned.map((name) => `"${name}"`).join(", ")} is not exactly one this made, or is listed twice`
+      : orderProblem(ours, wanted)
   if (problem) {
     throw new StopError(
-      `REFUSED: ${problem}. Nothing was written. Take the policies out with UNIFI_RUNNER=remove and apply again.`,
+      `REFUSED: ${problem}. Nothing was written. Fix or remove it in the UniFi console, or take the policies out with UNIFI_RUNNER=remove, and apply again.`,
     )
   }
 
-  // A rule from an earlier run that is on and no longer exactly as wanted is
-  // switched off first, so no other change runs beside an allow that is not
-  // confirmed. If that cannot be shown, nothing else is changed.
+  // Any change is made beside an HTTPS allow that is not enabled: an allow
+  // left on while a deny is rewritten or recreated would be live next to a
+  // deny that is not confirmed. If it cannot be shown off, nothing changes.
   const before = web ? find(ours, web.name) : undefined
-  if (web && before && before.enabled !== false && !samePolicy(before, web)) {
-    if ((await containWeb(session, web.name)) === "unknown") {
-      throw new StopError(UNCONTAINED)
-    }
+  if (
+    before &&
+    before.enabled !== false &&
+    diffPolicies(ours, wanted).length > 0 &&
+    (await containWeb(session, before.name)) === "unknown"
+  ) {
+    throw new StopError(UNCONTAINED)
   }
 
   let rejected = false
@@ -440,10 +453,25 @@ const applyPortSteps = async (
         `Port profile "${RUNNER.profileName}" or switch ${step.deviceId} is missing; run the network phase first.`,
       )
     }
+    // The controller replaces the whole list, so it is written from the
+    // switch's answer right before the write, and only if that is still what
+    // the decision was made on.
+    const latest = (await listDeviceConfigs(session)).find(
+      (entry) => entry._id === device._id,
+    )
+    if (
+      !latest ||
+      JSON.stringify(latest.port_overrides ?? []) !==
+        JSON.stringify(device.port_overrides ?? [])
+    ) {
+      throw new StopError(
+        `REFUSED: the port settings of ${device.name ?? device.mac} changed while this ran. Nothing was written. Run it again.`,
+      )
+    }
     await setPortOverrides(
       session,
       device._id,
-      assignProfile(device.port_overrides ?? [], target.port, profile._id),
+      assignProfile(latest.port_overrides ?? [], target.port, profile._id),
     )
     lines.push(`done: ${step.summary}`)
   }
@@ -501,11 +529,20 @@ const removeRunner = async (
   if (zone && !zoneOurs) {
     lines.push(`KEPT: zone "${RUNNER.zoneName}" is not the one this made`)
   }
-  const duplicated = duplicateNames(observed.policies)
-  if (zoneOurs && duplicated.length > 0) {
-    throw new StopError(
-      `REFUSED: more than one policy is named ${duplicated.map((name) => `"${name}"`).join(", ")}, so which are ours is unclear. Nothing was changed. Remove the extra ones in the UniFi console and run this again.`,
+  // Ownership is settled before anything is released or deleted.
+  if (zone && zoneOurs) {
+    const prefixed = observed.policies.filter((policy) =>
+      policy.name.startsWith(RUNNER.policyPrefix),
     )
+    const unowned = [
+      ...foreignPolicies(prefixed, zone, observed.zones).map((p) => p.name),
+      ...duplicateNames(prefixed),
+    ]
+    if (unowned.length > 0) {
+      throw new StopError(
+        `REFUSED: ${unowned.map((name) => `"${name}"`).join(", ")} is not exactly one this made, or is listed twice, so which policies are ours is unclear. Nothing was changed. Fix or remove it in the UniFi console and run this again.`,
+      )
+    }
   }
 
   if (profile && profileOurs) {
@@ -606,26 +643,11 @@ const removeRunner = async (
     const policies = (await listFirewallPolicies(session)).filter(
       (entry) =>
         entry.name.startsWith(RUNNER.policyPrefix) &&
-        (entry.source?.zone_id === zone._id ||
-          entry.destination?.zone_id === zone._id),
+        isOurPolicy(entry, zone, observed.zones),
     )
-    let foreign = 0
     for (const policy of policies) {
-      if (!isOurPolicy(policy, zone, observed.zones)) {
-        foreign++
-        lines.push(
-          `KEPT: policy "${policy.name}" is not one this made, so it was not deleted`,
-        )
-        continue
-      }
       await deleteFirewallPolicy(session, policy._id)
       lines.push(`done: deleted policy "${policy.name}"`)
-    }
-    if (foreign > 0) {
-      lines.push(
-        `KEPT: zone "${RUNNER.zoneName}", the network and the port profile, because a policy that is not ours still refers to the zone`,
-      )
-      return lines
     }
   }
   if (profile && profileOurs) {

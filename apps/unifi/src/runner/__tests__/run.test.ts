@@ -398,7 +398,7 @@ describe("plan", () => {
 
     expect(ok).toBe(false)
     expect(text).toContain(
-      "FAIL - the controller already holds objects with every field apply writes (not seen:",
+      "FAIL - the controller holds objects showing the fields apply writes, bar those only confirmed after writing (not seen:",
     )
     expect(text).toContain("policy.destination.zone_id")
   })
@@ -610,6 +610,7 @@ describe("apply", () => {
     const controller = fakeController()
     await go(controller, "apply", APPLY)
     const dns = byName(controller, "dns to the gateway")
+    const web = byName(controller, "https to GitHub and package sources")
     const index = dns.index
     drift(dns)
     controller.state.writes.length = 0
@@ -617,9 +618,15 @@ describe("apply", () => {
     const { ok } = await go(controller, "apply", APPLY)
 
     expect(ok).toBe(true)
-    expect(controller.state.writes).toEqual([
-      `PUT ${V2}/firewall-policies/${dns._id}`,
-    ])
+    // Only the drifted policy and the HTTPS rule are written, and the HTTPS
+    // rule goes off first, so the allow is never on beside a deny in repair.
+    const put = (p: Row) => `PUT ${V2}/firewall-policies/${p._id}`
+    expect(controller.state.writes[0]).toBe(put(web))
+    expect(controller.state.writes).toContain(put(dns))
+    expect(
+      controller.state.writes.every((w) => w === put(dns) || w === put(web)),
+    ).toBe(true)
+    expect(controller.state.violations).toEqual([])
     expect(dns).toMatchObject({
       enabled: true,
       ip_version: "IPV4",
@@ -1100,23 +1107,34 @@ describe("rollback", () => {
     expect(ours(controller).length).toBeGreaterThan(0)
   })
 
-  test("keeps a policy with our prefix that this did not make, and refuses a name listed twice", async () => {
-    const controller = fakeController()
-    await go(controller, "apply", CABLED)
-    const zone = controller.state.zones.find((z) => z.name === "Runners")
-    controller.state.policies.push({
-      _id: "p-foreign",
-      name: `${PREFIX}allow the camera`,
-      action: "ALLOW",
-      source: { zone_id: zone?._id },
-      destination: { zone_id: "z-int" },
-    })
+  test("refuses before changing anything when a policy under our prefix is not exactly ours, or a name is listed twice", async () => {
+    for (const foreign of [
+      { name: `${PREFIX}allow the camera`, to: "z-int" },
+      // A managed name, but with zone ends this did not make.
+      { name: `${PREFIX}block to Internal`, to: "z-ext" },
+    ]) {
+      const controller = fakeController()
+      await go(controller, "apply", CABLED)
+      const zone = controller.state.zones.find((z) => z.name === "Runners")
+      controller.state.policies.push({
+        _id: "p-foreign",
+        name: foreign.name,
+        action: "ALLOW",
+        source: { zone_id: zone?._id },
+        destination: { zone_id: foreign.to },
+      })
+      controller.state.writes.length = 0
 
-    const kept = await go(controller, "apply", REMOVE)
-    expect(kept.text).toContain(`KEPT: policy "${PREFIX}allow the camera"`)
-    expect(
-      controller.state.policies.map((p) => p._id).includes("p-foreign"),
-    ).toBe(true)
+      const removed = await go(controller, "apply", REMOVE)
+      expect(removed.ok).toBe(false)
+      expect(removed.text).toContain("not exactly one this made")
+      expect(controller.state.writes).toEqual([])
+
+      const applied = await go(controller, "apply", CABLED)
+      expect(applied.ok).toBe(false)
+      expect(applied.text).toContain("FAIL - every policy named")
+      expect(controller.state.writes).toEqual([])
+    }
 
     const again = fakeController()
     await go(again, "apply", CABLED)
@@ -1127,28 +1145,8 @@ describe("rollback", () => {
     again.state.writes.length = 0
     const twice = await go(again, "apply", REMOVE)
     expect(twice.ok).toBe(false)
-    expect(twice.text).toContain("more than one policy is named")
+    expect(twice.text).toContain("listed twice")
     expect(again.state.writes).toEqual([])
-  })
-
-  test("keeps a policy that only borrows a managed name, and the zone it refers to", async () => {
-    const controller = fakeController()
-    await go(controller, "apply", CABLED)
-    const zone = controller.state.zones.find((z) => z.name === "Runners")
-    controller.state.policies.push({
-      _id: "p-borrowed",
-      name: `${PREFIX}block to Mars`,
-      action: "ALLOW",
-      source: { zone_id: zone?._id },
-      destination: { zone_id: "z-ext" },
-    })
-
-    const { text } = await go(controller, "apply", REMOVE)
-
-    expect(text).toContain(`KEPT: policy "${PREFIX}block to Mars"`)
-    expect(text).toContain("a policy that is not ours still refers to the zone")
-    expect(controller.state.policies.map((p) => p._id)).toContain("p-borrowed")
-    expect(controller.state.zones.map((z) => z.name)).toContain("Runners")
   })
 
   test("releases only the configured port and keeps the firewall while another port holds the profile", async () => {
@@ -1904,5 +1902,86 @@ describe("round three repairs", () => {
     expect(controller.state.writes[0]).toBe(
       `PUT ${V2}/firewall-policies/${web._id}`,
     )
+  })
+
+  test("verify fails when a UDP DNS reply is followed by a timeout", async () => {
+    const { ok, text } = await probed({
+      udpDns: {
+        code: 9,
+        output:
+          "140.82.112.3\n;; communications error to 8.8.8.8#53: timed out\n",
+      },
+    })
+    expect(ok).toBe(false)
+    expect(text).toContain("gets no answer (saw: answered)")
+  })
+
+  test("a deny that needs repair is rewritten only after the enabled HTTPS rule is switched off", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", APPLY)
+    const web = byName(controller, "https to GitHub and package sources")
+    byName(controller, "block to External").enabled = false
+    controller.state.writes.length = 0
+
+    const { ok } = await go(controller, "apply", APPLY)
+
+    expect(ok).toBe(true)
+    expect(controller.state.writes[0]).toBe(
+      `PUT ${V2}/firewall-policies/${web._id}`,
+    )
+    // The sabotaged deny is itself reported while it is disabled; what must
+    // never appear is the allow enabled beside it.
+    expect(
+      controller.state.violations.filter((v) => v.includes("HTTPS allow on")),
+    ).toEqual([])
+  })
+
+  // The third stat/device read of this run is the one right before the write.
+  const READ_BEFORE_WRITE = 3
+  test("port settings that change between the decision and the write are not overwritten", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", APPLY)
+    const get = controller.session.get.bind(controller.session)
+    let reads = 0
+    controller.session.get = (async (path: string) => {
+      const answer = await get(path)
+      if (path.endsWith("/stat/device") && ++reads === READ_BEFORE_WRITE) {
+        controller.state.device = {
+          ...controller.state.device,
+          port_overrides: [{ port_idx: 2, name: "someone else's change" }],
+        }
+      }
+      return answer
+    }) as typeof controller.session.get
+
+    const { ok, text } = await go(controller, "apply", CABLED)
+
+    expect(ok).toBe(false)
+    expect(text).toContain("changed while this ran")
+    expect(controller.state.device.port_overrides).toEqual([
+      { port_idx: 2, name: "someone else's change" },
+    ])
+  })
+
+  test("policies that must come first are checked only against the rules they can contest", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", CABLED)
+    // A reversed pair on the same zone pair is refused.
+    byName(controller, "block private addresses").index = 20000
+    controller.state.writes.length = 0
+    const swapped = await go(controller, "apply", APPLY)
+    expect(swapped.ok).toBe(false)
+    expect(swapped.text).toContain("is evaluated before")
+    expect(controller.state.writes).toEqual([])
+  })
+
+  test("a block for another zone pair may sit anywhere relative to an allow it cannot contest", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", CABLED)
+    byName(controller, "block to Internal").index = 5
+
+    const { ok } = await go(controller, "plan", {})
+
+    expect(ok).toBe(true)
   })
 })
