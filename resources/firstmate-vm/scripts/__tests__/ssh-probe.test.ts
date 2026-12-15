@@ -44,7 +44,11 @@ describe("canLogin", () => {
     await expect(
       canLogin("10.2.0.181", "dev", "-o IdentitiesOnly=yes -o IdentityFile=/k"),
     ).resolves.toBe(true)
-    const [cmd, args] = (execFile as unknown as jest.Mock).mock.calls[0]
+    // The first call is the `ssh -G` look at the configured identities; the
+    // second is the login probe itself.
+    const calls = (execFile as unknown as jest.Mock).mock.calls
+    expect(calls[0][1]).toContain("-G")
+    const [cmd, args] = calls[1]
     expect(cmd).toBe("ssh")
     expect(args).toEqual(
       expect.arrayContaining([
