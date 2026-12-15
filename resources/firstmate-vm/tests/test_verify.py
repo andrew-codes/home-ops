@@ -225,7 +225,7 @@ class VerifyTests(unittest.TestCase):
     def git(self, args):
         # Newer git detaches an automatic maintenance run after a commit; its lock file
         # can still exist when the tree is first listed and be gone by the second listing.
-        subprocess.run(["git", "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-C", str(self.mount), *args], check=True, capture_output=True, env=dict(os.environ, **GIT_IDENTITY))
+        subprocess.run(["git", "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-C", str(self.mount), *args], check=True, capture_output=True, env=dict(os.environ, **GIT_IDENTITY), stdin=subprocess.DEVNULL)
 
     def run_play(self, variables=None):
         extra = self.root / "vars.json"
@@ -271,8 +271,7 @@ class VerifyTests(unittest.TestCase):
             [ANSIBLE, "--inventory", "localhost,", "--extra-vars", f"@{extra}", str(PLAYBOOK)],
             env=self.env,
             capture_output=True,
-            text=True,
-        )
+            text=True, stdin=subprocess.DEVNULL)
 
     def lines(self, result):
         text = result.stdout.replace('\\"', '"')

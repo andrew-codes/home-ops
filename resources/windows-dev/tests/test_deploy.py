@@ -28,8 +28,7 @@ class DevtoolsTasksTests(unittest.TestCase):
             [ANSIBLE, "--list-tasks", "--inventory", "localhost,", "--extra-vars", "windows_timezone=UTC", str(PLAYBOOK)],
             check=True,
             capture_output=True,
-            text=True,
-        ).stdout
+            text=True, stdin=subprocess.DEVNULL).stdout
         return [line.split("TAGS:")[0].strip() for line in out.splitlines() if "TAGS:" in line]
 
     def test_devtools_tasks_run_in_dependency_order(self):
@@ -76,8 +75,7 @@ class DevtoolsTasksTests(unittest.TestCase):
             check=True,
             capture_output=True,
             text=True,
-            env={**os.environ, "ANSIBLE_LOCALHOST_WARNING": "false"},
-        ).stdout
+            env={**os.environ, "ANSIBLE_LOCALHOST_WARNING": "false"}, stdin=subprocess.DEVNULL).stdout
         return json.loads(out[out.index("=>") + 2 :])["msg"]
 
     def reboots(self, uac, hyperv, pending, wsl=False):
@@ -152,8 +150,7 @@ class DevtoolsTasksTests(unittest.TestCase):
             return subprocess.run(
                 [PWSH, "-NoProfile", "-NonInteractive", "-File", str(harness)],
                 capture_output=True,
-                text=True,
-            )
+                text=True, stdin=subprocess.DEVNULL)
 
     @unittest.skipUnless(PWSH, "pwsh is not installed")
     def test_the_final_check_passes_when_wsl_answers(self):
@@ -195,8 +192,7 @@ class DevtoolsTasksTests(unittest.TestCase):
             check=True,
             capture_output=True,
             text=True,
-            env={**os.environ, "ANSIBLE_LOCALHOST_WARNING": "false"},
-        ).stdout
+            env={**os.environ, "ANSIBLE_LOCALHOST_WARNING": "false"}, stdin=subprocess.DEVNULL).stdout
         return json.loads(out[out.index("=>") + 2 :])["msg"]
 
     # Tools setup/windows.sh installs through winget (plus Volta and Go): the contract the
@@ -267,8 +263,7 @@ class DevtoolsTasksTests(unittest.TestCase):
                 [PWSH, "-NoProfile", "-NonInteractive", "-File", str(harness)],
                 capture_output=True,
                 text=True,
-                env=env,
-            )
+                env=env, stdin=subprocess.DEVNULL)
             args = (root / "bash-args").read_text() if (root / "bash-args").exists() else ""
             calls = root / "winget-calls"
             self.winget_calls = calls.read_text() if calls.exists() else ""
@@ -332,8 +327,7 @@ class DevtoolsTasksTests(unittest.TestCase):
             return subprocess.run(
                 [PWSH, "-NoProfile", "-NonInteractive", "-File", str(harness)],
                 capture_output=True,
-                text=True,
-            ).stdout
+                text=True, stdin=subprocess.DEVNULL).stdout
 
     ENABLE = "Enable the Hyper-V Windows features"
     FEATURES = "@('Microsoft-Hyper-V','Microsoft-Hyper-V-Hypervisor','Microsoft-Hyper-V-Services')"
@@ -502,8 +496,7 @@ class DevtoolsTasksTests(unittest.TestCase):
                 [PWSH, "-NoProfile", "-NonInteractive", "-File", str(harness)],
                 capture_output=True,
                 text=True,
-                env={"PATH": f"{root / 'bin'}:/usr/bin:/bin", "HOME": str(root), "TMPDIR": str(root)},
-            )
+                env={"PATH": f"{root / 'bin'}:/usr/bin:/bin", "HOME": str(root), "TMPDIR": str(root)}, stdin=subprocess.DEVNULL)
             read = lambda name: (root / name).read_text() if (root / name).exists() else ""
             calls = {n: read(n) for n in ("wsl-calls", "feature-calls", "web-calls", "msiexec-calls")}
             return result, calls
@@ -656,8 +649,7 @@ class InstallWingetPackageTests(unittest.TestCase):
                 [PWSH, "-NoProfile", "-NonInteractive", "-Command", script],
                 capture_output=True,
                 text=True,
-                env={**os.environ, "FAKE_DIR": str(tmp)},
-            ).stdout
+                env={**os.environ, "FAKE_DIR": str(tmp)}, stdin=subprocess.DEVNULL).stdout
             calls = (tmp / "calls").read_text().splitlines()
             return out, calls
 
@@ -725,7 +717,7 @@ class WaitNvidiaAppInstallTests(unittest.TestCase):
                 "Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue\n"
                 "if ($ui) { Stop-Process -Id $ui.Id -Force -ErrorAction SilentlyContinue }\n"
             )
-            return subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, text=True).stdout
+            return subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
 
     def test_returns_the_entry_once_the_installer_exited_and_the_app_is_in_place(self):
         self.assertIn("RESULT=1.2.3", self.run_wait(1))
@@ -781,7 +773,7 @@ class SelectNvidiaAppEntryTests(unittest.TestCase):
                 f"$r = @({objs}) | Select-NvidiaAppEntry -AppExe '{app_exe}'\n"
                 "Write-Output \"NAME=$($r.DisplayName)\"\n"
             )
-            return subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, text=True).stdout
+            return subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
 
     def test_matches_the_real_entry_by_its_key_and_display_name(self):
         self.assertIn("NAME=NVIDIA App 11.0.9.585", self.select(self.ENTRIES))

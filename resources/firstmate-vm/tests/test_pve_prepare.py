@@ -143,8 +143,7 @@ class PvePrepareTests(unittest.TestCase):
             [ANSIBLE, "--inventory", "localhost,", "--extra-vars", f"@{extra}", str(PLAYBOOK)],
             env=self.env,
             capture_output=True,
-            text=True,
-        )
+            text=True, stdin=subprocess.DEVNULL)
 
     def snippet(self):
         return self.storage / "snippets" / "firstmate-user.yaml"
@@ -178,8 +177,7 @@ class PvePrepareTests(unittest.TestCase):
                                      "ansible_python_interpreter": sys.executable}))
         verdict = subprocess.run(
             [ANSIBLE, "--inventory", "localhost,", "--extra-vars", f"@{extra}", str(check)],
-            env=self.env, capture_output=True, text=True,
-        )
+            env=self.env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
         self.assertEqual(verdict.returncode, 0, verdict.stdout + verdict.stderr)
 
     def test_stops_while_k8s_main_still_has_64_gib(self):

@@ -48,7 +48,7 @@ def readme_kubeconfig():
 
 
 def docker_usable():
-    return bool(DOCKER) and subprocess.run([DOCKER, "info"], capture_output=True).returncode == 0
+    return bool(DOCKER) and subprocess.run([DOCKER, "info"], capture_output=True, stdin=subprocess.DEVNULL).returncode == 0
 
 
 @unittest.skipUnless(docker_usable(), "docker is not available")
@@ -78,12 +78,12 @@ class KeyringCredentialTests(unittest.TestCase):
             IMAGE, "bash", "/scenario.sh", state, target,
         ]
         try:
-            result = subprocess.run(command, capture_output=True, text=True, timeout=120)
+            result = subprocess.run(command, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
             # A hang is a finding, not noise: say what the container was still running.
-            top = subprocess.run([DOCKER, "top", name], capture_output=True, text=True).stdout
-            logs = subprocess.run([DOCKER, "logs", name], capture_output=True, text=True)
-            subprocess.run([DOCKER, "rm", "--force", name], capture_output=True)
+            top = subprocess.run([DOCKER, "top", name], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
+            logs = subprocess.run([DOCKER, "logs", name], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            subprocess.run([DOCKER, "rm", "--force", name], capture_output=True, stdin=subprocess.DEVNULL)
             self.fail(f"the {state} {target} scenario did not finish in 120 s\n{top}\n{logs.stdout}\n{logs.stderr}")
         # Every assertion carries the whole run, so a rare failure names its own cause.
         self.raw = f"exit {result.returncode}\n{result.stdout}\n{result.stderr}"

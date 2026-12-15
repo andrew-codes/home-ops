@@ -38,8 +38,7 @@ class DeployTaskTests(unittest.TestCase):
             [ANSIBLE, "--list-tasks", "--inventory", "localhost,", str(PLAYBOOK)],
             check=True,
             capture_output=True,
-            text=True,
-        ).stdout
+            text=True, stdin=subprocess.DEVNULL).stdout
         return [line.split("TAGS:")[0].strip() for line in out.splitlines() if "TAGS:" in line]
 
     def test_tasks_run_in_dependency_order(self):
@@ -130,7 +129,7 @@ class DeployTaskTests(unittest.TestCase):
                 subprocess.run([ANSIBLE, "-i", "localhost,", "-e", f"@{extra}", str(play)],
                                check=True, capture_output=True, text=True,
                                env={**__import__("os").environ, "ANSIBLE_HOME": str(home / "h"),
-                                    "ANSIBLE_LOCAL_TEMP": str(home / "t")})
+                                    "ANSIBLE_LOCAL_TEMP": str(home / "t")}, stdin=subprocess.DEVNULL)
             lines = (home / ".ssh" / "authorized_keys").read_text().splitlines()
             self.assertEqual(lines, ["ssh-ed25519 AAAAexisting old", *keys])
 
@@ -142,8 +141,7 @@ class DeployTaskTests(unittest.TestCase):
              "--extra-vars", "@" + str(APP / "src" / "deployment" / "vars" / "main.yml")],
             check=True,
             capture_output=True,
-            text=True,
-        ).stdout
+            text=True, stdin=subprocess.DEVNULL).stdout
         self.assertIn('"firstmate"', out)
         self.assertIn("https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg", out)
         self.assertIn('"https://pkgs.tailscale.com/stable/ubuntu"', out)
@@ -163,8 +161,7 @@ class DeployTaskTests(unittest.TestCase):
              "--extra-vars", "@" + str(APP / "src" / "deployment" / "vars" / "main.yml")],
             check=True,
             capture_output=True,
-            text=True,
-        ).stdout
+            text=True, stdin=subprocess.DEVNULL).stdout
         self.assertRegex(out, r'"msg": \[\s*true,\s*"personal"\s*\]')
 
 
@@ -238,8 +235,7 @@ class TaskFileTests(unittest.TestCase):
             [ANSIBLE, "--inventory", "localhost,", "--extra-vars", f"@{extra}", str(self.root / "play.yml")],
             env=self.env,
             capture_output=True,
-            text=True,
-        )
+            text=True, stdin=subprocess.DEVNULL)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.output = result.stdout
         return self.log.read_text().splitlines()

@@ -90,8 +90,7 @@ class SessionBusHookTests(unittest.TestCase):
         base.update(env)
         script = f'. "{HOOK}"; echo "ADDR=${{DBUS_SESSION_BUS_ADDRESS:-}}"; echo "LEFT=${{firstmate_private_bus:-}}"'
         result = subprocess.run(
-            [shell or "sh", "-c", script], env=base, capture_output=True, text=True
-        )
+            [shell or "sh", "-c", script], env=base, capture_output=True, text=True, stdin=subprocess.DEVNULL)
         self.assertEqual(result.returncode, 0, result.stderr)
         address = re.search(r"^ADDR=(.*)$", result.stdout, re.M).group(1)
         left = re.search(r"^LEFT=(.*)$", result.stdout, re.M).group(1)
@@ -107,7 +106,7 @@ class SessionBusHookTests(unittest.TestCase):
 
     def test_is_valid_posix_shell(self):
         for shell in shells():
-            result = subprocess.run([shell, "-n", str(HOOK)], capture_output=True, text=True)
+            result = subprocess.run([shell, "-n", str(HOOK)], capture_output=True, text=True, stdin=subprocess.DEVNULL)
             self.assertEqual(result.returncode, 0, f"{shell}: {result.stderr}")
 
     def test_a_second_session_gets_a_private_bus_when_the_shared_bus_has_a_session_manager(self):
@@ -148,8 +147,7 @@ class SessionBusHookTests(unittest.TestCase):
             ["sh", "-c", f'. "{HOOK}"; echo "ADDR=${{DBUS_SESSION_BUS_ADDRESS:-}}"'],
             env=env,
             capture_output=True,
-            text=True,
-        )
+            text=True, stdin=subprocess.DEVNULL)
         self.assertEqual(result.stdout.strip(), "ADDR=")
         self.assertEqual(self.calls(), [])
 
@@ -257,7 +255,7 @@ class SessionBusHookTests(unittest.TestCase):
             "STUB_LOG": str(self.log),
             "STUB_SEND_FAILS": "1",
         }
-        result = subprocess.run(["sh", "-c", script], env=env, capture_output=True, text=True)
+        result = subprocess.run(["sh", "-c", script], env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
         self.assertEqual(result.stdout.strip(), "done", result.stderr)
 
 
@@ -321,8 +319,7 @@ class DesktopSessionTaskTests(unittest.TestCase):
             [ANSIBLE, "--inventory", "localhost,", "--extra-vars", f"@{extra}", str(self.play_dir / "play.yml")],
             env=self.env,
             capture_output=True,
-            text=True,
-        )
+            text=True, stdin=subprocess.DEVNULL)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         recap = re.search(r"ok=(\d+)\s+changed=(\d+)", result.stdout)
         return int(recap.group(2)), result.stdout

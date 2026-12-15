@@ -89,8 +89,7 @@ class EnableSshPlaybookTests(unittest.TestCase):
             env=self.env,
             capture_output=True,
             text=True,
-            cwd=str(self.root),
-        )
+            cwd=str(self.root), stdin=subprocess.DEVNULL)
 
     def calls(self):
         return [json.loads(line) for line in self.calls_file.read_text().splitlines()]
@@ -204,7 +203,7 @@ class ScriptSyntaxTests(unittest.TestCase):
                 "$e = $null; [System.Management.Automation.Language.Parser]::ParseFile("
                 f"'{path}', [ref]$null, [ref]$e) | Out-Null; if ($e) {{ $e | Out-String; exit 1 }}"
             )
-            return subprocess.run([PWSH, "-NoProfile", "-Command", check], capture_output=True, text=True)
+            return subprocess.run([PWSH, "-NoProfile", "-Command", check], capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
     def test_enable_ssh_parses(self):
         result = self.parses("enable-ssh.ps1.j2")
@@ -256,7 +255,7 @@ class AuthorizeKeysStepTests(unittest.TestCase):
                 f"{step}\n"
                 f"{outcome}\n"
             )
-            result = subprocess.run([PWSH, "-NoProfile", "-File", str(script)], capture_output=True, text=True)
+            result = subprocess.run([PWSH, "-NoProfile", "-File", str(script)], capture_output=True, text=True, stdin=subprocess.DEVNULL)
             content = target.read_bytes() if target.is_file() else None
             left_behind = sorted(entry.name for entry in ssh.iterdir())
             acl = (root / "icacls.log").read_text() if (root / "icacls.log").exists() else ""

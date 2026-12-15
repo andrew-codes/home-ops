@@ -141,8 +141,7 @@ class PvePrepareTests(unittest.TestCase):
             env=self.env,
             capture_output=True,
             text=True,
-            cwd=str(self.root),
-        )
+            cwd=str(self.root), stdin=subprocess.DEVNULL)
 
     def assertSucceeded(self, result):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

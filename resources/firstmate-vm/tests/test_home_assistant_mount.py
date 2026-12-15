@@ -102,8 +102,7 @@ class HomeAssistantMountTests(unittest.TestCase):
              "--extra-vars", f"@{secret_file}", "--inventory", "localhost,", str(self.root / "play.yml")],
             capture_output=True,
             text=True,
-            env=self.env,
-        )
+            env=self.env, stdin=subprocess.DEVNULL)
 
     def calls(self):
         return self.record.read_text().splitlines() if self.record.exists() else []
