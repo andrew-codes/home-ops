@@ -270,6 +270,19 @@ The Tailscale exit node (`apps/tailscale`, the `tailscale` LXC, see its [README]
 - **Before the `tailscale` secret exists there are no targets**, so no alert fires: both jobs drop a target with no address.
 - **Unit tests.** `apps/tailscale/tests/exitnode-rules.test.yaml` runs the rules through `vmalert-tool` (`apps/tailscale/scripts/test-rules.sh`, or `yarn nx test tailscale`; needs Docker).
 
+## Infinitary nightly update
+
+The firstmate VM updates [Infinitary](../../../resources/firstmate-vm/README.md#nightly-update) every night at 11 PM Eastern time. It pushes two series to VictoriaMetrics when the run ends: `infinitary_update_success` (1 when the app runs the newest stable version, else 0) and `infinitary_update_last_run_timestamp_seconds`, both with a `host` label. The rules are the `infinitary-update` VMRule in `deployments/production/alerting/infinitary-update-vmrules.yaml`.
+
+| Rule                     | Severity | Fires when                                                                   |
+| ------------------------ | -------- | ---------------------------------------------------------------------------- |
+| `InfinitaryUpdateFailed` | warning  | the last run, at most 27 hours ago, did not end on the newest stable version |
+| `InfinitaryUpdateMissed` | warning  | the VM reported in the last 30 days, but no run for 27 hours                 |
+
+- **27 hours, not 24.** Two runs can end 26 hours and 5 minutes apart: the clocks go back, and the second run uses its full time limit of one hour.
+- **Nothing fires before the first report**, so the rules are quiet until the update is deployed. After 30 days without a report they go quiet again.
+- **Unit tests.** `resources/firstmate-vm/tests/infinitary-update-rules.test.yaml` runs the rules through `vmalert-tool` (`resources/firstmate-vm/scripts/test-rules.sh`, or `yarn nx test firstmate-vm`; needs Docker).
+
 ## Incidents in Jira
 
 A push says something is wrong. It does not say who is on it or whether it is fixed. So a critical alert, and

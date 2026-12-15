@@ -1,7 +1,7 @@
 """Runs src/deployment/verify.yml on localhost against stand-in system commands.
 
 The stand-ins (`systemctl`, `id`, `passwd`, `visudo`, `sshd`, `ss`, `dpkg-query`,
-`infinitary`, `tailscale`, `Xvfb`, `nproc`, `df`, `run-parts`, `dbus-launch`, `dbus-send`, `seahorse`) answer from a table, so the tests check the
+`infinitary`, `infinitary-axi`, `sudo`, `tailscale`, `Xvfb`, `nproc`, `df`, `run-parts`, `dbus-launch`, `dbus-send`, `seahorse`) answer from a table, so the tests check the
 playbook's own logic: which results PASS, which FAIL, that devtools shows as a
 named FAIL until its profile is recorded, and that the play fails when any check fails. Needs
 `ansible-playbook` (skipped without it). Run with `python3 -m unittest discover -s tests`
@@ -12,6 +12,7 @@ import getpass
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -40,8 +41,11 @@ sys.exit(answer.get("rc", 0))
 COMMANDS = (
     "systemctl", "id", "passwd", "visudo", "sshd", "ss", "dpkg-query", "infinitary", "Xvfb", "nproc", "df", "tailscale",
     "run-parts", "dbus-launch", "dbus-send", "seahorse", "secret-tool", "kubectl-keyring-credential", "gcx",
-    "loginctl", "findmnt", "systemd-escape",
+    "loginctl", "findmnt", "systemd-escape", "infinitary-axi", "sudo",
 )
+PINNED_INFINITARY = re.search(
+    r'(?m)^infinitary_version: "(.+)"$', (APP / "src" / "deployment" / "vars" / "main.yml").read_text()
+).group(1)
 HOOK_NAME = "19firstmate-private-session-bus"
 HOOK = APP / "src" / "deployment" / "files" / HOOK_NAME
 SESMAN_INI = "[Globals]\nEnableUserWindowManager=true\n\n[Sessions]\nKillDisconnected=false\n"
@@ -87,8 +91,20 @@ HEALTHY = {
     "tailscale status --json": {
         "stdout": json.dumps({"BackendState": "Running", "Self": {"DNSName": "firstmate.example.ts.net."}})
     },
-    "dpkg-query --show": {"stdout": "0.8.18\n"},
-    "infinitary --version": {"stdout": "0.8.18\n"},
+    "dpkg-query --show": {"stdout": PINNED_INFINITARY + "\n"},
+    "infinitary --version": {"stdout": PINNED_INFINITARY + "\n"},
+    "systemctl is-enabled infinitary-update.timer": {"stdout": "enabled\n"},
+    "systemctl is-active infinitary-update.timer": {"stdout": "active\n"},
+    "systemctl show infinitary-update.timer": {"stdout": "Tue 2026-12-15 23:00:00 EST\n"},
+    "systemctl show infinitary-update.service": {"stdout": "success\n"},
+    "infinitary-axi api inf:home-update:status --json": {
+        "stdout": json.dumps({
+            "channel": "inf:home-update:status",
+            "value": {"version": PINNED_INFINITARY, "channel": "stable", "offered": None, "step": "current",
+                      "waitingFor": [], "stops": {"tasks": [], "jobs": 0}, "problem": None},
+        })
+    },
+    "sudo -n -k /opt/infinitary/resources/updater/infinitary-update check": {"stdout": "infinitary:allowed\n"},
     "Xvfb": {"stdout": ""},
     "nproc": {"stdout": "32\n"},
     "df -BG --output=size /": {"stdout": "Size\n 490G\n"},
@@ -162,6 +178,11 @@ class VerifyTests(unittest.TestCase):
         self.unit.write_text("[Service]\n")
         self.unit_link = self.unit_dir / "default.target.wants" / "com.getinfinitary.infinitary.run.service"
         self.unit_link.symlink_to(self.unit)
+        self.update = self.root / "infinitary-update"
+        self.update.mkdir()
+        for name in ("infinitary-update", "infinitary-update-needrestart.conf", "infinitary-update.timer"):
+            shutil.copy(APP / "src" / "deployment" / "files" / name, self.update / name)
+        (self.update / "infinitary-update.service").write_text(self.update_service())
         self.mount = self.root / "mount"
         (self.mount / "automations").mkdir(parents=True)
         (self.mount / "configuration.yaml").write_text("homeassistant:\n")
@@ -185,6 +206,20 @@ class VerifyTests(unittest.TestCase):
         self.linger = self.root / "linger"
         self.linger.mkdir()
         (self.linger / "dev").write_text("")
+
+    def update_service(self):
+        """The unit deploy would install, from its template with this test's values."""
+        values = {
+            "admin_username": "dev",
+            "infinitary_update_script": str(self.update / "infinitary-update"),
+            "infinitary_service": "com.getinfinitary.infinitary.run.service",
+            "observability_host": "192.0.2.20",
+            "observability_port": "30080",
+            "tailscale_hostname": "firstmate",
+            "infinitary_update_needrestart_file": str(self.update / "infinitary-update-needrestart.conf"),
+        }
+        template = (APP / "src" / "deployment" / "templates" / "infinitary-update.service.j2").read_text()
+        return re.sub(r"{{ (\w+) }}", lambda match: values[match.group(1)], template)
 
     def git(self, args):
         # Newer git detaches an automatic maintenance run after a commit; its lock file
@@ -222,6 +257,10 @@ class VerifyTests(unittest.TestCase):
                     "system_file_owner": getpass.getuser(),
                     "infinitary_user_unit": str(self.unit),
                     "infinitary_user_unit_link": str(self.unit_link),
+                    "observability_host": "192.0.2.20",
+                    "infinitary_update_script": str(self.update / "infinitary-update"),
+                    "infinitary_update_unit_dir": str(self.update),
+                    "infinitary_update_needrestart_file": str(self.update / "infinitary-update-needrestart.conf"),
                     **(variables or {}),
                 }
             )
@@ -579,6 +618,51 @@ class VerifyTests(unittest.TestCase):
         self.answers["systemctl --user is-active com.getinfinitary.infinitary.run.service"] = {"stdout": "inactive\n", "rc": 3}
         failing = self.failing(self.run_play())
         self.assertTrue(any("user service" in line for line in failing), failing)
+
+    # The nightly Infinitary update has to be shown broken here, or a night that never
+    # updates would pass verify ("Make a failed or missed update visible").
+    def test_reports_a_nightly_update_file_that_is_not_the_repository_one(self):
+        for name in ("infinitary-update", "infinitary-update-needrestart.conf", "infinitary-update.timer", "infinitary-update.service"):
+            with self.subTest(name):
+                file = self.update / name
+                text = file.read_text()
+                file.write_text(text + "# changed by hand\n")
+                self.only_failure("needrestart setting are installed and current")
+                file.write_text(text)
+
+    def test_reports_a_nightly_update_timer_that_is_off_or_runs_at_another_time(self):
+        for command, answer in (
+            ("systemctl is-enabled infinitary-update.timer", {"stdout": "disabled\n", "rc": 1}),
+            ("systemctl is-active infinitary-update.timer", {"stdout": "inactive\n", "rc": 3}),
+            ("systemctl show infinitary-update.timer", {"stdout": "Tue 2026-12-15 23:00:00 UTC\n"}),
+            ("systemctl show infinitary-update.timer", {"stdout": "Tue 2026-12-15 22:00:00 EST\n"}),
+        ):
+            with self.subTest(command=command, answer=answer):
+                self.answers = {**HEALTHY, command: answer}
+                self.only_failure("timer is on and runs next at 11 PM Eastern")
+
+    def test_accepts_the_nightly_update_timer_in_summer_time(self):
+        self.profile.write_text("personal\n")
+        self.answers["systemctl show infinitary-update.timer"] = {"stdout": "Wed 2027-07-07 23:00:00 EDT\n"}
+        self.assertEqual(self.failing(self.run_play()), [])
+
+    def test_reports_the_last_nightly_update_having_failed(self):
+        self.answers["systemctl show infinitary-update.service"] = {"stdout": "timeout\n"}
+        self.only_failure("last nightly Infinitary update did not fail")
+
+    def test_reports_an_infinitary_that_takes_no_request_or_cannot_update_by_itself(self):
+        status = "infinitary-axi api inf:home-update:status --json"
+        by_hand = json.loads(HEALTHY[status]["stdout"])
+        by_hand["value"].update(step="elsewhere", problem="Its installer asks for a password.")
+        for command, answer in (
+            (status, {"stdout": "error: infinitary-axi is off in Settings -> Integrations\n", "rc": 1}),
+            (status, {"stdout": json.dumps(by_hand)}),
+            # Right after a deploy the app is current, so only its updater can say this.
+            ("sudo -n -k /opt/infinitary/resources/updater/infinitary-update check", {"rc": 1}),
+        ):
+            with self.subTest(command=command, answer=answer):
+                self.answers = {**HEALTHY, command: answer}
+                self.only_failure("can install one with nobody there")
 
     def test_a_console_session_not_started_by_the_automatic_login_is_information_only(self):
         self.profile.write_text("personal\n")

@@ -32,7 +32,7 @@ before it changes anything if the VM does not fit.
 | `provision`                       | Prepares the host, then Terraform plan and apply, then waits for the guest agent and SSH.                                | Yes               |
 | `deploy`                          | Ansible over SSH as the admin user. Applies devtools too; pass `--devtools=false` to skip it for one run.                | Yes               |
 | `verify`                          | Checks over SSH. Exits non-zero when any check fails. Its only write is one probe file, created and removed in the share's `.git`. | Probe file only  |
-| `clean/provision`, `lint`, `test` | Drop the local Terraform state, check syntax and formatting, run the jest and Python tests. None of them touches a host. | Local only        |
+| `clean/provision`, `lint`, `test` | Drop the local Terraform state, check syntax and formatting, run the jest, Python and alert rule tests (the last need Docker). None of them touches a host. | Local only        |
 
 ## How it is built
 
@@ -45,7 +45,7 @@ defines the VM, Ansible sets up the guest.
 | 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml) | Checks the guest id, the Ubuntu template, the memory budget and the thin pool, enables snippets, writes the cloud-init user-data snippet. Reads every other guest and changes none.                                                                                                                                                                           |
 | 2    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Defines the one VM: q35, OVMF, `host` CPU, balloon, virtio disk and NIC, guest agent, cloud-init, `prevent_destroy`.                                                                                                                                                                                                                                          |
 | 3    | Ansible   | [`provision.yml`](src/provision/provision.yml)     | Waits for the guest agent to answer and for port 22.                                                                                                                                                                                                                                                                                                          |
-| 4    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, the [Home Assistant config share](#home-assistant-config-share), XFCE, LightDM, xrdp on loopback, [console and RDP together](#using-rdp-and-the-console-together), the [keyring and keyboard](#keyring-and-keyboard-over-rdp) fixes, Infinitary, the [boot login and Infinitary at boot](#after-a-restart), then the [devtools](#devtools) step. |
+| 4    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, the [Home Assistant config share](#home-assistant-config-share), XFCE, LightDM, xrdp on loopback, [console and RDP together](#using-rdp-and-the-console-together), the [keyring and keyboard](#keyring-and-keyboard-over-rdp) fixes, Infinitary, the [boot login and Infinitary at boot](#after-a-restart), its [nightly update](#nightly-update), then the [devtools](#devtools) step. |
 | 5    | Ansible   | [`verify.yml`](src/deployment/verify.yml)          | PASS or FAIL for each item. It fails the run when any item fails.                                                                                                                                                                                                                                                                                             |
 
 ## The VM
@@ -373,16 +373,66 @@ If it still says **Recovery needed**, leave **Start over** and **Restore** alone
 secrets; Restore replaces them from a backup and resets saved permissions and approved devices.
 Clearing the keyring password so it opens at boot is not done here.
 
+Only a restart of the VM or the end of the desktop session locks the keyring. A restart of Infinitary
+itself, as the [nightly update](#nightly-update) does, leaves it unlocked.
+
 ## Infinitary
 
 The stable Ubuntu package from `infinitary-labs/infinitary-apps` is installed from the GitHub release,
 pinned to a version and a SHA-256 in [`vars/main.yml`](src/deployment/vars/main.yml) (the digest the
 release publishes). The package brings `git`, `xvfb`, `polkit`, `python3` and `libfuse2t64`, and the
 play adds `gnome-keyring` as the Secret Service. `deploy` installs it only when it is absent or older than
-the pinned version, so it never downgrades an app that updated itself. To move the pin, change both
-values together.
+the pinned version, so it never downgrades an app that updated itself. The [nightly update](#nightly-update)
+moves the installed version on, so the pin only has to be a version that can update itself: 0.8.19 or
+newer. To move the pin, change both values together.
+
+If `deploy` replaces the package of a running Infinitary, the app starts again by itself within about a
+minute. That restart cuts the steps that are running. The app's own update first waits up to 2 minutes for
+them. Both stop the crew's background jobs, and the crew carries on afterwards.
 
 Sign in to Infinitary and your AI accounts by hand after the first deploy.
+
+### Nightly update
+
+Every day at 11 PM Eastern time, daylight saving included, `infinitary-update.timer` starts
+`infinitary-update.service`. Its script ([`infinitary-update`](src/deployment/files/infinitary-update)) asks
+the running app to update itself, and the app does the rest:
+
+1. The script starts Infinitary if it is stopped, then asks it to check for an update. If there is no newer
+   version, the run ends and nothing else happens.
+2. The script asks for the app's own update. The app starts no new steps and waits at most 2 minutes for the
+   running ones. Then it cuts each step that still runs.
+3. The app runs its package's own updater as root. That updater downloads the stable release, compares it
+   with the published SHA-256, refuses a version that is not newer and installs it.
+4. The app starts again and the crew carries on, also from a step that was cut. The restart stops the crew's
+   background jobs. The VM, the desktop session and the keyring are not touched.
+5. The script pushes the result to VictoriaMetrics.
+
+A failed check or install is tried three times, five minutes apart, and a run ends after one hour at most.
+Whatever happens, the last step starts Infinitary if it is stopped. The run takes plain stable versions only:
+if the app offers an alpha, the run fails and installs nothing.
+
+- **Root rights.** The job has none. It runs as the admin user with `NoNewPrivileges`, so it cannot use
+  `sudo`. The one root command is the app's call to
+  `/opt/infinitary/resources/updater/infinitary-update stable <version>`. Root owns that file. The app runs it
+  with `sudo -n`, which works here because the admin user has passwordless sudo.
+- **It needs Infinitary's command.** The script uses `infinitary-axi api`, which acts as you in the app. The
+  switch is under **Settings > Integrations**. If it is off, the run fails and `verify` fails too.
+- **Other services stay up.** Ubuntu's `needrestart` restarts services that use replaced files after each
+  package install, xrdp among them. `/etc/needrestart/conf.d/infinitary-update.conf` makes it only list them
+  while the job runs. Package installs at other times are not changed.
+- **Failures are visible.** `InfinitaryUpdateFailed` fires when a run does not end on the newest stable
+  version, and `InfinitaryUpdateMissed` when no run reported for 27 hours. Both send a push, see
+  [Infinitary nightly update](../../deployments/base/alerting/README.md#infinitary-nightly-update).
+- **`deploy` only enables the timer.** It never starts the service, because the service updates and restarts
+  the app.
+
+```sh
+systemctl list-timers infinitary-update.timer       # the next and the last run
+journalctl -u infinitary-update --since yesterday   # what the last run did
+sudo systemctl start infinitary-update              # update now, as the timer does
+sudo systemctl disable --now infinitary-update.timer   # stop the nightly updates until the next deploy
+```
 
 ## devtools
 
@@ -566,6 +616,10 @@ and `terraform validate`. These need the real host or guest and have not run:
   sets). The hook's automatic-login case ran on the Dec 15 boot's real LightDM session. Not observed: its xrdp
   case was checked in an Ubuntu 24.04 container against a stand-in `loginctl`, not against a real xrdp login. The
   inherited shared address case was checked in tests only, not against an address pam_systemd set.
+- **The nightly update on the VM.** It ran in Ubuntu 24.04 containers with the real packages, a scripted AI
+  model and a throwaway keyring: the update, a night with nothing newer, a held package lock, a changed
+  package, a killed job, an app that was stopped, and the timer at a near time. Not seen: a run on the VM
+  itself, its own keyring across a run, and xrdp staying up (a stand-in service did).
 - `deploy.yml` end to end on a real guest. Its tasks were checked by syntax and by reading; `verify.yml`
   and `pve-prepare.yml` were run against stand-ins.
 - Idle memory and CPU of the guest, and the stop and start timing of the k8s-main resize.

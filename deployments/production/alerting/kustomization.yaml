@@ -10,3 +10,4 @@ resources:
   - pihole-vmrules.yaml
   - pve-vmrules.yaml
   - exitnode-vmrules.yaml
+  - infinitary-update-vmrules.yaml

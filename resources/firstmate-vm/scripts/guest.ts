@@ -17,8 +17,11 @@ type Guest = {
   ip: string
   username: string
   sshPublicKey: string
-  /** Variables that point Ansible at the guest over SSH as the admin user. */
-  connectionVars: Record<string, any>
+  /**
+   * Variables both plays need: how Ansible reaches the guest over SSH as the admin
+   * user, and the address the guest pushes its metrics to.
+   */
+  guestVars: Record<string, any>
 }
 
 /**
@@ -40,6 +43,10 @@ const withGuest = async <T>(
   )
   const sshPublicKey = assertSshPublicKey(
     await requireConfig(configurationApi, "firstmate-vm/public"),
+  )
+  const observabilityHost = assertIpv4(
+    await requireConfig(configurationApi, "k8s/ip"),
+    "k8s/ip",
   )
 
   return withOperatorIdentity(sshPublicKey, async (sshCommonArgs) => {
@@ -64,7 +71,7 @@ const withGuest = async <T>(
       ip,
       username,
       sshPublicKey,
-      connectionVars: {
+      guestVars: {
         ansible_user: username,
         ansible_connection: "ssh",
         ansible_ssh_common_args: sshCommonArgs,
@@ -72,6 +79,7 @@ const withGuest = async <T>(
         vm_name: vmName,
         admin_username: username,
         admin_ssh_public_key: sshPublicKey,
+        observability_host: observabilityHost,
       },
     })
   })

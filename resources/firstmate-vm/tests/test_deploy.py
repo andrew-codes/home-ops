@@ -66,6 +66,7 @@ class DeployTaskTests(unittest.TestCase):
             "Log the admin user into XFCE at every boot",
             "Keep the admin user's services running without a login",
             "Make Infinitary start at boot",
+            "Enable the nightly Infinitary update's timer",
             "Say that devtools is skipped",
             "Clone devtools",
         ]
@@ -147,13 +148,15 @@ PLAY = """---
   vars_files:
     - "{deployment}/vars/main.yml"
   tasks:
-    - ansible.builtin.import_tasks: "{deployment}/tasks/autologin-boot.yml"
+    - ansible.builtin.import_tasks: "{deployment}/tasks/{tasks}"
 """
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
-class AutologinBootTaskTests(unittest.TestCase):
-    """HOO-6 autologin-boot: the drop-in, linger and `infinitary start-at-boot`, against stand-ins."""
+class TaskFileTests(unittest.TestCase):
+    """Runs one of deploy's real task files on this machine, with stand-in commands and paths."""
+
+    tasks: str
+    stand_ins: dict[str, str]
 
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -163,15 +166,9 @@ class AutologinBootTaskTests(unittest.TestCase):
         self.bin.mkdir()
         self.log = self.root / "calls.log"
         self.log.write_text("")
-        for name in ("loginctl", "infinitary", "systemctl", "service"):
-            (self.bin / name).write_text(STUB)
+        for name, text in self.stand_ins.items():
+            (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
-        self.dropin = self.root / "lightdm.conf.d" / "50-firstmate-autologin.conf"
-        self.dropin.parent.mkdir()
-        self.linger = self.root / "linger"
-        self.linger.mkdir()
-        self.home = self.root / "home"
-        self.unit_dir = self.home / ".config" / "systemd" / "user"
         self.env = dict(
             os.environ,
             PATH=f"{self.bin}:{os.environ['PATH']}",
@@ -182,9 +179,17 @@ class AutologinBootTaskTests(unittest.TestCase):
             ANSIBLE_LOCALHOST_WARNING="False",
             ANSIBLE_INVENTORY_UNPARSED_WARNING="False",
         )
-        (self.root / "play.yml").write_text(PLAY.format(deployment=APP / "src" / "deployment"))
+        deployment = APP / "src" / "deployment"
+        (self.root / "play.yml").write_text(PLAY.format(deployment=deployment, tasks=self.tasks))
+        # A task's `src` is looked up beside the playbook, as it is for deploy.yml.
+        for folder in ("files", "templates"):
+            (self.root / folder).symlink_to(deployment / folder)
+
+    def variables(self):
+        return {}
 
     def run_tasks(self):
+        """The stand-in commands the tasks ran, oldest first."""
         extra = self.root / "vars.json"
         extra.write_text(
             json.dumps(
@@ -193,11 +198,9 @@ class AutologinBootTaskTests(unittest.TestCase):
                     "ansible_connection": "local",
                     "ansible_become": False,
                     "admin_username": "dev",
-                    "admin_home": str(self.home),
                     "system_file_owner": pwd.getpwuid(os.getuid()).pw_name,
                     "system_file_group": grp.getgrgid(os.getgid()).gr_name,
-                    "lightdm_autologin_file": str(self.dropin),
-                    "linger_dir": str(self.linger),
+                    **self.variables(),
                 }
             )
         )
@@ -208,7 +211,32 @@ class AutologinBootTaskTests(unittest.TestCase):
             text=True,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.output = result.stdout
         return self.log.read_text().splitlines()
+
+
+@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+class AutologinBootTaskTests(TaskFileTests):
+    """HOO-6 autologin-boot: the drop-in, linger and `infinitary start-at-boot`, against stand-ins."""
+
+    tasks = "autologin-boot.yml"
+    stand_ins = dict.fromkeys(("loginctl", "infinitary", "systemctl", "service"), STUB)
+
+    def setUp(self):
+        super().setUp()
+        self.dropin = self.root / "lightdm.conf.d" / "50-firstmate-autologin.conf"
+        self.dropin.parent.mkdir()
+        self.linger = self.root / "linger"
+        self.linger.mkdir()
+        self.home = self.root / "home"
+        self.unit_dir = self.home / ".config" / "systemd" / "user"
+
+    def variables(self):
+        return {
+            "admin_home": str(self.home),
+            "lightdm_autologin_file": str(self.dropin),
+            "linger_dir": str(self.linger),
+        }
 
     def make_service(self, link=True):
         (self.unit_dir / "default.target.wants").mkdir(parents=True)
@@ -284,6 +312,54 @@ class AutologinBootTaskTests(unittest.TestCase):
         calls = self.run_tasks()
         self.assertEqual(self.dropin.read_text(), before)
         self.assertEqual([c for c in calls if c.startswith("infinitary")], ["infinitary start-at-boot"])
+
+
+# Remembers which units were enabled and started, so a second run finds them so.
+SYSTEMCTL = """#!/bin/sh
+echo "systemctl $*" >> "$STUB_LOG"
+told() { grep -qx "$1" "$STUB_LOG.told" 2>/dev/null; }
+case $1 in
+  enable | start) echo "$*" >> "$STUB_LOG.told" ;;
+  is-enabled) told "enable $2" && echo enabled || { echo disabled; exit 1; } ;;
+  show)
+    echo LoadState=loaded
+    told "start $2" && echo ActiveState=active || echo ActiveState=inactive ;;
+esac
+"""
+
+
+@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+class InfinitaryUpdateTaskTests(TaskFileTests):
+    """HOO-97, the nightly Infinitary update: deploying it must not update or restart the running app."""
+
+    tasks = "infinitary-update.yml"
+    stand_ins = {"systemctl": SYSTEMCTL}
+
+    def variables(self):
+        return {
+            "observability_host": "192.0.2.20",
+            "infinitary_update_script": str(self.root / "lib" / "infinitary-update"),
+            "infinitary_update_unit_dir": str(self.root),
+            "infinitary_update_needrestart_file": str(self.root / "needrestart" / "infinitary-update.conf"),
+        }
+
+    def changes(self, calls):
+        return [call for call in calls if call.split()[1] not in ("show", "is-enabled", "is-active")]
+
+    def test_turns_the_timer_on_and_never_starts_the_update(self):
+        calls = self.run_tasks()
+        self.assertEqual(
+            self.changes(calls),
+            ["systemctl daemon-reload", "systemctl enable infinitary-update.timer", "systemctl start infinitary-update.timer"],
+        )
+        # systemd refuses a program that is not executable only when the timer fires, at night.
+        self.assertTrue(os.access(self.root / "lib" / "infinitary-update", os.X_OK))
+
+    def test_a_second_run_changes_nothing(self):
+        self.run_tasks()
+        self.log.write_text("")
+        self.assertEqual(self.changes(self.run_tasks()), [])
+        self.assertRegex(self.output, r"changed=0\b")
 
 
 class ConsistencyTests(unittest.TestCase):
