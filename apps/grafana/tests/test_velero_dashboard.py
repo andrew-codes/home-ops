@@ -179,9 +179,9 @@ class RepositoryMaintenanceDuration(unittest.TestCase):
         output = run.stdout + run.stderr
         # vmalert-tool prints every line of both sides, so name only those that differ.
         sides = [
-            set(re.findall(r'"(.+?)"} ([^],\s]+)', side)) for side in re.findall(r"^ +(?:exp|got): (.*)", output, re.M)
+            set(re.findall(r"{.*?} [^],\s]+", side)) for side in re.findall(r"^ +(?:exp|got): (.*)", output, re.M)
         ]
-        differ = [f"expected {sorted(e - g)}, got {sorted(g - e)}" for e, g in zip(sides[::2], sides[1::2])]
+        differ = [f"expected {sorted(e - g)}, got {sorted(g - e)}" for e, g in zip(sides[::2], sides[1::2]) if e != g]
         self.assertEqual(run.returncode, 0, ("\n".join(differ) or output)[:4000])
 
     def test_mean_counts_each_finished_run_of_the_last_7_days_once(self):
