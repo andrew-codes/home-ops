@@ -176,7 +176,8 @@ const policyName = (suffix: string): string => `${RUNNER.policyPrefix}${suffix}`
  * The firewall policies of the runner network, in the order they must be
  * evaluated: SSH in, DNS to the gateway only, every private range blocked
  * before the one allow to the internet, then everything else out is blocked,
- * one policy for each other zone.
+ * one policy for each other zone, and every new connection in from another
+ * zone is blocked the same way.
  */
 const desiredPolicies = (context: PolicyContext): Array<FirewallPolicyBody> => {
   const allow = {
@@ -245,6 +246,19 @@ const desiredPolicies = (context: PolicyContext): Array<FirewallPolicyBody> => {
       protocol: "all",
       source: anyEnd(context.runnersZone),
       destination: anyEnd(zone._id),
+    })),
+    // Nothing else may open a connection into the runner network. Replies to
+    // what the runner started are not NEW, so they pass; the SSH allows above
+    // are evaluated first.
+    ...context.otherZones.map((zone) => ({
+      ...block,
+      ip_version: "BOTH",
+      connection_state_type: "CUSTOM",
+      connection_states: ["NEW", "INVALID"],
+      name: policyName(`block from ${zone.name}`),
+      protocol: "all",
+      source: anyEnd(zone._id),
+      destination: anyEnd(context.runnersZone),
     })),
   ]
 }
@@ -411,9 +425,15 @@ const POLICY_PATHS = [
   "destination.ips",
   "destination.port",
   "destination.port_matching_type",
+  "schedule.mode",
+  "connection_states",
+  "match_opposite_protocol",
+  "create_allow_respond",
 ]
 const NETWORK_PATHS = [
   "purpose",
+  "networkgroup",
+  "vlan_enabled",
   "vlan",
   "ip_subnet",
   "dhcpd_enabled",
@@ -423,6 +443,21 @@ const NETWORK_PATHS = [
   "ipv6_interface_type",
 ]
 const ZONE_PATHS = ["name", "network_ids"]
+const PROFILE_PATHS = [
+  "forward",
+  "native_networkconf_id",
+  "tagged_vlan_mgmt",
+  "isolation",
+]
+/**
+ * Fields apply writes that a controller only shows once such an object
+ * exists. They are not required up front; apply writes the rule disabled and
+ * reads each back before it enables anything.
+ */
+const READ_BACK_FIELDS = [
+  "policy.source.ips (an IP match on the SSH allows)",
+  "policy.destination.web_domains (the domain list)",
+]
 
 /**
  * What the controller already holds, field by field, against what apply
@@ -443,8 +478,13 @@ const shapeEvidence = (
     ...ZONE_PATHS.filter(
       (path) => !observed.zones.some((z) => get(z, path) !== undefined),
     ).map((path) => `zone.${path}`),
+    ...PROFILE_PATHS.filter(
+      (path) => !observed.profiles.some((p) => get(p, path) !== undefined),
+    ).map((path) => `profile.${path}`),
   ]
-  const notes: string[] = []
+  const notes: string[] = [
+    `Not required up front, and confirmed by reading each rule back after it is written: ${READ_BACK_FIELDS.join("; ")}.`,
+  ]
   if (
     !observed.policies.some(
       (policy) => policy.destination?.matching_target === "WEB",
@@ -456,6 +496,51 @@ const shapeEvidence = (
   }
   return { missing, notes }
 }
+
+/**
+ * Whether a policy name is one this makes. Rollback has no SSH source list, so
+ * it cannot rebuild the wanted names and tests the shape of the name instead.
+ */
+const isOurPolicyName = (name: string): boolean =>
+  ["ssh from ", "block to ", "block from "].some((prefix) =>
+    name.startsWith(policyName(prefix)),
+  ) ||
+  [
+    "dns to the gateway",
+    "block private addresses",
+    "https to GitHub and package sources",
+  ].some((suffix) => name === policyName(suffix))
+
+/** Names that more than one stored policy of ours carries: ownership is ambiguous. */
+const duplicateNames = (policies: FirewallPolicy[]): string[] => {
+  const seen = new Set<string>()
+  const dup = new Set<string>()
+  for (const policy of policies) {
+    if (!policy.name.startsWith(RUNNER.policyPrefix)) {
+      continue
+    }
+    if (seen.has(policy.name)) {
+      dup.add(policy.name)
+    }
+    seen.add(policy.name)
+  }
+  return [...dup]
+}
+
+/** Enabled allows into or out of the zone that are not ours: they could open the network. */
+const conflictingAllows = (
+  policies: FirewallPolicy[],
+  zoneId: string,
+  ours: Set<string>,
+): FirewallPolicy[] =>
+  policies.filter(
+    (policy) =>
+      !ours.has(policy.name) &&
+      policy.enabled !== false &&
+      policy.action === "ALLOW" &&
+      (policy.source?.zone_id === zoneId ||
+        policy.destination?.zone_id === zoneId),
+  )
 
 const ancestry = (policy: FirewallPolicy, zone: FirewallZone): boolean =>
   policy.source?.zone_id === zone._id ||
@@ -599,9 +684,10 @@ const buildPlan = (
     const stray = prefixed.filter(
       (policy) => !known.has(policy.name) || !zone || !ancestry(policy, zone),
     )
+    const duplicated = duplicateNames(prefixed)
     checks.push({
-      name: `every policy named "${RUNNER.policyPrefix}..." is one of ours and tied to the runner zone${stray.length ? ` (found ${stray.map((p) => p.name).join(", ")})` : ""}`,
-      ok: stray.length === 0,
+      name: `every policy named "${RUNNER.policyPrefix}..." is one of ours, tied to the runner zone and listed once${stray.length ? ` (found ${stray.map((p) => p.name).join(", ")})` : ""}${duplicated.length ? ` (twice: ${duplicated.join(", ")})` : ""}`,
+      ok: stray.length === 0 && duplicated.length === 0,
     })
     const problem = zone ? orderProblem(prefixed, wanted) : undefined
     checks.push({
@@ -719,8 +805,11 @@ export {
   buildPlan,
   desiredNetwork,
   desiredPolicies,
+  conflictingAllows,
   diffPolicies,
+  duplicateNames,
   failed,
+  isOurPolicyName,
   isOurNetwork,
   managedProfileFields,
   networkDrift,

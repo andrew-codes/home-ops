@@ -54,7 +54,11 @@ const describeFirewall = (
     `Network fields (of "${network?.name ?? "none"}"): ${keys(network)}`,
   )
 
-  const { missing } = shapeEvidence(observed)
+  const profile = observed.profiles.find((entry) => entry.native_networkconf_id)
+  lines.push(
+    `Port profile fields (of "${profile?.name ?? "none"}"): ${keys(profile)}`,
+  )
+  const { missing, notes } = shapeEvidence(observed)
   lines.push(
     "",
     versionKnown
@@ -63,6 +67,7 @@ const describeFirewall = (
     missing.length === 0
       ? "Compatibility: every field apply writes is seen on an existing object."
       : `Compatibility: NOT seen on any existing object: ${missing.join(", ")}. The plan and apply will refuse.`,
+    ...notes.map((note) => `Note: ${note}`),
   )
   return lines
 }

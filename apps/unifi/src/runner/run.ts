@@ -4,6 +4,7 @@ import { getSysInfo } from "@ha/unifi-client"
 import { describeController } from "../storage/probe"
 import type { RunnerPort, SshSource } from "./config"
 import {
+  STOPPED_ENV,
   StopError,
   applyPlan,
   applyPortSteps,
@@ -88,12 +89,19 @@ const assertKnownVersion = (info: SysInfo): void => {
 
 const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
   const { session, ports, sources, env, out } = deps
+  // The login has already shown the certificate. Print it before any read so
+  // a failing read cannot hide the one thing the operator needs to pin.
+  const fingerprint = deps.fingerprint?.()
+  if (mode === "probe" && fingerprint) {
+    out(
+      `Certificate SHA-256 fingerprint: ${fingerprint} (set UNIFI_TLS_FINGERPRINT to this to pin it)`,
+    )
+  }
   const info: SysInfo = await getSysInfo(session)
 
   if (mode === "probe") {
     const observed = await observeRunner(session)
     describeController(info, observed, {
-      fingerprint: deps.fingerprint?.(),
       switchMac: env.UNIFI_PROBE_SWITCH_MAC,
     }).forEach(out)
     describeFirewall(observed, knownVersion(info)).forEach(out)
@@ -105,6 +113,10 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
   if (mode === "verify") {
     const { checks, notes } = verifyRunner(observed, ports, sources, {
       ports: true,
+    })
+    checks.push({
+      name: `the Network application version is one this was written for (${KNOWN_MAJOR_VERSIONS.join(", ")}x; saw ${info.version})`,
+      ok: knownVersion(info),
     })
     if (env[VERIFY_ENV] === "controller") {
       notes.push(
@@ -140,7 +152,19 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
   const action = env[APPLY_ENV]
   if (action === "remove" && mode === "apply") {
     assertKnownVersion(info)
-    ;(await removeRunner(session)).forEach(out)
+    try {
+      ;(
+        await removeRunner(session, {
+          stopped: env[STOPPED_ENV] === "confirmed",
+        })
+      ).forEach(out)
+    } catch (error) {
+      if (!(error instanceof StopError)) {
+        throw error
+      }
+      out(error.message)
+      return false
+    }
     return true
   }
 
@@ -179,8 +203,9 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
   }
 
   // The Mac goes on the network only after a fresh read shows the isolation
-  // holds and the port is still what the plan saw: the controller may have
-  // changed since the first read, and a retried apply must not skip this.
+  // holds: the controller may have changed since the first read, and a retried
+  // apply must not skip this. A failed isolation fails the apply whether or not
+  // the port phase is held.
   const fresh = await observeRunner(session)
   const isolation = failed(
     verifyRunner(fresh, ports, sources, { ports: false }).checks,
@@ -188,18 +213,26 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
   for (const check of isolation) {
     out(`FAIL: ${check.name}`)
   }
-  const freshPlan = buildPlan(fresh, ports, planOptions)
-  const gate = portPhaseGate(freshPlan)
-  if (isolation.length > 0 && freshPlan.portsHeld.length === 0) {
+  if (isolation.length > 0) {
     out("REFUSED: the isolation is not confirmed, so no port was changed.")
     return false
   }
+  const freshPlan = buildPlan(fresh, ports, planOptions)
+  const gate = portPhaseGate(freshPlan)
   gate.lines.forEach(out)
   if (gate.open) {
     if (freshPlan.portSteps.length === 0 && freshPlan.portChecks.length > 0) {
       out("Port already assigned.")
     } else if (freshPlan.portSteps.length > 0) {
-      ;(await applyPortSteps(session, freshPlan)).forEach(out)
+      try {
+        ;(await applyPortSteps(session, ports, planOptions)).forEach(out)
+      } catch (error) {
+        if (!(error instanceof StopError)) {
+          throw error
+        }
+        out(error.message)
+        return false
+      }
     }
   } else if (freshPlan.portsHeld.length === 0) {
     return false

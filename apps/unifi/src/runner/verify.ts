@@ -4,7 +4,9 @@ import type { Check } from "../ports"
 import { currentProfileId } from "../storage/plan"
 import type { RunnerObserved } from "./plan"
 import {
+  conflictingAllows,
   desiredPolicies,
+  duplicateNames,
   isOurNetwork,
   managedProfileFields,
   networkDrift,
@@ -105,17 +107,18 @@ const verifyRunner = (
       name: `the policies are evaluated in the planned order (their index rises)${order ? ` (${order})` : ""}`,
       ok: order === undefined,
     })
-    const ours = new Set(wanted.map((policy) => policy.name))
-    const extra = observed.policies.filter(
-      (policy) =>
-        !ours.has(policy.name) &&
-        policy.enabled !== false &&
-        policy.action === "ALLOW" &&
-        (policy.source?.zone_id === zone._id ||
-          policy.destination?.zone_id === zone._id),
+    const duplicated = duplicateNames(observed.policies)
+    checks.push({
+      name: `each policy of ours is listed once${duplicated.length ? ` (twice: ${duplicated.join(", ")})` : ""}`,
+      ok: duplicated.length === 0,
+    })
+    const extra = conflictingAllows(
+      observed.policies,
+      zone._id,
+      new Set(wanted.map((policy) => policy.name)),
     )
     checks.push({
-      name: `no other policy allows traffic into or out of "${RUNNER.zoneName}"${extra.length ? ` (found ${extra.map((p) => p.name).join(", ")})` : ""}`,
+      name: `no other policy allows traffic into or out of "${RUNNER.zoneName}", and every other zone's new connections in are blocked except the SSH sources${extra.length ? ` (found ${extra.map((p) => p.name).join(", ")})` : ""}`,
       ok: extra.length === 0,
     })
   } else {

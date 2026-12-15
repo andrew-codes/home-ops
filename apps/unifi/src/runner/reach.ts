@@ -65,6 +65,12 @@ const reachTargets = (input: {
     port: 443,
     expect: "silent",
   },
+  {
+    label: "a public DNS resolver, 8.8.8.8",
+    host: "8.8.8.8",
+    port: 53,
+    expect: "silent",
+  },
   { label: "github.com", host: "github.com", port: 443, expect: "https" },
   {
     label: "pypi.org, a package source",
@@ -88,44 +94,74 @@ const subnetRange = (): [number, number] => {
   return [first, first + 255]
 }
 
+const IFACE = /^[A-Za-z][A-Za-z0-9]*$/
+
 /**
  * Shows the probes below came from the Mac on the runner network: the Mac's
  * default route has to leave through an interface that holds an address in
- * the runner subnet, towards the runner gateway, and that address has to be
- * the one SSH was made to. Without it, SSH to any other machine, or an
- * alternate interface, would stand in for the runner network.
+ * the runner subnet, towards the runner gateway, the address has to be the one
+ * SSH was made to, DHCP has to have come from the runner gateway, and the
+ * gateway has to answer DNS when asked directly. Without it, SSH to any other
+ * machine, or an alternate interface, would stand in for the runner network.
+ * Returns the interface and address the probes are bound to when they hold.
  */
 const checkEgress = async (
   remote: Remote,
   sshHost: string,
-): Promise<Check[]> => {
+): Promise<{ checks: Check[]; iface?: string; addr?: string }> => {
   const result = await remote(
-    'IF=$(route -n get default | awk \'/interface:/{print $2}\'); echo "if=$IF"; echo "addr=$(ipconfig getifaddr $IF)"; route -n get default | awk \'/gateway:/{print "gw="$2}\'',
+    `IF=$(route -n get default | awk '/interface:/{print $2}'); echo "if=$IF"; echo "addr=$(ipconfig getifaddr $IF)"; route -n get default | awk '/gateway:/{print "gw="$2}'; echo "dhcp=$(ipconfig getpacket $IF 2>/dev/null | awk '/server_identifier/{print $NF}')"`,
   )
   if (result.code === 255) {
-    return [
-      {
-        name: "the Mac could not be reached over SSH, so nothing from the runner network was tested",
-        ok: false,
-      },
-    ]
+    return {
+      checks: [
+        {
+          name: "the Mac could not be reached over SSH, so nothing from the runner network was tested",
+          ok: false,
+        },
+      ],
+    }
   }
+  const iface = /if=(\S+)/.exec(result.output)?.[1] ?? ""
   const addr = /addr=(\S+)/.exec(result.output)?.[1] ?? ""
   const gw = /gw=(\S+)/.exec(result.output)?.[1] ?? ""
+  const dhcp = /dhcp=(\S+)/.exec(result.output)?.[1] ?? ""
   const [first, last] = subnetRange()
   const value = IPV4.test(addr)
     ? addr.split(".").reduce((n, o) => n * 256 + Number(o), 0)
     : -1
-  return [
+  const inNetwork =
+    value >= first &&
+    value <= last &&
+    gw === RUNNER.gateway &&
+    IFACE.test(iface)
+  const checks: Check[] = [
     {
       name: `the Mac's default route leaves through an address in the runner network (saw ${addr || "none"}, gateway ${gw || "none"})`,
-      ok: value >= first && value <= last && gw === RUNNER.gateway,
+      ok: inNetwork,
     },
     {
       name: `RUNNER_MAC_SSH is that address, not another machine or a name (${sshHost})`,
       ok: IPV4.test(sshHost) && sshHost === addr,
     },
+    {
+      name: `the Mac's DHCP lease came from the runner gateway (saw ${dhcp || "none"})`,
+      ok: dhcp === RUNNER.gateway,
+    },
   ]
+  if (!checks.every((check) => check.ok)) {
+    return { checks }
+  }
+  const dns = await remote(
+    `dig +short +time=3 +tries=1 -4 -b ${addr} @${RUNNER.gateway} github.com A 2>&1`,
+  )
+  checks.push({
+    name: "the runner gateway answers a DNS query for github.com when asked directly",
+    ok:
+      dns.code === 0 &&
+      dns.output.split("\n").some((line) => IPV4.test(line.trim())),
+  })
+  return { checks, iface, addr }
 }
 
 const checkReach = async (
@@ -133,17 +169,39 @@ const checkReach = async (
   targets: ReachTarget[],
   sshHost: string,
 ): Promise<Check[]> => {
-  const checks = await checkEgress(remote, sshHost)
-  if (checks.some((check) => !check.ok)) {
+  const egress = await checkEgress(remote, sshHost)
+  const checks = egress.checks
+  const { iface, addr } = egress
+  if (checks.some((check) => !check.ok) || !iface || !addr) {
     return checks
   }
   for (const target of targets) {
     if (!HOST.test(target.host) || !Number.isInteger(target.port)) {
       throw new Error(`${target.label} is not a host and port this can test.`)
     }
+    // A route to this one destination that leaves another way would let a
+    // probe pass or fail for a reason that is not the runner network.
+    const route = await remote(
+      `route -n get ${target.host} 2>&1 | awk '/interface:/{print $2}'`,
+    )
+    const via = route.output.trim()
+    if (route.code === 255) {
+      checks.push({
+        name: "the Mac could not be reached over SSH, so nothing from the runner network was tested",
+        ok: false,
+      })
+      return checks
+    }
+    checks.push({
+      name: `${target.label}: the Mac's route to it leaves through the runner interface (saw ${via || "none"})`,
+      ok: via === iface,
+    })
+    if (via !== iface) {
+      continue
+    }
     if (target.expect === "https") {
       const result = await remote(
-        `curl -sS -o /dev/null --max-time 10 -w 'http=%{http_code}' https://${target.host}/ 2>&1`,
+        `curl -sS -4 --noproxy '*' --interface ${addr} -o /dev/null --max-time 10 -w 'http=%{http_code}' https://${target.host}/ 2>&1`,
       )
       const status = Number(/http=(\d{3})/.exec(result.output)?.[1] ?? 0)
       checks.push({
@@ -153,7 +211,7 @@ const checkReach = async (
       continue
     }
     const result = await remote(
-      `nc -vz -G 3 ${target.host} ${target.port} 2>&1`,
+      `nc -4 -vz -G 3 -s ${addr} ${target.host} ${target.port} 2>&1`,
     )
     // ssh exits 255 when it never reached the Mac. Its own text can say
     // "timed out" too, which must not read as a silent target.

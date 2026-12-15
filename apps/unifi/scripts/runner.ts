@@ -44,6 +44,9 @@ const requireValue = async (
  *                                take it out); the port also needs RUNNER_MAC_CABLED=confirmed
  *   nx run unifi:runner-verify   read-only PASS/FAIL, and asks the Mac what it can reach
  *
+ * RUNNER_MAC_STOPPED=confirmed: with UNIFI_RUNNER=remove, says the Mac's runner is
+ * stopped and the Mac is unplugged or off, which the rollback needs before it
+ * touches a port that still has the profile.
  * RUNNER_CAPTAIN_IPS: the captain's computers (SSH in). RUNNER_MAC_SSH:
  * user@address of the Mac (its address on the runner network), for verify.
  * RUNNER_PROBE_EXTRA: more host:port pairs that must stay silent. UNIFI_PORT and UNIFI_TLS_FINGERPRINT as for storage.

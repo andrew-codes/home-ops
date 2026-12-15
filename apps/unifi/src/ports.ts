@@ -25,23 +25,31 @@ const assignProfile = (
 }
 
 /**
- * Puts every port that has the profile back on the default profile. An entry
- * that carried nothing but the profile is dropped. One that also has a name or
- * any other setting keeps it.
+ * Puts every port that has the profile back on the default profile, or clears
+ * the profile when there is no default to point at. An entry whose keys are all
+ * in `droppable` carried nothing but the profile and is dropped; one with any
+ * other setting keeps it. Each caller names what it may drop, so a port name
+ * one task kept stays unless its own rollback has always removed it.
  */
 const releaseProfile = (
   overrides: PortOverride[],
   profileId: string,
-  defaultProfileId: string,
+  defaultProfileId: string | undefined,
+  droppable: string[],
 ): PortOverride[] =>
   overrides.flatMap((override): PortOverride[] => {
     if (override.portconf_id !== profileId) {
       return [override]
     }
-    const onlyProfile = Object.keys(override).every((key) =>
-      ["port_idx", "portconf_id"].includes(key),
-    )
-    return onlyProfile ? [] : [{ ...override, portconf_id: defaultProfileId }]
+    if (Object.keys(override).every((key) => droppable.includes(key))) {
+      return []
+    }
+    if (defaultProfileId === undefined) {
+      const rest: PortOverride = { ...override }
+      delete rest.portconf_id
+      return [rest]
+    }
+    return [{ ...override, portconf_id: defaultProfileId }]
   })
 
 /** Whether the port phase may write, and the report of why not. */
