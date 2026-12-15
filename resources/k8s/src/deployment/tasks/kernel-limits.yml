@@ -2,10 +2,11 @@
 # playbooks/kernel-limits.yml. It takes effect at once, survives a restart and
 # restarts nothing. Needs the vars in vars/kernel-limits.yml.
 # The write below replaces the whole file, so a setting that someone else saved
-# in it, such as max_user_watches, would be gone at the next boot.
+# in it, such as max_user_watches, would be gone at the next boot. sysctl also
+# takes "/" for "." in a key, so that spelling is this setting too.
 - name: Read the other settings in the inotify drop-in
   ansible.builtin.shell: |
-    [ ! -e "$DROPIN" ] || sed -E '/^[[:space:]]*($|[#;]|-?[[:space:]]*fs\.inotify\.max_user_instances[[:space:]]*=)/d' "$DROPIN"
+    [ ! -e "$DROPIN" ] || sed -E '/^[[:space:]]*($|[#;]|-?[[:space:]]*fs(\.inotify\.|\/inotify\/)max_user_instances[[:space:]]*=)/d' "$DROPIN"
   environment:
     DROPIN: "{{ inotify_sysctl_file }}"
   register: inotify_other_settings

@@ -139,17 +139,21 @@ esac
     expect(fs.readFileSync(path.join(dir, "live"), "utf8")).toBe(`${limit}\n`)
   })
 
-  // A leading "-" is sysctl's own syntax; the reload would apply that line last.
-  itUnprivileged("removes a later line that would undo the limit", () => {
-    const dir = scratch()
-    const conf = path.join(dir, "90-inotify.conf")
-    fs.writeFileSync(path.join(dir, "live"), "128\n")
-    fs.writeFileSync(conf, `${key}=${limit}\n-${key}=128\n`)
+  // Other spellings of this key that sysctl takes. A leading "-" is its own
+  // syntax, and the reload would apply that line last.
+  itUnprivileged.each([`-${key}=128`, "fs/inotify/max_user_instances=128"])(
+    "rewrites a file that also holds %s",
+    (line) => {
+      const dir = scratch()
+      const conf = path.join(dir, "90-inotify.conf")
+      fs.writeFileSync(path.join(dir, "live"), "128\n")
+      fs.writeFileSync(conf, `${key}=${limit}\n${line}\n`)
 
-    expect(apply(dir).status).toBe(0)
-    expect(fs.readFileSync(conf, "utf8")).toBe(`${key}=${limit}\n`)
-    expect(fs.readFileSync(path.join(dir, "live"), "utf8")).toBe(`${limit}\n`)
-  })
+      expect(apply(dir).status).toBe(0)
+      expect(fs.readFileSync(conf, "utf8")).toBe(`${key}=${limit}\n`)
+      expect(fs.readFileSync(path.join(dir, "live"), "utf8")).toBe(`${limit}\n`)
+    },
+  )
 
   itUnprivileged("refuses a drop-in that holds another setting", () => {
     const dir = scratch()
