@@ -187,7 +187,9 @@ class VerifyTests(unittest.TestCase):
         (self.linger / "dev").write_text("")
 
     def git(self, args):
-        subprocess.run(["git", "-c", "commit.gpgsign=false", "-C", str(self.mount), *args], check=True, capture_output=True, env=dict(os.environ, **GIT_IDENTITY))
+        # Newer git detaches an automatic maintenance run after a commit; its lock file
+        # can still exist when the tree is first listed and be gone by the second listing.
+        subprocess.run(["git", "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-C", str(self.mount), *args], check=True, capture_output=True, env=dict(os.environ, **GIT_IDENTITY))
 
     def run_play(self, variables=None):
         extra = self.root / "vars.json"
