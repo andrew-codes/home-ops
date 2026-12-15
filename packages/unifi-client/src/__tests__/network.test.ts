@@ -51,7 +51,7 @@ describe("network API", () => {
       "/proxy/network/api/s/default/stat/sysinfo",
       "/proxy/network/api/s/default/rest/networkconf",
       "/proxy/network/api/s/default/rest/portconf",
-      "/proxy/network/api/s/default/rest/device",
+      "/proxy/network/api/s/default/stat/device",
       "/proxy/network/api/s/default/stat/device",
       "/proxy/network/api/s/default/stat/sta",
     ])

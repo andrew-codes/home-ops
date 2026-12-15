@@ -67,12 +67,19 @@ const printPlan = (plan: Plan, out: (line: string) => void): void => {
 
 const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
   const { session, targets, env, out } = deps
+  // The login has already shown the certificate. Print it before any read so
+  // a failing read cannot hide the one thing the operator needs to pin.
+  const fingerprint = deps.fingerprint?.()
+  if (mode === "probe" && fingerprint) {
+    out(
+      `Certificate SHA-256 fingerprint: ${fingerprint} (set UNIFI_TLS_FINGERPRINT to this to pin it)`,
+    )
+  }
   const info: SysInfo = await getSysInfo(session)
 
   if (mode === "probe") {
     const observed = await observe(session)
     describeController(info, observed, {
-      fingerprint: deps.fingerprint?.(),
       switchMac: env.UNIFI_PROBE_SWITCH_MAC,
     }).forEach(out)
     return true

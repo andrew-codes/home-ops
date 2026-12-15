@@ -44,7 +44,12 @@ interface PortOverride {
   [key: string]: unknown
 }
 
-/** The configuration of a device, as the `rest/device` endpoint holds it. */
+/**
+ * The configuration of a device, as `stat/device` returns it. The controller
+ * answers HTTP 404 api.err.NotFound to a GET of `rest/device`: that path takes
+ * only writes to one device (`rest/device/<id>`). Art-of-WiFi's UniFi API
+ * client lists devices from `stat/device` and writes them to `rest/device/<id>`.
+ */
 interface UnifiDeviceConfig {
   _id: string
   mac: string
@@ -169,7 +174,7 @@ const deletePortProfile = async (
 const listDeviceConfigs = (
   session: UnifiSession,
 ): Promise<UnifiDeviceConfig[]> =>
-  list<UnifiDeviceConfig>(session, "rest/device")
+  list<UnifiDeviceConfig>(session, "stat/device")
 
 const listDeviceStates = (session: UnifiSession): Promise<UnifiDeviceState[]> =>
   list<UnifiDeviceState>(session, "stat/device")
