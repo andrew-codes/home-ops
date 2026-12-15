@@ -327,6 +327,8 @@ iSCSI moves from the flat network to its own: VLAN 20, `192.168.20.0/29`, the NA
 
 **The NAS main port keeps a fixed address before any second cable goes in.** See [Before the second cable](#before-the-second-cable). This is not optional: it is the rule the 2026-12-15 outage broke.
 
+**The node must be ready for a dropped connection.** Run `nx run resource-k8s:iscsi/verify` before step 1, and do not start while it fails. Without the [command limit](#a-truenas-reboot-is-not-a-pause) it checks, a drop of more than 3 minutes can break volumes.
+
 **The portal flip is a separate pull request.** The merged storage-network changes leave `truenas.iscsiPortal` in [`helm-release.yaml`](helm-release.yaml) on the original portal, so they changed nothing for the driver. Read that file for the portal in use. The one-line flip to the storage-network portal lives on the local branch `fm/ho-storage-vlan-flip` and is opened as a pull request only at step 6, when the cabling is confirmed and the portal is proven to listen on both addresses. The driver looks up the portal by that address when it starts, so the flip is the step that moves traffic, and merging it earlier would stop the controller.
 
 Why the order is add, move, remove: a volume's session is made at attach time, to the portal the controller was started with, and a VolumeAttachment keeps its old portal even across a node reboot. A volume only moves when its attachment is recreated, which means its workload stops. So the old address stays up until every attachment has moved.
@@ -420,7 +422,7 @@ Check from a machine on the main network: the main address should answer ping an
 
 ### Remounting a disk that stopped accepting writes
 
-On 2026-12-15 five disks failed about 44 minutes into the outage, earlier than the one-hour replacement timeout this runbook assumes. The kernel then remounted them read-only, and the apps failed with `Input/output error`. The cause is not established here; separate work covers it. A disk is fine once the NAS answers again, but its mount is not.
+On 2026-12-15 five disks failed when the NAS came back after 42 minutes, although the node waits an hour for a lost session. The kernel then remounted them read-only, and the apps failed with `Input/output error`. The cause was the kernel's limit on each command, 180 seconds by default, which the node did not raise then. See [A TrueNAS reboot is not a pause](#a-truenas-reboot-is-not-a-pause). A disk is fine once the NAS answers again, but its mount is not.
 
 Find the affected disks on the node, read-only: `grep . /sys/block/sd*/device/state` and `dmesg -T | grep -iE 'EXT4-fs|I/O error'`. Look for `Remounting filesystem read-only`.
 
