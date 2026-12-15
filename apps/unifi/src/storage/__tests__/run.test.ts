@@ -32,6 +32,7 @@ const fakeController = (version = "11.1.61") => {
       portconf_id?: string
     }>
     return {
+      ...state.device,
       ...base,
       port_table: (base.port_table ?? []).map((port) => ({
         ...port,
@@ -51,7 +52,11 @@ const fakeController = (version = "11.1.61") => {
         case `${BASE}/rest/portconf`:
           return { data: state.profiles }
         case `${BASE}/rest/device`:
-          return { data: [state.device] }
+          // The real controller (Network 11.1.61) answers a read of this
+          // path with HTTP 404; it only takes writes to rest/device/<id>.
+          throw new Error(
+            `UniFi GET ${path} failed (HTTP 404): {"meta":{"rc":"error","msg":"api.err.NotFound"},"data":[]}`,
+          )
         case `${BASE}/stat/device`:
           return { data: [deviceState()] }
         case `${BASE}/stat/sta`:
@@ -318,6 +323,22 @@ describe("verify", () => {
     expect(text).toContain("link speed 1000 Mbit/s")
   })
 
+  test("fails when the listed switch is not adopted", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", { UNIFI_STORAGE: "apply" })
+    await go(controller, "apply", {
+      UNIFI_STORAGE: "apply",
+      STORAGE_LINKS_CABLED: "confirmed",
+    })
+    controller.state.device = { ...controller.state.device, adopted: false }
+
+    const { ok, text } = await go(controller, "verify", {})
+
+    expect(ok).toBe(false)
+    expect(text).toContain("FAIL")
+    expect(text).toContain("the port exists on an adopted switch")
+  })
+
   test("fails on a controller that was never set up", async () => {
     const controller = fakeController()
 
@@ -348,5 +369,31 @@ describe("probe", () => {
     expect(text).toContain(`mac ${SWITCH}`)
     expect(text).toContain("port 6")
     expect(controller.state.writes).toEqual([])
+  })
+
+  test("prints the certificate to pin even when a later read fails", async () => {
+    const controller = fakeController()
+    const failing = {
+      ...controller.session,
+      get: async (path: string) => {
+        if (path === `${BASE}/stat/sta`) {
+          throw new Error("UniFi GET failed (HTTP 500)")
+        }
+        return controller.session.get(path)
+      },
+    } as unknown as UnifiSession
+    const lines: string[] = []
+
+    await expect(
+      run("probe", {
+        session: failing,
+        targets: [],
+        env: {},
+        out: (line) => lines.push(line),
+        fingerprint: () => "AA:BB",
+      }),
+    ).rejects.toThrow("HTTP 500")
+
+    expect(lines.join("\n")).toContain("fingerprint: AA:BB")
   })
 })
