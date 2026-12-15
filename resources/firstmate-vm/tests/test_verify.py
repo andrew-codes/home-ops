@@ -218,7 +218,6 @@ class VerifyTests(unittest.TestCase):
                     "ha_config_credentials_file": str(self.creds),
                     "ha_config_fstab_file": str(self.fstab),
                     "system_file_owner": getpass.getuser(),
-                    "system_file_group": getpass.getuser(),
                     "infinitary_user_unit": str(self.unit),
                     "infinitary_user_unit_link": str(self.unit_link),
                     **(variables or {}),

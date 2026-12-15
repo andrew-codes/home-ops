@@ -1,7 +1,7 @@
 """Runs src/deployment/tasks/home-assistant-config.yml on localhost against stand-in system commands.
 
 The stand-ins (`systemctl`, `systemd-escape`, `mount`, `umount`) record their argv. The tests check
-what the captain relies on (HOO-21 plan, part vm-mount): the TrueNAS login arrives in play variables
+what the deploy promises: the TrueNAS login arrives in play variables
 and ends up only in a root-only credentials file, never on a command line, in /etc/fstab or in the
 play output; a play with no login and no credentials file stops and names the two 1Password fields;
 a credentials file that is already there is kept; /etc/fstab gets one automount line; and a share
@@ -11,6 +11,7 @@ resources/firstmate-vm.
 """
 
 import getpass
+import grp
 import json
 import os
 import pathlib
@@ -44,7 +45,8 @@ name = os.path.basename(sys.argv[0])
 with open(os.environ["STUB_RECORD"], "a") as out:
     out.write(" ".join([name] + sys.argv[1:]) + "\\n")
 if name == "systemd-escape":
-    sys.stdout.write(os.environ["STUB_UNIT"] + "\\n")
+    suffix = "mount" if "--suffix=mount" in sys.argv else "automount"
+    sys.stdout.write(os.environ["STUB_UNIT"].replace(".automount", "." + suffix) + "\\n")
 """
 
 
@@ -64,6 +66,8 @@ class HomeAssistantMountTests(unittest.TestCase):
         self.record = self.root / "record.txt"
         self.mount = self.root / "mnt-home-assistant-config"
         self.creds = self.root / "etc-firstmate-vm" / "home-assistant-config.smb"
+        self.systemd_dir = self.root / "systemd-system"
+        self.systemd_dir.mkdir()
         self.fstab = self.root / "fstab"
         self.fstab.write_text("UUID=abcd / ext4 defaults 0 1\n")
         self.env = dict(
@@ -83,10 +87,11 @@ class HomeAssistantMountTests(unittest.TestCase):
             "admin_username": self.me,
             "truenas_ip": "192.0.2.10",
             "system_file_owner": self.me,
-            "system_file_group": self.me,
+            "system_file_group": grp.getgrgid(os.getgid()).gr_name,
             "ha_config_mount": str(self.mount),
             "ha_config_credentials_file": str(self.creds),
             "ha_config_fstab_file": str(self.fstab),
+            "ha_config_systemd_dir": str(self.systemd_dir),
         }
         if login is not None:
             extra["truenas_smb_username"], extra["truenas_smb_password"] = login
@@ -207,12 +212,18 @@ class HomeAssistantMountTests(unittest.TestCase):
             sorted({"systemctl daemon-reload", f"systemctl start {UNIT}"}),
         )
 
-    def test_an_existing_mount_point_keeps_its_owner_and_mode(self):
-        self.mount.mkdir(mode=0o711)
-        self.mount.chmod(0o711)
+    def test_the_mount_unit_is_never_rate_limited_and_systemd_reloads_when_that_changes(self):
+        dropin = self.systemd_dir / (UNIT.replace(".automount", ".mount") + ".d") / "10-firstmate-start-limit.conf"
         self.assertEqual(self.run_play().returncode, 0)
-        self.assertEqual(self.mode(self.mount), 0o711)
+        self.assertEqual(dropin.read_text(), "[Unit]\nStartLimitIntervalSec=0\n")
+        dropin.unlink()
+        self.assertEqual(self.run_play().returncode, 0)
+        self.assertEqual(dropin.read_text(), "[Unit]\nStartLimitIntervalSec=0\n")
+        self.assertEqual(self.calls().count("systemctl daemon-reload"), 2)
 
+    def test_the_play_does_not_touch_the_mount_point(self):
+        self.assertEqual(self.run_play().returncode, 0)
+        self.assertFalse(self.mount.exists())
 
 if __name__ == "__main__":
     unittest.main()

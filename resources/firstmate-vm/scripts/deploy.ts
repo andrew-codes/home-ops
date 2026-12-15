@@ -38,7 +38,10 @@ const run = async (
     "firstmate-vm/tailscale-auth-key",
   )
 
-  const truenasIp = assertIpv4(await requireConfig(configurationApi, "truenas/ip"))
+  const truenasIp = assertIpv4(
+    await requireConfig(configurationApi, "truenas/ip"),
+    "truenas/ip",
+  )
 
   // Optional like the Tailscale key: a guest that already holds its credentials
   // file needs neither, and the play stops by itself when it has neither.
@@ -51,8 +54,11 @@ const run = async (
     "firstmate-vm/truenas",
   )
   if (Boolean(truenasUsername) !== Boolean(truenasPassword)) {
+    const missing = truenasUsername
+      ? "firstmate-vm/truenas"
+      : "firstmate-vm/truenas-username"
     logger.warn(
-      `Only one of firstmate-vm/truenas-username and firstmate-vm/truenas is set in 1Password, so neither is sent; the guest keeps its Home Assistant share login or the play stops asking for both.`,
+      `${missing} is empty or not set in 1Password, so the Home Assistant share login is not sent; the guest keeps the login it has, or the play stops asking for both fields.`,
     )
   }
 

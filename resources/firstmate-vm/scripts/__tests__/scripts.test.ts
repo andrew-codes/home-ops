@@ -385,21 +385,29 @@ describe("deploy", () => {
     expect(logger.warn).not.toHaveBeenCalled()
   })
 
-  it("sends neither half of a TrueNAS login that is only half there, and says which, without a value", async () => {
-    await deploy(
-      configurationApi({ "firstmate-vm/truenas": SMB_PASSWORD }).api,
-    )
+  it.each([
+    ["firstmate-vm/truenas-username", { "firstmate-vm/truenas": SMB_PASSWORD }],
+    ["firstmate-vm/truenas", { "firstmate-vm/truenas-username": SMB_USERNAME }],
+  ])(
+    "sends neither half of a login that is only half there, and names %s, without a value",
+    async (missing, half) => {
+      await deploy(configurationApi(half).api)
 
-    expect((runPlaybook as jest.Mock).mock.calls[0][4]).toEqual({
-      admin_password: PASSWORD,
-    })
-    expect(logger.warn).toHaveBeenCalledTimes(1)
-    expect(JSON.stringify((logger.warn as jest.Mock).mock.calls)).not.toContain(
-      SMB_PASSWORD,
-    )
-  })
+      expect((runPlaybook as jest.Mock).mock.calls[0][4]).toEqual({
+        admin_password: PASSWORD,
+      })
+      expect(logger.warn).toHaveBeenCalledTimes(1)
+      const [message] = (logger.warn as jest.Mock).mock.calls[0]
+      expect(message).toMatch(new RegExp(`^${missing} is empty`))
+      expect(message).not.toContain(SMB_PASSWORD)
+      expect(message).not.toContain(SMB_USERNAME)
+    },
+  )
 
-  it("stops without the TrueNAS address, before it connects", async () => {
+  it("stops, naming truenas/ip and not the VM's address, when the TrueNAS address is missing or malformed", async () => {
+    await expect(
+      deploy(configurationApi({ "truenas/ip": "not-an-ip" }).api),
+    ).rejects.toThrow(/"truenas\/ip" must be an IPv4/)
     await expect(
       deploy(configurationApi({ "truenas/ip": null }).api),
     ).rejects.toThrow(/truenas\/ip/)

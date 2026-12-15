@@ -318,8 +318,7 @@ class ConsistencyTests(unittest.TestCase):
         self.assertNotRegex(text, r'variable "admin[A-Za-z]*Password"')
 
     def test_the_nas_login_stays_out_of_terraform_the_snippet_and_the_settings(self):
-        # Intent (HOO-21, vm-mount): the Home Assistant share's login goes only through
-        # deploy's secret file.
+        # The Home Assistant share's login goes only through deploy's secret file.
         for path in (
             APP / "src" / "provision" / "provision.tf",
             APP / "src" / "provision" / "provision.yml",
@@ -331,15 +330,16 @@ class ConsistencyTests(unittest.TestCase):
             for word in ("truenas", "smb", "cifs"):
                 self.assertNotIn(word, text, f"{word} in {path.name}")
 
-    def test_every_task_that_touches_the_nas_login_hides_its_output(self):
+    def test_every_task_that_touches_the_nas_login_hides_its_output_and_runs_no_command_with_it(self):
         text = (APP / "src" / "deployment" / "tasks" / "home-assistant-config.yml").read_text()
         text = "\n".join(line for line in text.splitlines() if not line.startswith("#"))
         blocks = [b for b in re.split(r"\n(?=- name:)", text) if "truenas_smb_" in b]
         self.assertGreaterEqual(len(blocks), 3)
         for block in blocks:
-            self.assertIn("no_log: true", block, block.splitlines()[0])
-        for block in re.split(r"\n(?=- name:)", text):
-            self.assertNotIn("echo", block)
+            title = block.splitlines()[0]
+            self.assertIn("no_log: true", block, title)
+            module = re.search(r"(?m)^  ansible\.builtin\.(\w+):", block).group(1)
+            self.assertIn(module, ("assert", "set_fact", "copy"), f"{title} runs {module}, which can put the login on a command line")
 
     def test_terraform_keeps_the_vm_from_being_destroyed(self):
         text = (APP / "src" / "provision" / "provision.tf").read_text()

@@ -1,6 +1,7 @@
 ---
-# Read-only check of the firstmate guest: PASS or FAIL for each item, then the play
-# fails when any item failed. It changes nothing and does not read the admin
+# Check of the firstmate guest: PASS or FAIL for each item, then the play
+# fails when any item failed. Its only write is one probe file, created and removed in
+# the Home Assistant share's .git. It does not read the admin
 # password (it checks the account has one set, not what it is). Run it with
 # `nx run firstmate-vm:verify`.
 - name: Verify the firstmate guest

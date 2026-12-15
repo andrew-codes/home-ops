@@ -1,13 +1,14 @@
 # The Home Assistant config share on TrueNAS (the live /config; a git working tree
 # the firstmate crew works on), mounted at ha_config_mount at every boot. One
 # /etc/fstab line makes systemd mount it on first use (x-systemd.automount), so a
-# NAS that is down at boot never holds the boot up, and the mount appears as soon as
-# the NAS answers.
+# NAS that is down at boot never holds the boot up. The mount unit gets no start limit,
+# so a NAS that answers before SMB is up is retried on the next access instead of the
+# automount giving up after five quick failures.
 #
 # The login arrives in truenas_smb_username and truenas_smb_password from a private
-# file (scripts/deploy.ts). They are written once to a root-only credentials file the
-# fstab line names, so the password is never in /etc/fstab, on a command line or in a
-# log, and a later deploy without them keeps the file. A share that is already mounted
+# file (scripts/deploy.ts). A deploy that has them writes them to a root-only credentials
+# file the fstab line names, so the password is never in /etc/fstab, on a command line
+# or in a log, and a deploy without them keeps the file. A share that is already mounted
 # is never unmounted or remounted here: changed mount options apply at the next boot.
 - name: Install the SMB client
   ansible.builtin.apt:
@@ -74,12 +75,6 @@
   changed_when: false
   check_mode: false
 
-# No owner, group or mode here: on a mounted share those would change the share's own root.
-- name: Make sure the mount point exists
-  ansible.builtin.file:
-    path: "{{ ha_config_mount }}"
-    state: directory
-
 - name: Mount the share at boot (automount)
   ansible.builtin.lineinfile:
     path: "{{ ha_config_fstab_file }}"
@@ -90,9 +85,37 @@
       0 0
   register: ha_config_fstab
 
-- name: Let systemd read the new fstab line
+# systemd's default start limit (5 starts in 10 s) would put the automount in
+# mount-start-limit-hit when the NAS answers but SMB is not up yet, and the share would
+# stay away until a restart. systemd creates the mount point itself, so none is made here.
+- name: Name the mount unit
+  ansible.builtin.command: systemd-escape --path --suffix=mount {{ ha_config_mount }}
+  register: ha_config_mount_unit
+  changed_when: false
+  check_mode: false
+
+- name: Make the mount unit's drop-in folder
+  ansible.builtin.file:
+    path: "{{ ha_config_systemd_dir }}/{{ ha_config_mount_unit.stdout | trim }}.d"
+    state: directory
+    owner: "{{ system_file_owner }}"
+    group: "{{ system_file_group }}"
+    mode: "0755"
+
+- name: Never rate-limit the mount unit's starts
+  ansible.builtin.copy:
+    content: |
+      [Unit]
+      StartLimitIntervalSec=0
+    dest: "{{ ha_config_systemd_dir }}/{{ ha_config_mount_unit.stdout | trim }}.d/10-firstmate-start-limit.conf"
+    owner: "{{ system_file_owner }}"
+    group: "{{ system_file_group }}"
+    mode: "0644"
+  register: ha_config_start_limit
+
+- name: Let systemd read the new fstab line and drop-in
   ansible.builtin.command: systemctl daemon-reload
-  when: ha_config_fstab.changed
+  when: ha_config_fstab.changed or ha_config_start_limit.changed
 
 - name: Name the automount unit
   ansible.builtin.command: systemd-escape --path --suffix=automount {{ ha_config_mount }}
@@ -100,9 +123,10 @@
   changed_when: false
   check_mode: false
 
-# Starting an automount that is already active does nothing, and one over a mounted
-# share leaves the mount alone. The unit name holds backslashes (\x2d), which a command
-# string would lose, so it goes in as an argument list.
+# Starting an automount that is already active does nothing. systemd refuses to start an
+# inactive one over a share that is already mounted (a hand mount), so that fails the
+# deploy rather than touching the mount. The unit name holds backslashes (\x2d), which a
+# command string would lose, so it goes in as an argument list.
 - name: Start the automount
   ansible.builtin.command:
     argv: [systemctl, start, "{{ ha_config_automount_unit.stdout | trim }}"]
