@@ -394,14 +394,14 @@ Nothing in this section is run by an agent. Each step is the captain's, on the N
 
 ### Checking the storage addresses are separate
 
-The captain runs these commands in their own terminal, never from a crew shell. Run them on a Linux machine on the main network; the first mate's host works, and its main interface is `eth0`. On firstmate-vm, `deploy` installs `arping` (the `iputils-arping` package), so there is nothing to install by hand. Run the commands as root.
+The captain runs the ARP probes below in their own terminal, never from a crew shell. Run them on a Linux machine on the main network; the first mate's host works, and its main interface is `eth0`. Run them as root. On firstmate-vm, `deploy` installs `arping` (the `iputils-arping` package), so there is nothing to install by hand; `command -v arping` there needs no root.
 
-`arping` sends ARP requests straight out of the interface, so the answer comes from whichever port holds the address on the main network's broadcast domain, whatever the router does. Every reply line names the hardware address that answered in square brackets. List every one.
+`arping` sends ARP requests straight out of the interface, so the answer comes from whichever port holds the address on the main network's broadcast domain, whatever the router does. Every reply line names the hardware address that answered in square brackets. List every one. `-b` keeps every request a broadcast, so the first reply does not switch later requests to unicast and hide another port's answer.
 
 **Run 1, before the storage ports are assigned**, with the NAS's second cable in and its storage address set:
 
 ```
-arping -c 3 -w 5 -I eth0 <nas-storage-address>
+arping -b -c 3 -w 5 -I eth0 <nas-storage-address>
 ```
 
 The NAS's second port must answer, with the hardware address listed as `expectedMacs` in [`ports.json`](../../../apps/unifi/src/storage/ports.json). If it does not answer, this check proves nothing, so stop and find out why before the assignment.
@@ -409,8 +409,8 @@ The NAS's second port must answer, with the hardware address listed as `expected
 **Run 2, after the storage ports are assigned**:
 
 ```
-arping -c 3 -w 5 -I eth0 <nas-storage-address>
-arping -c 3 -w 5 -I eth0 <node-storage-address>
+arping -b -c 3 -w 5 -I eth0 <nas-storage-address>
+arping -b -c 3 -w 5 -I eth0 <node-storage-address>
 ```
 
 Neither address may answer with the NAS's second-port hardware address, or with the cluster VM's storage NIC address (`storage_nic_mac` in [`vars/storage-network.yml`](../../../resources/k8s/src/deployment/vars/storage-network.yml)). An answer from the NAS's main port is harmless. The spare port on pve-next has no address, so it never answers and is not part of this check.
