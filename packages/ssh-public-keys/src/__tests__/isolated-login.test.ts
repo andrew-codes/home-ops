@@ -28,6 +28,11 @@ const freePort = (): Promise<number> =>
   "two listed keys each log in through the isolated transport, ignoring the configured unlisted key and keeping the jump host's host-key check",
   async () => {
     const dir = mkdtempSync(join(tmpdir(), "isolated-login-"))
+    // Registered as each resource starts, so a failure while setting up stops what is already running.
+    const cleanups: Array<() => void> = [
+      () => rmSync(dir, { recursive: true, force: true }),
+    ]
+    try {
     const sh = (command: string, args: string[], env = {}) =>
       execFileSync(command, args, {
         encoding: "utf8",
@@ -56,6 +61,7 @@ const freePort = (): Promise<number> =>
     const agentPid = Number(
       /SSH_AGENT_PID=(\d+)/.exec(sh("ssh-agent", ["-a", socket]))?.[1],
     )
+    cleanups.push(() => process.kill(agentPid))
     const agent = { SSH_AUTH_SOCK: socket }
     for (const name of ["k1", "k2", "k3", "kx"]) {
       sh("ssh-add", [join(dir, name)], agent)
@@ -71,7 +77,7 @@ const freePort = (): Promise<number> =>
       ha: [listed[1], unlisted],
       hb: [listed[2], unlisted],
     }
-    const daemons = (Object.keys(ports) as Array<keyof typeof ports>).map(
+    ;(Object.keys(ports) as Array<keyof typeof ports>).forEach(
       (host) => {
         writeFileSync(
           join(dir, `auth-${host}`),
@@ -94,7 +100,7 @@ const freePort = (): Promise<number> =>
             "",
           ].join("\n"),
         )
-        return spawn(
+        const daemon = spawn(
           SSHD,
           [
             "-D",
@@ -106,6 +112,7 @@ const freePort = (): Promise<number> =>
           ],
           { stdio: "ignore" },
         )
+        cleanups.push(() => daemon.kill())
       },
     )
     const knownHosts = join(dir, "known_hosts")
@@ -147,7 +154,7 @@ const freePort = (): Promise<number> =>
       mode: 0o755,
     })
     await new Promise((resolve) => setTimeout(resolve, 1500))
-    try {
+    {
       const selected: string[] = []
       for (const name of ["tgta", "tgtb"]) {
         const identity = await withSshPublicKeyIdentities(
@@ -174,10 +181,15 @@ const freePort = (): Promise<number> =>
         const log = readFileSync(join(dir, `log-${host}`), "utf8")
         expect(log).not.toContain(fingerprint("kx"))
       }
+    }
     } finally {
-      daemons.forEach((daemon) => daemon.kill())
-      process.kill(agentPid)
-      rmSync(dir, { recursive: true, force: true })
+      for (const cleanup of cleanups.reverse()) {
+        try {
+          cleanup()
+        } catch {
+          // the process already ended
+        }
+      }
     }
   },
   60_000,
