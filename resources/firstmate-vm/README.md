@@ -287,7 +287,7 @@ set `LogLevel=DEBUG` in `[Logging]` of `sesman.ini` and read the `session_get_by
 ### Keyring and keyboard over RDP
 
 **The login keyring.** LightDM's PAM file (`/etc/pam.d/lightdm`) has `pam_gnome_keyring.so` in its `auth`
-and `session` stacks, so a console login unlocks the keyring with the typed password. Ubuntu 24.04's
+and `session` stacks, so a console login unlocks the Login keyring with the typed password. Ubuntu 24.04's
 `/etc/pam.d/xrdp-sesman` has neither (it only includes `common-*`), so over RDP the keyring prompt never
 unlocked. `deploy` adds the same two lines LightDM has, after `@include common-auth` and
 `@include common-session`:
@@ -297,7 +297,7 @@ unlocked. `deploy` adds the same two lines LightDM has, after `@include common-a
 -session optional  pam_gnome_keyring.so auto_start
 ```
 
-The password typed at the xrdp login screen is then handed to the keyring, as at the console. A keyring
+The password typed at the xrdp login screen is then handed to the Login keyring, as at the console. That opens the Login keyring only: the **Default keyring**, where Infinitary and the helper keep their items, is a separate keyring with its own password (see [After a restart](#after-a-restart)). A keyring
 created under an **older password** stays locked until its password matches the account's: open Seahorse
 (**Passwords and Keys**, installed by `deploy`), right-click **Login** and choose **Change Password**,
 give the old password and then the current account password. The keyring is a per-user daemon, so the
@@ -359,16 +359,19 @@ done
 Run the application with those two values (`DISPLAY=:N XAUTHORITY=... <app>`). A crew shell does not have them: it inherits Infinitary's own hidden display (`DISPLAY=:1`, with `XAUTHORITY` in `~/.config/infinitary/display.auth`), where nobody sees a window, so a native test must set both values from the console session. On Dec 15, 2026 on the real VM, a window run with the console's values appeared on seat0, and one run with the inherited values did not.
 
 **The keyring stays password-protected.** The automatic login has no password to hand to PAM, so it does
-not unlock the "Default keyring" at boot, and the keyring keeps its password. Until it is unlocked,
+not unlock the **Default keyring** at boot, and the keyring keeps its password. Until it is unlocked,
 programs that want a secret from the Secret Service, `gcx` among them, wait on an unlock prompt on the
 desktop. `kubectl` fails fast instead, through its helper (see [Cluster access and Grafana](#cluster-access-and-grafana)).
 Infinitary and the crew otherwise keep working: the GitHub sign-in and the Claude login are files, not keyring items.
 
-To unlock it, open **Settings > Secrets** in Infinitary on the paired Mac and use **Unlock** for the GNOME
-Keyring (Infinitary 0.8.18 offers it). Unlocking the keyring is separate from approving a Secrets request.
-Fallback: connect over RDP (that session holds the shared bus, see the table above), open Seahorse
-(**Passwords and Keys**), right-click the keyring and choose **Unlock**. Clearing the keyring password so it
-opens at boot is not done here.
+To unlock it, connect over RDP from the Mac (that session holds the shared bus, see the table above), open
+**Passwords and Keys** (Seahorse), right-click **Default keyring**, choose **Unlock** and type its password.
+Infinitary 0.8.18 shows no Unlock button for the keyring after a restart, so do not look for one in
+**Settings > Secrets**. If Secrets then says **Recovery needed**, close Infinitary's window with ⌘W and click
+Infinitary in the Dock to open it again. Do not quit the app: quitting stops the crew working on that Mac.
+If it still says **Recovery needed**, leave **Start over** and **Restore** alone. Start over erases the stored
+secrets; Restore replaces them from a backup and resets saved permissions and approved devices.
+Clearing the keyring password so it opens at boot is not done here.
 
 ## Infinitary
 
@@ -430,8 +433,8 @@ missing item fails with `no cluster token is stored`. Only the JSON goes to stdo
 reaches stderr, a log or a file.
 
 **After a restart the keyring is locked.** It is password-protected, so `kubectl` and `gcx` fail until you
-unlock it: Infinitary **Settings > Secrets**, or Seahorse (**Passwords and Keys**) over RDP. Nothing else
-needs doing.
+unlock its Default keyring in Seahorse (**Passwords and Keys**) over RDP, as in [After a restart](#after-a-restart).
+Nothing else needs doing.
 
 **Walk-through (once, from the Mac).** Run it in a terminal where `kubectl` uses your admin context, with
 the VM's keyring unlocked and `deploy` already run (it installs `secret-tool` and the helper). The token
@@ -537,8 +540,12 @@ and `terraform validate`. These need the real host or guest and have not run:
   through LightDM sources the hook is observed: the Dec 15 boot's X session log has the hook's message. That
   xrdp's `startwm.sh` sources it is read from Debian's `/etc/X11/Xsession`, not observed.
 - **The keyring unlocking over RDP.** The PAM lines are the ones LightDM has, and xrdp's session setup
-  passes the typed password on to PAM, but an RDP login unlocking the keyring has not been tried. Whether
-  Infinitary's Secrets confirmation needs the Secret Service, and so the first session, is not known.
+  passes the typed password on to PAM, but an RDP login unlocking the Login keyring has not been tried.
+  Whether Infinitary's Secrets confirmation needs the Secret Service, and so the first session, is not known.
+- **The Default keyring steps on the guest.** Unlocking the Default keyring in Passwords and Keys over RDP, and
+  reopening Infinitary's window after it, have not been run on the VM. The helper's locked-keyring message is
+  checked in a container with a throwaway keyring: that shows the message and the fast failure, not that the
+  Default keyring is the locked one on the guest.
 - **The keyboard.** What a Mac Windows App reports (type, subtype, layout id) and why `!`, `|` and `~` came out
   wrong are not known: no RDP client was run. The overrides follow xrdp 0.9.24's source, and Unicode mode's
   behaviour follows xrdp's `xrdp_wm_key_unicode` and Microsoft's description of **Keyboard Mode**. Treat the
