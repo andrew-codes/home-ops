@@ -53,7 +53,9 @@ OP_VAULT=<vault> UNIFI_STORAGE=apply STORAGE_LINKS_CABLED=confirmed nx run unifi
 
 ### Choosing the ports
 
-The switch and the free ports are not known yet, so `ports.json` is empty and has no defaults. Run `nx run unifi:probe`; it lists every switch with its MAC, model, and for each port the link state, speed, media, profile and clients, and marks ports that are down and unused with `FREE`. Set `UNIFI_PROBE_SWITCH_MAC=<mac>` to print one switch only.
+`ports.json` names both ends from the output of `nx run unifi:probe`, which lists every switch with its MAC, model, and for each port the link state, speed, media, profile and clients, and marks ports that are down and unused with `FREE`. Set `UNIFI_PROBE_SWITCH_MAC=<mac>` to print one switch only. The entries were picked on 2026-12-15 from the probe's output: the NAS's second port and the pve-next spare port, both on the same USW Flex Mini switch. Each port was matched by the hardware address the controller reported behind it, not by its position in the list. A port must never be picked by a guess: a wrong one cuts off whatever uses it.
+
+The USW Flex Mini supports port-based VLANs only. Whether a custom port profile such as `Storage access` can be applied to it is not confirmed; check it with `nx run unifi:storage-plan` before any apply.
 
 ```json
 {
@@ -67,7 +69,7 @@ The switch and the free ports are not known yet, so `ports.json` is empty and ha
 - Both roles must appear, once each. A storage link has two ends.
 - The two ends may be on different switches, so the switch is given per entry, by MAC.
 - Moving to the 10G switch is editing this file (new `switchMac` and `port`), cabling, and running the plan and apply again. The old assignment is taken off with `UNIFI_STORAGE=remove` or in the UI.
-- `expectedMacs` (optional) lists the MACs allowed behind a port: the NAS NIC 2 on its port, the k8s-main storage vNIC on the pve-next port. `storage-verify` then also checks that they are seen, and that no other client is on the `Storage` network.
+- `expectedMacs` (optional) lists the MACs allowed behind a port. `storage-verify` then also checks that they are seen, and that no other client is on the `Storage` network. The NAS NIC 2 port has one. The pve-next port has none: its host address is seen only while the host transmits on that port, so listing it could fail a healthy link (inferred, not tested). Adding `expectedMacs` publishes the hardware address, because this repository is public.
 
 ## What `verify` checks
 

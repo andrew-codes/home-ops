@@ -298,7 +298,9 @@ Afterwards delete the namespace and remove the canary zvol and its target on Tru
 
 iSCSI moves from the flat network to its own: VLAN 20, `192.168.20.0/29`, the NAS at `192.168.20.1`, `k8s-main` at `192.168.20.2`, no gateway. The reason is that the node and the NAS share one L2 network, so a UniFi firewall rule cannot filter port 3260. The pieces are [apps/unifi](../../../apps/unifi/README.md) (VLAN and ports), [apps/pve](../../../apps/pve/README.md#12-storage-bridge) (the bridge), [apps/truenas](../../../apps/truenas/README.md#storage-network) (NAS address and portal) and [resources/k8s](../../../resources/k8s/README.md#storage-network) (the node's NIC). This page is the part that moves the volumes.
 
-**Paused until the cable is in.** Git configures the storage network, but the cabling is the captain's step, and nothing in Git shows it is done: treat the NAS NIC 2 and the spare port on the second hypervisor host as not cabled until a live check says otherwise. Steps 1 to 4 need no cable and can go now. Everything from step 5 on needs it, and `portal-cutover.sh` refuses to run those phases (exit 2, `PAUSED`) until the captain sets `STORAGE_LINKS_CABLED=confirmed`. Today everything is on a 1G switch, so expect 1G until the rack install; a 2.5G port on that host would cap the link at 2.5G.
+**Cabled, and still paused.** On 2026-12-15 the captain cabled the NAS's second port and the spare port on pve-next. Both sit on the same USW Flex Mini switch, and their switch ports are listed in [`ports.json`](../../../apps/unifi/src/storage/ports.json). Git cannot show the cabling, so `ports.json` and a live link check are the only record. Everything from step 5 on still needs the cables confirmed, and `portal-cutover.sh` refuses to run those phases (exit 2, `PAUSED`) until the captain sets `STORAGE_LINKS_CABLED=confirmed`. Today everything is on a 1G switch, so expect 1G until the rack install; a 2.5G port on that host would cap the link at 2.5G.
+
+**The NAS main port keeps a fixed address before any second cable goes in.** See [Before the second cable](#before-the-second-cable). This is not optional: it is the rule the 2026-12-15 outage broke.
 
 **The portal flip is a separate pull request.** The merged storage-network changes leave `truenas.iscsiPortal` in [`helm-release.yaml`](helm-release.yaml) on the original portal, so they changed nothing for the driver. Read that file for the portal in use. The one-line flip to the storage-network portal lives on the local branch `fm/ho-storage-vlan-flip` and is opened as a pull request only at step 6, when the cabling is confirmed and the portal is proven to listen on both addresses. The driver looks up the portal by that address when it starts, so the flip is the step that moves traffic, and merging it earlier would stop the controller.
 
@@ -316,6 +318,54 @@ Why the order is add, move, remove: a volume's session is made at attach time, t
 | 8    | Yes             | Recycle each workload, in waves                                                            | `portal-cutover.sh recycle <unit>`, then `portal-cutover.sh verify`                                                                                                                                                                                                                 |
 | 9    | Yes             | Remove the old address from the portal and the targets                                     | `TRUENAS_ISCSI_PATH=storage TRUENAS_ISCSI_EXPOSURE=apply STORAGE_LINKS_CABLED=confirmed nx run truenas:deploy`, then `TRUENAS_ISCSI_PATH=storage STORAGE_LINKS_CABLED=confirmed nx run truenas:storage-verify` and `nx run resource-k8s:iscsi/verify` with the same two variables   |
 | 10   | Yes             | Firewall rule that lets only `k8s-main` reach 3260 on the old address, or none             | Not managed here. Out of scope of this change                                                                                                                                                                                                                                       |
+
+### Before the second cable
+
+Nothing in this section is run by an agent. Each step is the captain's, on the NAS web page or at the switch.
+
+1. **Give the NAS's main port a saved fixed address, with its gateway and DNS servers, before the second port is cabled.** On the NAS web page, Network, edit the main port, turn DHCP off, enter the main address (its value is `truenas/ip` in 1Password) with its existing mask, the gateway, and the DNS servers in use. Save.
+2. **Give the second port its storage address before its cable goes in.** Step 3 above does this (`192.168.20.1/29`, no gateway, no DHCP).
+3. **Then cable the second port.** Step 4 above.
+
+**Why.** With no saved network settings, TrueNAS asks the router for an address on every cabled port. On 2026-12-15 the NAS's second port was cabled on the same network as the main port, and the main port lost its address: the NAS moved to another address and the cluster lost iSCSI and NFS until the main address was restored. The likeliest cause is the two ports asking the router for addresses on the same network, which is inferred from the readings and not seen directly. A fixed address on the main port is what stops the router from handing one out.
+
+### What is cabled now, and how to recognize a moved address
+
+| Port on the NAS | Cable | Switch port |
+| --- | --- | --- |
+| Main port (carries the main address) | Yes, on its existing switch | Not in `ports.json`; do not change it |
+| Second port (storage, VLAN 20) | Yes, from 2026-12-15 | The `nas-nic2` entry in [`ports.json`](../../../apps/unifi/src/storage/ports.json) |
+
+A moved address shows as:
+
+- the truenas-csi controller and node pods in `CrashLoopBackOff`, with the controller's log saying it cannot reach the NAS address;
+- the router's name for the NAS pointing at an address other than the main address;
+- the NAS web page answering at a different address, with the main address silent.
+
+Check from a machine on the main network: the main address should answer ping and open the NAS web page. If it does not, look at the router's client list for the NAS's name and the address it holds. Two different hardware addresses on the NAS's name is the sign that both ports are asking for an address.
+
+### Recovering a moved address
+
+1. Unplug the second port's cable if it is still in. If the main address comes back when the cable is out, the second port was the cause.
+2. Put the main address back as a fixed address on the main port, with the gateway and DNS servers (see step 1 of [Before the second cable](#before-the-second-cable)).
+3. In TrueNAS, set the test timer on the Network page to 600 seconds before pressing Test Changes. The default of 60 seconds undid each save before the page could be saved again on 2026-12-15, so the timer must be long enough to open the page at the address and press Save Changes. Save asks once more.
+4. If the page cannot be reached at all, the Shell can commit the staged change without a timer: `midclt call interface.commit '{"rollback": false}'`. Run it only after the fixed address is saved on the form.
+5. Confirm the main address answers, then wait for the truenas-csi pods to retry: the controller reconnects on its own within a few minutes. Do not restart the cluster before the address answers.
+
+### Remounting a disk that stopped accepting writes
+
+When the NAS has been unreachable for longer than the iSCSI replacement timeout, the kernel can remount a disk read-only, and the app then fails with `Input/output error`. The disk is fine once the NAS answers again, but the mount is not.
+
+On the node, read-only, check which disks are affected: `grep . /sys/block/sd*/device/state` and `dmesg -T | grep -iE 'EXT4-fs|I/O error'`. Look for `Remounting filesystem read-only`.
+
+Then, for each app with a broken disk, one at a time:
+
+1. Make an undo point on the NAS first: a snapshot named `before-recovery` of the Kubernetes datasets (fast/k8s), recursive.
+2. Scale the app to 0 and wait for its VolumeAttachment to be deleted (`kubectl wait --for=delete volumeattachment/<name> --timeout=5m`).
+3. Scale it back to 1. The node mounts the disk again, and the file system check corrects any errors.
+4. Check the app's log for a clean start, and that its disk takes writes again.
+
+Stop and ask if a wait times out, or if the file system check reports damage that is not corrected. Do not delete a VolumeAttachment by hand, and do not roll a disk back to an older snapshot without a decision first.
 
 [`migration/portal-cutover.sh`](migration/portal-cutover.sh) is captain-run and follows the conventions of the volume migration scripts (`PASS` or `FAIL` per check, `--dry-run`, `--yes`, restartable). Agent sessions never run it.
 
