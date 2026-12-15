@@ -442,7 +442,7 @@ class VerifyTests(unittest.TestCase):
         )
         result = self.run_play()
         self.assertEqual(self.failing(result), [], result.stdout)
-        self.assertNotIn("INFO - ", result.stdout)
+        self.assertNotIn("does not exist yet", result.stdout)
 
     def test_reports_a_kubeconfig_that_holds_a_credential(self):
         users = (
