@@ -534,8 +534,8 @@ and `terraform validate`. These need the real host or guest and have not run:
 - **Console and RDP together.** The bug and the fix are reproduced and checked in an Ubuntu 24.04 container
   (a second `xfce4-session` exits 0 in under a second on a shared bus; with the hook installed both run, each
   owning `org.xfce.SessionManager` on its own bus), not on this VM, LightDM or xrdp. That the console login
-  through LightDM and xrdp's `startwm.sh` both source the hook is read from Debian's `/etc/X11/Xsession`,
-  not observed.
+  through LightDM sources the hook is observed: the Dec 15 boot's X session log has the hook's message. That
+  xrdp's `startwm.sh` sources it is read from Debian's `/etc/X11/Xsession`, not observed.
 - **The keyring unlocking over RDP.** The PAM lines are the ones LightDM has, and xrdp's session setup
   passes the typed password on to PAM, but an RDP login unlocking the keyring has not been tried. Whether
   Infinitary's Secrets confirmation needs the Secret Service, and so the first session, is not known.
@@ -552,12 +552,13 @@ and `terraform validate`. These need the real host or guest and have not run:
   against the real cluster, and `gcx login` over SSH is unseen until the walk-through is run.
 - **Restart.** On Dec 15, 2026 the VM was restarted with the autologin drop-in, linger and the service in
   place. Seen on that boot: LightDM logged the admin user in at boot (a seat0 session with
-  `Service=lightdm-autologin` and `Display=:0`), LightDM's X server kept `:0` and Infinitary's Xvfb was on `:1`.
-  Not seen: the automatic login's own session bus (the session's bus address was not recorded, and the session
-  has ended); LightDM logging the user in again after a logout; `infinitary
+  `Service=lightdm-autologin` and `Display=:0`), LightDM's X server kept `:0` and Infinitary's Xvfb was on `:1`,
+  and the automatic login took its own private session bus (its X session log and the xfce4-session environment
+  give the same bus address). Not seen: LightDM logging the user in again after a logout; `infinitary
   start-at-boot` over SSH finding the user manager (it needs `XDG_RUNTIME_DIR`, which the SSH login's PAM
-  sets). The hook's automatic-login case was checked in an Ubuntu 24.04 container against a stand-in `loginctl`
-  (and in tests with an inherited shared address), not against a real LightDM session or pam_systemd.
+  sets). The hook's automatic-login case ran on the Dec 15 boot's real LightDM session. Not observed: its xrdp
+  case and the inherited shared address case, which were checked in an Ubuntu 24.04 container against a
+  stand-in `loginctl` (and in tests with an inherited shared address), not against a real xrdp login or pam_systemd.
 - `deploy.yml` end to end on a real guest. Its tasks were checked by syntax and by reading; `verify.yml`
   and `pve-prepare.yml` were run against stand-ins.
 - Idle memory and CPU of the guest, and the stop and start timing of the k8s-main resize.
