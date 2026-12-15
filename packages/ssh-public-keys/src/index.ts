@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 import { createPublicKey } from "node:crypto"
 import { existsSync } from "node:fs"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
@@ -258,9 +258,9 @@ const joinSshPublicKeys = (keys: ReadonlyArray<string>): string =>
   keys.join("\n")
 
 type SshIdentity = {
-  /** The ssh options that offer exactly the selected key. */
+  /** The ssh options for the deploy, bound to the connection `select` opened. */
   sshCommonArgs: string
-  /** The key a fresh connection logged in with; false when none did. */
+  /** Whether a listed key logged in on a fresh connection. */
   found: boolean
 }
 
@@ -268,23 +268,41 @@ const run = (
   command: string,
   args: string[],
   timeout: number,
-): Promise<{ ok: boolean; stdout: string }> =>
+): Promise<{ ok: boolean; stdout: string; stderr: string }> =>
   new Promise((resolve) => {
-    execFile(command, args, { timeout, env: process.env }, (error, stdout) =>
-      resolve({ ok: error === null, stdout: String(stdout) }),
+    execFile(
+      command,
+      args,
+      { timeout, env: process.env },
+      (error, stdout, stderr) =>
+        resolve({ ok: error === null, stdout: String(stdout), stderr }),
     )
   })
 
+const identityFileOf = (sshCommonArgs: string): string | undefined =>
+  /IdentityFile=(\S+)/.exec(sshCommonArgs)?.[1]
+
+/**
+ * Reads ssh's `-v` log of a finished authentication: the identity file the server
+ * accepted last (the target's login follows any jump host's), or undefined when ssh
+ * did not authenticate with a public key.
+ */
+const acceptedIdentity = (log: string): string | undefined => {
+  if (!/Authenticated to .* using "publickey"/.test(log)) return undefined
+  const accepted = [...log.matchAll(/Server accepts key: (\S+)/g)]
+  return accepted[accepted.length - 1]?.[1]
+}
+
 /**
  * Whether one fresh, non-interactive connection to `destination` (user@host) logs
- * in with `sshCommonArgs`. Trusts no host key, writes no known_hosts entry and never
- * shares a connection; a rejected key, no route or a locked agent read as "no".
+ * in with the one public identity file in `sshCommonArgs`. Trusts no host key,
+ * writes no known_hosts entry and never shares a connection; a rejected key, no
+ * route or a locked agent read as "no".
  *
- * A key outside the list must not answer for it, so before connecting the probe asks
- * ssh which identity and certificate files it would use for the destination and
- * throws instead of connecting unless they are exactly the ones in `sshCommonArgs`
- * with IdentitiesOnly on. `withSshPublicKeyIdentities` builds the `-F` configuration
- * that makes this hold while keeping the user's jump host and agent settings.
+ * The user's own ssh configuration still applies, so it may offer more identities
+ * for the destination. They are only ever tried after the selected one; the login
+ * counts only when the server accepted the selected identity, as ssh's own log
+ * shows, so a key outside the list never answers for it.
  */
 const probeSshLogin = async (
   destination: string,
@@ -292,66 +310,24 @@ const probeSshLogin = async (
   {
     connectTimeoutSeconds = 5,
     sshCommand = "ssh",
-    configFile,
-  }: {
-    connectTimeoutSeconds?: number
-    sshCommand?: string
-    configFile?: string
-  } = {},
+  }: { connectTimeoutSeconds?: number; sshCommand?: string } = {},
 ): Promise<boolean> => {
+  const selected = identityFileOf(sshCommonArgs)
+  if (selected === undefined) {
+    throw new Error("The ssh options do not name the identity file to try.")
+  }
   // A probe shares no connection, so the deploy's own ControlPath is left out.
   const tokens = sshCommonArgs.split(/\s+/).filter(Boolean)
-  const args = [
-    ...(configFile ? ["-F", configFile] : []),
-    ...tokens.filter(
-      (token, index) =>
-        !/^ControlPath=/i.test(token) &&
-        !(token === "-o" && /^ControlPath=/i.test(tokens[index + 1] ?? "")),
-    ),
-  ]
-  const offered = new Set(
-    [...sshCommonArgs.matchAll(/IdentityFile=(\S+)/g)].map((m) => m[1]),
+  const args = tokens.filter(
+    (token, index) =>
+      !/^ControlPath=/i.test(token) &&
+      !(token === "-o" && /^ControlPath=/i.test(tokens[index + 1] ?? "")),
   )
-  if (offered.size > 0) {
-    const resolved = await run(sshCommand, [...args, "-G", destination], 10_000)
-    if (!resolved.ok) {
-      throw new Error(
-        `ssh could not resolve its configuration for ${destination}.`,
-      )
-    }
-    const lines = resolved.stdout.split("\n")
-    const resolvedIdentities = lines
-      .filter((line) => /^identityfile /i.test(line))
-      .map((line) => line.slice("identityfile ".length))
-    const extra = resolvedIdentities.filter((path) => !offered.has(path))
-    const missing = [...offered].filter(
-      (path) => !resolvedIdentities.includes(path),
-    )
-    // IdentitiesOnly is what stops the agent, a security key or a PKCS#11
-    // provider from offering keys beside the identity files.
-    const pinned = lines.some((line) => /^identitiesonly yes$/i.test(line))
-    if (extra.length > 0) {
-      throw new Error(
-        `ssh would offer ${extra.length} identity file(s) for ${destination} besides the selected key, so the login cannot be tied to that key.`,
-      )
-    }
-    // IdentitiesOnly still offers explicitly configured certificates.
-    const certificates = lines.filter((line) => /^certificatefile /i.test(line))
-    if (certificates.length > 0) {
-      throw new Error(
-        `ssh would offer ${certificates.length} certificate file(s) for ${destination} besides the selected key, so the login cannot be tied to that key.`,
-      )
-    }
-    if (missing.length > 0 || !pinned) {
-      throw new Error(
-        `ssh does not resolve the selected key alone for ${destination}: it must offer only the selected identity file with IdentitiesOnly on.`,
-      )
-    }
-  }
   const probe = await run(
     sshCommand,
     [
       ...args,
+      "-v",
       "-o",
       "ControlMaster=no",
       "-o",
@@ -364,325 +340,190 @@ const probeSshLogin = async (
       "StrictHostKeyChecking=no",
       "-o",
       "UserKnownHostsFile=/dev/null",
-      "-o",
-      "LogLevel=ERROR",
       destination,
       "exit",
     ],
     (connectTimeoutSeconds + 10) * 1000,
   )
-  return probe.ok
+  return probe.ok && acceptedIdentity(probe.stderr) === selected
 }
+
+type Connection = { close: () => Promise<void> }
 
 /**
- * The deploy runs through Ansible's ssh connection. Its own `ssh_args` and
- * `*_extra_args` come on the same command line as the options passed here, and ssh
- * keeps the first value of an option, so any of them can switch off IdentitiesOnly,
- * change the control socket, add an identity or replace the configuration file. A
- * `private_key_file` or another `ssh_executable` does the same. They cannot be
- * overridden from here, so the deploy runs only when those settings hold nothing but
- * options that touch neither login nor sessions (ControlMaster and ControlPersist,
- * keepalives, compression, timeouts, host-key checking and log level). `ssh_common_args`
- * and `control_path` are not checked: the deploy passes both itself (the extra var wins
- * over the setting, and an explicit ControlPath stops Ansible adding its own). When
- * `ansible-config` cannot be read, the restriction cannot be verified and the deploy
- * stops.
+ * Opens the one ssh connection the deploy's commands and file transfers share: a
+ * control master that logs in with `identityFile` only, so every later session
+ * multiplexed over `controlPath` is that login. Throws unless the server accepted
+ * that identity.
  */
-const harmlessSshOptions = new Set(
-  [
-    "ControlMaster",
-    "ControlPersist",
-    "ServerAliveInterval",
-    "ServerAliveCountMax",
-    "TCPKeepAlive",
-    "Compression",
-    "ConnectTimeout",
-    "ConnectionAttempts",
-    "StrictHostKeyChecking",
-    "UserKnownHostsFile",
-    "LogLevel",
-    "HostKeyAlgorithms",
-  ].map((name) => name.toLowerCase()),
-)
-const harmlessSshFlags = new Set(["-C", "-q", "-v", "-vv", "-vvv", "-4", "-6"])
-
-/** The first option of an ssh argument string that could change who logs in or over which session. */
-const unsafeSshArgument = (value: string): string | undefined => {
-  const tokens = value.split(/\s+/).filter(Boolean)
-  for (let index = 0; index < tokens.length; index++) {
-    const token = tokens[index]
-    if (harmlessSshFlags.has(token)) continue
-    const option =
-      token === "-o"
-        ? tokens[++index]
-        : token.startsWith("-o")
-          ? token.slice(2)
-          : undefined
-    if (option === undefined) return token
-    const name = option.split(/[=\s]/)[0].toLowerCase()
-    if (!harmlessSshOptions.has(name)) return option
-  }
-  return undefined
-}
-
-const assertAnsibleHonoursSelection = async (): Promise<void> => {
-  const changed = await run(
-    "ansible-config",
-    ["dump", "--only-changed", "-t", "connection"],
-    30_000,
+const openConnection = async (
+  sshCommand: string,
+  destination: string,
+  identityFile: string,
+  controlPath: string,
+): Promise<Connection> => {
+  const child = spawn(
+    sshCommand,
+    [
+      "-M",
+      "-N",
+      "-v",
+      "-o",
+      "IdentitiesOnly=yes",
+      "-o",
+      `IdentityFile=${identityFile}`,
+      "-o",
+      "PreferredAuthentications=publickey",
+      "-o",
+      `ControlPath=${controlPath}`,
+      "-o",
+      "ControlPersist=no",
+      "-o",
+      "BatchMode=yes",
+      "-o",
+      "ConnectTimeout=10",
+      // The deploy runs with Ansible's host key checking off; the connection it
+      // shares must not be stricter than the one it replaces.
+      "-o",
+      "StrictHostKeyChecking=no",
+      destination,
+    ],
+    { stdio: ["ignore", "ignore", "pipe"], env: process.env },
   )
-  if (!changed.ok) {
-    throw new Error(
-      "Could not read Ansible's connection settings (ansible-config dump failed), so the deploy cannot be limited to the selected key.",
-    )
+  let log = ""
+  child.stderr.on("data", (chunk) => {
+    log += String(chunk)
+  })
+  const exited = new Promise<void>((resolve) => child.once("close", resolve))
+  const close = async () => {
+    child.kill()
+    await exited
   }
-  const conflicts = new Set<string>()
-  for (const match of changed.stdout.matchAll(
-    /^(\w+)\([^)]*\)\s*=\s*(.*)$/gm,
-  )) {
-    const name = match[1].toLowerCase()
-    if (["private_key_file", "private_key", "ssh_executable"].includes(name)) {
-      conflicts.add(name)
-    } else if (
-      [
-        "ssh_args",
-        "ssh_extra_args",
-        "sftp_extra_args",
-        "scp_extra_args",
-      ].includes(name) &&
-      unsafeSshArgument(match[2]) !== undefined
-    ) {
-      conflicts.add(name)
+  const deadline = Date.now() + 30_000
+  while (!existsSync(controlPath) || !/Authenticated to /.test(log)) {
+    if (child.exitCode !== null || Date.now() > deadline) {
+      await close()
+      throw new Error(
+        `Could not open the deploy's ssh connection to ${destination} with the selected key.`,
+      )
     }
+    await new Promise((resolve) => setTimeout(resolve, 50))
   }
-  if (conflicts.size > 0) {
+  if (acceptedIdentity(log) !== identityFile) {
+    await close()
     throw new Error(
-      `Ansible's ssh connection sets ${[...conflicts].join(", ")}, which can offer keys or reuse a session besides the selected key. Remove it from ansible.cfg and the ANSIBLE_ environment, and put routing in the ssh configuration.`,
+      `The server accepted a different key than the selected one for ${destination}, so the deploy would not be tied to it.`,
     )
   }
+  return { close }
 }
-
-type Resolved = Map<string, string[]>
-
-const resolveSsh = async (
-  sshCommand: string,
-  destination: string,
-): Promise<Resolved> => {
-  const result = await run(sshCommand, ["-G", destination], 10_000)
-  if (!result.ok) {
-    throw new Error(
-      `ssh could not resolve its configuration for ${destination}.`,
-    )
-  }
-  const resolved: Resolved = new Map()
-  for (const line of result.stdout.split("\n")) {
-    const space = line.indexOf(" ")
-    if (space < 1) continue
-    const name = line.slice(0, space).toLowerCase()
-    resolved.set(name, [...(resolved.get(name) ?? []), line.slice(space + 1)])
-  }
-  return resolved
-}
-
-/** Settings that route and secure the connection to a host, not how it logs in. */
-const routeSettings = [
-  "hostname",
-  "user",
-  "port",
-  "addressfamily",
-  "bindaddress",
-  "bindinterface",
-  "connectionattempts",
-  "connecttimeout",
-  "hostkeyalias",
-  "stricthostkeychecking",
-  "userknownhostsfile",
-  "globalknownhostsfile",
-  "checkhostip",
-  "updatehostkeys",
-  "verifyhostkeydns",
-  "hashknownhosts",
-  "serveraliveinterval",
-  "serveralivecountmax",
-  "tcpkeepalive",
-  "compression",
-  "forwardagent",
-  "identityagent",
-  "proxyjump",
-  "proxycommand",
-  "proxyusefdpass",
-  "knownhostscommand",
-  "hostkeyalgorithms",
-  "kexalgorithms",
-  "ciphers",
-  "macs",
-  "pubkeyacceptedalgorithms",
-  "pubkeyauthentication",
-  "passwordauthentication",
-  "kbdinteractiveauthentication",
-  "gssapiauthentication",
-  "numberofpasswordprompts",
-]
-/** What a jump host needs to log in with, which the deploy leaves as configured. */
-const jumpLoginSettings = [
-  "identityfile",
-  "certificatefile",
-  "identitiesonly",
-  "pkcs11provider",
-  "securitykeyprovider",
-  "addkeystoagent",
-  "preferredauthentications",
-]
-const listSettings = new Set(["userknownhostsfile", "globalknownhostsfile"])
-const restOfLineSettings = new Set([
-  "proxycommand",
-  "proxyjump",
-  "knownhostscommand",
-  "hostkeyalgorithms",
-  "kexalgorithms",
-  "ciphers",
-  "macs",
-  "pubkeyacceptedalgorithms",
-])
-
-const configLine = (name: string, value: string): string => {
-  if (listSettings.has(name) || restOfLineSettings.has(name)) {
-    return `  ${name} ${value}`
-  }
-  return /\s/.test(value)
-    ? `  ${name} "${value.replace(/"/g, '\\"')}"`
-    : `  ${name} ${value}`
-}
-
-const hostOf = (destination: string): string =>
-  destination
-    .replace(/^ssh:\/\//, "")
-    .replace(/^[^@]*@/, "")
-    .replace(/:\d+$/, "")
-
-const jumpDestinations = (proxyJump: string | undefined): string[] =>
-  !proxyJump || proxyJump === "none"
-    ? []
-    : proxyJump
-        .split(",")
-        .map((hop) => hop.trim())
-        .filter(Boolean)
-        .map((hop) =>
-          hop.includes(":") && !hop.startsWith("[") ? `ssh://${hop}` : hop,
-        )
 
 /**
- * One ssh configuration for the deploy that keeps the user's route (jump hosts,
- * agent socket, host-key and keepalive settings, as `ssh -G` resolves them) but not
- * the user's identities for the target: the target's block holds no IdentityFile,
- * CertificateFile or other login setting, so only the identity options passed on the
- * command line are offered. Jump hosts keep their own login settings. The file is read
- * by the jump hosts' ssh as well, so each hop gets its own block.
+ * Ansible settings that would send a command or transfer over another connection or
+ * log in some other way. They are set for the deploy's own run, so they win over
+ * `ansible.cfg` and the user's environment; inventory or host variables still rank
+ * above them and must not set them.
  */
-const buildIsolatedConfig = async (
-  sshCommand: string,
-  destination: string,
-): Promise<string> => {
-  const blocks: string[] = []
-  const seen = new Set<string>()
-  const addHost = async (spec: string, isTarget: boolean): Promise<void> => {
-    const host = hostOf(spec)
-    if (seen.has(host)) return
-    seen.add(host)
-    const resolved = await resolveSsh(sshCommand, spec)
-    const names = isTarget
-      ? routeSettings
-      : [...routeSettings, ...jumpLoginSettings]
-    const lines = [`Host ${host}`]
-    for (const name of names) {
-      for (const value of resolved.get(name) ?? []) {
-        // "none" for these means the setting is absent; for the others it is a value
-        // (IdentityFile none turns the default identities off).
-        if (value === "none" && ["proxyjump", "proxycommand"].includes(name)) {
-          continue
-        }
-        lines.push(configLine(name, value))
-      }
-    }
-    blocks.push(lines.join("\n"))
-    for (const hop of jumpDestinations(resolved.get("proxyjump")?.[0])) {
-      await addHost(hop, false)
-    }
-  }
-  await addHost(destination, true)
-  return `${blocks.join("\n")}\n`
-}
+const deployAnsibleSettings = (sshCommand: string): Record<string, string> => ({
+  ANSIBLE_TRANSPORT: "ssh",
+  ANSIBLE_SSH_EXECUTABLE: sshCommand,
+  ANSIBLE_SSH_ARGS: "-C -o ControlMaster=auto -o ControlPersist=60s",
+  ANSIBLE_SSH_EXTRA_ARGS: "",
+  ANSIBLE_SFTP_EXTRA_ARGS: "",
+  ANSIBLE_SCP_EXTRA_ARGS: "",
+  ANSIBLE_PRIVATE_KEY_FILE: "",
+})
 
 type Isolation = { destination: string; sshCommand?: string }
 
 /**
- * Hands `use` the ssh options for the operator keys and a way to pick one.
+ * Hands `use` a way to pick the operator key to deploy with.
  *
- * The options carry a private ssh configuration (`-F`) built from `ssh -G` for
- * `destination`: the route and agent as the user configured them, none of the user's
- * own identities for the target, and exactly the public identity files of the keys
- * (IdentitiesOnly makes ssh offer only the matching agent keys; no private key is
- * read or exported). A long list can use up the server's MaxAuthTries on keys the
- * host does not know before it reaches the one it does, or its password fallback,
- * so `select(login)` tries the keys one per fresh connection, in list order, and
- * returns the options for the first that `login` accepts. When none is accepted
- * it returns the first key alone, so a host that still takes a password gets one
- * rejected key and then the password. The files live in a private temp directory
- * removed when `use` finishes.
+ * Authentication is the deploy's own. A long list can use up the server's
+ * MaxAuthTries on keys the host does not know before it reaches the one it does, so
+ * `select(login)` tries the keys one per fresh connection, in list order (`login`
+ * runs the probe with that key's identity file). For the first key that logs in it
+ * opens one connection with that key alone and returns options that multiplex the
+ * deploy's commands and file transfers over it, so nothing else can log in for the
+ * deploy; OpenSSH's own configuration still decides the route, jump hosts, agent
+ * and host verification. When no key logs in, the deploy gets password options if
+ * `preferredAuthentications` allows a password (the Proxmox first run) and
+ * otherwise the first key alone, which fails on its own.
  *
- * Probes open a fresh connection each time; the deploy's options add a
- * ControlPath inside the private directory, so only a connection this deploy
- * opened with the selected key can answer for it.
+ * The key files go in a private temp directory; the connection, the directory and
+ * the Ansible settings above end when `use` finishes.
  */
 const withSshPublicKeyIdentities = async <T>(
   keys: ReadonlyArray<string>,
   preferredAuthentications: string,
   use: (
-    sshCommonArgs: string,
     select: (
       login: (sshCommonArgs: string) => Promise<boolean>,
     ) => Promise<SshIdentity>,
   ) => Promise<T>,
   { destination, sshCommand = "ssh" }: Isolation,
 ): Promise<T> => {
-  await assertAnsibleHonoursSelection()
-  const configText = await buildIsolatedConfig(sshCommand, destination)
   const directory = await mkdtemp(join(tmpdir(), "operator-keys-"))
   // Kept short and under /tmp: a unix socket path is limited to about 104 bytes
   // and macOS's own temp directory is already half of that.
   const controlDirectory = await mkdtemp(
     join(existsSync("/tmp") ? "/tmp" : tmpdir(), "ssh-cp-"),
   )
+  const controlPath = join(controlDirectory, "m")
+  const previous = new Map<string, string | undefined>()
+  let connection: Connection | undefined
   try {
-    const configPath = join(directory, "ssh_config")
-    await writeFile(configPath, configText, { mode: 0o600 })
     const identityFiles: string[] = []
     for (const [index, key] of keys.entries()) {
       const keyPath = join(directory, `operator-${index + 1}.pub`)
       await writeFile(keyPath, `${key}\n`, { mode: 0o600 })
       identityFiles.push(keyPath)
     }
-    const argsFor = (paths: string[]): string =>
-      `-F ${configPath} -o PreferredAuthentications=${preferredAuthentications} -o IdentitiesOnly=yes ${paths.map((path) => `-o IdentityFile=${path}`).join(" ")}`
-    // Only the deploy's options carry the socket path: a probe must not share any
-    // connection.
-    const forDeploy = (paths: string[]): string =>
-      `${argsFor(paths)} -o ControlPath=${controlDirectory}/%C`
+    const pinned = (path: string, methods: string): string =>
+      `-o IdentitiesOnly=yes -o IdentityFile=${path} -o PreferredAuthentications=${methods}`
+    const passwordMethods = preferredAuthentications
+      .split(",")
+      .filter((method) => method !== "publickey")
+    for (const [name, value] of Object.entries(
+      deployAnsibleSettings(sshCommand),
+    )) {
+      previous.set(name, process.env[name])
+      process.env[name] = value
+    }
     const select = async (
       login: (sshCommonArgs: string) => Promise<boolean>,
     ): Promise<SshIdentity> => {
+      await connection?.close()
+      connection = undefined
       for (const path of identityFiles) {
-        if (await login(argsFor([path]))) {
-          return { sshCommonArgs: forDeploy([path]), found: true }
+        if (await login(pinned(path, "publickey"))) {
+          connection = await openConnection(
+            sshCommand,
+            destination,
+            path,
+            controlPath,
+          )
+          return {
+            sshCommonArgs: `${pinned(path, "publickey")} -o ControlPath=${controlPath}`,
+            found: true,
+          }
         }
       }
       return {
-        sshCommonArgs: forDeploy(identityFiles.slice(0, 1)),
+        sshCommonArgs:
+          passwordMethods.length > 0
+            ? `-o PubkeyAuthentication=no -o PreferredAuthentications=${passwordMethods.join(",")} -o ControlPath=${controlPath}`
+            : `${pinned(identityFiles[0], "publickey")} -o ControlPath=${controlPath}`,
         found: false,
       }
     }
-    return await use(forDeploy(identityFiles), select)
+    return await use(select)
   } finally {
+    await connection?.close()
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
     await rm(directory, { recursive: true, force: true })
     await rm(controlDirectory, { recursive: true, force: true })
   }

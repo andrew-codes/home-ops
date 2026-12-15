@@ -37,7 +37,11 @@ describe("canLogin", () => {
   const answer = (error: Error | null) =>
     (execFile as unknown as jest.Mock).mockImplementation(
       (_cmd, _args, _opts, callback) =>
-        callback(error, "identityfile /k\nidentitiesonly yes\n"),
+        callback(
+          error,
+          "",
+          'debug1: Server accepts key: /k ED25519 SHA256:x agent\nAuthenticated to dev ([10.2.0.181]:22) using "publickey".',
+        ),
     )
 
   it("probes read-only with the operator key and trusts no host key", async () => {
@@ -45,11 +49,8 @@ describe("canLogin", () => {
     await expect(
       canLogin("10.2.0.181", "dev", "-o IdentitiesOnly=yes -o IdentityFile=/k"),
     ).resolves.toBe(true)
-    // The first call is the `ssh -G` look at the configured identities; the
-    // second is the login probe itself.
     const calls = (execFile as unknown as jest.Mock).mock.calls
-    expect(calls[0][1]).toContain("-G")
-    const [cmd, args] = calls[1]
+    const [cmd, args] = calls[0]
     expect(cmd).toBe("ssh")
     expect(args).toEqual(
       expect.arrayContaining([
@@ -64,6 +65,8 @@ describe("canLogin", () => {
 
   it("says no when ssh fails", async () => {
     answer(new Error("Connection timed out"))
-    await expect(canLogin("10.2.0.181", "dev", "")).resolves.toBe(false)
+    await expect(
+      canLogin("10.2.0.181", "dev", "-o IdentityFile=/k"),
+    ).resolves.toBe(false)
   })
 })

@@ -167,38 +167,74 @@ const freePort = (): Promise<number> =>
           "",
         ].join("\n"),
       )
+      // The user's own configuration, as every ssh the deploy starts reads it.
       const wrapper = join(dir, "ssh-wrapper")
       writeFileSync(wrapper, `#!/bin/sh\nexec ssh -F ${config} "$@"\n`, {
         mode: 0o755,
       })
       await new Promise((resolve) => setTimeout(resolve, 1500))
       {
-        const selected: string[] = []
-        for (const name of ["tgta", "tgtb"]) {
-          const identity = await withSshPublicKeyIdentities(
-            listed,
-            "publickey",
-            (_all, select) =>
-              select((args) =>
-                probeSshLogin(`${user}@${name}`, args, { sshCommand: wrapper }),
-              ),
-            { destination: `${user}@${name}`, sshCommand: wrapper },
-          )
-          expect(identity.found).toBe(true)
-          selected.push(
-            /IdentityFile=\S*operator-(\d)\.pub/.exec(
-              identity.sshCommonArgs,
-            )?.[1] ?? "",
-          )
-        }
-        // The second listed key is the one target A authorizes, the third target B's.
-        expect(selected).toEqual(["2", "3"])
         const fingerprint = (name: string): string =>
           sh("ssh-keygen", ["-lf", join(dir, `${name}.pub`)]).split(" ")[1]
-        for (const host of ["ha", "hb"]) {
-          const log = readFileSync(join(dir, `log-${host}`), "utf8")
-          expect(log).not.toContain(fingerprint("kx"))
+        const accepted = (host: string): string[] =>
+          [
+            ...readFileSync(join(dir, `log-${host}`), "utf8").matchAll(
+              /Accepted publickey for \S+ from \S+ port \d+ ssh2: \S+ (SHA256:\S+)/g,
+            ),
+          ].map((m) => m[1])
+        const selected: string[] = []
+        for (const [name, host] of [
+          ["tgta", "ha"],
+          ["tgtb", "hb"],
+        ]) {
+          await withSshPublicKeyIdentities(
+            listed,
+            "publickey",
+            async (select) => {
+              const identity = await select((args) =>
+                probeSshLogin(`${user}@${name}`, args, { sshCommand: wrapper }),
+              )
+              expect(identity.found).toBe(true)
+              selected.push(
+                /IdentityFile=\S*operator-(\d)\.pub/.exec(
+                  identity.sshCommonArgs,
+                )?.[1] ?? "",
+              )
+              // A command over the deploy's options rides the connection that logged in
+              // with the selected key; it opens no login of its own.
+              const before = accepted(host).length
+              const output = execFileSync(
+                wrapper,
+                [
+                  ...identity.sshCommonArgs.split(" "),
+                  `${user}@${name}`,
+                  "echo",
+                  "over-master",
+                ],
+                { encoding: "utf8" },
+              )
+              expect(output.trim()).toBe("over-master")
+              expect(accepted(host)).toHaveLength(before)
+              // The newest login on the target is the master's: the selected key.
+              expect(accepted(host).at(-1)).toBe(
+                fingerprint(`k${selected.at(-1)}`),
+              )
+            },
+            { destination: `${user}@${name}`, sshCommand: wrapper },
+          )
         }
+        // A login the user's configuration makes with its own key, after the selected
+        // key was refused, never becomes the deploy's connection.
+        await expect(
+          withSshPublicKeyIdentities(
+            listed,
+            "publickey",
+            (select) => select(async () => true),
+            { destination: `${user}@tgtb`, sshCommand: wrapper },
+          ),
+        ).rejects.toThrow("different key")
+        // The second listed key is the one target A authorizes, the third target B's.
+        expect(selected).toEqual(["2", "3"])
       }
     } finally {
       // Every cleanup runs; a process that already ended is fine, any other

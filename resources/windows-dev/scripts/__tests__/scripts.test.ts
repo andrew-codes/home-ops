@@ -3,6 +3,8 @@ import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import * as terraform from "@ha/terraform"
 import fs from "fs"
+import os from "os"
+import path from "path"
 import deploy from "../deploy"
 import enableSsh from "../enable-ssh"
 import provision from "../provision"
@@ -53,6 +55,36 @@ const configurationApi = (overrides: Record<string, string | null> = {}) => {
     set: jest.fn(),
   } as unknown as ConfigurationApi<Configuration>
 }
+
+// A stand-in ssh for the deploy's own connection: it plays a control master that
+// logged in with the identity file it was given, and keeps running until stopped.
+const standInSshDirectory = fs.mkdtempSync(
+  path.join(os.tmpdir(), "stand-in-ssh-"),
+)
+fs.writeFileSync(
+  path.join(standInSshDirectory, "ssh"),
+  `#!/bin/sh
+for a in "$@"; do
+  case "$a" in
+    ControlPath=*) socket="\${a#ControlPath=}" ;;
+    IdentityFile=*) key="\${a#IdentityFile=}" ;;
+  esac
+done
+: > "$socket"
+echo "debug1: Server accepts key: $key ED25519 SHA256:x agent" >&2
+echo 'Authenticated to host ([10.2.0.181]:22) using "publickey".' >&2
+exec sleep 60
+`,
+  { mode: 0o755 },
+)
+const pathBefore = process.env.PATH
+beforeAll(() => {
+  process.env.PATH = `${standInSshDirectory}:${pathBefore}`
+})
+afterAll(() => {
+  process.env.PATH = pathBefore
+  fs.rmSync(standInSshDirectory, { recursive: true, force: true })
+})
 
 const calls: string[] = []
 

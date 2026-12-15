@@ -123,7 +123,7 @@ The admin has passwordless `sudo`, so the password is for the desktop login (and
   that the password cannot reach Terraform, the snippet, Ansible variables or an error message.
 
 SSH uses the operator key pinning of [`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md):
-one public identity file per line of `firstmate-vm/public` with `IdentitiesOnly`, so only those keys are offered, and the agent holds the private halves. Each key is tried on its own connection first and `deploy` offers the first that logs in, so a long list cannot use up the server's `MaxAuthTries`.
+one public identity file per line of `firstmate-vm/public` with `IdentitiesOnly`, so only those keys are offered, and the agent holds the private halves. Each key is tried on its own connection first and `deploy` opens one connection with the first that logs in and runs its commands and file transfers over it, so a long list cannot use up the server's `MaxAuthTries`.
 `deploy` authorizes every listed key for the admin user and `verify` fails when one is missing. cloud-init creates the
 admin user once, so a key added later reaches a running VM through `nx run firstmate-vm:deploy`, not through `provision`.
 

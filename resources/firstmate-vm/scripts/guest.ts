@@ -46,7 +46,7 @@ const withGuest = async <T>(
   return withSshPublicKeyIdentities(
     sshPublicKeys,
     "publickey",
-    async (_allKeys, select) => {
+    async (select) => {
       // One key per fresh connection, so a long list cannot use up the server's
       // MaxAuthTries before the key the guest holds.
       const login = (args: string) => canLogin(ip, username, args)

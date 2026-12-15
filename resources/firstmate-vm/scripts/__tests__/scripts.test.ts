@@ -4,6 +4,7 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import * as terraform from "@ha/terraform"
 import fs from "fs/promises"
+import fsSync from "fs"
 import os from "os"
 import path from "path"
 import deploy from "../deploy"
@@ -68,6 +69,36 @@ const configurationApi = (overrides: Record<string, string | null> = {}) => {
     get,
   }
 }
+
+// A stand-in ssh for the deploy's own connection: it plays a control master that
+// logged in with the identity file it was given, and keeps running until stopped.
+const standInSshDirectory = fsSync.mkdtempSync(
+  path.join(os.tmpdir(), "stand-in-ssh-"),
+)
+fsSync.writeFileSync(
+  path.join(standInSshDirectory, "ssh"),
+  `#!/bin/sh
+for a in "$@"; do
+  case "$a" in
+    ControlPath=*) socket="\${a#ControlPath=}" ;;
+    IdentityFile=*) key="\${a#IdentityFile=}" ;;
+  esac
+done
+: > "$socket"
+echo "debug1: Server accepts key: $key ED25519 SHA256:x agent" >&2
+echo 'Authenticated to host ([10.2.0.181]:22) using "publickey".' >&2
+exec sleep 60
+`,
+  { mode: 0o755 },
+)
+const pathBefore = process.env.PATH
+beforeAll(() => {
+  process.env.PATH = `${standInSshDirectory}:${pathBefore}`
+})
+afterAll(() => {
+  process.env.PATH = pathBefore
+  fsSync.rmSync(standInSshDirectory, { recursive: true, force: true })
+})
 
 const calls: string[] = []
 
@@ -358,7 +389,7 @@ describe("deploy", () => {
     // The deploy offers the probed key and adds its own connection socket.
     expect(vars.ansible_ssh_common_args).toMatch(
       new RegExp(
-        `^${probes[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} -o ControlPath=/tmp/ssh-cp-\\w+/%C$`,
+        `^${probes[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} -o ControlPath=/tmp/ssh-cp-\\w+/m$`,
       ),
     )
   })

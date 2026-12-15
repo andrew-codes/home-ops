@@ -12,8 +12,8 @@ const operatorKeysField = "proxmox-ssh-key/public"
  * The 1Password field holds one public key per line and is checked before anything
  * is written to pve-next. Each key is tried on its own connection first, so a long
  * list cannot use up the server's MaxAuthTries before the working key or the
- * password; before the first run no key works and ssh offers the first key, then
- * the password. The key files go in a private temp directory removed when `use`
+ * password; before the first run no key works and the deploy offers the
+ * password alone. The key files go in a private temp directory removed when `use`
  * finishes.
  */
 const withOperatorIdentity = async <T>(
@@ -25,7 +25,7 @@ const withOperatorIdentity = async <T>(
   return withSshPublicKeyIdentities(
     keys,
     "publickey,password",
-    async (_allKeys, select) => {
+    async (select) => {
       const { sshCommonArgs } = await select((args) =>
         probeSshLogin(`root@${host}`, args),
       )
