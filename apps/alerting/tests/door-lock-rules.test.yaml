@@ -1,0 +1,157 @@
+---
+# vmalert-tool unit tests for deployments/production/alerting/door-lock-vmrules.yaml.
+# scripts/test-rules.sh extracts the rule groups into door-lock-rules.yaml next to this
+# file's copy and runs `vmalert-tool unittest`. Intent: "Grafana alerts when a door lock
+# stays unavailable for 10 minutes". The series carry the labels Home Assistant's
+# metrics have in production; 1 is available and 0 is unavailable.
+rule_files:
+  - door-lock-rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # The usual state: both locks answer and the boltchecked entry never does.
+  - name: nothing fires while both locks are available
+    interval: 1m
+    input_series:
+      - series: 'homeassistant_entity_available{cluster="home-ops",domain="lock",entity="lock.front_door",friendly_name="Front door",instance="home-assistant:8123",job="hass"}'
+        values: "1x60"
+      - series: 'homeassistant_entity_available{cluster="home-ops",domain="lock",entity="lock.carport_door",friendly_name="Carport door",instance="home-assistant:8123",job="hass"}'
+        values: "1x60"
+      - series: 'homeassistant_entity_available{cluster="home-ops",domain="lock",entity="lock.front_door_lock",friendly_name="Front door Lock",instance="home-assistant:8123",job="hass"}'
+        values: "1x60"
+      - series: 'homeassistant_entity_available{cluster="home-ops",domain="lock",entity="lock.carport_door_lock",friendly_name="Carport door Lock",instance="home-assistant:8123",job="hass"}'
+        values: "1x60"
+      - series: 'homeassistant_entity_available{cluster="home-ops",domain="lock",entity="lock.boltchecked_carport_door",friendly_name="boltchecked_carport_door",instance="home-assistant:8123",job="hass"}'
+        values: "0x60"
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: DoorLockUnavailable
+        exp_alerts: []
+
+  # A Z-Wave outage takes both locks and their lock-only copies down at minute 5.
+  # The locks come back at minute 80.
+  - name: a Z-Wave outage alerts once per door after 10 minutes and clears on recovery
+    interval: 1m
+    input_series:
+      - series: 'homeassistant_entity_available{cluster="home-ops",domain="lock",entity="lock.front_door",friendly_name="Front door",instance="home-assistant:8123",job="hass"}'
+        values: "1x4 0x74 1x10"
+      - series: 'homeassistant_entity_available{cluster="home-ops",domain="lock",entity="lock.carport_door",friendly_name="Carport door",instance="home-assistant:8123",job="hass"}'
+        values: "1x4 0x74 1x10"
+      - series: 'homeassistant_entity_available{cluster="home-ops",domain="lock",entity="lock.front_door_lock",friendly_name="Front door Lock",instance="home-assistant:8123",job="hass"}'
+        values: "1x4 0x74 1x10"
+      - series: 'homeassistant_entity_available{cluster="home-ops",domain="lock",entity="lock.carport_door_lock",friendly_name="Carport door Lock",instance="home-assistant:8123",job="hass"}'
+        values: "1x4 0x74 1x10"
+      - series: 'homeassistant_entity_available{cluster="home-ops",domain="lock",entity="lock.boltchecked_carport_door",friendly_name="boltchecked_carport_door",instance="home-assistant:8123",job="hass"}'
+        values: "0x89"
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: DoorLockUnavailable
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: DoorLockUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              cluster: home-ops
+              domain: lock
+              entity: lock.front_door
+              friendly_name: Front door
+              instance: home-assistant:8123
+              job: hass
+            exp_annotations:
+              summary: "Front door lock is unavailable"
+              description: "Home Assistant has reported lock.front_door unavailable for 10 minutes, so it cannot lock, unlock or report the door. Check the zwavejs pod and the lock's node in Z-Wave JS UI."
+          - exp_labels:
+              severity: warning
+              cluster: home-ops
+              domain: lock
+              entity: lock.carport_door
+              friendly_name: Carport door
+              instance: home-assistant:8123
+              job: hass
+            exp_annotations:
+              summary: "Carport door lock is unavailable"
+              description: "Home Assistant has reported lock.carport_door unavailable for 10 minutes, so it cannot lock, unlock or report the door. Check the zwavejs pod and the lock's node in Z-Wave JS UI."
+      - eval_time: 79m
+        alertname: DoorLockUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              cluster: home-ops
+              domain: lock
+              entity: lock.front_door
+              friendly_name: Front door
+              instance: home-assistant:8123
+              job: hass
+            exp_annotations:
+              summary: "Front door lock is unavailable"
+              description: "Home Assistant has reported lock.front_door unavailable for 10 minutes, so it cannot lock, unlock or report the door. Check the zwavejs pod and the lock's node in Z-Wave JS UI."
+          - exp_labels:
+              severity: warning
+              cluster: home-ops
+              domain: lock
+              entity: lock.carport_door
+              friendly_name: Carport door
+              instance: home-assistant:8123
+              job: hass
+            exp_annotations:
+              summary: "Carport door lock is unavailable"
+              description: "Home Assistant has reported lock.carport_door unavailable for 10 minutes, so it cannot lock, unlock or report the door. Check the zwavejs pod and the lock's node in Z-Wave JS UI."
+      - eval_time: 80m
+        alertname: DoorLockUnavailable
+        exp_alerts: []
+
+  # One door only, so the push names the right one.
+  - name: one unavailable lock alerts for that door alone
+    interval: 1m
+    input_series:
+      - series: 'homeassistant_entity_available{cluster="home-ops",domain="lock",entity="lock.front_door",friendly_name="Front door",instance="home-assistant:8123",job="hass"}'
+        values: "1x60"
+      - series: 'homeassistant_entity_available{cluster="home-ops",domain="lock",entity="lock.carport_door",friendly_name="Carport door",instance="home-assistant:8123",job="hass"}'
+        values: "1x4 0x55"
+      - series: 'homeassistant_entity_available{cluster="home-ops",domain="lock",entity="lock.front_door_lock",friendly_name="Front door Lock",instance="home-assistant:8123",job="hass"}'
+        values: "1x60"
+      - series: 'homeassistant_entity_available{cluster="home-ops",domain="lock",entity="lock.carport_door_lock",friendly_name="Carport door Lock",instance="home-assistant:8123",job="hass"}'
+        values: "1x60"
+      - series: 'homeassistant_entity_available{cluster="home-ops",domain="lock",entity="lock.boltchecked_carport_door",friendly_name="boltchecked_carport_door",instance="home-assistant:8123",job="hass"}'
+        values: "0x60"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: DoorLockUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              cluster: home-ops
+              domain: lock
+              entity: lock.carport_door
+              friendly_name: Carport door
+              instance: home-assistant:8123
+              job: hass
+            exp_annotations:
+              summary: "Carport door lock is unavailable"
+              description: "Home Assistant has reported lock.carport_door unavailable for 10 minutes, so it cannot lock, unlock or report the door. Check the zwavejs pod and the lock's node in Z-Wave JS UI."
+
+  - name: a lock that returns within 10 minutes stays quiet
+    interval: 1m
+    input_series:
+      - series: 'homeassistant_entity_available{cluster="home-ops",domain="lock",entity="lock.front_door",friendly_name="Front door",instance="home-assistant:8123",job="hass"}'
+        values: "1x4 0x8 1x40"
+      - series: 'homeassistant_entity_available{cluster="home-ops",domain="lock",entity="lock.carport_door",friendly_name="Carport door",instance="home-assistant:8123",job="hass"}'
+        values: "1x60"
+      - series: 'homeassistant_entity_available{cluster="home-ops",domain="lock",entity="lock.front_door_lock",friendly_name="Front door Lock",instance="home-assistant:8123",job="hass"}'
+        values: "1x60"
+      - series: 'homeassistant_entity_available{cluster="home-ops",domain="lock",entity="lock.carport_door_lock",friendly_name="Carport door Lock",instance="home-assistant:8123",job="hass"}'
+        values: "1x60"
+      - series: 'homeassistant_entity_available{cluster="home-ops",domain="lock",entity="lock.boltchecked_carport_door",friendly_name="boltchecked_carport_door",instance="home-assistant:8123",job="hass"}'
+        values: "0x60"
+    alert_rule_test:
+      - eval_time: 13m
+        alertname: DoorLockUnavailable
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: DoorLockUnavailable
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: DoorLockUnavailable
+        exp_alerts: []
