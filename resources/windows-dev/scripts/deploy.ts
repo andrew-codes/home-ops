@@ -62,7 +62,7 @@ const run = async (
         {
           ansible_user: username,
           ansible_connection: "ssh",
-          ansible_ssh_common_args: identity.sshCommonArgs,
+          ...identity.ansibleVars,
           // Must match the DefaultShell the first-logon script sets.
           ansible_shell_type: "powershell",
           ansible_port: 22,

@@ -36,14 +36,14 @@ const run = async (
   await withOperatorIdentity(
     operatorKeys,
     pveNextHost,
-    (sshCommonArgs, sshPublicKeys) =>
+    (sshVars, sshPublicKeys) =>
       runPlaybook(
         path.join(deployPath, "index.yml"),
         [pveNextHost],
         {
           // Key first, password as the fallback: the first run has only the password,
           // and once the playbook has run, root accepts keys only.
-          ansible_ssh_common_args: sshCommonArgs,
+          ...sshVars,
           nas_iso_host: truenasHost,
           nas_iso_share: isoShare,
           nas_iso_username: isoUsername,

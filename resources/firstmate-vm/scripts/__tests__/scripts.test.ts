@@ -78,6 +78,7 @@ const standInSshDirectory = fsSync.mkdtempSync(
 fsSync.writeFileSync(
   path.join(standInSshDirectory, "ssh"),
   `#!/bin/sh
+[ "$1" = "-G" ] && exit 0
 for a in "$@"; do
   case "$a" in
     ControlPath=*) socket="\${a#ControlPath=}" ;;
@@ -85,7 +86,8 @@ for a in "$@"; do
   esac
 done
 : > "$socket"
-echo "debug1: Server accepts key: $key ED25519 SHA256:x agent" >&2
+fingerprint=$(ssh-keygen -lf "$key" | cut -d" " -f2)
+echo "debug1: Server accepts key: $key ED25519 $fingerprint agent" >&2
 echo 'Authenticated to host ([10.2.0.181]:22) using "publickey".' >&2
 exec sleep 60
 `,

@@ -15,6 +15,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
+import { execFileSync } from "node:child_process"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -336,34 +337,49 @@ describe("withSshPublicKeyIdentities", () => {
     expect(identity.sshCommonArgs).toContain("operator-1.pub")
   })
 
-  test("sets the deploy's Ansible transport settings while it runs and restores them after", async () => {
-    const before = process.env.ANSIBLE_SSH_ARGS
-    process.env.ANSIBLE_SSH_ARGS = "-o IdentitiesOnly=no"
-    delete process.env.ANSIBLE_SFTP_EXTRA_ARGS
-    try {
-      const inside = await withSshPublicKeyIdentities(
-        keys,
-        "publickey",
-        async () => ({
-          sshArgs: process.env.ANSIBLE_SSH_ARGS,
-          sftp: process.env.ANSIBLE_SFTP_EXTRA_ARGS,
-          transport: process.env.ANSIBLE_TRANSPORT,
-          privateKey: process.env.ANSIBLE_PRIVATE_KEY_FILE,
-        }),
-        destination,
-      )
-      expect(inside.sshArgs).not.toContain("IdentitiesOnly")
-      expect(inside).toMatchObject({
-        sftp: "",
-        transport: "ssh",
-        privateKey: "/dev/null",
-      })
-      expect(process.env.ANSIBLE_SSH_ARGS).toBe("-o IdentitiesOnly=no")
-      expect(process.env.ANSIBLE_SFTP_EXTRA_ARGS).toBeUndefined()
-    } finally {
-      if (before === undefined) delete process.env.ANSIBLE_SSH_ARGS
-      else process.env.ANSIBLE_SSH_ARGS = before
-    }
+  // Intent: the review of HOO-5 (settings are the deploy play's own variables): the
+  // deploy's Ansible settings travel as extra vars, so a playbook run inside `use`
+  // for another host keeps the operator's own environment and ansible.cfg.
+  test("returns the Ansible settings as play variables and leaves the process environment alone", async () => {
+    const before = { ...process.env }
+    let during: NodeJS.ProcessEnv = {}
+    const identity = await withSshPublicKeyIdentities(
+      keys,
+      "publickey",
+      async (select) => {
+        const chosen = await select(async () => false)
+        during = { ...process.env }
+        return chosen
+      },
+      destination,
+    )
+    expect(during).toEqual(before)
+    expect(identity.ansibleVars).toEqual({
+      ansible_ssh_common_args: identity.sshCommonArgs,
+      ansible_ssh_executable: "ssh",
+      ansible_ssh_args: "-C -o ControlMaster=auto -o ControlPersist=60s",
+      ansible_ssh_extra_args: "",
+      ansible_sftp_extra_args: "",
+      ansible_scp_extra_args: "",
+      ansible_ssh_private_key_file: "/dev/null",
+    })
+    expect(process.env).toEqual(before)
+  })
+
+  // Intent: the review of HOO-5 (a new login must use the selected key only): the
+  // options themselves isolate the target's authentication.
+  test("the options name the selected key's agent, no certificates and IdentitiesOnly", async () => {
+    const identity = await withSshPublicKeyIdentities(
+      keys,
+      "publickey",
+      (select) => select(async () => false),
+      destination,
+    )
+    expect(identity.sshCommonArgs).toContain("IdentitiesOnly=yes")
+    expect(identity.sshCommonArgs).toMatch(/IdentityAgent=\S+\/a /)
+    expect(identity.sshCommonArgs).toContain(
+      "PubkeyAcceptedAlgorithms=-*-cert-v01@openssh.com",
+    )
   })
 
   test("removes the key files after use", async () => {
@@ -405,39 +421,57 @@ describe("probeSshLogin", () => {
       rmSync(directory, { recursive: true, force: true })
     }
   }
-  const args = "-o IdentitiesOnly=yes -o IdentityFile=/k/operator-2.pub"
-  const accepted = (path: string) =>
-    `debug1: Server accepts key: ${path} ED25519 SHA256:abc agent\nAuthenticated to host ([10.0.0.1]:22) using "publickey".`
+  // The fingerprints come from ssh-keygen, not from the code under test.
+  const keyDirectory = mkdtempSync(join(tmpdir(), "probe-keys-"))
+  afterAll(() => rmSync(keyDirectory, { recursive: true, force: true }))
+  const fingerprintOfFile = (file: string): string =>
+    execFileSync("ssh-keygen", ["-lf", file], { encoding: "utf8" }).split(
+      " ",
+    )[1]
+  const selectedFile = join(keyDirectory, "operator-2.pub")
+  const otherFile = join(keyDirectory, "other.pub")
+  for (const name of ["operator-2", "other"]) {
+    execFileSync("ssh-keygen", [
+      "-q",
+      "-t",
+      "ed25519",
+      "-N",
+      "",
+      "-f",
+      join(keyDirectory, name),
+    ])
+  }
+  const selected = fingerprintOfFile(selectedFile)
+  const other = fingerprintOfFile(otherFile)
+  const args = `-o IdentitiesOnly=yes -o IdentityFile=${selectedFile}`
+  const accepted = (fingerprint: string, how = "agent") =>
+    `debug1: Server accepts key: somekey ED25519 ${fingerprint} ${how}\nAuthenticated to host ([10.0.0.1]:22) using "publickey".`
 
   test("is true when one fresh non-interactive connection logs in with the selected identity", async () => {
-    await withStandInSsh(
-      0,
-      accepted("/k/operator-2.pub"),
-      async (ssh, recorded) => {
-        await expect(
-          probeSshLogin("root@10.0.0.1", `${args} -o ControlPath=/s/m`, {
-            sshCommand: ssh,
-          }),
-        ).resolves.toBe(true)
-        const given = recorded()
-        expect(given).toEqual(
-          expect.arrayContaining([
-            "BatchMode=yes",
-            "ControlPath=none",
-            "ControlMaster=no",
-            "root@10.0.0.1",
-            "exit",
-          ]),
-        )
-        expect(given).not.toContain("ControlPath=/s/m")
-      },
-    )
+    await withStandInSsh(0, accepted(selected), async (ssh, recorded) => {
+      await expect(
+        probeSshLogin("root@10.0.0.1", `${args} -o ControlPath=/s/m`, {
+          sshCommand: ssh,
+        }),
+      ).resolves.toBe(true)
+      const given = recorded()
+      expect(given).toEqual(
+        expect.arrayContaining([
+          "BatchMode=yes",
+          "ControlPath=none",
+          "ControlMaster=no",
+          "root@10.0.0.1",
+          "exit",
+        ]),
+      )
+      expect(given).not.toContain("ControlPath=/s/m")
+    })
   })
 
   // Intent: the captain's choice, "have deploys ignore other keys": a login the
   // user's own configuration made with another identity must not count.
   test("is false when the server accepted a different identity than the selected one", async () => {
-    await withStandInSsh(0, accepted("/home/me/.ssh/other"), async (ssh) => {
+    await withStandInSsh(0, accepted(other), async (ssh) => {
       await expect(
         probeSshLogin("root@10.0.0.1", args, { sshCommand: ssh }),
       ).resolves.toBe(false)
@@ -447,13 +481,23 @@ describe("probeSshLogin", () => {
   test("is false when the last accepted identity is another one, after the selected was refused", async () => {
     await withStandInSsh(
       0,
-      `debug1: Offering public key: /k/operator-2.pub\n${accepted("/home/me/.ssh/other")}`,
+      `debug1: Server accepts key: x ED25519 ${selected} agent\nreset\n${accepted(other)}`,
       async (ssh) => {
         await expect(
           probeSshLogin("root@10.0.0.1", args, { sshCommand: ssh }),
         ).resolves.toBe(false)
       },
     )
+  })
+
+  // Intent: the review of HOO-5: a selected key whose private half is a file under
+  // its usual name is accepted under that name; the login still counts.
+  test("is true when the accepted key is the selected one, whatever file or agent held it", async () => {
+    await withStandInSsh(0, accepted(selected, "explicit"), async (ssh) => {
+      await expect(
+        probeSshLogin("root@10.0.0.1", args, { sshCommand: ssh }),
+      ).resolves.toBe(true)
+    })
   })
 
   test("is false when ssh is rejected", async () => {

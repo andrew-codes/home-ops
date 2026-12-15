@@ -19,17 +19,17 @@ const operatorKeysField = "proxmox-ssh-key/public"
 const withOperatorIdentity = async <T>(
   operatorKeys: string,
   host: string,
-  use: (sshCommonArgs: string, keys: string[]) => Promise<T>,
+  use: (sshVars: Record<string, string>, keys: string[]) => Promise<T>,
 ): Promise<T> => {
   const keys = parseSshPublicKeys(operatorKeysField, operatorKeys)
   return withSshPublicKeyIdentities(
     keys,
     "publickey,password",
     async (select) => {
-      const { sshCommonArgs } = await select((args) =>
+      const { ansibleVars } = await select((args) =>
         probeSshLogin(`root@${host}`, args),
       )
-      return use(sshCommonArgs, keys)
+      return use(ansibleVars, keys)
     },
     { destination: `root@${host}` },
   )

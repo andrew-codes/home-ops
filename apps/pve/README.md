@@ -773,7 +773,7 @@ values, and `apps/pihole` (Pi-hole 1; Pi-hole 2 is on TrueNAS, not here), `apps/
 | `pbs/ip`, `pbs/backup-username`, `pbs/backup-password` | The Proxmox Backup Server on TrueNAS and the datastore account (owned by [`resources/pbs`](../../resources/pbs/README.md)).                                       |
 | `pbs/fingerprint`                                      | The PBS TLS fingerprint - see [PBS TLS fingerprint](#pbs-tls-fingerprint). Add it to the `pbs` item if it is missing.                                             |
 | `nut/monitor-username`, `nut/monitor-password`         | The NUT monitor account, shared with [`pbs`](../../resources/pbs/README.md#nut-ups-monitoring) and [`gaming-pc`](../gaming-pc/README.md#nut-ups-monitoring).      |
-| `proxmox-ssh-key/public`                               | The operator's SSH **public** keys, one per line (a single key still works), authorized for root and the admin user. Never read the private field.                                                |
+| `proxmox-ssh-key/public`                               | The operator's SSH **public** keys, one per line (a single key still works), authorized for root and the admin user. Never read the private field.                |
 | `k8s/ip`                                               | The k8s-main VM, for `deploy-metrics` (and the observability tasks). It must be the address k8s-main has once it runs on pve-next.                                |
 
 **Update before the first `provision` run against pve-next, and not before the guests have
@@ -792,9 +792,11 @@ missing - it does not silently skip a step.
   are not on the `ansible-playbook` command line, so `ps` and shell history never show them.
 - Every task that carries a password (`pvesm add` and `set` with the ISO and PBS passwords,
   the NUT config) has `no_log: true`. A test fails if one is added without it.
-- `ansible_ssh_common_args` offers only the one operator key that logs in to root on its own
-  fresh connection (`withOperatorIdentity`), with the password as the fallback while no key
-  works yet, so a long key list cannot use up the server's `MaxAuthTries` first.
+- `withOperatorIdentity` hands each play the SSH variables (`ansible_ssh_common_args` and the Ansible
+  settings that keep commands and transfers on one connection) for the one operator key that logs in
+  to root on its own fresh connection, with the password as the fallback while no key works yet, so a
+  long key list cannot use up the server's `MaxAuthTries` first. Your other ssh keys and certificates
+  are not offered to root.
 
 ## Deploying
 

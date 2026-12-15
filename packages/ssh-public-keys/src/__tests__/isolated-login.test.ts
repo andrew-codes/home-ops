@@ -1,5 +1,6 @@
 import { probeSshLogin, withSshPublicKeyIdentities } from "../index"
-import { execFileSync, spawn, spawnSync } from "node:child_process"
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process"
+import { promisify } from "node:util"
 import {
   existsSync,
   mkdtempSync,
@@ -14,7 +15,9 @@ import { join } from "node:path"
 // Intent: the captain's choices on HOO-5 (one key per fresh connection; keep the user's
 // ssh setup and have deploys ignore other keys) and HOO-3's "preserve routing and
 // host verification". Real ssh, ssh-agent and three unprivileged sshds: two targets
-// behind one jump host, each authorizing a different listed key.
+// behind one jump host that authorizes only the user's own key. The user's agent lists
+// an unlisted authorized key first, their config names that key and a certificate for
+// it for the targets, and one listed key exists only as a file the config names.
 const SSHD = "/usr/sbin/sshd"
 const available =
   spawnSync(SSHD, ["-V"]).error === undefined &&
@@ -83,17 +86,29 @@ const freePort = (): Promise<number> =>
         await new Promise((resolve) => setTimeout(resolve, 50))
       }
       const agent = { SSH_AUTH_SOCK: socket }
-      for (const name of ["k1", "k2", "k3", "kx"]) {
+      // The unlisted key comes first, and k3 is only a file on disk.
+      for (const name of ["kx", "k1", "k2"]) {
         sh("ssh-add", [join(dir, name)], agent)
       }
+      sh("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", join(dir, "ca")])
       const user = userInfo().username
+      sh("ssh-keygen", [
+        "-q",
+        "-s",
+        join(dir, "ca"),
+        "-I",
+        "kx-cert",
+        "-n",
+        user,
+        join(dir, "kx.pub"),
+      ])
       const ports = {
         hj: await freePort(),
         ha: await freePort(),
         hb: await freePort(),
       }
       const authorized: Record<string, string[]> = {
-        hj: [...listed, unlisted],
+        hj: [unlisted],
         ha: [listed[1], unlisted],
         hb: [listed[2], unlisted],
       }
@@ -110,6 +125,7 @@ const freePort = (): Promise<number> =>
             `HostKey ${join(dir, host)}`,
             `AuthorizedKeysFile ${join(dir, `auth-${host}`)}`,
             "PasswordAuthentication no",
+            `TrustedUserCAKeys ${join(dir, "ca.pub")}`,
             "UsePAM no",
             "StrictModes no",
             "MaxAuthTries 8",
@@ -139,13 +155,15 @@ const freePort = (): Promise<number> =>
         `[127.0.0.1]:${ports.hj} ${readFileSync(join(dir, "hj.pub"), "utf8")}`,
       )
       const config = join(dir, "config")
-      const target = (name: string, port: number) => [
+      const target = (name: string, port: number): string[] => [
         `Host ${name}`,
         "  HostName 127.0.0.1",
         `  Port ${port}`,
         `  User ${user}`,
         "  ProxyJump jumpalias",
         `  IdentityFile ${join(dir, "kx")}`,
+        `  CertificateFile ${join(dir, "kx-cert.pub")}`,
+        ...(name === "tgtb" ? [`  IdentityFile ${join(dir, "k3")}`] : []),
         "  StrictHostKeyChecking no",
         "  UserKnownHostsFile /dev/null",
         "  LogLevel ERROR",
@@ -195,10 +213,14 @@ const freePort = (): Promise<number> =>
                 probeSshLogin(`${user}@${name}`, args, { sshCommand: wrapper }),
               )
               expect(identity.found).toBe(true)
+              const file = /IdentityFile=(\S+)/.exec(
+                identity.sshCommonArgs,
+              )?.[1]
+              // k3 is named by its private file, the others by the public copy.
               selected.push(
-                /IdentityFile=\S*operator-(\d)\.pub/.exec(
-                  identity.sshCommonArgs,
-                )?.[1] ?? "",
+                /operator-(\d)\.pub$/.exec(file ?? "")?.[1] ??
+                  /\/k(\d)$/.exec(file ?? "")?.[1] ??
+                  "",
               )
               // A command over the deploy's options rides the connection that logged in
               // with the selected key; it opens no login of its own.
@@ -219,15 +241,32 @@ const freePort = (): Promise<number> =>
               expect(accepted(host).at(-1)).toBe(
                 fingerprint(`k${selected.at(-1)}`),
               )
+              // A new login the deploy's options make, as after a reboot, uses only
+              // the selected key too: no shared connection, the unlisted key first in
+              // the user's agent and a certificate in the user's config.
+              const afterReconnect = accepted(host).length
+              const fresh = identity.sshCommonArgs
+                .replace(/-o ControlPath=\S+/, "-o ControlPath=none")
+                .split(" ")
+              // Not execFileSync: the key agent runs in this process.
+              await promisify(execFile)(wrapper, [
+                ...fresh,
+                `${user}@${name}`,
+                "true",
+              ])
+              expect(accepted(host)).toHaveLength(afterReconnect + 1)
+              expect(accepted(host).at(-1)).toBe(
+                fingerprint(`k${selected.at(-1)}`),
+              )
             },
             { destination: `${user}@${name}`, sshCommand: wrapper },
           )
         }
-        // A login the user's configuration makes with its own key, after the selected
-        // key was refused, never becomes the deploy's connection.
+        // A key the target does not authorize cannot become the deploy's connection,
+        // even when the user's configuration (the unlisted file key) would log in.
         await expect(
           withSshPublicKeyIdentities(
-            listed,
+            listed.slice(0, 1),
             "publickey",
             (select) => select(async () => true),
             { destination: `${user}@tgtb`, sshCommand: wrapper },

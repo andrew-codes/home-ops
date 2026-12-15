@@ -31,14 +31,14 @@ const run = async (
     "deploy",
     "gpu-passthrough.yml",
   )
-  await withOperatorIdentity(operatorKeys, pveNextHost, (sshCommonArgs) =>
+  await withOperatorIdentity(operatorKeys, pveNextHost, (sshVars) =>
     runPlaybook(
       playbook,
       [pveNextHost],
       {
         // Key first, password as the fallback: the first run has only the password,
         // and once the playbook has run, root accepts keys only.
-        ansible_ssh_common_args: sshCommonArgs,
+        ...sshVars,
       },
       undefined,
       { ansible_password: rootPassword },

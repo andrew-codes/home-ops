@@ -76,7 +76,7 @@ const withGuest = async <T>(
         connectionVars: {
           ansible_user: username,
           ansible_connection: "ssh",
-          ansible_ssh_common_args: identity.sshCommonArgs,
+          ...identity.ansibleVars,
           ansible_port: 22,
           vm_name: vmName,
           admin_username: username,

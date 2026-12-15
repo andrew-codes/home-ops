@@ -28,13 +28,13 @@ const run = async (
     "deploy",
     "storage-verify.yml",
   )
-  await withOperatorIdentity(operatorKeys, pveNextHost, (sshCommonArgs) =>
+  await withOperatorIdentity(operatorKeys, pveNextHost, (sshVars) =>
     runPlaybook(
       playbook,
       [pveNextHost],
       {
         // Key first, password as the fallback, like `deploy`.
-        ansible_ssh_common_args: sshCommonArgs,
+        ...sshVars,
         ...storageVars(process.env, { needNic: true }),
       },
       undefined,

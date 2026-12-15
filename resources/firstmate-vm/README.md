@@ -104,7 +104,7 @@ rest is already there for k8s-main and windows-dev (`pve-next/host`, `pve-next/p
 | `ip`                 | The VM's static IPv4 address: free, outside the DHCP range, not `k8s/ip`.                                                                         |
 | `username`           | The admin account. Lowercase letters, digits, `_` and `-`, starting with a letter or `_`, at most 31 characters, not `root`, `admin` or `ubuntu`. |
 | `password`           | The account's password, one line. Concealed field.                                                                                                |
-| `public`             | The SSH public keys, one per line (`ssh-ed25519 AAAA... comment`). The private halves stay in the 1Password SSH agent.                          |
+| `public`             | The SSH public keys, one per line (`ssh-ed25519 AAAA... comment`). The private halves stay in the 1Password SSH agent.                            |
 | `tailscale-auth-key` | A Tailscale auth key, see [Tailscale](#tailscale). Optional once the node is on the tailnet.                                                      |
 | `truenas-username`   | The TrueNAS account that mounts the Home Assistant config share, see [Home Assistant config share](#home-assistant-config-share).                 |
 | `truenas`            | That account's SMB password, one line. Concealed field. Optional once the guest holds its credentials file.                                       |
@@ -123,7 +123,7 @@ The admin has passwordless `sudo`, so the password is for the desktop login (and
   that the password cannot reach Terraform, the snippet, Ansible variables or an error message.
 
 SSH uses the operator key pinning of [`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md):
-one public identity file per line of `firstmate-vm/public` with `IdentitiesOnly`, so only those keys are offered, and the agent holds the private halves. Each key is tried on its own connection first and `deploy` opens one connection with the first that logs in and runs its commands and file transfers over it, so a long list cannot use up the server's `MaxAuthTries`.
+one public identity per line of `firstmate-vm/public`, with `IdentitiesOnly` and a private agent socket that lists only that key and signs through your own agent, so your other ssh keys and certificates are not offered for the VM. Each key is tried on its own connection first and `deploy` opens one connection with the first that logs in and runs its commands and file transfers over it (a reconnect uses the same options), so a long list cannot use up the server's `MaxAuthTries`.
 `deploy` authorizes every listed key for the admin user and `verify` fails when one is missing. cloud-init creates the
 admin user once, so a key added later reaches a running VM through `nx run firstmate-vm:deploy`, not through `provision`.
 

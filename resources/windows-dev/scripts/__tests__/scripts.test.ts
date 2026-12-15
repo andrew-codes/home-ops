@@ -64,6 +64,7 @@ const standInSshDirectory = fs.mkdtempSync(
 fs.writeFileSync(
   path.join(standInSshDirectory, "ssh"),
   `#!/bin/sh
+[ "$1" = "-G" ] && exit 0
 for a in "$@"; do
   case "$a" in
     ControlPath=*) socket="\${a#ControlPath=}" ;;
@@ -71,7 +72,8 @@ for a in "$@"; do
   esac
 done
 : > "$socket"
-echo "debug1: Server accepts key: $key ED25519 SHA256:x agent" >&2
+fingerprint=$(ssh-keygen -lf "$key" | cut -d" " -f2)
+echo "debug1: Server accepts key: $key ED25519 $fingerprint agent" >&2
 echo 'Authenticated to host ([10.2.0.181]:22) using "publickey".' >&2
 exec sleep 60
 `,
@@ -245,6 +247,9 @@ describe("deploy", () => {
       ansible_user: "dev",
       ansible_connection: "ssh",
       ansible_shell_type: "powershell",
+      ansible_ssh_executable: "ssh",
+      ansible_ssh_private_key_file: "/dev/null",
+      ansible_scp_extra_args: "",
     })
     expect(JSON.stringify(vars)).not.toContain(PASSWORD)
   })
@@ -282,9 +287,18 @@ describe("deploy", () => {
     ;(waitForPort as jest.Mock).mockImplementation(async () => {
       calls.push("wait")
     })
+    // Intent: the review of HOO-5: the Proxmox repair play runs inside the deploy's
+    // callback and keeps the operator's own Ansible environment.
+    const before = { ...process.env }
+    const environments: Array<Record<string, string | undefined>> = []
+    ;(runPlaybook as jest.Mock).mockImplementation(async () => {
+      calls.push("playbook")
+      environments.push({ ...process.env })
+    })
 
     await deploy(configurationApi())
 
+    expect(environments[0]).toEqual(before)
     expect(calls).toEqual(["playbook", "wait", "playbook"])
     const [first, second] = (runPlaybook as jest.Mock).mock.calls
     expect(first[0]).toMatch(/src\/provision\/enable-ssh\.yml$/)
