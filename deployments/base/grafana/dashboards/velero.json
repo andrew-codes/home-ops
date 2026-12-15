@@ -485,7 +485,7 @@
     {
       "type": "timeseries",
       "title": "Backup duration",
-      "description": "Mean time to complete a backup, for backups that finished in the last 24 hours: completion minus start time from each Backup's status, which kube-state-metrics exports. A Velero restart does not reset it.",
+      "description": "Mean time to complete a backup, for backups that finished in the last 24 hours: completion minus start time from each Backup's status, which kube-state-metrics exports. A Velero restart does not reset it, and a deleted Backup still counts until its 24 hours are over.",
       "id": 8,
       "datasource": {
         "type": "prometheus",
@@ -504,7 +504,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "label_replace(avg by (schedule) (max by (namespace, backup, schedule) ((kube_velero_backup_completion_timestamp_seconds{schedule=~\"$schedule\"} - kube_velero_backup_start_timestamp_seconds{schedule=~\"$schedule\"}) and (time() - kube_velero_backup_completion_timestamp_seconds{schedule=~\"$schedule\"} < 86400))), \"schedule\", \"no schedule\", \"schedule\", \"\")",
+          "expr": "label_replace(avg by (schedule) (max by (namespace, backup, schedule) ((last_over_time(kube_velero_backup_completion_timestamp_seconds{schedule=~\"$schedule\"}[1d]) - last_over_time(kube_velero_backup_start_timestamp_seconds{schedule=~\"$schedule\"}[1d])) and (time() - last_over_time(kube_velero_backup_completion_timestamp_seconds{schedule=~\"$schedule\"}[1d]) < 86400))), \"schedule\", \"no schedule\", \"schedule\", \"\")",
           "legendFormat": "{{schedule}}",
           "refId": "A",
           "range": true
@@ -748,7 +748,7 @@
     {
       "type": "timeseries",
       "title": "CSI snapshots",
-      "description": "CSI snapshots of the backups that started in the last 24 hours, by result, for the selected schedules. Backups here set snapshotMoveData, so each CSI snapshot is one item operation of its backup: the snapshot and the DataUpload that moves it to the bucket. The counts come from each Backup's status, which kube-state-metrics exports. Velero's velero_csi_snapshot_* counters stay at 0 with snapshotMoveData.",
+      "description": "CSI snapshots of the backups that started in the last 24 hours, by result, for the selected schedules. Backups here set snapshotMoveData, so each CSI snapshot is one item operation of its backup: the snapshot and the DataUpload that moves it to the bucket. The counts come from each Backup's status, which kube-state-metrics exports; a deleted Backup still counts until its 24 hours are over, and the panel shows No data when no Backup is exported at all. Velero's velero_csi_snapshot_* counters stay at 0 with snapshotMoveData.",
       "id": 13,
       "datasource": {
         "type": "prometheus",
@@ -767,7 +767,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(max by (namespace, backup) (kube_velero_backup_item_operations_attempted{schedule=~\"$schedule\"}) and on (namespace, backup) (time() - kube_velero_backup_start_timestamp_seconds{schedule=~\"$schedule\"} < 86400)) or vector(0)",
+          "expr": "sum(max by (namespace, backup) (last_over_time(kube_velero_backup_item_operations_attempted{schedule=~\"$schedule\"}[1d])) and on (namespace, backup) (time() - last_over_time(kube_velero_backup_start_timestamp_seconds{schedule=~\"$schedule\"}[1d]) < 86400)) or on () (0 * group(kube_velero_backup_item_operations_attempted))",
           "legendFormat": "attempted",
           "refId": "A",
           "range": true
@@ -778,7 +778,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(max by (namespace, backup) (kube_velero_backup_item_operations_completed{schedule=~\"$schedule\"}) and on (namespace, backup) (time() - kube_velero_backup_start_timestamp_seconds{schedule=~\"$schedule\"} < 86400)) or vector(0)",
+          "expr": "sum(max by (namespace, backup) (last_over_time(kube_velero_backup_item_operations_completed{schedule=~\"$schedule\"}[1d])) and on (namespace, backup) (time() - last_over_time(kube_velero_backup_start_timestamp_seconds{schedule=~\"$schedule\"}[1d]) < 86400)) or on () (0 * group(kube_velero_backup_item_operations_attempted))",
           "legendFormat": "success",
           "refId": "B",
           "range": true
@@ -789,7 +789,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(max by (namespace, backup) (kube_velero_backup_item_operations_failed{schedule=~\"$schedule\"}) and on (namespace, backup) (time() - kube_velero_backup_start_timestamp_seconds{schedule=~\"$schedule\"} < 86400)) or vector(0)",
+          "expr": "sum(max by (namespace, backup) (last_over_time(kube_velero_backup_item_operations_failed{schedule=~\"$schedule\"}[1d])) and on (namespace, backup) (time() - last_over_time(kube_velero_backup_start_timestamp_seconds{schedule=~\"$schedule\"}[1d]) < 86400)) or on () (0 * group(kube_velero_backup_item_operations_attempted))",
           "legendFormat": "failure",
           "refId": "C",
           "range": true

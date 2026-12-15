@@ -51,14 +51,18 @@ spec:
                 backup: [metadata, name]
                 schedule: [metadata, labels, velero.io/schedule-name]
               metrics:
+                # Velero sets no start time on a queued Backup, nor ever on
+                # one that failed validation. Neither is an error worth a log
+                # line.
                 - name: start_timestamp_seconds
                   help: When Velero started the backup.
+                  errorLogV: 4
                   each:
                     type: Gauge
                     gauge:
                       path: [status, startTimestamp]
                 # A running backup has no completion time yet; that is not
-                # an error worth a log line on every scrape.
+                # an error worth a log line either.
                 - name: completion_timestamp_seconds
                   help: When the backup finished, its item operations included.
                   errorLogV: 4
