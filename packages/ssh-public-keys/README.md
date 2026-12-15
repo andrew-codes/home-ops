@@ -40,9 +40,13 @@ The 1Password app folds the line breaks of these fields. A field made by `op` (e
 1. Edit the field with the `op` command line, not in the 1Password app. Read the current list, then write it back with the new key on its own line (never paste a private key):
 
    ```sh
-   current=$(op read "op://<vault>/<item>/<field>")
-   op item edit "<item>" --vault "<vault>" "<field>[text]=${current}"$'\n'"<new public key>"
+   current=$(op read "op://<vault>/<item>/<field>") &&
+     op item edit "<item>" --vault "<vault>" "<field>[text]=${current}"$'\n'"<new public key>"
    ```
+
+   The `&&` matters: if `op read` fails (a dismissed 1Password prompt, a wrong name), the edit does not run. Without it the list would be empty and the edit would replace every key with the new one.
+
+   A field name maps to 1Password as item and field: everything before the last `/` becomes the item with `-` between the parts, and the last part is the field. So `proxmox/ssh-key/public` and `dev/ssh-key/public` are item `proxmox-ssh-key` and `dev-ssh-key`, field `public`; `home-assistant/ssh-key-public` is item `home-assistant`, field `ssh-key-public`; `firstmate-vm/public` is item `firstmate-vm`, field `public`.
 
 2. Read it back with `op read "op://<vault>/<item>/<field>"` and check that each key is on its own line.
 3. Deploy the targets that read the field. A running guest only gets the new key from a deploy that writes `authorized_keys`: cloud-init and Terraform seed a guest when it is created and the TrueNAS container play seeds a stopped container, so none of them backfills a running guest.
