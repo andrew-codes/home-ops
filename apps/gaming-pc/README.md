@@ -81,7 +81,8 @@ $keys = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64Strin
 $adminKeys = "$env:ProgramData\ssh\administrators_authorized_keys"
 $utf8 = New-Object System.Text.UTF8Encoding $false
 # UTF-8 without a byte order mark: Add-Content and Select-String use the ANSI
-# code page in Windows PowerShell and would garble a non-ASCII comment.
+# code page in Windows PowerShell and would garble a non-ASCII comment. Keys are
+# appended, never rewritten, so a failed write cannot remove a key that works.
 $existing = ''
 if (Test-Path -LiteralPath $adminKeys) { $existing = [System.IO.File]::ReadAllText($adminKeys, $utf8) }
 # A key counts as present only as an active entry (not a comment line, and not text
@@ -93,10 +94,11 @@ foreach ($key in $keys) {
   if (-not $entry) { continue }
   $identity = ($entry -split '\s+')[0..1] -join ' '
   if ($present -cnotcontains $identity) {
-    if ($existing -and -not $existing.EndsWith("`n")) { $existing += "`r`n" }
-    $existing += $entry + "`r`n"
+    $prefix = ''
+    if ($existing -and -not $existing.EndsWith("`n")) { $prefix = "`r`n" }
+    [System.IO.File]::AppendAllText($adminKeys, $prefix + $entry + "`r`n", $utf8)
+    $existing += $prefix + $entry + "`r`n"
     $present += $identity
-    [System.IO.File]::WriteAllText($adminKeys, $existing, $utf8)
   }
 }
 icacls $adminKeys /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F'

@@ -365,52 +365,61 @@ describe("withSshPublicKeyIdentities", () => {
   })
 })
 
-describe("an isolated ssh configuration", () => {
+describe("the probe and the user's ssh configuration", () => {
   // Intent: the captain's choice on HOO-5 (one key per fresh connection) holds only
-  // if the user's own IdentityFile entries and shared connections cannot answer for
-  // the selected key. A stand-in ssh prints a resolved configuration for -G.
-  test("keeps routing and the agent, drops identity files, and never shares a connection", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "stand-in-ssh-"))
-    const ssh = join(directory, "ssh")
-    writeFileSync(
-      ssh,
-      "#!/bin/sh\nprintf '%s\\n' 'user root' 'hostname 10.0.0.1' 'port 22' 'identityfile /home/u/.ssh/other' 'controlpath /tmp/x' 'identityagent /run/agent.sock' 'proxyjump bastion'\n",
-      { mode: 0o755 },
-    )
+  // if no other identity can answer for the selected key, and HOO-3 keeps the user's
+  // jump host and agent routing. The real ssh client resolves the configuration.
+  const withUserConfig = async (
+    text: string,
+    run: (path: string) => Promise<void>,
+  ): Promise<void> => {
+    const directory = mkdtempSync(join(tmpdir(), "user-ssh-config-"))
+    const path = join(directory, "config")
+    writeFileSync(path, text)
     try {
-      let config = ""
-      let args = ""
-      await withSshPublicKeyIdentities(
-        [ED],
-        "publickey",
-        async (sshCommonArgs) => {
-          args = sshCommonArgs
-          config = readFileSync(
-            /-F (\S+)/.exec(sshCommonArgs)?.[1] ?? "/nonexistent",
-            "utf8",
-          )
-        },
-        { destination: "root@10.0.0.1", sshCommand: ssh },
-      )
-      expect(config).toBe(
-        "Host *\n  user root\n  hostname 10.0.0.1\n  port 22\n  identityagent /run/agent.sock\n  proxyjump bastion\n",
-      )
-      expect(args).toContain("ControlMaster=no")
-      expect(args).toContain("ControlPath=none")
+      await run(path)
     } finally {
       rmSync(directory, { recursive: true, force: true })
     }
+  }
+
+  const selected = "-o IdentitiesOnly=yes -o IdentityFile=/keys/operator-1.pub"
+
+  test("refuses a host whose configuration adds an identity file of its own", async () => {
+    await withUserConfig(
+      "Host target\n  HostName 127.0.0.1\n  Port 1\n  IdentityFile /home/u/.ssh/other\n",
+      async (configFile) => {
+        await expect(
+          probeSshLogin("target", selected, { configFile }),
+        ).rejects.toThrow(/adds 1 identity file/)
+      },
+    )
   })
 
-  test("still never shares a connection when ssh cannot resolve the destination", async () => {
-    const args = await withSshPublicKeyIdentities(
-      [ED],
-      "publickey",
-      async (sshCommonArgs) => sshCommonArgs,
-      { destination: "root@10.0.0.1", sshCommand: "/nonexistent/ssh" },
+  test("leaves jump host, agent socket and connection sharing settings alone and probes", async () => {
+    await withUserConfig(
+      [
+        "Host target",
+        "  HostName 127.0.0.1",
+        "  Port 1",
+        "  ProxyJump jumpalias",
+        '  IdentityAgent "/run/my agent.sock"',
+        "  ControlMaster auto",
+        "  ControlPath /tmp/shared-%C",
+        "Host jumpalias",
+        "  HostName 127.0.0.1",
+        "  Port 1",
+        "",
+      ].join("\n"),
+      async (configFile) => {
+        await expect(
+          probeSshLogin("target", selected, {
+            configFile,
+            connectTimeoutSeconds: 2,
+          }),
+        ).resolves.toBe(false)
+      },
     )
-    expect(args).not.toContain("-F")
-    expect(args).toContain("ControlPath=none")
   })
 })
 
@@ -426,7 +435,7 @@ describe("probeSshLogin", () => {
     const ssh = join(directory, "ssh")
     writeFileSync(
       ssh,
-      `#!/bin/sh\nprintf '%s\\n' "$@" > ${log}\nexit ${exitCode}\n`,
+      `#!/bin/sh\nfor a in "$@"; do [ "$a" = "-G" ] && exit 0; done\nprintf '%s\\n' "$@" > ${log}\nexit ${exitCode}\n`,
       { mode: 0o755 },
     )
     try {

@@ -101,23 +101,28 @@ $keysOk = Invoke-Step 'Authorize the operator keys' {
   $present = @($existing -split "`r?`n" | Where-Object { $_.Trim() } | ForEach-Object { & $identity $_ })
   $missing = @($wanted | Where-Object { $present -cnotcontains (& $identity $_) })
   $utf8 = New-Object System.Text.UTF8Encoding $false
+  # UTF-8 without a byte order mark: sshd does not read a BOM as part of the first key.
   if ($created) {
-    # The file is created empty and locked down before any key goes in. When the ACL cannot be set
-    # the file is removed again, so a retry sees a missing file and sets the ACL again instead of
-    # trusting a half-made one.
-    [System.IO.File]::WriteAllText($keys, '', $utf8)
-    icacls.exe $keys /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-      $aclExit = $LASTEXITCODE
-      Remove-Item -LiteralPath $keys -Force -ErrorAction SilentlyContinue
-      throw "icacls exited with $aclExit."
+    # A new file is built next to the final one, locked down first, filled, and only then
+    # renamed into place, so sshd never sees the final name without its ACL and a failure at
+    # any point leaves no final file for a retry to trust.
+    $staging = "$keys.new"
+    Remove-Item -LiteralPath $staging -Force -ErrorAction SilentlyContinue
+    try {
+      [System.IO.File]::WriteAllText($staging, '', $utf8)
+      icacls.exe $staging /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "icacls exited with $LASTEXITCODE." }
+      [System.IO.File]::WriteAllText($staging, (($missing | ForEach-Object { $_ + "`r`n" }) -join ''), $utf8)
+      Move-Item -LiteralPath $staging -Destination $keys -ErrorAction Stop
+    } finally {
+      Remove-Item -LiteralPath $staging -Force -ErrorAction SilentlyContinue
     }
-  }
-  if ($missing.Count -gt 0) {
-    if ($existing -and -not $existing.EndsWith("`n")) { $existing += "`r`n" }
-    $text = $existing + (($missing | ForEach-Object { $_ + "`r`n" }) -join '')
-    # UTF-8 without a byte order mark: sshd does not read a BOM as part of the first key.
-    [System.IO.File]::WriteAllText($keys, $text, $utf8)
+  } elseif ($missing.Count -gt 0) {
+    # Appended, never rewritten: a write that fails part-way cannot remove a key that already works,
+    # and the file's own ACL stays.
+    $prefix = ''
+    if ($existing -and -not $existing.EndsWith("`n")) { $prefix = "`r`n" }
+    [System.IO.File]::AppendAllText($keys, $prefix + (($missing | ForEach-Object { $_ + "`r`n" }) -join ''), $utf8)
   }
   $written = @([System.IO.File]::ReadAllText($keys) -split "`r?`n" | Where-Object { $_.Trim() } | ForEach-Object { & $identity $_ })
   foreach ($line in $wanted) {

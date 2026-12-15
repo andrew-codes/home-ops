@@ -224,7 +224,7 @@ class AuthorizeKeysStepTests(unittest.TestCase):
     stand-in (it records its calls); the step's own text is cut out of the shipped template.
     """
 
-    def run_step(self, existing=None, keys=(KEY, SECOND_KEY), existing_is_directory=False, acl_exit=0):
+    def run_step(self, existing=None, keys=(KEY, SECOND_KEY), existing_is_directory=False, acl_exit=0, read_only=False):
         text = (TEMPLATES / "enable-ssh.ps1.j2").read_text()
         payload = base64.b64encode("\n".join(keys).encode()).decode()
         text = text.replace("""{{ authorized_ssh_keys | join("\\n") | b64encode }}""", payload)
@@ -241,6 +241,8 @@ class AuthorizeKeysStepTests(unittest.TestCase):
                 target.mkdir()
             elif existing is not None:
                 target.write_bytes(existing)
+                if read_only:
+                    target.chmod(0o444)
             script = root / "step.ps1"
             script.write_text(
                 "$ErrorActionPreference = 'Continue'\n"
@@ -256,7 +258,7 @@ class AuthorizeKeysStepTests(unittest.TestCase):
             )
             result = subprocess.run([PWSH, "-NoProfile", "-File", str(script)], capture_output=True, text=True)
             content = target.read_bytes() if target.is_file() else None
-            left_behind = target.exists()
+            left_behind = sorted(entry.name for entry in ssh.iterdir())
             acl = (root / "icacls.log").read_text() if (root / "icacls.log").exists() else ""
         self.left_behind = left_behind
         return result, content, acl
@@ -266,6 +268,8 @@ class AuthorizeKeysStepTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(content, f"{KEY}\r\n{SECOND_KEY}\r\n".encode())  # UTF-8, no byte order mark
         self.assertIn("/inheritance:r /grant Administrators:F /grant SYSTEM:F", acl)
+        # The ACL goes on a staging file that is renamed into place afterwards.
+        self.assertIn("administrators_authorized_keys.new /inheritance:r", acl)
 
     def test_an_existing_file_keeps_its_keys_and_acl_and_gains_only_missing_keys(self):
         other = b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOTHERKEYOTHERKEYOTHERKEYOTHERKEYOTHERKEY0 other"
@@ -293,7 +297,13 @@ class AuthorizeKeysStepTests(unittest.TestCase):
         result, _content, acl = self.run_step(acl_exit=5)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("/inheritance:r", acl)
-        self.assertFalse(self.left_behind)
+        self.assertEqual(self.left_behind, [], "neither the final file nor its staging file is left")
+
+    def test_a_failed_append_leaves_the_existing_keys_untouched(self):
+        existing = f"{SECOND_KEY}\r\n".encode()
+        result, content, _acl = self.run_step(existing=existing, keys=(KEY,), read_only=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(content, existing)
 
     def test_a_key_differing_only_in_letter_case_is_not_present(self):
         swapped = KEY.split(" ")[1].swapcase()

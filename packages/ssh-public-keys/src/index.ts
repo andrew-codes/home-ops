@@ -263,85 +263,91 @@ type SshIdentity = {
   found: boolean
 }
 
+const run = (
+  command: string,
+  args: string[],
+  timeout: number,
+): Promise<{ ok: boolean; stdout: string }> =>
+  new Promise((resolve) => {
+    execFile(command, args, { timeout }, (error, stdout) =>
+      resolve({ ok: error === null, stdout: String(stdout) }),
+    )
+  })
+
 /**
  * Whether one fresh, non-interactive connection to `destination` (user@host) logs
- * in with `sshCommonArgs`. Trusts no host key and writes no known_hosts entry; any
- * failure (no route, rejected key, locked agent) reads as "no".
+ * in with `sshCommonArgs`. Trusts no host key, writes no known_hosts entry and never
+ * shares a connection; a rejected key, no route or a locked agent read as "no".
+ *
+ * A key outside the list must not answer for it, so before connecting the probe asks
+ * ssh which identity files it would use for the destination. When the user's ssh
+ * configuration adds any beyond the ones in `sshCommonArgs`, it throws instead of
+ * connecting: IdentitiesOnly would still offer those keys too. The user's jump host,
+ * agent socket and other routing stay exactly as configured.
  */
-const probeSshLogin = (
+const probeSshLogin = async (
   destination: string,
   sshCommonArgs: string,
-  { connectTimeoutSeconds = 5, sshCommand = "ssh" } = {},
-): Promise<boolean> =>
-  new Promise((resolve) => {
-    execFile(
-      sshCommand,
-      [
-        ...sshCommonArgs.split(/\s+/).filter(Boolean),
-        "-o",
-        "ControlMaster=no",
-        "-o",
-        "ControlPath=none",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        `ConnectTimeout=${connectTimeoutSeconds}`,
-        "-o",
-        "StrictHostKeyChecking=no",
-        "-o",
-        "UserKnownHostsFile=/dev/null",
-        "-o",
-        "LogLevel=ERROR",
-        destination,
-        "exit",
-      ],
-      { timeout: (connectTimeoutSeconds + 10) * 1000 },
-      (error) => resolve(error === null),
-    )
-  })
-
-/** Settings of the user's ssh configuration that decide how to reach a host. */
-const routingOptions = new Set([
-  "hostname",
-  "port",
-  "user",
-  "addressfamily",
-  "identityagent",
-  "proxyjump",
-  "proxycommand",
-])
-
-/**
- * A minimal ssh configuration for `destination`: only where and how to reach it
- * (address, port, user, proxy and the agent socket) as the user's own
- * configuration resolves them. The user's IdentityFile entries and connection
- * sharing are left out, so a probe or deploy authenticates with the selected
- * key alone on a fresh connection. When ssh cannot resolve the destination the
- * configuration is empty and ssh reads the user's own, as before.
- */
-const isolatedSshConfig = (
-  destination: string,
-  sshCommand: string,
-): Promise<string> =>
-  new Promise((resolve) => {
-    execFile(
-      sshCommand,
-      ["-G", destination],
-      { timeout: 10_000 },
-      (error, stdout) => {
-        if (error) {
-          resolve("")
-          return
-        }
-        const lines = String(stdout)
-          .split("\n")
-          .filter((line) =>
-            routingOptions.has(line.split(" ")[0]?.toLowerCase() ?? ""),
-          )
-        resolve(lines.length === 0 ? "" : `Host *\n  ${lines.join("\n  ")}\n`)
-      },
-    )
-  })
+  {
+    connectTimeoutSeconds = 5,
+    sshCommand = "ssh",
+    configFile,
+  }: {
+    connectTimeoutSeconds?: number
+    sshCommand?: string
+    configFile?: string
+  } = {},
+): Promise<boolean> => {
+  const args = [
+    ...(configFile ? ["-F", configFile] : []),
+    ...sshCommonArgs.split(/\s+/).filter(Boolean),
+  ]
+  const offered = new Set(
+    [...sshCommonArgs.matchAll(/IdentityFile=(\S+)/g)].map((m) => m[1]),
+  )
+  if (offered.size > 0) {
+    const resolved = await run(sshCommand, [...args, "-G", destination], 10_000)
+    if (!resolved.ok) {
+      throw new Error(
+        `ssh could not resolve its configuration for ${destination}.`,
+      )
+    }
+    const extra = resolved.stdout
+      .split("\n")
+      .filter((line) => /^identityfile /i.test(line))
+      .map((line) => line.slice("identityfile ".length))
+      .filter((path) => !offered.has(path))
+    if (extra.length > 0) {
+      throw new Error(
+        `The ssh configuration for ${destination} adds ${extra.length} identity file(s) of its own, which would be offered besides the selected key. Remove them from that host's entry (the agent and jump host settings can stay).`,
+      )
+    }
+  }
+  const probe = await run(
+    sshCommand,
+    [
+      ...args,
+      "-o",
+      "ControlMaster=no",
+      "-o",
+      "ControlPath=none",
+      "-o",
+      "BatchMode=yes",
+      "-o",
+      `ConnectTimeout=${connectTimeoutSeconds}`,
+      "-o",
+      "StrictHostKeyChecking=no",
+      "-o",
+      "UserKnownHostsFile=/dev/null",
+      "-o",
+      "LogLevel=ERROR",
+      destination,
+      "exit",
+    ],
+    (connectTimeoutSeconds + 10) * 1000,
+  )
+  return probe.ok
+}
 
 /**
  * Hands `use` the ssh options for the operator keys and a way to pick one.
@@ -356,10 +362,9 @@ const isolatedSshConfig = (
  * rejected key and then the password. The files live in a private temp directory
  * removed when `use` finishes.
  *
- * With `destination` (user@host) every connection, the deploy's included, also
- * runs on a minimal ssh configuration that keeps the user's routing and agent but
- * not their IdentityFile entries, and never shares a connection, so only the
- * selected identity can authenticate.
+ * The probe opens a fresh connection each time and refuses a host whose ssh
+ * configuration adds identity files of its own (see `probeSshLogin`); the deploy
+ * may reuse its own connection.
  */
 const withSshPublicKeyIdentities = async <T>(
   keys: ReadonlyArray<string>,
@@ -370,10 +375,6 @@ const withSshPublicKeyIdentities = async <T>(
       login: (sshCommonArgs: string) => Promise<boolean>,
     ) => Promise<SshIdentity>,
   ) => Promise<T>,
-  {
-    destination,
-    sshCommand = "ssh",
-  }: { destination?: string; sshCommand?: string } = {},
 ): Promise<T> => {
   const directory = await mkdtemp(join(tmpdir(), "operator-keys-"))
   try {
@@ -383,17 +384,8 @@ const withSshPublicKeyIdentities = async <T>(
       await writeFile(keyPath, `${key}\n`, { mode: 0o600 })
       identityFiles.push(keyPath)
     }
-    let isolation = "-o ControlMaster=no -o ControlPath=none"
-    const config = destination
-      ? await isolatedSshConfig(destination, sshCommand)
-      : ""
-    if (config) {
-      const configPath = join(directory, "ssh_config")
-      await writeFile(configPath, config, { mode: 0o600 })
-      isolation = `-F ${configPath} ${isolation}`
-    }
     const argsFor = (paths: string[]): string =>
-      `${isolation} -o PreferredAuthentications=${preferredAuthentications} -o IdentitiesOnly=yes ${paths.map((path) => `-o IdentityFile=${path}`).join(" ")}`
+      `-o PreferredAuthentications=${preferredAuthentications} -o IdentitiesOnly=yes ${paths.map((path) => `-o IdentityFile=${path}`).join(" ")}`
     const select = async (
       login: (sshCommonArgs: string) => Promise<boolean>,
     ): Promise<SshIdentity> => {
