@@ -1,0 +1,22 @@
+{
+  "name": "grafana",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "{projectRoot}/tests",
+  "projectType": "application",
+  "targets": {
+    "test": {
+      "executor": "nx:run-commands",
+      "inputs": [
+        "{projectRoot}/**/*",
+        "{workspaceRoot}/deployments/base/grafana/dashboards/velero.json",
+        "{workspaceRoot}/deployments/base/metrics/vmsingle.yaml"
+      ],
+      "options": {
+        "command": "python3 -I -m unittest discover -s tests -p 'test_*.py'",
+        "cwd": "{projectRoot}"
+      }
+    }
+  },
+  "tags": [],
+  "implicitDependencies": []
+}

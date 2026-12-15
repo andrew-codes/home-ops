@@ -2572,6 +2572,14 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@ha/grafana@workspace:apps/grafana":
+  version: 0.0.0-use.local
+  resolution: "@ha/grafana@workspace:apps/grafana"
+  dependencies:
+    nx: "npm:^24.1.1"
+  languageName: unknown
+  linkType: soft
+
 "@ha/ha-entity-utils@workspace:^0.0.1, @ha/ha-entity-utils@workspace:packages/ha-entity-utils":
   version: 0.0.0-use.local
   resolution: "@ha/ha-entity-utils@workspace:packages/ha-entity-utils"

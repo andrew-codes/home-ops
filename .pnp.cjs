@@ -51,6 +51,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:apps/gpu-scheduler"\
     },\
     {\
+      "name": "@ha/grafana",\
+      "reference": "workspace:apps/grafana"\
+    },\
+    {\
       "name": "@ha/home-assistant-app-daemon",\
       "reference": "workspace:apps/home-assistant-app-daemon"\
     },\
@@ -264,6 +268,7 @@ const RAW_RUNTIME_STATE =
     ["@ha/github-action-runners", ["workspace:apps/github-action-runners"]],\
     ["@ha/github-secrets", ["workspace:packages/github-secrets"]],\
     ["@ha/gpu-scheduler", ["workspace:apps/gpu-scheduler"]],\
+    ["@ha/grafana", ["workspace:apps/grafana"]],\
     ["@ha/ha-entity-utils", ["workspace:packages/ha-entity-utils"]],\
     ["@ha/home-assistant-app-daemon", ["workspace:apps/home-assistant-app-daemon"]],\
     ["@ha/http-heartbeat", ["workspace:packages/http-heartbeat"]],\
@@ -4493,6 +4498,16 @@ const RAW_RUNTIME_STATE =
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["nx", "virtual:85c0f521a8514f30adb5df44e947480f889fddbd4d831b7a7931b9b48ec636974b64721eaf015f6c33825b027d85f89b8520b643715314ce34e26dfb4936c1a3#npm:24.1.1"],\
           ["shelljs", "npm:0.8.5"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
+    ["@ha/grafana", [\
+      ["workspace:apps/grafana", {\
+        "packageLocation": "./apps/grafana/",\
+        "packageDependencies": [\
+          ["@ha/grafana", "workspace:apps/grafana"],\
+          ["nx", "virtual:85c0f521a8514f30adb5df44e947480f889fddbd4d831b7a7931b9b48ec636974b64721eaf015f6c33825b027d85f89b8520b643715314ce34e26dfb4936c1a3#npm:24.1.1"]\
         ],\
         "linkType": "SOFT"\
       }]\

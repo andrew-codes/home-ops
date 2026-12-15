@@ -954,7 +954,7 @@
     {
       "type": "timeseries",
       "title": "Repository maintenance duration",
-      "description": "Mean duration of repository maintenance jobs over the last 7 days.",
+      "description": "Mean duration of the repository maintenance jobs that finished in the last 7 days, per repository: completion minus creation time of each Job, which kube-state-metrics exports. A Velero restart does not reset it, and a run still counts after Velero deletes its Job. A failed Job has no completion time, so it does not count here; Repository maintenance shows it.",
       "id": 16,
       "datasource": {
         "type": "prometheus",
@@ -973,7 +973,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (repository_name) (increase(velero_repo_maintenance_duration_seconds_sum[7d])) / sum by (repository_name) (increase(velero_repo_maintenance_duration_seconds_count[7d]))",
+          "expr": "avg by (repository_name) (label_replace(max by (job_name) ((last_over_time(kube_job_status_completion_time{namespace=\"velero\", job_name=~\".+-maintain-job-[0-9]+\"}[7d]) - last_over_time(kube_job_created{namespace=\"velero\", job_name=~\".+-maintain-job-[0-9]+\"}[7d])) and (time() - last_over_time(kube_job_status_completion_time{namespace=\"velero\", job_name=~\".+-maintain-job-[0-9]+\"}[7d]) < 604800)), \"repository_name\", \"$1\", \"job_name\", \"(.+)-maintain-job-[0-9]+\"))",
           "legendFormat": "{{repository_name}}",
           "refId": "A",
           "range": true

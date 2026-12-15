@@ -1,0 +1,9 @@
+{
+  "private": true,
+  "name": "@ha/grafana",
+  "description": "Tests for the Grafana dashboards (deployments/base/grafana/dashboards).",
+  "version": "0.0.1",
+  "devDependencies": {
+    "nx": "^24.1.1"
+  }
+}
