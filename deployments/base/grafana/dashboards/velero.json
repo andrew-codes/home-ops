@@ -485,7 +485,7 @@
     {
       "type": "timeseries",
       "title": "Backup duration",
-      "description": "Mean time to complete a backup, from the velero_backup_duration_seconds histogram over the last 24 hours.",
+      "description": "Mean time to complete a backup over the last 24 hours, from the velero_backup_duration_seconds histogram. The first backup after a Velero restart counts too.",
       "id": 8,
       "datasource": {
         "type": "prometheus",
@@ -504,7 +504,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (schedule) (increase(velero_backup_duration_seconds_sum{schedule=~\"$schedule\"}[1d])) / sum by (schedule) (increase(velero_backup_duration_seconds_count{schedule=~\"$schedule\"}[1d]))",
+          "expr": "label_replace(sum by (schedule) (increase_pure(velero_backup_duration_seconds_sum{schedule=~\"$schedule\"}[1d])) / sum by (schedule) (increase_pure(velero_backup_duration_seconds_count{schedule=~\"$schedule\"}[1d])), \"schedule\", \"no schedule\", \"schedule\", \"\")",
           "legendFormat": "{{schedule}}",
           "refId": "A",
           "range": true
@@ -561,7 +561,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max by (schedule) (velero_backup_items_total{schedule=~\"$schedule\"})",
+          "expr": "label_replace(max by (schedule) (velero_backup_items_total{schedule=~\"$schedule\"}), \"schedule\", \"no schedule\", \"schedule\", \"\")",
           "legendFormat": "{{schedule}}",
           "refId": "A",
           "range": true
@@ -618,7 +618,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max by (schedule) (velero_backup_items_errors{schedule=~\"$schedule\"})",
+          "expr": "label_replace(max by (schedule) (velero_backup_items_errors{schedule=~\"$schedule\"}), \"schedule\", \"no schedule\", \"schedule\", \"\")",
           "legendFormat": "{{schedule}}",
           "refId": "A",
           "range": true
@@ -748,7 +748,7 @@
     {
       "type": "timeseries",
       "title": "CSI snapshots",
-      "description": "CSI VolumeSnapshots Velero took in the last 24 hours, by result, for the selected schedules.",
+      "description": "CSI snapshots of the last 24 hours, by the result of the DataUpload that moves each one to the bucket. Backups here set snapshotMoveData, so Velero hands every snapshot to the data mover and its velero_csi_snapshot_* counters stay at 0. The node agent's counters carry no schedule: this panel counts every backup and ignores the Schedule filter.",
       "id": 13,
       "datasource": {
         "type": "prometheus",
@@ -767,7 +767,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(increase(velero_csi_snapshot_attempt_total{schedule=~\"$schedule\"}[1d]))",
+          "expr": "sum(increase({__name__=~\"podVolume_data_upload_(success|failure|cancel)_total\"}[1d]))",
           "legendFormat": "attempted",
           "refId": "A",
           "range": true
@@ -778,7 +778,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(increase(velero_csi_snapshot_success_total{schedule=~\"$schedule\"}[1d]))",
+          "expr": "sum(increase(podVolume_data_upload_success_total[1d]))",
           "legendFormat": "success",
           "refId": "B",
           "range": true
@@ -789,8 +789,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(increase(velero_csi_snapshot_failure_total{schedule=~\"$schedule\"}[1d]))",
-          "legendFormat": "failure",
+          "expr": "sum(increase({__name__=~\"podVolume_data_upload_(failure|cancel)_total\"}[1d]))",
+          "legendFormat": "failed or canceled",
           "refId": "C",
           "range": true
         }
@@ -814,6 +814,21 @@
           {
             "matcher": {
               "id": "byName",
+              "options": "attempted"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
               "options": "success"
             },
             "properties": [
@@ -829,7 +844,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "failure"
+              "options": "failed or canceled"
             },
             "properties": [
               {
@@ -939,7 +954,7 @@
     {
       "type": "timeseries",
       "title": "Repository maintenance duration",
-      "description": "Mean duration of repository maintenance jobs over the last 7 days.",
+      "description": "Mean duration of repository maintenance jobs over the last 7 days. The first job after a Velero restart counts too.",
       "id": 16,
       "datasource": {
         "type": "prometheus",
@@ -958,7 +973,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (repository_name) (increase(velero_repo_maintenance_duration_seconds_sum[7d])) / sum by (repository_name) (increase(velero_repo_maintenance_duration_seconds_count[7d]))",
+          "expr": "sum by (repository_name) (increase_pure(velero_repo_maintenance_duration_seconds_sum[7d])) / sum by (repository_name) (increase_pure(velero_repo_maintenance_duration_seconds_count[7d]))",
           "legendFormat": "{{repository_name}}",
           "refId": "A",
           "range": true
@@ -1081,6 +1096,21 @@
           "min": 0
         },
         "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "attempted"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          },
           {
             "matcher": {
               "id": "byName",
