@@ -37,11 +37,11 @@ import {
   diffPolicies,
   duplicateNames,
   failed,
-  foreignPolicies,
   isOurNetwork,
   isOurPolicy,
   managedProfileFields,
   orderProblem,
+  policyProblem,
   samePolicy,
   WEB_POLICY,
   zoneByKey,
@@ -114,8 +114,15 @@ const contain = async (
 ): Promise<boolean> =>
   updateFirewallPolicy(session, rule._id, { ...rule, enabled: false })
     .then(async () => {
-      const again = find(await listFirewallPolicies(session), rule.name)
-      return again?.enabled === false
+      // The same rule by id, with nothing else under its name.
+      const rows = (await listFirewallPolicies(session)).filter(
+        (entry) => entry.name === rule.name,
+      )
+      return (
+        rows.length === 1 &&
+        rows[0]?._id === rule._id &&
+        rows[0].enabled === false
+      )
     })
     .catch(() => false)
 
@@ -133,12 +140,22 @@ const containWeb = async (
     const named = (await listFirewallPolicies(session)).filter(
       (entry) => entry.name === name,
     )
-    // Two rules with the name: which one is ours is unknown, so nothing is
-    // claimed about either.
+    const runners = (await listFirewallZones(session)).find(
+      (zone) => zone.name === RUNNER.zoneName,
+    )
+    // Two rules with the name, or one that is not exactly ours: which rule is
+    // ours is unknown, so nothing is claimed about any of them.
     if (named.length > 1) {
       return "unknown"
     }
     rule = named[0]
+    if (
+      rule &&
+      (!runners ||
+        !isOurPolicy(rule, runners, await listFirewallZones(session)))
+    ) {
+      return "unknown"
+    }
   } catch {
     return "unknown"
   }
@@ -165,6 +182,29 @@ const stopWith = async (
     ),
   )
 }
+
+/** Whether any switch port carries the runner profile. */
+const runnerAttached = async (session: UnifiSession): Promise<boolean> => {
+  const profile = (await listPortProfiles(session)).find(
+    (entry) => entry.name === RUNNER.profileName,
+  )
+  return (
+    profile !== undefined &&
+    (await listDeviceConfigs(session)).some((device) =>
+      (device.port_overrides ?? []).some(
+        (override) => override.portconf_id === profile._id,
+      ),
+    )
+  )
+}
+
+/**
+ * The controller's own words that name the domain match as unsupported, as
+ * against any other refusal.
+ */
+const unsupportedDomains = (error: unknown): boolean =>
+  /HTTP 4\d\d/.test((error as Error).message ?? "") &&
+  /matching_target|web_domains|domain/i.test((error as Error).message ?? "")
 
 /** A refusal by the controller itself, as against a write whose answer was lost. */
 const isRejection = (error: unknown): boolean =>
@@ -210,10 +250,26 @@ const ensurePolicies = async (
   const ours = (await listFirewallPolicies(session)).filter((policy) =>
     policy.name.startsWith(RUNNER.policyPrefix),
   )
-  const problem = orderProblem(ours, wanted)
+  // The list the update ids come from is the list that is checked.
+  const problem =
+    policyProblem(ours, runners, zones) ?? orderProblem(ours, wanted)
   if (problem) {
     throw new StopError(
       `REFUSED: ${problem}. Nothing was written. Fix or remove it in the UniFi console, or take the policies out with UNIFI_RUNNER=remove, and apply again.`,
+    )
+  }
+
+  // An allow rewritten in place on an attached runner would be live before
+  // its match is read back, so it waits until the Mac is off the port.
+  const allowRepairs = diffPolicies(ours, wanted).filter(
+    (change) =>
+      change.kind === "update" &&
+      change.policy.action === "ALLOW" &&
+      !isWeb(change.policy),
+  )
+  if (allowRepairs.length > 0 && (await runnerAttached(session))) {
+    throw new StopError(
+      `REFUSED: ${allowRepairs.map((c) => `"${c.policy.name}"`).join(", ")} needs repair while the Mac is on the runner port, and an allow rewritten in place would be live before it is read back. The HTTPS allow was left off. Take the Mac off with UNIFI_RUNNER=remove, then apply again.`,
     )
   }
 
@@ -240,7 +296,11 @@ const ensurePolicies = async (
         session,
         change.policy.name,
         lines,
-        isRejection(error) ? REJECTED : UNKNOWN_OUTCOME,
+        unsupportedDomains(error)
+          ? BY_NAME_QUESTION
+          : isRejection(error)
+            ? REJECTED
+            : UNKNOWN_OUTCOME,
       )
     }
     lines.push(`done: ${change.kind} policy "${change.policy.name}"`)
@@ -288,6 +348,10 @@ const ensurePolicies = async (
       (staged.destination?.web_domains ?? []).length === 0
     if (!lost) {
       return stopWith(session, web.name, lines, MISMATCH)
+    }
+    // A same-name row that is not the one written is not deleted.
+    if (duplicateNames(stored).includes(web.name)) {
+      return stopWith(session, web.name, lines, UNKNOWN_OUTCOME)
     }
     lines.push(
       `FAIL: the controller did not keep the domain list of "${web.name}"; it is being switched off.`,
@@ -477,8 +541,11 @@ const applyPortSteps = async (
       options,
     )
     const lastGate = portPhaseGate(last)
-    const latest = devices.find((entry) => entry._id === device._id)
-    if (!lastGate.open || !latest || last.portSteps.length === 0) {
+    // The switch written is the one the last plan validated, by its id.
+    const latest = devices.find(
+      (entry) => entry._id === last.portSteps[0]?.deviceId,
+    )
+    if (!lastGate.open || !latest) {
       throw new StopError(
         [
           ...lastGate.lines,
@@ -488,7 +555,7 @@ const applyPortSteps = async (
     }
     await setPortOverrides(
       session,
-      device._id,
+      latest._id,
       assignProfile(latest.port_overrides ?? [], target.port, profile._id),
     )
     lines.push(`done: ${step.summary}`)
@@ -548,19 +615,14 @@ const removeRunner = async (
     lines.push(`KEPT: zone "${RUNNER.zoneName}" is not the one this made`)
   }
   // Ownership is settled before anything is released or deleted.
-  if (zone && zoneOurs) {
-    const prefixed = observed.policies.filter((policy) =>
-      policy.name.startsWith(RUNNER.policyPrefix),
+  const unclear =
+    zone && zoneOurs
+      ? policyProblem(observed.policies, zone, observed.zones)
+      : undefined
+  if (unclear) {
+    throw new StopError(
+      `REFUSED: ${unclear}. Nothing was changed. Fix or remove it in the UniFi console and run this again.`,
     )
-    const unowned = [
-      ...foreignPolicies(prefixed, zone, observed.zones).map((p) => p.name),
-      ...duplicateNames(prefixed),
-    ]
-    if (unowned.length > 0) {
-      throw new StopError(
-        `REFUSED: ${unowned.map((name) => `"${name}"`).join(", ")} is not exactly one this made, or is listed twice, so which policies are ours is unclear. Nothing was changed. Fix or remove it in the UniFi console and run this again.`,
-      )
-    }
   }
 
   if (profile && profileOurs) {
@@ -644,25 +706,6 @@ const removeRunner = async (
     }
   }
 
-  // A policy that is not ours but refers to the zone depends on it. The
-  // runner is off its port by now, but the zone and the denies stay.
-  const dependents =
-    zone && zoneOurs
-      ? observed.policies.filter(
-          (policy) =>
-            !policy.name.startsWith(RUNNER.policyPrefix) &&
-            policy.predefined !== true &&
-            (policy.source?.zone_id === zone._id ||
-              policy.destination?.zone_id === zone._id),
-        )
-      : []
-  if (dependents.length > 0) {
-    lines.push(
-      `KEPT: the firewall policies, the zone, the network and the profile, because ${dependents.map((p) => `"${p.name}"`).join(", ")} refers to the zone`,
-    )
-    return lines
-  }
-
   if (network) {
     const others = (await listPortProfiles(session)).filter(
       (entry) =>
@@ -687,10 +730,29 @@ const removeRunner = async (
   }
 
   if (zone && zoneOurs) {
-    const policies = (await listFirewallPolicies(session)).filter(
-      (entry) =>
-        entry.name.startsWith(RUNNER.policyPrefix) &&
-        isOurPolicy(entry, zone, observed.zones),
+    // Teardown is authorized on this last list, not the one read at the start:
+    // a rule of someone else that refers to the zone, or one of ours that is
+    // no longer exactly ours, keeps the zone and the denies.
+    const final = await listFirewallPolicies(session)
+    const dependents = final.filter(
+      (policy) =>
+        !policy.name.startsWith(RUNNER.policyPrefix) &&
+        policy.predefined !== true &&
+        (policy.source?.zone_id === zone._id ||
+          policy.destination?.zone_id === zone._id),
+    )
+    const unclear = policyProblem(final, zone, observed.zones)
+    if (dependents.length > 0 || unclear) {
+      lines.push(
+        `KEPT: the firewall policies, the zone, the network and the profile, because ${
+          unclear ??
+          `${dependents.map((p) => `"${p.name}"`).join(", ")} refers to the zone`
+        }`,
+      )
+      return lines
+    }
+    const policies = final.filter((entry) =>
+      entry.name.startsWith(RUNNER.policyPrefix),
     )
     for (const policy of policies) {
       await deleteFirewallPolicy(session, policy._id)

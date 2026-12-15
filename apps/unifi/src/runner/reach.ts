@@ -68,12 +68,17 @@ const classifyDns = (output: string, code: number | null): Outcome => {
   if (text.includes("truncated")) {
     return "answered"
   }
-  // Any line that is not a dig comment is an answer, even when a timeout
+  // Any line that is not a dig comment or a dig error is an answer, even when a timeout
   // follows it.
   if (
     output
       .split("\n")
-      .some((line) => line.trim() !== "" && !line.trim().startsWith(";"))
+      .some(
+        (line) =>
+          line.trim() !== "" &&
+          !line.trim().startsWith(";") &&
+          !line.trim().startsWith("dig:"),
+      )
   ) {
     return "answered"
   }
@@ -85,9 +90,11 @@ const classifyDns = (output: string, code: number | null): Outcome => {
   ) {
     return "refused"
   }
+  // "no servers could be reached" alone is dig's summary and also what a
+  // local failure ends with, so only the line for the query that was sent
+  // and timed out counts as silence.
   if (
-    (text.includes("timed out") ||
-      text.includes("no servers could be reached")) &&
+    /communications error to \S+: timed out/.test(text) &&
     code !== null &&
     code !== 0
   ) {

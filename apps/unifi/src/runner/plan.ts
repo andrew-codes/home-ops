@@ -510,7 +510,7 @@ const shapeEvidence = (
     ).map((path) => `profile.${path}`),
   ]
   const notes: string[] = [
-    `Only confirmed by reading each rule back after it is written: ${READ_BACK_FIELDS.join("; ")}. The domain rule is written disabled and enabled after the read-back; the SSH allows are written enabled and read back before the Mac's port is touched. The port's state and the policy order are read again right before each write.`,
+    `Only confirmed by reading each rule back after it is written: ${READ_BACK_FIELDS.join("; ")}. The domain rule is written disabled and enabled after the read-back; the SSH allows are written enabled and read back before the Mac's port is touched. The policy order and the absence of other allows are read from one list before the policy batch and again from the stored list before the HTTPS rule is enabled; the port's link and assignment are read again right before the port write.`,
   ]
   if (
     !observed.policies.some(
@@ -538,6 +538,9 @@ const isOurPolicy = (
   const from = policy.source?.zone_id
   const to = policy.destination?.zone_id
   const action = policy.action
+  // An absent endpoint matches nothing, not an absent expected zone.
+  const is = (end: string | undefined, zone: FirewallZone | undefined) =>
+    end !== undefined && zone !== undefined && end === zone._id
   const named = (suffix: string) => policy.name === policyName(suffix)
   const internal = zones.find(
     (zone) =>
@@ -547,16 +550,16 @@ const isOurPolicy = (
   const external = zoneByKey(zones, "external")
   const gateway = zoneByKey(zones, "gateway")
   if (SSH_LABELS.some((label) => named(`ssh from ${label}`))) {
-    return action === "ALLOW" && from === internal?._id && to === runners._id
+    return action === "ALLOW" && is(from, internal) && is(to, runners)
   }
   if (named("dns to the gateway")) {
-    return action === "ALLOW" && from === runners._id && to === gateway?._id
+    return action === "ALLOW" && is(from, runners) && is(to, gateway)
   }
   if (named("block private addresses")) {
-    return action === "BLOCK" && from === runners._id && to === external?._id
+    return action === "BLOCK" && is(from, runners) && is(to, external)
   }
   if (policy.name === WEB_POLICY) {
-    return action === "ALLOW" && from === runners._id && to === external?._id
+    return action === "ALLOW" && is(from, runners) && is(to, external)
   }
   return (
     action === "BLOCK" &&
@@ -564,11 +567,11 @@ const isOurPolicy = (
       (zone) =>
         zone._id !== runners._id &&
         ((named(`block to ${zone.name}`) &&
-          from === runners._id &&
-          to === zone._id) ||
+          is(from, runners) &&
+          is(to, zone)) ||
           (named(`block from ${zone.name}`) &&
-            from === zone._id &&
-            to === runners._id)),
+            is(from, zone) &&
+            is(to, runners))),
     )
   )
 }
@@ -587,6 +590,28 @@ const duplicateNames = (policies: FirewallPolicy[]): string[] => {
     seen.add(policy.name)
   }
   return [...dup]
+}
+
+/**
+ * What is wrong with the policies under our prefix in this list, if anything:
+ * one that is not exactly ours, or a name listed twice. The one check every
+ * mutation and teardown runs on the list it is about to act on.
+ */
+const policyProblem = (
+  policies: FirewallPolicy[],
+  runners: FirewallZone,
+  zones: FirewallZone[],
+): string | undefined => {
+  const prefixed = policies.filter((policy) =>
+    policy.name.startsWith(RUNNER.policyPrefix),
+  )
+  const unowned = [
+    ...foreignPolicies(prefixed, runners, zones).map((p) => p.name),
+    ...duplicateNames(prefixed),
+  ]
+  return unowned.length > 0
+    ? `${unowned.map((name) => `"${name}"`).join(", ")} is not exactly one this made, or is listed twice, so which policies are ours is unclear`
+    : undefined
 }
 
 /** Enabled allows into or out of the zone that are not ours: they could open the network. */
@@ -634,7 +659,7 @@ const buildPlan = (
   })
   const shape = shapeEvidence(observed)
   checks.push({
-    name: `the controller holds objects showing the fields apply writes, bar those only confirmed after writing${shape.missing.length ? ` (not seen: ${shape.missing.join(", ")})` : ""}`,
+    name: `the controller shows the fields this preflight lists on existing objects (it does not list every field apply writes), bar those only confirmed after writing${shape.missing.length ? ` (not seen: ${shape.missing.join(", ")})` : ""}`,
     ok: shape.missing.length === 0,
   })
 
@@ -886,6 +911,7 @@ export {
   managedProfileFields,
   networkDrift,
   orderProblem,
+  policyProblem,
   samePolicy,
   shapeEvidence,
   WEB_POLICY,

@@ -9,7 +9,8 @@ import {
 } from "../../storage/test-support/fixtures"
 import type { SshSource } from "../config"
 import type { Remote } from "../reach"
-import { reachTargets } from "../reach"
+import { isOurPolicy } from "../plan"
+import { classifyDns, reachTargets } from "../reach"
 import { StopError, applyPortSteps } from "../apply"
 import { run } from "../run"
 
@@ -206,7 +207,7 @@ const fakeController = (
       )
     }
     const block = state.policies.find((p) => p.name.includes("block private"))
-    if (web && block && !(block.index < web.index)) {
+    if (web?.enabled === true && block && !(block.index < web.index)) {
       state.violations.push(
         `private block is not ahead of the HTTPS allow, after ${after}`,
       )
@@ -414,7 +415,7 @@ describe("plan", () => {
 
     expect(ok).toBe(false)
     expect(text).toContain(
-      "FAIL - the controller holds objects showing the fields apply writes, bar those only confirmed after writing (not seen:",
+      "FAIL - the controller shows the fields this preflight lists on existing objects (it does not list every field apply writes), bar those only confirmed after writing (not seen:",
     )
     expect(text).toContain("policy.destination.zone_id")
   })
@@ -892,7 +893,7 @@ describe("matching by name", () => {
     expect(controller.state.violations).toEqual([])
   })
 
-  test("a controller that rejects the domain policy is reported, without proposing general HTTPS", async () => {
+  test("a controller that rejects the WEB matching target by name asks the by-name question", async () => {
     const controller = fakeController()
     const post = controller.session.post.bind(controller.session)
     controller.session.post = (async (path: string, body: Row) => {
@@ -908,8 +909,7 @@ describe("matching by name", () => {
 
     expect(ok).toBe(false)
     expect(text).toContain("unknown matching_target WEB")
-    expect(text).toContain("the controller rejected the HTTPS rule")
-    expect(text).not.toContain("whether general HTTPS")
+    expect(text).toContain("Ask the captain whether general HTTPS")
     expect(web(controller)).toBeUndefined()
   })
 
@@ -2195,5 +2195,123 @@ describe("round three repairs", () => {
     const { ok } = await go(controller, "plan", {})
 
     expect(ok).toBe(true)
+  })
+
+  test("only an observed UDP timeout is silence: a local probe error or a bare summary is not", () => {
+    const timeout =
+      ";; communications error to 8.8.8.8#53: timed out\n;; no servers could be reached\n"
+    expect(classifyDns(timeout, 9)).toBe("silent")
+    expect(classifyDns(";; no servers could be reached\n", 9)).toBe("unknown")
+    expect(
+      classifyDns("dig: couldn't bind to address 192.168.40.101\n", 10),
+    ).toBe("unknown")
+    expect(classifyDns(timeout, 0)).toBe("unknown")
+  })
+
+  test("an explicit unsupported-domain error asks the by-name question, and a generic 400 does not", async () => {
+    const controller = fakeController()
+    failWebCreate(
+      controller,
+      "UniFi POST failed (HTTP 400): invalid matching_target WEB",
+    )
+
+    const { text } = await go(controller, "apply", CABLED)
+
+    expect(text).toContain("whether general HTTPS")
+  })
+
+  test("a rule of ours that is not exactly ours appearing after the plan stops a repair before any write", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", APPLY)
+    byName(controller, "block to External").enabled = false
+    const get = controller.session.get.bind(controller.session)
+    let policyReads = 0
+    controller.session.get = (async (path: string) => {
+      const answer = await get(path)
+      if (path.endsWith("/firewall-policies") && ++policyReads === 2) {
+        // Someone swaps the action of a managed name after the plan's read.
+        byName(controller, "dns to the gateway").action = "BLOCK"
+      }
+      return answer
+    }) as typeof controller.session.get
+    controller.state.writes.length = 0
+
+    const { ok, text } = await go(controller, "apply", APPLY)
+
+    expect(ok).toBe(false)
+    expect(text).toContain("not exactly one this made")
+    expect(byName(controller, "block to External").enabled).toBe(false)
+  })
+
+  test("an SSH allow that needs repair while the Mac is attached is held, not rewritten live", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", CABLED)
+    const ssh = byName(controller, "ssh from firstmate")
+    ssh.source = { ...ssh.source, ips: ["203.0.113.9"] }
+    controller.state.writes.length = 0
+
+    const { ok, text } = await go(controller, "apply", CABLED)
+
+    expect(ok).toBe(false)
+    expect(text).toContain("needs repair while the Mac is on the runner port")
+    expect(ssh.source.ips).toEqual(["203.0.113.9"])
+    expect(
+      byName(controller, "https to GitHub and package sources").enabled,
+    ).toBe(false)
+  })
+
+  test("a policy list that changes after the preflight keeps the HTTPS allow off", async () => {
+    for (const change of [
+      (c: Controller) => {
+        c.state.policies.push({
+          _id: "p-late",
+          name: "Allow the lab",
+          action: "ALLOW",
+          enabled: true,
+          source: { zone_id: "z-int" },
+          destination: {
+            zone_id: c.state.zones.find((z) => z.name === "Runners")?._id,
+          },
+        })
+      },
+      (c: Controller) => {
+        byName(c, "block private addresses").index = 99999
+      },
+    ]) {
+      const controller = fakeController()
+      const post = controller.session.post.bind(controller.session)
+      controller.session.post = (async (path: string, body: Row) => {
+        const answer = await post(path, body)
+        if (body.name?.includes("https to")) {
+          change(controller)
+        }
+        return answer
+      }) as typeof controller.session.post
+
+      const { ok } = await go(controller, "apply", CABLED)
+
+      expect(ok).toBe(false)
+      expect(controller.state.violations).toEqual([])
+      expect(
+        controller.state.policies.find((p) => p.name.includes("https to"))
+          ?.enabled,
+      ).not.toBe(true)
+    }
+  })
+
+  test("a policy with no zone at an end is not ours, even when the expected zone is missing too", () => {
+    const runners = { _id: "z-run", name: "Runners", network_ids: [] }
+    expect(
+      isOurPolicy(
+        {
+          _id: "p",
+          name: `${PREFIX}dns to the gateway`,
+          action: "ALLOW",
+          source: { zone_id: "z-run" },
+        } as never,
+        runners as never,
+        [runners] as never,
+      ),
+    ).toBe(false)
   })
 })
