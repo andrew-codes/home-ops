@@ -64,7 +64,7 @@ tests:
             exp_annotations:
               summary: "Proxmox host NVMe drive health is not being reported"
               description: "The NVMe health timer on the Proxmox host has not pushed for 25 minutes, so a failing drive would go unnoticed. On the host run `systemctl status nvme-health.timer nvme-health.service` and `journalctl -u nvme-health`, and run `OP_VAULT=home-ops yarn nx run pve:deploy-observability` to put it back."
-              dashboard_url: https://grafana.smith-simms.family/dashboards?query=Proxmox
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
 
   - name: a drive that cannot be read fires
     interval: 1m
@@ -82,7 +82,7 @@ tests:
             exp_annotations:
               summary: "Proxmox host cannot read the SMART log of nvme0"
               description: "`nvme smart-log` failed for nvme0 on pve for 10 minutes. The drive may have stopped answering (check `dmesg | grep -i nvme` and `nvme smart-log /dev/nvme0` on the host), or nvme-cli changed its output."
-              dashboard_url: https://grafana.smith-simms.family/dashboards?query=Proxmox
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
 
   - name: a critical warning is critical
     interval: 1m
@@ -102,7 +102,7 @@ tests:
             exp_annotations:
               summary: "NVMe drive nvme0 on the Proxmox host reports a critical warning"
               description: "Sabrent (nvme0, serial S1) on pve has critical_warning=4 (bit field: 1 spare capacity below threshold, 2 temperature, 4 reliability degraded, 8 read only, 16 volatile memory backup failed). Every guest on the host runs on this drive: run `nvme smart-log /dev/nvme0` and back up now."
-              dashboard_url: https://grafana.smith-simms.family/dashboards?query=Proxmox
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
 
   - name: new media errors fire and old ones do not
     interval: 1m
@@ -125,7 +125,7 @@ tests:
             exp_annotations:
               summary: "NVMe drive nvme0 on the Proxmox host logged new media errors"
               description: "Sabrent (nvme0, serial S1) on pve logged 1 new media and data integrity errors in the last day. The drive is returning bad data or failing. Run `nvme smart-log /dev/nvme0` and `journalctl -k | grep -i nvme` on the host, and plan to replace it."
-              dashboard_url: https://grafana.smith-simms.family/dashboards?query=Proxmox
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
 
   - name: wear warns at 80% and turns critical above 95%
     interval: 1m
@@ -144,7 +144,7 @@ tests:
             exp_annotations:
               summary: "NVMe drive nvme0 on the Proxmox host is 85% worn"
               description: "Sabrent (nvme0) on pve has used 85% of its rated endurance. Plan its replacement."
-              dashboard_url: https://grafana.smith-simms.family/dashboards?query=Proxmox
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
       - eval_time: 30m
         alertname: PVENVMeWearCritical
         exp_alerts: []
@@ -162,7 +162,7 @@ tests:
             exp_annotations:
               summary: "NVMe drive nvme0 on the Proxmox host is almost worn out (97%)"
               description: "Sabrent (nvme0) on pve has used 97% of its rated endurance and can fail at any time. Replace it now."
-              dashboard_url: https://grafana.smith-simms.family/dashboards?query=Proxmox
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
 
   - name: spare capacity near the drive's threshold fires
     interval: 1m
@@ -183,7 +183,7 @@ tests:
             exp_annotations:
               summary: "NVMe drive nvme0 on the Proxmox host is running out of spare capacity"
               description: "Sabrent (nvme0) on pve has 14% spare capacity left, within 10 points of the drive's own threshold. The drive is replacing worn out cells. Plan its replacement."
-              dashboard_url: https://grafana.smith-simms.family/dashboards?query=Proxmox
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
 
   - name: a container trim that last succeeded long ago fires and a recent one does not
     interval: 1d
@@ -210,7 +210,7 @@ tests:
             exp_annotations:
               summary: "Proxmox host pve-next has not trimmed its containers for 10 days"
               description: "The weekly container trim on pve-next has not finished cleanly for 10 days. Without a trim the NVMe drive is never told which blocks are free and starts stalling writes. On the host run `systemctl status pve-trim.timer pve-trim.service` and `journalctl -u pve-trim`, and run `OP_VAULT=home-ops yarn nx run pve:deploy-observability` to put it back."
-              dashboard_url: https://grafana.smith-simms.family/dashboards?query=Proxmox
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
 
   - name: a host that never reported a clean container trim stays quiet
     interval: 1d
@@ -260,4 +260,254 @@ tests:
         exp_alerts: []
       - eval_time: 100m
         alertname: PVENVMeSpareLow
+        exp_alerts: []
+
+  # The host rules (group pve-host). Series shapes are what the Proxmox metric stream
+  # (object="nodes", "storages") and node_exporter in the host's containers send.
+  - name: a healthy host stays quiet
+    interval: 1m
+    input_series:
+      - series: 'memory_memtotal{object="nodes",host="pve-next"}'
+        values: "132607143936x120"
+      - series: 'memory_memavailable{object="nodes",host="pve-next"}'
+        values: "26499665920x120"
+      - series: 'system_total{object="storages",host="local-lvm",nodename="pve-next",type="lvmthin"}'
+        values: "1836111101952x120"
+      - series: 'system_used{object="storages",host="local-lvm",nodename="pve-next",type="lvmthin"}'
+        values: "438096108925x120"
+      - series: 'system_total{object="storages",host="local",nodename="pve-next",type="lvmthin"}'
+        values: "1836111101952x120"
+      - series: 'system_used{object="storages",host="local",nodename="pve-next",type="lvmthin"}'
+        values: "6619271168x120"
+      - series: 'node_uname_info{instance="a:9100",release="7.0.14-30-pve"}'
+        values: "1x120"
+      - series: 'node_hwmon_temp_celsius{instance="a:9100",chip="pci0000:00_0000:00:18_3",sensor="temp1"}'
+        values: "79x120"
+      - series: 'node_uname_info{instance="a:9100",release="7.0.14-30-pve"}'
+        values: "1x120"
+      - series: 'node_disk_write_time_seconds_total{instance="a:9100",device="nvme0n1"}'
+        values: "0+0.9x120"
+      - series: 'node_disk_writes_completed_total{instance="a:9100",device="nvme0n1"}'
+        values: "0+600x120"
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: PVEHostMetricsMissing
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: PVEMemoryHigh
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: PVELocalLVMHigh
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: PVELocalLVMCritical
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: PVECPUTemperatureHigh
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: PVEDriveWriteSlow
+        exp_alerts: []
+
+  - name: a host that stopped reporting fires and a backup server that reports does not mute it
+    interval: 1m
+    input_series:
+      - series: 'memory_memtotal{object="nodes",host="pve-next"}'
+        values: "132607143936x10 _x70"
+      - series: 'memory_memtotal{object="host",host="pbs"}'
+        values: "132607143936x80"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PVEHostMetricsMissing
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: PVEHostMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              object: nodes
+              host: pve-next
+            exp_annotations:
+              summary: "Proxmox host pve-next stopped reporting metrics"
+              description: "No host metrics have arrived from the Proxmox metric stream for 10 minutes. The host may be down or unreachable, or the InfluxDB metric server entry in the Proxmox datacenter settings may be gone. The host, guest and storage panels of the dashboard are blank until it reports again."
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+
+  - name: memory above 97% for half an hour fires, 95% for hours and a short spike do not
+    interval: 1m
+    input_series:
+      - series: 'memory_memtotal{object="nodes",host="pve-next"}'
+        values: "132607143936x120"
+      - series: 'memory_memavailable{object="nodes",host="pve-next"}'
+        values: "26499665920x10 1326071439x60 26499665920x50"
+      - series: 'memory_memtotal{object="nodes",host="other"}'
+        values: "132607143936x120"
+      - series: 'memory_memavailable{object="nodes",host="other"}'
+        values: "6630357197x120"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: PVEMemoryHigh
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: PVEMemoryHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              object: nodes
+              host: pve-next
+            exp_annotations:
+              summary: "Proxmox host pve-next memory is 99% used"
+              description: "Less than 3% of the host's memory is available and has been for 30 minutes. The kernel is about to reclaim from or kill a guest. See which guest grew in the Guests row of the dashboard, and lower the memory of a guest or stop one."
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+      - eval_time: 100m
+        alertname: PVEMemoryHigh
+        exp_alerts: []
+
+  - name: local-lvm warns above 80% and turns critical above 90%, other storages stay quiet
+    interval: 1m
+    input_series:
+      - series: 'system_total{object="storages",host="local-lvm",nodename="pve-next",type="lvmthin"}'
+        values: "1836111101952x120"
+      - series: 'system_used{object="storages",host="local-lvm",nodename="pve-next",type="lvmthin"}'
+        values: "1560694436659x50 1689222213796x70x120"
+      - series: 'system_total{object="storages",host="local",nodename="pve-next",type="lvmthin"}'
+        values: "1836111101952x120"
+      - series: 'system_used{object="storages",host="local",nodename="pve-next",type="lvmthin"}'
+        values: "1744305047854x120x120"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: PVELocalLVMHigh
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: PVELocalLVMCritical
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: PVELocalLVMHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              object: storages
+              host: local-lvm
+              nodename: pve-next
+              type: lvmthin
+            exp_annotations:
+              summary: "Proxmox storage local-lvm on pve-next is 85% full"
+              description: "The local-lvm thin pool, which holds every guest disk, has been above 80% for 30 minutes. Delete old snapshots and unused disks, or move a guest to other storage, before it reaches 100% and freezes its guests."
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+      - eval_time: 40m
+        alertname: PVELocalLVMCritical
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: PVELocalLVMHigh
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: PVELocalLVMCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              object: storages
+              host: local-lvm
+              nodename: pve-next
+              type: lvmthin
+            exp_annotations:
+              summary: "Proxmox storage local-lvm on pve-next is almost full (92%)"
+              description: "The local-lvm thin pool, which holds every guest disk, has been above 90% for 30 minutes. At 100% its guests freeze. Delete old snapshots and unused disks, or move a guest to other storage, now."
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+
+  - name: a CPU above 90 C for 15 minutes fires once for both containers, a cooler one or the NAS pi-hole does not
+    interval: 1m
+    input_series:
+      - series: 'node_uname_info{instance="a:9100",release="7.0.14-30-pve"}'
+        values: "1x120"
+      - series: 'node_hwmon_temp_celsius{instance="a:9100",chip="pci0000:00_0000:00:18_3",sensor="temp1"}'
+        values: "70x10 92.5x60 70x50"
+      - series: 'node_uname_info{instance="b:9100",release="7.0.14-30-pve"}'
+        values: "1x120"
+      - series: 'node_hwmon_temp_celsius{instance="b:9100",chip="pci0000:00_0000:00:18_3",sensor="temp1"}'
+        values: "70x10 92.5x60 70x50"
+      - series: 'node_uname_info{instance="c:9100",release="6.1.0-nas"}'
+        values: "1x120"
+      - series: 'node_hwmon_temp_celsius{instance="c:9100",chip="pci0000:00_0000:00:18_3",sensor="temp1"}'
+        values: "99x120"
+      - series: 'node_hwmon_temp_celsius{instance="a:9100",chip="pci0000:00_0000:00:18_3",sensor="temp3"}'
+        values: "99x120"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: PVECPUTemperatureHigh
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: PVECPUTemperatureHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Proxmox host CPU is at 92.5 C"
+              description: "The CPU control temperature (Tctl) has been above 90 C for 15 minutes. Check the CPU cooler and the case airflow, and the CPU use in the Host row of the dashboard."
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+      - eval_time: 100m
+        alertname: PVECPUTemperatureHigh
+        exp_alerts: []
+
+  - name: one container is enough for the CPU temperature
+    interval: 1m
+    input_series:
+      - series: 'node_uname_info{instance="b:9100",release="7.0.14-30-pve"}'
+        values: "1x120"
+      - series: 'node_hwmon_temp_celsius{instance="b:9100",chip="pci0000:00_0000:00:18_3",sensor="temp1"}'
+        values: "92.5x120"
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: PVECPUTemperatureHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Proxmox host CPU is at 92.5 C"
+              description: "The CPU control temperature (Tctl) has been above 90 C for 15 minutes. Check the CPU cooler and the case airflow, and the CPU use in the Host row of the dashboard."
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+
+  - name: writes averaging 150 ms for 2 minutes fire, a healthy drive, an idle drive and the NAS pi-hole do not
+    interval: 1m
+    input_series:
+      - series: 'node_uname_info{instance="a:9100",release="7.0.14-30-pve"}'
+        values: "1x120"
+      - series: 'node_disk_write_time_seconds_total{instance="a:9100",device="nvme0n1"}'
+        values: "0+90x40 3600+0.9x80"
+      - series: 'node_disk_writes_completed_total{instance="a:9100",device="nvme0n1"}'
+        values: "0+600x120"
+      - series: 'node_uname_info{instance="c:9100",release="6.1.0-nas"}'
+        values: "1x120"
+      - series: 'node_disk_write_time_seconds_total{instance="c:9100",device="nvme0n1"}'
+        values: "0+90x120"
+      - series: 'node_disk_writes_completed_total{instance="c:9100",device="nvme0n1"}'
+        values: "0+600x120"
+      - series: 'node_disk_write_time_seconds_total{instance="a:9100",device="sda"}'
+        values: "0+90x120"
+      - series: 'node_disk_writes_completed_total{instance="a:9100",device="sda"}'
+        values: "0+600x120"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: PVEDriveWriteSlow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Proxmox host drive nvme0n1 takes 150 ms per write"
+              description: "Writes to nvme0n1 average more than 100 ms for 2 minutes, where a healthy drive answers in about 1 ms. Every guest runs on this drive. Check `nvme smart-log /dev/nvme0` and run `systemctl start pve-trim.service` on the host; see the Drive and sensors row of the dashboard."
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+      - eval_time: 100m
+        alertname: PVEDriveWriteSlow
+        exp_alerts: []
+
+  - name: a drive with no writes stays quiet
+    interval: 1m
+    input_series:
+      - series: 'node_uname_info{instance="a:9100",release="7.0.14-30-pve"}'
+        values: "1x120"
+      - series: 'node_disk_write_time_seconds_total{instance="a:9100",device="nvme0n1"}'
+        values: "50x120"
+      - series: 'node_disk_writes_completed_total{instance="a:9100",device="nvme0n1"}'
+        values: "1000x120"
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: PVEDriveWriteSlow
         exp_alerts: []
