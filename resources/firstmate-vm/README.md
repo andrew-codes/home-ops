@@ -356,7 +356,7 @@ for pid in $(pgrep -u "$USER" xfce4-session); do    # the xfce4-session that bel
 done
 ```
 
-Run the application with those two values (`DISPLAY=:N XAUTHORITY=... <app>`).
+Run the application with those two values (`DISPLAY=:N XAUTHORITY=... <app>`). A crew shell does not have them: it inherits Infinitary's own hidden display (`DISPLAY=:1`, with `XAUTHORITY` in `~/.config/infinitary/display.auth`), where nobody sees a window, so a native test must set both values from the console session. On Dec 15, 2026 on the real VM, a window run with the console's values appeared on seat0, and one run with the inherited values did not.
 
 **The keyring stays password-protected.** The automatic login has no password to hand to PAM, so it does
 not unlock the "Default keyring" at boot, and the keyring keeps its password. Until it is unlocked,
@@ -534,8 +534,8 @@ and `terraform validate`. These need the real host or guest and have not run:
 - **Console and RDP together.** The bug and the fix are reproduced and checked in an Ubuntu 24.04 container
   (a second `xfce4-session` exits 0 in under a second on a shared bus; with the hook installed both run, each
   owning `org.xfce.SessionManager` on its own bus), not on this VM, LightDM or xrdp. That the console login
-  through LightDM and xrdp's `startwm.sh` both source the hook is read from Debian's `/etc/X11/Xsession`,
-  not observed.
+  through LightDM sources the hook is observed: the Dec 15 boot's X session log has the hook's message. That
+  xrdp's `startwm.sh` sources it is read from Debian's `/etc/X11/Xsession`, not observed.
 - **The keyring unlocking over RDP.** The PAM lines are the ones LightDM has, and xrdp's session setup
   passes the typed password on to PAM, but an RDP login unlocking the keyring has not been tried. Whether
   Infinitary's Secrets confirmation needs the Secret Service, and so the first session, is not known.
@@ -550,12 +550,15 @@ and `terraform validate`. These need the real host or guest and have not run:
   auth whoami` runs the README's own kubeconfig against a stand-in API server that accepts only the stored
   token (`tests/test_keyring_credential.py`). It has not run on the guest, against Infinitary's keyring, or
   against the real cluster, and `gcx login` over SSH is unseen until the walk-through is run.
-- **Restart.** The VM has never been restarted with the autologin drop-in, linger and the service in
-  place. Not seen: LightDM logging the user in at boot and again after a logout; `infinitary
+- **Restart.** On Dec 15, 2026 the VM was restarted with the autologin drop-in, linger and the service in
+  place. Seen on that boot: LightDM logged the admin user in at boot (a seat0 session with
+  `Service=lightdm-autologin` and `Display=:0`), LightDM's X server kept `:0` and Infinitary's Xvfb was on `:1`,
+  and the automatic login took its own private session bus (its X session log and the xfce4-session environment
+  give the same bus address). Not seen: LightDM logging the user in again after a logout; `infinitary
   start-at-boot` over SSH finding the user manager (it needs `XDG_RUNTIME_DIR`, which the SSH login's PAM
-  sets); Infinitary's Xvfb taking `:0` before LightDM's X server does once linger starts it at boot. The
-  hook's automatic-login case was checked in an Ubuntu 24.04 container against a stand-in `loginctl`
-  (and in tests with an inherited shared address), not against a real LightDM session or pam_systemd.
+  sets). The hook's automatic-login case ran on the Dec 15 boot's real LightDM session. Not observed: its xrdp
+  case was checked in an Ubuntu 24.04 container against a stand-in `loginctl`, not against a real xrdp login. The
+  inherited shared address case was checked in tests only, not against an address pam_systemd set.
 - `deploy.yml` end to end on a real guest. Its tasks were checked by syntax and by reading; `verify.yml`
   and `pve-prepare.yml` were run against stand-ins.
 - Idle memory and CPU of the guest, and the stop and start timing of the k8s-main resize.
