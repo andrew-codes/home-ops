@@ -254,7 +254,7 @@
     {
       "type": "stat",
       "title": "Scrape targets up",
-      "description": "Velero server and node agent pods that vmagent scrapes (jobs velero and velero-node-agent). Red means no metrics, so the panels that read Velero's own metrics are stale. Backup duration, Data-mover operations and Repository maintenance duration read kube-state-metrics instead.",
+      "description": "Velero server and node agent pods that vmagent scrapes (jobs velero and velero-node-agent). Red means fewer than two are up: some or all of Velero's own metrics are missing, and the panels that read them can be incomplete or stale. Backup duration, Data-mover operations and Repository maintenance duration read kube-state-metrics instead.",
       "id": 5,
       "datasource": {
         "type": "prometheus",
