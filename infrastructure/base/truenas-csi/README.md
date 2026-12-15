@@ -298,7 +298,7 @@ Afterwards delete the namespace and remove the canary zvol and its target on Tru
 
 iSCSI moves from the flat network to its own: VLAN 20, `192.168.20.0/29`, the NAS at `192.168.20.1`, `k8s-main` at `192.168.20.2`, no gateway. The reason is that the node and the NAS share one L2 network, so a UniFi firewall rule cannot filter port 3260. The pieces are [apps/unifi](../../../apps/unifi/README.md) (VLAN and ports), [apps/pve](../../../apps/pve/README.md#12-storage-bridge) (the bridge), [apps/truenas](../../../apps/truenas/README.md#storage-network) (NAS address and portal) and [resources/k8s](../../../resources/k8s/README.md#storage-network) (the node's NIC). This page is the part that moves the volumes.
 
-**Cabled, and still paused.** On 2026-12-15 the captain cabled the NAS's second port and the spare port on pve-next. Both sit on the same USW Flex Mini switch, and their switch ports are listed in [`ports.json`](../../../apps/unifi/src/storage/ports.json). Git cannot show the cabling, so `ports.json` and a live link check are the only record. Everything from step 5 on still needs the cables confirmed, and `portal-cutover.sh` refuses to run those phases (exit 2, `PAUSED`) until the captain sets `STORAGE_LINKS_CABLED=confirmed`. Today everything is on a 1G switch, so expect 1G until the rack install; a 2.5G port on that host would cap the link at 2.5G.
+**Cabled, and still paused.** On 2026-12-15 the captain cabled the NAS's second port and the spare port on pve-next. Both sit on the same USW Flex Mini switch, and their switch ports are listed in [`ports.json`](../../../apps/unifi/src/storage/ports.json). Git cannot show the cabling, so `ports.json` and a live link check are the only record. The second cable is in now, so before the second port's address changes, pull that cable first and put it back after the address is set (see [Before the second cable](#before-the-second-cable)). Everything from step 5 on still needs the cables confirmed, and `portal-cutover.sh` refuses to run those phases (exit 2, `PAUSED`) until the captain sets `STORAGE_LINKS_CABLED=confirmed`. Today everything is on a 1G switch, so expect 1G until the rack install; a 2.5G port on that host would cap the link at 2.5G.
 
 **The NAS main port keeps a fixed address before any second cable goes in.** See [Before the second cable](#before-the-second-cable). This is not optional: it is the rule the 2026-12-15 outage broke.
 
@@ -319,13 +319,29 @@ Why the order is add, move, remove: a volume's session is made at attach time, t
 | 9    | Yes             | Remove the old address from the portal and the targets                                     | `TRUENAS_ISCSI_PATH=storage TRUENAS_ISCSI_EXPOSURE=apply STORAGE_LINKS_CABLED=confirmed nx run truenas:deploy`, then `TRUENAS_ISCSI_PATH=storage STORAGE_LINKS_CABLED=confirmed nx run truenas:storage-verify` and `nx run resource-k8s:iscsi/verify` with the same two variables   |
 | 10   | Yes             | Firewall rule that lets only `k8s-main` reach 3260 on the old address, or none             | Not managed here. Out of scope of this change                                                                                                                                                                                                                                       |
 
+[`migration/portal-cutover.sh`](migration/portal-cutover.sh) is captain-run and follows the conventions of the volume migration scripts (`PASS` or `FAIL` per check, `--dry-run`, `--yes`, restartable). Agent sessions never run it.
+
+- `status` is read-only and needs no cable: where each attachment points.
+- `preflight` runs after the flip is applied and checks that the HelmRelease has the new portal, the CSI pods are ready, and, from a pod on the node's own network, that `k8s-main` reaches both `192.168.20.1:3260` and the old portal. With `TRUENAS_SSH` it also checks the portal's listen list.
+- `restart-controller` restarts the controller Deployment so it reads the new portal (the chart does not do it by itself). Running volumes keep their sessions.
+- `canary` creates a 1Gi PVC and a pod in `portal-canary`, checks the new attachment uses `192.168.20.1:3260` and that the pod can write, and removes the namespace. It leaves a marker the recycle needs. Its zvol stays on TrueNAS (`Retain`): remove it by hand.
+- `recycle <unit>|all` takes the units of [`volumes.sh`](migration/volumes.sh) that are on `truenas-iscsi` (all but `home-assistant-config`, which is an NFS PV). For each: suspend its Flux Kustomization (and HelmRelease or operator), scale it to 0, wait until no pod and not the node holds the volume, delete a leftover VolumeAttachment, scale back to the saved replicas, resume Flux, and check the new attachment's portal. A trap puts the replicas and Flux back if the script is interrupted or a step fails. Run the units one at a time first (`remodel-gallery-captures` is the smallest), then `all`. Each takes a few minutes of downtime for that workload only. Order it the way [`migration/README.md`](migration/README.md#order) does, and do the database after Home Assistant is stopped (the script stops Home Assistant first for that unit).
+- `verify` lists every attachment of the driver and fails on any still on another portal.
+
+What is not touched: the PV objects. `volumeAttributes.targetPortal` on the existing PVs stays at `10.5.90.74:3260`. It is immutable and cosmetic: the node plugin logs in to the portal in the publish context, which the controller sets. A volume created after the flip gets the new value.
+
+**Rollback.** Before step 9, revert the flip pull request (`iscsiPortal` back to `10.5.90.74:3260`), restart the controller and recycle the workloads again. The old address still serves them. After step 9, run `TRUENAS_ISCSI_PATH=both` first to bring the old address back. If a recycle stops half way, the trap restores the replicas and resumes Flux; check with `portal-cutover.sh status`.
+
+Unconfirmed: that the controller reads `truenas.iscsiPortal` only at start (read from the driver source, 1.4.0, not run), that `rollout restart` is enough for it to pick up the new value, and the time each recycle takes (an estimate: 2 to 5 minutes, and `replacement_timeout` is 3600 seconds, so a reload stalls rather than fails). None of it has run on the cluster.
+
 ### Before the second cable
 
 Nothing in this section is run by an agent. Each step is the captain's, on the NAS web page or at the switch.
 
-1. **Give the NAS's main port a saved fixed address, with its gateway and DNS servers, before the second port is cabled.** On the NAS web page, Network, edit the main port, turn DHCP off, enter the main address (its value is `truenas/ip` in 1Password) with its existing mask, the gateway, and the DNS servers in use. Save.
-2. **Give the second port its storage address before its cable goes in.** Step 3 above does this (`192.168.20.1/29`, no gateway, no DHCP).
-3. **Then cable the second port.** Step 4 above.
+1. **The second cable is already in.** Pull it before step 3 changes the second port's address, and put it back after step 3, before step 4.
+2. **Give the NAS's main port a saved fixed address, with its gateway and DNS servers, before the second port is cabled.** On the NAS web page, Network, edit the main port, turn DHCP off, enter the main address (its value is `truenas/ip` in 1Password) with its existing mask, the gateway, and the DNS servers in use. Save.
+3. **Give the second port its storage address before its cable goes in.** Step 3 above does this (`192.168.20.1/29`, no gateway, no DHCP).
+4. **Then cable the second port.** Step 4 above.
 
 **Why.** With no saved network settings, TrueNAS asks the router for an address on every cabled port. On 2026-12-15 the NAS's second port was cabled on the same network as the main port, and the main port lost its address: the NAS moved to another address and the cluster lost iSCSI and NFS until the main address was restored. The likeliest cause is the two ports asking the router for addresses on the same network, which is inferred from the readings and not seen directly. A fixed address on the main port is what stops the router from handing one out.
 
@@ -349,38 +365,24 @@ Check from a machine on the main network: the main address should answer ping an
 1. Unplug the second port's cable if it is still in. If the main address comes back when the cable is out, the second port was the cause.
 2. Put the main address back as a fixed address on the main port, with the gateway and DNS servers (see step 1 of [Before the second cable](#before-the-second-cable)).
 3. In TrueNAS, set the test timer on the Network page to 600 seconds before pressing Test Changes. The default of 60 seconds undid each save before the page could be saved again on 2026-12-15, so the timer must be long enough to open the page at the address and press Save Changes. Save asks once more.
-4. If the page cannot be reached at all, the Shell can commit the staged change without a timer: `midclt call interface.commit '{"rollback": false}'`. Run it only after the fixed address is saved on the form.
+4. If the page cannot be reached at its usual address, open it at the address the NAS currently answers on, and save both port forms there. Then run the commit from the Shell in the background, so a frozen page does not stop it: `nohup midclt call interface.commit '{"rollback": false}' &`. Run it only after the fixed address is saved on the form.
 5. Confirm the main address answers, then wait for the truenas-csi pods to retry: the controller reconnects on its own within a few minutes. Do not restart the cluster before the address answers.
 
 ### Remounting a disk that stopped accepting writes
 
-When the NAS has been unreachable for longer than the iSCSI replacement timeout, the kernel can remount a disk read-only, and the app then fails with `Input/output error`. The disk is fine once the NAS answers again, but the mount is not.
+On 2026-12-15 five disks failed about 44 minutes into the outage, earlier than the one-hour replacement timeout this runbook assumes. The kernel then remounted them read-only, and the apps failed with `Input/output error`. The cause is not established here; separate work covers it. A disk is fine once the NAS answers again, but its mount is not.
 
-On the node, read-only, check which disks are affected: `grep . /sys/block/sd*/device/state` and `dmesg -T | grep -iE 'EXT4-fs|I/O error'`. Look for `Remounting filesystem read-only`.
+Find the affected disks on the node, read-only: `grep . /sys/block/sd*/device/state` and `dmesg -T | grep -iE 'EXT4-fs|I/O error'`. Look for `Remounting filesystem read-only`.
 
-Then, for each app with a broken disk, one at a time:
+For each app with a broken disk, one at a time. The scale target, the Flux Kustomization and the operator resource of each app are in [`migration/volumes.sh`](migration/volumes.sh).
 
-1. Make an undo point on the NAS first: a snapshot named `before-recovery` of the Kubernetes datasets (fast/k8s), recursive.
-2. Scale the app to 0 and wait for its VolumeAttachment to be deleted (`kubectl wait --for=delete volumeattachment/<name> --timeout=5m`).
-3. Scale it back to 1. The node mounts the disk again, and the file system check corrects any errors.
-4. Check the app's log for a clean start, and that its disk takes writes again.
+1. Make an undo point on the NAS: a recursive snapshot of the Kubernetes datasets (fast/k8s), named with the date, for example `before-remount-2026-12-15`. `before-recovery` already exists and is kept.
+2. Pause the app. Where it has an operator resource (VMSingle or VLSingle), set its `spec.paused` to true, and suspend its Flux Kustomization, so nothing scales it back. Then scale the app to 0 and wait for its VolumeAttachment to be deleted (`kubectl wait --for=delete volumeattachment/<name> --timeout=5m`).
+3. Scale the app back to 1. The node mounts the disk again, and the file system check corrects any errors.
+4. Resume: set `spec.paused` back to false and resume the Kustomization once the app is up.
+5. Check the app's log for a clean start, and that its disk takes writes again.
 
 Stop and ask if a wait times out, or if the file system check reports damage that is not corrected. Do not delete a VolumeAttachment by hand, and do not roll a disk back to an older snapshot without a decision first.
-
-[`migration/portal-cutover.sh`](migration/portal-cutover.sh) is captain-run and follows the conventions of the volume migration scripts (`PASS` or `FAIL` per check, `--dry-run`, `--yes`, restartable). Agent sessions never run it.
-
-- `status` is read-only and needs no cable: where each attachment points.
-- `preflight` runs after the flip is applied and checks that the HelmRelease has the new portal, the CSI pods are ready, and, from a pod on the node's own network, that `k8s-main` reaches both `192.168.20.1:3260` and the old portal. With `TRUENAS_SSH` it also checks the portal's listen list.
-- `restart-controller` restarts the controller Deployment so it reads the new portal (the chart does not do it by itself). Running volumes keep their sessions.
-- `canary` creates a 1Gi PVC and a pod in `portal-canary`, checks the new attachment uses `192.168.20.1:3260` and that the pod can write, and removes the namespace. It leaves a marker the recycle needs. Its zvol stays on TrueNAS (`Retain`): remove it by hand.
-- `recycle <unit>|all` takes the units of [`volumes.sh`](migration/volumes.sh) that are on `truenas-iscsi` (all but `home-assistant-config`, which is an NFS PV). For each: suspend its Flux Kustomization (and HelmRelease or operator), scale it to 0, wait until no pod and not the node holds the volume, delete a leftover VolumeAttachment, scale back to the saved replicas, resume Flux, and check the new attachment's portal. A trap puts the replicas and Flux back if the script is interrupted or a step fails. Run the units one at a time first (`remodel-gallery-captures` is the smallest), then `all`. Each takes a few minutes of downtime for that workload only. Order it the way [`migration/README.md`](migration/README.md#order) does, and do the database after Home Assistant is stopped (the script stops Home Assistant first for that unit).
-- `verify` lists every attachment of the driver and fails on any still on another portal.
-
-What is not touched: the PV objects. `volumeAttributes.targetPortal` on the existing PVs stays at `10.5.90.74:3260`. It is immutable and cosmetic: the node plugin logs in to the portal in the publish context, which the controller sets. A volume created after the flip gets the new value.
-
-**Rollback.** Before step 9, revert the flip pull request (`iscsiPortal` back to `10.5.90.74:3260`), restart the controller and recycle the workloads again. The old address still serves them. After step 9, run `TRUENAS_ISCSI_PATH=both` first to bring the old address back. If a recycle stops half way, the trap restores the replicas and resumes Flux; check with `portal-cutover.sh status`.
-
-Unconfirmed: that the controller reads `truenas.iscsiPortal` only at start (read from the driver source, 1.4.0, not run), that `rollout restart` is enough for it to pick up the new value, and the time each recycle takes (an estimate: 2 to 5 minutes, and `replacement_timeout` is 3600 seconds, so a reload stalls rather than fails). None of it has run on the cluster.
 
 ## Moving a volume
 

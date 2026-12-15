@@ -35,11 +35,11 @@ The UDM serves a self-signed certificate. Without a pin the connection is accept
 
 ## Two phases, and the cables
 
-**Phase 1, the network (needs no cable).** `storage-apply` creates the network and the profile. It can run today. Nothing is plugged into anything.
+**Phase 1, the network (needs no cable).** `storage-apply` creates the network and the profile. It does not touch any port.
 
 **Phase 2, the ports (needs the cables in).** This is paused until the captain has plugged the NAS NIC 2 and the pve-next storage port into the two ports chosen for them. The apply refuses to run this phase until all of these hold:
 
-1. `src/storage/ports.json` lists both ends (see below). With the committed empty list the phase is skipped.
+1. `src/storage/ports.json` lists both ends (see below). With an empty list the phase is skipped.
 2. `STORAGE_LINKS_CABLED=confirmed` is set, by hand, after the cables are in. Any other value keeps the phase held.
 3. The precheck passes for every listed port, printed as PASS or FAIL: the switch is adopted, the port exists, **the link is up**, the port is unused (profile `All`) or already `Storage access`, and, when `expectedMacs` is set, nothing else sits behind the port.
 
@@ -55,7 +55,7 @@ OP_VAULT=<vault> UNIFI_STORAGE=apply STORAGE_LINKS_CABLED=confirmed nx run unifi
 
 `ports.json` names both ends from the output of `nx run unifi:probe`, which lists every switch with its MAC, model, and for each port the link state, speed, media, profile and clients, and marks ports that are down and unused with `FREE`. Set `UNIFI_PROBE_SWITCH_MAC=<mac>` to print one switch only. The entries were picked on 2026-12-15 from the probe's output: the NAS's second port and the pve-next spare port, both on the same USW Flex Mini switch. Each port was matched by the hardware address the controller reported behind it, not by its position in the list. A port must never be picked by a guess: a wrong one cuts off whatever uses it.
 
-The USW Flex Mini supports port-based VLANs only. Whether a custom port profile such as `Storage access` can be applied to it is not confirmed; check it with `nx run unifi:storage-plan` before any apply.
+The USW Flex Mini is reported to support port-based VLANs only, and whether it takes a custom port profile such as `Storage access` is not confirmed. The captain chose to keep the profile and try it on this switch, with no further change. `storage-plan` and `storage-verify` read only what the controller stores, so they cannot show that the switch carries VLAN 20 on the port: both can print PASS while storage traffic stays on the main network. After the apply, two results must both hold: the two storage ends reach each other, and neither storage port's hardware address answers from a machine on the main network. Check the second by hardware address in the ARP table, not by ping, because the NAS may answer for its storage address through its main port. A ping between the two storage addresses alone does not prove the separation, since both ends are untagged on one switch.
 
 ```json
 {
@@ -69,7 +69,7 @@ The USW Flex Mini supports port-based VLANs only. Whether a custom port profile 
 - Both roles must appear, once each. A storage link has two ends.
 - The two ends may be on different switches, so the switch is given per entry, by MAC.
 - Moving to the 10G switch is editing this file (new `switchMac` and `port`), cabling, and running the plan and apply again. The old assignment is taken off with `UNIFI_STORAGE=remove` or in the UI.
-- `expectedMacs` (optional) lists the MACs allowed behind a port. `storage-verify` then also checks that they are seen, and that no other client is on the `Storage` network. The NAS NIC 2 port has one. The pve-next port has none: its host address is seen only while the host transmits on that port, so listing it could fail a healthy link (inferred, not tested). Adding `expectedMacs` publishes the hardware address, because this repository is public.
+- `expectedMacs` (optional) lists the MACs allowed behind a port. `storage-verify` then also checks that they are seen, and that no other client is on the `Storage` network. The NAS NIC 2 port has one. The pve-next port has none: its host address is seen only while the host transmits on that port, so listing it could fail a healthy link (inferred, not tested). The check that no other host is on the `Storage` network runs only when every listed port has `expectedMacs`; otherwise the storage address of the cluster node would count as a stranger. Adding `expectedMacs` publishes the hardware address, because this repository is public.
 
 ## What `verify` checks
 
@@ -81,7 +81,7 @@ PASS or FAIL for: the network exists, is `vlan-only` on VLAN 20, is enabled and 
 OP_VAULT=<vault> UNIFI_STORAGE=remove nx run unifi:storage-apply
 ```
 
-It puts every port that has the `Storage access` profile back on `All` (an override that only carried the profile is dropped), deletes the profile, and deletes the network unless something else still uses it. It reports what it kept. Unplugging a cable needs nothing in UniFi.
+It puts every port that has the `Storage access` profile back on `All` (an override that only carried the profile is dropped), deletes the profile, and deletes the network unless something else still uses it. On a controller with no profile named `All`, which the 2026-12-15 probe found, the profile is removed from the port's override instead, and the port keeps its other settings. It reports what it kept. Unplugging a cable needs nothing in UniFi.
 
 ## How it works, and what is not proven
 

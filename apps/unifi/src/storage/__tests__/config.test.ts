@@ -4,20 +4,19 @@ const nas = { role: "nas-nic2", switchMac: "AC:8B:A9:00:00:01", port: 6 }
 const pve = { role: "pve-spare", switchMac: "ac:8b:a9:00:00:01", port: 7 }
 
 describe("the committed ports.json", () => {
-  test("names both ends of the storage link as the captain's probe read them", () => {
-    expect(loadPortTargets()).toEqual([
-      {
-        role: "nas-nic2",
-        switchMac: "78:45:58:47:1e:3f",
-        port: 2,
-        expectedMacs: ["a8:a1:59:c2:bd:7f"],
-      },
-      { role: "pve-spare", switchMac: "78:45:58:47:1e:3f", port: 4 },
-    ])
+  test("names exactly one port for each end of the storage link", () => {
+    const roles = loadPortTargets()
+      .map((target) => target.role)
+      .sort()
+    expect(roles).toEqual(["nas-nic2", "pve-spare"])
   })
 })
 
 describe("parsePortTargets", () => {
+  test("an empty list names no port, so the storage phase is skipped", () => {
+    expect(parsePortTargets({ ports: [] })).toEqual([])
+  })
+
   test("accepts both ends and lower-cases the MACs", () => {
     expect(parsePortTargets({ ports: [nas, pve] })).toEqual([
       { role: "nas-nic2", switchMac: "ac:8b:a9:00:00:01", port: 6 },

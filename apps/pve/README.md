@@ -639,9 +639,9 @@ Carries the storage network between the NAS and k8s-main (VLAN 20, `192.168.20.0
 
 It is a separate playbook, not part of `deploy`, and the old `storage` tag of `index.yml` (Proxmox storage) is not used.
 
-**Paused until the cable is in.** The spare port is not plugged in yet. Writing the bridge needs no cable (a bridge over a port without a link is valid), so that step can go first. The link check waits for the captain to run it with `STORAGE_LINKS_CABLED=confirmed` and is reported as `PAUSED` otherwise. Nothing in this app moves traffic onto the storage network; that is the cutover in [`infrastructure/base/truenas-csi`](../../infrastructure/base/truenas-csi/README.md).
+**Cabled, and still paused.** The spare port was plugged in on 2026-12-15. Writing the bridge needs no cable (a bridge over a port without a link is valid), so that step can go first. The link check waits for the captain to run it with `STORAGE_LINKS_CABLED=confirmed` and is reported as `PAUSED` otherwise. Nothing in this app moves traffic onto the storage network; that is the cutover in [`infrastructure/base/truenas-csi`](../../infrastructure/base/truenas-csi/README.md).
 
-**Which port is the spare one is not known to this repo, and there is no default.** Read it from the host first:
+**The spare port is not a default: read it from the host before any write.** On 2026-12-15 the captain's reading named nic1 as the spare port, in its own bridge. Read it again:
 
 ```bash
 OP_VAULT=home-ops nx run pve:probe-storage            # read-only: every physical port, its link, speed, address and bridge
@@ -662,7 +662,7 @@ What the play checks before it writes anything, and refuses on:
 
 It writes `/etc/network/interfaces.d/storage` (picked up by the `source` line in `interfaces.j2`), checks it with `ifreload --all --syntax-check`, and runs `ifup vmbr1`. When the check or `ifup` fails the previous file is put back, or the new one removed. `verify-storage` checks that the port exists, `vmbr1` has exactly that port and no address, the file is what this app writes, the default route is still on the management bridge, and (with the cable confirmed) the link is up, with its speed.
 
-Unconfirmed: the name of the spare port and its speed; that `ifup vmbr1` brings the bridge up without touching `vmbr0` on the real host (it is the documented way to bring up a single ifupdown2 interface). The tests run the task files on localhost against a fake `/sys/class/net`, saved `ip -j` answers and stand-in `ifup` and `ifreload`; nothing here has run on pve-next.
+Confirmed on 2026-12-15: the spare port is nic1 and it linked at 1000 Mbit/s. Unconfirmed: that `ifup vmbr1` brings the bridge up without touching `vmbr0` on the real host (it is the documented way to bring up a single ifupdown2 interface). The tests run the task files on localhost against a fake `/sys/class/net`, saved `ip -j` answers and stand-in `ifup` and `ifreload`; the bridge has not been written on pve-next, and only the read-only probe has run there.
 
 #### Storage bridge rollback
 

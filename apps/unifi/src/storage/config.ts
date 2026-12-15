@@ -23,10 +23,10 @@ const MAC = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/
 const normalizeMac = (mac: string): string => mac.trim().toLowerCase()
 
 /**
- * Checks the port list. It is empty until the captain has answered which
- * switch and ports are free: the plan then covers the network only. A list
- * with any entry must name both ends, because a storage VLAN with one end
- * is not a link. There are no defaults on purpose.
+ * Checks the port list. An empty list means the plan covers the network only,
+ * which is where the repository starts. A list with any entry must name both
+ * ends, because a storage VLAN with one end is not a link. There are no
+ * defaults on purpose.
  */
 const parsePortTargets = (input: unknown): PortTarget[] => {
   const list = (input as { ports?: unknown })?.ports
