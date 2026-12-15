@@ -38,8 +38,9 @@ exporter never blocks `metrics`, `grafana` or `alerting`) feed the Kubernetes da
 - `node-exporter` (DaemonSet, scrape job `node-exporter`): host CPU, memory, disk and network per node.
   Series carry a `node` label with the Kubernetes node name.
 - `kube-state-metrics` (Deployment, scrape job `kube-state-metrics`): pod, deployment, job, node and volume
-  state, including container restarts and waiting reasons, and each Velero Backup as `kube_velero_backup_*`
-  (see `infrastructure/base/velero/README.md`).
+  state, including container restarts and waiting reasons, each Velero Backup as `kube_velero_backup_*` and
+  the maintenance history of each Velero repository as `kube_velero_backuprepository_*` (see
+  `infrastructure/base/velero/README.md`).
 
 vmagent finds both through their Services (the jobs in `deployments/base/metrics/helm-release.yaml`).
 It also adds a `cluster="home-ops"` label to everything it scrapes, because the dashboards filter on it.
