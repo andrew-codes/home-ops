@@ -25,6 +25,7 @@
     iscsi_conf_file: /etc/iscsi/iscsid.conf
     iscsi_session_sysfs: /sys/class/iscsi_session
     iscsi_connection_sysfs: /sys/class/iscsi_connection
+    iscsi_udev_rule_file: /etc/udev/rules.d/99-iscsi-command-timeout.rules
     proc_modules_file: /proc/modules
     truenas_iscsi_port: 3260
     truenas_api_port: 443
@@ -91,6 +92,23 @@
       failed_when: false
       check_mode: false
 
+    # One timeout per attached iSCSI disk, none when no volume is attached.
+    - name: Read the command timeout of the attached iSCSI disks
+      ansible.builtin.shell: cat "$SESSIONS"/session*/device/target*/*:*/timeout 2>/dev/null || true
+      environment:
+        SESSIONS: "{{ iscsi_session_sysfs }}"
+      register: command_timeouts
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Read the udev rule for new iSCSI disks
+      ansible.builtin.slurp:
+        src: "{{ iscsi_udev_rule_file }}"
+      register: iscsi_udev_rule
+      failed_when: false
+      check_mode: false
+
     # One address per live connection, none when no volume is attached.
     - name: Read the portal address of the live sessions
       ansible.builtin.shell: cat "$CONNECTIONS"/connection*/address 2>/dev/null || true
@@ -129,6 +147,9 @@
         found_replacement_timeouts: >-
           {{ (iscsid_conf.content | default('') | b64decode)
              | regex_findall('(?m)^\s*node\.session\.timeo\.replacement_timeout\s*=\s*(\d+)\s*$') }}
+        found_rule_timeouts: >-
+          {{ (iscsi_udev_rule.content | default('') | b64decode)
+             | regex_findall('(?m)^ACTION==.*ATTR\{timeout\}="(\d+)"\s*$') }}
         results:
           - name: iscsiadm is installed
             ok: "{{ (iscsiadm_version.rc | default(1)) == 0 }}"
@@ -169,6 +190,23 @@
                       ~ ' (found: ' ~ (session_timeouts.stdout_lines | default([]) | unique | join(', ') | default('no sessions', true)) ~ ')',
               'ok': (session_timeouts.stdout_lines | default([]) | map('trim') | unique | list)
                     | difference([iscsi_replacement_timeout | string]) | length == 0
+            }
+          ] }}
+
+    - name: Add the command timeout results
+      ansible.builtin.set_fact:
+        results: >-
+          {{ results + [
+            {
+              'name': 'the udev rule gives new iSCSI disks a command timeout of ' ~ iscsi_command_timeout
+                      ~ ' (found: ' ~ (found_rule_timeouts | join(', ') | default('none', true)) ~ ')',
+              'ok': found_rule_timeouts == [iscsi_command_timeout | string]
+            },
+            {
+              'name': 'attached iSCSI disks use a command timeout of ' ~ iscsi_command_timeout
+                      ~ ' (found: ' ~ (command_timeouts.stdout_lines | default([]) | map('trim') | unique | join(', ') | default('no disks', true)) ~ ')',
+              'ok': (command_timeouts.stdout_lines | default([]) | map('trim') | unique | list)
+                    | difference([iscsi_command_timeout | string]) | length == 0
             }
           ] }}
 

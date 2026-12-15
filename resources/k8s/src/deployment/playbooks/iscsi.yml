@@ -1,8 +1,10 @@
 ---
 # Applies the iSCSI initiator prerequisites of the TrueNAS CSI driver to the
 # running k8s-main: open-iscsi, iscsi_tcp (now and at boot), the fixed initiator
-# name and iscsid. Idempotent, and it never reboots or restarts the VM. Run it
-# with `nx run resource-k8s:iscsi`, then check the result with
+# name, iscsid, and the session and command timeouts that carry the volumes
+# through a TrueNAS outage. The timeouts also reach sessions and disks that are
+# in use, without a logout. Idempotent, and it never reboots or restarts the VM.
+# Run it with `nx run resource-k8s:iscsi`, then check the result with
 # `nx run resource-k8s:iscsi/verify`. A fresh deploy gets the same tasks from
 # prepare.yml.
 - name: Apply the iSCSI initiator prerequisites

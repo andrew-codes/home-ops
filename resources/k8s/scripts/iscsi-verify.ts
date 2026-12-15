@@ -9,8 +9,9 @@ const STORAGE_NAS_ADDRESS = "192.168.20.1"
 
 /**
  * Read-only check of the iSCSI initiator on the running node: iscsiadm and
- * iscsid present and running, iscsi_tcp loaded, the initiator name, and
- * TrueNAS (truenas/ip) reachable on TCP 3260 and 443 from the node.
+ * iscsid present and running, iscsi_tcp loaded, the initiator name, the
+ * replacement and command timeouts (saved, live sessions and attached disks),
+ * and TrueNAS (truenas/ip) reachable on TCP 3260 and 443 from the node.
  *
  * After the portal cutover, run it with TRUENAS_ISCSI_PATH=storage: TCP 3260 is then checked
  * on the storage address and every live session must connect to it. That path needs the
