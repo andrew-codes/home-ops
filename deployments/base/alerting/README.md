@@ -164,7 +164,7 @@ The `Proxmox VE host` dashboard (`deployments/base/grafana/dashboards/pve.json`,
 | `PVECPUTemperatureHigh`                  | warning           | CPU Tctl over 90 C for 15 minutes                                                                                                                                                                                   |
 | `PVEDriveWriteSlow`                      | warning           | `nvme0n1` averages over 100 ms per write for 2 minutes                                                                                                                                                              |
 
-- **`PVEHostMetricsMissing` is not `PBSMetricsMissing`.** Both hosts send `memory_memtotal`, so the new rule selects `object="nodes"` and `host="pve-next"`. `PBSMetricsMissing` does not select a host and is muted while `pve-next` reports.
+- **`PVEHostMetricsMissing` is not `PBSMetricsMissing`.** Both hosts send `memory_memtotal`, so the new rule selects `object="nodes"` and `host="pve-next"`.
 - **The critical route also opens a Jira work item.** `PVELocalLVMCritical` is critical, so besides the push it opens an incident work item like every critical alert (see [Incidents in Jira](#incidents-in-jira)).
 - **A down host cannot report itself.** Grafana, VictoriaMetrics and vmalert run on k8s-main, a guest of `pve-next`, so a dead host raises nothing here. The Healthchecks.io heartbeat covers that case.
 - **Sensor and drive rules need only one container.** They take `max` over node_exporter in the tailscale and pihole-1 containers, so either is enough. The earlier `NodeDiskWriteLatencyHigh` watches the drive from the k8s-main guest, which no longer sees it.

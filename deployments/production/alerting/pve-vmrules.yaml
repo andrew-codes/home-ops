@@ -133,7 +133,8 @@ spec:
         # alert are down too (k8s-main runs on the host), the Healthchecks.io
         # heartbeat is what notices.
         - alert: PVEHostMetricsMissing
-          expr: absent_over_time(memory_memtotal{object="nodes",host="pve-next"}[10m])
+          expr: absent_over_time(memory_memtotal{object="nodes",host="pve-next"}[5m])
+          for: 5m
           labels:
             severity: warning
           annotations:

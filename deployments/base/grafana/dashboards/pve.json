@@ -197,7 +197,7 @@
         "textMode": "auto",
         "orientation": "auto"
       },
-      "description": "Host memory that is not available to new work: 1 - memory_memavailable / memory_memtotal. The PVEMemoryHigh alert fires above 97% for 30 minutes; the host sits near 80-95% because guests and the filesystem cache fill it."
+      "description": "Host memory that is not available to new work: 1 - memory_memavailable / memory_memtotal. The PVEMemoryHigh alert fires above 97% for 30 minutes; the host sits near 80-95% because its guests use most of the memory."
     },
     {
       "type": "stat",
@@ -2367,7 +2367,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max by (chip_name, sensor) (((node_hwmon_temp_celsius{chip!=\"pci0000:00_0000:00:18_3\"} unless on (instance, chip, sensor) node_hwmon_temp_celsius{chip=\"platform_asus_ec_sensors\",sensor=\"temp1\"}) * on (instance, chip) group_left(chip_name) node_hwmon_chip_names) and on(instance) node_uname_info{release=~\".+-pve\"} > -40)",
+          "expr": "max by (chip_name, sensor) ((((node_hwmon_temp_celsius{chip!=\"pci0000:00_0000:00:18_3\"} > -40) unless on (instance, chip, sensor) node_hwmon_temp_celsius{chip=\"platform_asus_ec_sensors\",sensor=\"temp1\"}) * on (instance, chip) group_left(chip_name) node_hwmon_chip_names) and on(instance) node_uname_info{release=~\".+-pve\"})",
           "legendFormat": "{{chip_name}} {{sensor}}",
           "refId": "A",
           "range": true

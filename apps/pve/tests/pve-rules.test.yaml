@@ -373,7 +373,7 @@ tests:
               dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
 
   # The other host is above 97% for the whole run and must not fire; pve-next is at
-  # 98% for 60 minutes, so only it does. After 20 minutes at 98% it is still pending.
+  # 98% for 60 minutes, so only it does. After 14 minutes at 98% (minute 25) it is still pending.
   - name: memory above 97% for half an hour fires for pve-next only, a short spike does not
     interval: 1m
     input_series:
@@ -559,8 +559,9 @@ tests:
         alertname: PVECPUTemperatureHigh
         exp_alerts: []
 
-  # Writes average 150 ms from minute 31 to 61. The 5 minute rate needs about 3
-  # minutes to cross 100 ms and the rule 2 more, so minute 33 is still quiet.
+  # Writes average 150 ms from minute 31 to 61. The 5 minute average crosses 100 ms
+  # at minute 35 and the rule waits 2 more, so minute 36 is above the limit but still
+  # pending, and it fires at minute 37.
   - name: writes averaging 150 ms fire after the average and the wait, a healthy drive, an idle drive and the NAS pi-hole do not
     interval: 1m
     input_series:
@@ -581,7 +582,7 @@ tests:
       - series: 'node_disk_writes_completed_total{instance="a:9100",device="sda"}'
         values: "0+600x120"
     alert_rule_test:
-      - eval_time: 33m
+      - eval_time: 36m
         alertname: PVEDriveWriteSlow
         exp_alerts: []
       - eval_time: 45m
