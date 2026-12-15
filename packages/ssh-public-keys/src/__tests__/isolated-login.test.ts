@@ -33,52 +33,59 @@ const freePort = (): Promise<number> =>
       () => rmSync(dir, { recursive: true, force: true }),
     ]
     try {
-    const sh = (command: string, args: string[], env = {}) =>
-      execFileSync(command, args, {
-        encoding: "utf8",
-        env: { ...process.env, ...env },
-      })
-    const key = (name: string): string => {
-      sh("ssh-keygen", [
-        "-q",
-        "-t",
-        "ed25519",
-        "-N",
-        "",
-        "-C",
-        name,
-        "-f",
-        join(dir, name),
-      ])
-      return readFileSync(join(dir, `${name}.pub`), "utf8").trim()
-    }
-    const listed = ["k1", "k2", "k3"].map(key)
-    const unlisted = key("kx")
-    for (const host of ["hj", "ha", "hb"]) {
-      sh("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", join(dir, host)])
-    }
-    const socket = join(dir, "agent.sock")
-    const agentPid = Number(
-      /SSH_AGENT_PID=(\d+)/.exec(sh("ssh-agent", ["-a", socket]))?.[1],
-    )
-    cleanups.push(() => process.kill(agentPid))
-    const agent = { SSH_AUTH_SOCK: socket }
-    for (const name of ["k1", "k2", "k3", "kx"]) {
-      sh("ssh-add", [join(dir, name)], agent)
-    }
-    const user = userInfo().username
-    const ports = {
-      hj: await freePort(),
-      ha: await freePort(),
-      hb: await freePort(),
-    }
-    const authorized: Record<string, string[]> = {
-      hj: [...listed, unlisted],
-      ha: [listed[1], unlisted],
-      hb: [listed[2], unlisted],
-    }
-    ;(Object.keys(ports) as Array<keyof typeof ports>).forEach(
-      (host) => {
+      const sh = (command: string, args: string[], env = {}) =>
+        execFileSync(command, args, {
+          encoding: "utf8",
+          env: { ...process.env, ...env },
+        })
+      const key = (name: string): string => {
+        sh("ssh-keygen", [
+          "-q",
+          "-t",
+          "ed25519",
+          "-N",
+          "",
+          "-C",
+          name,
+          "-f",
+          join(dir, name),
+        ])
+        return readFileSync(join(dir, `${name}.pub`), "utf8").trim()
+      }
+      const listed = ["k1", "k2", "k3"].map(key)
+      const unlisted = key("kx")
+      for (const host of ["hj", "ha", "hb"]) {
+        sh("ssh-keygen", [
+          "-q",
+          "-t",
+          "ed25519",
+          "-N",
+          "",
+          "-f",
+          join(dir, host),
+        ])
+      }
+      const socket = join(dir, "agent.sock")
+      const agentPid = Number(
+        /SSH_AGENT_PID=(\d+)/.exec(sh("ssh-agent", ["-a", socket]))?.[1],
+      )
+      cleanups.push(() => process.kill(agentPid))
+      const agent = { SSH_AUTH_SOCK: socket }
+      for (const name of ["k1", "k2", "k3", "kx"]) {
+        sh("ssh-add", [join(dir, name)], agent)
+      }
+      const user = userInfo().username
+      const ports = {
+        hj: await freePort(),
+        ha: await freePort(),
+        hb: await freePort(),
+      }
+      const authorized: Record<string, string[]> = {
+        hj: [...listed, unlisted],
+        ha: [listed[1], unlisted],
+        hb: [listed[2], unlisted],
+      }
+      ;(Object.keys(ports) as Array<keyof typeof ports>).forEach((host) => {
         writeFileSync(
           join(dir, `auth-${host}`),
           `${authorized[host].join("\n")}\n`,
@@ -113,75 +120,74 @@ const freePort = (): Promise<number> =>
           { stdio: "ignore" },
         )
         cleanups.push(() => daemon.kill())
-      },
-    )
-    const knownHosts = join(dir, "known_hosts")
-    writeFileSync(
-      knownHosts,
-      `[127.0.0.1]:${ports.hj} ${readFileSync(join(dir, "hj.pub"), "utf8")}`,
-    )
-    const config = join(dir, "config")
-    const target = (name: string, port: number) => [
-      `Host ${name}`,
-      "  HostName 127.0.0.1",
-      `  Port ${port}`,
-      `  User ${user}`,
-      "  ProxyJump jumpalias",
-      `  IdentityFile ${join(dir, "kx")}`,
-      "  StrictHostKeyChecking no",
-      "  UserKnownHostsFile /dev/null",
-      "  LogLevel ERROR",
-    ]
-    writeFileSync(
-      config,
-      [
-        ...target("tgta", ports.ha),
-        ...target("tgtb", ports.hb),
-        "Host jumpalias",
+      })
+      const knownHosts = join(dir, "known_hosts")
+      writeFileSync(
+        knownHosts,
+        `[127.0.0.1]:${ports.hj} ${readFileSync(join(dir, "hj.pub"), "utf8")}`,
+      )
+      const config = join(dir, "config")
+      const target = (name: string, port: number) => [
+        `Host ${name}`,
         "  HostName 127.0.0.1",
-        `  Port ${ports.hj}`,
+        `  Port ${port}`,
         `  User ${user}`,
-        "  StrictHostKeyChecking yes",
-        `  UserKnownHostsFile ${knownHosts}`,
+        "  ProxyJump jumpalias",
+        `  IdentityFile ${join(dir, "kx")}`,
+        "  StrictHostKeyChecking no",
+        "  UserKnownHostsFile /dev/null",
         "  LogLevel ERROR",
-        "Host *",
-        `  IdentityAgent ${socket}`,
-        "",
-      ].join("\n"),
-    )
-    const wrapper = join(dir, "ssh-wrapper")
-    writeFileSync(wrapper, `#!/bin/sh\nexec ssh -F ${config} "$@"\n`, {
-      mode: 0o755,
-    })
-    await new Promise((resolve) => setTimeout(resolve, 1500))
-    {
-      const selected: string[] = []
-      for (const name of ["tgta", "tgtb"]) {
-        const identity = await withSshPublicKeyIdentities(
-          listed,
-          "publickey",
-          (_all, select) =>
-            select((args) =>
-              probeSshLogin(`${user}@${name}`, args, { sshCommand: wrapper }),
-            ),
-          { destination: `${user}@${name}`, sshCommand: wrapper },
-        )
-        expect(identity.found).toBe(true)
-        selected.push(
-          /IdentityFile=\S*operator-(\d)\.pub/.exec(
-            identity.sshCommonArgs,
-          )?.[1] ?? "",
-        )
+      ]
+      writeFileSync(
+        config,
+        [
+          ...target("tgta", ports.ha),
+          ...target("tgtb", ports.hb),
+          "Host jumpalias",
+          "  HostName 127.0.0.1",
+          `  Port ${ports.hj}`,
+          `  User ${user}`,
+          "  StrictHostKeyChecking yes",
+          `  UserKnownHostsFile ${knownHosts}`,
+          "  LogLevel ERROR",
+          "Host *",
+          `  IdentityAgent ${socket}`,
+          "",
+        ].join("\n"),
+      )
+      const wrapper = join(dir, "ssh-wrapper")
+      writeFileSync(wrapper, `#!/bin/sh\nexec ssh -F ${config} "$@"\n`, {
+        mode: 0o755,
+      })
+      await new Promise((resolve) => setTimeout(resolve, 1500))
+      {
+        const selected: string[] = []
+        for (const name of ["tgta", "tgtb"]) {
+          const identity = await withSshPublicKeyIdentities(
+            listed,
+            "publickey",
+            (_all, select) =>
+              select((args) =>
+                probeSshLogin(`${user}@${name}`, args, { sshCommand: wrapper }),
+              ),
+            { destination: `${user}@${name}`, sshCommand: wrapper },
+          )
+          expect(identity.found).toBe(true)
+          selected.push(
+            /IdentityFile=\S*operator-(\d)\.pub/.exec(
+              identity.sshCommonArgs,
+            )?.[1] ?? "",
+          )
+        }
+        // The second listed key is the one target A authorizes, the third target B's.
+        expect(selected).toEqual(["2", "3"])
+        const fingerprint = (name: string): string =>
+          sh("ssh-keygen", ["-lf", join(dir, `${name}.pub`)]).split(" ")[1]
+        for (const host of ["ha", "hb"]) {
+          const log = readFileSync(join(dir, `log-${host}`), "utf8")
+          expect(log).not.toContain(fingerprint("kx"))
+        }
       }
-      // The second listed key is the one target A authorizes, the third target B's.
-      expect(selected).toEqual(["2", "3"])
-      const fingerprint = (name: string): string =>
-        sh("ssh-keygen", ["-lf", join(dir, `${name}.pub`)]).split(" ")[1]
-      for (const host of ["ha", "hb"]) {
-        const log = readFileSync(join(dir, `log-${host}`), "utf8")
-        expect(log).not.toContain(fingerprint("kx"))
-      }
-    }
     } finally {
       for (const cleanup of cleanups.reverse()) {
         try {
