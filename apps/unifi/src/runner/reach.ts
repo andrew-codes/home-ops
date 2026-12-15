@@ -63,6 +63,11 @@ const classify = (output: string, code: number | null): Outcome => {
  */
 const classifyDns = (output: string, code: number | null): Outcome => {
   const text = output.toLowerCase()
+  // A truncated reply is still a reply: the query is UDP-only, but the
+  // server answered it.
+  if (text.includes("truncated")) {
+    return "answered"
+  }
   // Any line that is not a dig comment is an answer, even when a timeout
   // follows it.
   if (
@@ -267,7 +272,7 @@ const checkReach = async (
     })
     if (target.udpDns) {
       const dns = await remote(
-        `dig +short +time=3 +tries=1 -4 -b ${addr} @${target.host} github.com A 2>&1`,
+        `dig +short +notcp +ignore +time=3 +tries=1 -4 -b ${addr} @${target.host} github.com A 2>&1`,
       )
       if (dns.code === 255) {
         checks.push({

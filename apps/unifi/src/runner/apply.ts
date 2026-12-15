@@ -43,6 +43,7 @@ import {
   managedProfileFields,
   orderProblem,
   samePolicy,
+  WEB_POLICY,
   zoneByKey,
 } from "./plan"
 import { RUNNER } from "./settings"
@@ -81,6 +82,12 @@ const BY_NAME_QUESTION =
 
 const UNKNOWN_OUTCOME =
   "STOP: the result of writing the HTTPS rule could not be confirmed. Run nx run unifi:runner-plan to see where it stands, then apply again."
+
+const REJECTED =
+  "STOP: the controller rejected the HTTPS rule. That does not show it cannot match by name, so general HTTPS was not proposed. The policies after it were not written and the Mac was not put on the network. Read the message above, fix the cause and apply again."
+
+const MISMATCH =
+  "STOP: the HTTPS rule did not read back as written, though its domain list is there. The Mac was not put on the network. Run nx run unifi:runner-plan to see where it stands."
 
 const UNCONTAINED =
   "STOP: the HTTPS rule may be active and could not be confirmed disabled. Do not put the Mac on the runner port. Disable the policy in the UniFi console or take everything out with UNIFI_RUNNER=remove, then run nx run unifi:runner-plan."
@@ -123,7 +130,15 @@ const containWeb = async (
 ): Promise<"absent" | "off" | "unknown"> => {
   let rule: FirewallPolicy | undefined
   try {
-    rule = find(await listFirewallPolicies(session), name)
+    const named = (await listFirewallPolicies(session)).filter(
+      (entry) => entry.name === name,
+    )
+    // Two rules with the name: which one is ours is unknown, so nothing is
+    // claimed about either.
+    if (named.length > 1) {
+      return "unknown"
+    }
+    rule = named[0]
   } catch {
     return "unknown"
   }
@@ -195,36 +210,13 @@ const ensurePolicies = async (
   const ours = (await listFirewallPolicies(session)).filter((policy) =>
     policy.name.startsWith(RUNNER.policyPrefix),
   )
-  // Ownership comes before any write: a policy under our prefix that is not
-  // exactly ours would otherwise be updated in place by name.
-  const unowned = [
-    ...foreignPolicies(ours, runners, zones).map((policy) => policy.name),
-    ...duplicateNames(ours),
-  ]
-  const problem =
-    unowned.length > 0
-      ? `a policy named ${unowned.map((name) => `"${name}"`).join(", ")} is not exactly one this made, or is listed twice`
-      : orderProblem(ours, wanted)
+  const problem = orderProblem(ours, wanted)
   if (problem) {
     throw new StopError(
       `REFUSED: ${problem}. Nothing was written. Fix or remove it in the UniFi console, or take the policies out with UNIFI_RUNNER=remove, and apply again.`,
     )
   }
 
-  // Any change is made beside an HTTPS allow that is not enabled: an allow
-  // left on while a deny is rewritten or recreated would be live next to a
-  // deny that is not confirmed. If it cannot be shown off, nothing changes.
-  const before = web ? find(ours, web.name) : undefined
-  if (
-    before &&
-    before.enabled !== false &&
-    diffPolicies(ours, wanted).length > 0 &&
-    (await containWeb(session, before.name)) === "unknown"
-  ) {
-    throw new StopError(UNCONTAINED)
-  }
-
-  let rejected = false
   for (const change of diffPolicies(ours, wanted)) {
     const staged = isWeb(change.policy)
       ? { ...change.policy, enabled: false }
@@ -242,29 +234,20 @@ const ensurePolicies = async (
       lines.push(
         `FAIL: the controller said no to "${change.policy.name}": ${(error as Error).message}`,
       )
-      if (!isRejection(error)) {
-        return stopWith(session, change.policy.name, lines, UNKNOWN_OUTCOME)
-      }
-      rejected = true
       // The policies after it are not written: they would sit before this one
-      // when it is created later, and the order is the rule. Nothing is on the
-      // Mac's port yet, so the half-built set reaches no one.
-      break
+      // when it is created later, and the order is the rule.
+      return stopWith(
+        session,
+        change.policy.name,
+        lines,
+        isRejection(error) ? REJECTED : UNKNOWN_OUTCOME,
+      )
     }
     lines.push(`done: ${change.kind} policy "${change.policy.name}"`)
   }
   if (!web) {
     return
   }
-  if (rejected) {
-    return stopWith(
-      session,
-      web.name,
-      lines,
-      `The policies after it were not written and the Mac was not put on the network. ${BY_NAME_QUESTION}`,
-    )
-  }
-
   let stored: FirewallPolicy[]
   try {
     stored = await listFirewallPolicies(session)
@@ -294,13 +277,22 @@ const ensurePolicies = async (
     ((staged.enabled === false &&
       samePolicy(staged, { ...web, enabled: false })) ||
       (staged.enabled === true && samePolicy(staged, web)))
-  if (!staged || !holds) {
-    if (staged) {
-      lines.push(
-        `FAIL: the controller did not keep the domain list of "${web.name}"; it is being switched off.`,
-      )
-      await deleteFirewallPolicy(session, staged._id).catch(() => undefined)
+  if (!staged) {
+    return stopWith(session, web.name, lines, UNKNOWN_OUTCOME)
+  }
+  if (!holds) {
+    // Only a rule that came back without its domain list shows that this
+    // controller cannot match by name; any other difference is not that.
+    const lost =
+      staged.destination?.matching_target !== "WEB" ||
+      (staged.destination?.web_domains ?? []).length === 0
+    if (!lost) {
+      return stopWith(session, web.name, lines, MISMATCH)
     }
+    lines.push(
+      `FAIL: the controller did not keep the domain list of "${web.name}"; it is being switched off.`,
+    )
+    await deleteFirewallPolicy(session, staged._id).catch(() => undefined)
     return stopWith(session, web.name, lines, BY_NAME_QUESTION)
   }
 
@@ -366,6 +358,17 @@ const applyPlan = async (
     (network) => network.name === RUNNER.networkName,
   )?._id
 
+  // Nothing is changed beside an HTTPS allow that is on: a network, profile
+  // or deny rewritten while it stays enabled would leave it live next to
+  // something not yet confirmed. It is switched off and read back first, and
+  // enabled again only by ensurePolicies after everything reads back.
+  const live = observed.policies.find((policy) => policy.name === WEB_POLICY)
+  const contained =
+    plan.steps.length > 0 && live !== undefined && live.enabled !== false
+  if (contained && (await containWeb(session, WEB_POLICY)) === "unknown") {
+    throw new StopError(UNCONTAINED)
+  }
+
   for (const step of plan.steps) {
     switch (step.kind) {
       case "create-network":
@@ -404,6 +407,12 @@ const applyPlan = async (
         continue
     }
     lines.push(`done: ${step.summary}`)
+  }
+  if (
+    contained &&
+    !plan.steps.some((step) => step.kind === "ensure-policies")
+  ) {
+    await ensurePolicies(session, sources, lines)
   }
   return lines
 }
@@ -454,18 +463,27 @@ const applyPortSteps = async (
       )
     }
     // The controller replaces the whole list, so it is written from the
-    // switch's answer right before the write, and only if that is still what
-    // the decision was made on.
-    const latest = (await listDeviceConfigs(session)).find(
-      (entry) => entry._id === device._id,
+    // switch's answer right before the write, and the same answer decides
+    // again whether the port may be assigned: adoption, link, uplink and what
+    // the port has now are read from it, not from the earlier read.
+    const devices = await listDeviceConfigs(session)
+    const last = buildPlan(
+      {
+        ...fresh,
+        devices,
+        states: devices as unknown as UnifiDeviceState[],
+      },
+      [target],
+      options,
     )
-    if (
-      !latest ||
-      JSON.stringify(latest.port_overrides ?? []) !==
-        JSON.stringify(device.port_overrides ?? [])
-    ) {
+    const lastGate = portPhaseGate(last)
+    const latest = devices.find((entry) => entry._id === device._id)
+    if (!lastGate.open || !latest || last.portSteps.length === 0) {
       throw new StopError(
-        `REFUSED: the port settings of ${device.name ?? device.mac} changed while this ran. Nothing was written. Run it again.`,
+        [
+          ...lastGate.lines,
+          `REFUSED: the port of ${device.name ?? device.mac} changed while this ran. Nothing was written. Run it again.`,
+        ].join("\n"),
       )
     }
     await setPortOverrides(
@@ -587,6 +605,16 @@ const removeRunner = async (
       ) {
         continue
       }
+      // The Mac is said to be stopped; the switch has to agree before the
+      // port is touched.
+      const link = (
+        device as { port_table?: Array<{ port_idx?: number; up?: boolean }> }
+      ).port_table?.find((entry) => entry.port_idx === target.port)
+      if (link?.up !== false) {
+        throw new StopError(
+          `REFUSED: port ${target.port} of ${device.name ?? device.mac} still shows a link (or none is reported), so the Mac is not confirmed off the network. Unplug it or turn it off and run this again. Nothing was changed.`,
+        )
+      }
       // A name or setting someone gave the port stays; only the profile goes.
       await setPortOverrides(
         session,
@@ -614,6 +642,25 @@ const removeRunner = async (
       )
       return lines
     }
+  }
+
+  // A policy that is not ours but refers to the zone depends on it. The
+  // runner is off its port by now, but the zone and the denies stay.
+  const dependents =
+    zone && zoneOurs
+      ? observed.policies.filter(
+          (policy) =>
+            !policy.name.startsWith(RUNNER.policyPrefix) &&
+            policy.predefined !== true &&
+            (policy.source?.zone_id === zone._id ||
+              policy.destination?.zone_id === zone._id),
+        )
+      : []
+  if (dependents.length > 0) {
+    lines.push(
+      `KEPT: the firewall policies, the zone, the network and the profile, because ${dependents.map((p) => `"${p.name}"`).join(", ")} refers to the zone`,
+    )
+    return lines
   }
 
   if (network) {

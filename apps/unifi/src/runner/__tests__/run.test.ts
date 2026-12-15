@@ -60,6 +60,10 @@ const builtIn: Row = {
   create_allow_respond: false,
   connection_states: [],
   match_opposite_protocol: false,
+  match_ip_sec: false,
+  icmp_typename: "ANY",
+  icmp_v6_typename: "ANY",
+  logging: false,
   schedule: { mode: "ALWAYS" },
   index: 10000,
   predefined: true,
@@ -140,13 +144,14 @@ const fakeController = (
     writes: [] as string[],
     violations: [] as string[],
     deviceReads: 0,
+    linkUp: true,
     nextId: 1,
     nextIndex: 10001,
   }
   const id = (prefix: string) => `${prefix}-${state.nextId++}`
 
   const deviceState = () => {
-    const base = switchState([{ idx: 6, up: true, speed: 1000 }])
+    const base = switchState([{ idx: 6, up: state.linkUp, speed: 1000 }])
     const overrides = (state.device.port_overrides ?? []) as Row[]
     return {
       ...base,
@@ -176,7 +181,9 @@ const fakeController = (
 
   const checkInvariants = (after: string) => {
     const names = state.policies.map((p) => p.name)
-    const denies = DENIES.every((name) => names.includes(name))
+    const denies = DENIES.every(
+      (name) => state.policies.find((p) => p.name === name)?.enabled === true,
+    )
     const web = state.policies.find((p) => p.name.includes("https to"))
     if (web?.enabled === true && !denies) {
       state.violations.push(`HTTPS allow on without every deny, after ${after}`)
@@ -335,8 +342,17 @@ const go = async (
   controller: Controller,
   mode: Parameters<typeof run>[0],
   env: NodeJS.ProcessEnv,
-  extra: { ports?: boolean; remote?: Remote; sshHost?: string } = {},
+  extra: {
+    ports?: boolean
+    remote?: Remote
+    sshHost?: string
+    linked?: boolean
+  } = {},
 ) => {
+  // A rollback is run once the Mac is off its port, unless a test says not.
+  if (env.RUNNER_MAC_STOPPED && !extra.linked) {
+    controller.state.linkUp = false
+  }
   const lines: string[] = []
   const ok = await run(mode, {
     session: controller.session,
@@ -876,7 +892,7 @@ describe("matching by name", () => {
     expect(controller.state.violations).toEqual([])
   })
 
-  test("a controller that rejects the domain policy also stops with the question", async () => {
+  test("a controller that rejects the domain policy is reported, without proposing general HTTPS", async () => {
     const controller = fakeController()
     const post = controller.session.post.bind(controller.session)
     controller.session.post = (async (path: string, body: Row) => {
@@ -892,7 +908,8 @@ describe("matching by name", () => {
 
     expect(ok).toBe(false)
     expect(text).toContain("unknown matching_target WEB")
-    expect(text).toContain("Ask the captain whether general HTTPS")
+    expect(text).toContain("the controller rejected the HTTPS rule")
+    expect(text).not.toContain("whether general HTTPS")
     expect(web(controller)).toBeUndefined()
   })
 
@@ -1336,6 +1353,9 @@ describe("verify", () => {
         }
       }
       if (command.startsWith("dig ") && command.includes("@8.8.8.8")) {
+        if (!command.includes("+notcp")) {
+          throw new Error("the UDP probe must not fall back to TCP")
+        }
         return (
           options.udpDns ?? {
             code: 9,
@@ -1736,7 +1756,9 @@ describe("probe", () => {
     expect(controller.state.writes).toEqual([])
     expect(text).toContain("policy fields: _id, action, connection_state_type")
     expect(text).toContain("no policy matches by domain yet")
-    expect(text).toContain("Compatibility: every field apply writes is seen")
+    expect(text).toContain(
+      "Compatibility: every field the preflight lists is seen",
+    )
   })
 
   test("names the fields it did not see when the firewall shows none", async () => {
@@ -1878,15 +1900,37 @@ describe("round three repairs", () => {
     expect(controller.state.violations).toEqual([])
   })
 
-  test("a controller rejection of the HTTPS rule asks whether general HTTPS is acceptable", async () => {
+  test("a controller rejection of the HTTPS rule does not propose general HTTPS", async () => {
     const controller = fakeController()
     failWebCreate(controller, "POST firewall-policies failed: HTTP 400")
 
     const { ok, text } = await go(controller, "apply", CABLED)
 
     expect(ok).toBe(false)
-    expect(text).toContain("cannot match HTTPS by name")
+    expect(text).toContain("the controller rejected the HTTPS rule")
+    expect(text).not.toContain("whether general HTTPS")
     expect(controller.state.violations).toEqual([])
+  })
+
+  test("a rule stored with another difference but its domain list is not the by-name question", async () => {
+    const controller = fakeController()
+    const post = controller.session.post.bind(controller.session)
+    controller.session.post = (async (path: string, body: Row) =>
+      post(
+        path,
+        body.destination?.matching_target === "WEB"
+          ? { ...body, protocol: "udp" }
+          : body,
+      )) as typeof controller.session.post
+
+    const { ok, text } = await go(controller, "apply", CABLED)
+
+    expect(ok).toBe(false)
+    expect(text).toContain("though its domain list is there")
+    expect(text).not.toContain("whether general HTTPS")
+    expect(
+      byName(controller, "https to GitHub and package sources").enabled,
+    ).toBe(false)
   })
 
   test("an enabled HTTPS rule that has drifted is switched off before anything else is written", async () => {
@@ -1938,29 +1982,197 @@ describe("round three repairs", () => {
 
   // The third stat/device read of this run is the one right before the write.
   const READ_BEFORE_WRITE = 3
-  test("port settings that change between the decision and the write are not overwritten", async () => {
-    const controller = fakeController()
-    await go(controller, "apply", APPLY)
+  const tamperBeforeWrite = (
+    controller: Controller,
+    change: (state: Controller["state"]) => void,
+  ) => {
     const get = controller.session.get.bind(controller.session)
     let reads = 0
     controller.session.get = (async (path: string) => {
       const answer = await get(path)
       if (path.endsWith("/stat/device") && ++reads === READ_BEFORE_WRITE) {
-        controller.state.device = {
-          ...controller.state.device,
-          port_overrides: [{ port_idx: 2, name: "someone else's change" }],
-        }
+        change(controller.state)
       }
       return answer
     }) as typeof controller.session.get
+  }
+
+  test("a link that drops between the decision and the write stops the assignment, with the overrides unchanged", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", APPLY)
+    tamperBeforeWrite(controller, (state) => {
+      state.linkUp = false
+    })
+    const before = structuredClone(controller.state.device.port_overrides)
 
     const { ok, text } = await go(controller, "apply", CABLED)
 
     expect(ok).toBe(false)
     expect(text).toContain("changed while this ran")
-    expect(controller.state.device.port_overrides).toEqual([
-      { port_idx: 2, name: "someone else's change" },
-    ])
+    expect(controller.state.device.port_overrides).toEqual(before)
+  })
+
+  test("an override someone adds between the decision and the write is kept", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", APPLY)
+    tamperBeforeWrite(controller, (state) => {
+      state.device = {
+        ...state.device,
+        port_overrides: [{ port_idx: 2, name: "someone else's change" }],
+      }
+    })
+
+    const { ok } = await go(controller, "apply", CABLED)
+
+    expect(ok).toBe(true)
+    const overrides = controller.state.device.port_overrides as Row[]
+    expect(overrides.find((o) => o.port_idx === 2)?.name).toBe(
+      "someone else's change",
+    )
+    expect(overrides.find((o) => o.port_idx === 6)?.portconf_id).toBe(
+      runnerProfile(controller)?._id,
+    )
+  })
+
+  test("a rule with a managed name but another action is not ours: plan and rollback refuse, nothing is written", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", CABLED)
+    byName(controller, "dns to the gateway").action = "BLOCK"
+    controller.state.writes.length = 0
+
+    const applied = await go(controller, "apply", CABLED)
+    const removed = await go(controller, "apply", REMOVE)
+
+    expect(applied.ok).toBe(false)
+    expect(applied.text).toContain("FAIL - every policy named")
+    expect(removed.ok).toBe(false)
+    expect(removed.text).toContain("not exactly one this made")
+    expect(controller.state.writes).toEqual([])
+  })
+
+  test("rollback keeps the zone and the denies while an ordinary rule of someone else refers to the zone", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", CABLED)
+    const zone = controller.state.zones.find((z) => z.name === "Runners")
+    controller.state.policies.push({
+      _id: "p-other",
+      name: "Allow the lab",
+      action: "ALLOW",
+      source: { zone_id: "z-int" },
+      destination: { zone_id: zone?._id },
+    })
+
+    const { text } = await go(controller, "apply", REMOVE)
+
+    expect(text).toContain('"Allow the lab" refers to the zone')
+    expect(ours(controller).length).toBeGreaterThan(0)
+    expect(controller.state.zones.map((z) => z.name)).toContain("Runners")
+  })
+
+  test("rollback does not touch a port that still shows a link", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", CABLED)
+    controller.state.writes.length = 0
+
+    const { ok, text } = await go(controller, "apply", REMOVE, {
+      linked: true,
+    })
+
+    expect(ok).toBe(false)
+    expect(text).toContain("still shows a link")
+    expect(controller.state.writes).toEqual([])
+  })
+
+  test("verify fails when a truncated UDP DNS reply is followed by a timeout, or an empty reply comes back", async () => {
+    for (const reply of [
+      {
+        code: 9,
+        output:
+          ";; Truncated, retrying in TCP mode.\n;; communications error to 8.8.8.8#53: timed out\n",
+      },
+      { code: 0, output: "" },
+    ]) {
+      const { ok } = await probed({ udpDns: reply })
+      expect(ok).toBe(false)
+    }
+  })
+
+  test("an attached runner's allow is switched off before a network repair, and re-enabled after", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", CABLED)
+    const web = byName(controller, "https to GitHub and package sources")
+    const net = controller.state.networks.find((n) => n.name === "Runners")
+    net!.dhcpd_enabled = false
+    controller.state.writes.length = 0
+
+    const { ok } = await go(controller, "apply", CABLED)
+
+    expect(ok).toBe(true)
+    expect(controller.state.writes[0]).toBe(
+      `PUT ${V2}/firewall-policies/${web._id}`,
+    )
+    expect(web.enabled).toBe(true)
+    expect(
+      controller.state.violations.filter((v) => v.includes("HTTPS allow on")),
+    ).toEqual([])
+  })
+
+  test("a deny repair that fails on an attached runner leaves the HTTPS allow off", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", CABLED)
+    const deny = byName(controller, "block to External")
+    deny.enabled = false
+    const put = controller.session.put.bind(controller.session)
+    controller.session.put = (async (path: string, body: Row) => {
+      if (path.endsWith(`/${deny._id}`)) {
+        throw new Error("network reset")
+      }
+      return put(path, body)
+    }) as typeof controller.session.put
+
+    await expect(go(controller, "apply", CABLED)).rejects.toThrow(
+      "network reset",
+    )
+
+    expect(
+      byName(controller, "https to GitHub and package sources").enabled,
+    ).toBe(false)
+  })
+
+  test("a zone added to a converged setup gets its two blocks appended, in order, and nothing else moves", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", CABLED)
+    controller.state.zones.push({
+      _id: "z-lab",
+      name: "Lab",
+      zone_key: "lab",
+      network_ids: [],
+    })
+    const before = new Map(ours(controller).map((p) => [p.name, p.index]))
+    controller.state.writes.length = 0
+
+    const { ok } = await go(controller, "apply", CABLED)
+
+    expect(ok).toBe(true)
+    const webPut = `PUT ${V2}/firewall-policies/${byName(controller, "https to GitHub and package sources")._id}`
+    // Two new blocks, and the only other writes are to the HTTPS allow.
+    expect(
+      controller.state.writes.filter((w) => w.startsWith("POST")),
+    ).toHaveLength(2)
+    expect(
+      controller.state.writes
+        .filter((w) => !w.startsWith("POST"))
+        .every((w) => w === webPut),
+    ).toBe(true)
+    for (const [name, index] of before) {
+      expect(ours(controller).find((p) => p.name === name)?.index).toBe(index)
+    }
+    expect(byName(controller, "block to Lab").index).toBeGreaterThan(
+      byName(controller, "block from Vpn").index,
+    )
+    expect(
+      controller.state.violations.filter((v) => v.includes("HTTPS allow on")),
+    ).toEqual([])
   })
 
   test("policies that must come first are checked only against the rules they can contest", async () => {

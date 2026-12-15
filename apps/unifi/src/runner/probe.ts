@@ -65,7 +65,7 @@ const describeFirewall = (
       ? "Network application version: known to this."
       : "Network application version: NOT one this was written for, so apply will refuse.",
     missing.length === 0
-      ? "Compatibility: every field apply writes is seen on an existing object, except the ones the notes below say are only confirmed by reading back after they are written."
+      ? "Compatibility: every field the preflight lists is seen on an existing object. The notes name what is only confirmed by reading back after a write."
       : `Compatibility: NOT seen on any existing object: ${missing.join(", ")}. The plan and apply will refuse.`,
     ...notes.map((note) => `Note: ${note}`),
   )

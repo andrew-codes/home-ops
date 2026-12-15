@@ -173,6 +173,8 @@ const anyEnd = (zone: string, extra: Partial<FirewallPolicyEnd> = {}) => ({
 
 const policyName = (suffix: string): string => `${RUNNER.policyPrefix}${suffix}`
 
+const WEB_POLICY = policyName("https to GitHub and package sources")
+
 /**
  * The firewall policies of the runner network, in the order they must be
  * evaluated: SSH in, DNS to the gateway only, every private range blocked
@@ -229,7 +231,7 @@ const desiredPolicies = (context: PolicyContext): Array<FirewallPolicyBody> => {
     },
     {
       ...allow,
-      name: policyName("https to GitHub and package sources"),
+      name: WEB_POLICY,
       protocol: "tcp",
       source: anyEnd(context.runnersZone),
       destination: anyEnd(context.externalZone, {
@@ -448,6 +450,10 @@ const POLICY_PATHS = [
   "schedule.mode",
   "connection_states",
   "match_opposite_protocol",
+  "match_ip_sec",
+  "icmp_typename",
+  "icmp_v6_typename",
+  "logging",
   "create_allow_respond",
 ]
 const NETWORK_PATHS = [
@@ -504,7 +510,7 @@ const shapeEvidence = (
     ).map((path) => `profile.${path}`),
   ]
   const notes: string[] = [
-    `Seen up front: every other key apply writes. Not seen up front, and only confirmed by reading each rule back after it is written: ${READ_BACK_FIELDS.join("; ")}. The domain rule is written disabled and enabled after the read-back; the SSH allows are written enabled and read back before the Mac's port is touched.`,
+    `Only confirmed by reading each rule back after it is written: ${READ_BACK_FIELDS.join("; ")}. The domain rule is written disabled and enabled after the read-back; the SSH allows are written enabled and read back before the Mac's port is touched. The port's state and the policy order are read again right before each write.`,
   ]
   if (
     !observed.policies.some(
@@ -519,10 +525,10 @@ const shapeEvidence = (
 }
 
 /**
- * Whether a stored policy is exactly one this makes: a generated name, with
- * the zones that name implies at each end. Rollback has no SSH addresses, so
- * it tests the name set and the zones, and nothing with a plausible prefix and
- * a different shape is taken as ours.
+ * Whether a stored policy is exactly one this makes: a generated name, the
+ * action it has and the zone at each end. Rollback and apply have no use for
+ * the rest of the body, but a policy with a plausible name and a different
+ * action or zone pair is never taken as ours.
  */
 const isOurPolicy = (
   policy: FirewallPolicy,
@@ -531,25 +537,39 @@ const isOurPolicy = (
 ): boolean => {
   const from = policy.source?.zone_id
   const to = policy.destination?.zone_id
+  const action = policy.action
   const named = (suffix: string) => policy.name === policyName(suffix)
-  if (SSH_LABELS.some((label) => named(`ssh from ${label}`))) {
-    return to === runners._id && from !== runners._id
-  }
-  if (named("dns to the gateway") || named("block private addresses")) {
-    return from === runners._id
-  }
-  if (named("https to GitHub and package sources")) {
-    return from === runners._id
-  }
-  return zones.some(
+  const internal = zones.find(
     (zone) =>
-      zone._id !== runners._id &&
-      ((named(`block to ${zone.name}`) &&
-        from === runners._id &&
-        to === zone._id) ||
-        (named(`block from ${zone.name}`) &&
-          from === zone._id &&
-          to === runners._id)),
+      zone.zone_key?.toLowerCase() === "internal" ||
+      zone.name.toLowerCase() === "internal",
+  )
+  const external = zoneByKey(zones, "external")
+  const gateway = zoneByKey(zones, "gateway")
+  if (SSH_LABELS.some((label) => named(`ssh from ${label}`))) {
+    return action === "ALLOW" && from === internal?._id && to === runners._id
+  }
+  if (named("dns to the gateway")) {
+    return action === "ALLOW" && from === runners._id && to === gateway?._id
+  }
+  if (named("block private addresses")) {
+    return action === "BLOCK" && from === runners._id && to === external?._id
+  }
+  if (policy.name === WEB_POLICY) {
+    return action === "ALLOW" && from === runners._id && to === external?._id
+  }
+  return (
+    action === "BLOCK" &&
+    zones.some(
+      (zone) =>
+        zone._id !== runners._id &&
+        ((named(`block to ${zone.name}`) &&
+          from === runners._id &&
+          to === zone._id) ||
+          (named(`block from ${zone.name}`) &&
+            from === zone._id &&
+            to === runners._id)),
+    )
   )
 }
 
@@ -868,5 +888,6 @@ export {
   orderProblem,
   samePolicy,
   shapeEvidence,
+  WEB_POLICY,
   zoneByKey,
 }
