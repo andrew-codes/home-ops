@@ -91,10 +91,13 @@ const classifyDns = (output: string, code: number | null): Outcome => {
     return "refused"
   }
   // "no servers could be reached" alone is dig's summary and also what a
-  // local failure ends with, so only the line for the query that was sent
-  // and timed out counts as silence.
+  // local failure ends with, so only a line that says the query timed out
+  // counts as silence. Newer dig names the server ("communications error to
+  // ADDR: timed out"); the BIND 9.10.6 that macOS ships prints
+  // "connection timed out; no servers could be reached".
   if (
-    /communications error to \S+: timed out/.test(text) &&
+    (/communications error to \S+: timed out/.test(text) ||
+      /connection timed out; no servers could be reached/.test(text)) &&
     code !== null &&
     code !== 0
   ) {

@@ -38,7 +38,6 @@ import {
   duplicateNames,
   failed,
   isOurNetwork,
-  isOurPolicy,
   managedProfileFields,
   orderProblem,
   policyProblem,
@@ -89,11 +88,8 @@ const REJECTED =
 const MISMATCH =
   "STOP: the HTTPS rule did not read back as written, though its domain list is there. The Mac was not put on the network. Run nx run unifi:runner-plan to see where it stands."
 
-const UNCONTAINED =
-  "STOP: the HTTPS rule may be active and could not be confirmed disabled. Do not put the Mac on the runner port. Disable the policy in the UniFi console or take everything out with UNIFI_RUNNER=remove, then run nx run unifi:runner-plan."
-
-const CONFIRMED_OFF =
-  "The HTTPS rule was read back as disabled or absent, so nothing reaches the internet through it."
+const ATTACHED =
+  "REFUSED: the Mac is on the runner port, and this run would change the runner network. Repairs are made with the Mac off the network: stop the Mac, take it off the port with UNIFI_RUNNER=remove (RUNNER_MAC_STOPPED=confirmed), then apply again. Nothing was written."
 
 const find = (
   list: FirewallPolicy[],
@@ -104,83 +100,12 @@ const isWeb = (policy: FirewallPolicyBody): boolean =>
   policy.destination?.matching_target === "WEB"
 
 /**
- * Writes the rule disabled and reads it back. A rule is only called disabled
- * once the controller says `enabled: false`; silence or a failed read is not
- * an answer.
+ * Stops the run with what the controller showed. The HTTPS rule is only ever
+ * enabled by this run, after the denies read back, and no Mac is on the
+ * runner port while it runs, so a stop leaves nothing reaching the internet.
  */
-const contain = async (
-  session: UnifiSession,
-  rule: FirewallPolicy,
-): Promise<boolean> =>
-  updateFirewallPolicy(session, rule._id, { ...rule, enabled: false })
-    .then(async () => {
-      // The same rule by id, with nothing else under its name.
-      const rows = (await listFirewallPolicies(session)).filter(
-        (entry) => entry.name === rule.name,
-      )
-      return (
-        rows.length === 1 &&
-        rows[0]?._id === rule._id &&
-        rows[0].enabled === false
-      )
-    })
-    .catch(() => false)
-
-/**
- * Where the HTTPS rule stands once a run must stop: reads it, and writes it
- * disabled with a read-back when it is not already. Only "off" and "absent"
- * are claims the run may make; anything that could not be read is "unknown".
- */
-const containWeb = async (
-  session: UnifiSession,
-  name: string,
-): Promise<"absent" | "off" | "unknown"> => {
-  let rule: FirewallPolicy | undefined
-  try {
-    const named = (await listFirewallPolicies(session)).filter(
-      (entry) => entry.name === name,
-    )
-    const runners = (await listFirewallZones(session)).find(
-      (zone) => zone.name === RUNNER.zoneName,
-    )
-    // Two rules with the name, or one that is not exactly ours: which rule is
-    // ours is unknown, so nothing is claimed about any of them.
-    if (named.length > 1) {
-      return "unknown"
-    }
-    rule = named[0]
-    if (
-      rule &&
-      (!runners ||
-        !isOurPolicy(rule, runners, await listFirewallZones(session)))
-    ) {
-      return "unknown"
-    }
-  } catch {
-    return "unknown"
-  }
-  if (!rule) {
-    return "absent"
-  }
-  if (rule.enabled === false) {
-    return "off"
-  }
-  return (await contain(session, rule)) ? "off" : "unknown"
-}
-
-/** Stops the run, and says only what a read-back showed about the HTTPS rule. */
-const stopWith = async (
-  session: UnifiSession,
-  name: string,
-  lines: string[],
-  text: string,
-): Promise<never> => {
-  const state = await containWeb(session, name)
-  throw new StopError(
-    [...lines, text, state === "unknown" ? UNCONTAINED : CONFIRMED_OFF].join(
-      "\n",
-    ),
-  )
+const stopWith = (lines: string[], text: string): never => {
+  throw new StopError([...lines, text].join("\n"))
 }
 
 /** Whether any switch port carries the runner profile. */
@@ -259,20 +184,6 @@ const ensurePolicies = async (
     )
   }
 
-  // An allow rewritten in place on an attached runner would be live before
-  // its match is read back, so it waits until the Mac is off the port.
-  const allowRepairs = diffPolicies(ours, wanted).filter(
-    (change) =>
-      change.kind === "update" &&
-      change.policy.action === "ALLOW" &&
-      !isWeb(change.policy),
-  )
-  if (allowRepairs.length > 0 && (await runnerAttached(session))) {
-    throw new StopError(
-      `REFUSED: ${allowRepairs.map((c) => `"${c.policy.name}"`).join(", ")} needs repair while the Mac is on the runner port, and an allow rewritten in place would be live before it is read back. The HTTPS allow was left off. Take the Mac off with UNIFI_RUNNER=remove, then apply again.`,
-    )
-  }
-
   for (const change of diffPolicies(ours, wanted)) {
     const staged = isWeb(change.policy)
       ? { ...change.policy, enabled: false }
@@ -293,8 +204,6 @@ const ensurePolicies = async (
       // The policies after it are not written: they would sit before this one
       // when it is created later, and the order is the rule.
       return stopWith(
-        session,
-        change.policy.name,
         lines,
         unsupportedDomains(error)
           ? BY_NAME_QUESTION
@@ -312,7 +221,7 @@ const ensurePolicies = async (
   try {
     stored = await listFirewallPolicies(session)
   } catch {
-    return stopWith(session, web.name, lines, UNKNOWN_OUTCOME)
+    return stopWith(lines, UNKNOWN_OUTCOME)
   }
   const missingDeny = wanted.filter((policy) => {
     const found = find(stored, policy.name)
@@ -320,15 +229,13 @@ const ensurePolicies = async (
   })
   if (missingDeny.length > 0) {
     return stopWith(
-      session,
-      web.name,
       lines,
       `STOP: ${missingDeny.map((p) => p.name).join(", ")} did not read back as written.`,
     )
   }
   const staged = find(stored, web.name)
   if (staged && staged.enabled === undefined) {
-    return stopWith(session, web.name, lines, UNKNOWN_OUTCOME)
+    return stopWith(lines, UNKNOWN_OUTCOME)
   }
   // An omitted `enabled` reads as disabled to samePolicy, so staging also
   // needs the controller to say so: a rule is never taken as off on silence.
@@ -338,7 +245,7 @@ const ensurePolicies = async (
       samePolicy(staged, { ...web, enabled: false })) ||
       (staged.enabled === true && samePolicy(staged, web)))
   if (!staged) {
-    return stopWith(session, web.name, lines, UNKNOWN_OUTCOME)
+    return stopWith(lines, UNKNOWN_OUTCOME)
   }
   if (!holds) {
     // Only a rule that came back without its domain list shows that this
@@ -347,17 +254,17 @@ const ensurePolicies = async (
       staged.destination?.matching_target !== "WEB" ||
       (staged.destination?.web_domains ?? []).length === 0
     if (!lost) {
-      return stopWith(session, web.name, lines, MISMATCH)
+      return stopWith(lines, MISMATCH)
     }
     // A same-name row that is not the one written is not deleted.
     if (duplicateNames(stored).includes(web.name)) {
-      return stopWith(session, web.name, lines, UNKNOWN_OUTCOME)
+      return stopWith(lines, UNKNOWN_OUTCOME)
     }
     lines.push(
       `FAIL: the controller did not keep the domain list of "${web.name}"; it is being switched off.`,
     )
     await deleteFirewallPolicy(session, staged._id).catch(() => undefined)
-    return stopWith(session, web.name, lines, BY_NAME_QUESTION)
+    return stopWith(lines, BY_NAME_QUESTION)
   }
 
   // The order and the absence of other allows are read from what the
@@ -378,12 +285,7 @@ const ensurePolicies = async (
           ? "another policy allows traffic into or out of the runner zone"
           : undefined))
   if (unsafe) {
-    return stopWith(
-      session,
-      web.name,
-      lines,
-      `STOP: ${unsafe}. Run nx run unifi:runner-plan.`,
-    )
+    return stopWith(lines, `STOP: ${unsafe}. Run nx run unifi:runner-plan.`)
   }
 
   if (staged.enabled === true) {
@@ -400,7 +302,7 @@ const ensurePolicies = async (
     }
   } catch {
     // The enable may have taken effect before its answer failed.
-    return stopWith(session, web.name, lines, UNKNOWN_OUTCOME)
+    return stopWith(lines, UNKNOWN_OUTCOME)
   }
   lines.push(
     `done: enabled policy "${web.name}" after the denies were confirmed`,
@@ -422,15 +324,11 @@ const applyPlan = async (
     (network) => network.name === RUNNER.networkName,
   )?._id
 
-  // Nothing is changed beside an HTTPS allow that is on: a network, profile
-  // or deny rewritten while it stays enabled would leave it live next to
-  // something not yet confirmed. It is switched off and read back first, and
-  // enabled again only by ensurePolicies after everything reads back.
-  const live = observed.policies.find((policy) => policy.name === WEB_POLICY)
-  const contained =
-    plan.steps.length > 0 && live !== undefined && live.enabled !== false
-  if (contained && (await containWeb(session, WEB_POLICY)) === "unknown") {
-    throw new StopError(UNCONTAINED)
+  // Repairs are made offline: a rule, network or profile rewritten while the
+  // Mac is on the port would be live before it is read back. The Mac's port is
+  // read fresh, right before the first write.
+  if (plan.steps.length > 0 && (await runnerAttached(session))) {
+    throw new StopError(ATTACHED)
   }
 
   for (const step of plan.steps) {
@@ -471,12 +369,6 @@ const applyPlan = async (
         continue
     }
     lines.push(`done: ${step.summary}`)
-  }
-  if (
-    contained &&
-    !plan.steps.some((step) => step.kind === "ensure-policies")
-  ) {
-    await ensurePolicies(session, sources, lines)
   }
   return lines
 }
@@ -790,7 +682,6 @@ export {
   BY_NAME_QUESTION,
   STOPPED_ENV,
   StopError,
-  UNCONTAINED,
   UNKNOWN_OUTCOME,
   applyPlan,
   applyPortSteps,

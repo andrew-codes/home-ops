@@ -627,7 +627,6 @@ describe("apply", () => {
     const controller = fakeController()
     await go(controller, "apply", APPLY)
     const dns = byName(controller, "dns to the gateway")
-    const web = byName(controller, "https to GitHub and package sources")
     const index = dns.index
     drift(dns)
     controller.state.writes.length = 0
@@ -635,14 +634,10 @@ describe("apply", () => {
     const { ok } = await go(controller, "apply", APPLY)
 
     expect(ok).toBe(true)
-    // Only the drifted policy and the HTTPS rule are written, and the HTTPS
-    // rule goes off first, so the allow is never on beside a deny in repair.
-    const put = (p: Row) => `PUT ${V2}/firewall-policies/${p._id}`
-    expect(controller.state.writes[0]).toBe(put(web))
-    expect(controller.state.writes).toContain(put(dns))
-    expect(
-      controller.state.writes.every((w) => w === put(dns) || w === put(web)),
-    ).toBe(true)
+    // Only the drifted policy is written, with no Mac on the port.
+    expect(controller.state.writes).toEqual([
+      `PUT ${V2}/firewall-policies/${dns._id}`,
+    ])
     expect(controller.state.violations).toEqual([])
     expect(dns).toMatchObject({
       enabled: true,
@@ -941,14 +936,14 @@ describe("matching by name", () => {
 
     expect(ok).toBe(false)
     expect(text).toContain("could not be confirmed")
-    expect(
-      controller.state.writes.filter((w) => w.startsWith("PUT")).length,
-    ).toBeGreaterThan(0)
+    expect(controller.state.writes.filter((w) => w.startsWith("PUT"))).toEqual(
+      [],
+    )
     expect(web(controller)?.enabled).toBe(false)
     expect(controller.state.device.port_overrides).toEqual([])
   })
 
-  test("when the rule cannot be shown disabled after a failed enable, the run says it may be active and keeps the Mac off", async () => {
+  test("an enable whose answer is lost is reported as unconfirmed and keeps the Mac off", async () => {
     const controller = fakeController()
     const put = controller.session.put.bind(controller.session)
     controller.session.put = (async (path: string, body: Row) => {
@@ -958,12 +953,6 @@ describe("matching by name", () => {
       ) {
         await put(path, body)
         throw new Error("the answer to the enable was lost")
-      }
-      if (
-        body.destination?.matching_target === "WEB" &&
-        body.enabled === false
-      ) {
-        throw new Error("the controller dropped the disable")
       }
       return put(path, body)
     }) as typeof controller.session.put
@@ -971,34 +960,9 @@ describe("matching by name", () => {
     const { ok, text } = await go(controller, "apply", CABLED)
 
     expect(ok).toBe(false)
-    expect(text).toContain("may be active and could not be confirmed disabled")
+    expect(text).toContain("could not be confirmed")
     expect(text).not.toContain("left disabled")
     expect(controller.state.device.port_overrides).toEqual([])
-  })
-
-  test("a disable the controller accepts but does not keep is not called disabled", async () => {
-    const controller = fakeController()
-    const put = controller.session.put.bind(controller.session)
-    controller.session.put = (async (path: string, body: Row) => {
-      if (
-        body.destination?.matching_target === "WEB" &&
-        body.enabled === true
-      ) {
-        await put(path, body)
-        throw new Error("the answer to the enable was lost")
-      }
-      if (
-        body.destination?.matching_target === "WEB" &&
-        body.enabled === false
-      ) {
-        return {}
-      }
-      return put(path, body)
-    }) as typeof controller.session.put
-
-    const { text } = await go(controller, "apply", CABLED)
-
-    expect(text).toContain("may be active and could not be confirmed disabled")
   })
 
   test("a failure while enabling the rule puts it back to disabled", async () => {
@@ -1933,21 +1897,6 @@ describe("round three repairs", () => {
     ).toBe(false)
   })
 
-  test("an enabled HTTPS rule that has drifted is switched off before anything else is written", async () => {
-    const controller = fakeController()
-    await go(controller, "apply", CABLED)
-    const web = byName(controller, "https to GitHub and package sources")
-    web.destination = { ...web.destination, web_domains: ["example.org"] }
-    byName(controller, "block private addresses").enabled = false
-    controller.state.writes.length = 0
-
-    await go(controller, "apply", APPLY)
-
-    expect(controller.state.writes[0]).toBe(
-      `PUT ${V2}/firewall-policies/${web._id}`,
-    )
-  })
-
   test("verify fails when a UDP DNS reply is followed by a timeout", async () => {
     const { ok, text } = await probed({
       udpDns: {
@@ -1958,26 +1907,6 @@ describe("round three repairs", () => {
     })
     expect(ok).toBe(false)
     expect(text).toContain("gets no answer (saw: answered)")
-  })
-
-  test("a deny that needs repair is rewritten only after the enabled HTTPS rule is switched off", async () => {
-    const controller = fakeController()
-    await go(controller, "apply", APPLY)
-    const web = byName(controller, "https to GitHub and package sources")
-    byName(controller, "block to External").enabled = false
-    controller.state.writes.length = 0
-
-    const { ok } = await go(controller, "apply", APPLY)
-
-    expect(ok).toBe(true)
-    expect(controller.state.writes[0]).toBe(
-      `PUT ${V2}/firewall-policies/${web._id}`,
-    )
-    // The sabotaged deny is itself reported while it is disabled; what must
-    // never appear is the allow enabled beside it.
-    expect(
-      controller.state.violations.filter((v) => v.includes("HTTPS allow on")),
-    ).toEqual([])
   })
 
   // The third stat/device read of this run is the one right before the write.
@@ -2097,51 +2026,9 @@ describe("round three repairs", () => {
     }
   })
 
-  test("an attached runner's allow is switched off before a network repair, and re-enabled after", async () => {
-    const controller = fakeController()
-    await go(controller, "apply", CABLED)
-    const web = byName(controller, "https to GitHub and package sources")
-    const net = controller.state.networks.find((n) => n.name === "Runners")
-    net!.dhcpd_enabled = false
-    controller.state.writes.length = 0
-
-    const { ok } = await go(controller, "apply", CABLED)
-
-    expect(ok).toBe(true)
-    expect(controller.state.writes[0]).toBe(
-      `PUT ${V2}/firewall-policies/${web._id}`,
-    )
-    expect(web.enabled).toBe(true)
-    expect(
-      controller.state.violations.filter((v) => v.includes("HTTPS allow on")),
-    ).toEqual([])
-  })
-
-  test("a deny repair that fails on an attached runner leaves the HTTPS allow off", async () => {
-    const controller = fakeController()
-    await go(controller, "apply", CABLED)
-    const deny = byName(controller, "block to External")
-    deny.enabled = false
-    const put = controller.session.put.bind(controller.session)
-    controller.session.put = (async (path: string, body: Row) => {
-      if (path.endsWith(`/${deny._id}`)) {
-        throw new Error("network reset")
-      }
-      return put(path, body)
-    }) as typeof controller.session.put
-
-    await expect(go(controller, "apply", CABLED)).rejects.toThrow(
-      "network reset",
-    )
-
-    expect(
-      byName(controller, "https to GitHub and package sources").enabled,
-    ).toBe(false)
-  })
-
   test("a zone added to a converged setup gets its two blocks appended, in order, and nothing else moves", async () => {
     const controller = fakeController()
-    await go(controller, "apply", CABLED)
+    await go(controller, "apply", APPLY)
     controller.state.zones.push({
       _id: "z-lab",
       name: "Lab",
@@ -2151,19 +2038,14 @@ describe("round three repairs", () => {
     const before = new Map(ours(controller).map((p) => [p.name, p.index]))
     controller.state.writes.length = 0
 
-    const { ok } = await go(controller, "apply", CABLED)
+    const { ok } = await go(controller, "apply", APPLY)
 
     expect(ok).toBe(true)
-    const webPut = `PUT ${V2}/firewall-policies/${byName(controller, "https to GitHub and package sources")._id}`
-    // Two new blocks, and the only other writes are to the HTTPS allow.
-    expect(
-      controller.state.writes.filter((w) => w.startsWith("POST")),
-    ).toHaveLength(2)
-    expect(
-      controller.state.writes
-        .filter((w) => !w.startsWith("POST"))
-        .every((w) => w === webPut),
-    ).toBe(true)
+    // Two new blocks and no other write.
+    expect(controller.state.writes).toHaveLength(2)
+    expect(controller.state.writes.every((w) => w.startsWith("POST"))).toBe(
+      true,
+    )
     for (const [name, index] of before) {
       expect(ours(controller).find((p) => p.name === name)?.index).toBe(index)
     }
@@ -2206,6 +2088,10 @@ describe("round three repairs", () => {
       classifyDns("dig: couldn't bind to address 192.168.40.101\n", 10),
     ).toBe("unknown")
     expect(classifyDns(timeout, 0)).toBe("unknown")
+    // The BIND 9.10.6 that macOS ships words the timeout differently.
+    expect(
+      classifyDns(";; connection timed out; no servers could be reached\n", 9),
+    ).toBe("silent")
   })
 
   test("an explicit unsupported-domain error asks the by-name question, and a generic 400 does not", async () => {
@@ -2243,21 +2129,64 @@ describe("round three repairs", () => {
     expect(byName(controller, "block to External").enabled).toBe(false)
   })
 
-  test("an SSH allow that needs repair while the Mac is attached is held, not rewritten live", async () => {
+  test.each([
+    [
+      "an SSH allow with another source",
+      (c: Controller) => {
+        const ssh = byName(c, "ssh from firstmate")
+        ssh.source = { ...ssh.source, ips: ["203.0.113.9"] }
+      },
+    ],
+    [
+      "a disabled deny",
+      (c: Controller) => {
+        byName(c, "block to External").enabled = false
+      },
+    ],
+    [
+      "a network without DHCP",
+      (c: Controller) => {
+        c.state.networks.find((n) => n.name === "Runners")!.dhcpd_enabled =
+          false
+      },
+    ],
+  ])(
+    "%s is not repaired while the Mac is on the port",
+    async (_name, drift) => {
+      const controller = fakeController()
+      await go(controller, "apply", CABLED)
+      drift(controller)
+      controller.state.writes.length = 0
+
+      const { ok, text } = await go(controller, "apply", CABLED)
+
+      expect(ok).toBe(false)
+      expect(text).toContain("the Mac is on the runner port")
+      expect(controller.state.writes).toEqual([])
+    },
+  )
+
+  test("a runner whose setup is already complete is left alone while the Mac is on the port", async () => {
     const controller = fakeController()
     await go(controller, "apply", CABLED)
-    const ssh = byName(controller, "ssh from firstmate")
-    ssh.source = { ...ssh.source, ips: ["203.0.113.9"] }
     controller.state.writes.length = 0
 
-    const { ok, text } = await go(controller, "apply", CABLED)
+    const { ok } = await go(controller, "apply", CABLED)
 
-    expect(ok).toBe(false)
-    expect(text).toContain("needs repair while the Mac is on the runner port")
-    expect(ssh.source.ips).toEqual(["203.0.113.9"])
-    expect(
-      byName(controller, "https to GitHub and package sources").enabled,
-    ).toBe(false)
+    expect(ok).toBe(true)
+    expect(controller.state.writes).toEqual([])
+  })
+
+  test("an SSH allow that needs repair is rewritten once the Mac is off the port", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", APPLY)
+    const ssh = byName(controller, "ssh from firstmate")
+    ssh.source = { ...ssh.source, ips: ["203.0.113.9"] }
+
+    const { ok } = await go(controller, "apply", APPLY)
+
+    expect(ok).toBe(true)
+    expect(ssh.source.ips).not.toContain("203.0.113.9")
   })
 
   test("a policy list that changes after the preflight keeps the HTTPS allow off", async () => {
