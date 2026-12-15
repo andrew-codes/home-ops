@@ -342,7 +342,7 @@ const withAnsibleConfig = async (
   }
 }
 
-const withDeploy = <T,>(
+const withDeploy = <T>(
   keys: ReadonlyArray<string>,
   preferred: string,
   use: Parameters<typeof withSshPublicKeyIdentities<T>>[2],
@@ -371,11 +371,20 @@ describe("withSshPublicKeyIdentities", () => {
     ["ssh_args", "-o ControlPath=/tmp/shared-%C"],
     ["ssh_extra_args", "-i /home/u/.ssh/other"],
     ["private_key_file", "/home/u/.ssh/other"],
-  ])("refuses a deploy whose ansible configuration sets %s to %s", async (option, value) => {
-    await expect(
-      withDeploy([ED], "publickey", async () => "used", plainConfig, `ssh:\n___\n${option}(/etc/ansible/ansible.cfg) = ${value}`),
-    ).rejects.toThrow(new RegExp(`sets ${option}`))
-  })
+  ])(
+    "refuses a deploy whose ansible configuration sets %s to %s",
+    async (option, value) => {
+      await expect(
+        withDeploy(
+          [ED],
+          "publickey",
+          async () => "used",
+          plainConfig,
+          `ssh:\n___\n${option}(/etc/ansible/ansible.cfg) = ${value}`,
+        ),
+      ).rejects.toThrow(new RegExp(`sets ${option}`))
+    },
+  )
 
   // Intent: HOO-22's finding - settings the deploy overrides (its own common args and
   // ControlPath) and harmless ssh_args keep working.
@@ -395,25 +404,36 @@ describe("withSshPublicKeyIdentities", () => {
     let error: unknown
     await withAnsibleConfig({ exitCode: 1 }, async () => {
       await withUserSsh(plainConfig, async (sshCommand) => {
-        error = await withSshPublicKeyIdentities([ED], "publickey", async () => "used", {
-          destination: "root@target",
-          sshCommand,
-        }).catch((e) => e)
+        error = await withSshPublicKeyIdentities(
+          [ED],
+          "publickey",
+          async () => "used",
+          {
+            destination: "root@target",
+            sshCommand,
+          },
+        ).catch((e) => e)
       })
     })
-    expect(String(error)).toMatch(/Could not read Ansible's connection settings/)
+    expect(String(error)).toMatch(
+      /Could not read Ansible's connection settings/,
+    )
   })
 
   test("gives the deploy its own socket path and a probe none", async () => {
     let probeArgs = ""
-    const deployArgs = await withDeploy([ED, RSA], "publickey", async (all, select) => {
-      expect(all).toMatch(/-o ControlPath=\/tmp\/ssh-cp-\w+\/%C/)
-      const identity = await select(async (args) => {
-        probeArgs = args
-        return true
-      })
-      return identity.sshCommonArgs
-    })
+    const deployArgs = await withDeploy(
+      [ED, RSA],
+      "publickey",
+      async (all, select) => {
+        expect(all).toMatch(/-o ControlPath=\/tmp\/ssh-cp-\w+\/%C/)
+        const identity = await select(async (args) => {
+          probeArgs = args
+          return true
+        })
+        return identity.sshCommonArgs
+      },
+    )
     expect(probeArgs).not.toContain("ControlPath")
     expect(deployArgs).toMatch(/-o ControlPath=\/tmp\/ssh-cp-\w+\/%C$/)
   })
@@ -499,17 +519,31 @@ describe("withSshPublicKeyIdentities", () => {
             "publickey",
             async (_all, select) => {
               const identity = await select(async () => true)
-              const target = await resolve(sshCommand, identity.sshCommonArgs, "root@target")
+              const target = await resolve(
+                sshCommand,
+                identity.sshCommonArgs,
+                "root@target",
+              )
               expect(target.get("identityfile")).toEqual([
                 expect.stringMatching(/operator-1\.pub$/),
               ])
               expect(target.has("certificatefile")).toBe(false)
               expect(target.get("identitiesonly")).toEqual(["yes"])
               expect(target.get("proxyjump")).toEqual(["jumpalias"])
-              expect(target.get("identityagent")).toEqual(["/run/my agent.sock"])
-              expect(target.get("controlpath")?.[0]).toMatch(/^\/tmp\/ssh-cp-\w+\//)
-              const jump = await resolve(sshCommand, identity.sshCommonArgs, "jumpalias")
-              expect(jump.get("identityfile")).toContain("/home/u/.ssh/jump_key")
+              expect(target.get("identityagent")).toEqual([
+                "/run/my agent.sock",
+              ])
+              expect(target.get("controlpath")?.[0]).toMatch(
+                /^\/tmp\/ssh-cp-\w+\//,
+              )
+              const jump = await resolve(
+                sshCommand,
+                identity.sshCommonArgs,
+                "jumpalias",
+              )
+              expect(jump.get("identityfile")).toContain(
+                "/home/u/.ssh/jump_key",
+              )
               expect(jump.get("user")).toEqual(["hop"])
               expect(jump.get("port")).toEqual(["2"])
             },
@@ -584,13 +618,17 @@ describe("withSshPublicKeyIdentities", () => {
 
     test("a one-key list is probed once and offered unchanged", async () => {
       let probes = 0
-      const all = await withDeploy([ED], "publickey", async (everyKey, select) => {
-        const identity = await select(async () => {
-          probes++
-          return true
-        })
-        return { everyKey, selected: identity.sshCommonArgs }
-      })
+      const all = await withDeploy(
+        [ED],
+        "publickey",
+        async (everyKey, select) => {
+          const identity = await select(async () => {
+            probes++
+            return true
+          })
+          return { everyKey, selected: identity.sshCommonArgs }
+        },
+      )
       expect(probes).toBe(1)
       expect(all.selected).toBe(all.everyKey)
     })
