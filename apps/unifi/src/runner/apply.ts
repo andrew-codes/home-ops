@@ -38,6 +38,7 @@ import {
   duplicateNames,
   failed,
   isOurNetwork,
+  isOurPolicy,
   managedProfileFields,
   orderProblem,
   policyProblem,
@@ -256,9 +257,16 @@ const ensurePolicies = async (
       `STOP: ${missingDeny.map((p) => p.name).join(", ")} did not read back as written.`,
     )
   }
-  const staged = webId
+  // The id says which row; the row still has to be ours by name, action and
+  // both zones before it is deleted, enabled or relied on.
+  const isWebRule = (policy: FirewallPolicy | undefined) =>
+    policy !== undefined &&
+    policy.name === web.name &&
+    isOurPolicy(policy, runners, zones)
+  const found = webId
     ? stored.find((policy) => policy._id === webId)
     : undefined
+  const staged = isWebRule(found) ? found : undefined
   if (staged && staged.enabled === undefined) {
     return stopWith(lines, UNKNOWN_OUTCOME)
   }
@@ -324,7 +332,12 @@ const ensurePolicies = async (
     const after = (await listFirewallPolicies(session)).find(
       (policy) => policy._id === staged._id,
     )
-    if (!after || after.enabled !== true || !samePolicy(after, web)) {
+    if (
+      !isWebRule(after) ||
+      !after ||
+      after.enabled !== true ||
+      !samePolicy(after, web)
+    ) {
       throw new Error("the enabled rule did not read back as written")
     }
   } catch {

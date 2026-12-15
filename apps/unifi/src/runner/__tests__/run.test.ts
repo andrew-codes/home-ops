@@ -2240,6 +2240,79 @@ describe("round three repairs", () => {
     ).toBe(false)
   })
 
+  test.each([
+    [
+      "renamed, domains lost",
+      (row: Row) => {
+        row.name = "someone else's rule"
+        row.destination = { ...row.destination, web_domains: [] }
+      },
+    ],
+    [
+      "renamed, fields intact",
+      (row: Row) => {
+        row.name = "someone else's rule"
+      },
+    ],
+    [
+      "moved to another source zone, domains lost",
+      (row: Row) => {
+        row.source = { ...row.source, zone_id: "z-elsewhere" }
+        row.destination = { ...row.destination, web_domains: [] }
+      },
+    ],
+  ])(
+    "the HTTPS row's id comes back as a row that is not ours (%s): not deleted, not enabled",
+    async (_name, change) => {
+      const controller = fakeController()
+      const post = controller.session.post.bind(controller.session)
+      controller.session.post = (async (path: string, body: Row) => {
+        const row = (await post(path, body)) as Row
+        if (body.destination?.matching_target === "WEB") {
+          change(
+            controller.state.policies.find((p) => p._id === row._id) as Row,
+          )
+        }
+        return row
+      }) as typeof controller.session.post
+
+      const { ok, text } = await go(controller, "apply", CABLED)
+
+      expect(ok).toBe(false)
+      expect(text).toContain("could not be confirmed")
+      expect(
+        controller.state.writes.filter((w) => w.startsWith("DELETE")),
+      ).toEqual([])
+      expect(
+        controller.state.writes.filter(
+          (w) => w.startsWith("PUT") && w.includes("/firewall-policies/"),
+        ),
+      ).toEqual([])
+      expect(controller.state.device.port_overrides).toEqual([])
+    },
+  )
+
+  test("an enabled HTTPS row that reads back as not ours is not accepted", async () => {
+    const controller = fakeController()
+    const put = controller.session.put.bind(controller.session)
+    controller.session.put = (async (path: string, body: Row) => {
+      const answer = await put(path, body)
+      if (body.destination?.matching_target === "WEB" && body.enabled) {
+        const row = controller.state.policies.find(
+          (p) => p._id === path.split("/").pop(),
+        ) as Row
+        row.name = "someone else's rule"
+      }
+      return answer
+    }) as typeof controller.session.put
+
+    const { ok, text } = await go(controller, "apply", CABLED)
+
+    expect(ok).toBe(false)
+    expect(text).toContain("could not be confirmed")
+    expect(controller.state.device.port_overrides).toEqual([])
+  })
+
   test("a runner whose setup is already complete is left alone while the Mac is on the port", async () => {
     const controller = fakeController()
     await go(controller, "apply", CABLED)
