@@ -151,6 +151,22 @@ esac
     expect(fs.readFileSync(path.join(dir, "live"), "utf8")).toBe(`${limit}\n`)
   })
 
+  itUnprivileged("refuses a drop-in that holds another setting", () => {
+    const dir = scratch()
+    const conf = path.join(dir, "90-inotify.conf")
+    const mixed = `${key}=128\nfs.inotify.max_user_watches=524288\n`
+    fs.writeFileSync(path.join(dir, "live"), "128\n")
+    fs.writeFileSync(conf, mixed)
+
+    const run = apply(dir)
+
+    expect(run.status).not.toBe(0)
+    expect(run.output).toContain("fs.inotify.max_user_watches=524288")
+    expect(fs.readFileSync(conf, "utf8")).toBe(mixed)
+    expect(fs.readFileSync(path.join(dir, "live"), "utf8")).toBe("128\n")
+    expect(run.calls).toBe("")
+  })
+
   it("keeps the drop-in at /etc/sysctl.d/90-inotify.conf", () => {
     expect(
       readYaml<{ inotify_sysctl_file: string }>(

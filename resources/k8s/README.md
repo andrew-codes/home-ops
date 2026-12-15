@@ -61,7 +61,8 @@ once, logs nothing out and leaves the VM's own disks alone. The reasoning and th
 The node allows each user 8192 inotify instances (`fs.inotify.max_user_instances`, see `vars/kernel-limits.yml`), where the
 kernel default is 128. The container runtime takes one as root for every container, so the default runs out as pods are
 added, and an app then fails to restart with `EMFILE: too many open files, watch`. `src/deployment/tasks/kernel-limits.yml`
-writes `/etc/sysctl.d/90-inotify.conf`, which holds that one setting, and applies it at once, with no restart. `prepare.yml` (fresh deploy and worker
+writes `/etc/sysctl.d/90-inotify.conf`, which holds that one setting, and applies it at once, with no restart. It stops
+before any change if the file also holds another setting. `prepare.yml` (fresh deploy and worker
 nodes) and `playbooks/kernel-limits.yml` share it.
 
 - `nx run resource-k8s:kernel-limits` applies it to the running node. Idempotent.
