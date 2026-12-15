@@ -355,7 +355,12 @@ describe("deploy", () => {
     }
     expect(probes[0]).toContain("operator-1.pub")
     expect(probes[1]).toContain("operator-2.pub")
-    expect(vars.ansible_ssh_common_args).toEqual(probes[1])
+    // The deploy offers the probed key and adds its own connection socket.
+    expect(vars.ansible_ssh_common_args).toMatch(
+      new RegExp(
+        `^${probes[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} -o ControlPath=/tmp/ssh-cp-\\w+/%C$`,
+      ),
+    )
   })
 
   it("hands the admin password to the playbook only through the secret file", async () => {

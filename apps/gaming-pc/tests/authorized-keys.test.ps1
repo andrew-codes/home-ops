@@ -22,21 +22,28 @@ function Assert-Equal {
     }
 }
 
-function Get-Step([string]$Path, [bool]$Unescape) {
-    $source = Get-Content -Raw -Path $Path
-    $start = $source.IndexOf('$keys = ')
-    $marker = $source.IndexOf("/grant 'SYSTEM:F'", $start)
-    if ($start -lt 0 -or $marker -lt $start) { throw "The key step is not in $Path." }
-    $end = $source.IndexOf("`n", $marker)
-    if ($end -lt 0) { $end = $source.Length }
-    $text = $source.Substring($start, $end - $start)
-    if ($Unescape) { $text = $text.Replace('\\', '\').Replace('\`', '`') }
-    return $text.TrimEnd('`')
+function Get-Step([string]$Text) {
+    $start = $Text.IndexOf('$keys = ')
+    $marker = $Text.IndexOf("/grant 'SYSTEM:F'", $start)
+    if ($start -lt 0 -or $marker -lt $start) { throw 'The key step is not in the block.' }
+    $end = $Text.IndexOf("`n", $marker)
+    if ($end -lt 0) { $end = $Text.Length }
+    return $Text.Substring($start, $end - $start).TrimEnd('`')
 }
-$sources = [ordered]@{
-    'pre-deploy.ts'   = (Get-Step (Join-Path $PSScriptRoot '..' 'scripts' 'pre-deploy.ts') $true)
-    'README fallback' = (Get-Step (Join-Path $PSScriptRoot '..' 'README.md') $false)
+
+# pre-deploy.ts: the real generated block for the keys under test, from the same
+# function the app calls. README: the text a person pastes by hand, where the
+# base64 of the key list is a placeholder to fill in.
+$yarn = (Get-ChildItem (Join-Path $PSScriptRoot '..' '..' '..' '.yarn' 'releases' 'yarn-*.cjs'))[0].FullName
+$helper = Join-Path $PSScriptRoot 'helpers' 'print-windows-block.js'
+function Get-GeneratedBlock([string[]]$Keys) {
+    $env:KEYS_JSON = ConvertTo-Json -InputObject @($Keys) -Compress
+    $block = & node $yarn node $helper | Out-String
+    if ($LASTEXITCODE -ne 0) { throw 'Could not generate the block from pre-deploy.ts.' }
+    return $block
 }
+$readme = Get-Step (Get-Content -Raw -Path (Join-Path $PSScriptRoot '..' 'README.md'))
+$sources = @('pre-deploy.ts', 'README fallback')
 
 $utf8 = New-Object System.Text.UTF8Encoding $false
 $first = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto Andrew's Mac: main"
@@ -51,8 +58,13 @@ function Invoke-Step([string[]]$Keys, [string]$Existing) {
     $env:ProgramData = $root
     $file = Join-Path $root 'ssh' 'administrators_authorized_keys'
     if ($Existing) { [IO.File]::WriteAllBytes($file, $utf8.GetBytes($Existing)) }
-    $encoded = [Convert]::ToBase64String($utf8.GetBytes(($Keys -join "`n")))
-    $text = [regex]::Replace($script:Step, "FromBase64String\('[^']*'\)", "FromBase64String('$encoded')")
+    if ($script:Source -eq 'pre-deploy.ts') {
+        $text = Get-Step (Get-GeneratedBlock $Keys)
+    }
+    else {
+        $encoded = [Convert]::ToBase64String($utf8.GetBytes(($Keys -join "`n")))
+        $text = [regex]::Replace($readme, "FromBase64String\('[^']*'\)", "FromBase64String('$encoded')")
+    }
     $script:Acl = $null
     Invoke-Expression ($text.Replace('\ssh\', '/ssh/').Replace('$env:ProgramData\', '$env:ProgramData/'))
     $script:AclFile = $file
@@ -61,8 +73,8 @@ function Invoke-Step([string[]]$Keys, [string]$Existing) {
     return , $bytes
 }
 
-foreach ($name in $sources.Keys) {
-    $script:Step = $sources[$name]
+foreach ($name in $sources) {
+    $script:Source = $name
     Write-Host "== $name"
 
     $bytes = Invoke-Step @($first, $second) $null

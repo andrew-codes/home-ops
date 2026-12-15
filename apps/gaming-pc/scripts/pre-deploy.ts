@@ -148,7 +148,9 @@ const ensureCollection = (name: string): string => {
   return installed ? `installed (${installed})` : "installed"
 }
 
-const windowsPrerequisiteBlock = (publicKeys: ReadonlyArray<string>): string =>
+export const windowsPrerequisiteBlock = (
+  publicKeys: ReadonlyArray<string>,
+): string =>
   `# Install the OpenSSH server that ships with Windows.
 Get-WindowsCapability -Online -Name OpenSSH.Server* | Add-WindowsCapability -Online
 

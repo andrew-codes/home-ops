@@ -286,6 +286,67 @@ test("joinSshPublicKeys joins with newlines", () => {
 })
 
 describe("withSshPublicKeyIdentities", () => {
+  // A stand-in ansible-config answers `dump --only-changed` with the text the test
+  // gives, so the check does not depend on the machine's own Ansible settings.
+  const withAnsibleConfig = async (
+    changed: string,
+    run: () => Promise<void>,
+  ): Promise<void> => {
+    const directory = mkdtempSync(join(tmpdir(), "stand-in-ansible-"))
+    writeFileSync(
+      join(directory, "ansible-config"),
+      `#!/bin/sh\ncat <<'EOF'\n${changed}\nEOF\n`,
+      { mode: 0o755 },
+    )
+    const path = process.env.PATH
+    process.env.PATH = `${directory}:${path}`
+    try {
+      await run()
+    } finally {
+      process.env.PATH = path
+      rmSync(directory, { recursive: true, force: true })
+    }
+  }
+
+  // Intent: HOO-22's findings - Ansible adds its own ssh options before these, so a
+  // deploy that sets ssh_args, a control_path or a private key cannot be pinned.
+  test.each(["ssh_args", "control_path", "private_key_file"])(
+    "refuses a deploy whose ansible configuration sets %s",
+    async (option) => {
+      await withAnsibleConfig(
+        `ssh:\n___\n${option}(/etc/ansible/ansible.cfg) = x`,
+        async () => {
+          await expect(
+            withSshPublicKeyIdentities([ED], "publickey", async () => "used"),
+          ).rejects.toThrow(new RegExp(`sets ${option}`))
+        },
+      )
+    },
+  )
+
+  test("gives the deploy its own socket path and a probe none", async () => {
+    await withAnsibleConfig(
+      "ssh:\n___\nhost_key_checking(env) = false",
+      async () => {
+        let probeArgs = ""
+        const deployArgs = await withSshPublicKeyIdentities(
+          [ED, RSA],
+          "publickey",
+          async (all, select) => {
+            expect(all).toMatch(/-o ControlPath=\/tmp\/ssh-cp-\w+\/%C/)
+            const identity = await select(async (args) => {
+              probeArgs = args
+              return true
+            })
+            return identity.sshCommonArgs
+          },
+        )
+        expect(probeArgs).not.toContain("ControlPath")
+        expect(deployArgs).toMatch(/-o ControlPath=\/tmp\/ssh-cp-\w+\/%C$/)
+      },
+    )
+  })
+
   // Intent: HOO-22's finding - the deploy may reuse only a connection it opened
   // itself with the selected key, so ansible gets a private socket directory.
   test("gives ansible a private connection directory for the deploy and restores it", async () => {
@@ -525,6 +586,35 @@ describe("probeSshLogin", () => {
         ).rejects.toThrow(/IdentitiesOnly on/)
       },
       "printf 'identityfile /keys/operator-1.pub\\nidentitiesonly no\\n'",
+    )
+  })
+
+  test("leaves the deploy's own ControlPath out of the probe", async () => {
+    await withStandInSsh(0, async (ssh, recorded) => {
+      await probeSshLogin(
+        "root@10.0.0.1",
+        "-o IdentitiesOnly=yes -o ControlPath=/tmp/ssh-cp-x/%C",
+        { sshCommand: ssh },
+      )
+      expect(recorded().filter((a) => a.startsWith("ControlPath="))).toEqual([
+        "ControlPath=none",
+      ])
+    })
+  })
+
+  test("throws when the configuration adds a certificate file", async () => {
+    await withStandInSsh(
+      0,
+      async (ssh) => {
+        await expect(
+          probeSshLogin(
+            "root@10.0.0.1",
+            "-o IdentitiesOnly=yes -o IdentityFile=/keys/operator-1.pub",
+            { sshCommand: ssh },
+          ),
+        ).rejects.toThrow(/adds 1 certificate file/)
+      },
+      "printf 'identityfile /keys/operator-1.pub\\nidentitiesonly yes\\ncertificatefile /home/u/.ssh/id-cert.pub\\n'",
     )
   })
 

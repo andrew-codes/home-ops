@@ -270,7 +270,7 @@ const run = (
   timeout: number,
 ): Promise<{ ok: boolean; stdout: string }> =>
   new Promise((resolve) => {
-    execFile(command, args, { timeout }, (error, stdout) =>
+    execFile(command, args, { timeout, env: process.env }, (error, stdout) =>
       resolve({ ok: error === null, stdout: String(stdout) }),
     )
   })
@@ -299,9 +299,15 @@ const probeSshLogin = async (
     configFile?: string
   } = {},
 ): Promise<boolean> => {
+  // A probe shares no connection, so the deploy's own ControlPath is left out.
+  const tokens = sshCommonArgs.split(/\s+/).filter(Boolean)
   const args = [
     ...(configFile ? ["-F", configFile] : []),
-    ...sshCommonArgs.split(/\s+/).filter(Boolean),
+    ...tokens.filter(
+      (token, index) =>
+        !/^ControlPath=/i.test(token) &&
+        !(token === "-o" && /^ControlPath=/i.test(tokens[index + 1] ?? "")),
+    ),
   ]
   const offered = new Set(
     [...sshCommonArgs.matchAll(/IdentityFile=(\S+)/g)].map((m) => m[1]),
@@ -327,6 +333,13 @@ const probeSshLogin = async (
     if (extra.length > 0) {
       throw new Error(
         `The ssh configuration for ${destination} adds ${extra.length} identity file(s) of its own, which would be offered besides the selected key. Remove them from that host's entry (the agent and jump host settings can stay).`,
+      )
+    }
+    // IdentitiesOnly still offers explicitly configured certificates.
+    const certificates = lines.filter((line) => /^certificatefile /i.test(line))
+    if (certificates.length > 0) {
+      throw new Error(
+        `The ssh configuration for ${destination} adds ${certificates.length} certificate file(s) of its own, which would be offered besides the selected key. Remove them from that host's entry.`,
       )
     }
     if (missing.length > 0 || !pinned) {
@@ -362,6 +375,32 @@ const probeSshLogin = async (
 }
 
 /**
+ * The deploy runs through Ansible's ssh connection, which adds its own options before
+ * these: `ssh_args`, a `control_path` and a `private_key_file` set in ansible.cfg or the
+ * environment would offer other keys or reuse another session. They cannot be pinned
+ * from here, so a deploy that sets any of them is refused. Without `ansible-config`
+ * there is no playbook to run, so nothing is checked.
+ */
+const assertAnsibleHonoursSelection = async (): Promise<void> => {
+  const changed = await run(
+    "ansible-config",
+    ["dump", "--only-changed", "-t", "connection"],
+    30_000,
+  )
+  if (!changed.ok) return
+  const names = [
+    ...changed.stdout.matchAll(
+      /^(ssh_args|ssh_common_args|ssh_extra_args|control_path|private_key_file)\(/gm,
+    ),
+  ].map((m) => m[1])
+  if (names.length > 0) {
+    throw new Error(
+      `Ansible's ssh connection sets ${[...new Set(names)].join(", ")}, which can offer keys or reuse a session besides the selected key. Remove it from ansible.cfg and the ANSIBLE_ environment, and put routing in the ssh configuration.`,
+    )
+  }
+}
+
+/**
  * Hands `use` the ssh options for the operator keys and a way to pick one.
  *
  * `sshCommonArgs` offers every key (IdentitiesOnly plus one public identity file
@@ -388,6 +427,7 @@ const withSshPublicKeyIdentities = async <T>(
     ) => Promise<SshIdentity>,
   ) => Promise<T>,
 ): Promise<T> => {
+  await assertAnsibleHonoursSelection()
   const directory = await mkdtemp(join(tmpdir(), "operator-keys-"))
   // Ansible shares one ssh connection per host and user from a socket under this
   // directory. Pointing it at a directory of its own means only a connection this
@@ -409,17 +449,24 @@ const withSshPublicKeyIdentities = async <T>(
     }
     const argsFor = (paths: string[]): string =>
       `-o PreferredAuthentications=${preferredAuthentications} -o IdentitiesOnly=yes ${paths.map((path) => `-o IdentityFile=${path}`).join(" ")}`
+    // Only the deploy's options carry the socket path: a probe must not share any
+    // connection, and an ssh_config ControlPath must not answer for the deploy.
+    const forDeploy = (paths: string[]): string =>
+      `${argsFor(paths)} -o ControlPath=${controlDirectory}/%C`
     const select = async (
       login: (sshCommonArgs: string) => Promise<boolean>,
     ): Promise<SshIdentity> => {
       for (const path of identityFiles) {
         if (await login(argsFor([path]))) {
-          return { sshCommonArgs: argsFor([path]), found: true }
+          return { sshCommonArgs: forDeploy([path]), found: true }
         }
       }
-      return { sshCommonArgs: argsFor(identityFiles.slice(0, 1)), found: false }
+      return {
+        sshCommonArgs: forDeploy(identityFiles.slice(0, 1)),
+        found: false,
+      }
     }
-    return await use(argsFor(identityFiles), select)
+    return await use(forDeploy(identityFiles), select)
   } finally {
     if (previousControlDirectory === undefined) {
       delete process.env.ANSIBLE_SSH_CONTROL_PATH_DIR
