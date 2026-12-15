@@ -1,14 +1,14 @@
 ---
-# The nightly Infinitary update of the development machines. Each machine pushes two series
-# once a night, when its run ends (resources/firstmate-vm, src/deployment/files/infinitary-update):
+# The nightly Infinitary update of firstmate-vm. The VM pushes two series once a night, when
+# its run ends (resources/firstmate-vm, src/deployment/files/infinitary-update):
 #
 #   infinitary_update_success{host}                      1 when Infinitary runs the newest stable version, else 0
 #   infinitary_update_last_run_timestamp_seconds{host}   when the run ended
 #
 # One sample a day means no rule may read a bare selector: the value goes through
 # last_over_time. The window is 27 hours because two runs can end 26 hours and 5 minutes
-# apart, when the clocks go back and the second run uses its whole time limit. A machine
-# that never pushed has no series, so nothing fires before the update is deployed on it.
+# apart, when the clocks go back and the second run uses its whole time limit. Before the
+# first push there is no series, so nothing fires before the update is deployed.
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMRule
 metadata:
@@ -23,7 +23,7 @@ spec:
             severity: warning
           annotations:
             summary: "Infinitary did not update on {{ $labels.host }}"
-            description: "The last nightly update on {{ $labels.host }} did not end with the newest stable Infinitary. `journalctl -u infinitary-update --since yesterday` on {{ $labels.host }} says why. It tries again at 11 PM. To try now, run `sudo systemctl start infinitary-update` there, or press Update and restart in Infinitary under Settings > General."
+            description: "The last nightly update on {{ $labels.host }} did not end with the newest stable Infinitary. `journalctl -u infinitary-update --since yesterday` on {{ $labels.host }} says why. It tries again at 11 PM. To try now, run `sudo systemctl start infinitary-update` there."
         - alert: InfinitaryUpdateMissed
           expr: time() - max by (host) (last_over_time(infinitary_update_last_run_timestamp_seconds[30d])) > 27 * 3600
           labels:

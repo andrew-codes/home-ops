@@ -1,7 +1,7 @@
 """Runs src/deployment/verify.yml on localhost against stand-in system commands.
 
 The stand-ins (`systemctl`, `id`, `passwd`, `visudo`, `sshd`, `ss`, `dpkg-query`,
-`infinitary`, `infinitary-axi`, `tailscale`, `Xvfb`, `nproc`, `df`, `run-parts`, `dbus-launch`, `dbus-send`, `seahorse`) answer from a table, so the tests check the
+`infinitary`, `infinitary-axi`, `sudo`, `tailscale`, `Xvfb`, `nproc`, `df`, `run-parts`, `dbus-launch`, `dbus-send`, `seahorse`) answer from a table, so the tests check the
 playbook's own logic: which results PASS, which FAIL, that devtools shows as a
 named FAIL until its profile is recorded, and that the play fails when any check fails. Needs
 `ansible-playbook` (skipped without it). Run with `python3 -m unittest discover -s tests`
@@ -41,7 +41,7 @@ sys.exit(answer.get("rc", 0))
 COMMANDS = (
     "systemctl", "id", "passwd", "visudo", "sshd", "ss", "dpkg-query", "infinitary", "Xvfb", "nproc", "df", "tailscale",
     "run-parts", "dbus-launch", "dbus-send", "seahorse", "secret-tool", "kubectl-keyring-credential", "gcx",
-    "loginctl", "findmnt", "systemd-escape", "infinitary-axi",
+    "loginctl", "findmnt", "systemd-escape", "infinitary-axi", "sudo",
 )
 PINNED_INFINITARY = re.search(
     r'(?m)^infinitary_version: "(.+)"$', (APP / "src" / "deployment" / "vars" / "main.yml").read_text()
@@ -104,6 +104,7 @@ HEALTHY = {
                       "waitingFor": [], "stops": {"tasks": [], "jobs": 0}, "problem": None},
         })
     },
+    "sudo -n -k /opt/infinitary/resources/updater/infinitary-update check": {"stdout": "infinitary:allowed\n"},
     "Xvfb": {"stdout": ""},
     "nproc": {"stdout": "32\n"},
     "df -BG --output=size /": {"stdout": "Size\n 490G\n"},
@@ -653,12 +654,14 @@ class VerifyTests(unittest.TestCase):
         status = "infinitary-axi api inf:home-update:status --json"
         by_hand = json.loads(HEALTHY[status]["stdout"])
         by_hand["value"].update(step="elsewhere", problem="Its installer asks for a password.")
-        for answer in (
-            {"stdout": "error: infinitary-axi is off in Settings -> Integrations\n", "rc": 1},
-            {"stdout": json.dumps(by_hand)},
+        for command, answer in (
+            (status, {"stdout": "error: infinitary-axi is off in Settings -> Integrations\n", "rc": 1}),
+            (status, {"stdout": json.dumps(by_hand)}),
+            # Right after a deploy the app is current, so only its updater can say this.
+            ("sudo -n -k /opt/infinitary/resources/updater/infinitary-update check", {"rc": 1}),
         ):
-            with self.subTest(answer=answer):
-                self.answers[status] = answer
+            with self.subTest(command=command, answer=answer):
+                self.answers = {**HEALTHY, command: answer}
                 self.only_failure("can install one with nobody there")
 
     def test_a_console_session_not_started_by_the_automatic_login_is_information_only(self):

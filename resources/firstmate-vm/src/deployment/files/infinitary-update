@@ -8,9 +8,10 @@
         started and pushes the result to VictoriaMetrics.
 
 The app does the update itself when asked (`inf:home-update:*`, the requests a paired phone
-uses): it lets the crew's running steps finish, has its package's own updater check and
-install the release, starts again and carries the work on. Nothing here downloads, installs,
-stops or restarts anything. infinitary-update.timer starts it, see tasks/infinitary-update.yml.
+uses): it waits up to 2 minutes for the crew's running steps and cuts those still running,
+has its package's own updater check and install the release, starts again and carries the
+work on. Nothing here downloads, installs, stops or restarts anything.
+infinitary-update.timer starts it, see tasks/infinitary-update.yml.
 """
 
 import argparse

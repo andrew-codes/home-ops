@@ -387,8 +387,8 @@ moves the installed version on, so the pin only has to be a version that can upd
 newer. To move the pin, change both values together.
 
 If `deploy` replaces the package of a running Infinitary, the app starts again by itself within about a
-minute. That restart can cut a long step, and the crew carries on afterwards. The app's own update, the
-nightly one included, waits for the steps to end instead.
+minute. Like the app's own update, that restart can cut a long step and stops background jobs. The crew
+carries on afterwards.
 
 Sign in to Infinitary and your AI accounts by hand after the first deploy.
 
@@ -400,10 +400,12 @@ the running app to update itself, and the app does the rest:
 
 1. The script starts Infinitary if it is stopped, then asks it to check for an update. If there is no newer
    version, the run ends and nothing else happens.
-2. The script asks for the app's own update. The app lets the crew's running steps end and starts no new ones.
+2. The script asks for the app's own update. The app starts no new steps and waits at most 2 minutes for the
+   running ones. Then it cuts each step that still runs.
 3. The app runs its package's own updater as root. That updater downloads the stable release, compares it
    with the published SHA-256, refuses a version that is not newer and installs it.
-4. The app starts again and the crew carries on. The VM, the desktop session and the keyring are not touched.
+4. The app starts again and the crew carries on, also from a step that was cut. The restart stops the crew's
+   background jobs. The VM, the desktop session and the keyring are not touched.
 5. The script pushes the result to VictoriaMetrics.
 
 A failed check or install is tried three times, five minutes apart, and a run ends after one hour at most.

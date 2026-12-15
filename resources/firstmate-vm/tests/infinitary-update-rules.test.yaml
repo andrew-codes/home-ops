@@ -28,7 +28,7 @@ tests:
               host: firstmate
             exp_annotations:
               summary: "Infinitary did not update on firstmate"
-              description: "The last nightly update on firstmate did not end with the newest stable Infinitary. `journalctl -u infinitary-update --since yesterday` on firstmate says why. It tries again at 11 PM. To try now, run `sudo systemctl start infinitary-update` there, or press Update and restart in Infinitary under Settings > General."
+              description: "The last nightly update on firstmate did not end with the newest stable Infinitary. `journalctl -u infinitary-update --since yesterday` on firstmate says why. It tries again at 11 PM. To try now, run `sudo systemctl start infinitary-update` there."
       - eval_time: 24h
         alertname: InfinitaryUpdateFailed
         exp_alerts: *failed

@@ -268,9 +268,20 @@
 
     # The same request the nightly update makes, so this also shows that Infinitary takes
     # commands from this account's shell. It only reads.
-    - name: Ask Infinitary whether it can update with nobody there
+    - name: Ask Infinitary for its update status
       ansible.builtin.command: infinitary-axi api inf:home-update:status --json
       register: infinitary_update_status
+      become: false
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # The app's status says that it cannot install an update only while one is out. This is
+    # the question the app itself asks: `check` installs nothing, and -k ignores a password
+    # typed a moment ago.
+    - name: Ask whether Infinitary's updater runs as root with no password
+      ansible.builtin.command: sudo -n -k /opt/infinitary/resources/updater/infinitary-update check
+      register: infinitary_updater_check
       become: false
       changed_when: false
       failed_when: false
@@ -592,7 +603,8 @@
           - name: Infinitary takes the nightly update's requests and can install one with nobody there
             ok: >-
               {{ infinitary_update_status.rc | default(1) == 0 and
-                 (infinitary_update_status.stdout | from_json).value.step != 'elsewhere' }}
+                 (infinitary_update_status.stdout | from_json).value.step != 'elsewhere' and
+                 infinitary_updater_check.rc | default(1) == 0 }}
           - name: Xvfb is installed (Infinitary draws hidden windows on it)
             ok: "{{ (machine_facts.xvfb | default('no')) == 'yes' }}"
           - name: Nix is installed

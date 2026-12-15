@@ -2,7 +2,7 @@ This project defines the `firstmate` development VM on `pve-next` (Ubuntu 24.04,
 
 # Never Run `provision`, `deploy` Or `verify` From An Agent Session
 
-`nx run firstmate-vm:provision` writes a snippet to `pve-next`, runs `terraform apply` against it and creates a 500 GiB (thin) VM. `deploy` installs packages as root on a machine that holds the captain's day-to-day work, and `verify` logs in to it. The captain runs all three, and `nx run firstmate-vm:plan` is the only target that reads Proxmox without changing it. Validate with `nx run firstmate-vm:lint` and `nx run firstmate-vm:test`, which make no host contact. If `nx` hangs in a worktree, run the commands those targets wrap (`yarn jest`, `python3 -m unittest discover -s tests`, `ansible-playbook --syntax-check`, `terraform fmt -check`).
+`nx run firstmate-vm:provision` writes a snippet to `pve-next`, runs `terraform apply` against it and creates a 500 GiB (thin) VM. `deploy` installs packages as root on a machine that holds the captain's day-to-day work, and `verify` logs in to it. The captain runs all three, and `nx run firstmate-vm:plan` is the only target that reads Proxmox without changing it. Validate with `nx run firstmate-vm:lint` and `nx run firstmate-vm:test`, which make no host contact. If `nx` hangs in a worktree, run the commands those targets wrap (`yarn jest`, `python3 -m unittest discover -s tests`, `bash scripts/test-rules.sh` (needs Docker), `ansible-playbook --syntax-check`, `terraform fmt -check`).
 
 # The Admin Password Stays Out Of Terraform, The Snippet And Command Lines
 
