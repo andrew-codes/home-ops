@@ -5,7 +5,10 @@
 #     InfluxDB (HTTP) metric server (resources/pbs). VictoriaMetrics names them
 #     {measurement}_{field}, with the tags as labels: memory_memtotal and
 #     blockstat_used{datastore="main"} (a blockstat series without a datastore
-#     label is the root file system of the host).
+#     label is the root file system of the host). A Proxmox VE node pushes
+#     memory_memtotal too, with object="nodes", so whether PBS itself reports is
+#     read from object="host", which only PBS sends. Without it, a node that still
+#     reports would hide a silent backup server.
 #   - The pbs_* series that the systemd timer from resources/pbs
 #     (scripts/files/pbs-health.py) pushes every 5 minutes: task results, the age of
 #     the last good backup of each guest, datastore availability and the heartbeat.
@@ -31,7 +34,7 @@ spec:
         # inside proxmox-backup-proxy, and a datastore on a disk that stops
         # answering can block it, so this is also what a hung datastore looks like.
         - alert: PBSMetricsMissing
-          expr: absent_over_time(memory_memtotal[10m])
+          expr: absent_over_time(memory_memtotal{object="host"}[10m])
           for: 5m
           labels:
             severity: critical
@@ -45,7 +48,7 @@ spec:
         - alert: PBSHealthMetricsMissing
           expr: >-
             absent_over_time(pbs_health_push_timestamp_seconds[20m])
-            unless on() absent_over_time(memory_memtotal[10m])
+            unless on() absent_over_time(memory_memtotal{object="host"}[10m])
           for: 5m
           labels:
             severity: warning
@@ -104,7 +107,7 @@ spec:
               count by (datastore) (last_over_time(blockstat_total{datastore!=""}[15m]))
             )
             and on()
-            (count(last_over_time(memory_memtotal[15m])) > 0)
+            (count(last_over_time(memory_memtotal{object="host"}[15m])) > 0)
           for: 10m
           labels:
             severity: warning

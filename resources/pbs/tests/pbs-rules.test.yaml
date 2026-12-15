@@ -93,23 +93,28 @@ tests:
           exp_alerts: [],
         }
 
-  # The host goes down: every series stops. Only PBSMetricsMissing speaks; the
-  # health timer's own alert stays quiet because the host is the reason.
-  - name: host stops reporting
+  # The host goes down: every series of it stops. Only PBSMetricsMissing speaks;
+  # the health timer's own alert stays quiet because the host is the reason. The
+  # Proxmox VE node pushes memory_memtotal too and goes on reporting. In a real
+  # outage of half an hour that kept PBSMetricsMissing quiet, and the two warnings
+  # blamed the timer and the datastores. The values are from that outage.
+  - name: host stops reporting while a Proxmox VE node still does
     interval: 1m
     input_series:
       - series: 'memory_memtotal{object="host",host="pbs"}'
-        values: "8000000000x30"
+        values: "8317263872x30"
+      - series: 'memory_memtotal{object="nodes",host="pve"}'
+        values: "134946283520x60"
       - series: "pbs_health_push_timestamp_seconds"
         values: "1x30"
       - series: 'blockstat_total{object="host",host="pbs",datastore="main"}'
-        values: "1000x30"
+        values: "10907270676480x30"
     alert_rule_test:
       - { eval_time: 20m, alertname: PBSMetricsMissing, exp_alerts: [] }
       - eval_time: 60m
         alertname: PBSMetricsMissing
         exp_alerts:
-          - exp_labels: { severity: critical }
+          - exp_labels: { severity: critical, object: host }
             exp_annotations:
               summary: "Proxmox Backup Server stopped reporting metrics"
               description: "No host metrics have arrived from Proxmox Backup Server for 15 minutes. The host may be down or unreachable, the proxmox-backup-proxy service may be stopped or hung (a datastore on a disk that does not answer blocks it), or the InfluxDB metric server may be disabled. Backups to it are failing. Check the host and `systemctl status proxmox-backup-proxy`."
