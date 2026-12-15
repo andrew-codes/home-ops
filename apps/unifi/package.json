@@ -1,7 +1,7 @@
 {
   "private": true,
   "name": "@ha/unifi",
-  "description": "Creates the storage VLAN in UniFi and assigns it to the switch ports of the NAS storage NIC and the pve-next storage port.",
+  "description": "Creates the storage VLAN in UniFi and assigns it to the switch ports of the NAS storage NIC and the pve-next storage port, and the runner network for the Mac runner.",
   "version": "0.0.1",
   "devDependencies": {
     "@ha/configuration-api": "workspace:^0.0.1",
