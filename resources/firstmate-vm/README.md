@@ -387,8 +387,8 @@ moves the installed version on, so the pin only has to be a version that can upd
 newer. To move the pin, change both values together.
 
 If `deploy` replaces the package of a running Infinitary, the app starts again by itself within about a
-minute. Like the app's own update, that restart can cut a long step and stops background jobs. The crew
-carries on afterwards.
+minute. That restart cuts the steps that are running. The app's own update first waits up to 2 minutes for
+them. Both stop the crew's background jobs, and the crew carries on afterwards.
 
 Sign in to Infinitary and your AI accounts by hand after the first deploy.
 
