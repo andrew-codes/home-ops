@@ -21,7 +21,8 @@ WEEK = 7 * 86400
 END = WEEK + 4 * 3600 + 3
 # Maintenance runs of the production repository: one every 65 minutes, with the
 # shortest, a middle and the longest usual duration in seconds. Every subset has
-# its own mean, so a run that is missing or counted twice changes the result.
+# its own mean, so a missing run changes the result. A run that weighs more than
+# another one changes it too, because their durations differ.
 EVERY = 65 * 60
 DURATIONS = (8, 13, 17)
 # Velero keeps the last three Jobs, so each one is deleted after the third run

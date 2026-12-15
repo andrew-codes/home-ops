@@ -254,7 +254,7 @@
     {
       "type": "stat",
       "title": "Scrape targets up",
-      "description": "Velero server and node agent pods that vmagent scrapes (jobs velero and velero-node-agent). Red means no metrics, so the other panels are stale.",
+      "description": "Velero server and node agent pods that vmagent scrapes (jobs velero and velero-node-agent). Red means no metrics, so the panels that read Velero's own metrics are stale. Backup duration, Data-mover operations and Repository maintenance duration read kube-state-metrics instead.",
       "id": 5,
       "datasource": {
         "type": "prometheus",
@@ -954,7 +954,7 @@
     {
       "type": "timeseries",
       "title": "Repository maintenance duration",
-      "description": "Mean duration of the repository maintenance jobs that finished in the last 7 days, per repository: completion minus creation time of each Job, which kube-state-metrics exports. A Velero restart does not reset it, and a run still counts after Velero deletes its Job. A failed Job has no completion time, so it does not count here; Repository maintenance shows it.",
+      "description": "Mean duration of the repository maintenance jobs that finished in the last 7 days, per repository: completion minus creation time of each Job, which kube-state-metrics exports. A Velero restart does not reset it, and a run still counts after Velero deletes its Job. A failed Job has no completion time, so it does not count here. Repository maintenance counts failures, but it can miss one around a Velero restart.",
       "id": 16,
       "datasource": {
         "type": "prometheus",
