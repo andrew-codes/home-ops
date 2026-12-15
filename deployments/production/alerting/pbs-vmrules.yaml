@@ -33,8 +33,12 @@ spec:
         # means PBS is down or cannot reach VictoriaMetrics. PBS pushes from
         # inside proxmox-backup-proxy, and a datastore on a disk that stops
         # answering can block it, so this is also what a hung datastore looks like.
+        # absent_over_time copies the object label from the selector. The alert
+        # must not carry it: Alertmanager finds the alert's Jira work item and its
+        # acknowledgement by the label set. An aggregation does not drop it,
+        # VictoriaMetrics puts the label back on max(absent_over_time(...)).
         - alert: PBSMetricsMissing
-          expr: absent_over_time(memory_memtotal{object="host"}[10m])
+          expr: label_del(absent_over_time(memory_memtotal{object="host"}[10m]), "object")
           for: 5m
           labels:
             severity: critical
