@@ -254,7 +254,7 @@
     {
       "type": "stat",
       "title": "Scrape targets up",
-      "description": "Velero server and node agent pods that vmagent scrapes (jobs velero and velero-node-agent). Red means fewer than two are up: some or all of Velero's own metrics are missing, and the panels that read them can be incomplete or stale. Backup duration, Data-mover operations and Repository maintenance duration read kube-state-metrics instead.",
+      "description": "Velero server and node agent pods that vmagent scrapes (jobs velero and velero-node-agent). Red means fewer than two are up: some or all of Velero's own metrics are missing, and the panels that read them can be incomplete or stale. Backup duration, Data-mover operations, Repository maintenance and Repository maintenance duration read kube-state-metrics instead.",
       "id": 5,
       "datasource": {
         "type": "prometheus",
@@ -886,7 +886,7 @@
     {
       "type": "timeseries",
       "title": "Repository maintenance",
-      "description": "Kopia repository maintenance jobs in the last 7 days, by result, per repository.",
+      "description": "Repository maintenance runs of the last 7 days, by result, per repository. A success is a maintenance Job that finished in that time, so the successes are the runs that Repository maintenance duration averages, under the same names. A failure is a failed run in the history that Velero keeps on each BackupRepository, counted from its start, because a failed Job has no completion time. It includes a run whose Job Velero could not create. kube-state-metrics exports both, so a Velero restart does not reset the counts. Both read 0 when the repository had no such run, so two zeros mean that maintenance does not run. Velero tries a failed maintenance again every 5 minutes, so one lasting problem counts many times.",
       "id": 15,
       "datasource": {
         "type": "prometheus",
@@ -905,7 +905,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (repository_name) (increase(velero_repo_maintenance_success_total[7d]))",
+          "expr": "count by (repository_name) ((max by (job_name) (last_over_time(kube_job_status_completion_time{namespace=\"velero\", job_name=~\".+-maintain-job-[0-9]+\"}[7d])) > time() - 604800) * on (job_name) group_left (repository_name) (label_replace(group by (job_name, label_velero_io_repo_name) (last_over_time(kube_job_labels{namespace=\"velero\", label_velero_io_repo_name!=\"\"}[7d])), \"repository_name\", \"$1\", \"label_velero_io_repo_name\", \"(.+)\") or on (job_name) label_replace(label_replace(group by (job_name) (last_over_time(kube_job_created{namespace=\"velero\", job_name=~\".+-maintain-job-[0-9]+\"}[7d])), \"repository_name\", \"$1\", \"job_name\", \"(.+)-maintain-job-[0-9]+\"), \"repository_name\", \"unattributed\", \"job_name\", \"repo-maintain-job-[0-9]+\"))) or 0 * group by (repository_name) (last_over_time(kube_velero_backuprepository_maintenance_start_timestamp_seconds{repository_name=~\".{1,63}\"}[7d]))",
           "legendFormat": "{{repository_name}} success",
           "refId": "A",
           "range": true
@@ -916,7 +916,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (repository_name) (increase(velero_repo_maintenance_failure_total[7d]))",
+          "expr": "count by (repository_name) (group by (repository_name, start_time) (last_over_time(kube_velero_backuprepository_maintenance_start_timestamp_seconds{result=\"Failed\"}[7d]) > time() - 604800)) or 0 * group by (repository_name) (last_over_time(kube_velero_backuprepository_maintenance_start_timestamp_seconds[7d]))",
           "legendFormat": "{{repository_name}} failure",
           "refId": "B",
           "range": true
@@ -954,7 +954,7 @@
     {
       "type": "timeseries",
       "title": "Repository maintenance duration",
-      "description": "Mean duration of the repository maintenance jobs that finished in the last 7 days, per repository: completion minus creation time of each Job, which kube-state-metrics exports. A Velero restart does not reset it, and a run still counts after Velero deletes its Job. The repository comes from Velero's label on the Job. Velero names the Jobs of every repository with a name longer than 36 characters repo-maintain-job-<time>, so such a run without a recorded label shows as unattributed. A failed Job has no completion time, so it does not count here. Repository maintenance counts failures, but it can miss one around a Velero restart.",
+      "description": "Mean duration of the repository maintenance jobs that finished in the last 7 days, per repository: completion minus creation time of each Job, which kube-state-metrics exports. A Velero restart does not reset it, and a run still counts after Velero deletes its Job. The repository comes from Velero's label on the Job. Velero names the Jobs of every repository with a name longer than 36 characters repo-maintain-job-<time>, so such a run without a recorded label shows as unattributed. A failed Job has no completion time, so it does not count here. Repository maintenance counts the failures.",
       "id": 16,
       "datasource": {
         "type": "prometheus",

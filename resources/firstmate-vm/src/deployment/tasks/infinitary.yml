@@ -1,8 +1,10 @@
 ---
 # The stable Ubuntu package, installed only when absent or older than the pinned
-# version. After that Infinitary updates itself, so a newer installed version is
-# left alone. The package brings git, xvfb, polkit and python3 as dependencies and
-# loads its own AppArmor profile for Ubuntu's user-namespace restriction.
+# version. After that the nightly update moves it on (infinitary-update.yml), so a newer
+# installed version is left alone. A running Infinitary whose package this replaces notices
+# within a minute and starts again by itself. The package brings git, xvfb, polkit and
+# python3 as dependencies and loads its own AppArmor profile for Ubuntu's user-namespace
+# restriction.
 - name: Read the installed Infinitary version
   ansible.builtin.command: dpkg-query --show --showformat=${Version} infinitary
   register: infinitary_installed

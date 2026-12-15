@@ -46,6 +46,7 @@ const values: Record<string, string> = {
   "firstmate-vm/password": PASSWORD,
   "firstmate-vm/public": `${KEY}\n`,
   "truenas/ip": "192.0.2.50",
+  "k8s/ip": "192.0.2.20",
   "unifi/ip": "10.0.0.1",
   "proxmox/nameserver": "10.2.0.130",
   "proxmox/vm-template-id": "9000",
@@ -361,6 +362,7 @@ describe("deploy", () => {
       ansible_port: 22,
       vm_name: "firstmate",
       admin_username: "dev",
+      observability_host: "192.0.2.20",
     })
     expect(vars).not.toHaveProperty("admin_ssh_public_keys")
     expect(vars.ansible_ssh_common_args).toContain("IdentitiesOnly=yes")
@@ -507,6 +509,15 @@ describe("deploy", () => {
     expect(runPlaybook).not.toHaveBeenCalled()
   })
 
+  it("stops, naming k8s/ip, when the address the nightly update reports to is missing or malformed", async () => {
+    for (const address of ["not-an-ip", null]) {
+      await expect(
+        deploy(configurationApi({ "k8s/ip": address }).api),
+      ).rejects.toThrow(/k8s\/ip/)
+    }
+    expect(runPlaybook).not.toHaveBeenCalled()
+  })
+
   it("leaves the devtools gate to the vars file unless asked", async () => {
     await deploy(configurationApi().api)
     expect((runPlaybook as jest.Mock).mock.calls[0][2]).not.toHaveProperty(
@@ -570,11 +581,12 @@ describe("verify", () => {
     const { api, get } = configurationApi()
     await verify(api)
 
-    const [playbook, hosts, , , secretVars] = (runPlaybook as jest.Mock).mock
-      .calls[0]
+    const [playbook, hosts, vars, , secretVars] = (runPlaybook as jest.Mock)
+      .mock.calls[0]
     expect(playbook).toMatch(/src\/deployment\/verify\.yml$/)
     expect(hosts).toEqual(["10.2.0.182"])
     expect(secretVars).toEqual(keysVars)
+    expect(vars).toMatchObject({ observability_host: "192.0.2.20" })
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/password")
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/truenas")
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/truenas-username")

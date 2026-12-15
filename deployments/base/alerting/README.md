@@ -38,8 +38,9 @@ exporter never blocks `metrics`, `grafana` or `alerting`) feed the Kubernetes da
 - `node-exporter` (DaemonSet, scrape job `node-exporter`): host CPU, memory, disk and network per node.
   Series carry a `node` label with the Kubernetes node name.
 - `kube-state-metrics` (Deployment, scrape job `kube-state-metrics`): pod, deployment, job, node and volume
-  state, including container restarts and waiting reasons, and each Velero Backup as `kube_velero_backup_*`
-  (see `infrastructure/base/velero/README.md`).
+  state, including container restarts and waiting reasons, each Velero Backup as `kube_velero_backup_*` and
+  the maintenance history of each Velero repository as `kube_velero_backuprepository_*` (see
+  `infrastructure/base/velero/README.md`).
 
 vmagent finds both through their Services (the jobs in `deployments/base/metrics/helm-release.yaml`).
 It also adds a `cluster="home-ops"` label to everything it scrapes, because the dashboards filter on it.
@@ -152,6 +153,24 @@ A cron job on the NAS (`apps/truenas`, see its [README](../../../apps/truenas/RE
 
 The `Hardware health` dashboard (`deployments/base/grafana/dashboards/hardware-health.json`, uid `hardware-health`) shows every drive that reports SMART data, filterable by machine: the Proxmox host's NVMe (`nvme_smart_*` from `apps/pve`), all TrueNAS disks (`truenas_smart_*` from `apps/truenas`) and the gaming PC (from `apps/gaming-pc`; the PC reports only while it is on): its NVMe drives as the same `nvme_smart_*` series with `host="gaming-pc"` when Windows exposes them, or, as on the owner's machine where the drives are one AMD RAID array, the array as a single row (`gaming_pc_array_*`, with an `Array health` column of Healthy, Warning, Unhealthy or Unknown) and a `Gaming PC volumes used` panel. Its `Status` column is the worst of: wear above 80% (WATCH) or 95% (REPLACE), spare capacity within 10 points of the drive's threshold (WATCH) or at it (REPLACE), an NVMe critical warning or a failed SMART health check (REPLACE), logged media errors, pending or reallocated sectors (WATCH). Those are the thresholds of the `PVENVMeWear*`, `PVENVMeSpareLow`, `GamingPCNvmeWear*`, `GamingPCNvmeSpareLow`, `TrueNASDriveWear*` and `TrueNASNvmeSpareLow` alerts, so a drive that turns amber or red there is the one that pages. 80% leaves time to order a replacement and 95% is the point where an SSD is days to months from failing. Temperature is amber from 50 C and red from 70 C. A drive's wear is not visible for hard disks, the gaming PC's SATA drives and the per-drive wear behind its AMD RAID array, the PBS datastore, the UPS, or the Pi-hole 1, tailscale and k8s-main guests (they run on the pve NVMe drive; Pi-hole 2 runs on the TrueNAS NAS): the dashboard's `Gaps` panel lists them.
 
+## Proxmox VE host
+
+The `Proxmox VE host` dashboard (`deployments/base/grafana/dashboards/pve.json`, uid `pve-host`) shows `pve-next`: CPU, memory, `local-lvm` use, CPU temperature, drive write time, guests, storages and the age of each data source. It reads the Proxmox metric stream (`apps/pve`), node_exporter in the tailscale and pihole-1 containers (the host's sensors and drive, joined on `instance` with `node_uname_info{release=~".+-pve"}`) and the NVMe health series. Every alert of the `pve` VMRule (`deployments/production/alerting/pve-vmrules.yaml`) carries it as its `dashboard_url`. A push groups alerts by severity and its Dashboard button opens the first available `dashboard_url`, so a push that mixes alerts may open another dashboard. Besides the drive and trim rules ([Hardware health](#hardware-health)), the `pve-host` group has:
+
+| Alert                                    | Severity          | Fires when                                                                                                                                                                                                          |
+| ---------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PVEHostMetricsMissing`                  | warning           | no host metrics (`object="nodes"`, `host="pve-next"`) for 10 minutes                                                                                                                                                |
+| `PVEMemoryHigh`                          | warning           | memory over 97% used for 30 minutes (low available memory, not proof a guest will be killed). The host sits near 95% for days, so a lower limit would push constantly                                               |
+| `PVELocalLVMHigh`, `PVELocalLVMCritical` | warning, critical | `local-lvm`, which holds every guest disk, over 80% (warning) or 90% (critical) for 30 minutes. The warning stays active while the critical one is pending and an inhibit rule hides it once the critical one fires |
+| `PVECPUTemperatureHigh`                  | warning           | CPU Tctl over 90 C for 15 minutes                                                                                                                                                                                   |
+| `PVEDriveWriteSlow`                      | warning           | `nvme0n1` averages over 100 ms per write for 2 minutes                                                                                                                                                              |
+
+- **`PVEHostMetricsMissing` is not `PBSMetricsMissing`.** Both hosts send `memory_memtotal`, so the new rule selects `object="nodes"` and `host="pve-next"`.
+- **The critical route also opens a Jira work item.** `PVELocalLVMCritical` is critical, so besides the push it opens an incident work item like every critical alert (see [Incidents in Jira](#incidents-in-jira)).
+- **A down host cannot report itself.** Grafana, VictoriaMetrics and vmalert run on k8s-main, a guest of `pve-next`, so a dead host raises nothing here. The Healthchecks.io heartbeat covers that case.
+- **Sensor and drive rules need only one container.** They take `max` over node_exporter in the tailscale and pihole-1 containers, so either is enough. The earlier `NodeDiskWriteLatencyHigh` watches the drive from the k8s-main guest, which no longer sees it.
+- **Unit tests.** `apps/pve/tests/pve-rules.test.yaml` covers each rule firing, its edge and the series that must stay quiet (`yarn nx test pve`; needs Docker).
+
 ## Proxmox Backup Server
 
 The backup server pushes its host and datastore usage through its InfluxDB metric server (`resources/pbs`), and a systemd timer on the same host (`resources/pbs/scripts/files/pbs-health.py`, see its [README](../../../resources/pbs/README.md#backup-and-task-health)) pushes what the metric server cannot carry: backup and job results, the age of each guest's last good backup, datastore availability and a heartbeat. The `Proxmox Backup Server` dashboard in Grafana shows both. The rules are the `pbs` VMRule in `deployments/production/alerting/pbs-vmrules.yaml`. Guests are named as Proxmox does, `vm/100` or `ct/101`.
@@ -213,7 +232,7 @@ The gaming PC (`apps/gaming-pc`, see its [README](../../../apps/gaming-pc/README
 
 ## Pi-hole
 
-The two Pi-holes (`apps/pihole`, see its [README](../../../apps/pihole/README.md#observability)) are watched by three vmagent jobs, all labelled `pihole` (`pihole-1`, `pihole-2`): `pihole-dns` (a DNS query for `example.com` sent from the cluster through the blackbox exporter), `pihole-host` (node_exporter on each host) and `pihole-exporter` (the Pi-hole v6 API). The `Pi-hole` dashboard in Grafana shows them next to the FTL log. The rules are the `pihole` VMRule in `deployments/production/alerting/pihole-vmrules.yaml`.
+The two Pi-holes (`apps/pihole`, see its [README](../../../apps/pihole/README.md#observability)) are watched by three vmagent jobs, all labelled `pihole` (`pihole-1`, `pihole-2`): `pihole-dns` (a DNS query for `example.com` sent from the cluster through the blackbox exporter), `pihole-host` (node_exporter on each host: memory, disk and `up`) and `pihole-exporter` (the Pi-hole v6 API). The `Pi-hole` dashboard in Grafana shows them next to the FTL log. The rules are the `pihole` VMRule in `deployments/production/alerting/pihole-vmrules.yaml`.
 
 | Rule                    | Severity | Fires when                                                                                                 |
 | ----------------------- | -------- | ---------------------------------------------------------------------------------------------------------- |
@@ -221,12 +240,13 @@ The two Pi-holes (`apps/pihole`, see its [README](../../../apps/pihole/README.md
 | `PiholeHostDown`        | critical | a Pi-hole host's metrics have not been scraped for 3 minutes                                               |
 | `PiholeDnsSlow`         | warning  | a Pi-hole still answers, but takes more than 0.5 seconds for 10 minutes (cached answers take milliseconds) |
 | `PiholeQueryRateHigh`   | warning  | a Pi-hole averaged more than 30 queries per second over the last 10 minute slots, for 15 minutes           |
-| `PiholeHighLoad`        | warning  | the five minute load is above 1.5 per core for 10 minutes                                                  |
+| `PiholeHighLoad`        | warning  | a Pi-hole's own container averages more than 1 CPU core over 5 minutes, for 10 minutes                     |
 | `PiholeMemoryLow`       | warning  | under 10% of the host's memory is available for 10 minutes                                                 |
 
 - **"Is it answering" is the probe, not `up`.** A Pi-hole whose FTL has stopped still has a host that answers node_exporter, so `PiholeDnsNotAnswering` and `PiholeHostDown` are separate. The exporter keeps its last values when the API stops answering, so no rule reads its series to decide a Pi-hole is down.
+- **`PiholeHighLoad` reads the container's own CPU, never node_exporter's.** Inside these containers node_exporter reports the host's load, CPU time and pressure (`node_load*`, `node_cpu_*`, `node_pressure_*`), so a busy neighbour on the same hypervisor made the old load rule fire for a Pi-hole that used about 0.01 cores. The rule reads the hypervisor's view instead: Pi-hole 1 from Proxmox (`system_cpu` times `system_cpus` for `host="pihole1"`) and Pi-hole 2 from TrueNAS (the container's `cpu.user` plus `cpu.system` cgroup series, in percent, matched by a pattern on the series name because the container id is in it). Never use Proxmox's `host="pihole2"`: it is a stopped container that always reads 0. Do not wrap the TrueNAS series in a subquery: that reads about five times too low. The `pihole` label is added in the rule, because neither series has it. The same two readings feed the CPU panels on the `Pi-hole` dashboard, which also shows the time each container spends waiting for CPU. There is no load-average rule for a Pi-hole: slow answers are `PiholeDnsSlow`.
 - **`TargetDown` still covers the exporter and the blackbox exporter** (jobs `pihole-exporter` and `pihole-dns`: a down target there means the monitoring broke, not a Pi-hole). It skips `pihole-host`, which `PiholeHostDown` covers with the Pi-hole's name and a critical severity.
-- **Before the secrets exist there are no targets**, so no alert fires: the probe job drops a target with no address instead of probing `:53`.
+- **Before the secrets exist there are no targets**, so the target-based alerts do not fire (`PiholeHighLoad` reads the hypervisor's series and does not need them): the probe job drops a target with no address instead of probing `:53`.
 - **Unit tests.** `apps/pihole/tests/pihole-rules.test.yaml` runs the rules through `vmalert-tool` (`apps/pihole/scripts/test-rules.sh`, or `yarn nx test pihole`; needs Docker).
 
 ## Tailscale exit node
@@ -249,6 +269,19 @@ The Tailscale exit node (`apps/tailscale`, the `tailscale` LXC, see its [README]
 - **`TargetDown` still covers the DNS probe job** (`exitnode-dns`: a down target means the blackbox exporter on the LXC broke). It skips `exitnode-host`, which `ExitNodeDown` covers with a critical severity.
 - **Before the `tailscale` secret exists there are no targets**, so no alert fires: both jobs drop a target with no address.
 - **Unit tests.** `apps/tailscale/tests/exitnode-rules.test.yaml` runs the rules through `vmalert-tool` (`apps/tailscale/scripts/test-rules.sh`, or `yarn nx test tailscale`; needs Docker).
+
+## Infinitary nightly update
+
+The firstmate VM updates [Infinitary](../../../resources/firstmate-vm/README.md#nightly-update) every night at 11 PM Eastern time. It pushes two series to VictoriaMetrics when the run ends: `infinitary_update_success` (1 when the app runs the newest stable version, else 0) and `infinitary_update_last_run_timestamp_seconds`, both with a `host` label. The rules are the `infinitary-update` VMRule in `deployments/production/alerting/infinitary-update-vmrules.yaml`.
+
+| Rule                     | Severity | Fires when                                                                   |
+| ------------------------ | -------- | ---------------------------------------------------------------------------- |
+| `InfinitaryUpdateFailed` | warning  | the last run, at most 27 hours ago, did not end on the newest stable version |
+| `InfinitaryUpdateMissed` | warning  | the VM reported in the last 30 days, but no run for 27 hours                 |
+
+- **27 hours, not 24.** Two runs can end 26 hours and 5 minutes apart: the clocks go back, and the second run uses its full time limit of one hour.
+- **Nothing fires before the first report**, so the rules are quiet until the update is deployed. After 30 days without a report they go quiet again.
+- **Unit tests.** `resources/firstmate-vm/tests/infinitary-update-rules.test.yaml` runs the rules through `vmalert-tool` (`resources/firstmate-vm/scripts/test-rules.sh`, or `yarn nx test firstmate-vm`; needs Docker).
 
 ## Incidents in Jira
 

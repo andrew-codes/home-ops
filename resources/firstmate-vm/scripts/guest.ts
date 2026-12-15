@@ -15,8 +15,11 @@ const sshWaitMs = 120_000
 type Guest = {
   ip: string
   username: string
-  /** Variables that point Ansible at the guest over SSH as the admin user. */
-  connectionVars: Record<string, any>
+  /**
+   * Variables both plays need: how Ansible reaches the guest over SSH as the admin
+   * user, and the address the guest pushes its metrics to.
+   */
+  guestVars: Record<string, any>
   /** The operator keys as Ansible data, for runPlaybook's private vars file. */
   secretVars: Record<string, any>
 }
@@ -42,6 +45,10 @@ const withGuest = async <T>(
   const sshPublicKeys = parseSshPublicKeys(
     "firstmate-vm/public",
     await requireConfig(configurationApi, "firstmate-vm/public"),
+  )
+  const observabilityHost = assertIpv4(
+    await requireConfig(configurationApi, "k8s/ip"),
+    "k8s/ip",
   )
 
   return withSshPublicKeyIdentities(
@@ -74,13 +81,14 @@ const withGuest = async <T>(
         ip,
         username,
         secretVars: { admin_ssh_public_keys: ansibleKeyList(sshPublicKeys) },
-        connectionVars: {
+        guestVars: {
           ansible_user: username,
           ansible_connection: "ssh",
           ...identity.ansibleVars,
           ansible_port: 22,
           vm_name: vmName,
           admin_username: username,
+          observability_host: observabilityHost,
         },
       })
     },

@@ -18,7 +18,7 @@ const run = async (
     await runPlaybook(
       path.join(__dirname, "..", "src", "deployment", "verify.yml"),
       [guest.ip],
-      { ...guest.connectionVars, ...devtoolsGate(options) },
+      { ...guest.guestVars, ...devtoolsGate(options) },
       undefined,
       guest.secretVars,
     )

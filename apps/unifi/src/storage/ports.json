@@ -1,3 +1,15 @@
 {
-  "ports": []
+  "ports": [
+    {
+      "role": "nas-nic2",
+      "switchMac": "78:45:58:47:1e:3f",
+      "port": 2,
+      "expectedMacs": ["a8:a1:59:c2:bd:7f"]
+    },
+    {
+      "role": "pve-spare",
+      "switchMac": "78:45:58:47:1e:3f",
+      "port": 4
+    }
+  ]
 }

@@ -2,7 +2,7 @@ This project defines the `firstmate` development VM on `pve-next` (Ubuntu 24.04,
 
 # Never Run `provision`, `deploy` Or `verify` From An Agent Session
 
-`nx run firstmate-vm:provision` writes a snippet to `pve-next`, runs `terraform apply` against it and creates a 500 GiB (thin) VM. `deploy` installs packages as root on a machine that holds the captain's day-to-day work, and `verify` logs in to it. The captain runs all three, and `nx run firstmate-vm:plan` is the only target that reads Proxmox without changing it. Validate with `nx run firstmate-vm:lint` and `nx run firstmate-vm:test`, which make no host contact. If `nx` hangs in a worktree, run the commands those targets wrap (`yarn jest`, `python3 -m unittest discover -s tests`, `ansible-playbook --syntax-check`, `terraform fmt -check`).
+`nx run firstmate-vm:provision` writes a snippet to `pve-next`, runs `terraform apply` against it and creates a 500 GiB (thin) VM. `deploy` installs packages as root on a machine that holds the captain's day-to-day work, and `verify` logs in to it. The captain runs all three, and `nx run firstmate-vm:plan` is the only target that reads Proxmox without changing it. Validate with `nx run firstmate-vm:lint` and `nx run firstmate-vm:test`, which make no host contact. If `nx` hangs in a worktree, run the commands those targets wrap (`yarn jest`, `python3 -m unittest discover -s tests`, `bash scripts/test-rules.sh` (needs Docker), `ansible-playbook --syntax-check`, `terraform fmt -check`).
 
 # The Admin Password Stays Out Of Terraform, The Snippet And Command Lines
 
@@ -19,6 +19,10 @@ Only `scripts/deploy.ts` reads `firstmate-vm/password`. It reaches the guest thr
 # Deploy Never Restarts LightDM Or Re-Runs `infinitary start-at-boot` On A Set-Up Guest
 
 `tasks/autologin-boot.yml` writes the console auto-login drop-in for the next boot only; restarting LightDM would end the admin's session and the crew running in it. `infinitary start-at-boot` restarts a running service (the first mate and every crewmate), so it runs only when the user unit is missing or its `default.target.wants` entry is not a symlink to that same unit file (a missing, plain, hard, dangling or wrong-target entry all trigger it). `tests/test_deploy.py` pins both.
+
+# Never Start `infinitary-update.service` From Deploy Or An Agent Session
+
+It updates and restarts the running Infinitary, and the crew with it. `tasks/infinitary-update.yml` only enables its timer, and `tests/test_deploy.py` pins that. The update belongs to the app: `files/infinitary-update` asks for it and reports, so do not add a download, an install, a service stop or a root right to it. Test it in a disposable container (README, [Nightly update](README.md#nightly-update)).
 
 # devtools Is On By Default
 

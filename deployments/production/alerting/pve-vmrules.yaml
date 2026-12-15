@@ -9,6 +9,12 @@
 # gaming-pc-vmrules.yaml), so every rule here excludes that job: a worn drive in
 # the gaming PC must not be reported as the Proxmox host's.
 #
+# The host rules at the end (group pve-host) read the Proxmox metric stream of the
+# host (object="nodes"/"storages") and the node_exporter of the tailscale and pihole-1
+# containers. Those see the host's own sensors and drive, so a rule on them joins on
+# instance with node_uname_info{release=~".+-pve"} (the host kernel) and takes max:
+# either container is enough, and pihole-2 (on the NAS) stays out.
+#
 # The pushes arrive in bursts with gaps (the timer runs every 5 minutes, and a
 # push can be missed), so every current value goes through last_over_time and
 # presence through absent_over_time: a missed run neither fires nor mutes an alert.
@@ -30,7 +36,7 @@ spec:
           annotations:
             summary: "Proxmox host NVMe drive health is not being reported"
             description: "The NVMe health timer on the Proxmox host has not pushed for 25 minutes, so a failing drive would go unnoticed. On the host run `systemctl status nvme-health.timer nvme-health.service` and `journalctl -u nvme-health`, and run `OP_VAULT=home-ops yarn nx run pve:deploy-observability` to put it back."
-            dashboard_url: https://grafana.smith-simms.family/dashboards?query=Proxmox
+            dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
         - alert: PVENVMeHealthSourceFailing
           expr: last_over_time(nvme_health_collect_ok{job!="gaming-pc"}[15m]) == 0
           for: 10m
@@ -39,7 +45,7 @@ spec:
           annotations:
             summary: "Proxmox host cannot read the SMART log of {{ $labels.device }}"
             description: "`nvme smart-log` failed for {{ $labels.device }} on {{ $labels.host }} for 10 minutes. The drive may have stopped answering (check `dmesg | grep -i nvme` and `nvme smart-log /dev/{{ $labels.device }}` on the host), or nvme-cli changed its output."
-            dashboard_url: https://grafana.smith-simms.family/dashboards?query=Proxmox
+            dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
     - name: pve-nvme-health
       rules:
         # The drive itself reports a problem: bit 0 spare below threshold, 1
@@ -54,7 +60,7 @@ spec:
           annotations:
             summary: "NVMe drive {{ $labels.device }} on the Proxmox host reports a critical warning"
             description: "{{ $labels.model }} ({{ $labels.device }}, serial {{ $labels.serial }}) on {{ $labels.host }} has critical_warning={{ $value }} (bit field: 1 spare capacity below threshold, 2 temperature, 4 reliability degraded, 8 read only, 16 volatile memory backup failed). Every guest on the host runs on this drive: run `nvme smart-log /dev/{{ $labels.device }}` and back up now."
-            dashboard_url: https://grafana.smith-simms.family/dashboards?query=Proxmox
+            dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
         # Media and data integrity errors only ever grow. A rise over the last
         # day means the drive hit a new one. The oldest sample of the window is
         # the baseline: increase and delta count a series that is new to the
@@ -68,7 +74,7 @@ spec:
           annotations:
             summary: "NVMe drive {{ $labels.device }} on the Proxmox host logged new media errors"
             description: "{{ $labels.model }} ({{ $labels.device }}, serial {{ $labels.serial }}) on {{ $labels.host }} logged {{ $value | humanize }} new media and data integrity errors in the last day. The drive is returning bad data or failing. Run `nvme smart-log /dev/{{ $labels.device }}` and `journalctl -k | grep -i nvme` on the host, and plan to replace it."
-            dashboard_url: https://grafana.smith-simms.family/dashboards?query=Proxmox
+            dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
         # Warning from 80% up to 95% and critical above, so one drive does not push twice.
         - alert: PVENVMeWearHigh
           expr: last_over_time(nvme_smart_percentage_used{job!="gaming-pc"}[15m]) > 80 <= 95
@@ -78,7 +84,7 @@ spec:
           annotations:
             summary: "NVMe drive {{ $labels.device }} on the Proxmox host is {{ $value | humanize }}% worn"
             description: "{{ $labels.model }} ({{ $labels.device }}) on {{ $labels.host }} has used {{ $value | humanize }}% of its rated endurance. Plan its replacement."
-            dashboard_url: https://grafana.smith-simms.family/dashboards?query=Proxmox
+            dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
         - alert: PVENVMeWearCritical
           expr: last_over_time(nvme_smart_percentage_used{job!="gaming-pc"}[15m]) > 95
           for: 15m
@@ -87,7 +93,7 @@ spec:
           annotations:
             summary: "NVMe drive {{ $labels.device }} on the Proxmox host is almost worn out ({{ $value | humanize }}%)"
             description: "{{ $labels.model }} ({{ $labels.device }}) on {{ $labels.host }} has used {{ $value | humanize }}% of its rated endurance and can fail at any time. Replace it now."
-            dashboard_url: https://grafana.smith-simms.family/dashboards?query=Proxmox
+            dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
         # The drive sets critical_warning bit 0 below the threshold too; this
         # fires earlier, while 10 points of spare capacity are left.
         - alert: PVENVMeSpareLow
@@ -100,7 +106,7 @@ spec:
           annotations:
             summary: "NVMe drive {{ $labels.device }} on the Proxmox host is running out of spare capacity"
             description: "{{ $labels.model }} ({{ $labels.device }}) on {{ $labels.host }} has {{ $value | humanize }}% spare capacity left, within 10 points of the drive's own threshold. The drive is replacing worn out cells. Plan its replacement."
-            dashboard_url: https://grafana.smith-simms.family/dashboards?query=Proxmox
+            dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
     - name: pve-trim
       rules:
         # pve-trim.timer (apps/pve, src/deploy/files/pve-trim.sh) trims the running
@@ -120,4 +126,77 @@ spec:
           annotations:
             summary: "Proxmox host {{ $labels.host }} has not trimmed its containers for 10 days"
             description: "The weekly container trim on {{ $labels.host }} has not finished cleanly for 10 days. Without a trim the NVMe drive is never told which blocks are free and starts stalling writes. On the host run `systemctl status pve-trim.timer pve-trim.service` and `journalctl -u pve-trim`, and run `OP_VAULT=home-ops yarn nx run pve:deploy-observability` to put it back."
-            dashboard_url: https://grafana.smith-simms.family/dashboards?query=Proxmox
+            dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+    - name: pve-host
+      rules:
+        # The Proxmox metric stream sends every 10 seconds. If Grafana and this
+        # alert are down too (k8s-main runs on the host), the Healthchecks.io
+        # heartbeat is what notices.
+        - alert: PVEHostMetricsMissing
+          expr: absent_over_time(memory_memtotal{object="nodes",host="pve-next"}[5m])
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Proxmox host pve-next stopped reporting metrics"
+            description: "No host metrics have arrived from the Proxmox metric stream for 10 minutes. The host may be down or unreachable, or the InfluxDB metric server entry in the Proxmox datacenter settings may be gone. The host, guest and storage panels of the dashboard are blank until it reports again."
+            dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+        # The host sat near 95% from a Friday to a Monday with nothing wrong, so
+        # the limit is 97% (under 4 GiB left of 123.5 GiB) for 30 minutes.
+        - alert: PVEMemoryHigh
+          expr: 100 * (1 - last_over_time(memory_memavailable{object="nodes",host="pve-next"}[5m]) / last_over_time(memory_memtotal{object="nodes",host="pve-next"}[5m])) > 97
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Proxmox host pve-next memory is {{ $value | humanize }}% used"
+            description: "Less than 3% of the host's memory has been available for 30 minutes. Find the cause before stopping or resizing a guest: see which guest grew in the Guests row of the dashboard, and check swap and the kernel log on the host for memory pressure."
+            dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+        # local-lvm holds every guest disk. A thin pool that fills freezes its
+        # guests, so it warns at 80% and turns critical at 90%. The warning has no
+        # upper bound: a jump from 85% to 92% must not clear it while the critical
+        # alert is still pending its 30 minutes. Alertmanager hides the warning
+        # once the critical one fires (inhibit rule in vmalertmanager.yaml).
+        - alert: PVELocalLVMHigh
+          expr: 100 * last_over_time(system_used{object="storages",host="local-lvm",nodename="pve-next"}[5m]) / last_over_time(system_total{object="storages",host="local-lvm",nodename="pve-next"}[5m]) > 80
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Proxmox storage local-lvm on {{ $labels.nodename }} is {{ $value | humanize }}% full"
+            description: "The local-lvm thin pool, which holds every guest disk, has been above 80% for 30 minutes. Delete old snapshots and unused disks, or move a guest to other storage, before it reaches 100% and freezes its guests."
+            dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+        - alert: PVELocalLVMCritical
+          expr: 100 * last_over_time(system_used{object="storages",host="local-lvm",nodename="pve-next"}[5m]) / last_over_time(system_total{object="storages",host="local-lvm",nodename="pve-next"}[5m]) > 90
+          for: 30m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Proxmox storage local-lvm on {{ $labels.nodename }} is almost full ({{ $value | humanize }}%)"
+            description: "The local-lvm thin pool, which holds every guest disk, has been above 90% for 30 minutes. At 100% its guests freeze. Delete old snapshots and unused disks, or move a guest to other storage, now."
+            dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+        # Tctl is temp1 of the k10temp chip. The chip id is the CPU's PCI path
+        # and changes only with the board. The 4 day peak before this alert was 92.5 C, for
+        # less than 15 minutes.
+        - alert: PVECPUTemperatureHigh
+          expr: max(node_hwmon_temp_celsius{chip="pci0000:00_0000:00:18_3",sensor="temp1"} and on(instance) node_uname_info{release=~".+-pve"}) > 90
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Proxmox host CPU is at {{ $value | humanize }} C"
+            description: "The CPU control temperature (Tctl) has been above 90 C for 15 minutes. Check the CPU cooler and the case airflow, and the CPU use in the Host row of the dashboard."
+            dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+        # Average time per write over 5 minutes. A healthy drive answers in about 1 ms and
+        # the 4 day peak was 2.3 ms. A drive that stalls writes (a missed trim, a
+        # failing controller) shows here before guests complain. A rate over an
+        # idle drive is NaN, which never fires.
+        - alert: PVEDriveWriteSlow
+          expr: 1000 * max(rate(node_disk_write_time_seconds_total{device="nvme0n1"}[5m]) / rate(node_disk_writes_completed_total{device="nvme0n1"}[5m]) and on(instance) node_uname_info{release=~".+-pve"}) > 100
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Proxmox host drive nvme0n1 takes {{ $value | humanize }} ms per write"
+            description: "Writes to nvme0n1 average more than 100 ms for 2 minutes, where a healthy drive answers in about 1 ms. Every guest runs on this drive. Check `nvme smart-log /dev/nvme0` and run `systemctl start pve-trim.service` on the host; see the Drive and sensors row of the dashboard."
+            dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host

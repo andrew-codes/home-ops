@@ -71,7 +71,7 @@ const verifyStorage = (
     )
     checks.push({
       name: `${label}: the port exists on an adopted switch`,
-      ok: config !== undefined && port !== undefined,
+      ok: config?.adopted === true && port !== undefined,
     })
     if (!config || !port) {
       continue
@@ -104,10 +104,16 @@ const verifyStorage = (
     }
   }
 
+  // A port without expectedMacs has no list of its own hosts, so every host
+  // on the Storage network would count as a stranger, including the cluster
+  // node's own storage address. The network-wide check runs only when every
+  // listed port names its hosts.
+  const everyPortListsHosts =
+    targets.length > 0 && targets.every((target) => target.expectedMacs)
   const expected = new Set(
     targets.flatMap((target) => target.expectedMacs ?? []),
   )
-  if (expected.size > 0) {
+  if (everyPortListsHosts) {
     const onNetwork = observed.clients.filter(
       (client) => client.network === STORAGE.networkName,
     )

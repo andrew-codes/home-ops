@@ -6,9 +6,9 @@
 #                    blocked share, query types, upstreams, cache, top clients,
 #                    whether blocking is on.
 #   pihole-host      node_exporter on each Pi-hole's own host (apps/pihole,
-#                    src/observability): load, memory, disk, network. This is the
-#                    "was it overwhelmed" signal, and its `up` says the host is
-#                    reachable.
+#                    src/observability): memory, disk, network. Its CPU, load and
+#                    pressure series show the hypervisor, not the Pi-hole, so
+#                    they are not used; its `up` says the host is reachable.
 #   pihole-dns       a real DNS question to each Pi-hole from the cluster, through
 #                    the blackbox exporter: `probe_success` and
 #                    `probe_duration_seconds`. This is the "is it answering" signal.

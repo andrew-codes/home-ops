@@ -1,7 +1,7 @@
 # Scrapes the Tailscale exit node (apps/tailscale, the `tailscale` LXC), the path
 # the phone's traffic and DNS take. Two jobs, both read from the LXC's own address:
 #
-#   exitnode-host  node_exporter on the LXC (:9100): load, memory, disk, network,
+#   exitnode-host  node_exporter on the LXC (:9100): memory, disk, network (its load, CPU and pressure show the hypervisor, not the LXC),
 #                  plus the tunnel series the textfile timer writes
 #                  (apps/tailscale/src/observability): tailscaled's client metrics
 #                  (`tailscaled_*`: bytes and packets by path direct or derp, dropped

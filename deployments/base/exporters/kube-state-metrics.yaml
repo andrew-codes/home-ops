@@ -1,8 +1,8 @@
 ---
-# Kubernetes object state (pods, deployments, nodes, volumes, Velero Backups) as
-# metrics. The dashboards and the crash loop alerts read it. vmagent scrapes it
-# through the kube-state-metrics Service (job "kube-state-metrics", see
-# deployments/base/metrics/helm-release.yaml).
+# Kubernetes object state (pods, deployments, nodes, volumes, Velero Backups and
+# BackupRepositories) as metrics. The dashboards and the crash loop alerts read
+# it. vmagent scrapes it through the kube-state-metrics Service (job
+# "kube-state-metrics", see deployments/base/metrics/helm-release.yaml).
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -27,7 +27,7 @@ spec:
     rbac:
       extraRules:
         - apiGroups: ["velero.io"]
-          resources: ["backups"]
+          resources: ["backups", "backuprepositories"]
           verbs: ["list", "watch"]
     # Exports kube_job_labels, which names the repository of each Velero
     # maintenance Job for the Velero backups dashboard. The Job name cannot: it
@@ -103,3 +103,30 @@ spec:
                     gauge:
                       path: [status, backupItemOperationsFailed]
                       nilIsZero: true
+            # The last three maintenance runs of each repository, which Velero
+            # keeps in the BackupRepository's status, for the Velero backups
+            # dashboard. A run that failed before its Job existed is only here
+            # and in Velero's own failure counter, and that counter starts again
+            # at each Velero restart.
+            - groupVersionKind:
+                group: velero.io
+                version: v1
+                kind: BackupRepository
+              metricNamePrefix: kube_velero_backuprepository
+              labelsFromPath:
+                namespace: [metadata, namespace]
+                repository_name: [metadata, name]
+              metrics:
+                # A new repository has no runs yet; that is not an error worth
+                # a log line.
+                - name: maintenance_start_timestamp_seconds
+                  help: When Velero started a recent maintenance run of the repository.
+                  errorLogV: 4
+                  each:
+                    type: Gauge
+                    gauge:
+                      path: [status, recentMaintenance]
+                      valueFrom: [startTimestamp]
+                      labelsFromPath:
+                        result: [result]
+                        start_time: [startTimestamp]

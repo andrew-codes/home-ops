@@ -57,7 +57,11 @@
       "executor": "nx:run-commands",
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
-        "commands": ["python3 -m unittest discover -s tests", "jest"],
+        "commands": [
+          "python3 -m unittest discover -s tests",
+          "jest",
+          "bash scripts/test-rules.sh"
+        ],
         "parallel": false,
         "cwd": "{projectRoot}"
       }

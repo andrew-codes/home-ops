@@ -67,7 +67,7 @@ const run = async (
       path.join(__dirname, "..", "src", "deployment", "deploy.yml"),
       [guest.ip],
       {
-        ...guest.connectionVars,
+        ...guest.guestVars,
         ...devtoolsGate(options),
         truenas_ip: truenasIp,
       },

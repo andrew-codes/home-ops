@@ -13,15 +13,10 @@ import { STORAGE } from "./settings"
 const describeController = (
   info: SysInfo,
   observed: Observed,
-  options: { fingerprint?: string | undefined; switchMac?: string | undefined },
+  options: { switchMac?: string | undefined },
 ): string[] => {
   const lines: string[] = []
   lines.push(`Network application ${info.version} (build ${info.build ?? "?"})`)
-  if (options.fingerprint) {
-    lines.push(
-      `Certificate SHA-256 fingerprint: ${options.fingerprint} (set UNIFI_TLS_FINGERPRINT to this to pin it)`,
-    )
-  }
 
   lines.push("", "Networks:")
   for (const network of observed.networks) {

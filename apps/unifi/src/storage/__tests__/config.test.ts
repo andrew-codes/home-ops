@@ -1,17 +1,22 @@
-import ports from "../ports.json"
 import { loadPortTargets, parsePortTargets } from "../config"
 
 const nas = { role: "nas-nic2", switchMac: "AC:8B:A9:00:00:01", port: 6 }
 const pve = { role: "pve-spare", switchMac: "ac:8b:a9:00:00:01", port: 7 }
 
 describe("the committed ports.json", () => {
-  test("lists no port until the captain has chosen them", () => {
-    expect(ports).toEqual({ ports: [] })
-    expect(loadPortTargets()).toEqual([])
+  test("names exactly one port for each end of the storage link", () => {
+    const roles = loadPortTargets()
+      .map((target) => target.role)
+      .sort()
+    expect(roles).toEqual(["nas-nic2", "pve-spare"])
   })
 })
 
 describe("parsePortTargets", () => {
+  test("an empty list names no port, so the storage phase is skipped", () => {
+    expect(parsePortTargets({ ports: [] })).toEqual([])
+  })
+
   test("accepts both ends and lower-cases the MACs", () => {
     expect(parsePortTargets({ ports: [nas, pve] })).toEqual([
       { role: "nas-nic2", switchMac: "ac:8b:a9:00:00:01", port: 6 },

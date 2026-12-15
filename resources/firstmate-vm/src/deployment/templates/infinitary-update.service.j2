@@ -1,0 +1,25 @@
+# Managed by the firstmate-vm deploy (src/deployment/tasks/infinitary-update.yml). Do not edit by hand.
+[Unit]
+Description=Update Infinitary to the newest stable release
+Documentation=https://smithsimms.atlassian.net/wiki/spaces/HA/overview
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User={{ admin_username }}
+ExecStart={{ infinitary_update_script }} run --service {{ infinitary_service }}
+# Runs however ExecStart ended, so a crash or the time limit is reported too.
+ExecStopPost={{ infinitary_update_script }} finish --service {{ infinitary_service }} --push http://{{ observability_host }}:{{ observability_port }}/api/v1/import/prometheus --host {{ tailscale_hostname }}
+TimeoutStartSec=1h
+# Covers ExecStopPost, which tries the push again for two minutes.
+TimeoutStopSec=5min
+# /run/infinitary-update exists exactly while this runs, which is how needrestart knows
+# ({{ infinitary_update_needrestart_file }}).
+RuntimeDirectory=infinitary-update
+# It only asks the app and reads the answer, so it gets no root (no sudo) and writes nothing.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes

@@ -32,7 +32,7 @@ before it changes anything if the VM does not fit.
 | `provision`                       | Prepares the host, then Terraform plan and apply, then waits for the guest agent and SSH.                                | Yes               |
 | `deploy`                          | Ansible over SSH as the admin user. Applies devtools too; pass `--devtools=false` to skip it for one run.                | Yes               |
 | `verify`                          | Checks over SSH. Exits non-zero when any check fails. Its only write is one probe file, created and removed in the share's `.git`. | Probe file only  |
-| `clean/provision`, `lint`, `test` | Drop the local Terraform state, check syntax and formatting, run the jest and Python tests. None of them touches a host. | Local only        |
+| `clean/provision`, `lint`, `test` | Drop the local Terraform state, check syntax and formatting, run the jest, Python and alert rule tests (the last need Docker). None of them touches a host. | Local only        |
 
 ## How it is built
 
@@ -45,7 +45,7 @@ defines the VM, Ansible sets up the guest.
 | 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml) | Checks the guest id, the Ubuntu template, the memory budget and the thin pool, enables snippets, writes the cloud-init user-data snippet. Reads every other guest and changes none.                                                                                                                                                                           |
 | 2    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Defines the one VM: q35, OVMF, `host` CPU, balloon, virtio disk and NIC, guest agent, cloud-init, `prevent_destroy`.                                                                                                                                                                                                                                          |
 | 3    | Ansible   | [`provision.yml`](src/provision/provision.yml)     | Waits for the guest agent to answer and for port 22.                                                                                                                                                                                                                                                                                                          |
-| 4    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, the [Home Assistant config share](#home-assistant-config-share), XFCE, LightDM, xrdp on loopback, [console and RDP together](#using-rdp-and-the-console-together), the [keyring and keyboard](#keyring-and-keyboard-over-rdp) fixes, Infinitary, the [boot login and Infinitary at boot](#after-a-restart), then the [devtools](#devtools) step. |
+| 4    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, the [Home Assistant config share](#home-assistant-config-share), XFCE, LightDM, xrdp on loopback, [console and RDP together](#using-rdp-and-the-console-together), the [keyring and keyboard](#keyring-and-keyboard-over-rdp) fixes, Infinitary, the [boot login and Infinitary at boot](#after-a-restart), its [nightly update](#nightly-update), then the [devtools](#devtools) step. |
 | 5    | Ansible   | [`verify.yml`](src/deployment/verify.yml)          | PASS or FAIL for each item. It fails the run when any item fails.                                                                                                                                                                                                                                                                                             |
 
 ## The VM
@@ -289,7 +289,7 @@ set `LogLevel=DEBUG` in `[Logging]` of `sesman.ini` and read the `session_get_by
 ### Keyring and keyboard over RDP
 
 **The login keyring.** LightDM's PAM file (`/etc/pam.d/lightdm`) has `pam_gnome_keyring.so` in its `auth`
-and `session` stacks, so a console login unlocks the keyring with the typed password. Ubuntu 24.04's
+and `session` stacks, so a console login unlocks the Login keyring with the typed password. Ubuntu 24.04's
 `/etc/pam.d/xrdp-sesman` has neither (it only includes `common-*`), so over RDP the keyring prompt never
 unlocked. `deploy` adds the same two lines LightDM has, after `@include common-auth` and
 `@include common-session`:
@@ -299,7 +299,7 @@ unlocked. `deploy` adds the same two lines LightDM has, after `@include common-a
 -session optional  pam_gnome_keyring.so auto_start
 ```
 
-The password typed at the xrdp login screen is then handed to the keyring, as at the console. A keyring
+The password typed at the xrdp login screen is then handed to the Login keyring, as at the console. That opens the Login keyring only: the **Default keyring**, where Infinitary and the helper keep their items, is a separate keyring with its own password (see [After a restart](#after-a-restart)). A keyring
 created under an **older password** stays locked until its password matches the account's: open Seahorse
 (**Passwords and Keys**, installed by `deploy`), right-click **Login** and choose **Change Password**,
 give the old password and then the current account password. The keyring is a per-user daemon, so the
@@ -358,19 +358,25 @@ for pid in $(pgrep -u "$USER" xfce4-session); do    # the xfce4-session that bel
 done
 ```
 
-Run the application with those two values (`DISPLAY=:N XAUTHORITY=... <app>`).
+Run the application with those two values (`DISPLAY=:N XAUTHORITY=... <app>`). A crew shell does not have them: it inherits Infinitary's own hidden display (`DISPLAY=:1`, with `XAUTHORITY` in `~/.config/infinitary/display.auth`), where nobody sees a window, so a native test must set both values from the console session. On Dec 15, 2026 on the real VM, a window run with the console's values appeared on seat0, and one run with the inherited values did not.
 
 **The keyring stays password-protected.** The automatic login has no password to hand to PAM, so it does
-not unlock the "Default keyring" at boot, and the keyring keeps its password. Until it is unlocked,
+not unlock the **Default keyring** at boot, and the keyring keeps its password. Until it is unlocked,
 programs that want a secret from the Secret Service, `gcx` among them, wait on an unlock prompt on the
 desktop. `kubectl` fails fast instead, through its helper (see [Cluster access and Grafana](#cluster-access-and-grafana)).
 Infinitary and the crew otherwise keep working: the GitHub sign-in and the Claude login are files, not keyring items.
 
-To unlock it, open **Settings > Secrets** in Infinitary on the paired Mac and use **Unlock** for the GNOME
-Keyring (Infinitary 0.8.18 offers it). Unlocking the keyring is separate from approving a Secrets request.
-Fallback: connect over RDP (that session holds the shared bus, see the table above), open Seahorse
-(**Passwords and Keys**), right-click the keyring and choose **Unlock**. Clearing the keyring password so it
-opens at boot is not done here.
+To unlock it, connect over RDP from the Mac (that session holds the shared bus, see the table above), open
+**Passwords and Keys** (Seahorse), right-click **Default keyring**, choose **Unlock** and type its password.
+Infinitary 0.8.18 shows no Unlock button for the keyring after a restart, so do not look for one in
+**Settings > Secrets**. If Secrets then says **Recovery needed**, close Infinitary's window with ⌘W and click
+Infinitary in the Dock to open it again. Do not quit the app: quitting stops the crew working on that Mac.
+If it still says **Recovery needed**, leave **Start over** and **Restore** alone. Start over erases the stored
+secrets; Restore replaces them from a backup and resets saved permissions and approved devices.
+Clearing the keyring password so it opens at boot is not done here.
+
+Only a restart of the VM or the end of the desktop session locks the keyring. A restart of Infinitary
+itself, as the [nightly update](#nightly-update) does, leaves it unlocked.
 
 ## Infinitary
 
@@ -378,10 +384,57 @@ The stable Ubuntu package from `infinitary-labs/infinitary-apps` is installed fr
 pinned to a version and a SHA-256 in [`vars/main.yml`](src/deployment/vars/main.yml) (the digest the
 release publishes). The package brings `git`, `xvfb`, `polkit`, `python3` and `libfuse2t64`, and the
 play adds `gnome-keyring` as the Secret Service. `deploy` installs it only when it is absent or older than
-the pinned version, so it never downgrades an app that updated itself. To move the pin, change both
-values together.
+the pinned version, so it never downgrades an app that updated itself. The [nightly update](#nightly-update)
+moves the installed version on, so the pin only has to be a version that can update itself: 0.8.19 or
+newer. To move the pin, change both values together.
+
+If `deploy` replaces the package of a running Infinitary, the app starts again by itself within about a
+minute. That restart cuts the steps that are running. The app's own update first waits up to 2 minutes for
+them. Both stop the crew's background jobs, and the crew carries on afterwards.
 
 Sign in to Infinitary and your AI accounts by hand after the first deploy.
+
+### Nightly update
+
+Every day at 11 PM Eastern time, daylight saving included, `infinitary-update.timer` starts
+`infinitary-update.service`. Its script ([`infinitary-update`](src/deployment/files/infinitary-update)) asks
+the running app to update itself, and the app does the rest:
+
+1. The script starts Infinitary if it is stopped, then asks it to check for an update. If there is no newer
+   version, the run ends and nothing else happens.
+2. The script asks for the app's own update. The app starts no new steps and waits at most 2 minutes for the
+   running ones. Then it cuts each step that still runs.
+3. The app runs its package's own updater as root. That updater downloads the stable release, compares it
+   with the published SHA-256, refuses a version that is not newer and installs it.
+4. The app starts again and the crew carries on, also from a step that was cut. The restart stops the crew's
+   background jobs. The VM, the desktop session and the keyring are not touched.
+5. The script pushes the result to VictoriaMetrics.
+
+A failed check or install is tried three times, five minutes apart, and a run ends after one hour at most.
+Whatever happens, the last step starts Infinitary if it is stopped. The run takes plain stable versions only:
+if the app offers an alpha, the run fails and installs nothing.
+
+- **Root rights.** The job has none. It runs as the admin user with `NoNewPrivileges`, so it cannot use
+  `sudo`. The one root command is the app's call to
+  `/opt/infinitary/resources/updater/infinitary-update stable <version>`. Root owns that file. The app runs it
+  with `sudo -n`, which works here because the admin user has passwordless sudo.
+- **It needs Infinitary's command.** The script uses `infinitary-axi api`, which acts as you in the app. The
+  switch is under **Settings > Integrations**. If it is off, the run fails and `verify` fails too.
+- **Other services stay up.** Ubuntu's `needrestart` restarts services that use replaced files after each
+  package install, xrdp among them. `/etc/needrestart/conf.d/infinitary-update.conf` makes it only list them
+  while the job runs. Package installs at other times are not changed.
+- **Failures are visible.** `InfinitaryUpdateFailed` fires when a run does not end on the newest stable
+  version, and `InfinitaryUpdateMissed` when no run reported for 27 hours. Both send a push, see
+  [Infinitary nightly update](../../deployments/base/alerting/README.md#infinitary-nightly-update).
+- **`deploy` only enables the timer.** It never starts the service, because the service updates and restarts
+  the app.
+
+```sh
+systemctl list-timers infinitary-update.timer       # the next and the last run
+journalctl -u infinitary-update --since yesterday   # what the last run did
+sudo systemctl start infinitary-update              # update now, as the timer does
+sudo systemctl disable --now infinitary-update.timer   # stop the nightly updates until the next deploy
+```
 
 ## devtools
 
@@ -432,8 +485,8 @@ missing item fails with `no cluster token is stored`. Only the JSON goes to stdo
 reaches stderr, a log or a file.
 
 **After a restart the keyring is locked.** It is password-protected, so `kubectl` and `gcx` fail until you
-unlock it: Infinitary **Settings > Secrets**, or Seahorse (**Passwords and Keys**) over RDP. Nothing else
-needs doing.
+unlock its Default keyring in Seahorse (**Passwords and Keys**) over RDP, as in [After a restart](#after-a-restart).
+Nothing else needs doing.
 
 **Walk-through (once, from the Mac).** Run it in a terminal where `kubectl` uses your admin context, with
 the VM's keyring unlocked and `deploy` already run (it installs `secret-tool` and the helper). The token
@@ -536,11 +589,15 @@ and `terraform validate`. These need the real host or guest and have not run:
 - **Console and RDP together.** The bug and the fix are reproduced and checked in an Ubuntu 24.04 container
   (a second `xfce4-session` exits 0 in under a second on a shared bus; with the hook installed both run, each
   owning `org.xfce.SessionManager` on its own bus), not on this VM, LightDM or xrdp. That the console login
-  through LightDM and xrdp's `startwm.sh` both source the hook is read from Debian's `/etc/X11/Xsession`,
-  not observed.
+  through LightDM sources the hook is observed: the Dec 15 boot's X session log has the hook's message. That
+  xrdp's `startwm.sh` sources it is read from Debian's `/etc/X11/Xsession`, not observed.
 - **The keyring unlocking over RDP.** The PAM lines are the ones LightDM has, and xrdp's session setup
-  passes the typed password on to PAM, but an RDP login unlocking the keyring has not been tried. Whether
-  Infinitary's Secrets confirmation needs the Secret Service, and so the first session, is not known.
+  passes the typed password on to PAM, but an RDP login unlocking the Login keyring has not been tried.
+  Whether Infinitary's Secrets confirmation needs the Secret Service, and so the first session, is not known.
+- **The Default keyring steps on the guest.** Unlocking the Default keyring in Passwords and Keys over RDP, and
+  reopening Infinitary's window after it, have not been run on the VM. The helper's locked-keyring message is
+  checked in a container with a throwaway keyring: that shows the message and the fast failure, not that the
+  Default keyring is the locked one on the guest.
 - **The keyboard.** What a Mac Windows App reports (type, subtype, layout id) and why `!`, `|` and `~` came out
   wrong are not known: no RDP client was run. The overrides follow xrdp 0.9.24's source, and Unicode mode's
   behaviour follows xrdp's `xrdp_wm_key_unicode` and Microsoft's description of **Keyboard Mode**. Treat the
@@ -552,12 +609,19 @@ and `terraform validate`. These need the real host or guest and have not run:
   auth whoami` runs the README's own kubeconfig against a stand-in API server that accepts only the stored
   token (`tests/test_keyring_credential.py`). It has not run on the guest, against Infinitary's keyring, or
   against the real cluster, and `gcx login` over SSH is unseen until the walk-through is run.
-- **Restart.** The VM has never been restarted with the autologin drop-in, linger and the service in
-  place. Not seen: LightDM logging the user in at boot and again after a logout; `infinitary
+- **Restart.** On Dec 15, 2026 the VM was restarted with the autologin drop-in, linger and the service in
+  place. Seen on that boot: LightDM logged the admin user in at boot (a seat0 session with
+  `Service=lightdm-autologin` and `Display=:0`), LightDM's X server kept `:0` and Infinitary's Xvfb was on `:1`,
+  and the automatic login took its own private session bus (its X session log and the xfce4-session environment
+  give the same bus address). Not seen: LightDM logging the user in again after a logout; `infinitary
   start-at-boot` over SSH finding the user manager (it needs `XDG_RUNTIME_DIR`, which the SSH login's PAM
-  sets); Infinitary's Xvfb taking `:0` before LightDM's X server does once linger starts it at boot. The
-  hook's automatic-login case was checked in an Ubuntu 24.04 container against a stand-in `loginctl`
-  (and in tests with an inherited shared address), not against a real LightDM session or pam_systemd.
+  sets). The hook's automatic-login case ran on the Dec 15 boot's real LightDM session. Not observed: its xrdp
+  case was checked in an Ubuntu 24.04 container against a stand-in `loginctl`, not against a real xrdp login. The
+  inherited shared address case was checked in tests only, not against an address pam_systemd set.
+- **The nightly update on the VM.** It ran in Ubuntu 24.04 containers with the real packages, a scripted AI
+  model and a throwaway keyring: the update, a night with nothing newer, a held package lock, a changed
+  package, a killed job, an app that was stopped, and the timer at a near time. Not seen: a run on the VM
+  itself, its own keyring across a run, and xrdp staying up (a stand-in service did).
 - `deploy.yml` end to end on a real guest. Its tasks were checked by syntax and by reading; `verify.yml`
   and `pve-prepare.yml` were run against stand-ins.
 - Idle memory and CPU of the guest, and the stop and start timing of the k8s-main resize.
