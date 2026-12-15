@@ -45,7 +45,8 @@ const requireValue = async (
  *   nx run unifi:runner-verify   read-only PASS/FAIL, and asks the Mac what it can reach
  *
  * RUNNER_CAPTAIN_IPS: the captain's computers (SSH in). RUNNER_MAC_SSH:
- * user@address of the Mac, for verify. UNIFI_PORT and UNIFI_TLS_FINGERPRINT as for storage.
+ * user@address of the Mac (its address on the runner network), for verify.
+ * RUNNER_PROBE_EXTRA: more host:port pairs that must stay silent. UNIFI_PORT and UNIFI_TLS_FINGERPRINT as for storage.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -59,11 +60,19 @@ const run = async (
   const host = await requireValue(configurationApi, "unifi/ip")
   const username = await requireValue(configurationApi, "unifi/username")
   const password = await requireValue(configurationApi, "unifi/password")
-  const sources = parseSshSources({
-    clusterIp: await requireValue(configurationApi, "k8s/ip"),
-    firstmateIp: await requireValue(configurationApi, "firstmate-vm/ip"),
-    captainIps: process.env.RUNNER_CAPTAIN_IPS,
-  })
+  // The probe and the rollback only read or remove, so they need none of the
+  // addresses the SSH policies are built from.
+  const needsSources =
+    mode === "plan" ||
+    mode === "verify" ||
+    (mode === "apply" && process.env.UNIFI_RUNNER !== "remove")
+  const sources = needsSources
+    ? parseSshSources({
+        clusterIp: await requireValue(configurationApi, "k8s/ip"),
+        firstmateIp: await requireValue(configurationApi, "firstmate-vm/ip"),
+        captainIps: process.env.RUNNER_CAPTAIN_IPS,
+      })
+    : []
 
   const privateTargets =
     mode === "verify"
@@ -78,6 +87,11 @@ const run = async (
             label: "the Kubernetes API",
             host: await requireValue(configurationApi, "k8s/ip"),
             port: 6443,
+          },
+          {
+            label: "Home Assistant",
+            host: await requireValue(configurationApi, "k8s/ip"),
+            port: 8123,
           },
           {
             label: "the Proxmox API",
@@ -117,6 +131,7 @@ const run = async (
         remote: process.env.RUNNER_MAC_SSH
           ? sshRemote(process.env.RUNNER_MAC_SSH)
           : undefined,
+        sshHost: process.env.RUNNER_MAC_SSH?.split("@")[1],
         reach: reachTargets({ private: privateTargets }),
         fingerprint: () => fingerprint,
       }),

@@ -61,6 +61,9 @@ const ALLOWED_DOMAINS = [
   "swift.org",
 ]
 
+/** A write on any other version is refused until someone has probed it and added it here. */
+const KNOWN_MAJOR_VERSIONS = ["11."]
+
 /** The captain sets this after plugging the Mac into its port. */
 const CABLE_ENV = "RUNNER_MAC_CABLED"
 const CABLE_CONFIRMED = "confirmed"
@@ -71,6 +74,7 @@ export {
   ALLOWED_DOMAINS,
   CABLE_CONFIRMED,
   CABLE_ENV,
+  KNOWN_MAJOR_VERSIONS,
   MAC_ANSWER,
   PRIVATE_RANGES,
   RUNNER,

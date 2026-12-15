@@ -14,6 +14,8 @@ import { run } from "../run"
 
 const LEGACY = "/proxy/network/api/s/default"
 const V2 = "/proxy/network/v2/api/site/default"
+const PREFIX = "Runner network - "
+const MAC_ADDRESS = "192.168.40.101"
 
 const sources: SshSource[] = [
   { label: "the cluster node", ips: ["10.9.0.10"] },
@@ -23,54 +25,108 @@ const sources: SshSource[] = [
 
 type Row = Record<string, any>
 
+/** Every policy a finished apply leaves, which is also what the isolation needs. */
+const NAMES = [
+  "ssh from the cluster node",
+  "ssh from firstmate",
+  "ssh from the captain's computers",
+  "dns to the gateway",
+  "block private addresses",
+  "https to GitHub and package sources",
+  "block to Internal",
+  "block to External",
+  "block to Gateway",
+  "block to Vpn",
+].map((name) => `${PREFIX}${name}`)
+const DENIES = NAMES.filter(
+  (name) =>
+    !name.includes("ssh") && !name.includes("dns") && !name.includes("https"),
+)
+
+/** A policy the way the controller shows its own, with every field apply writes. */
+const builtIn: Row = {
+  _id: "p-0",
+  name: "Allow Return Traffic",
+  enabled: true,
+  action: "ALLOW",
+  protocol: "all",
+  ip_version: "BOTH",
+  connection_state_type: "RESPOND_ONLY",
+  create_allow_respond: false,
+  index: 10000,
+  predefined: true,
+  source: { zone_id: "z-int", matching_target: "ANY" },
+  destination: {
+    zone_id: "z-ext",
+    matching_target: "IP",
+    ips: ["203.0.113.0/24"],
+    port: "443",
+    port_matching_type: "SPECIFIC",
+  },
+}
+
+const iotNetwork: Row = {
+  _id: "net-iot",
+  name: "IoT",
+  purpose: "corporate",
+  enabled: true,
+  vlan_enabled: true,
+  vlan: 30,
+  ip_subnet: "192.168.30.1/24",
+  dhcpd_enabled: true,
+  dhcpd_start: "192.168.30.100",
+  dhcpd_stop: "192.168.30.199",
+  dhcpd_leasetime: 86400,
+  ipv6_interface_type: "none",
+}
+
 /**
- * An in-memory controller with the legacy endpoints and the v2 firewall
- * ones. `dropDomains` makes it ignore the domain list of a policy, the way a
- * version without name matching would.
+ * An in-memory controller with the legacy endpoints and the v2 firewall ones.
+ * `dropDomains` makes it ignore the domain list, as a version without name
+ * matching would. `failWrite` makes the Nth write fail, and `failListAfter`
+ * makes policy reads fail after the Nth write. Every write is followed by a
+ * check that the HTTPS allow is never on while a deny is missing and that the
+ * Mac's port is never attached before the isolation is complete.
  */
 const fakeController = (
   options: {
     version?: string
     dropDomains?: boolean
     bareFirewall?: boolean
+    failWrite?: number
+    failListAfter?: number
+    uplink?: boolean
+    onZoneCreated?: (state: Row) => void
   } = {},
 ) => {
-  const zones: Row[] = [
-    {
-      _id: "z-int",
-      name: "Internal",
-      zone_key: "internal",
-      network_ids: ["net-default"],
-    },
-    { _id: "z-ext", name: "External", zone_key: "external", network_ids: [] },
-    { _id: "z-gw", name: "Gateway", zone_key: "gateway", network_ids: [] },
-    { _id: "z-vpn", name: "Vpn", zone_key: "vpn", network_ids: [] },
-  ]
   const state = {
-    networks: [{ ...defaultNetwork }] as Row[],
-    profiles: [{ ...allProfile }] as Row[],
+    networks: [
+      structuredClone(defaultNetwork),
+      structuredClone(iotNetwork),
+    ] as Row[],
+    profiles: [structuredClone(allProfile)] as Row[],
     device: switchConfig() as Row,
-    zones,
+    zones: [
+      {
+        _id: "z-int",
+        name: "Internal",
+        zone_key: "internal",
+        network_ids: ["net-default"],
+      },
+      { _id: "z-ext", name: "External", zone_key: "external", network_ids: [] },
+      { _id: "z-gw", name: "Gateway", zone_key: "gateway", network_ids: [] },
+      { _id: "z-vpn", name: "Vpn", zone_key: "vpn", network_ids: [] },
+    ] as Row[],
     policies: (options.bareFirewall
       ? [{ _id: "p-0", name: "Allow All Traffic" }]
-      : [
-          {
-            _id: "p-0",
-            name: "Allow Return Traffic",
-            enabled: true,
-            action: "ALLOW",
-            protocol: "all",
-            index: 10000,
-            predefined: true,
-            source: { zone_id: "z-int", matching_target: "ANY" },
-            destination: { zone_id: "z-ext", matching_target: "ANY" },
-          },
-        ]) as Row[],
+      : [structuredClone(builtIn)]) as Row[],
     writes: [] as string[],
+    violations: [] as string[],
     nextId: 1,
     nextIndex: 10001,
   }
   const id = (prefix: string) => `${prefix}-${state.nextId++}`
+
   const deviceState = () => {
     const base = switchState([{ idx: 6, up: true, speed: 1000 }])
     const overrides = (state.device.port_overrides ?? []) as Row[]
@@ -78,6 +134,7 @@ const fakeController = (
       ...base,
       port_table: (base.port_table ?? []).map((port) => ({
         ...port,
+        is_uplink: options.uplink === true,
         portconf_id:
           overrides.find((o) => o.port_idx === port.port_idx)?.portconf_id ??
           port.portconf_id,
@@ -95,6 +152,37 @@ const fakeController = (
           },
         }
       : policy
+
+  const checkInvariants = (after: string) => {
+    const names = state.policies.map((p) => p.name)
+    const denies = DENIES.every((name) => names.includes(name))
+    const web = state.policies.find((p) => p.name.includes("https to"))
+    if (web?.enabled === true && !denies) {
+      state.violations.push(`HTTPS allow on without every deny, after ${after}`)
+    }
+    const runnerProfile = state.profiles.find((p) => p.name === "Runner access")
+    const attached = ((state.device.port_overrides ?? []) as Row[]).some(
+      (o) => o.portconf_id === runnerProfile?._id,
+    )
+    const complete =
+      NAMES.every((name) => names.includes(name)) &&
+      web?.enabled === true &&
+      denies
+    if (attached && runnerProfile && !complete) {
+      state.violations.push(
+        `Mac attached before isolation was complete, after ${after}`,
+      )
+    }
+  }
+  const write = (label: string) => {
+    state.writes.push(label)
+    if (options.failWrite === state.writes.length) {
+      throw new Error(
+        `injected failure on write ${state.writes.length}: ${label}`,
+      )
+    }
+  }
+  const settle = (label: string) => checkInvariants(label)
 
   const session = {
     get: async (path: string) => {
@@ -116,12 +204,18 @@ const fakeController = (
         case `${V2}/firewall/zone`:
           return state.zones
         case `${V2}/firewall-policies`:
+          if (
+            options.failListAfter !== undefined &&
+            state.writes.length > options.failListAfter
+          ) {
+            throw new Error("injected failure reading the policies")
+          }
           return state.policies
       }
       throw new Error(`GET ${path}`)
     },
     post: async (path: string, body: Row) => {
-      state.writes.push(`POST ${path}`)
+      write(`POST ${path}`)
       if (path === `${LEGACY}/rest/networkconf`) {
         const row = { ...body, _id: id("net") }
         state.networks.push(row)
@@ -135,17 +229,22 @@ const fakeController = (
       if (path === `${V2}/firewall/zone`) {
         const row = { ...body, _id: id("z") }
         state.zones.push(row)
+        options.onZoneCreated?.(state)
         return row
       }
       if (path === `${V2}/firewall-policies`) {
         const row = stored({ ...body, _id: id("p"), index: state.nextIndex++ })
+        if (body.destination?.matching_target === "WEB" && body.enabled) {
+          state.violations.push("created enabled")
+        }
         state.policies.push(row)
+        settle(`POST ${body.name}`)
         return row
       }
       throw new Error(`POST ${path}`)
     },
     put: async (path: string, body: Row) => {
-      state.writes.push(`PUT ${path}`)
+      write(`PUT ${path}`)
       const target = path.split("/").pop()
       if (path.includes("/rest/device/")) {
         state.device = { ...state.device, ...body }
@@ -159,10 +258,11 @@ const fakeController = (
       } else if (path.includes("/rest/portconf/")) {
         Object.assign(state.profiles.find((p) => p._id === target) ?? {}, body)
       } else throw new Error(`PUT ${path}`)
+      settle(`PUT ${path}`)
       return {}
     },
     delete: async (path: string) => {
-      state.writes.push(`DELETE ${path}`)
+      write(`DELETE ${path}`)
       const target = path.split("/").pop()
       if (path.includes("/firewall-policies/")) {
         state.policies = state.policies.filter((p) => p._id !== target)
@@ -192,7 +292,7 @@ const go = async (
   controller: Controller,
   mode: Parameters<typeof run>[0],
   env: NodeJS.ProcessEnv,
-  extra: { ports?: boolean; remote?: Remote } = {},
+  extra: { ports?: boolean; remote?: Remote; sshHost?: string } = {},
 ) => {
   const lines: string[] = []
   const ok = await run(mode, {
@@ -202,6 +302,7 @@ const go = async (
     env,
     out: (line) => lines.push(line),
     remote: extra.remote,
+    sshHost: extra.sshHost ?? MAC_ADDRESS,
     reach: reachTargets({
       private: [
         { label: "the NAS", host: "10.9.0.30", port: 443 },
@@ -213,10 +314,13 @@ const go = async (
 }
 
 const APPLY = { UNIFI_RUNNER: "apply" }
+const CABLED = { ...APPLY, RUNNER_MAC_CABLED: "confirmed" }
 const ours = (controller: Controller): Row[] =>
-  controller.state.policies.filter((p) =>
-    p.name.startsWith("Runner network - "),
-  )
+  controller.state.policies.filter((p) => p.name.startsWith(PREFIX))
+const byName = (controller: Controller, suffix: string): Row =>
+  ours(controller).find((p) => p.name === `${PREFIX}${suffix}`) as Row
+const runnerProfile = (controller: Controller): Row | undefined =>
+  controller.state.profiles.find((p) => p.name === "Runner access")
 
 describe("plan", () => {
   test("reads only and says what it would create", async () => {
@@ -234,13 +338,44 @@ describe("plan", () => {
     expect(text).toContain("PAUSED until the Mac is cabled")
   })
 
-  test("fails when the controller's policies lack the keys apply writes", async () => {
+  test("fails when the controller shows none of the fields apply writes", async () => {
     const controller = fakeController({ bareFirewall: true })
 
     const { ok, text } = await go(controller, "plan", {})
 
     expect(ok).toBe(false)
-    expect(text).toContain("FAIL - zone-based firewall is on")
+    expect(text).toContain(
+      "FAIL - the controller already holds objects with every field apply writes (not seen:",
+    )
+    expect(text).toContain("policy.destination.zone_id")
+  })
+
+  test("fails when only part of the fields are seen, such as no policy with a destination port", async () => {
+    const controller = fakeController()
+    delete controller.state.policies[0]?.destination.port
+
+    const { ok, text } = await go(controller, "plan", {})
+
+    expect(ok).toBe(false)
+    expect(text).toContain("policy.destination.port")
+  })
+
+  test("a version this was not written for fails the plan itself, and apply refuses before any write", async () => {
+    const controller = fakeController({ version: "10.2.1" })
+
+    const planned = await go(controller, "plan", {})
+    expect(planned.ok).toBe(false)
+    expect(planned.text).toContain(
+      "FAIL - the Network application version is one this was written for",
+    )
+
+    await expect(go(controller, "apply", APPLY)).rejects.toThrow(
+      "Network application 10.2.1 is not one this was written for",
+    )
+    await expect(
+      go(controller, "apply", { UNIFI_RUNNER: "remove" }),
+    ).rejects.toThrow("not one this was written for")
+    expect(controller.state.writes).toEqual([])
   })
 
   test("apply without UNIFI_RUNNER=apply writes nothing", async () => {
@@ -251,31 +386,16 @@ describe("plan", () => {
     expect(controller.state.writes).toEqual([])
     expect(text).toContain("HELD: nothing was written")
   })
-
-  test("a Network version this was not written for is refused before any write", async () => {
-    const controller = fakeController({ version: "10.2.1" })
-
-    await expect(go(controller, "apply", APPLY)).rejects.toThrow(
-      "Network application 10.2.1 is not one this was written for",
-    )
-    await expect(
-      go(controller, "apply", { UNIFI_RUNNER: "remove" }),
-    ).rejects.toThrow("not one this was written for")
-    expect(controller.state.writes).toEqual([])
-  })
 })
 
 describe("apply", () => {
-  test("creates the network with gateway and DHCP, its zone and the profile", async () => {
+  test("creates the network with gateway, DHCP and no IPv6, its zone and the profile", async () => {
     const controller = fakeController()
 
     const { ok } = await go(controller, "apply", APPLY)
 
     const network = controller.state.networks.find((n) => n.name === "Runners")
     const zone = controller.state.zones.find((z) => z.name === "Runners")
-    const profile = controller.state.profiles.find(
-      (p) => p.name === "Runner access",
-    )
     expect(ok).toBe(true)
     expect(network).toMatchObject({
       purpose: "corporate",
@@ -284,9 +404,10 @@ describe("apply", () => {
       dhcpd_enabled: true,
       dhcpd_start: "192.168.40.100",
       dhcpd_stop: "192.168.40.199",
+      ipv6_interface_type: "none",
     })
     expect(zone?.network_ids).toEqual([network?._id])
-    expect(profile).toMatchObject({
+    expect(runnerProfile(controller)).toMatchObject({
       native_networkconf_id: network?._id,
       tagged_vlan_mgmt: "block_all",
     })
@@ -297,51 +418,38 @@ describe("apply", () => {
 
     await go(controller, "apply", APPLY)
 
-    expect(ours(controller).map((p) => p.name)).toEqual([
-      "Runner network - ssh from the cluster node",
-      "Runner network - ssh from firstmate",
-      "Runner network - ssh from the captain's computers",
-      "Runner network - dns to the gateway",
-      "Runner network - block private addresses",
-      "Runner network - https to GitHub and package sources",
-      "Runner network - block to Internal",
-      "Runner network - block to External",
-      "Runner network - block to Gateway",
-      "Runner network - block to Vpn",
-    ])
+    expect(ours(controller).map((p) => p.name)).toEqual(NAMES)
   })
 
-  test("allows only DNS to the gateway and HTTPS by name out, and blocks every private range first", async () => {
+  test("allows only DNS to the gateway's own address and HTTPS by name out, with every private range blocked first", async () => {
     const controller = fakeController()
     await go(controller, "apply", APPLY)
     const runners = controller.state.zones.find(
       (z) => z.name === "Runners",
     )?._id
-    const byName = (suffix: string) =>
-      ours(controller).find(
-        (p) => p.name === `Runner network - ${suffix}`,
-      ) as Row
 
     const outboundAllows = ours(controller).filter(
       (p) => p.action === "ALLOW" && p.source.zone_id === runners,
     )
-    const privateBlock = byName("block private addresses")
-    const https = byName("https to GitHub and package sources")
+    const privateBlock = byName(controller, "block private addresses")
+    const https = byName(controller, "https to GitHub and package sources")
 
     expect(outboundAllows.map((p) => p.name)).toEqual([
-      "Runner network - dns to the gateway",
-      "Runner network - https to GitHub and package sources",
+      `${PREFIX}dns to the gateway`,
+      `${PREFIX}https to GitHub and package sources`,
     ])
-    expect(byName("dns to the gateway").destination).toMatchObject({
+    expect(byName(controller, "dns to the gateway").destination).toMatchObject({
       zone_id: "z-gw",
+      matching_target: "IP",
+      ips: ["192.168.40.1"],
       port: "53",
     })
+    expect(https).toMatchObject({ enabled: true, ip_version: "IPV4" })
     expect(https.destination).toMatchObject({
       matching_target: "WEB",
       port: "443",
     })
     expect(https.destination.web_domains).toContain("github.com")
-    expect(privateBlock.action).toBe("BLOCK")
     expect(privateBlock.destination.ips).toEqual([
       "10.0.0.0/8",
       "172.16.0.0/12",
@@ -350,7 +458,25 @@ describe("apply", () => {
       "169.254.0.0/16",
     ])
     expect(privateBlock.index).toBeLessThan(https.index)
-    expect(byName("block to External").index).toBeGreaterThan(https.index)
+    expect(byName(controller, "block to External").index).toBeGreaterThan(
+      https.index,
+    )
+  })
+
+  test("the catch-all blocks cover IPv6 too, so IPv6 has no way out", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", APPLY)
+
+    const blocks = ours(controller).filter((p) => p.name.includes("block to "))
+
+    expect(blocks).toHaveLength(4)
+    for (const block of blocks) {
+      expect(block).toMatchObject({
+        action: "BLOCK",
+        ip_version: "BOTH",
+        protocol: "all",
+      })
+    }
   })
 
   test("lets SSH in from the cluster node, firstmate and the captain's computers, to port 22 of the runner network", async () => {
@@ -386,70 +512,183 @@ describe("apply", () => {
     expect(text).toContain("nothing to change")
   })
 
-  test("a policy that drifted is brought back in place, keeping its order", async () => {
+  test.each([
+    [
+      "a disabled policy",
+      (p: Row) => {
+        p.enabled = false
+      },
+    ],
+    [
+      "a changed IP version",
+      (p: Row) => {
+        p.ip_version = "BOTH"
+      },
+    ],
+    [
+      "a changed connection state",
+      (p: Row) => {
+        p.connection_state_type = "CUSTOM"
+      },
+    ],
+    [
+      "an inverted protocol match",
+      (p: Row) => {
+        p.match_opposite_protocol = true
+      },
+    ],
+    [
+      "a stale network restriction on the source",
+      (p: Row) => {
+        p.source.network_ids = ["net-iot"]
+      },
+    ],
+    [
+      "an inverted address match",
+      (p: Row) => {
+        p.destination.match_opposite_ips = true
+      },
+    ],
+  ])("%s is brought back in place, keeping its order", async (_name, drift) => {
     const controller = fakeController()
     await go(controller, "apply", APPLY)
-    const dns = ours(controller).find((p) =>
-      p.name.endsWith("dns to the gateway"),
-    ) as Row
+    const dns = byName(controller, "dns to the gateway")
     const index = dns.index
-    dns.enabled = false
+    drift(dns)
     controller.state.writes.length = 0
-
-    await go(controller, "apply", APPLY)
-
-    expect(controller.state.writes).toEqual([
-      `PUT ${V2}/firewall-policies/${dns._id}`,
-    ])
-    expect(dns.enabled).toBe(true)
-    expect(dns.index).toBe(index)
-  })
-
-  test("a network named Runners that is not ours stops the run without a write", async () => {
-    const controller = fakeController()
-    controller.state.networks.push({
-      _id: "net-x",
-      name: "Runners",
-      purpose: "corporate",
-      vlan: 50,
-      ip_subnet: "192.168.50.1/24",
-    })
-
-    const { ok, text } = await go(controller, "apply", APPLY)
-
-    expect(ok).toBe(false)
-    expect(text).toContain("FAIL - existing network")
-    expect(controller.state.writes).toEqual([])
-  })
-
-  test("another network on VLAN 40 or on the same subnet stops the run", async () => {
-    const controller = fakeController()
-    controller.state.networks.push({
-      _id: "net-y",
-      name: "Cameras",
-      purpose: "corporate",
-      vlan: 40,
-      ip_subnet: "192.168.40.1/24",
-    })
-
-    const { ok, text } = await go(controller, "apply", APPLY)
-
-    expect(ok).toBe(false)
-    expect(text).toContain("used by Cameras")
-    expect(controller.state.writes).toEqual([])
-  })
-
-  test("an unknown policy with our name prefix stops the run", async () => {
-    const controller = fakeController()
-    controller.state.policies.push({
-      _id: "p-x",
-      name: "Runner network - something else",
-      action: "ALLOW",
-    })
 
     const { ok } = await go(controller, "apply", APPLY)
 
+    expect(ok).toBe(true)
+    expect(controller.state.writes).toEqual([
+      `PUT ${V2}/firewall-policies/${dns._id}`,
+    ])
+    expect(dns).toMatchObject({
+      enabled: true,
+      ip_version: "IPV4",
+      connection_state_type: "ALL",
+    })
+    expect(dns.source.network_ids ?? []).toEqual([])
+    expect(dns.index).toBe(index)
+  })
+
+  test("a policy whose target type changed loses its stale domain list instead of keeping it", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", APPLY)
+    const https = byName(controller, "https to GitHub and package sources")
+    https.destination.matching_target = "ANY"
+    controller.state.writes.length = 0
+
+    const { ok } = await go(controller, "apply", APPLY)
+
+    expect(ok).toBe(true)
+    expect(https.destination.matching_target).toBe("WEB")
+    expect(https.enabled).toBe(true)
+  })
+
+  test("a network with DHCP switched off is brought back", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", APPLY)
+    const network = controller.state.networks.find(
+      (n) => n.name === "Runners",
+    ) as Row
+    network.dhcpd_enabled = false
+
+    const { ok } = await go(controller, "apply", APPLY)
+
+    expect(ok).toBe(true)
+    expect(network.dhcpd_enabled).toBe(true)
+  })
+
+  test.each([
+    [
+      "a network named Runners that is not ours",
+      (c: Controller) =>
+        c.state.networks.push({
+          _id: "net-x",
+          name: "Runners",
+          purpose: "corporate",
+          vlan: 50,
+          ip_subnet: "192.168.50.1/24",
+        }),
+      "FAIL - existing network",
+    ],
+    [
+      "another network on VLAN 40",
+      (c: Controller) =>
+        c.state.networks.push({
+          _id: "net-y",
+          name: "Cameras",
+          purpose: "corporate",
+          vlan: 40,
+          ip_subnet: "192.168.40.1/24",
+        }),
+      "used by Cameras",
+    ],
+    [
+      "a zone named Runners that is empty",
+      (c: Controller) =>
+        c.state.zones.push({ _id: "z-x", name: "Runners", network_ids: [] }),
+      "FAIL - existing zone",
+    ],
+    [
+      "a port profile named Runner access with another native network",
+      (c: Controller) =>
+        c.state.profiles.push({
+          _id: "prof-x",
+          name: "Runner access",
+          native_networkconf_id: "net-iot",
+        }),
+      "FAIL - existing port profile",
+    ],
+    [
+      "an unknown policy with our name prefix",
+      (c: Controller) =>
+        c.state.policies.push({
+          _id: "p-x",
+          name: `${PREFIX}something else`,
+          action: "ALLOW",
+        }),
+      "FAIL - every policy named",
+    ],
+  ])("%s stops the run without a write", async (_name, setup, expected) => {
+    const controller = fakeController()
+    setup(controller)
+
+    const { ok, text } = await go(controller, "apply", APPLY)
+
     expect(ok).toBe(false)
+    expect(text).toContain(expected)
+    expect(controller.state.writes).toEqual([])
+  })
+
+  test("a policy with one of our names that is not tied to the runner zone is not adopted", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", APPLY)
+    const dns = byName(controller, "dns to the gateway")
+    dns.source.zone_id = "z-int"
+    dns.destination.zone_id = "z-gw"
+    controller.state.writes.length = 0
+
+    const { ok, text } = await go(controller, "apply", APPLY)
+
+    expect(ok).toBe(false)
+    expect(text).toContain("FAIL - every policy named")
+    expect(controller.state.writes).toEqual([])
+  })
+
+  test("a private block that was lost and would be recreated behind the HTTPS allow stops the run", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", APPLY)
+    controller.state.policies = controller.state.policies.filter(
+      (p) => p.name !== `${PREFIX}block private addresses`,
+    )
+    controller.state.writes.length = 0
+
+    const { ok, text } = await go(controller, "apply", APPLY)
+
+    expect(ok).toBe(false)
+    expect(text).toContain("would be added after later policies")
     expect(controller.state.writes).toEqual([])
   })
 
@@ -463,19 +702,54 @@ describe("apply", () => {
     expect(first.text).toContain("HELD: PAUSED until the Mac is cabled")
     expect(controller.state.device.port_overrides).toHaveLength(1)
 
-    await go(controller, "apply", { ...APPLY, RUNNER_MAC_CABLED: "confirmed" })
+    await go(controller, "apply", CABLED)
 
-    const profile = controller.state.profiles.find(
-      (p) => p.name === "Runner access",
-    )
     expect(controller.state.device.port_overrides).toEqual([
       { port_idx: 1, portconf_id: "x", name: "uplink", poe_mode: "off" },
-      { port_idx: 6, portconf_id: profile?._id },
+      { port_idx: 6, portconf_id: runnerProfile(controller)?._id },
     ])
+    expect(controller.state.violations).toEqual([])
+  })
+
+  test("refuses a port that is an uplink, even on the default profile", async () => {
+    const controller = fakeController({ uplink: true })
+
+    const { ok, text } = await go(controller, "apply", CABLED)
+
+    expect(ok).toBe(false)
+    expect(text).toContain(
+      "FAIL: the Mac (ac:8b:a9:00:00:01 port 6): the port is not an uplink",
+    )
+    expect(controller.state.device.port_overrides).toEqual([])
+  })
+
+  test("does not attach the Mac when a fresh read shows something else allows traffic into the runner zone", async () => {
+    const controller = fakeController({
+      onZoneCreated: (state) =>
+        state.policies.push({
+          _id: "p-open",
+          name: "Allow all to runners",
+          enabled: true,
+          action: "ALLOW",
+          source: { zone_id: "z-int" },
+          destination: {
+            zone_id: state.zones.at(-1).id ?? state.zones.at(-1)._id,
+          },
+        }),
+    })
+
+    const { ok, text } = await go(controller, "apply", CABLED)
+
+    expect(ok).toBe(false)
+    expect(text).toContain("REFUSED: the isolation is not confirmed")
+    expect(controller.state.device.port_overrides).toEqual([])
   })
 })
 
 describe("matching by name", () => {
+  const web = (controller: Controller): Row | undefined =>
+    controller.state.policies.find((p) => p.name.includes("https to"))
+
   test("a controller that drops the domain list gets no HTTPS allow, and the run stops with the question", async () => {
     const controller = fakeController({ dropDomains: true })
 
@@ -483,17 +757,17 @@ describe("matching by name", () => {
 
     expect(ok).toBe(false)
     expect(text).toContain("Ask the captain whether general HTTPS")
-    expect(ours(controller).map((p) => p.name)).not.toContain(
-      "Runner network - https to GitHub and package sources",
-    )
+    expect(web(controller)?.enabled ?? false).toBe(false)
     expect(
       ours(controller).filter(
-        (p) => p.action === "ALLOW" && p.destination?.port === "443",
+        (p) =>
+          p.action === "ALLOW" && p.destination?.port === "443" && p.enabled,
       ),
     ).toEqual([])
     expect(ours(controller).map((p) => p.name)).toContain(
-      "Runner network - block to External",
+      `${PREFIX}block to External`,
     )
+    expect(controller.state.violations).toEqual([])
   })
 
   test("a controller that rejects the domain policy also stops with the question", async () => {
@@ -513,11 +787,82 @@ describe("matching by name", () => {
     expect(ok).toBe(false)
     expect(text).toContain("unknown matching_target WEB")
     expect(text).toContain("Ask the captain whether general HTTPS")
+    expect(web(controller)).toBeUndefined()
+  })
+
+  test("a write whose result cannot be read leaves the HTTPS rule disabled and says so", async () => {
+    const writesBeforeRead = 12
+    const controller = fakeController({ failListAfter: writesBeforeRead })
+
+    const { ok, text } = await go(controller, "apply", APPLY)
+
+    expect(ok).toBe(false)
+    expect(text).toContain("could not be confirmed")
+    expect(web(controller)?.enabled).toBe(false)
+  })
+
+  test("a failure while enabling the rule puts it back to disabled", async () => {
+    const controller = fakeController()
+    const put = controller.session.put.bind(controller.session)
+    controller.session.put = (async (path: string, body: Row) => {
+      if (
+        body.destination?.matching_target === "WEB" &&
+        body.enabled === true
+      ) {
+        throw new Error("injected failure enabling")
+      }
+      return put(path, body)
+    }) as typeof controller.session.put
+
+    const { ok, text } = await go(controller, "apply", APPLY)
+
+    expect(ok).toBe(false)
+    expect(text).toContain("could not be confirmed")
+    expect(web(controller)?.enabled).toBe(false)
   })
 })
 
+describe("an interrupted apply, retried", () => {
+  /**
+   * Fails the Nth write, for every N, and checks after each that the HTTPS
+   * allow was never on without every deny and that the Mac was never attached
+   * before the isolation was complete, then retries and expects it to finish.
+   */
+  test.each([APPLY, CABLED])(
+    "whichever write fails, nothing unsafe is left and a retry converges (%j)",
+    async (env) => {
+      for (let failAt = 1; failAt < 60; failAt++) {
+        const controller = fakeController({ failWrite: failAt })
+        let failed = false
+        await go(controller, "apply", env).catch(() => {
+          failed = true
+        })
+        expect(controller.state.violations).toEqual([])
+        if (!failed) {
+          break
+        }
+        const retry = fakeController()
+        Object.assign(retry.state, controller.state, { writes: [] })
+        const second = await go(
+          { state: retry.state, session: retry.session } as Controller,
+          "apply",
+          env,
+        )
+        expect(second.ok).toBe(true)
+        expect(retry.state.violations).toEqual([])
+        expect(ours(retry as Controller).map((p) => p.name)).toEqual(NAMES)
+        expect(
+          byName(retry as Controller, "https to GitHub and package sources")
+            .enabled,
+        ).toBe(true)
+        expect(failAt).toBeLessThan(59)
+      }
+    },
+  )
+})
+
 describe("rollback", () => {
-  test("removes what apply made and nothing that is not ours", async () => {
+  test("removes what apply made, detaching the Mac's port before the firewall goes, and nothing that is not ours", async () => {
     const controller = fakeController()
     controller.state.policies.push({
       _id: "p-keep",
@@ -526,7 +871,8 @@ describe("rollback", () => {
       source: { zone_id: "z-int" },
       destination: { zone_id: "z-ext" },
     })
-    await go(controller, "apply", { ...APPLY, RUNNER_MAC_CABLED: "confirmed" })
+    await go(controller, "apply", CABLED)
+    controller.state.writes.length = 0
 
     const { ok, text } = await go(controller, "apply", {
       UNIFI_RUNNER: "remove",
@@ -534,7 +880,10 @@ describe("rollback", () => {
 
     expect(ok).toBe(true)
     expect(text).toContain('done: deleted network "Runners"')
-    expect(controller.state.networks.map((n) => n.name)).toEqual(["Default"])
+    expect(controller.state.networks.map((n) => n.name)).toEqual([
+      "Default",
+      "IoT",
+    ])
     expect(controller.state.zones.map((z) => z.name)).toEqual([
       "Internal",
       "External",
@@ -547,9 +896,42 @@ describe("rollback", () => {
       "p-keep",
     ])
     expect(controller.state.device.port_overrides).toEqual([])
+    const firstDelete = controller.state.writes.findIndex((w) =>
+      w.startsWith("DELETE"),
+    )
+    const portWrite = controller.state.writes.findIndex((w) =>
+      w.includes("/rest/device/"),
+    )
+    expect(portWrite).toBeGreaterThanOrEqual(0)
+    expect(portWrite).toBeLessThan(firstDelete)
   })
 
-  test("keeps a network named Runners that is not the one this made", async () => {
+  test("keeps a port's name and other settings when it puts the port back", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", CABLED)
+    const profile = runnerProfile(controller) as Row
+    controller.state.device.port_overrides = [
+      {
+        port_idx: 6,
+        portconf_id: profile._id,
+        name: "mac mini",
+        poe_mode: "off",
+      },
+    ]
+
+    await go(controller, "apply", { UNIFI_RUNNER: "remove" })
+
+    expect(controller.state.device.port_overrides).toEqual([
+      {
+        port_idx: 6,
+        portconf_id: "prof-all",
+        name: "mac mini",
+        poe_mode: "off",
+      },
+    ])
+  })
+
+  test("keeps a network, profile and zone named like ours that this did not make", async () => {
     const controller = fakeController()
     controller.state.networks.push({
       _id: "net-x",
@@ -558,49 +940,71 @@ describe("rollback", () => {
       vlan: 50,
       ip_subnet: "192.168.50.1/24",
     })
+    controller.state.profiles.push({
+      _id: "prof-x",
+      name: "Runner access",
+      native_networkconf_id: "net-x",
+    })
+    controller.state.zones.push({
+      _id: "z-x",
+      name: "Runners",
+      network_ids: ["net-x"],
+    })
 
     const { text } = await go(controller, "apply", { UNIFI_RUNNER: "remove" })
 
     expect(text).toContain('KEPT: network "Runners" is not the one this made')
-    expect(controller.state.networks.map((n) => n._id)).toContain("net-x")
+    expect(text).toContain(
+      'KEPT: port profile "Runner access" is not the one this made',
+    )
+    expect(text).toContain('KEPT: zone "Runners" is not the one this made')
+    expect(controller.state.writes).toEqual([])
   })
 })
 
 describe("verify", () => {
-  /** The Mac's `nc -vz -G 3` output for each host:port, as macOS prints it. */
+  const OPEN = "Connection to host port 443 [tcp/https] succeeded!\n"
+  const TIMEOUT =
+    "nc: connect to host port 443 (tcp) failed: Operation timed out\n"
+
+  /** The Mac's side: its route, `curl` for the names it may reach and `nc` for the rest. */
   const mac =
-    (answers: Record<string, string>, code = 1): Remote =>
+    (
+      options: {
+        addr?: string
+        gw?: string
+        nc?: Record<string, { output: string; code: number }>
+        https?: Record<string, { output: string; code: number }>
+      } = {},
+    ): Remote =>
     async (command) => {
-      const hostPort = /nc -vz -G 3 (\S+) (\d+)/.exec(command)
-      const key = `${hostPort?.[1]}:${hostPort?.[2]}`
-      return {
-        code,
-        output:
-          answers[key] ??
-          "nc: connect to host port (tcp) failed: Operation timed out\n",
+      if (command.includes("route -n get")) {
+        return {
+          code: 0,
+          output: `if=en0\naddr=${options.addr ?? MAC_ADDRESS}\ngw=${options.gw ?? "192.168.40.1"}\n`,
+        }
       }
+      const curl = /https:\/\/(\S+)\//.exec(command)
+      if (curl) {
+        return (
+          options.https?.[curl[1] as string] ?? { code: 0, output: "http=200" }
+        )
+      }
+      const nc = /nc -vz -G 3 (\S+) (\d+)/.exec(command)
+      const key = `${nc?.[1]}:${nc?.[2]}`
+      return options.nc?.[key] ?? { code: 1, output: TIMEOUT }
     }
-  const open = "Connection to github.com port 443 [tcp/https] succeeded!\n"
-  const refused =
-    "nc: connect to 10.9.0.30 port 443 (tcp) failed: Connection refused\n"
 
   const applied = async () => {
     const controller = fakeController()
-    await go(controller, "apply", { ...APPLY, RUNNER_MAC_CABLED: "confirmed" })
+    await go(controller, "apply", CABLED)
     return controller
   }
 
-  test("passes when github opens and every private address and other name stays silent", async () => {
+  test("passes when the Mac is on the runner network, github and a package source open, and every private address and other name stays silent", async () => {
     const controller = await applied()
 
-    const { ok, text } = await go(
-      controller,
-      "verify",
-      {},
-      {
-        remote: mac({ "github.com:443": open }),
-      },
-    )
+    const { ok, text } = await go(controller, "verify", {}, { remote: mac() })
 
     expect(text).toContain("All ")
     expect(ok).toBe(true)
@@ -614,11 +1018,7 @@ describe("verify", () => {
       "verify",
       {},
       {
-        remote: mac({
-          "github.com:443": open,
-          "10.9.0.30:443":
-            "Connection to 10.9.0.30 port 443 [tcp/https] succeeded!\n",
-        }),
+        remote: mac({ nc: { "10.9.0.30:443": { code: 0, output: OPEN } } }),
       },
     )
 
@@ -636,12 +1036,42 @@ describe("verify", () => {
       "verify",
       {},
       {
-        remote: mac({ "github.com:443": open, "10.9.0.30:443": refused }),
+        remote: mac({
+          nc: {
+            "10.9.0.30:443": {
+              code: 1,
+              output:
+                "nc: connect to 10.9.0.30 port 443 (tcp) failed: Connection refused\n",
+            },
+          },
+        }),
       },
     )
 
     expect(ok).toBe(false)
     expect(text).toContain("the NAS is silent (saw: refused)")
+  })
+
+  test("fails when a timeout and a refusal are in the same output", async () => {
+    const controller = await applied()
+
+    const { ok } = await go(
+      controller,
+      "verify",
+      {},
+      {
+        remote: mac({
+          nc: {
+            "10.9.0.30:443": {
+              code: 1,
+              output: `${TIMEOUT}nc: connect to 10.9.0.30 port 443 (tcp) failed: Connection refused\n`,
+            },
+          },
+        }),
+      },
+    )
+
+    expect(ok).toBe(false)
   })
 
   test("fails when a public name that is not on the list opens", async () => {
@@ -652,16 +1082,37 @@ describe("verify", () => {
       "verify",
       {},
       {
-        remote: mac({
-          "github.com:443": open,
-          "example.com:443":
-            "Connection to example.com port 443 [tcp/https] succeeded!\n",
-        }),
+        remote: mac({ nc: { "example.com:443": { code: 0, output: OPEN } } }),
       },
     )
 
     expect(ok).toBe(false)
     expect(text).toContain("not on the list is silent (saw: answered)")
+  })
+
+  test("fails when an allowed name does not answer a real HTTPS request", async () => {
+    const controller = await applied()
+
+    const { ok, text } = await go(
+      controller,
+      "verify",
+      {},
+      {
+        remote: mac({
+          https: {
+            "pypi.org": {
+              code: 28,
+              output: "curl: (28) Connection timed out http=000",
+            },
+          },
+        }),
+      },
+    )
+
+    expect(ok).toBe(false)
+    expect(text).toContain(
+      "pypi.org, a package source answers an HTTPS request (saw: status none)",
+    )
   })
 
   test("fails, and tests nothing else, when the Mac cannot be reached over SSH", async () => {
@@ -681,6 +1132,47 @@ describe("verify", () => {
 
     expect(ok).toBe(false)
     expect(text).toContain("FAIL - the Mac could not be reached over SSH")
+    expect(text).not.toContain("is silent")
+  })
+
+  test.each([
+    ["an address outside the runner network", { addr: "10.9.0.99" }],
+    [
+      "a default route that does not go to the runner gateway",
+      { gw: "10.9.0.1" },
+    ],
+  ])("fails when the Mac has %s", async (_name, options) => {
+    const controller = await applied()
+
+    const { ok, text } = await go(
+      controller,
+      "verify",
+      {},
+      {
+        remote: mac(options),
+        sshHost: ("addr" in options ? options.addr : undefined) ?? MAC_ADDRESS,
+      },
+    )
+
+    expect(ok).toBe(false)
+    expect(text).toContain(
+      "FAIL - the Mac's default route leaves through an address in the runner network",
+    )
+  })
+
+  test("fails when SSH went to a different machine than the one on the runner network, or to a name", async () => {
+    const controller = await applied()
+
+    for (const sshHost of ["192.168.40.150", "mac.local"]) {
+      const { ok, text } = await go(
+        controller,
+        "verify",
+        {},
+        { remote: mac(), sshHost },
+      )
+      expect(ok).toBe(false)
+      expect(text).toContain("FAIL - RUNNER_MAC_SSH is that address")
+    }
   })
 
   test("fails when no Mac is named, since nothing was tested from the runner network", async () => {
@@ -690,6 +1182,22 @@ describe("verify", () => {
 
     expect(ok).toBe(false)
     expect(text).toContain("RUNNER_MAC_SSH is not set")
+  })
+
+  test("fails when no port is listed for the Mac", async () => {
+    const controller = await applied()
+
+    const { ok, text } = await go(
+      controller,
+      "verify",
+      {},
+      { remote: mac(), ports: false },
+    )
+
+    expect(ok).toBe(false)
+    expect(text).toContain(
+      "FAIL - the Mac's port is listed in runner ports.json",
+    )
   })
 
   test("fails on the controller when something else allows traffic into the runner zone", async () => {
@@ -705,14 +1213,7 @@ describe("verify", () => {
       },
     })
 
-    const { ok, text } = await go(
-      controller,
-      "verify",
-      {},
-      {
-        remote: mac({ "github.com:443": open }),
-      },
-    )
+    const { ok, text } = await go(controller, "verify", {}, { remote: mac() })
 
     expect(ok).toBe(false)
     expect(text).toContain(
@@ -722,22 +1223,35 @@ describe("verify", () => {
 
   test("fails when the policies are not in the planned order", async () => {
     const controller = await applied()
-    const https = ours(controller).find((p) => p.name.includes("https")) as Row
-    https.index = 1
+    byName(controller, "https to GitHub and package sources").index = 1
 
-    const { ok, text } = await go(
-      controller,
-      "verify",
-      {},
-      {
-        remote: mac({ "github.com:443": open }),
-      },
-    )
+    const { ok, text } = await go(controller, "verify", {}, { remote: mac() })
 
     expect(ok).toBe(false)
     expect(text).toContain(
       "FAIL - the policies are evaluated in the planned order",
     )
+  })
+
+  test("fails when the zone also holds another network, or the network lost its DHCP", async () => {
+    const controller = await applied()
+    controller.state.zones
+      .find((z) => z.name === "Runners")
+      ?.network_ids.push("net-iot")
+
+    const zone = await go(controller, "verify", {}, { remote: mac() })
+    expect(zone.ok).toBe(false)
+    expect(zone.text).toContain(
+      'FAIL - zone "Runners" holds the runner network and nothing else',
+    )
+
+    controller.state.zones.find((z) => z.name === "Runners")?.network_ids.pop()
+    ;(
+      controller.state.networks.find((n) => n.name === "Runners") as Row
+    ).dhcpd_enabled = false
+    const dhcp = await go(controller, "verify", {}, { remote: mac() })
+    expect(dhcp.ok).toBe(false)
+    expect(dhcp.text).toContain("FAIL - network is ours and as planned")
   })
 
   test("RUNNER_VERIFY=controller still fails, because the Mac was not asked", async () => {
@@ -753,16 +1267,25 @@ describe("verify", () => {
 })
 
 describe("probe", () => {
-  test("prints the firewall's field names and writes nothing", async () => {
+  test("prints the firewall's field names and what is missing, and writes nothing", async () => {
     const controller = fakeController()
 
     const { ok, text } = await go(controller, "probe", {})
 
     expect(ok).toBe(true)
     expect(controller.state.writes).toEqual([])
-    expect(text).toContain(
-      "policy fields: _id, action, destination, enabled, index",
-    )
+    expect(text).toContain("policy fields: _id, action, connection_state_type")
     expect(text).toContain("no policy matches by domain yet")
+    expect(text).toContain("Compatibility: every field apply writes is seen")
+  })
+
+  test("names the fields it did not see when the firewall shows none", async () => {
+    const controller = fakeController({ bareFirewall: true })
+
+    const { text } = await go(controller, "probe", {})
+
+    expect(text).toContain(
+      "Compatibility: NOT seen on any existing object: policy.",
+    )
   })
 })

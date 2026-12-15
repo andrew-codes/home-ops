@@ -1,9 +1,9 @@
-import { loadRunnerPorts, parseRunnerPorts, parseSshSources } from "../config"
+import { parseRunnerPorts, parseSshSources } from "../config"
 import { classify } from "../reach"
 
-describe("the committed runner ports.json", () => {
-  test("lists no port until the captain has chosen the Mac's", () => {
-    expect(loadRunnerPorts()).toEqual([])
+describe("parseRunnerPorts with no port chosen yet", () => {
+  test("an empty list is valid and means the port phase is skipped", () => {
+    expect(parseRunnerPorts({ ports: [] })).toEqual([])
   })
 })
 
@@ -52,27 +52,42 @@ describe("parseSshSources", () => {
   })
 })
 
-describe("classify, on what macOS nc prints", () => {
+describe("classify, on what macOS nc prints and exits with", () => {
   test.each([
-    ["Connection to github.com port 443 [tcp/https] succeeded!", "answered"],
+    ["Connection to github.com port 443 [tcp/https] succeeded!", 0, "answered"],
+    ["Connection to github.com port 443 [tcp/https] succeeded!", 1, "unknown"],
     [
       "nc: connect to 10.0.0.5 port 443 (tcp) failed: Connection refused",
+      1,
       "refused",
     ],
     [
       "nc: connect to 10.0.0.5 port 443 (tcp) failed: No route to host",
+      1,
       "refused",
     ],
     [
       "nc: connect to 10.0.0.5 port 443 (tcp) failed: Operation timed out",
+      1,
       "silent",
     ],
     [
+      "nc: connect to 10.0.0.5 port 443 (tcp) failed: Operation timed out",
+      0,
+      "unknown",
+    ],
+    [
+      "nc: connect to 10.0.0.5 port 443 (tcp) failed: Operation timed out\nnc: connect to 10.0.0.5 port 443 (tcp) failed: Connection refused",
+      1,
+      "refused",
+    ],
+    [
       'nc: getaddrinfo for host "x" port 443: nodename nor servname provided, or not known',
+      1,
       "no-dns",
     ],
-    ["", "unknown"],
-  ])("%s", (output, outcome) => {
-    expect(classify(output)).toBe(outcome)
+    ["", 1, "unknown"],
+  ])("%s (exit %s)", (output, code, outcome) => {
+    expect(classify(output, code)).toBe(outcome)
   })
 })

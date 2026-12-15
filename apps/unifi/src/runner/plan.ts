@@ -7,20 +7,21 @@ import type {
   UnifiPortProfile,
 } from "@ha/unifi-client"
 
+import type { Check } from "../ports"
 import type { Observed } from "../storage/plan"
 import { currentProfileId } from "../storage/plan"
 import type { RunnerPort, SshSource } from "./config"
 import { normalizeMac } from "./config"
-import { ALLOWED_DOMAINS, PRIVATE_RANGES, RUNNER } from "./settings"
+import {
+  ALLOWED_DOMAINS,
+  KNOWN_MAJOR_VERSIONS,
+  PRIVATE_RANGES,
+  RUNNER,
+} from "./settings"
 
 interface RunnerObserved extends Observed {
   zones: FirewallZone[]
   policies: FirewallPolicy[]
-}
-
-interface Check {
-  name: string
-  ok: boolean
 }
 
 type Step =
@@ -31,7 +32,7 @@ type Step =
       id: string
       patch: Partial<UnifiNetwork>
     }
-  | { kind: "ensure-zone"; summary: string }
+  | { kind: "create-zone"; summary: string }
   | { kind: "create-profile"; summary: string }
   | {
       kind: "update-profile"
@@ -77,7 +78,32 @@ const desiredNetwork = {
   dhcpd_start: RUNNER.dhcpStart,
   dhcpd_stop: RUNNER.dhcpStop,
   dhcpd_leasetime: RUNNER.leaseSeconds,
+  ipv6_interface_type: "none",
 }
+
+const MANAGED_NETWORK_KEYS = [
+  "enabled",
+  "vlan_enabled",
+  "dhcpd_enabled",
+  "dhcpd_start",
+  "dhcpd_stop",
+  "dhcpd_leasetime",
+  "ipv6_interface_type",
+] as const
+
+/** The one identity test for the network, used by plan, verify and rollback. */
+const isOurNetwork = (network: UnifiNetwork): boolean =>
+  network.purpose === desiredNetwork.purpose &&
+  Number(network.vlan) === RUNNER.vlan &&
+  network.ip_subnet === RUNNER.gatewaySubnet
+
+/** The managed fields of our network that are not as wanted. Empty means converged. */
+const networkDrift = (network: UnifiNetwork): Partial<UnifiNetwork> =>
+  Object.fromEntries(
+    MANAGED_NETWORK_KEYS.filter(
+      (key) => network[key] !== desiredNetwork[key],
+    ).map((key) => [key, desiredNetwork[key]]),
+  )
 
 const toInt = (ip: string): number =>
   ip.split(".").reduce((sum, octet) => sum * 256 + Number(octet), 0)
@@ -158,7 +184,11 @@ const desiredPolicies = (context: PolicyContext): Array<FirewallPolicyBody> => {
     action: "ALLOW",
     create_allow_respond: true,
   }
-  const block = { ...policyBase, action: "BLOCK", create_allow_respond: false }
+  const block = {
+    ...policyBase,
+    action: "BLOCK",
+    create_allow_respond: false,
+  }
   return [
     ...context.sources.map((source) => ({
       ...allow,
@@ -179,6 +209,8 @@ const desiredPolicies = (context: PolicyContext): Array<FirewallPolicyBody> => {
       protocol: "tcp_udp",
       source: anyEnd(context.runnersZone),
       destination: anyEnd(context.gatewayZone, {
+        matching_target: "IP",
+        ips: [RUNNER.gateway],
         port_matching_type: "SPECIFIC",
         port: "53",
       }),
@@ -205,8 +237,10 @@ const desiredPolicies = (context: PolicyContext): Array<FirewallPolicyBody> => {
         port: "443",
       }),
     },
+    // IPv6 has no allow anywhere, so the catch-all blocks cover both families.
     ...context.otherZones.map((zone) => ({
       ...block,
+      ip_version: "BOTH",
       name: policyName(`block to ${zone.name}`),
       protocol: "all",
       source: anyEnd(context.runnersZone),
@@ -215,52 +249,92 @@ const desiredPolicies = (context: PolicyContext): Array<FirewallPolicyBody> => {
   ]
 }
 
-const sorted = (list: string[] | undefined): string =>
-  JSON.stringify([...(list ?? [])].sort())
+/** What an end of a policy restricts when nothing is set: nothing. */
+const END_DEFAULTS: Record<string, unknown> = {
+  network_ids: [],
+  client_macs: [],
+  regions: [],
+  app_ids: [],
+  app_category_ids: [],
+  ips: [],
+  web_domains: [],
+  match_opposite_ips: false,
+  match_opposite_ports: false,
+  match_opposite_networks: false,
+}
 
-/** The fields we manage, in a form two policies can be compared by. */
-const essence = (policy: FirewallPolicyBody) => ({
-  enabled: policy.enabled !== false,
-  action: policy.action,
-  protocol: policy.protocol,
-  respond: policy.create_allow_respond === true,
-  source: [
-    policy.source?.zone_id,
-    policy.source?.matching_target,
-    sorted(policy.source?.ips),
-  ],
-  destination: [
-    policy.destination?.zone_id,
-    policy.destination?.matching_target,
-    sorted(policy.destination?.ips),
-    sorted(policy.destination?.web_domains),
-    policy.destination?.port_matching_type,
-    policy.destination?.port ?? null,
-  ],
+const POLICY_FIELDS = [
+  "enabled",
+  "action",
+  "protocol",
+  "ip_version",
+  "connection_state_type",
+  "connection_states",
+  "create_allow_respond",
+  "logging",
+  "match_ip_sec",
+  "match_opposite_protocol",
+  "icmp_typename",
+  "icmp_v6_typename",
+] as const
+
+const wantedEnd = (end: FirewallPolicyEnd | undefined): FirewallPolicyEnd => ({
+  ...END_DEFAULTS,
+  ...end,
 })
 
-const sameEssence = (a: FirewallPolicyBody, b: FirewallPolicyBody): boolean =>
-  JSON.stringify(essence(a)) === JSON.stringify(essence(b))
+/** A value in a form two controller answers can be compared by. An omitted key reads as its empty value. */
+const canon = (value: unknown, like: unknown): string => {
+  const read =
+    value ??
+    (Array.isArray(like) ? [] : typeof like === "boolean" ? false : null)
+  return JSON.stringify(Array.isArray(read) ? [...read].sort() : read)
+}
+
+/**
+ * Whether a stored policy behaves as the wanted one: every field we write,
+ * and every restriction an end could carry that we did not ask for, which
+ * must be empty. A policy that differs in any of them is drift.
+ */
+const samePolicy = (
+  found: FirewallPolicyBody,
+  wanted: FirewallPolicyBody,
+): boolean => {
+  const topSame = POLICY_FIELDS.every(
+    (key) => canon(found[key], wanted[key]) === canon(wanted[key], wanted[key]),
+  )
+  const scheduleSame =
+    (found.schedule as { mode?: string } | undefined)?.mode ===
+    (wanted.schedule as { mode?: string } | undefined)?.mode
+  const endsSame = (["source", "destination"] as const).every((side) => {
+    const want = wantedEnd(wanted[side])
+    const have = (found[side] ?? {}) as Record<string, unknown>
+    return Object.keys(want).every(
+      (key) => canon(have[key], want[key]) === canon(want[key], want[key]),
+    )
+  })
+  return topSame && scheduleSame && endsSame
+}
 
 type PolicyChange =
   | { kind: "create"; policy: FirewallPolicyBody }
   | { kind: "update"; id: string; policy: FirewallPolicyBody }
 
 /**
- * What is left to do for the policies. A policy is ours by its name prefix.
- * Existing ones are brought to the wanted fields in place, so their order
- * stays, and are never created twice.
+ * What is left to do for the policies. A policy is ours by its name prefix
+ * and its zone. Existing ones are rewritten whole in place, so their order
+ * stays and no stale restriction survives, and are never created twice.
  */
 const diffPolicies = (
   existing: FirewallPolicy[],
-  wanted: Array<FirewallPolicyBody>,
+  wanted: FirewallPolicyBody[],
 ): PolicyChange[] =>
   wanted.flatMap((policy): PolicyChange[] => {
     const found = existing.find((entry) => entry.name === policy.name)
     if (!found) {
       return [{ kind: "create", policy }]
     }
-    if (sameEssence(found, policy)) {
+    if (samePolicy(found, policy)) {
       return []
     }
     return [
@@ -270,74 +344,140 @@ const diffPolicies = (
         policy: {
           ...found,
           ...policy,
-          source: { ...found.source, ...policy.source },
-          destination: { ...found.destination, ...policy.destination },
+          source: { ...found.source, ...wantedEnd(policy.source) },
+          destination: {
+            ...found.destination,
+            ...wantedEnd(policy.destination),
+          },
         },
       },
     ]
   })
 
-/** The keys apply writes, which must already exist on the live objects. */
-const POLICY_KEYS = [
+/**
+ * The controller evaluates by index and appends a new policy at the end. Ours
+ * are only safe if the ones that exist keep the planned order and every
+ * missing one belongs after them. Otherwise a recreated private block would sit
+ * behind the HTTPS allow, so the run stops and the rollback is the way out.
+ */
+const orderProblem = (
+  existing: FirewallPolicy[],
+  wanted: FirewallPolicyBody[],
+): string | undefined => {
+  const present = wanted.flatMap((policy, at) => {
+    const found = existing.find((entry) => entry.name === policy.name)
+    return found ? [{ at, index: found.index, name: policy.name }] : []
+  })
+  const unindexed = present.find((entry) => typeof entry.index !== "number")
+  if (unindexed) {
+    return `the controller reports no order (index) for "${unindexed.name}"`
+  }
+  for (let i = 1; i < present.length; i++) {
+    if ((present[i]?.index as number) <= (present[i - 1]?.index as number)) {
+      return `"${present[i]?.name}" is evaluated before "${present[i - 1]?.name}"`
+    }
+  }
+  const last = present.at(-1)?.at ?? -1
+  const gap = wanted.findIndex(
+    (policy, at) =>
+      at < last && !existing.some((entry) => entry.name === policy.name),
+  )
+  return gap === -1
+    ? undefined
+    : `"${wanted[gap]?.name}" is missing but would be added after later policies`
+}
+
+const get = (value: unknown, path: string): unknown =>
+  path
+    .split(".")
+    .reduce<unknown>(
+      (at, key) => (at as Record<string, unknown> | undefined)?.[key],
+      value,
+    )
+
+const POLICY_PATHS = [
   "name",
   "enabled",
   "action",
   "protocol",
-  "source",
-  "destination",
   "index",
+  "ip_version",
+  "connection_state_type",
+  "create_allow_respond",
+  "source.zone_id",
+  "source.matching_target",
+  "destination.zone_id",
+  "destination.matching_target",
+  "destination.ips",
+  "destination.port",
+  "destination.port_matching_type",
 ]
+const NETWORK_PATHS = [
+  "purpose",
+  "vlan",
+  "ip_subnet",
+  "dhcpd_enabled",
+  "dhcpd_start",
+  "dhcpd_stop",
+  "dhcpd_leasetime",
+  "ipv6_interface_type",
+]
+const ZONE_PATHS = ["name", "network_ids"]
 
 /**
- * Proof that the field names are the controller's own: at least one policy
- * it already holds carries every key apply writes, with the zone and target
- * fields inside source and destination, and a zone carries its networks.
- * The domain list key can only be seen on a policy that already matches by
- * name, so it is reported and checked by reading back after a write instead.
+ * What the controller already holds, field by field, against what apply
+ * writes. A path counts as seen when some live object carries it. The domain
+ * list key only exists on a policy that matches by name, so it is reported
+ * apart and checked by reading back after the write.
  */
-const shapeChecks = (
+const shapeEvidence = (
   observed: RunnerObserved,
-): { checks: Check[]; notes: string[] } => {
+): { missing: string[]; notes: string[] } => {
+  const missing = [
+    ...POLICY_PATHS.filter(
+      (path) => !observed.policies.some((p) => get(p, path) !== undefined),
+    ).map((path) => `policy.${path}`),
+    ...NETWORK_PATHS.filter(
+      (path) => !observed.networks.some((n) => get(n, path) !== undefined),
+    ).map((path) => `network.${path}`),
+    ...ZONE_PATHS.filter(
+      (path) => !observed.zones.some((z) => get(z, path) !== undefined),
+    ).map((path) => `zone.${path}`),
+  ]
   const notes: string[] = []
-  const policyOk = observed.policies.some(
-    (policy) =>
-      POLICY_KEYS.every((key) => key in policy) &&
-      policy.source?.zone_id !== undefined &&
-      policy.destination?.matching_target !== undefined,
-  )
-  const zoneOk = observed.zones.some(
-    (zone) => "network_ids" in zone && "name" in zone,
-  )
-  const seenWeb = observed.policies.some(
-    (policy) => policy.destination?.matching_target === "WEB",
-  )
-  if (!seenWeb) {
+  if (
+    !observed.policies.some(
+      (policy) => policy.destination?.matching_target === "WEB",
+    )
+  ) {
     notes.push(
-      'No existing policy matches by domain, so the key "web_domains" is not seen on this controller. Apply reads the policy back and stops if the domain list was not kept.',
+      'No existing policy matches by domain, so the key "web_domains" is not seen on this controller. Apply writes that policy disabled, reads it back and only then enables it.',
     )
   }
-  return {
-    checks: [
-      {
-        name: `zone-based firewall is on and its policies carry the keys apply writes (${POLICY_KEYS.join(", ")}, source.zone_id, destination.matching_target)`,
-        ok: policyOk,
-      },
-      { name: "zones carry name and network_ids", ok: zoneOk },
-    ],
-    notes,
-  }
+  return { missing, notes }
 }
+
+const ancestry = (policy: FirewallPolicy, zone: FirewallZone): boolean =>
+  policy.source?.zone_id === zone._id ||
+  policy.destination?.zone_id === zone._id
 
 const buildPlan = (
   observed: RunnerObserved,
   ports: RunnerPort[],
-  options: { cabled: boolean; sources: SshSource[] },
+  options: { cabled: boolean; sources: SshSource[]; versionKnown: boolean },
 ): Plan & { notes: string[] } => {
   const steps: Step[] = []
   const checks: Check[] = []
 
-  const shape = shapeChecks(observed)
-  checks.push(...shape.checks)
+  checks.push({
+    name: `the Network application version is one this was written for (${KNOWN_MAJOR_VERSIONS.join(", ")}x)`,
+    ok: options.versionKnown,
+  })
+  const shape = shapeEvidence(observed)
+  checks.push({
+    name: `the controller already holds objects with every field apply writes${shape.missing.length ? ` (not seen: ${shape.missing.join(", ")})` : ""}`,
+    ok: shape.missing.length === 0,
+  })
 
   const clash = observed.networks.filter(
     (network) =>
@@ -359,41 +499,39 @@ const buildPlan = (
   if (!network) {
     steps.push({
       kind: "create-network",
-      summary: `create network "${RUNNER.networkName}": VLAN ${RUNNER.vlan}, gateway ${RUNNER.gatewaySubnet}, DHCP ${RUNNER.dhcpStart} to ${RUNNER.dhcpStop}`,
+      summary: `create network "${RUNNER.networkName}": VLAN ${RUNNER.vlan}, gateway ${RUNNER.gatewaySubnet}, DHCP ${RUNNER.dhcpStart} to ${RUNNER.dhcpStop}, no IPv6`,
     })
   } else {
-    const matches =
-      network.purpose === desiredNetwork.purpose &&
-      Number(network.vlan) === RUNNER.vlan &&
-      network.ip_subnet === RUNNER.gatewaySubnet
+    const ours = isOurNetwork(network)
     checks.push({
       name: `existing network "${RUNNER.networkName}" is ours: VLAN ${RUNNER.vlan}, ${RUNNER.gatewaySubnet} (found ${network.purpose}, VLAN ${network.vlan}, ${network.ip_subnet ?? "no subnet"})`,
-      ok: matches,
+      ok: ours,
     })
-    if (matches && network.enabled === false) {
+    const patch = ours ? networkDrift(network) : {}
+    if (Object.keys(patch).length > 0) {
       steps.push({
         kind: "update-network",
         id: network._id,
-        patch: { enabled: true },
-        summary: `enable network "${RUNNER.networkName}"`,
+        patch,
+        summary: `update network "${RUNNER.networkName}": ${Object.keys(patch).join(", ")}`,
       })
     }
   }
 
   const zone = observed.zones.find((entry) => entry.name === RUNNER.zoneName)
-  const strangers = (zone?.network_ids ?? []).filter(
-    (id) => id !== network?._id,
-  )
   if (zone) {
+    const exclusive =
+      network !== undefined &&
+      (zone.network_ids ?? []).length === 1 &&
+      zone.network_ids?.[0] === network._id
     checks.push({
-      name: `existing zone "${RUNNER.zoneName}" holds only the runner network${strangers.length ? ` (also ${strangers.join(", ")})` : ""}`,
-      ok: strangers.length === 0,
+      name: `existing zone "${RUNNER.zoneName}" is ours: it holds the runner network and nothing else`,
+      ok: exclusive,
     })
-  }
-  if (!zone || !network || !(zone.network_ids ?? []).includes(network._id)) {
+  } else {
     steps.push({
-      kind: "ensure-zone",
-      summary: `${zone ? "put the runner network in" : "create"} firewall zone "${RUNNER.zoneName}"`,
+      kind: "create-zone",
+      summary: `create firewall zone "${RUNNER.zoneName}" holding the runner network`,
     })
   }
 
@@ -405,20 +543,27 @@ const buildPlan = (
       kind: "create-profile",
       summary: `create port profile "${RUNNER.profileName}": native "${RUNNER.networkName}", no tagged VLANs, no isolation`,
     })
-  } else if (network) {
-    const wanted = managedProfileFields(network._id)
-    const patch = Object.fromEntries(
-      Object.entries(wanted).filter(
-        ([key, value]) => profile[key as keyof UnifiPortProfile] !== value,
-      ),
-    )
-    if (Object.keys(patch).length > 0) {
-      steps.push({
-        kind: "update-profile",
-        id: profile._id,
-        patch,
-        summary: `update port profile "${RUNNER.profileName}": ${Object.keys(patch).join(", ")}`,
-      })
+  } else {
+    checks.push({
+      name: `existing port profile "${RUNNER.profileName}" is ours: its native network is "${RUNNER.networkName}"`,
+      ok:
+        network !== undefined && profile.native_networkconf_id === network._id,
+    })
+    if (network) {
+      const wanted = managedProfileFields(network._id)
+      const patch = Object.fromEntries(
+        Object.entries(wanted).filter(
+          ([key, value]) => profile[key as keyof UnifiPortProfile] !== value,
+        ),
+      )
+      if (Object.keys(patch).length > 0) {
+        steps.push({
+          kind: "update-profile",
+          id: profile._id,
+          patch,
+          summary: `update port profile "${RUNNER.profileName}": ${Object.keys(patch).join(", ")}`,
+        })
+      }
     }
   }
 
@@ -436,8 +581,11 @@ const buildPlan = (
   })
 
   const policyChanges: string[] = []
+  const prefixed = observed.policies.filter((policy) =>
+    policy.name.startsWith(RUNNER.policyPrefix),
+  )
   if (external && gateway && internal) {
-    const context: PolicyContext = {
+    const wanted = desiredPolicies({
       runnersZone: zone?._id ?? "(new zone)",
       gatewayZone: gateway._id,
       externalZone: external._id,
@@ -446,26 +594,27 @@ const buildPlan = (
         (entry) => entry.name !== RUNNER.zoneName,
       ),
       sources: options.sources,
-    }
-    const wanted = desiredPolicies(context)
+    })
     const known = new Set(wanted.map((policy) => policy.name))
-    const unknown = observed.policies.filter(
-      (policy) =>
-        policy.name.startsWith(RUNNER.policyPrefix) && !known.has(policy.name),
+    const stray = prefixed.filter(
+      (policy) => !known.has(policy.name) || !zone || !ancestry(policy, zone),
     )
     checks.push({
-      name: `no other policy carries the name prefix "${RUNNER.policyPrefix}"${unknown.length ? ` (found ${unknown.map((p) => p.name).join(", ")})` : ""}`,
-      ok: unknown.length === 0,
+      name: `every policy named "${RUNNER.policyPrefix}..." is one of ours and tied to the runner zone${stray.length ? ` (found ${stray.map((p) => p.name).join(", ")})` : ""}`,
+      ok: stray.length === 0,
     })
-    for (const change of diffPolicies(zone ? observed.policies : [], wanted)) {
-      policyChanges.push(
-        `${change.kind === "create" ? "create" : "update"} policy "${change.policy.name}"`,
-      )
+    const problem = zone ? orderProblem(prefixed, wanted) : undefined
+    checks.push({
+      name: `our policies keep the planned order${problem ? ` (${problem}; take it out with UNIFI_RUNNER=remove and apply again)` : ""}`,
+      ok: problem === undefined,
+    })
+    for (const change of diffPolicies(zone ? prefixed : [], wanted)) {
+      policyChanges.push(`${change.kind} policy "${change.policy.name}"`)
     }
     if (policyChanges.length > 0) {
       steps.push({
         kind: "ensure-policies",
-        summary: `${policyChanges.length} firewall policies to write`,
+        summary: `${policyChanges.length} firewall policies to write, the HTTPS allow last and only after the rest is verified`,
       })
     }
   }
@@ -475,7 +624,7 @@ const buildPlan = (
   const portsHeld: string[] = []
   if (ports.length === 0) {
     portsHeld.push(
-      "No port is listed in apps/unifi/src/runner/ports.json. Port assignment is skipped. Run `nx run unifi:probe`, pick the Mac's port, then fill the file in.",
+      "No port is listed in apps/unifi/src/runner/ports.json. Port assignment is skipped. Run `nx run unifi:runner-probe`, pick the Mac's port, then fill the file in.",
     )
   } else if (!options.cabled) {
     portsHeld.push(
@@ -507,6 +656,10 @@ const buildPlan = (
     if (!config || !portState) {
       continue
     }
+    portChecks.push({
+      name: `${label}: the port is not an uplink`,
+      ok: portState.is_uplink !== true,
+    })
     portChecks.push({
       name: `${label}: link is up (${portState.speed ?? 0} Mbit/s)`,
       ok: portState.up === true,
@@ -555,7 +708,6 @@ const buildPlan = (
 const failed = (checks: Check[]): Check[] => checks.filter((check) => !check.ok)
 
 export type {
-  Check,
   Plan,
   PolicyChange,
   PolicyContext,
@@ -569,7 +721,11 @@ export {
   desiredPolicies,
   diffPolicies,
   failed,
+  isOurNetwork,
   managedProfileFields,
-  sameEssence,
+  networkDrift,
+  orderProblem,
+  samePolicy,
+  shapeEvidence,
   zoneByKey,
 }

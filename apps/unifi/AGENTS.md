@@ -19,7 +19,7 @@ Never write a list built from scratch. Read the switch again, change only the li
 
 # The Runner Network Never Falls Back To General HTTPS
 
-The HTTPS allow matches by name only. If the controller cannot keep the domain list, `ensurePolicies` undoes it and stops with the question for the captain. Do not add a way to allow all of port 443, and keep a refused connection a FAIL in `runner-verify`: a refusal is an answer.
+The HTTPS allow matches by name only. If the controller cannot keep the domain list, `ensurePolicies` deletes it (it is written disabled and enabled only after every block reads back) and stops with the question for the captain. Do not add a way to allow all of port 443, and keep a refused connection a FAIL in `runner-verify`: a refusal is an answer.
 
 # Maintaining this file
 

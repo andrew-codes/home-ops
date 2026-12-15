@@ -1,8 +1,17 @@
 import type { RunnerPort, SshSource } from "./config"
 import { normalizeMac } from "./config"
-import type { Check, RunnerObserved } from "./plan"
-import { desiredPolicies, sameEssence, zoneByKey } from "./plan"
+import type { Check } from "../ports"
 import { currentProfileId } from "../storage/plan"
+import type { RunnerObserved } from "./plan"
+import {
+  desiredPolicies,
+  isOurNetwork,
+  managedProfileFields,
+  networkDrift,
+  orderProblem,
+  samePolicy,
+  zoneByKey,
+} from "./plan"
 import { RUNNER } from "./settings"
 
 /**
@@ -13,6 +22,7 @@ const verifyRunner = (
   observed: RunnerObserved,
   ports: RunnerPort[],
   sources: SshSource[],
+  options: { ports: boolean } = { ports: true },
 ): { checks: Check[]; notes: string[] } => {
   const checks: Check[] = []
   const notes: string[] = []
@@ -26,22 +36,21 @@ const verifyRunner = (
   })
   if (network) {
     checks.push({
-      name: `network is on VLAN ${RUNNER.vlan}, gateway ${RUNNER.gatewaySubnet}, DHCP on and enabled`,
+      name: `network is ours and as planned: VLAN ${RUNNER.vlan}, gateway ${RUNNER.gatewaySubnet}, DHCP ${RUNNER.dhcpStart} to ${RUNNER.dhcpStop} on, no IPv6, enabled`,
       ok:
-        Number(network.vlan) === RUNNER.vlan &&
-        network.ip_subnet === RUNNER.gatewaySubnet &&
-        network.dhcpd_enabled === true &&
-        network.enabled !== false,
+        isOurNetwork(network) &&
+        Object.keys(networkDrift(network)).length === 0,
     })
   }
 
   const zone = observed.zones.find((entry) => entry.name === RUNNER.zoneName)
   checks.push({
-    name: `zone "${RUNNER.zoneName}" holds the runner network`,
+    name: `zone "${RUNNER.zoneName}" holds the runner network and nothing else`,
     ok:
       zone !== undefined &&
       network !== undefined &&
-      (zone.network_ids ?? []).includes(network._id),
+      (zone.network_ids ?? []).length === 1 &&
+      zone.network_ids?.[0] === network._id,
   })
 
   const profile = observed.profiles.find(
@@ -53,10 +62,10 @@ const verifyRunner = (
   })
   if (profile && network) {
     checks.push({
-      name: `profile has "${RUNNER.networkName}" as native network and blocks tagged VLANs`,
-      ok:
-        profile.native_networkconf_id === network._id &&
-        profile.tagged_vlan_mgmt === "block_all",
+      name: `profile is native on "${RUNNER.networkName}", blocks tagged VLANs and has no isolation`,
+      ok: Object.entries(managedProfileFields(network._id)).every(
+        ([key, value]) => profile[key as keyof typeof profile] === value,
+      ),
     })
   }
 
@@ -83,18 +92,18 @@ const verifyRunner = (
       const stored = found[at]
       checks.push({
         name: `policy "${policy.name}" is in place as planned`,
-        ok: stored !== undefined && sameEssence(stored, policy),
+        ok: stored !== undefined && samePolicy(stored, policy),
       })
     })
-    const indices = found.map((entry) => entry?.index)
+    const order = orderProblem(
+      observed.policies.filter((entry) =>
+        entry.name.startsWith(RUNNER.policyPrefix),
+      ),
+      wanted,
+    )
     checks.push({
-      name: "the policies are evaluated in the planned order (their index rises)",
-      ok:
-        indices.every((index) => typeof index === "number") &&
-        indices.every(
-          (index, at) =>
-            at === 0 || (index as number) > (indices[at - 1] as number),
-        ),
+      name: `the policies are evaluated in the planned order (their index rises)${order ? ` (${order})` : ""}`,
+      ok: order === undefined,
     })
     const ours = new Set(wanted.map((policy) => policy.name))
     const extra = observed.policies.filter(
@@ -116,12 +125,13 @@ const verifyRunner = (
     })
   }
 
-  if (ports.length === 0) {
-    notes.push(
-      "No port is listed in runner ports.json yet, so no port was checked.",
-    )
+  if (options.ports && ports.length === 0) {
+    checks.push({
+      name: "the Mac's port is listed in runner ports.json",
+      ok: false,
+    })
   }
-  for (const target of ports) {
+  for (const target of options.ports ? ports : []) {
     const label = `the Mac (${target.switchMac} port ${target.port})`
     const config = observed.devices.find(
       (device) => normalizeMac(device.mac) === target.switchMac,
@@ -146,6 +156,10 @@ const verifyRunner = (
         currentProfileId(config, state, target.port) === profile._id,
     })
     checks.push({ name: `${label}: link is up`, ok: port.up === true })
+    checks.push({
+      name: `${label}: the port is not an uplink`,
+      ok: port.is_uplink !== true,
+    })
     notes.push(`${label}: link speed ${port.speed ?? 0} Mbit/s`)
   }
   return { checks, notes }

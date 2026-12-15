@@ -4,7 +4,7 @@ import { getSysInfo } from "@ha/unifi-client"
 import { describeController } from "../storage/probe"
 import type { RunnerPort, SshSource } from "./config"
 import {
-  BY_NAME_QUESTION,
+  StopError,
   applyPlan,
   applyPortSteps,
   observeRunner,
@@ -16,16 +16,13 @@ import { buildPlan, failed } from "./plan"
 import { describeFirewall } from "./probe"
 import type { ReachTarget, Remote } from "./reach"
 import { checkReach } from "./reach"
-import { CABLE_ENV, linkCabled } from "./settings"
+import { CABLE_ENV, KNOWN_MAJOR_VERSIONS, linkCabled } from "./settings"
 import { verifyRunner } from "./verify"
 
 type Mode = "probe" | "plan" | "apply" | "verify"
 
 /** Set to "apply" to write, or to "remove" to take the setup out. */
 const APPLY_ENV = "UNIFI_RUNNER"
-
-/** A write on any other version is refused until someone has probed it and added it here. */
-const KNOWN_MAJOR_VERSIONS = ["11."]
 
 /** Set to "controller" to verify the controller alone, before the Mac is on the network. */
 const VERIFY_ENV = "RUNNER_VERIFY"
@@ -36,8 +33,9 @@ interface RunDeps {
   sources: SshSource[]
   env: NodeJS.ProcessEnv
   out: (line: string) => void
-  /** SSH to the Mac, when its address is known. */
+  /** SSH to the Mac, when its address is known, and the address it was made to. */
   remote?: Remote | undefined
+  sshHost?: string | undefined
   reach: ReachTarget[]
   fingerprint?: (() => string | undefined) | undefined
 }
@@ -77,8 +75,11 @@ const printPlan = (
   }
 }
 
+const knownVersion = (info: SysInfo): boolean =>
+  KNOWN_MAJOR_VERSIONS.some((prefix) => info.version.startsWith(prefix))
+
 const assertKnownVersion = (info: SysInfo): void => {
-  if (!KNOWN_MAJOR_VERSIONS.some((prefix) => info.version.startsWith(prefix))) {
+  if (!knownVersion(info)) {
     throw new Error(
       `Network application ${info.version} is not one this was written for (${KNOWN_MAJOR_VERSIONS.join(", ")}x). Run nx run unifi:probe and check the payloads before writing.`,
     )
@@ -95,14 +96,16 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
       fingerprint: deps.fingerprint?.(),
       switchMac: env.UNIFI_PROBE_SWITCH_MAC,
     }).forEach(out)
-    describeFirewall(observed).forEach(out)
+    describeFirewall(observed, knownVersion(info)).forEach(out)
     return true
   }
 
   const observed = await observeRunner(session)
 
   if (mode === "verify") {
-    const { checks, notes } = verifyRunner(observed, ports, sources)
+    const { checks, notes } = verifyRunner(observed, ports, sources, {
+      ports: true,
+    })
     if (env[VERIFY_ENV] === "controller") {
       notes.push(
         "HELD: the Mac was not asked what it can reach. Run without RUNNER_VERIFY=controller once it is on the network.",
@@ -117,7 +120,9 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
         ok: false,
       })
     } else {
-      checks.push(...(await checkReach(deps.remote, deps.reach)))
+      checks.push(
+        ...(await checkReach(deps.remote, deps.reach, deps.sshHost ?? "")),
+      )
     }
     for (const check of checks) {
       out(`${check.ok ? "PASS" : "FAIL"} - ${check.name}`)
@@ -139,10 +144,12 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
     return true
   }
 
-  const plan = buildPlan(observed, ports, {
+  const planOptions = {
     cabled: linkCabled(env),
     sources,
-  })
+    versionKnown: knownVersion(info),
+  }
+  const plan = buildPlan(observed, ports, planOptions)
   out(`Network application ${info.version}`)
   printPlan(plan, out)
 
@@ -164,22 +171,37 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
   try {
     ;(await applyPlan(session, plan, observed, sources)).forEach(out)
   } catch (error) {
-    out((error as Error).message)
-    if (!(error as Error).message.includes(BY_NAME_QUESTION)) {
+    if (!(error instanceof StopError)) {
       throw error
     }
+    out(error.message)
     return false
   }
 
-  const gate = portPhaseGate(plan)
+  // The Mac goes on the network only after a fresh read shows the isolation
+  // holds and the port is still what the plan saw: the controller may have
+  // changed since the first read, and a retried apply must not skip this.
+  const fresh = await observeRunner(session)
+  const isolation = failed(
+    verifyRunner(fresh, ports, sources, { ports: false }).checks,
+  )
+  for (const check of isolation) {
+    out(`FAIL: ${check.name}`)
+  }
+  const freshPlan = buildPlan(fresh, ports, planOptions)
+  const gate = portPhaseGate(freshPlan)
+  if (isolation.length > 0 && freshPlan.portsHeld.length === 0) {
+    out("REFUSED: the isolation is not confirmed, so no port was changed.")
+    return false
+  }
   gate.lines.forEach(out)
   if (gate.open) {
-    if (plan.portSteps.length === 0 && plan.portChecks.length > 0) {
+    if (freshPlan.portSteps.length === 0 && freshPlan.portChecks.length > 0) {
       out("Port already assigned.")
-    } else if (plan.portSteps.length > 0) {
-      ;(await applyPortSteps(session, plan)).forEach(out)
+    } else if (freshPlan.portSteps.length > 0) {
+      ;(await applyPortSteps(session, freshPlan)).forEach(out)
     }
-  } else if (plan.portsHeld.length === 0) {
+  } else if (freshPlan.portsHeld.length === 0) {
     return false
   }
   out(
@@ -189,4 +211,4 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
 }
 
 export type { Mode, RunDeps }
-export { APPLY_ENV, KNOWN_MAJOR_VERSIONS, VERIFY_ENV, run }
+export { APPLY_ENV, VERIFY_ENV, run }

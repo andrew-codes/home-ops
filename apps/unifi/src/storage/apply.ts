@@ -13,11 +13,11 @@ import {
   updateNetwork,
   updatePortProfile,
 } from "@ha/unifi-client"
-import type { PortOverride } from "@ha/unifi-client"
 
+import { assignProfile, portGate, releaseProfile } from "../ports"
 import type { PortTarget } from "./config"
 import type { Observed, Plan } from "./plan"
-import { desiredNetwork, failed, managedProfileFields } from "./plan"
+import { desiredNetwork, managedProfileFields } from "./plan"
 import { STORAGE } from "./settings"
 
 const observe = async (session: UnifiSession): Promise<Observed> => ({
@@ -106,19 +106,10 @@ const applyPortSteps = async (
     if (!device) {
       throw new Error(`Switch ${deviceId} disappeared while applying.`)
     }
-    const overrides: PortOverride[] = (device.port_overrides ?? []).map(
-      (override) => ({ ...override }),
+    const overrides = targets.reduce(
+      (list, target) => assignProfile(list, target.port, profile._id),
+      device.port_overrides ?? [],
     )
-    for (const target of targets) {
-      const existing = overrides.find(
-        (override) => override.port_idx === target.port,
-      )
-      if (existing) {
-        existing.portconf_id = profile._id
-      } else {
-        overrides.push({ port_idx: target.port, portconf_id: profile._id })
-      }
-    }
     await setPortOverrides(session, deviceId, overrides)
     for (const target of targets) {
       lines.push(
@@ -130,20 +121,8 @@ const applyPortSteps = async (
 }
 
 /** Whether the port phase may write, and the report of why not. */
-const portPhaseGate = (plan: Plan): { open: boolean; lines: string[] } => {
-  const lines: string[] = []
-  if (plan.portsHeld.length > 0) {
-    return { open: false, lines: plan.portsHeld.map((held) => `HELD: ${held}`) }
-  }
-  const bad = failed(plan.portChecks)
-  for (const check of bad) {
-    lines.push(`FAIL: ${check.name}`)
-  }
-  if (bad.length > 0) {
-    lines.push("REFUSED: a port check failed, so no port was changed.")
-  }
-  return { open: bad.length === 0, lines }
-}
+const portPhaseGate = (plan: Plan): { open: boolean; lines: string[] } =>
+  portGate(plan.portsHeld, plan.portChecks)
 
 /**
  * Takes the storage setup out: ports first (back to the default profile, or
@@ -168,26 +147,12 @@ const removeStorage = async (session: UnifiSession): Promise<string[]> => {
       if (!overrides.some((override) => override.portconf_id === profile._id)) {
         continue
       }
-      const next = overrides.flatMap((override): PortOverride[] => {
-        if (override.portconf_id !== profile._id) {
-          return [override]
-        }
-        const onlyOurs = Object.keys(override).every((key) =>
-          ["port_idx", "portconf_id", "name"].includes(key),
-        )
-        if (onlyOurs) {
-          return []
-        }
-        // Without a profile named All the controller has no default to point
-        // at, so the profile is removed from the override and the port keeps
-        // its other settings.
-        if (!defaultProfile) {
-          const rest: PortOverride = { ...override }
-          delete rest.portconf_id
-          return [rest]
-        }
-        return [{ ...override, portconf_id: defaultProfile._id }]
-      })
+      const next = releaseProfile(
+        overrides,
+        profile._id,
+        defaultProfile?._id,
+        ["port_idx", "portconf_id", "name"],
+      )
       await setPortOverrides(session, device._id, next)
       lines.push(
         defaultProfile

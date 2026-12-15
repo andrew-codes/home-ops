@@ -1,73 +1,68 @@
 import type { RunnerObserved } from "./plan"
+import { shapeEvidence } from "./plan"
+
+const keys = (value: object | undefined): string =>
+  Object.keys(value ?? {})
+    .sort()
+    .join(", ") || "none"
 
 /**
- * Read-only: the firewall objects as the controller names their fields, so
- * the captain can compare them with what apply writes before any write.
+ * Read-only: the objects as the controller names their fields, and which of
+ * the fields apply writes it has not shown. Print this, read it, and only then
+ * plan and apply.
  */
-const describeFirewall = (observed: RunnerObserved): string[] => {
+const describeFirewall = (
+  observed: RunnerObserved,
+  versionKnown: boolean,
+): string[] => {
   const lines: string[] = ["", "Firewall zones (name, key, networks):"]
   for (const zone of observed.zones) {
     lines.push(
       `  ${zone.name}: key ${zone.zone_key ?? "-"}, ${(zone.network_ids ?? []).length} networks`,
     )
   }
-  lines.push(
-    `  zone fields: ${
-      Object.keys(observed.zones[0] ?? {})
-        .sort()
-        .join(", ") || "none"
-    }`,
-  )
+  lines.push(`  zone fields: ${keys(observed.zones[0])}`)
 
   lines.push("", `Firewall policies: ${observed.policies.length}`)
   const sample = observed.policies.find(
     (policy) => policy.source && policy.destination,
   )
+  lines.push(`  policy fields: ${keys(sample)}`)
+  lines.push(`  source fields: ${keys(sample?.source)}`)
+  lines.push(`  destination fields: ${keys(sample?.destination)}`)
+  const seen = (pick: (p: (typeof observed.policies)[number]) => unknown) =>
+    [...new Set(observed.policies.map(pick))]
+      .filter(Boolean)
+      .sort()
+      .join(", ") || "none"
   lines.push(
-    `  policy fields: ${
-      Object.keys(sample ?? {})
-        .sort()
-        .join(", ") || "none"
-    }`,
+    `  matching_target values seen: ${seen((p) => p.source?.matching_target)}, ${seen((p) => p.destination?.matching_target)}`,
   )
-  lines.push(
-    `  source fields: ${
-      Object.keys(sample?.source ?? {})
-        .sort()
-        .join(", ") || "none"
-    }`,
-  )
-  lines.push(
-    `  destination fields: ${
-      Object.keys(sample?.destination ?? {})
-        .sort()
-        .join(", ") || "none"
-    }`,
-  )
-  const targets = new Set(
-    observed.policies.flatMap((policy) => [
-      policy.source?.matching_target,
-      policy.destination?.matching_target,
-    ]),
-  )
-  lines.push(
-    `  matching_target values seen: ${[...targets].filter(Boolean).sort().join(", ") || "none"}`,
-  )
+  lines.push(`  action values seen: ${seen((p) => p.action)}`)
+  lines.push(`  ip_version values seen: ${seen((p) => p.ip_version)}`)
   const web = observed.policies.find(
     (policy) => policy.destination?.matching_target === "WEB",
   )
   lines.push(
     web
-      ? `  a domain policy exists ("${web.name}"), its destination fields: ${Object.keys(
-          web.destination ?? {},
-        )
-          .sort()
-          .join(", ")}`
+      ? `  a domain policy exists ("${web.name}"), its destination fields: ${keys(web.destination)}`
       : "  no policy matches by domain yet, so the domain field name is not seen",
   )
-  const actions = new Set(observed.policies.map((policy) => policy.action))
+  const network = observed.networks.find((entry) => entry.ip_subnet)
   lines.push(
-    `  action values seen: ${[...actions].filter(Boolean).sort().join(", ")}`,
+    "",
+    `Network fields (of "${network?.name ?? "none"}"): ${keys(network)}`,
+  )
+
+  const { missing } = shapeEvidence(observed)
+  lines.push(
+    "",
+    versionKnown
+      ? "Network application version: known to this."
+      : "Network application version: NOT one this was written for, so apply will refuse.",
+    missing.length === 0
+      ? "Compatibility: every field apply writes is seen on an existing object."
+      : `Compatibility: NOT seen on any existing object: ${missing.join(", ")}. The plan and apply will refuse.`,
   )
   return lines
 }
