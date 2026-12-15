@@ -281,10 +281,10 @@ const run = (
  * shares a connection; a rejected key, no route or a locked agent read as "no".
  *
  * A key outside the list must not answer for it, so before connecting the probe asks
- * ssh which identity files it would use for the destination. When the user's ssh
- * configuration adds any beyond the ones in `sshCommonArgs`, it throws instead of
- * connecting: IdentitiesOnly would still offer those keys too. The user's jump host,
- * agent socket and other routing stay exactly as configured.
+ * ssh which identity and certificate files it would use for the destination and
+ * throws instead of connecting unless they are exactly the ones in `sshCommonArgs`
+ * with IdentitiesOnly on. `withSshPublicKeyIdentities` builds the `-F` configuration
+ * that makes this hold while keeping the user's jump host and agent settings.
  */
 const probeSshLogin = async (
   destination: string,
@@ -332,14 +332,14 @@ const probeSshLogin = async (
     const pinned = lines.some((line) => /^identitiesonly yes$/i.test(line))
     if (extra.length > 0) {
       throw new Error(
-        `The ssh configuration for ${destination} adds ${extra.length} identity file(s) of its own, which would be offered besides the selected key. Remove them from that host's entry (the agent and jump host settings can stay).`,
+        `ssh would offer ${extra.length} identity file(s) for ${destination} besides the selected key, so the login cannot be tied to that key.`,
       )
     }
     // IdentitiesOnly still offers explicitly configured certificates.
     const certificates = lines.filter((line) => /^certificatefile /i.test(line))
     if (certificates.length > 0) {
       throw new Error(
-        `The ssh configuration for ${destination} adds ${certificates.length} certificate file(s) of its own, which would be offered besides the selected key. Remove them from that host's entry.`,
+        `ssh would offer ${certificates.length} certificate file(s) for ${destination} besides the selected key, so the login cannot be tied to that key.`,
       )
     }
     if (missing.length > 0 || !pinned) {
@@ -375,36 +375,197 @@ const probeSshLogin = async (
 }
 
 /**
- * The deploy runs through Ansible's ssh connection, which adds its own options before
- * these: `ssh_args`, a `control_path` and a `private_key_file` set in ansible.cfg or the
- * environment would offer other keys or reuse another session. They cannot be pinned
- * from here, so a deploy that sets any of them is refused. Without `ansible-config`
- * there is no playbook to run, so nothing is checked.
+ * The deploy runs through Ansible's ssh connection. Its own `ssh_args` come before
+ * the options passed here, and a `private_key_file` or an identity, certificate,
+ * config-file, jump or control option in `ssh_args` or an `*_extra_args` setting
+ * would offer another key or reuse another session; they cannot be overridden from
+ * here, so a deploy that sets one is refused. `ssh_common_args` and `control_path`
+ * are not checked: the deploy passes both itself (the extra var wins over the
+ * setting, and an explicit ControlPath stops Ansible adding its own). When
+ * `ansible-config` cannot be read, the restriction cannot be verified and the
+ * deploy stops.
  */
+const conflictingSshOption =
+  /(^|\s)-[iFJ](\s|$)|IdentityFile|CertificateFile|ControlPath|ProxyCommand|ProxyJump|PKCS11Provider|SecurityKeyProvider|Include\b/i
 const assertAnsibleHonoursSelection = async (): Promise<void> => {
   const changed = await run(
     "ansible-config",
     ["dump", "--only-changed", "-t", "connection"],
     30_000,
   )
-  if (!changed.ok) return
-  const names = [
-    ...changed.stdout.matchAll(
-      /^(ssh_args|ssh_common_args|ssh_extra_args|control_path|private_key_file)\(/gm,
-    ),
-  ].map((m) => m[1])
-  if (names.length > 0) {
+  if (!changed.ok) {
     throw new Error(
-      `Ansible's ssh connection sets ${[...new Set(names)].join(", ")}, which can offer keys or reuse a session besides the selected key. Remove it from ansible.cfg and the ANSIBLE_ environment, and put routing in the ssh configuration.`,
+      "Could not read Ansible's connection settings (ansible-config dump failed), so the deploy cannot be limited to the selected key.",
+    )
+  }
+  const conflicts = new Set<string>()
+  for (const match of changed.stdout.matchAll(
+    /^(\w+)\([^)]*\)\s*=\s*(.*)$/gm,
+  )) {
+    const name = match[1].toLowerCase()
+    const value = match[2]
+    if (name === "private_key_file" || name === "private_key") {
+      conflicts.add(name)
+    } else if (
+      [
+        "ssh_args",
+        "ssh_extra_args",
+        "sftp_extra_args",
+        "scp_extra_args",
+      ].includes(name) &&
+      conflictingSshOption.test(value)
+    ) {
+      conflicts.add(name)
+    }
+  }
+  if (conflicts.size > 0) {
+    throw new Error(
+      `Ansible's ssh connection sets ${[...conflicts].join(", ")}, which can offer keys or reuse a session besides the selected key. Remove it from ansible.cfg and the ANSIBLE_ environment, and put routing in the ssh configuration.`,
     )
   }
 }
 
+type Resolved = Map<string, string[]>
+
+const resolveSsh = async (
+  sshCommand: string,
+  destination: string,
+): Promise<Resolved> => {
+  const result = await run(sshCommand, ["-G", destination], 10_000)
+  if (!result.ok) {
+    throw new Error(
+      `ssh could not resolve its configuration for ${destination}.`,
+    )
+  }
+  const resolved: Resolved = new Map()
+  for (const line of result.stdout.split("\n")) {
+    const space = line.indexOf(" ")
+    if (space < 1) continue
+    const name = line.slice(0, space).toLowerCase()
+    resolved.set(name, [...(resolved.get(name) ?? []), line.slice(space + 1)])
+  }
+  return resolved
+}
+
+/** Settings that route and secure the connection to a host, not how it logs in. */
+const routeSettings = [
+  "hostname",
+  "user",
+  "port",
+  "addressfamily",
+  "bindaddress",
+  "bindinterface",
+  "connectionattempts",
+  "connecttimeout",
+  "hostkeyalias",
+  "stricthostkeychecking",
+  "userknownhostsfile",
+  "globalknownhostsfile",
+  "checkhostip",
+  "updatehostkeys",
+  "verifyhostkeydns",
+  "hashknownhosts",
+  "serveraliveinterval",
+  "serveralivecountmax",
+  "tcpkeepalive",
+  "compression",
+  "forwardagent",
+  "identityagent",
+  "proxyjump",
+  "proxycommand",
+  "proxyusefdpass",
+]
+/** What a jump host needs to log in with, which the deploy leaves as configured. */
+const jumpLoginSettings = [
+  "identityfile",
+  "certificatefile",
+  "identitiesonly",
+  "pkcs11provider",
+  "securitykeyprovider",
+  "addkeystoagent",
+  "pubkeyauthentication",
+  "passwordauthentication",
+  "kbdinteractiveauthentication",
+  "gssapiauthentication",
+  "numberofpasswordprompts",
+  "preferredauthentications",
+]
+const listSettings = new Set(["userknownhostsfile", "globalknownhostsfile"])
+const restOfLineSettings = new Set(["proxycommand", "proxyjump"])
+
+const configLine = (name: string, value: string): string => {
+  if (listSettings.has(name) || restOfLineSettings.has(name)) {
+    return `  ${name} ${value}`
+  }
+  return /\s/.test(value)
+    ? `  ${name} "${value.replace(/"/g, '\\"')}"`
+    : `  ${name} ${value}`
+}
+
+const hostOf = (destination: string): string =>
+  destination
+    .replace(/^ssh:\/\//, "")
+    .replace(/^[^@]*@/, "")
+    .replace(/:\d+$/, "")
+
+const jumpDestinations = (proxyJump: string | undefined): string[] =>
+  !proxyJump || proxyJump === "none"
+    ? []
+    : proxyJump
+        .split(",")
+        .map((hop) => hop.trim())
+        .filter(Boolean)
+        .map((hop) =>
+          hop.includes(":") && !hop.startsWith("[") ? `ssh://${hop}` : hop,
+        )
+
+/**
+ * One ssh configuration for the deploy that keeps the user's route (jump hosts,
+ * agent socket, host-key and keepalive settings, as `ssh -G` resolves them) but not
+ * the user's identities for the target: the target's block holds no IdentityFile,
+ * CertificateFile or other login setting, so only the identity options passed on the
+ * command line are offered. Jump hosts keep their own login settings. The file is read
+ * by the jump hosts' ssh as well, so each hop gets its own block.
+ */
+const buildIsolatedConfig = async (
+  sshCommand: string,
+  destination: string,
+): Promise<string> => {
+  const blocks: string[] = []
+  const seen = new Set<string>()
+  const addHost = async (spec: string, isTarget: boolean): Promise<void> => {
+    const host = hostOf(spec)
+    if (seen.has(host)) return
+    seen.add(host)
+    const resolved = await resolveSsh(sshCommand, spec)
+    const names = isTarget
+      ? routeSettings
+      : [...routeSettings, ...jumpLoginSettings]
+    const lines = [`Host ${host}`]
+    for (const name of names) {
+      for (const value of resolved.get(name) ?? []) {
+        if (value === "none" && name !== "identityagent") continue
+        lines.push(configLine(name, value))
+      }
+    }
+    blocks.push(lines.join("\n"))
+    for (const hop of jumpDestinations(resolved.get("proxyjump")?.[0])) {
+      await addHost(hop, false)
+    }
+  }
+  await addHost(destination, true)
+  return `${blocks.join("\n")}\n`
+}
+
+type Isolation = { destination: string; sshCommand?: string }
+
 /**
  * Hands `use` the ssh options for the operator keys and a way to pick one.
  *
- * `sshCommonArgs` offers every key (IdentitiesOnly plus one public identity file
- * per key makes ssh offer only the matching agent keys, and no private key is
+ * The options carry a private ssh configuration (`-F`) built from `ssh -G` for
+ * `destination`: the route and agent as the user configured them, none of the user's
+ * own identities for the target, and exactly the public identity files of the keys
+ * (IdentitiesOnly makes ssh offer only the matching agent keys; no private key is
  * read or exported). A long list can use up the server's MaxAuthTries on keys the
  * host does not know before it reaches the one it does, or its password fallback,
  * so `select(login)` tries the keys one per fresh connection, in list order, and
@@ -413,9 +574,9 @@ const assertAnsibleHonoursSelection = async (): Promise<void> => {
  * rejected key and then the password. The files live in a private temp directory
  * removed when `use` finishes.
  *
- * The probe opens a fresh connection each time and refuses a host whose ssh
- * configuration adds identity files of its own (see `probeSshLogin`); the deploy
- * reuses only its own connection, whose socket lives in the private directory.
+ * Probes open a fresh connection each time; the deploy's options add a
+ * ControlPath inside the private directory, so only a connection this deploy
+ * opened with the selected key can answer for it.
  */
 const withSshPublicKeyIdentities = async <T>(
   keys: ReadonlyArray<string>,
@@ -426,21 +587,19 @@ const withSshPublicKeyIdentities = async <T>(
       login: (sshCommonArgs: string) => Promise<boolean>,
     ) => Promise<SshIdentity>,
   ) => Promise<T>,
+  { destination, sshCommand = "ssh" }: Isolation,
 ): Promise<T> => {
   await assertAnsibleHonoursSelection()
+  const configText = await buildIsolatedConfig(sshCommand, destination)
   const directory = await mkdtemp(join(tmpdir(), "operator-keys-"))
-  // Ansible shares one ssh connection per host and user from a socket under this
-  // directory. Pointing it at a directory of its own means only a connection this
-  // deploy opened with the selected key can answer for it, never a session left
-  // open by an earlier run or another identity.
   // Kept short and under /tmp: a unix socket path is limited to about 104 bytes
   // and macOS's own temp directory is already half of that.
   const controlDirectory = await mkdtemp(
     join(existsSync("/tmp") ? "/tmp" : tmpdir(), "ssh-cp-"),
   )
-  const previousControlDirectory = process.env.ANSIBLE_SSH_CONTROL_PATH_DIR
-  process.env.ANSIBLE_SSH_CONTROL_PATH_DIR = controlDirectory
   try {
+    const configPath = join(directory, "ssh_config")
+    await writeFile(configPath, configText, { mode: 0o600 })
     const identityFiles: string[] = []
     for (const [index, key] of keys.entries()) {
       const keyPath = join(directory, `operator-${index + 1}.pub`)
@@ -448,9 +607,9 @@ const withSshPublicKeyIdentities = async <T>(
       identityFiles.push(keyPath)
     }
     const argsFor = (paths: string[]): string =>
-      `-o PreferredAuthentications=${preferredAuthentications} -o IdentitiesOnly=yes ${paths.map((path) => `-o IdentityFile=${path}`).join(" ")}`
+      `-F ${configPath} -o PreferredAuthentications=${preferredAuthentications} -o IdentitiesOnly=yes ${paths.map((path) => `-o IdentityFile=${path}`).join(" ")}`
     // Only the deploy's options carry the socket path: a probe must not share any
-    // connection, and an ssh_config ControlPath must not answer for the deploy.
+    // connection.
     const forDeploy = (paths: string[]): string =>
       `${argsFor(paths)} -o ControlPath=${controlDirectory}/%C`
     const select = async (
@@ -468,11 +627,6 @@ const withSshPublicKeyIdentities = async <T>(
     }
     return await use(forDeploy(identityFiles), select)
   } finally {
-    if (previousControlDirectory === undefined) {
-      delete process.env.ANSIBLE_SSH_CONTROL_PATH_DIR
-    } else {
-      process.env.ANSIBLE_SSH_CONTROL_PATH_DIR = previousControlDirectory
-    }
     await rm(directory, { recursive: true, force: true })
     await rm(controlDirectory, { recursive: true, force: true })
   }

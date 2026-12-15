@@ -16,6 +16,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs"
+import { execFile } from "node:child_process"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -285,88 +286,151 @@ test("joinSshPublicKeys joins with newlines", () => {
   expect(joinSshPublicKeys([ED, RSA])).toBe(`${ED}\n${RSA}`)
 })
 
-describe("withSshPublicKeyIdentities", () => {
-  // A stand-in ansible-config answers `dump --only-changed` with the text the test
-  // gives, so the check does not depend on the machine's own Ansible settings.
-  const withAnsibleConfig = async (
-    changed: string,
-    run: () => Promise<void>,
-  ): Promise<void> => {
-    const directory = mkdtempSync(join(tmpdir(), "stand-in-ansible-"))
-    writeFileSync(
-      join(directory, "ansible-config"),
-      `#!/bin/sh\ncat <<'EOF'\n${changed}\nEOF\n`,
-      { mode: 0o755 },
-    )
-    const path = process.env.PATH
-    process.env.PATH = `${directory}:${path}`
-    try {
-      await run()
-    } finally {
-      process.env.PATH = path
-      rmSync(directory, { recursive: true, force: true })
-    }
+// A user's ssh configuration for the real ssh client: the wrapper makes every ssh call
+// read `config` first; a later -F (the deploy's own) replaces it, as it does for a user.
+const withUserSsh = async <T>(
+  config: string,
+  run: (sshCommand: string) => Promise<T>,
+): Promise<T> => {
+  const directory = mkdtempSync(join(tmpdir(), "user-ssh-"))
+  const configPath = join(directory, "config")
+  writeFileSync(configPath, config)
+  const wrapper = join(directory, "ssh")
+  writeFileSync(wrapper, `#!/bin/sh\nexec ssh -F ${configPath} "$@"\n`, {
+    mode: 0o755,
+  })
+  try {
+    return await run(wrapper)
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
   }
+}
 
-  // Intent: HOO-22's findings - Ansible adds its own ssh options before these, so a
-  // deploy that sets ssh_args, a control_path or a private key cannot be pinned.
-  test.each(["ssh_args", "control_path", "private_key_file"])(
-    "refuses a deploy whose ansible configuration sets %s",
-    async (option) => {
-      await withAnsibleConfig(
-        `ssh:\n___\n${option}(/etc/ansible/ansible.cfg) = x`,
-        async () => {
-          await expect(
-            withSshPublicKeyIdentities([ED], "publickey", async () => "used"),
-          ).rejects.toThrow(new RegExp(`sets ${option}`))
-        },
-      )
-    },
-  )
-
-  test("gives the deploy its own socket path and a probe none", async () => {
-    await withAnsibleConfig(
-      "ssh:\n___\nhost_key_checking(env) = false",
-      async () => {
-        let probeArgs = ""
-        const deployArgs = await withSshPublicKeyIdentities(
-          [ED, RSA],
-          "publickey",
-          async (all, select) => {
-            expect(all).toMatch(/-o ControlPath=\/tmp\/ssh-cp-\w+\/%C/)
-            const identity = await select(async (args) => {
-              probeArgs = args
-              return true
-            })
-            return identity.sshCommonArgs
-          },
-        )
-        expect(probeArgs).not.toContain("ControlPath")
-        expect(deployArgs).toMatch(/-o ControlPath=\/tmp\/ssh-cp-\w+\/%C$/)
-      },
+const ssh = (
+  sshCommand: string,
+  args: string[],
+): Promise<{ ok: boolean; stdout: string }> =>
+  new Promise((resolve) => {
+    execFile(sshCommand, args, (error, stdout) =>
+      resolve({ ok: error === null, stdout: String(stdout) }),
     )
   })
 
-  // Intent: HOO-22's finding - the deploy may reuse only a connection it opened
-  // itself with the selected key, so ansible gets a private socket directory.
-  test("gives ansible a private connection directory for the deploy and restores it", async () => {
-    const before = process.env.ANSIBLE_SSH_CONTROL_PATH_DIR
-    process.env.ANSIBLE_SSH_CONTROL_PATH_DIR = "/home/u/.ansible/cp"
-    let during = ""
-    await withSshPublicKeyIdentities([ED], "publickey", async () => {
-      during = process.env.ANSIBLE_SSH_CONTROL_PATH_DIR ?? ""
-      expect(statSync(during).mode & 0o777).toBe(0o700)
+const plainConfig = "Host target\n  HostName 127.0.0.1\n  Port 1\n"
+
+// A stand-in ansible-config answers `dump --only-changed` with the text the test
+// gives, so the check does not depend on the machine's own Ansible settings.
+const withAnsibleConfig = async (
+  changed: string | { exitCode: number },
+  run: () => Promise<void>,
+): Promise<void> => {
+  const directory = mkdtempSync(join(tmpdir(), "stand-in-ansible-"))
+  const body =
+    typeof changed === "string"
+      ? `cat <<'EOF'\n${changed}\nEOF\n`
+      : `exit ${changed.exitCode}\n`
+  writeFileSync(join(directory, "ansible-config"), `#!/bin/sh\n${body}`, {
+    mode: 0o755,
+  })
+  const path = process.env.PATH
+  process.env.PATH = `${directory}:${path}`
+  try {
+    await run()
+  } finally {
+    process.env.PATH = path
+    rmSync(directory, { recursive: true, force: true })
+  }
+}
+
+const withDeploy = <T,>(
+  keys: ReadonlyArray<string>,
+  preferred: string,
+  use: Parameters<typeof withSshPublicKeyIdentities<T>>[2],
+  config = plainConfig,
+  ansible = "ssh:\n___\nhost_key_checking(env) = false",
+): Promise<T> => {
+  let result: Promise<T> | undefined
+  return withAnsibleConfig(ansible, async () => {
+    await withUserSsh(config, async (sshCommand) => {
+      result = withSshPublicKeyIdentities(keys, preferred, use, {
+        destination: "root@target",
+        sshCommand,
+      })
+      await result
     })
-    expect(during).toMatch(/^\/tmp\/ssh-cp-/)
-    expect(existsSync(during)).toBe(false)
-    expect(process.env.ANSIBLE_SSH_CONTROL_PATH_DIR).toBe("/home/u/.ansible/cp")
-    if (before === undefined) delete process.env.ANSIBLE_SSH_CONTROL_PATH_DIR
-    else process.env.ANSIBLE_SSH_CONTROL_PATH_DIR = before
+  }).then(() => result as Promise<T>)
+}
+
+describe("withSshPublicKeyIdentities", () => {
+  // Intent: HOO-22's findings - Ansible adds its own ssh options before these, so a
+  // deploy whose setting offers another key or session cannot be pinned, and one that
+  // cannot be read is not run.
+  test.each([
+    ["ssh_args", "-o IdentityFile=/home/u/.ssh/other"],
+    ["ssh_args", "-F /home/u/ansible-ssh-config"],
+    ["ssh_args", "-o ControlPath=/tmp/shared-%C"],
+    ["ssh_extra_args", "-i /home/u/.ssh/other"],
+    ["private_key_file", "/home/u/.ssh/other"],
+  ])("refuses a deploy whose ansible configuration sets %s to %s", async (option, value) => {
+    await expect(
+      withDeploy([ED], "publickey", async () => "used", plainConfig, `ssh:\n___\n${option}(/etc/ansible/ansible.cfg) = ${value}`),
+    ).rejects.toThrow(new RegExp(`sets ${option}`))
+  })
+
+  // Intent: HOO-22's finding - settings the deploy overrides (its own common args and
+  // ControlPath) and harmless ssh_args keep working.
+  test("allows ansible's usual ssh_args, a configured control_path and ssh_common_args", async () => {
+    await expect(
+      withDeploy(
+        [ED],
+        "publickey",
+        async () => "used",
+        plainConfig,
+        "ssh:\n___\nssh_args(env) = -C -o ControlMaster=auto -o ControlPersist=60s\ncontrol_path(env) = /tmp/x-%C\nssh_common_args(env) = -o ProxyJump=other",
+      ),
+    ).resolves.toBe("used")
+  })
+
+  test("stops when ansible's settings cannot be read", async () => {
+    let error: unknown
+    await withAnsibleConfig({ exitCode: 1 }, async () => {
+      await withUserSsh(plainConfig, async (sshCommand) => {
+        error = await withSshPublicKeyIdentities([ED], "publickey", async () => "used", {
+          destination: "root@target",
+          sshCommand,
+        }).catch((e) => e)
+      })
+    })
+    expect(String(error)).toMatch(/Could not read Ansible's connection settings/)
+  })
+
+  test("gives the deploy its own socket path and a probe none", async () => {
+    let probeArgs = ""
+    const deployArgs = await withDeploy([ED, RSA], "publickey", async (all, select) => {
+      expect(all).toMatch(/-o ControlPath=\/tmp\/ssh-cp-\w+\/%C/)
+      const identity = await select(async (args) => {
+        probeArgs = args
+        return true
+      })
+      return identity.sshCommonArgs
+    })
+    expect(probeArgs).not.toContain("ControlPath")
+    expect(deployArgs).toMatch(/-o ControlPath=\/tmp\/ssh-cp-\w+\/%C$/)
+  })
+
+  test("the deploy's socket directory is private and removed after", async () => {
+    let directory = ""
+    await withDeploy([ED], "publickey", async (all) => {
+      directory = /ControlPath=(\S+)\/%C/.exec(all)?.[1] ?? ""
+      expect(statSync(directory).mode & 0o777).toBe(0o700)
+    })
+    expect(directory).toMatch(/^\/tmp\/ssh-cp-/)
+    expect(existsSync(directory)).toBe(false)
   })
 
   test("offers one public identity file per key, pinned, and removes them after", async () => {
     let paths: string[] = []
-    const args = await withSshPublicKeyIdentities(
+    const args = await withDeploy(
       [`${ED} a: b`, RSA],
       "publickey,password",
       async (sshCommonArgs) => {
@@ -386,6 +450,99 @@ describe("withSshPublicKeyIdentities", () => {
     expect(paths.some((p) => existsSync(p))).toBe(false)
   })
 
+  // Intent: the captain's choice on HOO-5, "Keep your SSH setup and have deploys
+  // ignore other keys": the user's route and agent stay, their own identities for the
+  // target do not, and the jump host keeps the login it is configured with. The real
+  // ssh client reads the user's configuration and the deploy's.
+  describe("the user's ssh configuration", () => {
+    const userConfig = [
+      "Host target",
+      "  HostName 127.0.0.1",
+      "  Port 1",
+      "  ProxyJump jumpalias",
+      '  IdentityAgent "/run/my agent.sock"',
+      "  IdentityFile /home/u/.ssh/same-key-other-name",
+      "  CertificateFile /home/u/.ssh/id-cert.pub",
+      "  ControlMaster auto",
+      "  ControlPath /tmp/shared-%C",
+      "Host jumpalias",
+      "  HostName 127.0.0.1",
+      "  Port 2",
+      "  User hop",
+      "  IdentityFile /home/u/.ssh/jump_key",
+      "",
+    ].join("\n")
+
+    const resolve = async (
+      sshCommand: string,
+      args: string,
+      host: string,
+    ): Promise<Map<string, string[]>> => {
+      const out = await ssh(sshCommand, [...args.split(/\s+/), "-G", host])
+      expect(out.ok).toBe(true)
+      const map = new Map<string, string[]>()
+      for (const line of out.stdout.split("\n")) {
+        const space = line.indexOf(" ")
+        if (space > 0) {
+          const name = line.slice(0, space)
+          map.set(name, [...(map.get(name) ?? []), line.slice(space + 1)])
+        }
+      }
+      return map
+    }
+
+    test("keeps the route and agent, offers only the selected key for the target, and leaves the jump host's login alone", async () => {
+      await withAnsibleConfig("ssh:\n___\n", async () => {
+        await withUserSsh(userConfig, async (sshCommand) => {
+          await withSshPublicKeyIdentities(
+            [ED, RSA],
+            "publickey",
+            async (_all, select) => {
+              const identity = await select(async () => true)
+              const target = await resolve(sshCommand, identity.sshCommonArgs, "root@target")
+              expect(target.get("identityfile")).toEqual([
+                expect.stringMatching(/operator-1\.pub$/),
+              ])
+              expect(target.has("certificatefile")).toBe(false)
+              expect(target.get("identitiesonly")).toEqual(["yes"])
+              expect(target.get("proxyjump")).toEqual(["jumpalias"])
+              expect(target.get("identityagent")).toEqual(["/run/my agent.sock"])
+              expect(target.get("controlpath")?.[0]).toMatch(/^\/tmp\/ssh-cp-\w+\//)
+              const jump = await resolve(sshCommand, identity.sshCommonArgs, "jumpalias")
+              expect(jump.get("identityfile")).toContain("/home/u/.ssh/jump_key")
+              expect(jump.get("user")).toEqual(["hop"])
+              expect(jump.get("port")).toEqual(["2"])
+            },
+            { destination: "root@target", sshCommand },
+          )
+        })
+      })
+    })
+
+    // The probe's own look must pass on the deploy's configuration for the user's
+    // configuration that used to be refused.
+    test("probes a host whose configuration names an identity file or certificate of its own", async () => {
+      await withAnsibleConfig("ssh:\n___\n", async () => {
+        await withUserSsh(userConfig, async (sshCommand) => {
+          await withSshPublicKeyIdentities(
+            [ED],
+            "publickey",
+            async (_all, select) => {
+              const identity = await select((args) =>
+                probeSshLogin("root@target", args, {
+                  sshCommand,
+                  connectTimeoutSeconds: 2,
+                }),
+              )
+              expect(identity.found).toBe(false)
+            },
+            { destination: "root@target", sshCommand },
+          )
+        })
+      })
+    })
+  })
+
   // Intent: the captain's choice on HOO-5, "Try keys in separate connections before
   // deploying": a long list must not use up MaxAuthTries on one connection.
   describe("select", () => {
@@ -393,7 +550,7 @@ describe("withSshPublicKeyIdentities", () => {
 
     test("tries each key on its own connection, in order, and offers only the first that logs in", async () => {
       const tried: string[][] = []
-      const identity = await withSshPublicKeyIdentities(
+      const identity = await withDeploy(
         keys,
         "publickey,password",
         (_all, select) =>
@@ -414,7 +571,7 @@ describe("withSshPublicKeyIdentities", () => {
     })
 
     test("offers the first key alone, keeping the password fallback, when no key logs in", async () => {
-      const identity = await withSshPublicKeyIdentities(
+      const identity = await withDeploy(
         keys,
         "publickey,password",
         (_all, select) => select(async () => false),
@@ -427,78 +584,16 @@ describe("withSshPublicKeyIdentities", () => {
 
     test("a one-key list is probed once and offered unchanged", async () => {
       let probes = 0
-      const all = await withSshPublicKeyIdentities(
-        [ED],
-        "publickey",
-        async (everyKey, select) => {
-          const identity = await select(async () => {
-            probes++
-            return true
-          })
-          return { everyKey, selected: identity.sshCommonArgs }
-        },
-      )
+      const all = await withDeploy([ED], "publickey", async (everyKey, select) => {
+        const identity = await select(async () => {
+          probes++
+          return true
+        })
+        return { everyKey, selected: identity.sshCommonArgs }
+      })
       expect(probes).toBe(1)
       expect(all.selected).toBe(all.everyKey)
     })
-  })
-})
-
-describe("the probe and the user's ssh configuration", () => {
-  // Intent: the captain's choice on HOO-5 (one key per fresh connection) holds only
-  // if no other identity can answer for the selected key, and HOO-3 keeps the user's
-  // jump host and agent routing. The real ssh client resolves the configuration.
-  const withUserConfig = async (
-    text: string,
-    run: (path: string) => Promise<void>,
-  ): Promise<void> => {
-    const directory = mkdtempSync(join(tmpdir(), "user-ssh-config-"))
-    const path = join(directory, "config")
-    writeFileSync(path, text)
-    try {
-      await run(path)
-    } finally {
-      rmSync(directory, { recursive: true, force: true })
-    }
-  }
-
-  const selected = "-o IdentitiesOnly=yes -o IdentityFile=/keys/operator-1.pub"
-
-  test("refuses a host whose configuration adds an identity file of its own", async () => {
-    await withUserConfig(
-      "Host target\n  HostName 127.0.0.1\n  Port 1\n  IdentityFile /home/u/.ssh/other\n",
-      async (configFile) => {
-        await expect(
-          probeSshLogin("target", selected, { configFile }),
-        ).rejects.toThrow(/adds 1 identity file/)
-      },
-    )
-  })
-
-  test("leaves jump host, agent socket and connection sharing settings alone and probes", async () => {
-    await withUserConfig(
-      [
-        "Host target",
-        "  HostName 127.0.0.1",
-        "  Port 1",
-        "  ProxyJump jumpalias",
-        '  IdentityAgent "/run/my agent.sock"',
-        "  ControlMaster auto",
-        "  ControlPath /tmp/shared-%C",
-        "Host jumpalias",
-        "  HostName 127.0.0.1",
-        "  Port 1",
-        "",
-      ].join("\n"),
-      async (configFile) => {
-        await expect(
-          probeSshLogin("target", selected, {
-            configFile,
-            connectTimeoutSeconds: 2,
-          }),
-        ).resolves.toBe(false)
-      },
-    )
   })
 })
 
@@ -612,7 +707,7 @@ describe("probeSshLogin", () => {
             "-o IdentitiesOnly=yes -o IdentityFile=/keys/operator-1.pub",
             { sshCommand: ssh },
           ),
-        ).rejects.toThrow(/adds 1 certificate file/)
+        ).rejects.toThrow(/offer 1 certificate file/)
       },
       "printf 'identityfile /keys/operator-1.pub\\nidentitiesonly yes\\ncertificatefile /home/u/.ssh/id-cert.pub\\n'",
     )
