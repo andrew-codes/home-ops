@@ -1,8 +1,9 @@
 ---
 # The iSCSI initiator k8s-main needs before the TrueNAS CSI driver can attach a
 # block volume: open-iscsi (iscsiadm and iscsid), the iscsi_tcp kernel module
-# loaded now and at boot, and the fixed initiator name the StorageClass allows.
-# The node plugin runs iscsiadm on the host and brings no initiator of its own.
+# loaded now and at boot, the fixed initiator name the StorageClass allows, and
+# the session and command timeouts that outlast a TrueNAS outage. The node
+# plugin runs iscsiadm on the host and brings no initiator of its own.
 #
 # Shared by the node prep playbook (playbooks/prepare.yml) and the standalone
 # playbooks/iscsi.yml, so there is one copy. Safe to re-run: iscsid is
