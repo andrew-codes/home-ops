@@ -339,18 +339,23 @@ class VerifyTests(unittest.TestCase):
         self.answers["run-parts --list"] = {"stdout": "/etc/X11/Xsession.d/20dbus_xdg-runtime\n"}
         self.only_failure("runs before 20dbus_xdg-runtime")
 
+    # What the verify play's own shell snippets and ansible need besides the stand-ins.
+    HOST_TOOLS = ("bash", "sh", "env", "python3", "tail", "tr", "awk", "grep", "cat", "sed", "head",
+                  "mktemp", "rm", "mkdir", "chmod", "dirname", "basename", "sleep", "uname", "sort",
+                  "wc", "cut", "readlink", "ls", "true", "false", "test")
+
     def remove_tool(self, name):
-        """Make `name` unavailable: drop its stand-in and put the host's other tools on a
-        PATH without it, so a real copy installed on the machine running the tests is not found."""
-        bin_dir, *host_dirs = self.env["PATH"].split(":")
+        """Make `name` unavailable even when the machine running the tests has a real copy:
+        the PATH holds only the stand-ins and the few host tools the play needs."""
+        bin_dir = self.env["PATH"].split(":")[0]
         (pathlib.Path(bin_dir) / name).unlink()
-        others = self.root / "host-tools"
-        others.mkdir()
-        for directory in host_dirs:
-            for entry in pathlib.Path(directory).glob("*") if pathlib.Path(directory).is_dir() else []:
-                if entry.name != name and not (others / entry.name).exists():
-                    (others / entry.name).symlink_to(entry)
-        self.env["PATH"] = f"{bin_dir}:{others}"
+        host = self.root / "host-tools"
+        host.mkdir()
+        for tool in self.HOST_TOOLS:
+            found = shutil.which(tool)
+            if found and not (pathlib.Path(bin_dir) / tool).exists():
+                (host / tool).symlink_to(found)
+        self.env["PATH"] = f"{bin_dir}:{host}"
 
     def test_reports_missing_dbus_tools(self):
         self.remove_tool("dbus-launch")
