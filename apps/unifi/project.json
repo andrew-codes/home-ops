@@ -36,6 +36,38 @@
         "mode": "verify"
       }
     },
+    "runner-probe": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/runner.ts",
+        "cwd": "{projectRoot}",
+        "mode": "probe"
+      }
+    },
+    "runner-plan": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/runner.ts",
+        "cwd": "{projectRoot}",
+        "mode": "plan"
+      }
+    },
+    "runner-apply": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/runner.ts",
+        "cwd": "{projectRoot}",
+        "mode": "apply"
+      }
+    },
+    "runner-verify": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/runner.ts",
+        "cwd": "{projectRoot}",
+        "mode": "verify"
+      }
+    },
     "test": {
       "executor": "nx:run-commands",
       "outputs": ["{projectRoot}/.test-runs/unit"],
