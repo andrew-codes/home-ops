@@ -326,8 +326,9 @@ Run the application with those two values (`DISPLAY=:N XAUTHORITY=... <app>`).
 
 **The keyring stays password-protected.** The automatic login has no password to hand to PAM, so it does
 not unlock the "Default keyring" at boot, and the keyring keeps its password. Until it is unlocked,
-programs that want a secret from the Secret Service wait on an unlock prompt on the desktop. Infinitary
-and the crew keep working: the GitHub sign-in and the Claude login are files, not keyring items.
+programs that want a secret from the Secret Service wait on an unlock prompt on the desktop, except
+`kubectl` and `gcx` through the helper, which fail fast (see [Cluster access and Grafana](#cluster-access-and-grafana)). Infinitary and the crew
+otherwise keep working: the GitHub sign-in and the Claude login are files, not keyring items.
 
 To unlock it, open **Settings > Secrets** in Infinitary on the paired Mac and use **Unlock** for the GNOME
 Keyring (Infinitary 0.8.18 offers it). Unlocking the keyring is separate from approving a Secrets request.
