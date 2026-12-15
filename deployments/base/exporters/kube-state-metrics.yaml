@@ -1,7 +1,7 @@
 ---
-# Kubernetes object state (pods, deployments, nodes, volumes) as metrics. The
-# dashboards and the crash loop alerts read it. vmagent scrapes it through the
-# kube-state-metrics Service (job "kube-state-metrics", see
+# Kubernetes object state (pods, deployments, nodes, volumes, Velero Backups) as
+# metrics. The dashboards and the crash loop alerts read it. vmagent scrapes it
+# through the kube-state-metrics Service (job "kube-state-metrics", see
 # deployments/base/metrics/helm-release.yaml).
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -24,3 +24,69 @@ spec:
         memory: 64Mi
       limits:
         memory: 256Mi
+    rbac:
+      extraRules:
+        - apiGroups: ["velero.io"]
+          resources: ["backups"]
+          verbs: ["list", "watch"]
+    # Each Velero Backup as kube_velero_backup_* series, labelled with the
+    # Backup's schedule, for the Velero backups dashboard. Velero's own metrics
+    # cannot do this: its CSI snapshot counters stay at 0 when snapshot data is
+    # moved, its DataUpload counters carry no schedule, and its duration
+    # histogram starts again at the first backup after a restart, so a count of
+    # 1 before and after a restart hides that backup.
+    customResourceState:
+      enabled: true
+      config:
+        kind: CustomResourceStateMetrics
+        spec:
+          resources:
+            - groupVersionKind:
+                group: velero.io
+                version: v1
+                kind: Backup
+              metricNamePrefix: kube_velero_backup
+              labelsFromPath:
+                namespace: [metadata, namespace]
+                backup: [metadata, name]
+                schedule: [metadata, labels, velero.io/schedule-name]
+              metrics:
+                - name: start_timestamp_seconds
+                  help: When Velero started the backup.
+                  each:
+                    type: Gauge
+                    gauge:
+                      path: [status, startTimestamp]
+                # A running backup has no completion time yet; that is not
+                # an error worth a log line on every scrape.
+                - name: completion_timestamp_seconds
+                  help: When the backup finished, its item operations included.
+                  errorLogV: 4
+                  each:
+                    type: Gauge
+                    gauge:
+                      path: [status, completionTimestamp]
+                # With snapshotMoveData each CSI snapshot is one item
+                # operation: the snapshot and the DataUpload that moves it.
+                # Velero leaves a count out of the status while it is 0.
+                - name: item_operations_attempted
+                  help: Item operations the backup started.
+                  each:
+                    type: Gauge
+                    gauge:
+                      path: [status, backupItemOperationsAttempted]
+                      nilIsZero: true
+                - name: item_operations_completed
+                  help: Item operations of the backup that finished without an error.
+                  each:
+                    type: Gauge
+                    gauge:
+                      path: [status, backupItemOperationsCompleted]
+                      nilIsZero: true
+                - name: item_operations_failed
+                  help: Item operations of the backup that finished with an error.
+                  each:
+                    type: Gauge
+                    gauge:
+                      path: [status, backupItemOperationsFailed]
+                      nilIsZero: true
