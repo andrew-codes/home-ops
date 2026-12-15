@@ -1,6 +1,7 @@
 import { runPlaybook } from "@ha/ansible"
 import * as terraform from "@ha/terraform"
 import fs from "fs/promises"
+import path from "path"
 import backup from "../backup"
 import deploy from "../deploy"
 import deployUpgrade from "../deploy-upgrade"
@@ -75,6 +76,18 @@ describe("k8s scripts read configuration values as strings", () => {
     await (script as any)(createApi(), {}, {})
 
     expect((runPlaybook as jest.Mock).mock.calls[0][1]).toEqual(["10.2.0.144"])
+  })
+
+  // One applies the limit and the other must stay read-only.
+  it.each([
+    ["kernel-limits", kernelLimits, "kernel-limits.yml"],
+    ["kernel-limits-verify", kernelLimitsVerify, "verify-kernel-limits.yml"],
+  ])("%s runs %s", async (_name, script, playbook) => {
+    await script(createApi())
+
+    expect(
+      path.basename((runPlaybook as jest.Mock).mock.calls[0][0] as string),
+    ).toBe(playbook)
   })
 
   it("iscsi-verify passes the TrueNAS address from truenas/ip", async () => {

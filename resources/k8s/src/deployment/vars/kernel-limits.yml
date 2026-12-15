@@ -4,3 +4,8 @@
 # container as well, so the kernel default of 128 runs out at about 60 pods. Apps
 # then fail to restart with "EMFILE: too many open files, watch".
 inotify_max_user_instances: 8192
+
+# The drop-in that restores the limit at boot. It holds this one setting and
+# nothing else: a later line in it would win over the limit, and each reload
+# would apply any other setting again.
+inotify_sysctl_file: /etc/sysctl.d/90-inotify.conf

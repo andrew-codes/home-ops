@@ -6,7 +6,7 @@ import { requireConfig } from "./config"
 
 /**
  * Read-only check of the running node: the inotify instance limit, live and in
- * the file that restores it at boot, and how many instances root holds.
+ * the file that restores it at boot, and an estimate of the instances root holds.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,

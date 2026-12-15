@@ -1,6 +1,16 @@
 # Shared by the node prep playbook (playbooks/prepare.yml) and the standalone
 # playbooks/kernel-limits.yml. It takes effect at once, survives a restart and
 # restarts nothing. Needs the vars in vars/kernel-limits.yml.
+# The sysctl module keeps the lines it does not manage, including a
+# "-fs.inotify..." line that its reload applies after the value. Writing the
+# whole file first removes them before anything reloads it.
+- name: Keep the inotify drop-in to its one setting
+  ansible.builtin.copy:
+    dest: "{{ inotify_sysctl_file }}"
+    content: |
+      fs.inotify.max_user_instances={{ inotify_max_user_instances }}
+    mode: "0644"
+
 - name: Raise the inotify instance limit
   ansible.posix.sysctl:
     name: fs.inotify.max_user_instances
@@ -8,4 +18,4 @@
     state: present
     sysctl_set: true
     reload: true
-    sysctl_file: "{{ inotify_sysctl_file | default('/etc/sysctl.d/90-inotify.conf') }}"
+    sysctl_file: "{{ inotify_sysctl_file }}"

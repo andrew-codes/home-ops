@@ -84,7 +84,6 @@ esac
         become: false,
         gather_facts: false,
         vars_files: [path.join(deployment, "vars", "kernel-limits.yml")],
-        vars: { inotify_sysctl_file: path.join(dir, "90-inotify.conf") },
         tasks: readYaml<Task[]>(
           path.join(deployment, "tasks", "kernel-limits.yml"),
         ),
@@ -92,9 +91,19 @@ esac
     ]
     const file = path.join(dir, "play.yml")
     fs.writeFileSync(file, JSON.stringify(play))
-    const run = playbook(dir, [file], {
-      PATH: `${bin}:${process.env.PATH}`,
-    })
+    // Extra vars, because the vars file would win over a play variable and
+    // point the task at this host's /etc.
+    const run = playbook(
+      dir,
+      [
+        file,
+        "--extra-vars",
+        JSON.stringify({
+          inotify_sysctl_file: path.join(dir, "90-inotify.conf"),
+        }),
+      ],
+      { PATH: `${bin}:${process.env.PATH}` },
+    )
     const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf8") : ""
     fs.rmSync(log, { force: true })
     return { ...run, calls }
@@ -109,7 +118,7 @@ esac
 
       const first = apply(dir)
       expect(first.status).toBe(0)
-      expect(first.output).toContain("changed=1")
+      expect(first.output).toContain("changed=2")
       expect(fs.readFileSync(conf, "utf8")).toBe(`${key}=${limit}\n`)
       expect(fs.readFileSync(path.join(dir, "live"), "utf8")).toBe(`${limit}\n`)
 
@@ -128,6 +137,26 @@ esac
 
     expect(apply(dir).status).toBe(0)
     expect(fs.readFileSync(path.join(dir, "live"), "utf8")).toBe(`${limit}\n`)
+  })
+
+  // A leading "-" is sysctl's own syntax; the reload would apply that line last.
+  itUnprivileged("removes a later line that would undo the limit", () => {
+    const dir = scratch()
+    const conf = path.join(dir, "90-inotify.conf")
+    fs.writeFileSync(path.join(dir, "live"), "128\n")
+    fs.writeFileSync(conf, `${key}=${limit}\n-${key}=128\n`)
+
+    expect(apply(dir).status).toBe(0)
+    expect(fs.readFileSync(conf, "utf8")).toBe(`${key}=${limit}\n`)
+    expect(fs.readFileSync(path.join(dir, "live"), "utf8")).toBe(`${limit}\n`)
+  })
+
+  it("keeps the drop-in at /etc/sysctl.d/90-inotify.conf", () => {
+    expect(
+      readYaml<{ inotify_sysctl_file: string }>(
+        path.join(deployment, "vars", "kernel-limits.yml"),
+      ).inotify_sysctl_file,
+    ).toBe("/etc/sysctl.d/90-inotify.conf")
   })
 
   it.each(["kernel-limits.yml", "prepare.yml"])("is imported by %s", (file) => {
@@ -149,7 +178,7 @@ describe("verify-kernel-limits.yml", () => {
   type Options = {
     live?: string
     conf?: string | null
-    processes?: { uid: number; fds: string[] }[]
+    processes?: { uid: number; euid?: number; fds: string[] }[]
   }
 
   const verify = (options: Options = {}) => {
@@ -162,12 +191,12 @@ describe("verify-kernel-limits.yml", () => {
     }
     const proc = path.join(dir, "proc")
     fs.mkdirSync(proc)
-    ;(options.processes ?? []).forEach(({ uid, fds }, i) => {
+    ;(options.processes ?? []).forEach(({ uid, euid = uid, fds }, i) => {
       const fdDir = path.join(proc, String(i + 1), "fd")
       fs.mkdirSync(fdDir, { recursive: true })
       fs.writeFileSync(
         path.join(proc, String(i + 1), "status"),
-        `Name:\tcontainerd-shim\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\n`,
+        `Name:\tcontainerd-shim\nUid:\t${uid}\t${euid}\t${euid}\t${euid}\n`,
       )
       fds.forEach((target, fd) =>
         fs.symlinkSync(target, path.join(fdDir, String(fd))),
@@ -195,24 +224,52 @@ describe("verify-kernel-limits.yml", () => {
         },
         { uid: 0, fds: ["anon_inode:inotify", "anon_inode:[eventpoll]"] },
         { uid: 1000, fds: ["anon_inode:inotify"] },
+        // A setuid program is charged to root, and a root service that
+        // dropped to a user is not.
+        {
+          uid: 1000,
+          euid: 0,
+          fds: ["anon_inode:inotify", "anon_inode:inotify"],
+        },
+        { uid: 0, euid: 1000, fds: ["anon_inode:inotify"] },
       ],
     })
 
     expect(run.status).toBe(0)
     expect(run.output).not.toContain("FAIL -")
-    expect(run.output).toContain("root holds 3 inotify instances")
+    expect(run.output).toContain("root holds an estimated 5 inotify instances")
   })
 
-  it.each<[string, Options, string]>([
-    ["the live value is the default", { live: "128" }, "(found: 128)"],
-    ["the file is missing", { conf: null }, "(found: none)"],
-    ["the file holds another value", { conf: `${key}=128\n` }, "(found: 128)"],
-  ])("fails when %s", (_case, options, found) => {
+  // The rule: verify succeeds only when both checks pass. The passing test
+  // above is one of the four states, and these are the other three, followed by
+  // other ways a file fails.
+  const other = `${key}=128`
+  it.each<[string, Options, number, string]>([
+    ["only the live value is wrong", { live: "128" }, 1, "(found: 128)"],
+    ["only the file is wrong", { conf: `${other}\n` }, 1, `(found: ${other})`],
+    ["both are wrong", { live: "128", conf: `${other}\n` }, 2, "(found: 128)"],
+    ["the file is missing", { conf: null }, 1, "(found: none)"],
+    [
+      "a later line in the file undoes the limit",
+      { conf: `${key}=${limit}\n-${other}\n` },
+      1,
+      `-${other})`,
+    ],
+    [
+      "the file holds another setting",
+      { conf: `${key}=${limit}\nvm.swappiness=1\n` },
+      1,
+      "vm.swappiness=1)",
+    ],
+  ])("fails when %s", (_case, options, failed, found) => {
     const run = verify(options)
 
     expect(run.status).not.toBe(0)
-    expect(run.output).toMatch(/"msg": "FAIL - [^"]*/)
+    expect(run.output).toContain(`${failed} of 2 kernel limit checks failed`)
     expect(run.output).toContain(found)
-    expect(run.output).toContain("1 of 2")
+  })
+
+  it("accepts a comment beside the setting", () => {
+    expect(verify({ conf: `# limit\n\n${key} = ${limit}\n` }).status).toBe(0)
   })
 })

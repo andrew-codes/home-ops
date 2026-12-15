@@ -1,8 +1,8 @@
 ---
 # Read-only check of the inotify instance limit of k8s-main. It changes nothing
 # on the node. It reports PASS or FAIL for the live value and for the file that
-# restores it at boot, prints how many instances root holds, then fails when
-# either check failed. Run it with `nx run resource-k8s:kernel-limits/verify`.
+# restores it at boot, prints an estimate of the instances root holds, then fails
+# when either check failed. Run it with `nx run resource-k8s:kernel-limits/verify`.
 - name: Verify the kernel limits
   hosts: all
   become: true
@@ -18,7 +18,6 @@
   vars:
     # Overridable so the tests can run the play against stand-ins.
     inotify_live_file: /proc/sys/fs/inotify/max_user_instances
-    inotify_sysctl_file: /etc/sysctl.d/90-inotify.conf
     proc_dir: /proc
 
   tasks:
@@ -36,14 +35,14 @@
       failed_when: false
       check_mode: false
 
-    # The kernel counts instances against the real uid. A process or descriptor
-    # that goes away during the scan is skipped. A descriptor that two processes
-    # share counts twice, so this can read slightly high.
-    - name: Count the inotify instances root holds
+    # An estimate. The kernel charges an instance to the effective uid that
+    # created it, and this counts descriptors: one that processes share counts
+    # more than once. A process that goes away during the scan is skipped.
+    - name: Estimate the inotify instances root holds
       ansible.builtin.shell: |
         count=0
         for p in "$PROC"/[0-9]*; do
-          [ "$(awk '/^Uid:/ { print $2 }' "$p/status" 2>/dev/null)" = 0 ] || continue
+          [ "$(awk '/^Uid:/ { print $3 }' "$p/status" 2>/dev/null)" = 0 ] || continue
           for fd in "$p"/fd/*; do
             [ "$(readlink "$fd")" != anon_inode:inotify ] || count=$((count + 1))
           done
@@ -58,9 +57,9 @@
     - name: Collect the results
       ansible.builtin.set_fact:
         found_live_limit: "{{ live_limit.content | default('') | b64decode | trim }}"
-        found_file_limits: >-
-          {{ (sysctl_file.content | default('') | b64decode)
-             | regex_findall('(?m)^\s*fs\.inotify\.max_user_instances\s*=\s*(\d+)\s*$') }}
+        found_file_lines: >-
+          {{ (sysctl_file.content | default('') | b64decode).splitlines()
+             | map('trim') | reject('match', '$|[#;]') | list }}
 
     - name: Add the limit results
       ansible.builtin.set_fact:
@@ -70,9 +69,11 @@
               (found: {{ found_live_limit | default('none', true) }})
             ok: "{{ found_live_limit == (inotify_max_user_instances | string) }}"
           - name: >-
-              {{ inotify_sysctl_file }} sets it to {{ inotify_max_user_instances }}
-              (found: {{ found_file_limits | join(', ') | default('none', true) }})
-            ok: "{{ (found_file_limits | last | default('')) == (inotify_max_user_instances | string) }}"
+              {{ inotify_sysctl_file }} sets only that, to {{ inotify_max_user_instances }}
+              (found: {{ found_file_lines | join(', ') | default('none', true) }})
+            ok: >-
+              {{ found_file_lines | length == 1 and found_file_lines[0]
+                 is match('fs\.inotify\.max_user_instances\s*=\s*' ~ inotify_max_user_instances ~ '$') }}
 
     - name: Report each check
       ansible.builtin.debug:
@@ -83,7 +84,7 @@
 
     - name: Report the instances root holds
       ansible.builtin.debug:
-        msg: "root holds {{ root_instances.stdout }} inotify instances"
+        msg: "root holds an estimated {{ root_instances.stdout }} inotify instances"
 
     - name: Fail when a check failed
       ansible.builtin.fail:
