@@ -39,6 +39,7 @@ sys.exit(answer.get("rc", 0))
 COMMANDS = (
     "systemctl", "id", "passwd", "visudo", "sshd", "ss", "dpkg-query", "infinitary", "Xvfb", "nproc", "df", "tailscale",
     "run-parts", "dbus-launch", "dbus-send", "seahorse", "secret-tool", "kubectl-keyring-credential", "gcx",
+    "loginctl",
 )
 HOOK_NAME = "19firstmate-private-session-bus"
 HOOK = APP / "src" / "deployment" / "files" / HOOK_NAME
@@ -83,7 +84,16 @@ HEALTHY = {
     "nproc": {"stdout": "32\n"},
     "df -BG --output=size /": {"stdout": "Size\n 490G\n"},
     "run-parts --list": {"stdout": XSESSION_ORDER},
+    "systemctl --user is-enabled com.getinfinitary.infinitary.run.service": {"stdout": "enabled\n"},
+    "systemctl --user is-active com.getinfinitary.infinitary.run.service": {"stdout": "active\n"},
+    "loginctl list-sessions": {"stdout": "c1 1000 dev seat0 tty7\n2 1000 dev - -\n"},
+    "loginctl show-session c1": {"stdout": "lightdm-autologin\n"},
 }
+AUTOLOGIN = """[Seat:*]
+autologin-user=dev
+autologin-user-timeout=0
+autologin-session=xfce
+"""
 
 
 @unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
@@ -129,6 +139,17 @@ class VerifyTests(unittest.TestCase):
         self.pam_module = self.root / "pam_gnome_keyring.so"
         self.pam_module.write_text("")
         self.kubeconfig = self.root / "kube-config"
+        self.autologin = self.root / "50-firstmate-autologin.conf"
+        self.autologin.write_text(AUTOLOGIN)
+        self.unit_dir = self.root / "user"
+        (self.unit_dir / "default.target.wants").mkdir(parents=True)
+        self.unit = self.unit_dir / "com.getinfinitary.infinitary.run.service"
+        self.unit.write_text("[Service]\n")
+        self.unit_link = self.unit_dir / "default.target.wants" / "com.getinfinitary.infinitary.run.service"
+        self.unit_link.symlink_to(self.unit)
+        self.linger = self.root / "linger"
+        self.linger.mkdir()
+        (self.linger / "dev").write_text("")
 
     def run_play(self, variables=None):
         extra = self.root / "vars.json"
@@ -153,6 +174,10 @@ class VerifyTests(unittest.TestCase):
                     "pam_keyring_module": str(self.pam_module),
                     "devtools_path": self.env["PATH"].split(":")[0],
                     "kubeconfig_file": str(self.kubeconfig),
+                    "lightdm_autologin_file": str(self.autologin),
+                    "linger_dir": str(self.linger),
+                    "infinitary_user_unit": str(self.unit),
+                    "infinitary_user_unit_link": str(self.unit_link),
                     **(variables or {}),
                 }
             )
@@ -314,8 +339,26 @@ class VerifyTests(unittest.TestCase):
         self.answers["run-parts --list"] = {"stdout": "/etc/X11/Xsession.d/20dbus_xdg-runtime\n"}
         self.only_failure("runs before 20dbus_xdg-runtime")
 
+    # What the verify play's own shell snippets and ansible need besides the stand-ins.
+    HOST_TOOLS = ("bash", "sh", "env", "python3", "tail", "tr", "awk", "grep", "cat", "sed", "head",
+                  "mktemp", "rm", "mkdir", "chmod", "dirname", "basename", "sleep", "uname", "sort",
+                  "wc", "cut", "readlink", "ls", "true", "false", "test")
+
+    def remove_tool(self, name):
+        """Make `name` unavailable even when the machine running the tests has a real copy:
+        the PATH holds only the stand-ins and the few host tools the play needs."""
+        bin_dir = self.env["PATH"].split(":")[0]
+        (pathlib.Path(bin_dir) / name).unlink()
+        host = self.root / "host-tools"
+        host.mkdir()
+        for tool in self.HOST_TOOLS:
+            found = shutil.which(tool)
+            if found and not (pathlib.Path(bin_dir) / tool).exists():
+                (host / tool).symlink_to(found)
+        self.env["PATH"] = f"{bin_dir}:{host}"
+
     def test_reports_missing_dbus_tools(self):
-        (pathlib.Path(self.env["PATH"].split(":")[0]) / "dbus-launch").unlink()
+        self.remove_tool("dbus-launch")
         self.only_failure("dbus-launch and dbus-send")
 
     def test_reports_xrdp_killing_disconnected_sessions(self):
@@ -368,7 +411,7 @@ class VerifyTests(unittest.TestCase):
         self.only_failure("login keyring unlocks over RDP")
 
     def test_reports_seahorse_missing(self):
-        (pathlib.Path(self.env["PATH"].split(":")[0]) / "seahorse").unlink()
+        self.remove_tool("seahorse")
         self.only_failure("Seahorse")
 
     def test_reports_secret_tool_the_helper_and_gcx_missing_one_at_a_time(self):
@@ -399,7 +442,7 @@ class VerifyTests(unittest.TestCase):
         )
         result = self.run_play()
         self.assertEqual(self.failing(result), [], result.stdout)
-        self.assertNotIn("INFO - ", result.stdout)
+        self.assertNotIn("does not exist yet", result.stdout)
 
     def test_reports_a_kubeconfig_that_holds_a_credential(self):
         users = (
@@ -424,6 +467,83 @@ class VerifyTests(unittest.TestCase):
             json.dumps({"users": [{"name": "a", "user": {"exec": {}}}, {"name": "b", "user": {"token": "abc.def.ghi"}}]})
         )
         self.only_failure("gives every user only the keyring exec helper")
+    def test_reports_a_missing_autologin_drop_in(self):
+        self.autologin.unlink()
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("autologin drop-in" in line for line in failing), failing)
+
+    def test_reports_an_autologin_drop_in_for_another_user(self):
+        self.autologin.write_text(AUTOLOGIN.replace("=dev", "=someoneelse"))
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("autologin drop-in" in line for line in failing), failing)
+
+    def test_reports_an_autologin_drop_in_that_starts_another_session(self):
+        self.autologin.write_text(AUTOLOGIN.replace("=xfce", "=gnome"))
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("autologin drop-in" in line for line in failing), failing)
+
+    def test_reports_an_autologin_drop_in_with_a_timeout(self):
+        self.autologin.write_text(AUTOLOGIN.replace("timeout=0", "timeout=10"))
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("autologin drop-in" in line for line in failing), failing)
+
+    def test_reports_a_later_conflicting_autologin_user(self):
+        self.autologin.write_text(AUTOLOGIN + "autologin-user=someoneelse\n")
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("autologin drop-in" in line for line in failing), failing)
+
+    def test_reports_autologin_settings_outside_the_seat_section(self):
+        self.autologin.write_text("[LightDM]\n" + AUTOLOGIN.split("\n", 1)[1])
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("autologin drop-in" in line for line in failing), failing)
+
+    def test_reports_an_enabling_link_that_points_nowhere(self):
+        self.unit.unlink()
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("user service" in line for line in failing), failing)
+
+    def test_reports_an_enabling_entry_that_is_a_hard_link_not_a_symlink(self):
+        self.unit_link.unlink()
+        os.link(self.unit, self.unit_link)
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("user service" in line for line in failing), failing)
+
+    def test_reports_a_seat0_override_of_the_automatic_login(self):
+        self.autologin.write_text(AUTOLOGIN + "[Seat:seat0]\nautologin-user=someoneelse\n")
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("autologin drop-in" in line for line in failing), failing)
+
+    def test_reports_an_enabling_link_to_some_other_file(self):
+        other = self.unit_dir / "other.service"
+        other.write_text("[Service]\n")
+        self.unit_link.unlink()
+        self.unit_link.symlink_to(other)
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("user service" in line for line in failing), failing)
+
+    def test_reports_linger_off(self):
+        (self.linger / "dev").unlink()
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("linger is on" in line for line in failing), failing)
+
+    def test_reports_infinitarys_user_service_not_enabled(self):
+        self.answers["systemctl --user is-enabled com.getinfinitary.infinitary.run.service"] = {"stdout": "disabled\n", "rc": 1}
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("user service" in line for line in failing), failing)
+
+    def test_reports_infinitarys_user_service_not_running(self):
+        self.answers["systemctl --user is-active com.getinfinitary.infinitary.run.service"] = {"stdout": "inactive\n", "rc": 3}
+        failing = self.failing(self.run_play())
+        self.assertTrue(any("user service" in line for line in failing), failing)
+
+    def test_a_console_session_not_started_by_the_automatic_login_is_information_only(self):
+        self.profile.write_text("personal\n")
+        self.answers["loginctl show-session c1"] = {"stdout": "lightdm\n"}
+        result = self.run_play()
+        self.assertEqual(self.failing(result), [], result.stdout)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("INFO - seat0 sessions", result.stdout)
+        self.assertIn("c1 lightdm", result.stdout)
 
     def test_does_not_need_the_admin_password(self):
         result = self.run_play()

@@ -193,6 +193,57 @@
       register: pam_keyring_module_stat
       check_mode: false
 
+    - name: Read the LightDM automatic login settings
+      ansible.builtin.slurp:
+        src: "{{ lightdm_autologin_file }}"
+      register: lightdm_autologin
+      failed_when: false
+      check_mode: false
+
+    - name: Look for the admin user's linger marker
+      ansible.builtin.stat:
+        path: "{{ linger_dir }}/{{ admin_username }}"
+      register: linger_stat
+      check_mode: false
+
+    # The admin's own user manager, so no become. XDG_RUNTIME_DIR is set by the login.
+    - name: Look for Infinitary's boot service unit and its enabling link
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+        follow: "{{ item.follow }}"
+      loop:
+        - { path: "{{ infinitary_user_unit }}", follow: true }
+        - { path: "{{ infinitary_user_unit_link }}", follow: false }
+        - { path: "{{ infinitary_user_unit_link }}", follow: true }
+      loop_control:
+        label: "{{ item.path }}"
+      register: infinitary_boot_files
+      become: false
+      check_mode: false
+
+    - name: Ask the admin's user manager about Infinitary's boot service
+      ansible.builtin.command: "systemctl --user {{ item }} {{ infinitary_service }}"
+      loop:
+        - is-enabled
+        - is-active
+      register: infinitary_service_checks
+      become: false
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: List the graphical sessions on the console seat and what started them
+      ansible.builtin.shell: |
+        for s in $(loginctl list-sessions --no-legend | awk '$4 == "seat0" { print $1 }'); do
+          echo "$s $(loginctl show-session "$s" -p Service --value)"
+        done
+      args:
+        executable: /bin/bash
+      register: seat0_sessions
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
     - name: Read the devtools profile record
       ansible.builtin.slurp:
         src: "{{ devtools_profile_file }}"
@@ -252,7 +303,22 @@
         sesman_policy_values: "{{ sesman_ini.content | default('') | b64decode | split('\n') | map('trim') | select('match', '(?i)^Policy\\s*=') | map('regex_replace', '(?i)^Policy\\s*=\\s*', '') | map('lower') | list }}"
         sesman_kill_values: "{{ sesman_ini.content | default('') | b64decode | split('\n') | map('trim') | select('match', '(?i)^KillDisconnected\\s*=') | map('regex_replace', '(?i)^KillDisconnected\\s*=\\s*', '') | map('lower') | list }}"
         xrdp_ini_lines: "{{ xrdp_ini.content | default('') | b64decode | split('\n') | map('trim') | list }}"
+        lightdm_seat_settings: >-
+          {%- set ns = namespace(section='', found={}, seat0=[]) -%}
+          {%- for line in lightdm_autologin.content | default('') | b64decode | split('\n') | map('trim') -%}
+          {%- if line is match('^\[.*\]$') -%}{%- set ns.section = line -%}
+          {%- elif ns.section == '[Seat:*]' and '=' in line and not line.startswith('#') -%}
+          {%- set ns.found = ns.found | combine({(line.split('=', 1)[0] | trim): (line.split('=', 1)[1] | trim)}) -%}
+          {%- elif ns.section == '[Seat:seat0]' and line.startswith('autologin-') -%}
+          {%- set ns.seat0 = ns.seat0 + [line] -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ ns.found | combine({'seat0-autologin-overrides': ns.seat0 | length | string}) | to_json }}
         xsession_names: "{{ xsession_order.stdout_lines | default([]) | map('basename') | list }}"
+
+    - name: Read the resolved automatic login settings of the seat section
+      ansible.builtin.set_fact:
+        lightdm_seat: "{{ lightdm_seat_settings if lightdm_seat_settings is mapping else lightdm_seat_settings | from_json }}"
 
     - name: Collect the results
       ansible.builtin.set_fact:
@@ -301,6 +367,20 @@
                   xsession_names.index(xsession_hook_name) < xsession_names.index('20dbus_xdg-runtime')) }}
           - name: dbus-launch and dbus-send, which the hook uses, are installed
             ok: "{{ (machine_facts.dbus_launch | default('no')) == 'yes' and (machine_facts.dbus_send | default('no')) == 'yes' }}"
+          - name: "LightDM logs {{ admin_username }} into XFCE at boot (autologin drop-in)"
+            ok: >-
+              {{ lightdm_seat['autologin-user'] | default('') == admin_username and
+                 lightdm_seat['autologin-user-timeout'] | default('') == '0' and
+                 lightdm_seat['autologin-session'] | default('') == 'xfce' and
+                 lightdm_seat['seat0-autologin-overrides'] == '0' }}
+          - name: "linger is on for {{ admin_username }}, so the user manager runs from boot"
+            ok: "{{ linger_stat.stat.exists }}"
+          - name: "Infinitary's user service {{ infinitary_service }} is enabled (a working link) and active"
+            ok: >-
+              {{ infinitary_boot_files.results[1].stat.islnk | default(false) and
+                 infinitary_boot_files.results[2].stat.inode | default(0) == infinitary_boot_files.results[0].stat.inode | default(-1) and
+                 (infinitary_service_checks.results[0].stdout | default('') | trim) == 'enabled' and
+                 (infinitary_service_checks.results[1].stdout | default('') | trim) == 'active' }}
           - name: xrdp keeps disconnected sessions running (a disconnect must not end work in the desktop)
             ok: "{{ (sesman_kill_values | last | default('false')) in ['false', '0', 'no'] }}"
           - name: xrdp reattaches a reconnect to the user's session whatever the window size or address (Policy=Default)
@@ -354,6 +434,15 @@
       ansible.builtin.debug:
         msg: "INFO - {{ kubeconfig_file }} does not exist yet (kubectl has no cluster until the README walk-through, section Cluster access, is done)"
       when: not kubeconfig_present
+    # Information only: right after a boot the console session is the automatic login, a
+    # restarted LightDM or a manual console login shows another Service. Neither is a fault.
+    - name: Say how the console seat was logged in
+      ansible.builtin.debug:
+        msg: >-
+          INFO - seat0 sessions (id and what started them):
+          {{ (seat0_sessions.stdout_lines | default([])) | join(', ') | default('none', true) }};
+          a lightdm-autologin session means the boot login worked
+      when: seat0_sessions is defined
 
     - name: Fail when a check failed
       ansible.builtin.fail:

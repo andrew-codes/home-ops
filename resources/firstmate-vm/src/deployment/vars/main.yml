@@ -109,3 +109,12 @@ nix_binary: /nix/var/nix/profiles/default/bin/nix
 # What `verify` expects of the VM Terraform created (kept equal to scripts/vm.ts by a test).
 expected_cores: 32
 expected_disk_gib: 500
+
+# Boot behaviour (tasks/autologin-boot.yml). The drop-in LightDM reads at its next start,
+# where systemd keeps a lingering user's marker, and the user service `infinitary
+# start-at-boot` writes (the app's own name for it) and the link that enables it.
+lightdm_autologin_file: /etc/lightdm/lightdm.conf.d/50-firstmate-autologin.conf
+linger_dir: /var/lib/systemd/linger
+infinitary_service: com.getinfinitary.infinitary.run.service
+infinitary_user_unit: "{{ admin_home }}/.config/systemd/user/{{ infinitary_service }}"
+infinitary_user_unit_link: "{{ admin_home }}/.config/systemd/user/default.target.wants/{{ infinitary_service }}"

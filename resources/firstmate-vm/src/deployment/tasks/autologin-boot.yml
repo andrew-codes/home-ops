@@ -1,0 +1,54 @@
+---
+# What brings the VM back to a working state after a restart with nobody there: the
+# admin user logged into XFCE on the console (Infinitary's tests of native desktop apps
+# need a real desktop), and Infinitary itself started. Kept apart from desktop.yml so the
+# tests can run exactly these tasks against stand-ins (tests/test_deploy.py). Paths come
+# from vars/main.yml.
+
+# Read at the next LightDM start, so the next boot. Never restart LightDM from here:
+# that would end the admin's console session and everything started from it.
+- name: Log the admin user into XFCE at every boot
+  ansible.builtin.copy:
+    content: |
+      # Managed by the firstmate-vm deploy (src/deployment/tasks/autologin-boot.yml). Do not edit by hand.
+      [Seat:*]
+      autologin-user={{ admin_username }}
+      autologin-user-timeout=0
+      autologin-session=xfce
+    dest: "{{ lightdm_autologin_file }}"
+    owner: "{{ system_file_owner }}"
+    group: "{{ system_file_group }}"
+    mode: "0644"
+
+# Keeps the admin's systemd --user manager (and so Infinitary's user service) running
+# whenever the machine is up, not only while somebody is logged in.
+- name: Keep the admin user's services running without a login
+  ansible.builtin.command:
+    cmd: loginctl enable-linger {{ admin_username }}
+    creates: "{{ linger_dir }}/{{ admin_username }}"
+
+# The unit must be a real file and the enabling entry a symlink that still resolves: a
+# plain file, a dangling link or a link to some other file under default.target.wants
+# enables nothing (the link and the unit must be the same inode).
+- name: Look for Infinitary's boot service
+  ansible.builtin.stat:
+    path: "{{ item.path }}"
+    follow: "{{ item.follow }}"
+  loop:
+    - { path: "{{ infinitary_user_unit }}", follow: true }
+    - { path: "{{ infinitary_user_unit_link }}", follow: false }
+    - { path: "{{ infinitary_user_unit_link }}", follow: true }
+  loop_control:
+    label: "{{ item.path }}"
+  register: infinitary_boot_files
+  become: false
+
+# `infinitary start-at-boot` writes and enables the user service, and restarts it when it
+# runs, which would stop the first mate and every crewmate. So only when it is not set up.
+- name: Make Infinitary start at boot
+  ansible.builtin.command:
+    cmd: infinitary start-at-boot
+  become: false
+  when: >-
+    not (infinitary_boot_files.results[1].stat.islnk | default(false) and
+         infinitary_boot_files.results[2].stat.inode | default(0) == infinitary_boot_files.results[0].stat.inode | default(-1))
