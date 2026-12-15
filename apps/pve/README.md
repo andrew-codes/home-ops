@@ -792,8 +792,9 @@ missing - it does not silently skip a step.
   are not on the `ansible-playbook` command line, so `ps` and shell history never show them.
 - Every task that carries a password (`pvesm add` and `set` with the ISO and PBS passwords,
   the NUT config) has `no_log: true`. A test fails if one is added without it.
-- `ansible_ssh_common_args` makes ssh use the password only, so the SSH agent does not offer
-  every key first.
+- `ansible_ssh_common_args` offers only the one operator key that logs in to root on its own
+  fresh connection (`withOperatorIdentity`), with the password as the fallback while no key
+  works yet, so a long key list cannot use up the server's `MaxAuthTries` first.
 
 ## Deploying
 

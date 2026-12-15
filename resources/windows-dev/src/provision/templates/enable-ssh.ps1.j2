@@ -99,20 +99,29 @@ $keysOk = Invoke-Step 'Authorize the operator keys' {
   $existing = ''
   if (-not $created) { $existing = [System.IO.File]::ReadAllText($keys) }
   $present = @($existing -split "`r?`n" | Where-Object { $_.Trim() } | ForEach-Object { & $identity $_ })
-  $missing = @($wanted | Where-Object { $present -notcontains (& $identity $_) })
-  if ($created -or $missing.Count -gt 0) {
+  $missing = @($wanted | Where-Object { $present -cnotcontains (& $identity $_) })
+  $utf8 = New-Object System.Text.UTF8Encoding $false
+  if ($created) {
+    # The file is created empty and locked down before any key goes in. When the ACL cannot be set
+    # the file is removed again, so a retry sees a missing file and sets the ACL again instead of
+    # trusting a half-made one.
+    [System.IO.File]::WriteAllText($keys, '', $utf8)
+    icacls.exe $keys /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+      $aclExit = $LASTEXITCODE
+      Remove-Item -LiteralPath $keys -Force -ErrorAction SilentlyContinue
+      throw "icacls exited with $aclExit."
+    }
+  }
+  if ($missing.Count -gt 0) {
     if ($existing -and -not $existing.EndsWith("`n")) { $existing += "`r`n" }
     $text = $existing + (($missing | ForEach-Object { $_ + "`r`n" }) -join '')
     # UTF-8 without a byte order mark: sshd does not read a BOM as part of the first key.
-    [System.IO.File]::WriteAllText($keys, $text, (New-Object System.Text.UTF8Encoding $false))
-  }
-  if ($created) {
-    icacls.exe $keys /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "icacls exited with $LASTEXITCODE." }
+    [System.IO.File]::WriteAllText($keys, $text, $utf8)
   }
   $written = @([System.IO.File]::ReadAllText($keys) -split "`r?`n" | Where-Object { $_.Trim() } | ForEach-Object { & $identity $_ })
   foreach ($line in $wanted) {
-    if ($written -notcontains (& $identity $line)) { throw 'An operator key is missing from administrators_authorized_keys after writing it.' }
+    if ($written -cnotcontains (& $identity $line)) { throw 'An operator key is missing from administrators_authorized_keys after writing it.' }
   }
 }
 

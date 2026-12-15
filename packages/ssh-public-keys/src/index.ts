@@ -138,6 +138,11 @@ const blobIsKey = (data: string, type: string): boolean => {
     return false
   }
   const blob = Buffer.from(data, "base64")
+  // Node ignores nonzero padding bits that OpenSSH refuses, so only the one
+  // spelling a re-encoding gives back is a key.
+  if (blob.toString("base64") !== data) {
+    return false
+  }
   const fields: Buffer[] = []
   let offset = 0
   while (offset + 4 <= blob.length) {
@@ -274,6 +279,10 @@ const probeSshLogin = (
       [
         ...sshCommonArgs.split(/\s+/).filter(Boolean),
         "-o",
+        "ControlMaster=no",
+        "-o",
+        "ControlPath=none",
+        "-o",
         "BatchMode=yes",
         "-o",
         `ConnectTimeout=${connectTimeoutSeconds}`,
@@ -291,6 +300,49 @@ const probeSshLogin = (
     )
   })
 
+/** Settings of the user's ssh configuration that decide how to reach a host. */
+const routingOptions = new Set([
+  "hostname",
+  "port",
+  "user",
+  "addressfamily",
+  "identityagent",
+  "proxyjump",
+  "proxycommand",
+])
+
+/**
+ * A minimal ssh configuration for `destination`: only where and how to reach it
+ * (address, port, user, proxy and the agent socket) as the user's own
+ * configuration resolves them. The user's IdentityFile entries and connection
+ * sharing are left out, so a probe or deploy authenticates with the selected
+ * key alone on a fresh connection. When ssh cannot resolve the destination the
+ * configuration is empty and ssh reads the user's own, as before.
+ */
+const isolatedSshConfig = (
+  destination: string,
+  sshCommand: string,
+): Promise<string> =>
+  new Promise((resolve) => {
+    execFile(
+      sshCommand,
+      ["-G", destination],
+      { timeout: 10_000 },
+      (error, stdout) => {
+        if (error) {
+          resolve("")
+          return
+        }
+        const lines = String(stdout)
+          .split("\n")
+          .filter((line) =>
+            routingOptions.has(line.split(" ")[0]?.toLowerCase() ?? ""),
+          )
+        resolve(lines.length === 0 ? "" : `Host *\n  ${lines.join("\n  ")}\n`)
+      },
+    )
+  })
+
 /**
  * Hands `use` the ssh options for the operator keys and a way to pick one.
  *
@@ -303,6 +355,11 @@ const probeSshLogin = (
  * it returns the first key alone, so a host that still takes a password gets one
  * rejected key and then the password. The files live in a private temp directory
  * removed when `use` finishes.
+ *
+ * With `destination` (user@host) every connection, the deploy's included, also
+ * runs on a minimal ssh configuration that keeps the user's routing and agent but
+ * not their IdentityFile entries, and never shares a connection, so only the
+ * selected identity can authenticate.
  */
 const withSshPublicKeyIdentities = async <T>(
   keys: ReadonlyArray<string>,
@@ -313,6 +370,10 @@ const withSshPublicKeyIdentities = async <T>(
       login: (sshCommonArgs: string) => Promise<boolean>,
     ) => Promise<SshIdentity>,
   ) => Promise<T>,
+  {
+    destination,
+    sshCommand = "ssh",
+  }: { destination?: string; sshCommand?: string } = {},
 ): Promise<T> => {
   const directory = await mkdtemp(join(tmpdir(), "operator-keys-"))
   try {
@@ -322,8 +383,17 @@ const withSshPublicKeyIdentities = async <T>(
       await writeFile(keyPath, `${key}\n`, { mode: 0o600 })
       identityFiles.push(keyPath)
     }
+    let isolation = "-o ControlMaster=no -o ControlPath=none"
+    const config = destination
+      ? await isolatedSshConfig(destination, sshCommand)
+      : ""
+    if (config) {
+      const configPath = join(directory, "ssh_config")
+      await writeFile(configPath, config, { mode: 0o600 })
+      isolation = `-F ${configPath} ${isolation}`
+    }
     const argsFor = (paths: string[]): string =>
-      `-o PreferredAuthentications=${preferredAuthentications} -o IdentitiesOnly=yes ${paths.map((path) => `-o IdentityFile=${path}`).join(" ")}`
+      `${isolation} -o PreferredAuthentications=${preferredAuthentications} -o IdentitiesOnly=yes ${paths.map((path) => `-o IdentityFile=${path}`).join(" ")}`
     const select = async (
       login: (sshCommonArgs: string) => Promise<boolean>,
     ): Promise<SshIdentity> => {

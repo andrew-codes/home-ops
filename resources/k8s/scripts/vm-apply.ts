@@ -16,7 +16,9 @@ import { provisionDir, vmSettings } from "./vm"
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
-  const { terraformVars } = await vmSettings(configurationApi)
+  const { terraformVars } = await vmSettings(configurationApi, {
+    installKeys: false,
+  })
   const dataDir = path.join(__dirname, "..", ".terraform")
   const plan = await terraform.plan(terraformVars, provisionDir, dataDir)
   const verdict = checkPlan(plan)

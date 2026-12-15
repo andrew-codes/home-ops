@@ -52,5 +52,21 @@ Assert-Equal "$second`r`nssh-rsa AAAA unrelated`r`n$first`r`n" $utf8.GetString($
 $bytes = Invoke-Step @($first, $second) "$first`r`n$second`r`n"
 Assert-Equal "$first`r`n$second`r`n" $utf8.GetString($bytes) 'a complete file is left as it is, so a re-run adds nothing'
 
+$blob = $first.Split(' ')[1]
+$commented = "# $first`r`n"
+$bytes = Invoke-Step @($first) $commented
+Assert-Equal "$commented$first`r`n" $utf8.GetString($bytes) 'a commented-out key is not authorized, so the key is appended'
+
+$quoting = "ssh-rsa AAAA note: ssh-ed25519 $blob copied`r`n"
+$bytes = Invoke-Step @($first) $quoting
+Assert-Equal "$quoting$first`r`n" $utf8.GetString($bytes) 'a key quoted in another key comment is not authorized, so the key is appended'
+
+$lookalike = "ssh-ed25519 $($blob.ToLowerInvariant()) lookalike`r`n"
+$bytes = Invoke-Step @($first) $lookalike
+Assert-Equal "$lookalike$first`r`n" $utf8.GetString($bytes) 'a key whose data differs only in letter case is not the same key'
+
+$bytes = Invoke-Step @("  $first  ") $null
+Assert-Equal "$first`r`n" $utf8.GetString($bytes) 'surrounding spaces of a configured key are trimmed'
+
 if ($script:Failures -gt 0) { Write-Host "$script:Failures failed"; exit 1 }
 Write-Host 'all passed'

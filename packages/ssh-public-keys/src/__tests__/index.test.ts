@@ -160,6 +160,25 @@ const framed = (type: string, ...fields: Buffer[]): string => {
   return `${type} ${Buffer.concat([type, ...fields].map((f) => part(typeof f === "string" ? Buffer.from(f) : f))).toString("base64")}`
 }
 
+describe("base64 spelling", () => {
+  // Intent: HOO-3, reject malformed key data before any write. OpenSSH refuses a
+  // blob whose unused padding bits are not zero; Node decodes it anyway.
+  test("rejects a key whose last character carries nonzero padding bits", () => {
+    const data = ECDSA.split(" ")[1]
+    expect(data.endsWith("=")).toBe(true)
+    const alphabet =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    const last = alphabet.indexOf(data[data.length - 2])
+    const bent = data.slice(0, -2) + alphabet[last ^ 1] + "="
+    expect(
+      Buffer.from(bent, "base64").equals(Buffer.from(data, "base64")),
+    ).toBe(true)
+    expect(
+      message(() => parseSshPublicKeys("f", `ecdsa-sha2-nistp256 ${bent}`)),
+    ).toMatch(/not an OpenSSH public key/)
+  })
+})
+
 describe("key data that is framed but unusable", () => {
   test.each([
     ["an ed25519 key of 31 bytes", framed("ssh-ed25519", Buffer.alloc(31, 7))],
@@ -346,6 +365,55 @@ describe("withSshPublicKeyIdentities", () => {
   })
 })
 
+describe("an isolated ssh configuration", () => {
+  // Intent: the captain's choice on HOO-5 (one key per fresh connection) holds only
+  // if the user's own IdentityFile entries and shared connections cannot answer for
+  // the selected key. A stand-in ssh prints a resolved configuration for -G.
+  test("keeps routing and the agent, drops identity files, and never shares a connection", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "stand-in-ssh-"))
+    const ssh = join(directory, "ssh")
+    writeFileSync(
+      ssh,
+      "#!/bin/sh\nprintf '%s\\n' 'user root' 'hostname 10.0.0.1' 'port 22' 'identityfile /home/u/.ssh/other' 'controlpath /tmp/x' 'identityagent /run/agent.sock' 'proxyjump bastion'\n",
+      { mode: 0o755 },
+    )
+    try {
+      let config = ""
+      let args = ""
+      await withSshPublicKeyIdentities(
+        [ED],
+        "publickey",
+        async (sshCommonArgs) => {
+          args = sshCommonArgs
+          config = readFileSync(
+            /-F (\S+)/.exec(sshCommonArgs)?.[1] ?? "/nonexistent",
+            "utf8",
+          )
+        },
+        { destination: "root@10.0.0.1", sshCommand: ssh },
+      )
+      expect(config).toBe(
+        "Host *\n  user root\n  hostname 10.0.0.1\n  port 22\n  identityagent /run/agent.sock\n  proxyjump bastion\n",
+      )
+      expect(args).toContain("ControlMaster=no")
+      expect(args).toContain("ControlPath=none")
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
+  test("still never shares a connection when ssh cannot resolve the destination", async () => {
+    const args = await withSshPublicKeyIdentities(
+      [ED],
+      "publickey",
+      async (sshCommonArgs) => sshCommonArgs,
+      { destination: "root@10.0.0.1", sshCommand: "/nonexistent/ssh" },
+    )
+    expect(args).not.toContain("-F")
+    expect(args).toContain("ControlPath=none")
+  })
+})
+
 describe("probeSshLogin", () => {
   // A stand-in ssh records its arguments and answers with the exit code the test
   // sets, so the probe's options are read from a real process.
@@ -378,6 +446,10 @@ describe("probeSshLogin", () => {
       expect(recorded()).toEqual([
         "-o",
         "IdentitiesOnly=yes",
+        "-o",
+        "ControlMaster=no",
+        "-o",
+        "ControlPath=none",
         "-o",
         "BatchMode=yes",
         "-o",

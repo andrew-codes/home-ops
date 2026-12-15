@@ -8,6 +8,7 @@ import iscsi from "../iscsi"
 import iscsiVerify from "../iscsi-verify"
 import provision from "../provision"
 import reset from "../reset"
+import { vmSettings } from "../vm"
 
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
 jest.mock("@ha/terraform", () => ({ apply: jest.fn() }))
@@ -134,6 +135,25 @@ describe("k8s scripts read configuration values as strings", () => {
     ).rejects.toThrow("dev/ssh-key/public, line 2")
     expect(runPlaybook).not.toHaveBeenCalled()
     expect(terraform.apply).not.toHaveBeenCalled()
+  })
+})
+
+describe("vmSettings", () => {
+  // Intent: HOO-3, key-list edits must not block the NIC-only workflow. vm-plan and
+  // vm-apply read the settings without installing keys, so a malformed line in a key
+  // field must not stop them before the plan guard runs.
+  const bad = () => createApi({ "dev/ssh-key/public": "hello" })
+
+  it("rejects a malformed key list where keys can be installed", async () => {
+    await expect(vmSettings(bad())).rejects.toThrow(
+      "dev/ssh-key/public, line 1",
+    )
+  })
+
+  it("reads the same fields as written, without validating them, for the NIC-only path", async () => {
+    const settings = await vmSettings(bad(), { installKeys: false })
+    expect(settings.terraformVars.sshKey).toBe(`${PROXMOX_KEY}\nhello`)
+    expect(settings.sshPublicKeys).toEqual([])
   })
 })
 

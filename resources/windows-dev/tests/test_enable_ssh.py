@@ -224,13 +224,14 @@ class AuthorizeKeysStepTests(unittest.TestCase):
     stand-in (it records its calls); the step's own text is cut out of the shipped template.
     """
 
-    def run_step(self, existing=None, keys=(KEY, SECOND_KEY), existing_is_directory=False):
+    def run_step(self, existing=None, keys=(KEY, SECOND_KEY), existing_is_directory=False, acl_exit=0):
         text = (TEMPLATES / "enable-ssh.ps1.j2").read_text()
         payload = base64.b64encode("\n".join(keys).encode()).decode()
         text = text.replace("""{{ authorized_ssh_keys | join("\\n") | b64encode }}""", payload)
         self.assertNotIn("{{", text)
         invoke_step = text[text.index("function Invoke-Step") : text.index("function Test-Sshd")]
         step = text[text.index("$keysOk = Invoke-Step") : text.index("Invoke-Step 'Run sshd")]
+        outcome = text[text.index("# 3. The outcome.") :]
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
             ssh = root / "ssh"
@@ -246,13 +247,18 @@ class AuthorizeKeysStepTests(unittest.TestCase):
                 f"$env:ProgramData = '{root}'\n"
                 "function Write-Log([string]$Message) { }\n"
                 f"{invoke_step}\n"
-                f"function icacls.exe {{ Add-Content -Path '{root / 'icacls.log'}' -Value ($args -join ' '); $global:LASTEXITCODE = 0 }}\n"
+                f"function icacls.exe {{ Add-Content -Path '{root / 'icacls.log'}' -Value ($args -join ' '); $global:LASTEXITCODE = {acl_exit} }}\n"
+                # Port 22 listens, so the shipped outcome decides the exit code from the key step alone.
+                "function Get-NetTCPConnection { 'listening' }\n"
+                "function Start-Sleep { }\n"
                 f"{step}\n"
-                "if ($keysOk) { exit 0 } else { exit 1 }\n"
+                f"{outcome}\n"
             )
             result = subprocess.run([PWSH, "-NoProfile", "-File", str(script)], capture_output=True, text=True)
             content = target.read_bytes() if target.is_file() else None
+            left_behind = target.exists()
             acl = (root / "icacls.log").read_text() if (root / "icacls.log").exists() else ""
+        self.left_behind = left_behind
         return result, content, acl
 
     def test_a_new_file_gets_every_key_and_the_administrators_acl(self):
@@ -282,6 +288,19 @@ class AuthorizeKeysStepTests(unittest.TestCase):
     def test_it_fails_when_the_keys_cannot_be_written(self):
         result, _content, _acl = self.run_step(existing_is_directory=True)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+
+    def test_a_failed_acl_removes_the_new_file_so_a_retry_sets_it_again(self):
+        result, _content, acl = self.run_step(acl_exit=5)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("/inheritance:r", acl)
+        self.assertFalse(self.left_behind)
+
+    def test_a_key_differing_only_in_letter_case_is_not_present(self):
+        swapped = KEY.split(" ")[1].swapcase()
+        existing = f"{KEY.split(' ')[0]} {swapped} lookalike\r\n".encode()
+        result, content, _acl = self.run_step(existing=existing, keys=(KEY,))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(content.decode().split("\r\n"), [existing.decode().strip(), KEY, ""])
 
     def test_it_fails_without_a_key(self):
         result, _content, _acl = self.run_step(keys=())

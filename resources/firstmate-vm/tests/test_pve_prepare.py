@@ -162,8 +162,9 @@ class PvePrepareTests(unittest.TestCase):
 
     def test_every_key_reaches_the_snippet_as_one_complete_yaml_line(self):
         # Intent: HOO-3. A comment such as "laptop's: second" holds a quote and a
-        # colon-space that a bare YAML scalar would split into a mapping.
-        keys = [KEY, SECOND_KEY, SECOND_KEY.split(" ")[0] + " " + SECOND_KEY.split(" ")[1] + " {{ 7 * 7 }} {% if x %}"]
+        # colon-space that a bare YAML scalar would split into a mapping, and a character
+        # outside the basic plane must reach the snippet whole, not as a surrogate escape.
+        keys = [KEY, SECOND_KEY, SECOND_KEY.split(" ")[0] + " " + SECOND_KEY.split(" ")[1] + " {{ 7 * 7 }} {% if x %} caf\u00e9 \U0001F600"]
         result = self.run_play({"ssh_public_keys": [{"__ansible_unsafe": k} for k in keys]})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         check = self.root / "check.yml"

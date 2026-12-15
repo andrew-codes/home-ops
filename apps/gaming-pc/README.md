@@ -84,10 +84,18 @@ $utf8 = New-Object System.Text.UTF8Encoding $false
 # code page in Windows PowerShell and would garble a non-ASCII comment.
 $existing = ''
 if (Test-Path -LiteralPath $adminKeys) { $existing = [System.IO.File]::ReadAllText($adminKeys, $utf8) }
+# A key counts as present only as an active entry (not a comment line, and not text
+# inside another key's comment) with the same type and key data; case matters in base64.
+$present = @($existing -split "`r?`n" | ForEach-Object { $_.Trim() } |
+  Where-Object { $_ -and -not $_.StartsWith('#') } | ForEach-Object { ($_ -split '\s+')[0..1] -join ' ' })
 foreach ($key in $keys) {
-  if (-not $existing.Contains($key)) {
+  $entry = $key.Trim()
+  if (-not $entry) { continue }
+  $identity = ($entry -split '\s+')[0..1] -join ' '
+  if ($present -cnotcontains $identity) {
     if ($existing -and -not $existing.EndsWith("`n")) { $existing += "`r`n" }
-    $existing += $key + "`r`n"
+    $existing += $entry + "`r`n"
+    $present += $identity
     [System.IO.File]::WriteAllText($adminKeys, $existing, $utf8)
   }
 }

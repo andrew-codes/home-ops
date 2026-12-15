@@ -31,6 +31,7 @@ const withOperatorIdentity = async <T>(
       )
       return use(sshCommonArgs, keys)
     },
+    { destination: `root@${host}` },
   )
 }
 
