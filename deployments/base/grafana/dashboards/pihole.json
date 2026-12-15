@@ -414,7 +414,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "(label_replace(max by (host) (avg_over_time(system_cpu{object=\"lxc\",host=\"pihole1\"}[5m]) * on (host, vmid, nodename) system_cpus{object=\"lxc\",host=\"pihole1\"}), \"pihole\", \"pihole-1\", \"\", \"\") or label_replace(sum(avg_over_time({__name__=~\"truenas\\\\.nas\\\\.cgroup_lxc_.+\\\\.cpu\\\\.(user|system)\"}[5m])) / 100, \"pihole\", \"pihole-2\", \"\", \"\")) and on (pihole) probe_success{job=\"pihole-dns\",pihole=~\"$pihole\"}",
+          "expr": "label_match((label_replace(max by (host) (avg_over_time(system_cpu{object=\"lxc\",host=\"pihole1\"}[5m]) * on (host, vmid, nodename) system_cpus{object=\"lxc\",host=\"pihole1\"}), \"pihole\", \"pihole-1\", \"\", \"\") or label_replace(sum(avg_over_time({__name__=~\"truenas\\\\.nas\\\\.cgroup_lxc_.+\\\\.cpu\\\\.(user|system)\"}[5m])) / 100, \"pihole\", \"pihole-2\", \"\", \"\")), \"pihole\", \"$pihole\")",
           "legendFormat": "{{pihole}}",
           "refId": "A",
           "range": false,
@@ -1312,7 +1312,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "(label_replace(max by (host) (system_pressurecpusome{object=\"lxc\",host=\"pihole1\"}), \"pihole\", \"pihole-1\", \"\", \"\") or label_replace({__name__=~\"truenas\\\\.nas\\\\.cgroup_lxc_.+\\\\.cpu_some_pressure\\\\.some_10\"}, \"pihole\", \"pihole-2\", \"\", \"\")) and on (pihole) probe_success{job=\"pihole-dns\",pihole=~\"$pihole\"}",
+          "expr": "label_match((label_replace(max by (host) (system_pressurecpusome{object=\"lxc\",host=\"pihole1\"}), \"pihole\", \"pihole-1\", \"\", \"\") or label_replace({__name__=~\"truenas\\\\.nas\\\\.cgroup_lxc_.+\\\\.cpu_some_pressure\\\\.some_10\"}, \"pihole\", \"pihole-2\", \"\", \"\")), \"pihole\", \"$pihole\")",
           "legendFormat": "{{pihole}}",
           "refId": "A",
           "range": true,
@@ -1374,7 +1374,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "(label_replace(max by (host) (avg_over_time(system_cpu{object=\"lxc\",host=\"pihole1\"}[5m]) * on (host, vmid, nodename) system_cpus{object=\"lxc\",host=\"pihole1\"}), \"pihole\", \"pihole-1\", \"\", \"\") or label_replace(sum(avg_over_time({__name__=~\"truenas\\\\.nas\\\\.cgroup_lxc_.+\\\\.cpu\\\\.(user|system)\"}[5m])) / 100, \"pihole\", \"pihole-2\", \"\", \"\")) and on (pihole) probe_success{job=\"pihole-dns\",pihole=~\"$pihole\"}",
+          "expr": "label_match((label_replace(max by (host) (avg_over_time(system_cpu{object=\"lxc\",host=\"pihole1\"}[5m]) * on (host, vmid, nodename) system_cpus{object=\"lxc\",host=\"pihole1\"}), \"pihole\", \"pihole-1\", \"\", \"\") or label_replace(sum(avg_over_time({__name__=~\"truenas\\\\.nas\\\\.cgroup_lxc_.+\\\\.cpu\\\\.(user|system)\"}[5m])) / 100, \"pihole\", \"pihole-2\", \"\", \"\")), \"pihole\", \"$pihole\")",
           "legendFormat": "{{pihole}}",
           "refId": "A",
           "range": true,

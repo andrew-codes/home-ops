@@ -150,7 +150,7 @@ The script has no guard: it does not check which host `proxmox/host/pve` names o
 
 ### Rollback
 
-The old Pi-hole 2 container is still on `pve-next`, stopped and with autostart off (`--onboot 0`, step 2 of the runbook). Terraform no longer manages it: `provision.tf` has a `removed` block with `destroy = false`, which drops it from Terraform's state without touching it, so an apply never stops or deletes it. To go back: stop the TrueNAS container (web interface, Containers, Stop, or `midclt call container.stop <id>`), then, only once the NAS container is stopped, `pct set <vmid> --onboot 1` and `pct start <vmid>` on `pve-next`. The address is the same, so nothing else changes. Delete the old container by hand in Proxmox, and the NAS container if you give up on it, only when you are sure; nothing in the repo deletes either.
+The old Pi-hole 2 container is still on `pve-next`, stopped and with autostart off (`--onboot 0`, step 2 of the runbook). Terraform no longer manages it: `provision.tf` has a `removed` block with `destroy = false`, which drops it from Terraform's state without touching it, so an apply never stops or deletes it. To go back: stop the TrueNAS container (web interface, Containers, Stop, or `midclt call container.stop <id>`), then, only once the NAS container is stopped, `pct set <vmid> --onboot 1` and `pct start <vmid>` on `pve-next`. The address is the same, so the scrape jobs, probes and the other alerts keep working. Pi-hole 2's CPU does not: `PiholeHighLoad` and the dashboard read it from the NAS's container series, which stop after the rollback, so point both at Proxmox's `host="pihole2"` series (as for Pi-hole 1) in the same change. Delete the old container by hand in Proxmox, and the NAS container if you give up on it, only when you are sure; nothing in the repo deletes either.
 
 ### The NAS rebooting takes Pi-hole 2 down
 
@@ -202,8 +202,8 @@ Every series carries a `pihole` label (`pihole-1`, `pihole-2`), the same name th
 | Alerts                                                                                    | vmalert                                                                              | `deployments/production/alerting/pihole-vmrules.yaml`, [alerting README](../../deployments/base/alerting/README.md#pi-hole) |
 
 The exporter keeps its last values when a Pi-hole stops answering its API, so "is it down" always comes from the DNS probe
-and the host scrape, never from the exporter's own series. The exporter does not read host load or memory, which is why the
-hosts run node_exporter.
+and the host scrape, never from the exporter's own series. The exporter does not read memory or disk, which is why the
+hosts run node_exporter (its CPU, load and pressure series show the host, so CPU comes from the hypervisor, below).
 
 **CPU is not read from node_exporter.** In these containers its `node_load*`, `node_cpu_*` and `node_pressure_*` series show the
 hypervisor's CPU, so they report whatever else runs on the host (Pi-hole 1 looked overloaded because a Windows VM next to it

@@ -2,7 +2,7 @@
   "annotations": {
     "list": []
   },
-  "description": "The Tailscale exit node the phone uses (apps/tailscale, the tailscale LXC): whether DNS answers through it, the path each peer takes (direct or DERP), DNS forward errors, DERP route removals, traffic and drops by path, and the host's load, with tailscaled's log. Metrics come from node_exporter and tailscaled on the LXC, the DNS probe from a blackbox exporter on the LXC.",
+  "description": "The Tailscale exit node the phone uses (apps/tailscale, the tailscale LXC): whether DNS answers through it, the path each peer takes (direct or DERP), DNS forward errors, DERP route removals, traffic and drops by path, and the LXC's own CPU use, with tailscaled's log. Metrics come from node_exporter and tailscaled on the LXC, the CPU from Proxmox, and the DNS probe from a blackbox exporter on the LXC.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,

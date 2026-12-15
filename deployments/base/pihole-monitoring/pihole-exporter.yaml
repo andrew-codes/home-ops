@@ -7,7 +7,7 @@
 # The exporter only reads. It covers queries and queries per second, the blocked
 # share, query types, replies, cache hits, upstream (forward destination) counts
 # and response times, top clients and domains, and whether blocking is on. It does
-# not cover the Pi-hole host's load and memory (node_exporter on the host does,
+# not cover the Pi-hole host's memory and disk (node_exporter on the host does,
 # see apps/pihole) or whether the DNS port answers (the blackbox probe does).
 # When a Pi-hole stops answering the API the exporter logs a warning and keeps the
 # last values, so "is it down" comes from the host and DNS probes, not from here.

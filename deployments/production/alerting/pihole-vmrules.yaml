@@ -59,7 +59,7 @@ spec:
             severity: warning
           annotations:
             summary: '{{ $labels.pihole }} is slow to answer DNS ({{ $value | printf "%.2f" }}s)'
-            description: 'A DNS query sent to {{ $labels.pihole }} ({{ $labels.instance }}) has taken {{ $value | printf "%.2f" }} seconds for 10 minutes, where a cached answer takes milliseconds. Look at its load and query rate on the Pi-hole dashboard and for RATE_LIMIT or database lines in its FTL log.'
+            description: 'A DNS query sent to {{ $labels.pihole }} ({{ $labels.instance }}) has taken {{ $value | printf "%.2f" }} seconds for 10 minutes, where a cached answer takes milliseconds. Look at its CPU use and query rate on the Pi-hole dashboard and for RATE_LIMIT or database lines in its FTL log.'
             dashboard_url: https://grafana.smith-simms.family/d/pihole/pi-hole
     - name: pihole-load
       rules:
@@ -88,8 +88,8 @@ spec:
         #             running container; Proxmox also lists a stopped pihole2 that
         #             always reads 0, which is not Pi-hole 2. A container that
         #             moves between Proxmox nodes has series under both node names
-        #             for a few minutes, so the join includes the node and max picks
-        #             the one that is running.
+        #             for a few minutes, so the join includes the node and max takes
+        #             the higher of the two readings, counting the container once.
         #   pihole-2  TrueNAS: cpu.user and cpu.system of its LXC cgroup, in percent
         #             of one core. The cgroup id is in the series name, so it is
         #             matched by pattern; the NAS has only this one container. Averaged

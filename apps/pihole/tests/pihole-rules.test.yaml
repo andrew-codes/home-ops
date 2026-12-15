@@ -84,7 +84,7 @@ tests:
               instance: "10.2.0.130:53"
             exp_annotations:
               summary: "pihole-1 is slow to answer DNS (0.80s)"
-              description: "A DNS query sent to pihole-1 (10.2.0.130:53) has taken 0.80 seconds for 10 minutes, where a cached answer takes milliseconds. Look at its load and query rate on the Pi-hole dashboard and for RATE_LIMIT or database lines in its FTL log."
+              description: "A DNS query sent to pihole-1 (10.2.0.130:53) has taken 0.80 seconds for 10 minutes, where a cached answer takes milliseconds. Look at its CPU use and query rate on the Pi-hole dashboard and for RATE_LIMIT or database lines in its FTL log."
               dashboard_url: https://grafana.smith-simms.family/d/pihole/pi-hole
 
   - name: a failing probe is not also reported as slow
@@ -133,7 +133,8 @@ tests:
   # the share of its 3 cores in use, so 0.5 is 1.5 cores. The stopped pihole2
   # container Proxmox still lists reads 0 and must not stand in for Pi-hole 2.
   # The values are one point a minute; the rule averages 5 minutes, so the average
-  # passes 1 core in the sixth busy minute and the alert fires ten minutes later.
+  # passes 1 core at the fourth busy sample (4 x 1.5 / 5 = 1.2) and the alert fires
+  # ten minutes later, between the 22 and 24 minute checks.
   - name: a Pi-hole 1 container using over one core for ten minutes warns
     interval: 1m
     input_series:
@@ -149,6 +150,19 @@ tests:
       - eval_time: 14m
         alertname: PiholeHighLoad
         exp_alerts: []
+      - eval_time: 22m
+        alertname: PiholeHighLoad
+        exp_alerts: []
+      - eval_time: 24m
+        alertname: PiholeHighLoad
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              pihole: pihole-1
+            exp_annotations:
+              summary: "pihole-1 is using 1.5 CPU cores"
+              description: "The container of pihole-1 has used more than 1 CPU core for 10 minutes (now 1.5). It normally uses a few hundredths. DNS answers may queue. See its query rate and top clients on the Pi-hole dashboard, and its processes on the host."
+              dashboard_url: https://grafana.smith-simms.family/d/pihole/pi-hole
       - eval_time: 30m
         alertname: PiholeHighLoad
         exp_alerts:
@@ -174,6 +188,19 @@ tests:
       - eval_time: 14m
         alertname: PiholeHighLoad
         exp_alerts: []
+      - eval_time: 22m
+        alertname: PiholeHighLoad
+        exp_alerts: []
+      - eval_time: 24m
+        alertname: PiholeHighLoad
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              pihole: pihole-2
+            exp_annotations:
+              summary: "pihole-2 is using 1.5 CPU cores"
+              description: "The container of pihole-2 has used more than 1 CPU core for 10 minutes (now 1.5). It normally uses a few hundredths. DNS answers may queue. See its query rate and top clients on the Pi-hole dashboard, and its processes on the host."
+              dashboard_url: https://grafana.smith-simms.family/d/pihole/pi-hole
       - eval_time: 30m
         alertname: PiholeHighLoad
         exp_alerts:
@@ -185,10 +212,26 @@ tests:
               description: "The container of pihole-2 has used more than 1 CPU core for 10 minutes (now 1.5). It normally uses a few hundredths. DNS answers may queue. See its query rate and top clients on the Pi-hole dashboard, and its processes on the host."
               dashboard_url: https://grafana.smith-simms.family/d/pihole/pi-hole
 
-  # The fault this rule replaced: a Pi-hole container idles while the host it runs
-  # on is busy. node_exporter inside the container reports the host's load of 13
-  # on 3 visible cores, which the old rule alerted on for hours; the container's
-  # own CPU is 0.02 cores.
+  # The threshold is one whole core: 0.9 cores held for 30 minutes stays quiet.
+  - name: a Pi-hole using just under one core does not warn
+    interval: 1m
+    input_series:
+      - series: 'system_cpu{object="lxc",host="pihole1",nodename="pve-next",vmid="20130"}'
+        values: "0.3x40"
+      - series: 'system_cpus{object="lxc",host="pihole1",nodename="pve-next",vmid="20130"}'
+        values: "3x40"
+      - series: '{__name__="truenas.nas.cgroup_lxc_0123456789abcdef0123456789abcdef.cpu.user"}'
+        values: "54x40"
+      - series: '{__name__="truenas.nas.cgroup_lxc_0123456789abcdef0123456789abcdef.cpu.system"}'
+        values: "36x40"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: PiholeHighLoad
+        exp_alerts: []
+
+  # A Pi-hole container idles while the host it runs on is busy. node_exporter
+  # inside the container reports the host's load of 13 on 3 visible cores; the
+  # container's own CPU is 0.02 cores, so there is no alert.
   - name: a busy host with an idle Pi-hole does not warn
     interval: 1m
     input_series:
@@ -228,6 +271,18 @@ tests:
       - series: 'system_cpus{object="lxc",host="pihole1",nodename="pve-next",vmid="20130"}'
         values: "_x15 3x25"
     alert_rule_test:
+      # 20m is inside the overlap, where both nodes report 1.5 cores: summing them
+      # would read 3.0.
+      - eval_time: 20m
+        alertname: PiholeHighLoad
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              pihole: pihole-1
+            exp_annotations:
+              summary: "pihole-1 is using 1.5 CPU cores"
+              description: "The container of pihole-1 has used more than 1 CPU core for 10 minutes (now 1.5). It normally uses a few hundredths. DNS answers may queue. See its query rate and top clients on the Pi-hole dashboard, and its processes on the host."
+              dashboard_url: https://grafana.smith-simms.family/d/pihole/pi-hole
       - eval_time: 30m
         alertname: PiholeHighLoad
         exp_alerts:
