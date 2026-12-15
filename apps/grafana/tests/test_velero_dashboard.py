@@ -1,5 +1,6 @@
 """Runs the Velero backups dashboard's own queries in vmalert-tool. Needs docker."""
 
+import hashlib
 import itertools
 import json
 import re
@@ -85,6 +86,8 @@ def scenario(repository, case, runs, velero_restarts=(), exporter_replaced=(), l
     and the duration of each success, and the number of failures.
     kube-state-metrics exports the repository label from labelled_from on."""
     series, successes, failures = [], [], 0
+    # A Kubernetes label holds at most 63 characters, so Velero hashes a longer name.
+    label = repository if len(repository) <= 63 else hashlib.sha3_224(repository.encode()).hexdigest()
 
     def add(name, labels, value_at):
         values = samples(value_at)
@@ -124,7 +127,7 @@ def scenario(repository, case, runs, velero_restarts=(), exporter_replaced=(), l
             add("kube_job_created", labels, lambda t: EPOCH + start if exported(t, start) else None)
             add(
                 "kube_job_labels",
-                {**labels, "label_velero_io_repo_name": repository},
+                {**labels, "label_velero_io_repo_name": label},
                 lambda t: 1 if exported(t, max(start, labelled_from)) else None,
             )
             # Kubernetes sets a completion time only on a Job that succeeded.
@@ -137,8 +140,8 @@ def scenario(repository, case, runs, velero_restarts=(), exporter_replaced=(), l
         if ok and finish > END - WEEK:
             first_labelled_scrape = -(-labelled_from // SCRAPE) * SCRAPE
             labelled = first_labelled_scrape < start + KEPT_FOR and first_labelled_scrape <= END
-            named = labelled or len(repository) <= 36
-            successes.append((repository if named else "unattributed", finish - start))
+            line = label if labelled else repository if len(repository) <= 36 else "unattributed"
+            successes.append((line, finish - start))
         if not ok and start > END - WEEK:
             failures += 1
 
@@ -165,11 +168,14 @@ def scenario(repository, case, runs, velero_restarts=(), exporter_replaced=(), l
 def panel_lines(successes, failures):
     """What each panel shows for the runs it counts: its lines by their legend."""
     durations = {}
+    # A repository whose label is a hash has no 0: the panel would show it beside the
+    # successes under the hash.
+    no_success = {repository: 0 for repository in failures if len(repository) <= 63}
     for line, duration in successes:
         durations.setdefault(line, []).append(duration)
     return {
         "Repository maintenance": {
-            "{{repository_name}} success": {line: len(d) for line, d in durations.items()},
+            "{{repository_name}} success": no_success | {line: len(d) for line, d in durations.items()},
             "{{repository_name}} failure": failures,
         },
         "Repository maintenance duration": {
@@ -277,12 +283,13 @@ class RepositoryMaintenance(unittest.TestCase):
         name Velero leaves out of the Job name, and the successes whose label was
         never exported apart from them, at whichever run kube-state-metrics starts
         to export the label."""
-        # Three repositories whose runs take turns, for twice as many runs as
-        # Velero keeps Jobs. The first two share the Job name prefix "repo". Each
-        # has its own number of failed runs, shown as None.
+        # Repositories whose runs take turns, for twice as many runs as Velero keeps
+        # Jobs. All but the last share the Job name prefix "repo". Each has its own
+        # number of failed runs, shown as None.
         repositories = {
             "home-assistant-database-backblaze-kopia": (8, None, 9, 14, 8, 12),
             "home-assistant-documents-backblaze-kopia": (17, 13, 21, None, None, 15),
+            "home-assistant-photo-library-and-shared-family-albums-backblaze-kopia": (None, 19, None, None, 18, 20),
             "default-backblaze-kopia": (10, 12, 11, 13, 10, 12),
         }
         first = END - 8 * EVERY
@@ -291,7 +298,7 @@ class RepositoryMaintenance(unittest.TestCase):
         for labelled_from in range(first - EVERY, END + EVERY, EVERY // 2):
             series, successes, failures = [], [], {}
             for case, (repository, durations) in enumerate(repositories.items()):
-                finishes = range(first + case * EVERY // 3, END, EVERY)
+                finishes = range(first + case * EVERY // len(repositories), END, EVERY)
                 runs = [
                     (finish - (duration or FAILED_AFTER), finish, "succeeded" if duration else "failed")
                     for finish, duration in zip(finishes, durations)
