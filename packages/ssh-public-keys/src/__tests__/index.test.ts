@@ -13,6 +13,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -285,6 +286,23 @@ test("joinSshPublicKeys joins with newlines", () => {
 })
 
 describe("withSshPublicKeyIdentities", () => {
+  // Intent: HOO-22's finding - the deploy may reuse only a connection it opened
+  // itself with the selected key, so ansible gets a private socket directory.
+  test("gives ansible a private connection directory for the deploy and restores it", async () => {
+    const before = process.env.ANSIBLE_SSH_CONTROL_PATH_DIR
+    process.env.ANSIBLE_SSH_CONTROL_PATH_DIR = "/home/u/.ansible/cp"
+    let during = ""
+    await withSshPublicKeyIdentities([ED], "publickey", async () => {
+      during = process.env.ANSIBLE_SSH_CONTROL_PATH_DIR ?? ""
+      expect(statSync(during).mode & 0o777).toBe(0o700)
+    })
+    expect(during).toMatch(/^\/tmp\/ssh-cp-/)
+    expect(existsSync(during)).toBe(false)
+    expect(process.env.ANSIBLE_SSH_CONTROL_PATH_DIR).toBe("/home/u/.ansible/cp")
+    if (before === undefined) delete process.env.ANSIBLE_SSH_CONTROL_PATH_DIR
+    else process.env.ANSIBLE_SSH_CONTROL_PATH_DIR = before
+  })
+
   test("offers one public identity file per key, pinned, and removes them after", async () => {
     let paths: string[] = []
     const args = await withSshPublicKeyIdentities(
@@ -429,13 +447,14 @@ describe("probeSshLogin", () => {
   const withStandInSsh = async (
     exitCode: number,
     run: (ssh: string, recorded: () => string[]) => Promise<void>,
+    resolved = "printf 'identitiesonly yes\\n'",
   ): Promise<void> => {
     const directory = mkdtempSync(join(tmpdir(), "stand-in-ssh-"))
     const log = join(directory, "args.txt")
     const ssh = join(directory, "ssh")
     writeFileSync(
       ssh,
-      `#!/bin/sh\nfor a in "$@"; do [ "$a" = "-G" ] && exit 0; done\nprintf '%s\\n' "$@" > ${log}\nexit ${exitCode}\n`,
+      `#!/bin/sh\nfor a in "$@"; do if [ "$a" = "-G" ]; then ${resolved}; exit 0; fi; done\nprintf '%s\\n' "$@" > ${log}\nexit ${exitCode}\n`,
       { mode: 0o755 },
     )
     try {
@@ -473,6 +492,40 @@ describe("probeSshLogin", () => {
         "exit",
       ])
     })
+  })
+
+  // Intent: the captain's choice on HOO-5 - the selected key alone, on a fresh
+  // connection. A lookup that does not show that must stop the probe, never pass.
+  test("throws when ssh does not resolve the selected identity file", async () => {
+    await withStandInSsh(
+      0,
+      async (ssh) => {
+        await expect(
+          probeSshLogin(
+            "root@10.0.0.1",
+            "-o IdentitiesOnly=yes -o IdentityFile=/keys/operator-1.pub",
+            { sshCommand: ssh },
+          ),
+        ).rejects.toThrow(/does not resolve the selected key alone/)
+      },
+      "printf 'identitiesonly yes\\n'",
+    )
+  })
+
+  test("throws when ssh resolves the key without IdentitiesOnly", async () => {
+    await withStandInSsh(
+      0,
+      async (ssh) => {
+        await expect(
+          probeSshLogin(
+            "root@10.0.0.1",
+            "-o IdentityFile=/keys/operator-1.pub",
+            { sshCommand: ssh },
+          ),
+        ).rejects.toThrow(/IdentitiesOnly on/)
+      },
+      "printf 'identityfile /keys/operator-1.pub\\nidentitiesonly no\\n'",
+    )
   })
 
   test("is false when ssh is rejected", async () => {

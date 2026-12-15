@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process"
 import { createPublicKey } from "node:crypto"
+import { existsSync } from "node:fs"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -312,14 +313,25 @@ const probeSshLogin = async (
         `ssh could not resolve its configuration for ${destination}.`,
       )
     }
-    const extra = resolved.stdout
-      .split("\n")
+    const lines = resolved.stdout.split("\n")
+    const resolvedIdentities = lines
       .filter((line) => /^identityfile /i.test(line))
       .map((line) => line.slice("identityfile ".length))
-      .filter((path) => !offered.has(path))
+    const extra = resolvedIdentities.filter((path) => !offered.has(path))
+    const missing = [...offered].filter(
+      (path) => !resolvedIdentities.includes(path),
+    )
+    // IdentitiesOnly is what stops the agent, a security key or a PKCS#11
+    // provider from offering keys beside the identity files.
+    const pinned = lines.some((line) => /^identitiesonly yes$/i.test(line))
     if (extra.length > 0) {
       throw new Error(
         `The ssh configuration for ${destination} adds ${extra.length} identity file(s) of its own, which would be offered besides the selected key. Remove them from that host's entry (the agent and jump host settings can stay).`,
+      )
+    }
+    if (missing.length > 0 || !pinned) {
+      throw new Error(
+        `ssh does not resolve the selected key alone for ${destination}: it must offer only the selected identity file with IdentitiesOnly on.`,
       )
     }
   }
@@ -364,7 +376,7 @@ const probeSshLogin = async (
  *
  * The probe opens a fresh connection each time and refuses a host whose ssh
  * configuration adds identity files of its own (see `probeSshLogin`); the deploy
- * may reuse its own connection.
+ * reuses only its own connection, whose socket lives in the private directory.
  */
 const withSshPublicKeyIdentities = async <T>(
   keys: ReadonlyArray<string>,
@@ -377,6 +389,17 @@ const withSshPublicKeyIdentities = async <T>(
   ) => Promise<T>,
 ): Promise<T> => {
   const directory = await mkdtemp(join(tmpdir(), "operator-keys-"))
+  // Ansible shares one ssh connection per host and user from a socket under this
+  // directory. Pointing it at a directory of its own means only a connection this
+  // deploy opened with the selected key can answer for it, never a session left
+  // open by an earlier run or another identity.
+  // Kept short and under /tmp: a unix socket path is limited to about 104 bytes
+  // and macOS's own temp directory is already half of that.
+  const controlDirectory = await mkdtemp(
+    join(existsSync("/tmp") ? "/tmp" : tmpdir(), "ssh-cp-"),
+  )
+  const previousControlDirectory = process.env.ANSIBLE_SSH_CONTROL_PATH_DIR
+  process.env.ANSIBLE_SSH_CONTROL_PATH_DIR = controlDirectory
   try {
     const identityFiles: string[] = []
     for (const [index, key] of keys.entries()) {
@@ -398,7 +421,13 @@ const withSshPublicKeyIdentities = async <T>(
     }
     return await use(argsFor(identityFiles), select)
   } finally {
+    if (previousControlDirectory === undefined) {
+      delete process.env.ANSIBLE_SSH_CONTROL_PATH_DIR
+    } else {
+      process.env.ANSIBLE_SSH_CONTROL_PATH_DIR = previousControlDirectory
+    }
     await rm(directory, { recursive: true, force: true })
+    await rm(controlDirectory, { recursive: true, force: true })
   }
 }
 

@@ -36,7 +36,8 @@ describe("waitForPort", () => {
 describe("canLogin", () => {
   const answer = (error: Error | null) =>
     (execFile as unknown as jest.Mock).mockImplementation(
-      (_cmd, _args, _opts, callback) => callback(error),
+      (_cmd, _args, _opts, callback) =>
+        callback(error, "identityfile /k\nidentitiesonly yes\n"),
     )
 
   it("probes read-only with the operator key and trusts no host key", async () => {
