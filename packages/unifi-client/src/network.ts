@@ -56,6 +56,8 @@ interface UnifiDeviceConfig {
   name?: string
   model?: string
   type?: string
+  /** `stat/device` also lists devices that are not adopted. */
+  adopted?: boolean
   port_overrides?: PortOverride[]
   [key: string]: unknown
 }

@@ -323,6 +323,22 @@ describe("verify", () => {
     expect(text).toContain("link speed 1000 Mbit/s")
   })
 
+  test("fails when the listed switch is not adopted", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", { UNIFI_STORAGE: "apply" })
+    await go(controller, "apply", {
+      UNIFI_STORAGE: "apply",
+      STORAGE_LINKS_CABLED: "confirmed",
+    })
+    controller.state.device = { ...controller.state.device, adopted: false }
+
+    const { ok, text } = await go(controller, "verify", {})
+
+    expect(ok).toBe(false)
+    expect(text).toContain("FAIL")
+    expect(text).toContain("the port exists on an adopted switch")
+  })
+
   test("fails on a controller that was never set up", async () => {
     const controller = fakeController()
 

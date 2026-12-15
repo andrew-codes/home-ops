@@ -170,6 +170,24 @@ describe("port phase", () => {
     ])
   })
 
+  test("fails for a switch the controller lists but has not adopted", () => {
+    const plan = buildPlan(
+      observed({
+        networks: [storageNetwork],
+        profiles: [allProfile, storageProfile],
+        devices: [{ ...switchConfig(), adopted: false }],
+      }),
+      targets,
+      { cabled: true },
+    )
+
+    expect(failed(plan.portChecks).map((check) => check.name)).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("the switch is adopted"),
+      ]),
+    )
+  })
+
   test("is a no-op for ports that already have the profile", () => {
     const plan = buildPlan(
       observed({

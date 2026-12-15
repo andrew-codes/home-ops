@@ -57,6 +57,7 @@ const switchConfig = (
   name: "Rack switch",
   model: "USW-Pro-XG-10-PoE",
   type: "usw",
+  adopted: true,
   port_overrides: overrides,
 })
 
