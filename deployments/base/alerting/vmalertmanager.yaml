@@ -66,6 +66,14 @@ spec:
         target_matchers:
           - severity = "warning"
         equal: ["alertname", "job", "instance"]
+      # PVELocalLVMHigh stays active while PVELocalLVMCritical is still pending
+      # (a warning that resolved at 91% would leave 30 minutes with no alert), so
+      # the warning is hidden once the critical one fires.
+      - source_matchers:
+          - alertname = "PVELocalLVMCritical"
+        target_matchers:
+          - alertname = "PVELocalLVMHigh"
+        equal: ["nodename", "host"]
     receivers:
       - name: home-assistant
         webhook_configs:

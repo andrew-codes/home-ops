@@ -633,6 +633,28 @@ when `deploy` runs.
 - The ports, server id, organization and bucket are in
   [`vars/pve-next.yml`](src/deploy/vars/pve-next.yml).
 
+#### Dashboard and host alerts
+
+The `Proxmox VE host` dashboard in Grafana (`deployments/base/grafana/dashboards/pve.json`, uid `pve-host`) shows the host with no agent installed on it. Nothing new is installed for it: it reads three sources that already reach VictoriaMetrics, two of them set up by this app:
+
+- **The Proxmox metric stream** (this section) carries the host (`object="nodes"`: CPU, load, memory, swap, network ports), each guest (`object="qemu"` or `"lxc"`: CPU, memory, network, disk I/O, uptime) and each storage (`object="storages"`: used, total, active). Per-guest disk use is not reported for virtual machines. A stopped guest stays in the stream with an uptime of 0, so the panels count a guest as running only while its uptime is above 0.
+- **node_exporter in the tailscale and pihole-1 containers** reads the host's own sensors and its NVMe drive, because a container sees the host's `/sys`. The dashboard and the alerts join those series on `instance` with `node_uname_info{release=~".+-pve"}` (the host kernel) and take `max`, so either container is enough, and Pi-hole 2 (on the NAS) is left out. If both stop, only the temperature and drive speed panels go empty. The mainboard's `T_Sensor` reads a constant -62 C and the case fan 0, so the dashboard leaves them out.
+- **The NVMe health and trim timers** ([NVMe health](#nvme-health-tasksnvme-healthyml), [Weekly TRIM](#weekly-trim-taskstrimyml)) carry drive wear, spare capacity, errors and temperature.
+
+Rows: Overview (CPU, memory, `local-lvm` use, CPU temperature, drive write time, guests running, memory over time), Host, Guests, Storage, Drive and sensors, and Is the data arriving (the age of each source).
+
+The `pve-host` rule group in [`pve-vmrules.yaml`](../../deployments/production/alerting/pve-vmrules.yaml) covers five host problems with six rules. All are warnings except `PVELocalLVMCritical`:
+
+| Alert                                    | Fires when                                                                                                                                                                              |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PVEHostMetricsMissing`                  | no host metrics from the metric stream for 10 minutes                                                                                                                                   |
+| `PVEMemoryHigh`                          | memory over 97% used for 30 minutes (under 4 GiB available of 123.5 GiB; the host sits near 95% for days without harm). It reports low available memory, not a guest about to be killed |
+| `PVELocalLVMHigh`, `PVELocalLVMCritical` | `local-lvm` over 80% (warning) or 90% (critical) for 30 minutes. The warning keeps firing while the critical alert is pending, and Alertmanager hides it once the critical one fires    |
+| `PVECPUTemperatureHigh`                  | CPU Tctl (`k10temp` `temp1`) over 90 C for 15 minutes                                                                                                                                   |
+| `PVEDriveWriteSlow`                      | `nvme0n1` takes over 100 ms on average per write for 2 minutes                                                                                                                          |
+
+A stopped guest has no alert: the Pi-hole and tailscale containers have their own, and the development VMs may be off on purpose. If the host itself goes down, so do Grafana and the alerts (k8s-main runs on it), which the Healthchecks.io heartbeat covers. `nx run pve:test` unit-tests every rule with `vmalert-tool`.
+
 ### 12. Storage bridge ([`tasks/storage-bridge.yml`](src/deploy/tasks/storage-bridge.yml))
 
 Carries the storage network between the NAS and k8s-main (VLAN 20, `192.168.20.0/29`, no gateway, no DHCP). iSCSI shares one flat network with everything else today, so a UniFi firewall rule cannot filter it; a separate segment can. The spare physical port of pve-next goes into its own bridge, `vmbr1`, with no address and no VLAN tag. UniFi puts the switch port into VLAN 20 ([apps/unifi](../unifi/README.md)), so the guest sees an untagged storage network, and k8s-main gets a second NIC on `vmbr1` ([resources/k8s](../../resources/k8s/README.md)). The host itself is not on the storage network. `vmbr0` and `/etc/network/interfaces` are not touched, and `ifreload --all` is never run: only `ifup vmbr1`.
