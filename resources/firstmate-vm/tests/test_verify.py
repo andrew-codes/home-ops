@@ -40,7 +40,7 @@ sys.exit(answer.get("rc", 0))
 
 COMMANDS = (
     "systemctl", "id", "passwd", "visudo", "sshd", "ss", "dpkg-query", "infinitary", "Xvfb", "nproc", "df", "tailscale",
-    "run-parts", "dbus-launch", "dbus-send", "seahorse", "secret-tool", "kubectl-keyring-credential", "gcx",
+    "run-parts", "dbus-launch", "dbus-send", "seahorse", "arping", "secret-tool", "kubectl-keyring-credential", "gcx",
     "loginctl", "findmnt", "systemd-escape", "infinitary-axi", "sudo",
 )
 PINNED_INFINITARY = re.search(
@@ -496,6 +496,10 @@ class VerifyTests(unittest.TestCase):
     def test_reports_seahorse_missing(self):
         self.remove_tool("seahorse")
         self.only_failure("Seahorse")
+
+    def test_reports_arping_missing(self):
+        self.remove_tool("arping")
+        self.only_failure("arping (iputils-arping) is installed")
 
     def test_reports_secret_tool_the_helper_and_gcx_missing_one_at_a_time(self):
         bin_dir = pathlib.Path(self.env["PATH"].split(":")[0])

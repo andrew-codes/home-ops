@@ -394,7 +394,7 @@ Nothing in this section is run by an agent. Each step is the captain's, on the N
 
 ### Checking the storage addresses are separate
 
-The captain runs these commands in their own terminal, never from a crew shell. Run them on a Linux machine on the main network; the first mate's host works, and its main interface is `eth0`. Install the `iputils-arping` package if `arping` is missing (it is not installed there today) and run the commands as root.
+The captain runs these commands in their own terminal, never from a crew shell. Run them on a Linux machine on the main network; the first mate's host works, and its main interface is `eth0`. On firstmate-vm, `deploy` installs `arping` (the `iputils-arping` package), so there is nothing to install by hand. Run the commands as root.
 
 `arping` sends ARP requests straight out of the interface, so the answer comes from whichever port holds the address on the main network's broadcast domain, whatever the router does. Every reply line names the hardware address that answered in square brackets. List every one.
 
