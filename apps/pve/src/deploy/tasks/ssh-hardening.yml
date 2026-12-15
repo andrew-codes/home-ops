@@ -1,8 +1,8 @@
 ---
-# Authorizes the operator's key for root, then turns SSH password logins off. It runs
+# Authorizes the operator's keys for root, then turns SSH password logins off. It runs
 # last in the play: the rest of the play still connects as root with the password, and
 # every later run connects with the key (see scripts/deploy.ts), so nothing here may
-# cut the password login until the key is in place and the new sshd config is valid.
+# cut the password login until the keys are in place and the new sshd config is valid.
 # The keys are the same public keys tasks/ssh.yml authorizes for the admin user
 # (proxmox-ssh-key/public, one per line); their private halves never reach this play.
 - name: Check that the operator's public keys look like SSH public keys

@@ -1,6 +1,6 @@
 ---
 # The setup connects as root with the root password, once. This task creates the
-# account every later run uses: a non-root admin user with the operator's key and
+# account every later run uses: a non-root admin user with the operator's keys and
 # passwordless sudo (the account has no password, so sudo cannot ask for one).
 # Root keeps its password login; this task neither enables nor removes it.
 - name: Check that the operator's public keys look like SSH public keys

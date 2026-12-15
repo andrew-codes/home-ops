@@ -23,9 +23,10 @@ type Guest = {
 
 /**
  * The deploy-side connection to the guest: the address, the admin account and
- * the operator key from 1Password. The admin password is not read here; only
- * `deploy` reads it. SSH offers only the key `firstmate-vm/public` (the agent
- * holds the private half), and a guest that does not accept it, or has no SSH
+ * the operator keys from 1Password. The admin password is not read here; only
+ * `deploy` reads it. `firstmate-vm/public` lists the keys (the agent
+ * holds the private halves); each is tried on its own connection and the first that
+ * logs in is used. A guest that accepts none of them, or has no SSH
  * server yet, stops the run with a message naming what to do.
  */
 const withGuest = async <T>(

@@ -386,13 +386,19 @@ describe("withSshPublicKeyIdentities", () => {
   // Intent: the review of HOO-5: when the user's agent closes without answering, or
   // answers with garbage, ssh must get an answer and the deploy must survive.
   describe.each([
-    ["closes without answering", () => undefined],
+    ["closes without answering", () => undefined, [0, 0, 0, 5, 12, 0, 0, 0, 0]],
     [
-      "answers with a truncated identities list",
+      "closes in the middle of a reply",
       () => Buffer.from([0, 0, 0, 9, 12, 0, 0, 0, 1]),
+      [0, 0, 0, 5, 12, 0, 0, 0, 0],
     ],
-  ])("when the user's agent %s", (_name, answer) => {
-    test("the private agent replies with an empty identities list", async () => {
+    [
+      "sends a complete reply whose identities are missing",
+      () => Buffer.from([0, 0, 0, 5, 12, 0, 0, 0, 1]),
+      [0, 0, 0, 1, 5],
+    ],
+  ])("when the user's agent %s", (_name, answer, expected) => {
+    test("the private agent still answers ssh", async () => {
       const directory = mkdtempSync(join(tmpdir(), "agent-"))
       const upstreamSocket = join(directory, "up")
       const upstream = net.createServer((connection) => {
@@ -416,15 +422,10 @@ describe("withSshPublicKeyIdentities", () => {
           keys,
           "publickey",
           async (select) => {
-            let agentSocket = ""
-            await select(async (args) => {
-              agentSocket = /IdentityAgent=(\S+)/.exec(args)?.[1] as string
-              return false
-            })
-            // The agent of the first key is stopped after a refused login, so ask the
-            // fallback options' agent, which stays up.
+            // The agent of a refused first key is stopped, so ask the fallback
+            // options' agent, which stays up.
             const identity = await select(async () => false)
-            agentSocket = /IdentityAgent=(\S+)/.exec(
+            const agentSocket = /IdentityAgent=(\S+)/.exec(
               identity.sshCommonArgs,
             )?.[1] as string
             return new Promise<Buffer>((resolve, reject) => {
@@ -438,7 +439,7 @@ describe("withSshPublicKeyIdentities", () => {
           },
           { destination: "root@target", sshCommand: ssh },
         )
-        expect([...reply]).toEqual([0, 0, 0, 5, 12, 0, 0, 0, 0])
+        expect([...reply]).toEqual(expected)
       } finally {
         upstream.close()
         rmSync(directory, { recursive: true, force: true })
