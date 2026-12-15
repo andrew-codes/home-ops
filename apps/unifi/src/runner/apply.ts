@@ -108,6 +108,21 @@ const stopWith = (lines: string[], text: string): never => {
   throw new StopError([...lines, text].join("\n"))
 }
 
+/**
+ * Whether a switch has the profile on a port, by its override or by the
+ * assignment the switch itself reports; either one means a Mac may be on it.
+ */
+const holdsProfile = (
+  device: {
+    port_overrides?: PortOverride[]
+    port_table?: Array<{ portconf_id?: string }>
+  },
+  profileId: string,
+): boolean =>
+  (device.port_overrides ?? []).some(
+    (override) => override.portconf_id === profileId,
+  ) || (device.port_table ?? []).some((port) => port.portconf_id === profileId)
+
 /** Whether any switch port carries the runner profile. */
 const runnerAttached = async (session: UnifiSession): Promise<boolean> => {
   const profile = (await listPortProfiles(session)).find(
@@ -116,9 +131,7 @@ const runnerAttached = async (session: UnifiSession): Promise<boolean> => {
   return (
     profile !== undefined &&
     (await listDeviceConfigs(session)).some((device) =>
-      (device.port_overrides ?? []).some(
-        (override) => override.portconf_id === profile._id,
-      ),
+      holdsProfile(device, profile._id),
     )
   )
 }
@@ -184,15 +197,25 @@ const ensurePolicies = async (
     )
   }
 
+  // The HTTPS rule is followed by its id, from the create answer or the
+  // update target, and never by its name: a same-name row that this run did
+  // not write is not touched and is not read as the rule.
+  let webId = find(ours, web?.name ?? "")?._id
   for (const change of diffPolicies(ours, wanted)) {
     const staged = isWeb(change.policy)
       ? { ...change.policy, enabled: false }
       : change.policy
     try {
       if (change.kind === "create") {
-        await createFirewallPolicy(session, staged)
+        const created = await createFirewallPolicy(session, staged)
+        if (isWeb(change.policy)) {
+          webId = created?._id
+        }
       } else {
         await updateFirewallPolicy(session, change.id, staged)
+        if (isWeb(change.policy)) {
+          webId = change.id
+        }
       }
     } catch (error) {
       if (!isWeb(change.policy)) {
@@ -233,7 +256,9 @@ const ensurePolicies = async (
       `STOP: ${missingDeny.map((p) => p.name).join(", ")} did not read back as written.`,
     )
   }
-  const staged = find(stored, web.name)
+  const staged = webId
+    ? stored.find((policy) => policy._id === webId)
+    : undefined
   if (staged && staged.enabled === undefined) {
     return stopWith(lines, UNKNOWN_OUTCOME)
   }
@@ -296,7 +321,9 @@ const ensurePolicies = async (
       ...staged,
       enabled: true,
     })
-    const after = find(await listFirewallPolicies(session), web.name)
+    const after = (await listFirewallPolicies(session)).find(
+      (policy) => policy._id === staged._id,
+    )
     if (!after || after.enabled !== true || !samePolicy(after, web)) {
       throw new Error("the enabled rule did not read back as written")
     }
@@ -523,11 +550,9 @@ const removeRunner = async (
     const defaultProfile = observed.profiles.find(
       (entry) => entry.name === RUNNER.defaultProfileName,
     )
-    const holds = (device: { port_overrides?: PortOverride[] }) =>
-      (device.port_overrides ?? []).some(
-        (override) => override.portconf_id === profile._id,
-      )
-    const onProfile = observed.devices.filter(holds)
+    const onProfile = observed.devices.filter((device) =>
+      holdsProfile(device, profile._id),
+    )
     if (onProfile.length > 0 && !options.stopped) {
       throw new StopError(
         `REFUSED: a port still has "${RUNNER.profileName}". Stop the runner on the Mac and unplug it or turn it off, then run this again with ${STOPPED_ENV}=confirmed. Nothing was changed.`,
@@ -586,9 +611,7 @@ const removeRunner = async (
       )
     }
     const stillUsed = (await listDeviceConfigs(session)).some((device) =>
-      (device.port_overrides ?? []).some(
-        (override) => override.portconf_id === profile._id,
-      ),
+      holdsProfile(device, profile._id),
     )
     if (stillUsed) {
       lines.push(

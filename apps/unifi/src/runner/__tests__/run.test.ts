@@ -2166,6 +2166,80 @@ describe("round three repairs", () => {
     },
   )
 
+  // The switch can report the profile on a port that has no override.
+  const reportAttached = (controller: Controller) => {
+    const profile = runnerProfile(controller) as Row
+    controller.state.device.port_overrides = []
+    const get = controller.session.get.bind(controller.session)
+    controller.session.get = (async (path: string) => {
+      const answer = (await get(path)) as { data: Row[] }
+      if (!path.endsWith("/stat/device")) {
+        return answer
+      }
+      return {
+        data: answer.data.map((device) => ({
+          ...device,
+          port_table: (device.port_table ?? []).map((port: Row) =>
+            port.port_idx === 6 ? { ...port, portconf_id: profile._id } : port,
+          ),
+        })),
+      }
+    }) as typeof controller.session.get
+  }
+
+  test("a port the switch reports on the runner profile is attached even with no override", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", CABLED)
+    reportAttached(controller)
+    controller.state.networks.find((n) => n.name === "Runners")!.dhcpd_enabled =
+      false
+    controller.state.writes.length = 0
+
+    const { ok, text } = await go(controller, "apply", CABLED)
+
+    expect(ok).toBe(false)
+    expect(text).toContain("the Mac is on the runner port")
+    expect(controller.state.writes).toEqual([])
+  })
+
+  test("rollback keeps the policies while the switch reports the profile on a port", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", CABLED)
+    reportAttached(controller)
+    controller.state.writes.length = 0
+
+    await go(controller, "apply", REMOVE)
+
+    expect(
+      controller.state.writes.filter((w) => w.startsWith("DELETE")),
+    ).toEqual([])
+  })
+
+  test("an HTTPS row whose id is not the one the controller returned is not deleted or enabled", async () => {
+    const controller = fakeController()
+    const post = controller.session.post.bind(controller.session)
+    controller.session.post = (async (path: string, body: Row) => {
+      const row = (await post(path, body)) as Row
+      if (body.destination?.matching_target !== "WEB") {
+        return row
+      }
+      // The answer names another row, and the stored one lost its domains.
+      row.destination = { ...row.destination, web_domains: [] }
+      return { ...row, _id: "p-someone-else" }
+    }) as typeof controller.session.post
+
+    const { ok, text } = await go(controller, "apply", CABLED)
+
+    expect(ok).toBe(false)
+    expect(text).toContain("could not be confirmed")
+    expect(
+      controller.state.writes.filter((w) => w.startsWith("DELETE")),
+    ).toEqual([])
+    expect(
+      byName(controller, "https to GitHub and package sources").enabled,
+    ).toBe(false)
+  })
+
   test("a runner whose setup is already complete is left alone while the Mac is on the port", async () => {
     const controller = fakeController()
     await go(controller, "apply", CABLED)
