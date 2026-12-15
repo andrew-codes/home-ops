@@ -453,6 +453,7 @@ describe("deploy", () => {
     const [, , vars, privateKey, secretVars] = (runPlaybook as jest.Mock).mock
       .calls[0]
     expect(secretVars).toEqual({
+      ...keysVars,
       admin_password: PASSWORD,
       truenas_smb_username: SMB_USERNAME,
       truenas_smb_password: SMB_PASSWORD,
@@ -470,6 +471,7 @@ describe("deploy", () => {
     await deploy(configurationApi().api)
 
     expect((runPlaybook as jest.Mock).mock.calls[0][4]).toEqual({
+      ...keysVars,
       admin_password: PASSWORD,
     })
     expect(logger.warn).not.toHaveBeenCalled()
@@ -484,6 +486,7 @@ describe("deploy", () => {
       await deploy(configurationApi(half).api)
 
       expect((runPlaybook as jest.Mock).mock.calls[0][4]).toEqual({
+        ...keysVars,
         admin_password: PASSWORD,
       })
       expect(logger.warn).toHaveBeenCalledTimes(1)
