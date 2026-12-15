@@ -11,7 +11,7 @@ nx run unifi-client:test
 
 # The Cable Gate Is A Hard Rule
 
-Every step that needs a cable in a port is paused until `STORAGE_LINKS_CABLED=confirmed` and the port's link is up. Do not add a way around it, a default for `ports.json` or a guessed switch MAC. The file stays empty until the captain has picked the ports with `unifi:probe`.
+Every step that needs a cable in a port is paused until `STORAGE_LINKS_CABLED=confirmed` and the port's link is up. Do not add a way around it, a default for `ports.json` or a guessed switch MAC. `ports.json` names only ports the captain has read from `unifi:probe` output.
 
 # The Controller Replaces `port_overrides` Whole
 

@@ -163,11 +163,6 @@ const removeStorage = async (session: UnifiSession): Promise<string[]> => {
     (entry) => entry.name === STORAGE.defaultProfileName,
   )
   if (profile) {
-    if (!defaultProfile) {
-      throw new Error(
-        `Profile "${STORAGE.defaultProfileName}" was not found, so ports cannot be put back.`,
-      )
-    }
     for (const device of observed.devices) {
       const overrides = device.port_overrides ?? []
       if (!overrides.some((override) => override.portconf_id === profile._id)) {
@@ -180,13 +175,24 @@ const removeStorage = async (session: UnifiSession): Promise<string[]> => {
         const onlyOurs = Object.keys(override).every((key) =>
           ["port_idx", "portconf_id", "name"].includes(key),
         )
-        return onlyOurs
-          ? []
-          : [{ ...override, portconf_id: defaultProfile._id }]
+        if (onlyOurs) {
+          return []
+        }
+        // Without a profile named All the controller has no default to point
+        // at, so the profile is removed from the override and the port keeps
+        // its other settings.
+        if (!defaultProfile) {
+          const rest: PortOverride = { ...override }
+          delete rest.portconf_id
+          return [rest]
+        }
+        return [{ ...override, portconf_id: defaultProfile._id }]
       })
       await setPortOverrides(session, device._id, next)
       lines.push(
-        `done: ports of ${device.name ?? device.mac} put back on "${STORAGE.defaultProfileName}"`,
+        defaultProfile
+          ? `done: ports of ${device.name ?? device.mac} put back on "${STORAGE.defaultProfileName}"`
+          : `done: ports of ${device.name ?? device.mac} cleared of "${STORAGE.profileName}" (no "${STORAGE.defaultProfileName}" profile on this controller)`,
       )
     }
     const after = await listDeviceConfigs(session)
