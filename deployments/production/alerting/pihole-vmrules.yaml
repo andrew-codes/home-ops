@@ -3,7 +3,7 @@
 # deployments/production/metrics/pihole-scrape.yaml:
 #
 #   pihole-dns       a DNS question from the cluster to each Pi-hole (blackbox)
-#   pihole-host      node_exporter on each Pi-hole's host
+#   pihole-host      node_exporter on each Pi-hole's host (memory, disk, up)
 #   pihole-exporter  the Pi-hole v6 API (queries per second and the rest)
 #
 # "Is it answering" comes from the DNS probe, not from `up`, because a Pi-hole
@@ -18,7 +18,7 @@
 # DNS fails over too), so one down is a warning-sized
 # problem for the household but a critical one for the lab: nothing is left to
 # fail over to. The DNS and host rules are critical (a push and a Jira work item,
-# see base/alerting/vmalertmanager.yaml); load, memory, latency and query rate are
+# see base/alerting/vmalertmanager.yaml); CPU, memory, latency and query rate are
 # warnings. The summary is what the phone push shows (see base/alerting/README.md).
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMRule
@@ -77,19 +77,49 @@ spec:
             summary: '{{ $labels.pihole }} is handling {{ $value | printf "%.0f" }} DNS queries per second'
             description: '{{ $labels.pihole }} ({{ $labels.hostname }}) has averaged more than 30 queries per second for 15 minutes (now {{ $value | printf "%.1f" }}). Usual is a few per second. A client may be looping. The top clients are on the Pi-hole dashboard.'
             dashboard_url: https://grafana.smith-simms.family/d/pihole/pi-hole
-        # Five minute load per core. The Pi-hole containers have few cores, so a
-        # load above 1.5 per core for ten minutes means queries are waiting for CPU.
+        # The Pi-hole's own CPU, in cores, averaged over 5 minutes. node_exporter
+        # inside a container reads the host's load and CPU time (LXCFS does not
+        # virtualise the load average), so the node_load and node_cpu series would
+        # alert on whatever else shares the host. The container's own use comes
+        # from the hypervisor that runs it instead, and neither reading carries the
+        # `pihole` label, so it is added here:
+        #   pihole-1  Proxmox: system_cpu is the share of the container's cores in
+        #             use, system_cpus the number of cores. host="pihole1" is the
+        #             running container; Proxmox also lists a stopped pihole2 that
+        #             always reads 0, which is not Pi-hole 2. A container that
+        #             moves between Proxmox nodes has series under both node names
+        #             for a few minutes, so the join includes the node and max picks
+        #             the one that is running.
+        #   pihole-2  TrueNAS: cpu.user and cpu.system of its LXC cgroup, in percent
+        #             of one core. The cgroup id is in the series name, so it is
+        #             matched by pattern; the NAS has only this one container. Averaged
+        #             over 5 minutes with no subquery: a subquery over these series
+        #             reads about five times too low.
+        # A Pi-hole answers a household's DNS from a cache and normally uses a few
+        # hundredths of a core, so a whole core for ten minutes is a flood or a
+        # runaway process. PiholeDnsSlow says whether answers have suffered.
         - alert: PiholeHighLoad
           expr: >-
-            node_load5{job="pihole-host"}
-            / on (instance, pihole) count by (instance, pihole) (node_cpu_seconds_total{job="pihole-host", mode="idle"})
-            > 1.5
+            sum by (pihole) (
+              label_replace(
+                max by (host) (
+                  avg_over_time(system_cpu{object="lxc", host="pihole1"}[5m])
+                  * on (host, vmid, nodename) system_cpus{object="lxc", host="pihole1"}
+                ),
+                "pihole", "pihole-1", "", ""
+              )
+              or
+              label_replace(
+                sum(avg_over_time({__name__=~"truenas\\.nas\\.cgroup_lxc_.+\\.cpu\\.(user|system)"}[5m])) / 100,
+                "pihole", "pihole-2", "", ""
+              )
+            ) > 1
           for: 10m
           labels:
             severity: warning
           annotations:
-            summary: '{{ $labels.pihole }} load is {{ $value | printf "%.1f" }} per core'
-            description: 'The five minute load average of {{ $labels.pihole }} ({{ $labels.instance }}) has been above 1.5 per core for 10 minutes (now {{ $value | printf "%.1f" }}). DNS answers will queue. See its query rate and top clients on the Pi-hole dashboard.'
+            summary: '{{ $labels.pihole }} is using {{ $value | printf "%.1f" }} CPU cores'
+            description: 'The container of {{ $labels.pihole }} has used more than 1 CPU core for 10 minutes (now {{ $value | printf "%.1f" }}). It normally uses a few hundredths. DNS answers may queue. See its query rate and top clients on the Pi-hole dashboard, and its processes on the host.'
             dashboard_url: https://grafana.smith-simms.family/d/pihole/pi-hole
         - alert: PiholeMemoryLow
           expr: >-

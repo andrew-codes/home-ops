@@ -2,7 +2,7 @@
   "annotations": {
     "list": []
   },
-  "description": "The two Pi-hole DNS servers (apps/pihole): whether each answers DNS, queries per second, blocked share, query types, upstreams, top clients, and the load on its host, with its FTL log. Queries come from the Pi-hole v6 API, the DNS probe from the cluster, host load from node_exporter on each Pi-hole.",
+  "description": "The two Pi-hole DNS servers (apps/pihole): whether each answers DNS, queries per second, blocked share, query types, upstreams, top clients, and the CPU its own container uses, with its FTL log. Queries come from the Pi-hole v6 API, the DNS probe from the cluster, each Pi-hole's own CPU from Proxmox (Pi-hole 1) and the NAS (Pi-hole 2), memory, disk and network from node_exporter on each Pi-hole.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -394,8 +394,8 @@
     },
     {
       "type": "stat",
-      "title": "Load per core",
-      "description": "Five minute load average divided by the number of cores. The alert is above 1.5 for 10 minutes.",
+      "title": "CPU used (cores)",
+      "description": "CPU the Pi-hole's own container uses, in cores, averaged over 5 minutes. Pi-hole 1 comes from Proxmox, Pi-hole 2 from the NAS, so neither reads its host's load. The alert is above 1 core for 10 minutes.",
       "id": 6,
       "datasource": {
         "type": "prometheus",
@@ -414,7 +414,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "node_load5{job=\"pihole-host\",pihole=~\"$pihole\"} / on (instance, pihole) count by (instance, pihole) (node_cpu_seconds_total{job=\"pihole-host\",mode=\"idle\",pihole=~\"$pihole\"})",
+          "expr": "(label_replace(max by (host) (avg_over_time(system_cpu{object=\"lxc\",host=\"pihole1\"}[5m]) * on (host, vmid, nodename) system_cpus{object=\"lxc\",host=\"pihole1\"}), \"pihole\", \"pihole-1\", \"\", \"\") or label_replace(sum(avg_over_time({__name__=~\"truenas\\\\.nas\\\\.cgroup_lxc_.+\\\\.cpu\\\\.(user|system)\"}[5m])) / 100, \"pihole\", \"pihole-2\", \"\", \"\")) and on (pihole) probe_success{job=\"pihole-dns\",pihole=~\"$pihole\"}",
           "legendFormat": "{{pihole}}",
           "refId": "A",
           "range": false,
@@ -436,11 +436,11 @@
               },
               {
                 "color": "yellow",
-                "value": 1
+                "value": 0.5
               },
               {
                 "color": "red",
-                "value": 1.5
+                "value": 1
               }
             ]
           },
@@ -1279,7 +1279,7 @@
     },
     {
       "type": "row",
-      "title": "Load on the Pi-hole host",
+      "title": "CPU and resources of each Pi-hole",
       "id": 20,
       "collapsed": false,
       "gridPos": {
@@ -1292,8 +1292,8 @@
     },
     {
       "type": "timeseries",
-      "title": "Load average",
-      "description": "1, 5 and 15 minute load average.",
+      "title": "Waiting for CPU (percent)",
+      "description": "Share of time something in the Pi-hole's own container wanted the CPU and had to wait (pressure stall, 10 second average). Near 0 means no queueing. Pi-hole 1 comes from Proxmox, Pi-hole 2 from the NAS.",
       "id": 21,
       "datasource": {
         "type": "prometheus",
@@ -1312,40 +1312,16 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "node_load1{job=\"pihole-host\",pihole=~\"$pihole\"}",
-          "legendFormat": "{{pihole}} 1m",
+          "expr": "(label_replace(max by (host) (system_pressurecpusome{object=\"lxc\",host=\"pihole1\"}), \"pihole\", \"pihole-1\", \"\", \"\") or label_replace({__name__=~\"truenas\\\\.nas\\\\.cgroup_lxc_.+\\\\.cpu_some_pressure\\\\.some_10\"}, \"pihole\", \"pihole-2\", \"\", \"\")) and on (pihole) probe_success{job=\"pihole-dns\",pihole=~\"$pihole\"}",
+          "legendFormat": "{{pihole}}",
           "refId": "A",
-          "range": true,
-          "instant": false
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "editorMode": "code",
-          "expr": "node_load5{job=\"pihole-host\",pihole=~\"$pihole\"}",
-          "legendFormat": "{{pihole}} 5m",
-          "refId": "B",
-          "range": true,
-          "instant": false
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "editorMode": "code",
-          "expr": "node_load15{job=\"pihole-host\",pihole=~\"$pihole\"}",
-          "legendFormat": "{{pihole}} 15m",
-          "refId": "C",
           "range": true,
           "instant": false
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "percent",
           "color": {
             "mode": "palette-classic"
           },
@@ -1378,8 +1354,8 @@
     },
     {
       "type": "timeseries",
-      "title": "CPU busy",
-      "description": "Share of CPU time that is not idle.",
+      "title": "CPU used over time",
+      "description": "CPU the Pi-hole's own container uses, in cores, averaged over 5 minutes, the same reading as the alert. Pi-hole 1 comes from Proxmox, Pi-hole 2 from the NAS.",
       "id": 22,
       "datasource": {
         "type": "prometheus",
@@ -1398,7 +1374,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "1 - avg by (pihole) (rate(node_cpu_seconds_total{job=\"pihole-host\",mode=\"idle\",pihole=~\"$pihole\"}[2m]))",
+          "expr": "(label_replace(max by (host) (avg_over_time(system_cpu{object=\"lxc\",host=\"pihole1\"}[5m]) * on (host, vmid, nodename) system_cpus{object=\"lxc\",host=\"pihole1\"}), \"pihole\", \"pihole-1\", \"\", \"\") or label_replace(sum(avg_over_time({__name__=~\"truenas\\\\.nas\\\\.cgroup_lxc_.+\\\\.cpu\\\\.(user|system)\"}[5m])) / 100, \"pihole\", \"pihole-2\", \"\", \"\")) and on (pihole) probe_success{job=\"pihole-dns\",pihole=~\"$pihole\"}",
           "legendFormat": "{{pihole}}",
           "refId": "A",
           "range": true,
@@ -1407,7 +1383,7 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "percentunit",
+          "unit": "short",
           "color": {
             "mode": "palette-classic"
           },
@@ -1422,8 +1398,7 @@
               "group": "A"
             }
           },
-          "min": 0,
-          "max": 1
+          "min": 0
         },
         "overrides": []
       },

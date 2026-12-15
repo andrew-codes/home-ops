@@ -179,7 +179,7 @@ Not confirmed for the deploy play, because nothing has run on the Pi-holes (the 
 
 Everything lands in Grafana through the cluster's VictoriaMetrics and VictoriaLogs. The `Pi-hole` dashboard
 (`deployments/base/grafana/dashboards/pihole.json`, uid `pihole`) shows both instances: whether each answers DNS, queries per
-second, blocked share, query types, upstreams, top clients, host load and memory, and the FTL log.
+second, blocked share, query types, upstreams, top clients, each Pi-hole's own CPU and memory, and the FTL log.
 
 ```text
 Pi-hole API  <-- pihole-exporter (in cluster) <-- vmagent job pihole-exporter --+
@@ -194,7 +194,8 @@ Every series carries a `pihole` label (`pihole-1`, `pihole-2`), the same name th
 | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
 | Queries, blocked share, query types, replies, upstreams, top clients, FTL blocking status | [pihole-exporter](https://github.com/eko/pihole-exporter) reading the Pi-hole v6 API | `deployments/base/pihole-monitoring/pihole-exporter.yaml`                                                                   |
 | DNS answered (`probe_success`) and answer time (`probe_duration_seconds`)                 | blackbox exporter asking each Pi-hole for `example.com` from the cluster             | `deployments/base/pihole-monitoring/blackbox-exporter.yaml`                                                                 |
-| Host load, memory, disk, network                                                          | `prometheus-node-exporter` on each Pi-hole host                                      | `src/observability/index.yml`                                                                                               |
+| Memory, disk, network                                                                     | `prometheus-node-exporter` on each Pi-hole host                                      | `src/observability/index.yml`                                                                                               |
+| Own CPU in cores and time waiting for CPU                                                 | Proxmox (Pi-hole 1) and TrueNAS (Pi-hole 2), through their metrics export            | the dashboard panels and `PiholeHighLoad`, see the paragraph below                                                          |
 | `pihole.log` (query log, app `pihole-dns`) and `FTL.log` (app `pihole-FTL`)               | rsyslog `imfile` on each Pi-hole host                                                | `src/observability/templates/pihole-logs-rsyslog.conf.j2`                                                                   |
 | The hosts' OS logs                                                                        | rsyslog, see [Proxmox guests](../pve/README.md#proxmox-guests)                       | `apps/pve`                                                                                                                  |
 | Scrape and probe jobs                                                                     | vmagent                                                                              | `deployments/production/metrics/pihole-scrape.yaml`                                                                         |
@@ -203,6 +204,15 @@ Every series carries a `pihole` label (`pihole-1`, `pihole-2`), the same name th
 The exporter keeps its last values when a Pi-hole stops answering its API, so "is it down" always comes from the DNS probe
 and the host scrape, never from the exporter's own series. The exporter does not read host load or memory, which is why the
 hosts run node_exporter.
+
+**CPU is not read from node_exporter.** In these containers its `node_load*`, `node_cpu_*` and `node_pressure_*` series show the
+hypervisor's CPU, so they report whatever else runs on the host (Pi-hole 1 looked overloaded because a Windows VM next to it
+was busy). The dashboard's CPU used, CPU used over time and Waiting for CPU panels and the `PiholeHighLoad` alert read the
+container's own use instead: Proxmox's `system_cpu`, `system_cpus` and `system_pressurecpusome` for `host="pihole1"`, and the
+NAS's `cgroup_lxc_<id>.cpu.user`, `.cpu.system` and `.cpu_some_pressure.some_10` series for Pi-hole 2, matched by pattern because the
+container id is in the series name. Proxmox still lists a stopped `pihole2` container that always reads 0, so Pi-hole 2 is never
+read from Proxmox. Neither source has a `pihole` label, so each query adds it. Pi-hole 2's series are averaged over five
+minutes and not wrapped in a subquery, which reads about five times too low.
 
 `pihole.log` has one line per query, so it is the biggest log stream here (VictoriaLogs keeps 14 days, capped at 40 GiB, see
 the [logs README](../../deployments/base/logs/README.md#retention-and-disk)). The log lines are forwarded through their own
