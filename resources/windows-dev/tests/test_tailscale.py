@@ -22,6 +22,7 @@ import textwrap
 import unittest
 
 from test_deploy import ANSIBLE, PWSH
+from test_infinitary import plays_of
 
 APP = pathlib.Path(__file__).resolve().parent.parent
 DEPLOYMENT = APP / "src" / "deployment"
@@ -60,6 +61,9 @@ import json, os, sys
 root = os.environ["STUB_ROOT"]
 argv = sys.argv[1:]
 if argv[:1] == ["status"]:
+    if os.environ.get("STUB_STATUS_ERROR"):
+        sys.stderr.write(os.environ["STUB_STATUS_ERROR"] + "\\n")
+        sys.exit(1)
     with open(os.path.join(root, "statuses.json")) as f:
         statuses = json.load(f)
     if len(statuses) > 1:
@@ -104,11 +108,11 @@ function Start-Process { param($FilePath, $ArgumentList, [switch]$Wait, [switch]
 SIGNER = "CN=Tailscale Inc., O=Tailscale Inc., L=Toronto, S=Ontario, C=CA, SERIALNUMBER=1131559-5"
 
 
-def node(state, name="windows-dev", expiry=None):
+def node(state, name="windows-dev", expiry=None, has_key=False):
     self_node = {"DNSName": f"{name}.example.ts.net."}
     if expiry:
         self_node["KeyExpiry"] = expiry
-    return {"BackendState": state, "Self": self_node}
+    return {"BackendState": state, "HaveNodeKey": has_key, "Self": self_node}
 
 
 @unittest.skipUnless(ANSIBLE and PWSH, "ansible-playbook and pwsh are not installed")
@@ -178,7 +182,7 @@ class TailscaleStepTests(unittest.TestCase):
         (call,) = self.calls()
         self.assertEqual(
             [a for a in call["argv"] if not a.startswith("--auth-key=")],
-            ["up", "--unattended", "--accept-routes=false", "--hostname=windows-dev"])
+            ["up", "--timeout=60s", "--unattended", "--accept-routes=false", "--hostname=windows-dev"])
         self.assertIn("Connected to the tailnet as windows-dev, unattended.", result.stdout)
         self.assertIn("changed=1", result.stdout)
 
@@ -213,14 +217,41 @@ class TailscaleStepTests(unittest.TestCase):
         self.install()
         result = self.run_play([node("Stopped"), node("Running")], key=None)
         self.assert_passed(result)
-        self.assertEqual([c["argv"][0] for c in self.calls()], ["set", "up"])
-        self.assertNotIn("--auth-key", " ".join(self.calls()[1]["argv"]))
+        self.assertEqual(
+            [c["argv"] for c in self.calls()],
+            [["set", "--unattended", "--accept-routes=false", "--hostname=windows-dev"],
+             ["up", "--timeout=60s", "--unattended", "--accept-routes=false", "--hostname=windows-dev"]])
 
     def test_a_starting_daemon_is_waited_for_before_deciding(self):
         self.install()
         result = self.run_play([node("NoState"), node("Starting"), node("Running")], key=None)
         self.assert_passed(result)
         self.assertEqual([c["argv"][0] for c in self.calls()], ["set"])
+
+    def test_a_join_that_waits_for_approval_says_so(self):
+        self.install()
+        result = self.run_play([node("NeedsLogin"), node("NeedsMachineAuth")], STUB_UP_RC="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("waits for your approval", result.output)
+        self.assertNotIn(SECRET, result.output)
+
+    def test_a_failing_status_says_what_tailscale_said(self):
+        self.install()
+        # Without ansible, so that the minute the step gives the daemon to settle can be cut.
+        harness = self.root / "status.ps1"
+        harness.write_text(textwrap.dedent(f"""\
+            $ErrorActionPreference = 'Stop'
+            . $env:STAND_INS
+            . '{DEPLOYMENT / "files" / "tailscale.ps1"}'
+            $TailscaleSettleSeconds = 0
+            try {{ Get-TailscaleStatus }} catch {{ $_.Exception.Message }}
+            """))
+        done = subprocess.run(
+            [PWSH, "-NoProfile", "-NonInteractive", "-File", str(harness)],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120,
+            env=dict(self.env, STUB_STATUS_ERROR="the Tailscale service is not running"))
+        self.assertEqual(
+            done.stdout.strip(), "tailscale status failed (exit code 1): the Tailscale service is not running", done.stderr)
 
     def test_a_guest_off_the_tailnet_without_a_usable_key_stops_naming_the_field(self):
         self.install()
@@ -258,15 +289,19 @@ class TailscaleStepTests(unittest.TestCase):
         self.assertIn("Its node key expires 2027-06-14", result.stdout)
 
 
-# Every state tailscaled can report (ipn.State in tailscale's source), and those in which the
-# node is already signed in to a tailnet.
+# Every state tailscaled can report (ipn.State in tailscale's source), each with and without
+# a node key. Tailscale calls a node signed out in NeedsLogin, and in NoState while it has no
+# node key; NeedsMachineAuth, Stopped and Starting all come after signing in.
 STATES = ["NoState", "InUseOtherUser", "NeedsLogin", "NeedsMachineAuth", "Stopped", "Starting", "Running"]
-SIGNED_IN = {"NeedsMachineAuth", "Stopped", "Running"}
+
+
+def signed_out(case):
+    return case["state"] == "NeedsLogin" or (case["state"] == "NoState" and not case["node_key"])
 
 
 @unittest.skipUnless(PWSH, "pwsh is not installed")
 class TailscaleRuleTests(unittest.TestCase):
-    """Two rules, each over every state x with and without a key x `up` succeeding or failing.
+    """Two rules, each over every state x node key or none x auth key or none x `up` succeeding or not.
 
     The captain's ask: a rerun is safe on a joined guest, and the key is never on a command line
     or in the output. Connect-Tailnet runs as written with tailscale.exe calls recorded.
@@ -275,8 +310,8 @@ class TailscaleRuleTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.cases = [
-            {"state": state, "key": key, "up": up}
-            for state in STATES for key in ("", SECRET) for up in (0, 1)
+            {"state": state, "node_key": node_key, "key": key, "up": up}
+            for state in STATES for node_key in (False, True) for key in ("", SECRET) for up in (0, 1)
         ]
         script = DEPLOYMENT / "files" / "tailscale.ps1"
         with tempfile.TemporaryDirectory() as tmp:
@@ -286,10 +321,10 @@ class TailscaleRuleTests(unittest.TestCase):
                 . '{script}'
                 $TailscaleSettleSeconds = 0
                 function Install-Tailscale {{ $false }}
-                function Invoke-Tailscale {{ param([string[]]$Arguments, [switch]$StdoutOnly)
+                function Invoke-Tailscale {{ param([string[]]$Arguments)
                   if ($Arguments[0] -eq 'status') {{
-                    $status = @{{ BackendState = $script:state; Self = @{{ DNSName = 'windows-dev.example.ts.net.' }} }}
-                    return [pscustomobject]@{{ ExitCode = 0; Output = ($status | ConvertTo-Json) }}
+                    $status = @{{ BackendState = $script:state; HaveNodeKey = $script:nodeKey; Self = @{{ DNSName = 'windows-dev.example.ts.net.' }} }}
+                    return [pscustomobject]@{{ ExitCode = 0; StdOut = ($status | ConvertTo-Json) }}
                   }}
                   $script:calls += , @($Arguments)
                   $code = 0
@@ -302,7 +337,7 @@ class TailscaleRuleTests(unittest.TestCase):
                   [pscustomobject]@{{ ExitCode = $code; Output = "answer $(if ($script:keyFile) {{ Get-Content -Raw $script:keyFile }})" }}
                 }}
                 $results = foreach ($case in ('{json.dumps(cls.cases)}' | ConvertFrom-Json)) {{
-                  $script:state = $case.state; $script:up = $case.up; $script:calls = @(); $script:keyFile = $null
+                  $script:state = $case.state; $script:nodeKey = $case.node_key; $script:up = $case.up; $script:calls = @(); $script:keyFile = $null
                   $said = try {{ (Connect-Tailnet -AuthKey $case.key -Hostname 'windows-dev').Message }} catch {{ $_.Exception.Message }}
                   @{{ said = "$said"; calls = @($script:calls); left = [bool]($script:keyFile -and (Test-Path $script:keyFile)) }}
                 }}
@@ -314,12 +349,12 @@ class TailscaleRuleTests(unittest.TestCase):
         cls.results = json.loads(done.stdout)
 
     def test_the_key_is_used_exactly_when_the_guest_is_signed_in_nowhere(self):
-        self.assertEqual(len(self.results), 28)
+        self.assertEqual(len(self.results), 56)
         for case, result in zip(self.cases, self.results):
             with self.subTest(**case):
                 used = any(a.startswith("--auth-key=") for call in result["calls"] for a in call)
-                self.assertEqual(used, case["state"] not in SIGNED_IN and bool(case["key"]))
-                if case["state"] in SIGNED_IN:
+                self.assertEqual(used, signed_out(case) and bool(case["key"]))
+                if not signed_out(case):
                     self.assertNotIn("tailscale-auth-key", result["said"])
 
     def test_the_key_is_never_an_argument_in_a_message_or_left_on_disk(self):
@@ -332,6 +367,11 @@ class TailscaleRuleTests(unittest.TestCase):
 
 @unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
 class TailscalePlaybookTests(unittest.TestCase):
+    def test_every_task_that_handles_the_auth_key_hides_its_log(self):
+        holders = [t for t in plays_of(DEPLOYMENT / "tasks" / "tailscale.yml") if "tailscale_auth_key" in json.dumps(t)]
+        self.assertEqual([t["name"] for t in holders], ["Install Tailscale and join the tailnet"])
+        self.assertIs(holders[0]["no_log"], True)
+
     def listed(self, playbook):
         out = subprocess.run(
             [ANSIBLE, "--list-tasks", "--inventory", "localhost,", "--extra-vars", "windows_timezone=UTC", str(DEPLOYMENT / playbook)],

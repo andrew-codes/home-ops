@@ -8,22 +8,22 @@ $TailscaleSettleSeconds = 60
 function Get-TailscalePath { Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe' }
 
 function Invoke-Tailscale {
-  # Runs tailscale.exe and returns its exit code and output. Native stderr is merged
-  # without tripping $ErrorActionPreference = 'Stop', or dropped with -StdoutOnly: a
+  # Runs tailscale.exe and returns its exit code and output. Native stderr is merged into
+  # Output without tripping $ErrorActionPreference = 'Stop'. StdOut leaves it out: a
   # warning there would break the JSON of `status --json`.
-  param([string[]]$Arguments, [switch]$StdoutOnly)
+  param([string[]]$Arguments)
   $exe = Get-TailscalePath
   $previous = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
   try {
-    $output = & $exe @Arguments 2>&1 |
-      Where-Object { -not ($StdoutOnly -and $_ -is [System.Management.Automation.ErrorRecord]) } |
-      ForEach-Object { [string]$_ } | Out-String
+    $lines = @(& $exe @Arguments 2>&1)
     $code = $LASTEXITCODE
   } finally {
     $ErrorActionPreference = $previous
   }
-  [pscustomobject]@{ ExitCode = $code; Output = $output.Trim() }
+  $text = { param($from) ($from | ForEach-Object { [string]$_ } | Out-String).Trim() }
+  $stdout = $lines | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }
+  [pscustomobject]@{ ExitCode = $code; Output = & $text $lines; StdOut = & $text $stdout }
 }
 
 function Install-Tailscale {
@@ -54,14 +54,26 @@ function Install-Tailscale {
 function Get-TailscaleStatus {
   $deadline = (Get-Date).AddSeconds($TailscaleSettleSeconds)
   while ($true) {
-    $r = Invoke-Tailscale 'status', '--json' -StdoutOnly
-    $status = if ($r.ExitCode -eq 0) { $r.Output | ConvertFrom-Json }
+    $r = Invoke-Tailscale 'status', '--json'
+    $status = if ($r.ExitCode -eq 0) { $r.StdOut | ConvertFrom-Json }
     if ($status -and $status.BackendState -notin 'NoState', 'Starting') { return $status }
     if ((Get-Date) -ge $deadline) {
       if ($status) { return $status }
       throw "tailscale status failed (exit code $($r.ExitCode)): $($r.Output)"
     }
     Start-Sleep -Seconds 2
+  }
+}
+
+function Invoke-TailscaleUp {
+  # Throws when `up` fails, with $Secret masked in what tailscale said.
+  param([string[]]$Arguments, [string]$Secret)
+  # Without --timeout, `up` waits forever for a node that never reaches Running.
+  $r = Invoke-Tailscale (@('up', '--timeout=60s') + $Arguments)
+  # A node waiting for approval times out too: the caller's last check says what to do.
+  if ($r.ExitCode -ne 0 -and (Get-TailscaleStatus).BackendState -ne 'NeedsMachineAuth') {
+    $said = if ($Secret) { $r.Output.Replace($Secret, '***') } else { $r.Output }
+    throw "tailscale up failed (exit code $($r.ExitCode)): $said"
   }
 }
 
@@ -76,15 +88,18 @@ function Connect-Tailnet {
   # itself, which would send windows-dev's own LAN traffic through the tunnel.
   $settings = '--unattended', '--accept-routes=false', "--hostname=$Hostname"
 
-  $state = (Get-TailscaleStatus).BackendState
-  # NeedsMachineAuth is signed in and waiting for approval: its one-time key is spent.
-  if ($state -in 'Running', 'Stopped', 'NeedsMachineAuth') {
+  $status = Get-TailscaleStatus
+  $state = $status.BackendState
+  # Join only a node Tailscale reports signed out. Every other state is signed in: one
+  # waiting for approval has spent its one-time key, and NoState with a node key is a
+  # node that has not reached Tailscale's servers yet.
+  $signedOut = $state -eq 'NeedsLogin' -or ($state -eq 'NoState' -and -not $status.HaveNodeKey)
+  if (-not $signedOut) {
     # Signed in already: enforce the settings, and bring a stopped node up.
     $r = Invoke-Tailscale (@('set') + $settings)
     if ($r.ExitCode -ne 0) { throw "tailscale set failed (exit code $($r.ExitCode)): $($r.Output)" }
     if ($state -eq 'Stopped') {
-      $r = Invoke-Tailscale (@('up') + $settings)
-      if ($r.ExitCode -ne 0) { throw "tailscale up failed (exit code $($r.ExitCode)): $($r.Output)" }
+      Invoke-TailscaleUp $settings
     }
     $joined = $false
   } else {
@@ -96,11 +111,10 @@ function Connect-Tailnet {
     $keyFile = Join-Path ([IO.Path]::GetTempPath()) "tailscale-$([guid]::NewGuid().ToString('N'))"
     try {
       [IO.File]::WriteAllText($keyFile, $AuthKey)
-      $r = Invoke-Tailscale (@('up', "--auth-key=file:$keyFile") + $settings)
+      Invoke-TailscaleUp (@("--auth-key=file:$keyFile") + $settings) -Secret $AuthKey
     } finally {
       Remove-Item $keyFile -Force -ErrorAction SilentlyContinue
     }
-    if ($r.ExitCode -ne 0) { throw "tailscale up failed (exit code $($r.ExitCode)): $($r.Output.Replace($AuthKey, '***'))" }
     $joined = $true
   }
 

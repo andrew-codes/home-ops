@@ -55,12 +55,12 @@
       ansible.windows.win_timezone:
         timezone: "{{ windows_timezone }}"
 
-    # This is a deliberately weakened development VM: RDP is reachable on the LAN and UAC
-    # is off. Do not copy these two tasks to another host (see the README).
     # First, so a later step that fails still leaves the guest reachable over the tailnet.
     - name: Set up Tailscale
       ansible.builtin.import_tasks: tasks/tailscale.yml
 
+    # This is a deliberately weakened development VM: RDP is reachable on the LAN and UAC
+    # is off. Do not copy these two tasks to another host (see the README).
     - name: Allow Remote Desktop connections
       ansible.windows.win_regedit:
         path: HKLM:\System\CurrentControlSet\Control\Terminal Server
