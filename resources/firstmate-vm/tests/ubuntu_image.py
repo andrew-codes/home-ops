@@ -15,9 +15,11 @@ SNAPSHOT = "https://snapshot.ubuntu.com/ubuntu/20261216T000000Z/"
 LIVE_ARCHIVE = ("archive.ubuntu.com", "security.ubuntu.com", "ports.ubuntu.com")
 # The image has no CA certificates and the snapshot is served over https only. Skipping the
 # certificate check is safe: apt still checks the archive's signature and every package's hash.
+# Without Error-Mode, `apt-get update` exits 0 when a package list cannot be read, and the install
+# after it fails for a reason that hides the cause.
 DOCKERFILE = f"""FROM {UBUNTU}
 RUN sed -i 's|^URIs: .*|URIs: {SNAPSHOT}|' /etc/apt/sources.list.d/ubuntu.sources \\
-    && echo 'Acquire::https::Verify-Peer "false";' >/etc/apt/apt.conf.d/snapshot
+    && echo 'Acquire::https::Verify-Peer "false"; APT::Update::Error-Mode "any";' >/etc/apt/apt.conf.d/snapshot
 """
 
 
