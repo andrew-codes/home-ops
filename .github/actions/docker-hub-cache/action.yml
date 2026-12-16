@@ -1,0 +1,21 @@
+name: "Docker Hub cache"
+description: "Pull Docker Hub images through Google's public cache. Docker Hub stays the fallback."
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        # The runner image can ship its own daemon settings, so add to them.
+        settings="$(sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}')"
+        jq '."registry-mirrors" = ["https://mirror.gcr.io"]' <<<"$settings" |
+          sudo tee /etc/docker/daemon.json
+        sudo systemctl restart docker
+
+        # A Buildx builder does not read the daemon's settings. Buildx gives this
+        # file to every builder that is created without a config of its own.
+        mkdir -p ~/.docker/buildx
+        cat >~/.docker/buildx/buildkitd.default.toml <<'TOML'
+        [registry."docker.io"]
+          mirrors = ["mirror.gcr.io"]
+        TOML
