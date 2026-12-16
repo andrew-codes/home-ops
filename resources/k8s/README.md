@@ -195,10 +195,13 @@ worked.
    [key](../../apps/pve/README.md#restoring-guests-from-the-old-backups). Compare the output with `qm config 120144` and
    note what differs: a backup from before the resize has 64 GiB of [memory](#memory), and an old one can lack the
    [storage NIC](#storage-network).
-3. Save the current state, so you can come back to it: `vzdump 120144 --storage pbs-nas --mode snapshot`. If the API server
-   still answers, also run `kubectl get pv --sort-by=.metadata.creationTimestamp`. The restored cluster does not know a
-   volume that is newer than the backup. Flux then claims an empty one in its place, and the data stays in the old zvol on
-   TrueNAS. Take a newer backup, or [restore that volume](../../infrastructure/base/velero/README.md#restore) afterwards.
+3. Save the current state, so you can come back to it: `vzdump 120144 --storage pbs-nas --mode snapshot --protected 1`.
+   Without `--protected 1`, the daily prune removes it once that day has a newer backup. When you no longer need it, run
+   `pvesh set /nodes/pve-next/storage/pbs-nas/content/<saved backup> --protected 0`, and the prune removes it.
+   If the API server still answers, also run `kubectl get pv --sort-by=.metadata.creationTimestamp`. The restored cluster
+   does not know a volume that is newer than the backup. Flux then claims an empty one in its place, and the data stays in
+   the old zvol on TrueNAS. Take a newer backup, or
+   [restore that volume](../../infrastructure/base/velero/README.md#restore) afterwards.
 4. `qm shutdown 120144`, or `qm stop 120144` if it hangs.
 5. `qmrestore <backup> 120144 --storage local-lvm --force`. This replaces the VM's disk. If it fails half way, fix the cause
    and run it again: the backup is not changed.
