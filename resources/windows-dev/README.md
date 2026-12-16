@@ -288,7 +288,12 @@ ssh <username>@<ip> 'Get-ScheduledTaskInfo "home-ops Infinitary update"'
 
 1. On the first mate, add a computer that only takes work (Settings, Devices) and make a link.
 2. On windows-dev's desktop, open Infinitary and paste the link.
-3. Sign in to a model subscription and to GitHub for windows-dev where the first mate asks.
+3. On the first mate, open Settings, Devices, windows-dev and turn on **Can control your first
+   mate**. Leave Infinitary open on windows-dev until that row stops saying windows-dev has not
+   reached the first mate's computer, about a minute. Without the switch the work is never set up:
+   the window on windows-dev sets it up, and the first mate refuses that window.
+4. From the first mate, not the window on windows-dev, open the **Finish setting up windows-dev**
+   card: press **Add a subscription** and sign in, then **Sign in to GitHub on windows-dev**.
 
 ## Secrets
 
