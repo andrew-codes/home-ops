@@ -47,6 +47,13 @@ spec:
           static_configs:
             - targets:
                 - "home-assistant:8123"
+        # The gateway runs a speed test and counts bytes itself; UnPoller reads
+        # it on each scrape.
+        - job_name: "unpoller"
+          scrape_interval: "60s"
+          static_configs:
+            - targets:
+                - "unpoller:9130"
         - job_name: "vmagent"
           static_configs:
             - targets:

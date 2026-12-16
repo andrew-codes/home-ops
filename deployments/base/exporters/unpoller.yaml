@@ -1,0 +1,61 @@
+# UnPoller reads the UniFi gateway as a view-only local user: the internet
+# port's byte counters and link speed, and the gateway's last speed test.
+# vmagent scrapes it (job "unpoller", see
+# deployments/base/metrics/helm-release.yaml).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: unpoller
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: unpoller
+  template:
+    metadata:
+      labels:
+        app: unpoller
+    spec:
+      containers:
+        - name: unpoller
+          image: ghcr.io/unpoller/unpoller:v5.12.0
+          env:
+            - name: UP_INFLUXDB_DISABLE
+              value: "true"
+            - name: UP_UNIFI_DYNAMIC
+              value: "false"
+            - name: UP_UNIFI_DEFAULT_URL
+              value: "https://10.0.0.1"
+            # The gateway serves a self-signed certificate.
+            - name: UP_UNIFI_DEFAULT_VERIFY_SSL
+              value: "false"
+            - name: UP_UNIFI_DEFAULT_USER
+              value: unpoller
+            - name: UP_UNIFI_DEFAULT_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: unpoller
+                  key: password
+          ports:
+            - name: metrics
+              containerPort: 9130
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: unpoller
+  namespace: default
+spec:
+  selector:
+    app: unpoller
+  ports:
+    - name: metrics
+      port: 9130
+      targetPort: metrics
