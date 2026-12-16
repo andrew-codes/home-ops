@@ -70,6 +70,7 @@ class DeployTaskTests(unittest.TestCase):
             "Say that devtools is skipped",
             "Clone devtools",
             "Check that the tools devtools installs are on the PATH",
+            "Set a default Yarn",
             "Fetch the Microsoft signing key",
             "Take only PowerShell from the Microsoft apt repository",
             "Add the Microsoft apt repository",
@@ -367,6 +368,34 @@ class InfinitaryUpdateTaskTests(TaskFileTests):
         self.run_tasks()
         self.log.write_text("")
         self.assertEqual(self.changes(self.run_tasks()), [])
+        self.assertRegex(self.output, r"changed=0\b")
+
+
+# Answers as Volta 2.0.2 does: `list` prints nothing and exits 0 while there is no default.
+VOLTA = """#!/bin/sh
+echo "volta $*" >> "$STUB_LOG"
+case "$*" in
+  "list --default --format plain yarn") cat "$STUB_LOG.default" 2>/dev/null || true ;;
+  "install yarn@4") echo "package-manager yarn@4.19.0 (default)" > "$STUB_LOG.default" ;;
+  *) exit 2 ;;
+esac
+"""
+
+
+@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+class YarnTaskTests(TaskFileTests):
+    """After a deploy plain `yarn` has to start on the VM, where Volta sets no default by itself."""
+
+    tasks = "yarn.yml"
+    stand_ins = {"volta": VOLTA}
+
+    def variables(self):
+        return {"devtools_path": self.env["PATH"]}
+
+    def test_sets_a_default_yarn_once_and_leaves_it_alone_after_that(self):
+        self.assertIn("volta install yarn@4", self.run_tasks())
+        self.log.write_text("")
+        self.assertNotIn("volta install yarn@4", self.run_tasks())
         self.assertRegex(self.output, r"changed=0\b")
 
 
