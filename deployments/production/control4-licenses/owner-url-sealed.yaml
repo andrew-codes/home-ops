@@ -1,0 +1,13 @@
+---
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: control4-licenses-owner-url
+  namespace: default
+spec:
+  encryptedData:
+    owner-url: AgAEjjvBDN4AcWcGRCERERPSRSEKXGMGHutjbKaU6qahQCVIwVFbqG4P3dS/1QU26KS1EOT67ONLn+HDdqRP2R5H1Yxw8b4pJXvYxUsuGELJ2qnahYCoM9evmLVQ0V7iOgCXhbK/wqrHfiDA4Wzr4TVm8CYthFO70k3wo8H9x2s5LXvlgEs2VWQMXEw0wvtuMO0NS0UwINLCsl8HFqFp1WajesymKpNXjmCO5Acflsn2U39xhXD3hhipXyaIJafM/86aOFVvt9/VJafOxE8hZDbUqnqHWwDYMn9C0lCx+fqUIA27dBf1EgV87BjllbYUgo+Y+MC6lGxNbfP5JGOKKnrj8dzkfXcOAGHgZk6Rhkdw/7bVtguWrBR4vYdT7Xb7ZGQrNRea5JH0Wq1ugtcMr4ajTHrh3xgudhpo9F8RBkRnNRvZ/hgtuV7dUHaz5GBcAdlXGRrgEv2AVr4FoL0FaFKB0HWwWOTw3O+j3JBK0GIWeCDkNmpXd2W960AwG+Fgtd0YsSbUrH/fAhsCjwirLnOunKPxzqanxszOHyS5Z+HzRgK/kshurNmwt6+s7+ejBsM+gzdok5TU96DvhFcV/tcVJRsU4iSqHGavW2yT/pzGyO8Htx6On1P3pzRkh5lT1vGmikDaWBObakYVNfsdbgY5v1E+o514Me22ReU31iXRAi1HL8tOD23qjI8TDrKMindVTHNgo3cusn/tE4YBAtZtxnfv8oo024DK/K4J+5Wa5c8tC99mAXP5oyE=
+  template:
+    metadata:
+      name: control4-licenses-owner-url
+      namespace: default

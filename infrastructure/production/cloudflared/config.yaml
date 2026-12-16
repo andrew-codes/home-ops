@@ -3,4 +3,8 @@ credentials-file: "/etc/cloudflared/creds/credentials.json"
 ingress:
   - hostname: "remodel.smith-simms.family"
     service: "http://remodel:80"
+  # The license service's public port. Its owner page is on another port, served
+  # only on the tailnet (deployments/production/control4-licenses).
+  - hostname: "drivers.andrew.codes"
+    service: "http://control4-licenses:80"
   - service: "http_status:404"

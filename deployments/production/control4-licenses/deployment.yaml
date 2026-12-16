@@ -1,0 +1,101 @@
+# The Control4 license and release service (andrew-codes/control4-drivers).
+# It signs every driver license with LEASE_PRIVATE_KEY, and installed drivers
+# trust only that key and the offline spare.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: control4-licenses
+  namespace: default
+spec:
+  replicas: 1
+  # One SQLite database: the old pod stops before the new one starts.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: control4-licenses
+  template:
+    metadata:
+      labels:
+        app: control4-licenses
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      imagePullSecrets:
+        - name: regcred
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        # A new volume is root's. This lets the service write to it.
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: control4-licenses-data
+      containers:
+        - name: license-service
+          # Pinned to the merged commit of control4-drivers that published it.
+          image: ghcr.io/andrew-codes/control4-license-service:ede5e5e5bd8595f82d7a94998cd1be52302a31fd
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          env:
+            - name: PUBLIC_URL
+              value: https://drivers.andrew.codes
+            - name: PORT
+              value: "8080"
+            # The owner page answers only on this port and at OWNER_URL. The
+            # Cloudflare tunnel never points at it.
+            - name: OWNER_PORT
+              value: "8081"
+            - name: OWNER_URL
+              valueFrom:
+                secretKeyRef:
+                  name: control4-licenses-owner-url
+                  key: owner-url
+            # Required, not optional: without the key the service would make a
+            # new one on an empty volume, which no installed driver trusts.
+            - name: LEASE_PRIVATE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: control4-licenses
+                  key: lease-private-key
+            - name: OWNER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: control4-licenses
+                  key: owner-password
+          ports:
+            - name: public
+              containerPort: 8080
+              protocol: TCP
+            - name: owner
+              containerPort: 8081
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /v1/keys
+              port: public
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /v1/keys
+              port: public
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 256Mi

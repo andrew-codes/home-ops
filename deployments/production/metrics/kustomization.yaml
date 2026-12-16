@@ -29,3 +29,11 @@ patches:
       kind: HelmRelease
       name: vmagent
     path: exitnode-scrape.yaml
+  # Asks whether the license service's public address answers
+  # (deployments/production/control4-licenses).
+  - target:
+      group: helm.toolkit.fluxcd.io
+      version: v2
+      kind: HelmRelease
+      name: vmagent
+    path: control4-licenses-scrape.yaml

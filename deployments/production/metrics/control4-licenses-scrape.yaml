@@ -1,0 +1,25 @@
+# Probes the license service's public address through its own blackbox exporter
+# (deployments/production/control4-licenses): `probe_success` is 1 when
+# https://drivers.andrew.codes/v1/keys answered 200.
+#
+# This patch appends to the extraScrapeConfigs list that gaming-pc-scrape.yaml
+# creates, so it must stay after that patch in kustomization.yaml.
+- op: add
+  path: /spec/values/extraScrapeConfigs/-
+  value:
+    job_name: "control4-licenses-public"
+    scrape_interval: "60s"
+    scrape_timeout: "15s"
+    metrics_path: "/probe"
+    params:
+      module: ["https_200"]
+    static_configs:
+      - targets:
+          - "https://drivers.andrew.codes/v1/keys"
+    relabel_configs:
+      - source_labels: ["__address__"]
+        target_label: "__param_target"
+      - source_labels: ["__param_target"]
+        target_label: "instance"
+      - target_label: "__address__"
+        replacement: "control4-licenses-blackbox.default.svc.cluster.local:9115"

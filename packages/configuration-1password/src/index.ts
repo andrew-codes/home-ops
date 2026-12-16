@@ -114,6 +114,12 @@ const sealedSecretNames = [
   "velero/key-id",
   "velero/application-key",
   "velero-repo-credentials/repository-password",
+  // The Control4 license service (deployments/production/control4-licenses): the
+  // current lease signing key and the owner page password. The item also holds a
+  // spare lease key, which is never registered here, so it never reaches the
+  // cluster.
+  "control4-licenses/lease-private-key",
+  "control4-licenses/owner-password",
 ] as const
 
 const secretNames = [
@@ -258,6 +264,12 @@ const secretNames = [
   "velero/key-id",
   "velero/application-key",
   "velero-repo-credentials/repository-password",
+  // The Control4 license service (deployments/production/control4-licenses): the
+  // current lease signing key and the owner page password. The item also holds a
+  // spare lease key, which is never registered here, so it never reaches the
+  // cluster.
+  "control4-licenses/lease-private-key",
+  "control4-licenses/owner-password",
 ] as const
 
 const onePasswordConfiguration = createOnePasswordConfigurationApi(secretNames)
