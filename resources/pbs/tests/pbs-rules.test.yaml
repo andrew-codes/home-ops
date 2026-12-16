@@ -305,6 +305,11 @@ tests:
         values: "0x30 1x60"
       - series: 'pbs_backup_last_task_ok{datastore="main",backup_type="vm",backup_id="102"}'
         values: "1x90"
+      # The retired containers failed their last task; they must stay silent.
+      - series: 'pbs_backup_last_task_ok{datastore="main",backup_type="ct",backup_id="20131"}'
+        values: "0x60"
+      - series: 'pbs_backup_last_task_ok{datastore="main",backup_type="ct",backup_id="20144"}'
+        values: "0x60"
     alert_rule_test:
       # Not yet: it waits 5 minutes so a retry that succeeds does not page.
       - { eval_time: 3m, alertname: PBSBackupFailed, exp_alerts: [] }
@@ -357,9 +362,28 @@ tests:
   #   vm/300 (daily)   4.1 days, 4.1 intervals: critical, and not the warning too
   #   ct/400 (weekly)  5.1 days, 0.7 intervals: fine, a weekly guest is not a late daily one
   #   ct/500 (weekly)  11.1 days, 1.6 intervals: warning
+  # The retired containers ct/20131 and ct/20144 are silent however old they are:
+  # 1.6 intervals on main (where Stale would fire) and 11.1 on backblaze-offsite
+  # (where VeryStale would fire). Their exclusion is tested by both datastores.
   - name: stale backups
     interval: 1m
     input_series:
+      - series: 'pbs_backup_last_success_timestamp_seconds{datastore="main",backup_type="ct",backup_id="20131"}'
+        values: "946556760x180"
+      - series: 'pbs_backup_interval_seconds{datastore="main",backup_type="ct",backup_id="20131"}'
+        values: "86400x180"
+      - series: 'pbs_backup_last_success_timestamp_seconds{datastore="backblaze-offsite",backup_type="ct",backup_id="20131"}'
+        values: "945734400x180"
+      - series: 'pbs_backup_interval_seconds{datastore="backblaze-offsite",backup_type="ct",backup_id="20131"}'
+        values: "86400x180"
+      - series: 'pbs_backup_last_success_timestamp_seconds{datastore="main",backup_type="ct",backup_id="20144"}'
+        values: "946556760x180"
+      - series: 'pbs_backup_interval_seconds{datastore="main",backup_type="ct",backup_id="20144"}'
+        values: "86400x180"
+      - series: 'pbs_backup_last_success_timestamp_seconds{datastore="backblaze-offsite",backup_type="ct",backup_id="20144"}'
+        values: "945734400x180"
+      - series: 'pbs_backup_interval_seconds{datastore="backblaze-offsite",backup_type="ct",backup_id="20144"}'
+        values: "86400x180"
       - series: 'pbs_backup_last_success_timestamp_seconds{datastore="main",backup_type="vm",backup_id="100"}'
         values: "946681200x180"
       - series: 'pbs_backup_interval_seconds{datastore="main",backup_type="vm",backup_id="100"}'
@@ -395,78 +419,6 @@ tests:
               summary: "No recent backup of vm/200 on Proxmox Backup Server"
               description: "The last successful backup of vm/200 in datastore main is 1d 18h 50m 0s old, more than one and a half times its usual interval. Check the backup job in Proxmox VE and that the guest still exists. If the guest was retired on purpose, forget its backup group in the PBS UI so this stops."
               dashboard_url: https://grafana.smith-simms.family/dashboards?query=Proxmox%20Backup%20Server
-          - exp_labels:
-              {
-                severity: warning,
-                datastore: main,
-                backup_type: ct,
-                backup_id: "500",
-              }
-            exp_annotations:
-              summary: "No recent backup of ct/500 on Proxmox Backup Server"
-              description: "The last successful backup of ct/500 in datastore main is 11d 2h 50m 0s old, more than one and a half times its usual interval. Check the backup job in Proxmox VE and that the guest still exists. If the guest was retired on purpose, forget its backup group in the PBS UI so this stops."
-              dashboard_url: https://grafana.smith-simms.family/dashboards?query=Proxmox%20Backup%20Server
-      - eval_time: 170m
-        alertname: PBSBackupVeryStale
-        exp_alerts:
-          - exp_labels:
-              {
-                severity: critical,
-                datastore: main,
-                backup_type: vm,
-                backup_id: "300",
-              }
-            exp_annotations:
-              summary: "vm/300 has not been backed up for 4d 2h 50m 0s"
-              description: "The last successful backup of vm/300 in datastore main is 4d 2h 50m 0s old, more than three times its usual interval. Several backups in a row were missed. Check the backup job in Proxmox VE and that the guest still exists. If the guest was retired on purpose, forget its backup group in the PBS UI so this stops."
-              dashboard_url: https://grafana.smith-simms.family/dashboards?query=Proxmox%20Backup%20Server
-
-  # The rollback copies ct/20131 and ct/20144 are stale, very stale and failed
-  # here, and none of the three rules alerts for them. The other guests in the
-  # same input still alert: ct/101 (failed), ct/500 (stale) and vm/300 (very stale).
-  - name: retired guests are not alerted
-    interval: 1m
-    input_series:
-      - series: 'pbs_backup_last_success_timestamp_seconds{datastore="main",backup_type="ct",backup_id="20131"}'
-        values: "945734400x180"
-      - series: 'pbs_backup_interval_seconds{datastore="main",backup_type="ct",backup_id="20131"}'
-        values: "86400x180"
-      - series: 'pbs_backup_last_task_ok{datastore="main",backup_type="ct",backup_id="20131"}'
-        values: "0x180"
-      - series: 'pbs_backup_last_success_timestamp_seconds{datastore="main",backup_type="ct",backup_id="20144"}'
-        values: "945734400x180"
-      - series: 'pbs_backup_interval_seconds{datastore="main",backup_type="ct",backup_id="20144"}'
-        values: "86400x180"
-      - series: 'pbs_backup_last_task_ok{datastore="main",backup_type="ct",backup_id="20144"}'
-        values: "0x180"
-      - series: 'pbs_backup_last_task_ok{datastore="main",backup_type="ct",backup_id="101"}'
-        values: "0x180"
-      - series: 'pbs_backup_last_success_timestamp_seconds{datastore="main",backup_type="ct",backup_id="500"}'
-        values: "945734400x180"
-      - series: 'pbs_backup_interval_seconds{datastore="main",backup_type="ct",backup_id="500"}'
-        values: "604800x180"
-      - series: 'pbs_backup_last_success_timestamp_seconds{datastore="main",backup_type="vm",backup_id="300"}'
-        values: "946339200x180"
-      - series: 'pbs_backup_interval_seconds{datastore="main",backup_type="vm",backup_id="300"}'
-        values: "86400x180"
-    alert_rule_test:
-      - eval_time: 170m
-        alertname: PBSBackupFailed
-        exp_alerts:
-          - exp_labels:
-              {
-                severity: warning,
-                datastore: main,
-                backup_type: ct,
-                backup_id: "101",
-              }
-            exp_annotations:
-              summary: "Proxmox Backup Server backup of ct/101 failed"
-              description: "The last backup task of ct/101 to datastore main ended with an error. It stays on until the next backup of that guest succeeds. Open the task in the PBS UI (Administration, Tasks, filter on Backup) or the backup job log in Proxmox VE for the error."
-              dashboard_url: https://grafana.smith-simms.family/dashboards?query=Proxmox%20Backup%20Server
-      - eval_time: 170m
-        alertname: PBSBackupStale
-        exp_alerts:
           - exp_labels:
               {
                 severity: warning,
