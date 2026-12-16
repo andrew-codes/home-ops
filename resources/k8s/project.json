@@ -124,6 +124,12 @@
     },
     "test": {
       "executor": "nx:run-commands",
+      "inputs": [
+        "default",
+        "{workspaceRoot}/infrastructure/**/*",
+        "{workspaceRoot}/deployments/**/*",
+        "{workspaceRoot}/clusters/**/*"
+      ],
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
         "command": "jest",

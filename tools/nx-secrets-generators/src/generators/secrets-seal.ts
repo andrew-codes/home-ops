@@ -1,15 +1,12 @@
 import { sealedOnePasswordConfiguration } from "@ha/configuration-1password"
-import { kubectl } from "@ha/kubectl"
 import { Tree } from "@nx/devkit"
 import { isEmpty, merge } from "lodash"
+import { spawnSync } from "node:child_process"
 import path from "node:path"
 import { env } from "node:process"
 import { SecretsGeneratorSchema } from "./schema"
 
-// A namespace is always passed explicitly because `kubectl create secret
-// --dry-run=client` only fills one in from the current kubeconfig context, and
-// kubeseal (strict scope) refuses a secret without one. Without it the
-// generator fails on a machine with no context.
+// kubeseal (strict scope) refuses a secret without a namespace.
 const DEFAULT_NAMESPACE = "default"
 const DEFAULT_DIRECTORY = "secrets"
 
@@ -129,6 +126,63 @@ export const withVeleroCloudCredentials = (kv: Record<string, string>) => {
   }
 }
 
+const base64 = (value: string) => Buffer.from(value, "utf8").toString("base64")
+
+// The data of a kubernetes.io/dockerconfigjson Secret, as `kubectl create secret
+// docker-registry` builds it.
+const dockerConfig = (kv: Record<string, string>) => {
+  // A blank one still seals, and then no image can be pulled with it.
+  for (const field of ["server", "username", "password"]) {
+    if (!kv[field]?.trim()) {
+      throw new SecretValueError(`regcred/${field} is blank`)
+    }
+  }
+  return JSON.stringify({
+    auths: {
+      [kv.server]: {
+        username: kv.username,
+        password: kv.password,
+        email: kv.email,
+        auth: base64(`${kv.username}:${kv.password}`),
+      },
+    },
+  })
+}
+
+const secretManifest = (
+  name: string,
+  namespace: string,
+  data: Record<string, string>,
+  type?: string,
+) => ({
+  apiVersion: "v1",
+  kind: "Secret",
+  metadata: { name, namespace },
+  ...(type ? { type } : {}),
+  data: Object.fromEntries(
+    Object.entries(data).map(([key, value]) => [key, base64(value)]),
+  ),
+})
+
+// The Secret goes to kubeseal on standard input, so no value is ever in a
+// process's arguments, where any user of the machine could read it.
+// What kubeseal writes to stderr is withheld, because it can repeat the values
+// it was handed. Only its stdout, the sealed Secret, is kept.
+const seal = (name: string, manifest: object, certificate: string) => {
+  const result = spawnSync(
+    "kubeseal",
+    ["--format=yaml", `--cert=${certificate}`],
+    { input: JSON.stringify(manifest), encoding: "utf8", env },
+  )
+  if (result.status !== 0) {
+    const reason =
+      (result.error as NodeJS.ErrnoException | undefined)?.code ??
+      `exit status ${result.status}`
+    throw new Error(`kubeseal could not seal ${name}: ${reason}`)
+  }
+  return result.stdout
+}
+
 const targetOf = (k8sName: string) => {
   const target: { namespace: string; directory: string } | undefined =
     SECRET_TARGETS[k8sName]
@@ -185,7 +239,6 @@ export async function secretsSealGenerator(
     })
   }
 
-  const kube = kubectl(options.env)
   const infrastructureDir = `./infrastructure/${options.env}`
   const secretsDir = path.join(infrastructureDir, DEFAULT_DIRECTORY)
   for (const [k8sName, kv] of Object.entries(secrets)) {
@@ -196,33 +249,36 @@ export async function secretsSealGenerator(
         continue
       }
 
-      let k8sSecret: string | null = null
+      let manifest: object
       if (k8sName === "regcred") {
-        k8sSecret = await kube.exec(
-          `kubectl create secret docker-registry ${k8sName} --docker-server=${kv.server} --docker-username=${kv.username} --docker-email=${kv.email} --docker-password=${kv.password} --namespace ${namespace} --dry-run=client -o yaml`,
+        manifest = secretManifest(
+          k8sName,
+          namespace,
+          { ".dockerconfigjson": dockerConfig(kv) },
+          "kubernetes.io/dockerconfigjson",
         )
       } else {
         const secretValues =
           k8sName === "velero" ? withVeleroCloudCredentials(kv) : kv
-        const values = Object.entries(secretValues)
-          .map(([k, v]) => `--from-literal='${k}=${v.replace(/\\n/g, "\n")}'`)
-          .join(" ")
-
-        if (isEmpty(values)) {
-          console.debug(`No values found for ${k8sName}`)
-          continue
-        }
-        k8sSecret = await kube.exec(
-          `kubectl create secret generic ${k8sName} ${values} --namespace ${namespace} --dry-run=client -o yaml`,
+        manifest = secretManifest(
+          k8sName,
+          namespace,
+          Object.fromEntries(
+            Object.entries(secretValues).map(([k, v]) => [
+              k,
+              v.replace(/\\n/g, "\n"),
+            ]),
+          ),
         )
       }
 
-      if (!k8sSecret) {
-        console.debug(`No secret found for ${k8sName}`)
-        continue
-      }
-      const sealedSecret = await kube.exec(
-        `echo -n '${k8sSecret}' | kubeseal --format=yaml --cert=${path.join(__dirname, `../../../../resources/sealed-secrets/keys/${options.env}.pub`)}`,
+      const sealedSecret = seal(
+        k8sName,
+        manifest,
+        path.join(
+          __dirname,
+          `../../../../resources/sealed-secrets/keys/${options.env}.pub`,
+        ),
       )
 
       tree.write(

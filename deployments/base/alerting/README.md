@@ -291,6 +291,14 @@ The `DoorLockUnavailable` rule (warning) is the `door-locks` VMRule in `deployme
 - **Limits.** It sees only what Home Assistant reports. A stopped Home Assistant leaves no series, which `TargetDown` covers, and the push itself goes through Home Assistant. A lock that keeps an old state while its radio link is dead is still "available".
 - **Unit tests.** `apps/alerting/tests/door-lock-rules.test.yaml` (`yarn nx test alerting`, needs Docker).
 
+## Control4 license service
+
+The `LicenseServiceUnreachable` rule (warning, opens a Jira incident) is the `license-service` VMRule in `deployments/production/alerting/license-service-vmrules.yaml`. It fires when `https://drivers.andrew.codes/v1/keys` has not answered for an hour. Licensed drivers keep working for up to 30 days without the service, so nothing else would show the outage.
+
+- **What it reads.** `probe_success` from the vmagent job `control4-licenses-public`, which asks through the blackbox exporter the Pi-hole probes use (`deployments/base/pihole-monitoring/blackbox-exporter.yaml`, module `https_200`), so a restart of that exporter pauses both. The request leaves the cluster and comes back through Cloudflare and the tunnel.
+- **Limits.** A single answer starts the hour again. If the exporter itself is down there is no `probe_success`, and `TargetDown` covers that. When the house is offline the push cannot leave; the Watchdog covers that.
+- **Unit tests.** `apps/alerting/tests/license-service-rules.test.yaml` (`yarn nx test alerting`, needs Docker).
+
 ## Incidents in Jira
 
 A push says something is wrong. It does not say who is on it or whether it is fixed. So a critical alert, and
@@ -299,7 +307,8 @@ work item is the incident. The push still goes to Home Assistant as before.
 
 **Which alerts open an incident.** Every alert with `severity: critical`, plus any alert labelled
 `incident: "true"`. Today that second group is `TargetDown` (a scrape target is down, so the service may be
-down). It stays a warning, so its push does not change. To make another rule open incidents, label it
+down) and `LicenseServiceUnreachable` (the license service's public address does not answer). Both stay warnings, so
+their pushes do not change. To make another rule open incidents, label it
 `incident: "true"`. The routes are in `vmalertmanager.yaml`. Warnings and `info` alerts keep today's behavior.
 
 **What the work item holds.** The work item is a `Task` labelled `incident` (the HO project has no Incident
@@ -425,7 +434,7 @@ Until the secret has both fields, the receiver cannot open work items and the `i
 - `amtool` against `vmalertmanager.yaml`: the config loads, each kind of alert reaches the right receivers
   (a critical alert and `TargetDown` both reach Jira and Home Assistant, a warning only Home Assistant), and the
   work item's summary, priority, labels and description render for a sample alert;
-- `vmalert-tool` tests of `TargetDown`, `IncidentAckSyncFailing` and `DoorLockUnavailable`.
+- `vmalert-tool` tests of `TargetDown`, `IncidentAckSyncFailing`, `DoorLockUnavailable` and `LicenseServiceUnreachable`.
 
 ### Limits
 

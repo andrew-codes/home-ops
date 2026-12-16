@@ -1,3 +1,8 @@
+# The cluster's one blackbox exporter. Its https_200 module belongs to the
+# license service: vmagent's job "control4-licenses-public" asks for the
+# service's public address the way a controller does, out to Cloudflare and back
+# through the tunnel.
+#
 # Asks each Pi-hole a real DNS question, the way a client does, from the cluster.
 # vmagent runs the job "pihole-dns" (deployments/production/metrics/pihole-scrape.yaml)
 # against this exporter's /probe, which gives `probe_success` (the Pi-hole answered
@@ -29,6 +34,14 @@ data:
           validate_answer_rrs:
             fail_if_none_matches_regexp:
               - ".+\\sA\\s.+"
+      https_200:
+        prober: http
+        timeout: 10s
+        http:
+          preferred_ip_protocol: ip4
+          valid_status_codes: [200]
+          fail_if_not_ssl: true
+          follow_redirects: false
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -57,6 +70,9 @@ spec:
           image: prom/blackbox-exporter:v0.28.0
           args:
             - --config.file=/etc/blackbox/blackbox.yml
+            # The ConfigMap keeps its name, so a change reaches the file but not
+            # the pod's spec: the exporter has to read it again itself.
+            - --config.enable-auto-reload
             - --web.listen-address=:9115
           ports:
             - name: http

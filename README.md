@@ -3,16 +3,21 @@
 This mono-repo consists of all the applications and services used in my home lab and automation of my home. Some features of this repo include:
 
 - automated provisioning and deployment of services on Proxmox and K8s cluster
-- the remodel site is the only service exposed to the Internet, through a Cloudflare tunnel; every other service is reachable on the tailnet only (see [Access model](#access-model))
+- the remodel site and the Control4 license service are the only services exposed to the Internet, through a Cloudflare tunnel; everything else is reachable on the tailnet only (see [Access model](#access-model))
 - Grafana is also reachable on the tailnet through the [Tailscale Kubernetes operator](infrastructure/base/tailscale-operator/README.md), for CLI and agent use
 - service configuration and secrets are managed by a 1Password vault
 - centralized logging, metrics, and monitoring
 
 ## Access model
 
-Only `remodel.smith-simms.family` goes through the Cloudflare tunnel (`infrastructure/production/cloudflared/config.yaml`). The tunnel's catch-all returns 404.
+Two names go through the Cloudflare tunnel (`infrastructure/production/cloudflared/config.yaml`). The tunnel's catch-all returns 404.
 
-Everything else is tailnet-only:
+| Public name                  | Serves                                                                                                                                             |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `remodel.smith-simms.family` | the remodel site                                                                                                                                   |
+| `drivers.andrew.codes`       | the public port of the Control4 license service ([`deployments/production/control4-licenses`](deployments/production/control4-licenses/README.md)) |
+
+Everything else is tailnet-only, including the license service's owner page, which has its own port behind a Tailscale Ingress:
 
 - Pi-hole holds exact-name A records for `ha`, `grafana`, `zwave`, `ps`, `nas`, `synology` and `homebox` under `smith-simms.family` (`apps/pihole`, `yarn nx dns-records pihole`). They point at the `home-gateway` Tailscale address held in the 1Password item `home-gateway`, field `ip`.
 - That address is the Tailscale operator proxy in front of the Traefik gateway (`infrastructure/production/gateway`), tagged `tag:home-gateway`. Traefik terminates TLS with a Let's Encrypt wildcard certificate for `*.smith-simms.family` and routes by host name.

@@ -2936,7 +2936,6 @@ __metadata:
   resolution: "@ha/secrets@workspace:tools/nx-secrets-generators"
   dependencies:
     "@ha/configuration-1password": "workspace:^0.0.1"
-    "@ha/kubectl": "workspace:^1.0.0"
     "@ha/secret-utils": "workspace:^0.0.1"
     "@nx/devkit": "npm:24.1.1"
     "@nx/jest": "npm:^24.1.1"

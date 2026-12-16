@@ -4926,7 +4926,6 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./tools/nx-secrets-generators/",\
         "packageDependencies": [\
           ["@ha/configuration-1password", "workspace:packages/configuration-1password"],\
-          ["@ha/kubectl", "workspace:packages/kubectl"],\
           ["@ha/secret-utils", "workspace:packages/secret-utils"],\
           ["@ha/secrets", "workspace:tools/nx-secrets-generators"],\
           ["@nx/devkit", "virtual:67c2aad2b1bd47fe7a2a41d331ce53a09742994e6e4cf897b697836ad2af8b3577c1b4c3128f4d1437800d10106137809a85386ab3553d979a125a47045c5628#npm:24.1.1"],\
