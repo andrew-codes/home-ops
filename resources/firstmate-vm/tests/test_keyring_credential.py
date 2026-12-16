@@ -38,6 +38,12 @@ RUN curl -fsSLo /usr/local/bin/kubectl {KUBECTL} && curl -fsSLo /tmp/kubectl.sha
 # A locked keyring must not wait for a prompt; the helper bounds every call at 10 s, so
 # answering well inside that means it never reached secret-tool's unlock.
 FAST_SECONDS = 5.0
+# The route that unlocked the VM's Default keyring on Dec 16, 2026 (README, After a restart). Nobody
+# has tested the unlock over RDP, so the message must not send a locked-out reader there.
+UNLOCK_STEPS = (
+    "At the Proxmox console, with no RDP session open, log out and sign in with the account password. "
+    "If Default Keyring is still locked, unlock it in Passwords and Keys (README, section After a restart)."
+)
 
 
 def readme_kubeconfig():
@@ -111,7 +117,7 @@ class KeyringCredentialTests(unittest.TestCase):
         self.assertLess(seconds, FAST_SECONDS, self.raw)
         self.assertEqual(stdout, "", self.raw)
         self.assertIn("locked", stderr, self.raw)
-        self.assertIn("Default keyring in Passwords and Keys over RDP", stderr, self.raw)
+        self.assertIn(UNLOCK_STEPS, stderr, self.raw)
 
     def test_a_missing_item_fails_and_points_to_the_walk_through(self):
         status, seconds, stdout, stderr = self.run_scenario("missing")
@@ -131,7 +137,7 @@ class KeyringCredentialTests(unittest.TestCase):
         status, seconds, stdout, stderr = self.run_scenario("locked", "kubectl")
         self.assertNotEqual(status, 0, self.raw)
         self.assertLess(seconds, FAST_SECONDS, self.raw)
-        self.assertIn("Default keyring in Passwords and Keys over RDP", stderr, self.raw)
+        self.assertIn(UNLOCK_STEPS, stderr, self.raw)
 
 
 if __name__ == "__main__":
