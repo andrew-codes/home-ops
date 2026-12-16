@@ -1,23 +1,16 @@
 import * as terraform from "@ha/terraform"
-import fs from "fs/promises"
-import os from "os"
-import path from "path"
 import { VM_ADDRESS } from "../plan-check"
 import vmApply from "../vm-apply"
 import vmPlan from "../vm-plan"
 
-jest.mock("@ha/terraform", () => ({ plan: jest.fn(), applyPlan: jest.fn() }))
+jest.mock("@ha/terraform", () => ({
+  statePull: jest.fn(),
+  plan: jest.fn(),
+  applyPlan: jest.fn(),
+}))
 jest.mock("@ha/logger", () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }))
-// The state file is read from a directory of this test's own, never the clone's.
-jest.mock("../vm", () => ({
-  ...jest.requireActual("../vm"),
-  get provisionDir() {
-    return process.env.TEST_PROVISION_DIR
-  },
-}))
-
 const KEY =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMivw5ECHV4P1/8tysEjB1NJjVfPVXejSH9opyckEplJ proxmox"
 
@@ -38,7 +31,7 @@ const api = () => {
   return { get: async (name: string) => all[name] } as any
 }
 
-/** The parts of a `terraform.tfstate` that say which guest it tracks. */
+/** The parts of `terraform state pull` that say which guest the state tracks. */
 const stateOf = (type: string, name: string, id: string) =>
   JSON.stringify({
     version: 4,
@@ -53,11 +46,8 @@ const vmState = stateOf(
   "pve-next/qemu/120144",
 )
 
-const writeState = (content: string) =>
-  fs.writeFile(
-    path.join(process.env.TEST_PROVISION_DIR!, "terraform.tfstate"),
-    content,
-  )
+const holdsState = (json: string) =>
+  (terraform.statePull as jest.Mock).mockResolvedValue(json)
 
 const planOf = (
   actions: string[],
@@ -69,24 +59,14 @@ const planOf = (
   ],
 })
 
-beforeEach(async () => {
+beforeEach(() => {
   jest.clearAllMocks()
-  process.env.TEST_PROVISION_DIR = await fs.mkdtemp(
-    path.join(os.tmpdir(), "k8s-provision-"),
-  )
-})
-
-afterEach(async () => {
-  await fs.rm(process.env.TEST_PROVISION_DIR!, {
-    recursive: true,
-    force: true,
-  })
 })
 
 // Intent: HOO-3, key-list edits never block the NIC-only plan and apply.
 describe("vm-plan and vm-apply", () => {
   beforeEach(async () => {
-    await writeState(vmState)
+    holdsState(vmState)
     ;(terraform.plan as jest.Mock).mockResolvedValue(
       planOf(
         ["update"],
@@ -122,29 +102,24 @@ describe.each([
   ["vm-apply", vmApply],
 ])("%s without the state of the running VM", (_name, run) => {
   it.each([
-    ["no state file", undefined, "does not exist"],
-    ["an empty state file", "", "is empty"],
-    ["a cut-off state file", '{"version": 4, "resou', "is not valid JSON"],
-    [
-      "a state that tracks nothing",
-      '{"version":4,"resources":[]}',
-      "tracks nothing",
-    ],
+    // What `terraform state pull` prints with no state at all.
+    ["no state", "", "nothing"],
+    ["a state that tracks nothing", '{"version":4,"resources":[]}', "nothing"],
     [
       "the state of the old container",
       stateOf("proxmox_lxc", "k8s-main-node", "pve/lxc/30144"),
-      "tracks proxmox_lxc.k8s-main-node (pve/lxc/30144)",
+      "proxmox_lxc.k8s-main-node (pve/lxc/30144)",
     ],
     [
       "the state of another VM",
       stateOf("proxmox_vm_qemu", "k8s-main-node", "pve-next/qemu/100"),
-      "tracks proxmox_vm_qemu.k8s-main-node (pve-next/qemu/100)",
+      "proxmox_vm_qemu.k8s-main-node (pve-next/qemu/100)",
     ],
-  ])("stops before Terraform on %s", async (_case, content, problem) => {
-    if (content !== undefined) await writeState(content)
+  ])("stops before planning on %s", async (_case, state, holds) => {
+    holdsState(state)
 
     await expect(run(api())).rejects.toThrow(
-      `src/provision/terraform.tfstate ${problem}, so it is not the state of the running VM pve-next/qemu/120144.`,
+      `The Terraform state does not hold the running VM pve-next/qemu/120144: it holds ${holds}.`,
     )
     expect(terraform.plan).not.toHaveBeenCalled()
     expect(terraform.applyPlan).not.toHaveBeenCalled()
@@ -154,7 +129,7 @@ describe.each([
 // Intent: HOO-215, the VM as it runs today has nothing to change.
 describe("vm-apply with a state written before automatic_reboot was turned off", () => {
   it("applies nothing when only that provider setting differs", async () => {
-    await writeState(vmState)
+    holdsState(vmState)
     ;(terraform.plan as jest.Mock).mockResolvedValue(
       planOf(
         ["update"],

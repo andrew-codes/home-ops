@@ -39,8 +39,11 @@ This is how the running VM was created. The VM (guest ID `120144`) runs on `pve-
 
 There is no remote backend, and nothing backs the state up or restores it. The VM's state is the git-ignored
 `src/provision/terraform.tfstate` of the clone that ran `provision`, and no other clone has it. To run `vm-plan` or
-`vm-apply` from another clone, copy that file there first. Both stop before Terraform runs unless the file tracks
-`pve-next/qemu/120144`, and say what it holds instead.
+`vm-apply` from another clone, copy that file there first. Both read the state with `terraform state pull` and stop
+before planning unless it holds `pve-next/qemu/120144`, saying what it holds instead.
+
+Do not import the VM to rebuild a lost state: an import plans a replacement, because the state then lacks `clone_id`.
+`prevent_destroy` makes that plan fail.
 
 `nx run resource-k8s:clean/provision` deletes the state. Run it only to drop a state that no longer describes a guest you
 want to keep.
@@ -129,12 +132,13 @@ The VM's minimum memory (`balloon`) is 16 GiB: when the host runs short, Proxmox
 `provision.tf` states it, because the provider otherwise sends 0, which turns ballooning off.
 
 An apply that changes the VM in place never restarts or shuts it down: `provision.tf` sets `automatic_reboot = false`
-(the provider defaults it to on) and `vm_state = "running"`. This does not cover replacing the VM: a changed `k8s/ip` or
-`proxmox/vm-template-id` still makes `provision` destroy and create it.
+(the provider defaults it to on) and `vm_state = "running"`. Nor does an apply replace it: `prevent_destroy` makes a
+plan that would destroy the VM fail, such as after a changed `k8s/ip` or `proxmox/vm-template-id`. To rebuild the VM,
+remove that line by hand.
 
 An apply of a change that needs a restart fails instead:
 
-- A cloud-init value (nameserver, address, user, user-data file) is refused before anything is sent, so nothing is
+- A cloud-init value (nameserver, gateway, user, user-data file) is refused before anything is sent, so nothing is
   pending and a restart would change nothing. Make the change on pve-next with `qm set` (for example
   `qm set 120144 --nameserver "<servers>"`); it takes effect at the VM's next start.
 - Another setting may already be on Proxmox, pending until the VM is next stopped and started. `qm pending 120144` shows

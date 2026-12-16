@@ -1,47 +1,24 @@
-import fs from "fs/promises"
-import path from "path"
+import * as terraform from "@ha/terraform"
 import { VM_ADDRESS } from "./plan-check"
 
-// Where the VM's state file is, for every script that reads it.
-const STATE_FILE = "terraform.tfstate"
-const STATE_LABEL = `src/provision/${STATE_FILE}`
-const statePath = (provisionDir: string): string =>
-  path.join(provisionDir, STATE_FILE)
-
 /**
- * There is no remote backend: each clone has its own state file, or none. With a
- * missing or old one Terraform plans to create the VM that is already running, so
- * `vm-plan` and `vm-apply` stop here and say which file is wrong.
+ * Terraform plans to create the VM that is already running when its state is missing or
+ * old, so `vm-plan` and `vm-apply` stop here and say what the state holds. It is read
+ * through Terraform, so it is whatever backend the project is configured with.
  */
 const assertVmState = async (
   provisionDir: string,
+  dataDir: string,
   guestId: string,
 ): Promise<void> => {
-  const stop = (problem: string): never => {
-    throw new Error(
-      `${STATE_LABEL} ${problem}, so it is not the state of the running VM ${guestId}. Run this from the clone that holds that state, or copy its ${STATE_FILE} here. Do not run provision or clean/provision to get past this. Nothing was changed.`,
-    )
-  }
-
-  const raw = await fs
-    .readFile(statePath(provisionDir), "utf8")
-    .catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return stop("does not exist")
-      throw error
-    })
-  if (!raw.trim()) stop("is empty")
-
-  let state: {
+  const raw = await terraform.statePull(provisionDir, dataDir)
+  // Terraform prints nothing, and exits 0, when there is no state at all.
+  const state = (raw.trim() ? JSON.parse(raw) : {}) as {
     resources?: Array<{
       type: string
       name: string
       instances?: Array<{ attributes?: { id?: string } }>
     }>
-  }
-  try {
-    state = JSON.parse(raw)
-  } catch {
-    return stop("is not valid JSON")
   }
 
   const tracked = (state.resources ?? []).flatMap((resource) =>
@@ -51,14 +28,16 @@ const assertVmState = async (
     })),
   )
   if (
-    !tracked.some(({ address, id }) => address === VM_ADDRESS && id === guestId)
+    tracked.some(({ address, id }) => address === VM_ADDRESS && id === guestId)
   ) {
-    stop(
-      tracked.length === 0
-        ? "tracks nothing"
-        : `tracks ${tracked.map(({ address, id }) => `${address} (${id})`).join(", ")}`,
-    )
+    return
   }
+  const holds =
+    tracked.map(({ address, id }) => `${address} (${id})`).join(", ") ||
+    "nothing"
+  throw new Error(
+    `The Terraform state does not hold the running VM ${guestId}: it holds ${holds}. Run this from the clone that ran provision, or copy its src/provision/terraform.tfstate here. Do not run provision or clean/provision to get past this. Nothing was changed.`,
+  )
 }
 
-export { assertVmState, STATE_LABEL, statePath }
+export { assertVmState }

@@ -11,7 +11,7 @@ import { provisionDir, vmGuestId, vmSettings } from "./vm"
  * Adds the storage NIC to the running k8s-main VM and nothing else. It plans, refuses any
  * plan that is more than the NIC (see plan-check.ts), and applies that exact saved plan.
  * It never runs the pve-prepare, provision or deploy playbooks, so kubeadm is not reset.
- * Needs no cable. It stops before Terraform unless the local state holds the VM
+ * Needs no cable. It stops before planning unless the Terraform state holds the VM
  * (state.ts). Not from an agent session: it changes the live VM.
  */
 const run = async (
@@ -20,8 +20,8 @@ const run = async (
   const { terraformVars } = await vmSettings(configurationApi, {
     installKeys: false,
   })
-  await assertVmState(provisionDir, vmGuestId(terraformVars))
   const dataDir = path.join(__dirname, "..", ".terraform")
+  await assertVmState(provisionDir, dataDir, vmGuestId(terraformVars))
   const plan = await terraform.plan(terraformVars, provisionDir, dataDir)
   const verdict = checkPlan(plan)
   verdict.summary.forEach((line) => logger.info(line))

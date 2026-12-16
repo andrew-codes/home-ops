@@ -99,6 +99,19 @@ const applyPlan = async (
   await run(`terraform apply "terraform.plan"`, vars, cwd, dataDir)
 }
 
+/**
+ * The state as the configured backend holds it, as JSON. Empty when there is no state.
+ * Nothing is changed.
+ */
+const statePull = async (
+  cwd?: string | undefined,
+  dataDir?: string | undefined,
+): Promise<string> => {
+  // Separate runs: what `init` prints must not end up in the JSON.
+  await run(`terraform init --upgrade`, undefined, cwd, dataDir)
+  return run(`terraform state pull`, undefined, cwd, dataDir)
+}
+
 type TerraformPlan = {
   resource_changes?: Array<{
     address: string
@@ -110,5 +123,5 @@ type TerraformPlan = {
   }>
 }
 
-export { apply, applyPlan, plan }
+export { apply, applyPlan, plan, statePull }
 export type { TerraformPlan }

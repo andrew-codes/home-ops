@@ -9,8 +9,8 @@ import { provisionDir, vmGuestId, vmSettings } from "./vm"
 
 /**
  * Shows what Terraform would change on the k8s-main VM and checks that it is the storage
- * NIC and nothing else. Changes nothing: it plans and prints. It stops before Terraform
- * unless the local state holds the VM (state.ts). Unlike `provision`, it does not run the pve-prepare or deploy
+ * NIC and nothing else. Changes nothing: it plans and prints. It stops before planning
+ * unless the Terraform state holds the VM (state.ts). Unlike `provision`, it does not run the pve-prepare or deploy
  * playbooks, which reset kubeadm. Apply with `vm-apply`.
  */
 const run = async (
@@ -19,12 +19,9 @@ const run = async (
   const { terraformVars } = await vmSettings(configurationApi, {
     installKeys: false,
   })
-  await assertVmState(provisionDir, vmGuestId(terraformVars))
-  const plan = await terraform.plan(
-    terraformVars,
-    provisionDir,
-    path.join(__dirname, "..", ".terraform"),
-  )
+  const dataDir = path.join(__dirname, "..", ".terraform")
+  await assertVmState(provisionDir, dataDir, vmGuestId(terraformVars))
+  const plan = await terraform.plan(terraformVars, provisionDir, dataDir)
   const verdict = checkPlan(plan)
   verdict.summary.forEach((line) => logger.info(line))
   verdict.problems.forEach((line) => logger.error(`FAIL - ${line}`))

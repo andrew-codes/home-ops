@@ -137,9 +137,9 @@ resource "proxmox_vm_qemu" "k8s-main-node" {
   # change on a running VM stays pending there.
   automatic_reboot = false
 
-  # Stated, never left unset or ignored: the provider then asks for the power state it last
-  # read, so a plan made while the VM was stopped would shut a running VM down, which
-  # automatic_reboot does not prevent.
+  # Never ignore it: the provider would then ask for the power state it last read, so a plan
+  # made while the VM was stopped would shut a running VM down, which automatic_reboot does
+  # not prevent. Never leave it unset either: the live state then plans as a change.
   vm_state = "running"
 
   network {
@@ -200,6 +200,9 @@ resource "proxmox_vm_qemu" "k8s-main-node" {
   # must not show up as an in-place change of the live VM: vm-plan and vm-apply refuse
   # every change except the storage NIC.
   lifecycle {
-    ignore_changes = [sshkeys]
+    # This VM is the whole cluster. Importing it, or a changed ID or template, plans a
+    # replacement; that plan now fails instead of destroying the VM.
+    prevent_destroy = true
+    ignore_changes  = [sshkeys]
   }
 }
