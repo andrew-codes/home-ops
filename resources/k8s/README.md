@@ -32,6 +32,16 @@ the deploy paths.
 
 The VM accepts every public key in `proxmox/ssh-key/public` and `dev/ssh-key/public` (one key per line, checked before any write, see [`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md)); each lands as one quoted line in the cloud-init user-data. Cloud-init seeds the keys when the VM is created and does not backfill a running k8s-main: a key added later reaches it only by adding the line to `~/.ssh/authorized_keys` there. Do not run `nx run resource-k8s:provision` or `nx run resource-k8s:deploy` to add a key: both reset kubeadm. Terraform ignores changes to `sshkeys`, so editing the 1Password fields never shows up as a change that `vm-plan` or `vm-apply` (the NIC-only workflow) would refuse.
 
+## Terraform state
+
+There is no remote backend, and nothing backs the state up or restores it. The VM's state is the git-ignored
+`src/provision/terraform.tfstate` of the clone that ran `provision`, and no other clone has it. To run `vm-plan` or
+`vm-apply` from another clone, copy that file there first. Both stop before Terraform runs unless the file tracks
+`pve-next/qemu/120144`, and say what it holds instead.
+
+`nx run resource-k8s:clean/provision` deletes the state. Run it only to drop a state that no longer describes a guest you
+want to keep.
+
 This is how the running VM was created. The VM (guest ID `120144`) runs on `pve-next` after the cut-over described
 [below](#migrating-from-the-lxc-container-ct-20144---done), and the old container is gone.
 
@@ -88,15 +98,17 @@ The node reaches the NAS for iSCSI over its own network: VLAN 20, `192.168.20.0/
 
 **Never use `provision` for this.** `provision` runs the deploy playbook, which resets kubeadm. `vm-plan` and `vm-apply` run Terraform only:
 
-- `vm-plan` plans, prints the change and checks it ([`scripts/plan-check.ts`](scripts/plan-check.ts)). It passes only when the plan adds the one NIC (id 1, `vmbr1`, the fixed MAC) to the VM in place. It fails on a destroy or replace of the VM, any other attribute that changes, a changed first NIC, or any other resource, and prints each. It changes nothing.
+- `vm-plan` plans, prints the change and checks it ([`scripts/plan-check.ts`](scripts/plan-check.ts)). It passes when the plan adds the one NIC (id 1, `vmbr1`, the fixed MAC) to the VM in place, and prints `Nothing to change` once the VM has it. It fails on a destroy or replace of the VM, any other attribute that changes, a changed first NIC, or any other resource, and prints each. It changes nothing.
 - `vm-apply` plans again, runs the same check and applies that exact saved plan. It does not run the pve-prepare, provision or deploy playbooks.
-- The Terraform state of the VM has to be on the machine that runs them. A state that still tracks the old LXC container shows up as a destroy and is refused.
+- The [Terraform state](#terraform-state) of the VM has to be in the clone that runs them.
 
 **The address.** [`tasks/storage-network.yml`](src/deployment/tasks/storage-network.yml) writes `/etc/netplan/60-storage.yaml`: the NIC is matched by its MAC (`storage_nic_mac`, which `provision.tf` reads for `local.storage_mac`), so the kernel's name for it does not matter. It carries `192.168.20.2/29` only: no gateway, no DNS, no routes, `optional: true` so boot does not wait for it. The file is checked with `netplan generate`, put back when that fails, and applied with `networkctl reload`, which configures the new link without restarting the first NIC (`netplan apply` would). A fresh deploy gets the same tasks from `prepare.yml`. MTU stays 1500: UniFi, `vmbr1` and the NAS port change together or not at all.
 
 **Verify.** `storage-network/verify` ([`playbooks/verify-storage-network.yml`](src/deployment/playbooks/verify-storage-network.yml)) prints PASS or FAIL for the NIC by MAC, the netplan file, exactly `192.168.20.2/29` on it, no default route and no route but its own subnet through it, and the default route still on the first NIC. With the cable confirmed it also pings the NAS and checks TCP 3260 from the storage address.
 
-Unconfirmed: that the telmate provider adds a NIC to a running VM in place (hot-plug) and shows no other diff, so that `vm-plan` passes; if it asks for a reboot or shows other changes, `vm-plan` refuses and says what. That the cloud image renders netplan with `systemd-networkd`, which `networkctl reload` assumes. None of this has run against the real VM.
+On a disposable Proxmox VE 9 host, the telmate provider added the NIC to a running VM in place, with no restart and no
+other change. Unconfirmed: the same on pve-next, where `vm-plan` refuses and says what differs if it shows anything
+else, and that the cloud image renders netplan with `systemd-networkd`, which `networkctl reload` assumes.
 
 **Rollback.** Remove the `network` block with `id = 1` from `provision.tf` and run `vm-plan`: it will refuse (a removed NIC), so remove the NIC on pve-next with `qm set 120144 --delete net1` and delete `/etc/netplan/60-storage.yaml` on the node, then `networkctl reload`.
 
@@ -113,7 +125,12 @@ Lowering the memory of a running VM needs a stop and a start, because memory hot
 
 To roll back, stop the VM, run `qm set 120144 --memory 65536`, start it, and set `memory` in `provision.tf` back to `65536`.
 
-Do not run `nx run resource-k8s:provision` while `provision.tf` and the live VM disagree on memory. The Telmate provider reboots a VM on its own when it changes a setting that needs one (`automatic_reboot` defaults to on).
+The VM's minimum memory (`balloon`) is 16 GiB: when the host runs short, Proxmox can take the guest down to that.
+`provision.tf` states it, because the provider otherwise sends 0, which turns ballooning off.
+
+No apply restarts the VM: `provision.tf` sets `automatic_reboot = false`, which the provider would otherwise default to
+on. An apply of a change that needs a restart fails instead, and Proxmox keeps the change pending until the VM is next
+stopped and started. `qm pending 120144` shows it, and `qm set 120144 --revert <setting>` drops it.
 
 ## Migrating from the LXC container (CT 20144) - done
 

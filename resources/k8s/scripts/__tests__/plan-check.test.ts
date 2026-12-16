@@ -46,6 +46,49 @@ describe("checkPlan", () => {
     ])
   })
 
+  // Intent: HOO-215, no apply reboots the VM, and an older state still plans clean.
+  describe("automatic_reboot", () => {
+    const olderState = { ...base, automatic_reboot: true }
+    const turnedOff = { ...base, automatic_reboot: false }
+
+    it("is nothing to change when a plan only turns it off", () => {
+      const verdict = checkPlan(vm(["update"], olderState, turnedOff))
+
+      expect(verdict).toEqual({
+        ok: true,
+        changesVm: false,
+        summary: ["Nothing to change: the VM already has the storage NIC."],
+        problems: [],
+      })
+    })
+
+    it("may be turned off by the plan that adds the storage NIC", () => {
+      const verdict = checkPlan(
+        vm(["update"], olderState, {
+          ...turnedOff,
+          network: [management, storage],
+        }),
+      )
+
+      expect(verdict.ok).toBe(true)
+      expect(verdict.changesVm).toBe(true)
+    })
+
+    it("is refused when a plan turns it on", () => {
+      const verdict = checkPlan(
+        vm(["update"], turnedOff, {
+          ...olderState,
+          network: [management, storage],
+        }),
+      )
+
+      expect(verdict.ok).toBe(false)
+      expect(verdict.problems.join("\n")).toContain(
+        "would also change: automatic_reboot",
+      )
+    })
+  })
+
   it.each([["delete"], ["delete", "create"], ["create", "delete"]])(
     "refuses a plan that would %s the VM",
     (...actions) => {

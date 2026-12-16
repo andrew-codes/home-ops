@@ -69,4 +69,13 @@ const vmSettings = async (
   }
 }
 
-export { provisionDir, vmSettings }
+/** The ID Terraform's state holds for the VM. */
+const vmGuestId = ({
+  targetNode,
+  vmId,
+}: {
+  targetNode: string
+  vmId: string
+}): string => `${targetNode}/qemu/${vmId}`
+
+export { provisionDir, vmGuestId, vmSettings }

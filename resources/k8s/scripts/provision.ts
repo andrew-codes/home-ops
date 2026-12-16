@@ -7,6 +7,7 @@ import fs from "fs/promises"
 import path from "path"
 import deploy from "./deploy"
 import { nodeHostname } from "./node"
+import { STATE_LABEL, statePath } from "./state"
 import { provisionDir, vmSettings } from "./vm"
 
 /**
@@ -17,11 +18,11 @@ import { provisionDir, vmSettings } from "./vm"
  */
 const assertNoLxcState = async (): Promise<void> => {
   const state = await fs
-    .readFile(path.join(provisionDir, "terraform.tfstate"), "utf8")
+    .readFile(statePath(provisionDir), "utf8")
     .catch(() => "")
   if (state.includes('"proxmox_lxc"')) {
     throw new Error(
-      "src/provision/terraform.tfstate still tracks an LXC container. Run `nx run resource-k8s:clean/provision` first so Terraform does not destroy it.",
+      `${STATE_LABEL} still tracks an LXC container. Run \`nx run resource-k8s:clean/provision\` first so Terraform does not destroy it.`,
     )
   }
 }

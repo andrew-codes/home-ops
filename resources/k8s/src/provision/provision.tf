@@ -126,10 +126,15 @@ resource "proxmox_vm_qemu" "k8s-main-node" {
     cores   = 16
   }
   memory = 24576
+  # The minimum memory the live VM has. Without it the provider sends 0, which turns
+  # ballooning off, and Proxmox cannot do that to a running VM.
+  balloon = 16384
 
   scsihw = "virtio-scsi-pci"
 
-  bootdisk = "scsi0"
+  # A change that needs a restart fails the apply instead: this VM is the whole cluster.
+  # The change stays pending on Proxmox until the VM is stopped and started by hand.
+  automatic_reboot = false
 
   network {
     id     = 0
@@ -187,8 +192,10 @@ resource "proxmox_vm_qemu" "k8s-main-node" {
 
   # Cloud-Init seeds the key list when the VM is created. Editing the list in 1Password
   # must not show up as an in-place change of the live VM: vm-plan and vm-apply refuse
-  # every change except the storage NIC.
+  # every change except the storage NIC. vm_state is not set here, but the provider writes the
+  # live power state into it on every read, which otherwise plans as a change and makes the
+  # connection attributes unknown with it.
   lifecycle {
-    ignore_changes = [sshkeys]
+    ignore_changes = [sshkeys, vm_state]
   }
 }

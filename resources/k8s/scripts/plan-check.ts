@@ -33,7 +33,13 @@ type Nic = {
   macaddr?: unknown
 }
 
-type Verdict = { ok: boolean; summary: string[]; problems: string[] }
+type Verdict = {
+  ok: boolean
+  /** False when there is nothing for `vm-apply` to send to Proxmox. */
+  changesVm: boolean
+  summary: string[]
+  problems: string[]
+}
 
 const nics = (value: unknown): Nic[] => (Array.isArray(value) ? value : [])
 
@@ -51,18 +57,21 @@ const same = (a: unknown, b: unknown): boolean =>
 const checkPlan = (plan: TerraformPlan): Verdict => {
   const problems: string[] = []
   const summary: string[] = []
+  let changesVm = false
   const changes = plan.resource_changes ?? []
 
   for (const { address, change } of changes) {
     const actions = change.actions.join("+")
     if (actions === "no-op" || actions === "read") continue
-    summary.push(`${address}: ${actions}`)
-
     if (address !== VM_ADDRESS) {
+      summary.push(`${address}: ${actions}`)
+      changesVm = true
       problems.push(`${address} would change (${actions}); only the VM may.`)
       continue
     }
     if (actions !== "update") {
+      summary.push(`${address}: ${actions}`)
+      changesVm = true
       problems.push(
         `${address} would be ${actions}. That takes the VM and the cluster with it. Refusing.`,
       )
@@ -72,7 +81,17 @@ const checkPlan = (plan: TerraformPlan): Verdict => {
     const before = change.before ?? {}
     const after = change.after ?? {}
     const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])]
-    const changed = keys.filter((key) => !same(before[key], after[key]))
+    // automatic_reboot is the provider's own setting and is never sent to Proxmox. A state
+    // written before it was turned off still says true, so turning it off is no change to
+    // the VM. Turning it on is refused like any other attribute.
+    const changed = keys.filter(
+      (key) =>
+        !same(before[key], after[key]) &&
+        !(key === "automatic_reboot" && after[key] === false),
+    )
+    if (changed.length === 0) continue
+    summary.push(`${address}: ${actions}`)
+    changesVm = true
     const others = changed.filter((key) => key !== "network")
     if (others.length > 0) {
       problems.push(
@@ -124,7 +143,7 @@ const checkPlan = (plan: TerraformPlan): Verdict => {
   if (summary.length === 0) {
     summary.push("Nothing to change: the VM already has the storage NIC.")
   }
-  return { ok: problems.length === 0, summary, problems }
+  return { ok: problems.length === 0, changesVm, summary, problems }
 }
 
 export { checkPlan, STORAGE_NIC, VM_ADDRESS }
