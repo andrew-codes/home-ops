@@ -1,0 +1,36 @@
+---
+# Tailscale on windows-dev (files/tailscale.ps1), joined as `windows-dev` in unattended
+# mode. Imported by deploy.yml and by tailscale.yml. Nothing else is switched on: no
+# Tailscale SSH, no advertised routes, no exit node.
+#
+# The auth key arrives in tailscale_auth_key from a private file (scripts/deploy.ts)
+# and is only needed while the node is not signed in to a tailnet.
+- name: Install Tailscale and join the tailnet
+  ansible.windows.win_powershell:
+    script: |
+      param($AuthKey, $Hostname)
+      $ErrorActionPreference = 'Stop'
+      $ProgressPreference = 'SilentlyContinue'
+      [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+      {{ lookup('ansible.builtin.file', '../files/tailscale.ps1') }}
+      try {
+        $done = Connect-Tailnet -AuthKey $AuthKey -Hostname $Hostname
+        $Ansible.Changed = $done.Changed
+        $Ansible.Result = @{ ok = $true; message = $done.Message }
+      } catch {
+        $Ansible.Result = @{ ok = $false; message = $_.Exception.Message }
+      }
+    parameters:
+      AuthKey: "{{ tailscale_auth_key | default('') }}"
+      Hostname: windows-dev
+  # no_log hides a failure too, so the script hands its error to the next task.
+  register: tailscale_connect
+  failed_when: false
+  no_log: true
+
+# The script keeps the key out of its messages.
+- name: Report the tailnet connection
+  ansible.builtin.assert:
+    that: (tailscale_connect.result | default({})).ok | default(false)
+    fail_msg: "{{ (tailscale_connect.result | default({})).message | default(tailscale_connect.msg | default('The Tailscale step did not run.')) }}"
+    success_msg: "{{ (tailscale_connect.result | default({})).message | default('') }}"

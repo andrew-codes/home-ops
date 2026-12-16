@@ -14,12 +14,12 @@ the running VM was built with 48 GiB and keeps it until it is stopped, resized a
 It follows `resources/k8s`: Ansible prepares the host, Terraform (Telmate `proxmox`
 provider, same pinned version, local state) defines the VM, Ansible sets up the guest.
 
-| Step | Tool      | File                                                     | What it does                                                                                                                                                                                                                                                                                                               |
-| ---- | --------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml)       | Checks KVM on the host offers nested virtualization, checks the card is bound to `vfio-pci` in an IOMMU group of its own, creates the two PCI resource mappings, finds the two ISOs on `nas-iso`, builds the autounattend ISO, writes the volume ids for Terraform.                                                        |
-| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)             | Defines the VM: q35, OVMF with an EFI disk and TPM 2.0 state, VirtIO SCSI disk (discard, SSD emulation, I/O thread), virtio NIC, the three ISOs, the two GPU functions. The VM starts and Windows installs unattended.                                                                                                     |
-| 2b   | Ansible   | [`press-boot-key.yml`](src/provision/press-boot-key.yml) | Right after the VM starts, presses a key on its console (`qm sendkey`) to answer the Windows ISO's "Press any key to boot from CD or DVD" prompt, so the install starts with nobody there.                                                                                                                                 |
-| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, the NVIDIA driver and app, Remote Desktop on and UAC off, WSL, a check that Windows sees the card and WSL answers, Git for Windows, and the [devtools](#devtools) workbench installed and configured, [Hyper-V](#hyper-v-and-nested-virtualization) enabled and checked, and [Infinitary](#infinitary) installed with its daily updater and autologon. |
+| Step | Tool      | File                                                     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ---- | --------- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml)       | Checks KVM on the host offers nested virtualization, checks the card is bound to `vfio-pci` in an IOMMU group of its own, creates the two PCI resource mappings, finds the two ISOs on `nas-iso`, builds the autounattend ISO, writes the volume ids for Terraform.                                                                                                                                                                                   |
+| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)             | Defines the VM: q35, OVMF with an EFI disk and TPM 2.0 state, VirtIO SCSI disk (discard, SSD emulation, I/O thread), virtio NIC, the three ISOs, the two GPU functions. The VM starts and Windows installs unattended.                                                                                                                                                                                                                                |
+| 2b   | Ansible   | [`press-boot-key.yml`](src/provision/press-boot-key.yml) | Right after the VM starts, presses a key on its console (`qm sendkey`) to answer the Windows ISO's "Press any key to boot from CD or DVD" prompt, so the install starts with nobody there.                                                                                                                                                                                                                                                            |
+| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, the NVIDIA driver and app, Remote Desktop on and UAC off, WSL, a check that Windows sees the card and WSL answers, [Tailscale](#tailscale) joined as `windows-dev`, Git for Windows, and the [devtools](#devtools) workbench installed and configured, [Hyper-V](#hyper-v-and-nested-virtualization) enabled and checked, and [Infinitary](#infinitary) installed with its daily updater and autologon. |
 
 The split follows what each tool can do:
 
@@ -297,18 +297,59 @@ ssh <username>@<ip> 'Get-ScheduledTaskInfo "home-ops Infinitary update"'
 4. From the first mate, not the window on windows-dev, open the **Finish setting up windows-dev**
    card: press **Add a subscription** and sign in, then **Sign in to GitHub on windows-dev**.
 
+## Tailscale
+
+`deploy` (or `OP_VAULT=home-ops nx run windows-dev:deploy-tailscale`, which runs only this step) puts
+windows-dev on the tailnet as `windows-dev`
+([`tasks/tailscale.yml`](src/deployment/tasks/tailscale.yml), [`tailscale.ps1`](src/deployment/files/tailscale.ps1)):
+
+- **Install.** The newest stable MSI from `pkgs.tailscale.com`, run only when its Authenticode
+  signature is valid and Tailscale's. A guest that has Tailscale is left on its version.
+- **Unattended.** It stays connected with nobody signed in.
+- **No subnet routes.** Windows accepts them by default, and the tailnet's subnet router advertises the
+  home network itself, so `--accept-routes=false` keeps windows-dev's LAN traffic on the LAN. No
+  Tailscale SSH, advertised routes or exit node.
+- **Only Remote Desktop and SSH.** Two Windows Firewall block rules, `windows-dev-tailnet-tcp` and
+  `-udp`, cover every port from tailnet addresses except TCP 22 and TCP and UDP 3389, and are in place
+  before the join. They override Tailscale's own rule, which allows every listening port. Ping still
+  answers. Home network addresses are not matched, so a device that reaches windows-dev through the
+  subnet router is not limited.
+- **Rerun.** A guest that is signed in to the tailnet is not joined again and needs no key; the three
+  settings above and the hostname are applied again, and a stopped one is brought up. The step fails
+  unless the node ends up `Running` with the tailnet name `windows-dev` (`windows-dev-1` means an old
+  `windows-dev` is still listed in the admin console).
+
+**The auth key** is the field `tailscale-auth-key` of the `windows-dev` item
+(`op://home-ops/windows-dev/tailscale-auth-key`). Create it in the Tailscale admin console, Settings,
+Keys, Generate auth key: **not reusable**, **not ephemeral** (an ephemeral node is removed when it goes
+offline), **pre-approved** if device approval is on, expiry 1 day. It only matters for the first join;
+delete the field afterwards. It reaches the guest through `runPlaybook`'s private variables file and a
+temporary key file that is removed, never a command line.
+
+**Node key expiry.** A node joined with an untagged key belongs to you, and its node key expires (180
+days unless the tailnet says otherwise), which would drop it off the tailnet. After the first join, open
+the admin console, Machines, `windows-dev`, and choose **Disable key expiry**. The deploy prints the
+expiry date while there is one. A tagged key avoids this, but the tag has to exist in the tailnet policy
+and the policy then decides what the tag may reach.
+
+**Who can reach it.** The tailnet policy is edited by hand in the Tailscale admin console and is not in
+this repository. It is what limits which devices reach the two open ports.
+The subnet router already advertises the home network, so a device that accepts its routes and that the
+policy lets through could reach windows-dev's LAN address before this step.
+
 ## Secrets
 
 Read through [`packages/configuration-1password`](../../packages/configuration-1password)
 from the vault `home-ops`, like every other app. Create the item **`windows-dev`**:
 
-| Field         | Value                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `username`    | The local administrator the install creates.                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `password`    | Its password. Goes into the autounattend ISO, and `deploy` keeps it on the guest as the autologon secret (see [Infinitary](#infinitary)).                                                                                                                                                                                                                                                                                                           |
-| `ip`          | The VM's address (a DHCP reservation for its MAC). Used by `deploy`.                                                                                                                                                                                                                                                                                                                                                                                |
-| `public`      | The operator's SSH **public** keys, one per line. Never read the private field. Authorized in the guest, and the keys `deploy` offers (`IdentitiesOnly`, one identity per key through a private agent socket that signs via your own agent; your other agent keys and certificates are not offered; a key file your ssh configuration names for the guest may still be tried after the selected key, but never counts when `deploy` picks its key). |
-| `product-key` | Optional. Without it Windows installs unactivated.                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Field                | Value                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `username`           | The local administrator the install creates.                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `password`           | Its password. Goes into the autounattend ISO, and `deploy` keeps it on the guest as the autologon secret (see [Infinitary](#infinitary)).                                                                                                                                                                                                                                                                                                           |
+| `ip`                 | The VM's address (a DHCP reservation for its MAC). Used by `deploy`.                                                                                                                                                                                                                                                                                                                                                                                |
+| `public`             | The operator's SSH **public** keys, one per line. Never read the private field. Authorized in the guest, and the keys `deploy` offers (`IdentitiesOnly`, one identity per key through a private agent socket that signs via your own agent; your other agent keys and certificates are not offered; a key file your ssh configuration names for the guest may still be tried after the selected key, but never counts when `deploy` picks its key). |
+| `tailscale-auth-key` | A Tailscale auth key, see [Tailscale](#tailscale). Optional once the guest is on the tailnet.                                                                                                                                                                                                                                                                                                                                                       |
+| `product-key`        | Optional. Without it Windows installs unactivated.                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 Already there and reused: `pve-next/host` and `pve-next/password` (the Proxmox API login is
 `root@pam`, the same account `nx run pve:deploy` uses; the old host's `proxmox/*` entries are
@@ -357,6 +398,7 @@ Over SSH, idempotently, with at most one reboot:
   `NVIDIA App\CEF\NVIDIA App.exe` are also there. It stops the app's UI
   as it appears, never the installer, and fails if the installer is still running at the time limit.
   Skipped by the same test when installed. The app is left at its defaults and needs a manual first sign-in over RDP.
+- **Tailscale.** Installed and joined first of these, see [Tailscale](#tailscale).
 - **Remote Desktop and UAC.** See the warning below.
 - **Hyper-V.** Enables the Windows features of Hyper-V (see [Hyper-V and nested virtualization](#hyper-v-and-nested-virtualization)).
 - **WSL.** Docker Desktop (installed by [devtools](#devtools)) runs its engine in WSL2 and stops with
@@ -379,7 +421,7 @@ Over SSH, idempotently, with at most one reboot:
   `Get-VM` works, and says where to look if not.
 
 > **Deliberately weakened dev VM.** `deploy` turns Remote Desktop on (reachable from the LAN
-> through the built-in firewall rules, Network Level Authentication kept on, the deploy user in
+> through the built-in firewall rules, and from the tailnet (see [Tailscale](#tailscale)), Network Level Authentication kept on, the deploy user in
 > Remote Desktop Users) and turns UAC off (`EnableLUA=0`, no admin consent prompt). Do not copy
 > these tasks to any other host.
 
@@ -394,6 +436,7 @@ Over SSH, idempotently, with at most one reboot:
 | `enable-ssh`        | Repairs an installed VM that has no SSH server, see [No SSH](#if-it-goes-wrong). Runs on `pve-next` through the guest agent. `deploy` runs it by itself when SSH does not work.  |
 | `deploy`            | Step 3 above.                                                                                                                                                                    |
 | `deploy-infinitary` | Only the [Infinitary](#infinitary) steps of `deploy`, on a guest `deploy` has set up.                                                                                            |
+| `deploy-tailscale`  | Only the [Tailscale](#tailscale) step of `deploy`, on a guest whose SSH works. No reboot, so work on the guest carries on.                                                       |
 | `clean/provision`   | Removes the local Terraform state and working files.                                                                                                                             |
 
 `deploy` is excluded from `yarn deploy/all` (see the `--exclude` flag in the root
@@ -556,6 +599,9 @@ at the first apply:**
 - The NVIDIA, Remote Desktop and UAC tasks, and the devtools tasks, of `deploy`: they were checked with `ansible-playbook --syntax-check`, a
   parse of their PowerShell and the task order test, never against a Windows guest. In
   particular, that `winget` and devtools' setup run to the end over an SSH session.
+- The Tailscale step: its tasks and script run against stand-ins for `win_powershell`, the download, the
+  signature check, `msiexec`, the firewall cmdlets and `tailscale.exe`, never against Windows or a real tailnet. The signer name
+  was read from the published MSI.
 - The answer file and `firstlogon.ps1` against a real Windows 11 setup (the PowerShell was
   not parsed: there is no `pwsh` here), including the drive letter of the virtio ISO.
 - That the `local-lvm` storage exists on `pve-next` and `nas-iso` lists both ISOs with names

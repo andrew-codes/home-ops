@@ -7,7 +7,7 @@ import {
   parseSshPublicKeys,
   withSshPublicKeyIdentities,
 } from "@ha/ssh-public-keys"
-import { requireConfig } from "./config"
+import { readOptional, requireConfig } from "./config"
 import { ensureSshServer } from "./enable-ssh"
 import { canLogin, waitForPort } from "./ssh-probe"
 
@@ -24,8 +24,11 @@ import { canLogin, waitForPort } from "./ssh-probe"
  * idempotent enable-ssh step runs through the Proxmox guest agent first, then
  * deploy waits a bounded time for port 22. A working guest is not touched.
  *
- * With `only: "infinitary"` (the `deploy-infinitary` target) only the
- * Infinitary steps run.
+ * With `only: "infinitary"` or `only: "tailscale"` (the `deploy-infinitary` and
+ * `deploy-tailscale` targets) only those steps run.
+ *
+ * The Tailscale auth key, when 1Password has one, goes the same private way as the
+ * password; a guest already on the tailnet needs none.
  */
 const sshWaitMs = 120_000
 
@@ -34,8 +37,9 @@ const run = async (
   _context?: unknown,
   options?: Record<string, unknown>,
 ): Promise<void> => {
+  const only = options?.only
   const playbook =
-    options?.only === "infinitary" ? "infinitary.yml" : "deploy.yml"
+    only === "infinitary" || only === "tailscale" ? `${only}.yml` : "deploy.yml"
   const ip = await requireConfig(configurationApi, "windows-dev/ip")
   const username = await requireConfig(configurationApi, "windows-dev/username")
   const sshPublicKeys = parseSshPublicKeys(
@@ -43,6 +47,10 @@ const run = async (
     await requireConfig(configurationApi, "windows-dev/public"),
   )
   const password = await requireConfig(configurationApi, "windows-dev/password")
+  const tailscaleAuthKey =
+    only === "infinitary"
+      ? ""
+      : await readOptional(configurationApi, "windows-dev/tailscale-auth-key")
 
   await withSshPublicKeyIdentities(
     sshPublicKeys,
@@ -78,7 +86,10 @@ const run = async (
           windows_timezone: "Eastern Standard Time",
         },
         undefined,
-        { windows_password: password },
+        {
+          windows_password: password,
+          ...(tailscaleAuthKey ? { tailscale_auth_key: tailscaleAuthKey } : {}),
+        },
       )
     },
     { destination: `${username}@${ip}` },

@@ -203,6 +203,10 @@ const secretNames = [
   "windows-dev/password",
   "windows-dev/product-key",
   "windows-dev/public",
+  // A Tailscale auth key for joining windows-dev to the tailnet. Optional: only
+  // read by deploy and deploy-tailscale, and only needed while the guest is not
+  // connected yet (resources/windows-dev).
+  "windows-dev/tailscale-auth-key",
   // The firstmate VM (resources/firstmate-vm). The address is the static IPv4 the
   // VM is given by cloud-init. The account is the admin user cloud-init creates
   // (key only) and deploy then sets the password hash on. `public` is the

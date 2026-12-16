@@ -23,6 +23,7 @@ jest.mock("@ha/logger", () => ({
 const PASSWORD = "windows pa$$word"
 const API_PASSWORD = "root-api-password"
 const PRODUCT_KEY = "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE"
+const TAILSCALE_KEY = "tskey-auth-kTestNotReal-abcdef"
 
 // Disposable keys made with ssh-keygen; the private halves were discarded.
 const KEY =
@@ -236,6 +237,11 @@ describe("provision", () => {
   })
 })
 
+const targetOptions = (name: string): Record<string, unknown> =>
+  JSON.parse(
+    fs.readFileSync(path.join(__dirname, "..", "..", "project.json"), "utf8"),
+  ).targets[name].options
+
 describe("deploy", () => {
   it("runs the guest playbook over SSH with the PowerShell shell", async () => {
     await deploy(configurationApi())
@@ -265,18 +271,75 @@ describe("deploy", () => {
 
   // Intent: the user's ask: an Nx target that runs only the Infinitary steps.
   it("runs only the Infinitary playbook for deploy-infinitary", async () => {
-    const { targets } = JSON.parse(
-      fs.readFileSync(path.join(__dirname, "..", "..", "project.json"), "utf8"),
-    )
-
     await deploy(
       configurationApi(),
       undefined,
-      targets["deploy-infinitary"].options,
+      targetOptions("deploy-infinitary"),
     )
 
     const [playbook] = (runPlaybook as jest.Mock).mock.calls[0]
     expect(playbook).toMatch(/src\/deployment\/infinitary\.yml$/)
+  })
+
+  // Intent: the user's ask: windows-dev is deployed with Tailscale connected, the
+  // auth key never on a command line.
+  it.each(["deploy", "deploy-tailscale"])(
+    "%s hands the Tailscale auth key to the play only through the private variables file",
+    async (target) => {
+      await deploy(
+        configurationApi({
+          "windows-dev/tailscale-auth-key": `${TAILSCALE_KEY}\n`,
+        }),
+        undefined,
+        targetOptions(target),
+      )
+
+      const [, , vars, , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
+      expect(secretVars).toEqual({
+        windows_password: PASSWORD,
+        tailscale_auth_key: TAILSCALE_KEY,
+      })
+      expect(JSON.stringify(vars)).not.toContain(TAILSCALE_KEY)
+    },
+  )
+
+  it.each([
+    ["missing", null],
+    ["empty", "  \n"],
+  ])(
+    "deploys without an auth key when the field is %s, for a joined guest",
+    async (_name, value) => {
+      await deploy(
+        configurationApi({ "windows-dev/tailscale-auth-key": value }),
+      )
+
+      const [, , , , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
+      expect(secretVars).toEqual({ windows_password: PASSWORD })
+    },
+  )
+
+  // Intent: the Terraform state is git-ignored in another clone, so this target must
+  // run Ansible only.
+  it("runs only the Tailscale playbook for deploy-tailscale", async () => {
+    await deploy(
+      configurationApi(),
+      undefined,
+      targetOptions("deploy-tailscale"),
+    )
+
+    const [playbook] = (runPlaybook as jest.Mock).mock.calls[0]
+    expect(playbook).toMatch(/src\/deployment\/tailscale\.yml$/)
+    expect(terraform.apply).not.toHaveBeenCalled()
+  })
+
+  it("does not read the auth key for deploy-infinitary", async () => {
+    const api = configurationApi({
+      "windows-dev/tailscale-auth-key": TAILSCALE_KEY,
+    })
+
+    await deploy(api, undefined, targetOptions("deploy-infinitary"))
+
+    expect(api.get).not.toHaveBeenCalledWith("windows-dev/tailscale-auth-key")
   })
 
   it("offers only the windows-dev/public key, matched in the SSH agent by its public half", async () => {

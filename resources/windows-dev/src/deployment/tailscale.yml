@@ -1,0 +1,14 @@
+---
+# Only the Tailscale step of deploy.yml, for `nx run windows-dev:deploy-tailscale`: no
+# reboot, no installs or updates besides Tailscale, so work on the guest carries on.
+- name: Connect windows-dev to the tailnet
+  hosts: all
+  gather_facts: false
+
+  tasks:
+    - name: Wait for the guest to answer over SSH
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+
+    - name: Set up Tailscale
+      ansible.builtin.import_tasks: tasks/tailscale.yml

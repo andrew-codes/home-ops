@@ -108,8 +108,9 @@ describe("createOnePasswordConfigurationApi", () => {
 
 describe("the firstmate VM's items", () => {
   test("are readable names that map to the firstmate-vm item and its fields.", async () => {
-    const { onePasswordConfiguration, toOnePasswordReference } =
-      await import("..")
+    const { onePasswordConfiguration, toOnePasswordReference } = await import(
+      ".."
+    )
     const names = [
       "ip",
       "username",
@@ -126,5 +127,19 @@ describe("the firstmate VM's items", () => {
         `op://home-ops/${name}`,
       )
     }
+  })
+})
+
+describe("windows-dev's Tailscale auth key", () => {
+  test("is the tailscale-auth-key field of the windows-dev item.", async () => {
+    const { onePasswordConfiguration, toOnePasswordReference } = await import(
+      ".."
+    )
+    const name = "windows-dev/tailscale-auth-key"
+
+    expect(onePasswordConfiguration.getNames()).toContain(name)
+    expect(toOnePasswordReference(name, "home-ops")).toEqual(
+      "op://home-ops/windows-dev/tailscale-auth-key",
+    )
   })
 })
