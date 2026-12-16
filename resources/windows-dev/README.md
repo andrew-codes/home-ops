@@ -338,9 +338,9 @@ the machine that runs it, and the host prepared as below.
 (read-only: it runs `exit`, trusts no host key). When that works, nothing else happens and the guest
 is not touched. When it does not (no SSH server, a first logon that did not finish, a missing key),
 `deploy` runs the same idempotent step as `nx run windows-dev:enable-ssh` on `pve-next` through the
-guest agent, waits up to 5 minutes for the agent and then up to 2 minutes for port 22, and fails with
-an error naming the guest log if either wait runs out. Only then does it run the play. SSH never uses
-the password.
+guest agent. It waits up to 5 minutes for the agent, up to 15 minutes for the setup script to end and
+then up to 2 minutes for port 22, and fails with an error naming the guest log if a wait runs out. Only
+then does it run the play. SSH never uses the password.
 
 ### What `deploy` sets up
 
@@ -473,16 +473,25 @@ removed as described under [If it goes wrong](#if-it-goes-wrong).
   `enable-ssh` step itself when the login probe fails, so a plain `deploy` repairs a guest whose
   first-logon script did not finish. If it still stops, the message says which wait ran out:
   the guest agent did not answer within 5 minutes (check the VM is running and the virtio guest
-  tools are installed: `qm guest cmd 30000 ping` on `pve-next`), or port 22 did not open within
-  2 minutes (read `C:\Windows\Temp\windows-dev-enable-ssh.log` and `windows-dev-firstlogon.log`
-  in the guest). Fix the cause and run `deploy` again. If the log says sshd listens but the port
+  tools are installed: `qm guest cmd 30000 ping` on `pve-next`), the setup script left no result
+  within 15 minutes, or port 22 did not open within 2 minutes (for both, read
+  `C:\Windows\Temp\windows-dev-enable-ssh.log` and `windows-dev-firstlogon.log` in the guest).
+  Fix the cause and run `deploy` again. If the log says sshd listens but the port
   still does not answer, the firewall is blocking it: the rule the OpenSSH capability creates is
   scoped to the Private profile while a fresh guest's network is Public. `enable-ssh` sets the rule
   to every profile and then connects to port 22 from `pve-next`; when that fails it prints the
   rule's profile and the network category. On a VM set up before this fix, run
   `ssh root@10.0.207.204 qm guest exec 30000 -- powershell -NoProfile -Command Set-NetFirewallRule -Name OpenSSH-Server-In-TCP -Profile Any`.
-  `OP_VAULT=home-ops nx run windows-dev:enable-ssh` still runs the repair on its own. Either way it runs `enable-ssh.ps1` in the guest with
-  `qm guest exec`, authorizing every key of `windows-dev/public`.
+  `OP_VAULT=home-ops nx run windows-dev:enable-ssh` still runs the repair on its own. Either way it runs `enable-ssh.ps1` in the guest
+  through the guest agent, authorizing every key of `windows-dev/public`.
+- **`qga command '...' failed - got timeout`.** Proxmox opens a new connection to the guest agent for every
+  call, and Windows sometimes loses the answer to the first request on it, although the agent did the work.
+  A plain `qm guest exec` stops at the first lost answer while its command goes on in the guest, so look at
+  the guest before you repeat it.
+  `enable-ssh` copes with that: it only starts the script, which writes its exit code to
+  `C:\Windows\Temp\windows-dev-enable-ssh.<run>.json` when it ends, and asks for that file until the agent
+  answers or 15 minutes are over. It succeeds only when that run's script ended with exit code 0. You can
+  stop it and run it again at any time: the new run waits for a script that is still going, then runs its own.
 - **A key added to `windows-dev/public` after the install.** The first-logon script only runs once, at install, so
   the autounattend ISO is not a backfill. On a healthy VM run `OP_VAULT=home-ops nx run windows-dev:enable-ssh`: it adds every listed key that `administrators_authorized_keys` lacks and leaves the keys and permissions already there alone (a key removed from the field stays on the guest until you delete its line), then restarts sshd, without reinstalling Windows. The script exits non-zero, and so does the target, when it cannot write the keys or read them back. It needs the guest agent to answer.
 - **`provision` stops at the nested virtualization check, or `deploy` fails at the Hyper-V
