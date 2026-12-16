@@ -797,7 +797,7 @@ fails the deploy:
 
   then add `- gaming-pc-sealed.yaml` to `infrastructure/production/secrets/kustomization.yaml`.
   `gaming-pc/ip` is also in the sealed list in `packages/configuration-1password`, so
-  `yarn nx g @ha/nx-secrets-generators:seal --env production` produces the same file
+  `OP_VAULT=home-ops yarn nx g @ha/secrets:seal production` produces the same file
   (it reseals every secret). Restart vmagent (recreate the pod) after the secret lands:
   vmagent expands `%{GAMING_PC_IP}` from its environment at startup, and the secret
   reference is optional, so a pod started before the secret existed has no variable

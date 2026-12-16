@@ -87,7 +87,7 @@ the live LXC's `/etc/resolv.conf` lists both Pi-holes; see the section above for
    (`ip`, from 1Password `tailscale/ip`), which is in the sealed list of `packages/configuration-1password`:
 
    ```bash
-   yarn nx g @ha/nx-secrets-generators:seal --env production
+   OP_VAULT=home-ops yarn nx g @ha/secrets:seal production
    ```
 
    This reseals every secret in the list. It writes `infrastructure/production/secrets/tailscale-sealed.yaml` and adds it to
