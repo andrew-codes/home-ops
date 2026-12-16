@@ -45,7 +45,7 @@ class PlayCase(unittest.TestCase):
         self.root = pathlib.Path(self.dir.name)
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
-        fake_proxmox.install(bin_dir)
+        self.host_python = fake_proxmox.install(bin_dir)
         self.env = dict(
             os.environ,
             PATH=f"{bin_dir}:{os.environ['PATH']}",
@@ -67,7 +67,7 @@ class PlayCase(unittest.TestCase):
         extra.write_text(
             json.dumps(
                 {
-                    "ansible_python_interpreter": sys.executable,
+                    "ansible_python_interpreter": str(self.host_python),
                     "ansible_connection": "local",
                     "ansible_become": False,
                     "authorized_ssh_keys": [{"__ansible_unsafe": k} for k in (KEY, SECOND_KEY)],

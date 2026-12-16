@@ -186,6 +186,9 @@
                 $r = Get-NetFirewallRule -Name OpenSSH-Server-In-TCP -ErrorAction SilentlyContinue;
                 'Firewall rule OpenSSH-Server-In-TCP: enabled=' + $r.Enabled + ' profile=' + $r.Profile;
                 Get-NetConnectionProfile | ForEach-Object { 'Network ' + $_.InterfaceAlias + ': ' + $_.NetworkCategory }
+            # The question is PowerShell text. Ansible would fill in every environment variable it names,
+            # such as the `_` that bash exports when the play runs without sudo.
+            expand_argument_vars: false
           register: guest_diagnosis
           # It only reads, so a call whose answer was lost is repeated.
           until: guest_diagnosis.rc == 0

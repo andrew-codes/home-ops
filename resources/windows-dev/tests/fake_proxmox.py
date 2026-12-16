@@ -1,10 +1,10 @@
 """Stands in for Proxmox's `qm` and `pvesh` and the guest behind them.
 
-`install` puts both commands in a directory for PATH. Every VM id has a folder of its own
-under STUB_ROOT: `calls.jsonl` records each call, `temp` is the guest's C:\\Windows\\Temp, and
-`plan.json` says what goes wrong. What the agent is asked to run runs for real in PowerShell;
-only the payload of enable-ssh.ps1 is replaced, by the plan's `script`, and two network
-commands are functions, because the real ones need Windows.
+`install` puts both commands in a directory for PATH and returns the host's Python. Every VM
+id has a folder of its own under STUB_ROOT: `calls.jsonl` records each call, `temp` is the
+guest's C:\\Windows\\Temp, and `plan.json` says what goes wrong. What the agent is asked to run
+runs for real in PowerShell; only the payload of enable-ssh.ps1 is replaced, by the plan's
+`script`, and two network commands are functions, because the real ones need Windows.
 
 plan.json:
   ping_rc  exit code of `qm guest cmd <id> ping`
@@ -42,6 +42,12 @@ def install(bin_dir):
         stub = bin_dir / command
         stub.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{pathlib.Path(__file__).resolve()}" {command} "$@"\n')
         stub.chmod(0o755)
+    # The tests run the play without sudo, so the `_` that bash exports can reach a module. Whether it
+    # does depends on how Ansible was installed, so it is always set here.
+    python = bin_dir / "host-python"
+    python.write_text(f'#!/bin/sh\nexec env _=/bin/sh "{sys.executable}" "$@"\n')
+    python.chmod(0o755)
+    return python
 
 
 def payload_of(wrapper):
