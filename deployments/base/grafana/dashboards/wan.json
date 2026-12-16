@@ -238,7 +238,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "last_over_time(max(unpoller_device_speedtest_download > 0)[$__range:5m])",
+          "expr": "last_over_time(max(max by (wan_interface) (unpoller_speedtest_download_mbps and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) > 0)[$__range:5m])",
           "legendFormat": "Download",
           "refId": "A",
           "instant": true,
@@ -250,7 +250,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "last_over_time(max(unpoller_device_speedtest_upload > 0)[$__range:5m])",
+          "expr": "last_over_time(max(max by (wan_interface) (unpoller_speedtest_upload_mbps and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) > 0)[$__range:5m])",
           "legendFormat": "Upload",
           "refId": "B",
           "instant": true,
@@ -582,7 +582,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(last_over_time(((unpoller_device_speedtest_download > 0) and on(port) (changes(unpoller_device_speedtest_rundate_seconds[1m]) > 0) unless on() (sum(max by (__name__, port) (rate({__name__=~\"unpoller_device_wan_(receive|transmit)_bytes_total\"}[10m] offset 3m) keep_metric_names)) * 8 > 50000000))[$__interval:1m]))",
+          "expr": "max(last_over_time((((max by (wan_interface) (unpoller_speedtest_download_mbps and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) > 0)) and on(wan_interface) count_over_time((max by (wan_interface) (unpoller_speedtest_timestamp_seconds and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")))[7d:1m] offset 1m) unless on(wan_interface) ((max by (wan_interface) (unpoller_speedtest_timestamp_seconds and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) and on(wan_interface) (max by (wan_interface) (unpoller_speedtest_download_mbps and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) > 0)) == last_over_time((max by (wan_interface) (unpoller_speedtest_timestamp_seconds and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) and on(wan_interface) (max by (wan_interface) (unpoller_speedtest_download_mbps and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) > 0))[7d:1m] offset 1m)) unless on() (sum(max by (__name__, port) (rate({__name__=~\"unpoller_device_wan_(receive|transmit)_bytes_total\"}[10m] offset 3m) keep_metric_names)) * 8 > 50000000))[$__interval:1m]))",
           "legendFormat": "Download test",
           "refId": "A",
           "instant": false,
@@ -594,7 +594,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(last_over_time(((unpoller_device_speedtest_upload > 0) and on(port) (changes(unpoller_device_speedtest_rundate_seconds[1m]) > 0) unless on() (sum(max by (__name__, port) (rate({__name__=~\"unpoller_device_wan_(receive|transmit)_bytes_total\"}[10m] offset 3m) keep_metric_names)) * 8 > 50000000))[$__interval:1m]))",
+          "expr": "max(last_over_time((((max by (wan_interface) (unpoller_speedtest_upload_mbps and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) > 0)) and on(wan_interface) count_over_time((max by (wan_interface) (unpoller_speedtest_timestamp_seconds and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")))[7d:1m] offset 1m) unless on(wan_interface) ((max by (wan_interface) (unpoller_speedtest_timestamp_seconds and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) and on(wan_interface) (max by (wan_interface) (unpoller_speedtest_upload_mbps and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) > 0)) == last_over_time((max by (wan_interface) (unpoller_speedtest_timestamp_seconds and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) and on(wan_interface) (max by (wan_interface) (unpoller_speedtest_upload_mbps and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) > 0))[7d:1m] offset 1m)) unless on() (sum(max by (__name__, port) (rate({__name__=~\"unpoller_device_wan_(receive|transmit)_bytes_total\"}[10m] offset 3m) keep_metric_names)) * 8 > 50000000))[$__interval:1m]))",
           "legendFormat": "Upload test",
           "refId": "B",
           "instant": false,
@@ -606,7 +606,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(last_over_time(((unpoller_device_speedtest_download > 0) and on(port) (changes(unpoller_device_speedtest_rundate_seconds[1m]) > 0) and on() (sum(max by (__name__, port) (rate({__name__=~\"unpoller_device_wan_(receive|transmit)_bytes_total\"}[10m] offset 3m) keep_metric_names)) * 8 > 50000000))[$__interval:1m]))",
+          "expr": "max(last_over_time((((max by (wan_interface) (unpoller_speedtest_download_mbps and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) > 0)) and on(wan_interface) count_over_time((max by (wan_interface) (unpoller_speedtest_timestamp_seconds and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")))[7d:1m] offset 1m) unless on(wan_interface) ((max by (wan_interface) (unpoller_speedtest_timestamp_seconds and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) and on(wan_interface) (max by (wan_interface) (unpoller_speedtest_download_mbps and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) > 0)) == last_over_time((max by (wan_interface) (unpoller_speedtest_timestamp_seconds and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) and on(wan_interface) (max by (wan_interface) (unpoller_speedtest_download_mbps and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) > 0))[7d:1m] offset 1m)) and on() (sum(max by (__name__, port) (rate({__name__=~\"unpoller_device_wan_(receive|transmit)_bytes_total\"}[10m] offset 3m) keep_metric_names)) * 8 > 50000000))[$__interval:1m]))",
           "legendFormat": "Download test, line busy",
           "refId": "C",
           "instant": false,
@@ -618,7 +618,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(last_over_time(((unpoller_device_speedtest_upload > 0) and on(port) (changes(unpoller_device_speedtest_rundate_seconds[1m]) > 0) and on() (sum(max by (__name__, port) (rate({__name__=~\"unpoller_device_wan_(receive|transmit)_bytes_total\"}[10m] offset 3m) keep_metric_names)) * 8 > 50000000))[$__interval:1m]))",
+          "expr": "max(last_over_time((((max by (wan_interface) (unpoller_speedtest_upload_mbps and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) > 0)) and on(wan_interface) count_over_time((max by (wan_interface) (unpoller_speedtest_timestamp_seconds and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")))[7d:1m] offset 1m) unless on(wan_interface) ((max by (wan_interface) (unpoller_speedtest_timestamp_seconds and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) and on(wan_interface) (max by (wan_interface) (unpoller_speedtest_upload_mbps and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) > 0)) == last_over_time((max by (wan_interface) (unpoller_speedtest_timestamp_seconds and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) and on(wan_interface) (max by (wan_interface) (unpoller_speedtest_upload_mbps and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) > 0))[7d:1m] offset 1m)) and on() (sum(max by (__name__, port) (rate({__name__=~\"unpoller_device_wan_(receive|transmit)_bytes_total\"}[10m] offset 3m) keep_metric_names)) * 8 > 50000000))[$__interval:1m]))",
           "legendFormat": "Upload test, line busy",
           "refId": "D",
           "instant": false,
@@ -630,7 +630,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(max_over_time(unpoller_device_speedtest_download[7d]))",
+          "expr": "max(max_over_time((max by (wan_interface) (unpoller_speedtest_download_mbps and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")))[7d:5m]))",
           "legendFormat": "Best download, 7 days",
           "refId": "E",
           "instant": false,
@@ -642,7 +642,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(max_over_time(unpoller_device_speedtest_upload[7d]))",
+          "expr": "max(max_over_time((max by (wan_interface) (unpoller_speedtest_upload_mbps and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")))[7d:5m]))",
           "legendFormat": "Best upload, 7 days",
           "refId": "F",
           "instant": false,
@@ -1016,7 +1016,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(last_over_time(((unpoller_device_speedtest_download > 0) and on(port) (changes(unpoller_device_speedtest_rundate_seconds[1m]) > 0) and on() (sum(max by (__name__, port) (rate({__name__=~\"unpoller_device_wan_(receive|transmit)_bytes_total\"}[10m] offset 3m) keep_metric_names)) * 8 <= 50000000))[$__interval:1m]))",
+          "expr": "max(last_over_time((((max by (wan_interface) (unpoller_speedtest_download_mbps and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) > 0)) and on(wan_interface) count_over_time((max by (wan_interface) (unpoller_speedtest_timestamp_seconds and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")))[7d:1m] offset 1m) unless on(wan_interface) ((max by (wan_interface) (unpoller_speedtest_timestamp_seconds and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) and on(wan_interface) (max by (wan_interface) (unpoller_speedtest_download_mbps and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) > 0)) == last_over_time((max by (wan_interface) (unpoller_speedtest_timestamp_seconds and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) and on(wan_interface) (max by (wan_interface) (unpoller_speedtest_download_mbps and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) > 0))[7d:1m] offset 1m)) and on() (sum(max by (__name__, port) (rate({__name__=~\"unpoller_device_wan_(receive|transmit)_bytes_total\"}[10m] offset 3m) keep_metric_names)) * 8 <= 50000000))[$__interval:1m]))",
           "legendFormat": "Download",
           "refId": "B",
           "instant": false,
@@ -1028,7 +1028,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(last_over_time(((unpoller_device_speedtest_upload > 0) and on(port) (changes(unpoller_device_speedtest_rundate_seconds[1m]) > 0) and on() (sum(max by (__name__, port) (rate({__name__=~\"unpoller_device_wan_(receive|transmit)_bytes_total\"}[10m] offset 3m) keep_metric_names)) * 8 <= 50000000))[$__interval:1m]))",
+          "expr": "max(last_over_time((((max by (wan_interface) (unpoller_speedtest_upload_mbps and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) > 0)) and on(wan_interface) count_over_time((max by (wan_interface) (unpoller_speedtest_timestamp_seconds and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")))[7d:1m] offset 1m) unless on(wan_interface) ((max by (wan_interface) (unpoller_speedtest_timestamp_seconds and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) and on(wan_interface) (max by (wan_interface) (unpoller_speedtest_upload_mbps and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) > 0)) == last_over_time((max by (wan_interface) (unpoller_speedtest_timestamp_seconds and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) and on(wan_interface) (max by (wan_interface) (unpoller_speedtest_upload_mbps and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")) > 0))[7d:1m] offset 1m)) and on() (sum(max by (__name__, port) (rate({__name__=~\"unpoller_device_wan_(receive|transmit)_bytes_total\"}[10m] offset 3m) keep_metric_names)) * 8 <= 50000000))[$__interval:1m]))",
           "legendFormat": "Upload",
           "refId": "C",
           "instant": false,
@@ -1280,14 +1280,14 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "time() - max(last_over_time(unpoller_device_speedtest_rundate_seconds[30d]))",
+          "expr": "time() - max(last_over_time((max by (wan_interface) (unpoller_speedtest_timestamp_seconds and on(wan_interface) label_replace(unpoller_device_wan_speed_bps, \"wan_interface\", \"$1\", \"port\", \"(.*)\")))[30d:5m])) / 1000",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
           "range": false
         }
       ],
-      "description": "Time since the router's last speed test. One runs every day.",
+      "description": "Time since the last speed test of the internet port in use. One runs every day.",
       "fieldConfig": {
         "defaults": {
           "unit": "s",

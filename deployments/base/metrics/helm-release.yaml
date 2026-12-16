@@ -58,7 +58,7 @@ spec:
                 - "unpoller:9130"
           metric_relabel_configs:
             - source_labels: [__name__]
-              regex: "unpoller_device_(wan_(receive_bytes_total|transmit_bytes_total|speed_bps)|speedtest_(download|upload|rundate_seconds))"
+              regex: "unpoller_(device_wan_(receive_bytes_total|transmit_bytes_total|speed_bps)|speedtest_(download_mbps|upload_mbps|timestamp_seconds))"
               action: keep
         - job_name: "vmagent"
           static_configs:
