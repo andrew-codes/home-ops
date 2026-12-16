@@ -6,7 +6,7 @@ unlocked prints only the ExecCredential JSON, locked (a fresh daemon over the st
 as after a restart, with a display so an unlock prompt could appear) fails within seconds with
 no prompt, and missing fails with the way out. kubectl runs the README's own kubeconfig against
 a stand-in API server that accepts only the stored token. Needs docker; skipped without it.
-The first run builds the image (apt and kubectl, needs the network). Run with
+The first run builds the image (ubuntu_image.py and kubectl, needs the network). Run with
 `python3 -m unittest discover -s tests` from resources/firstmate-vm.
 """
 
@@ -19,17 +19,18 @@ import tempfile
 import uuid
 import unittest
 
+import ubuntu_image
+
 APP = pathlib.Path(__file__).resolve().parent.parent
 HELPER = APP / "src" / "deployment" / "files" / "kubectl-keyring-credential"
 FIXTURES = APP / "tests" / "fixtures"
 README = APP / "README.md"
 DOCKER = shutil.which("docker")
-IMAGE = "firstmate-vm-keyring-test:ubuntu-24.04-v2"
+IMAGE = "firstmate-vm-keyring-test:ubuntu-24.04-v3"
 TOKEN = "test-token-0123456789"
 # The cluster's Kubernetes version (resources/k8s pins 1.32.13).
 KUBECTL = "https://dl.k8s.io/release/v1.32.13/bin/linux/amd64/kubectl"
-DOCKERFILE = f"""FROM ubuntu:24.04
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\
+IMAGE_STEPS = f"""RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\
     dbus gnome-keyring jq libglib2.0-bin libsecret-tools bc xvfb procps python3 openssl curl ca-certificates \\
     && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSLo /usr/local/bin/kubectl {KUBECTL} && curl -fsSLo /tmp/kubectl.sha256 {KUBECTL}.sha256 \\
@@ -64,11 +65,7 @@ class KeyringCredentialTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        build = subprocess.run(
-            [DOCKER, "build", "--tag", IMAGE, "-"], input=DOCKERFILE, text=True, capture_output=True
-        )
-        if build.returncode != 0:
-            raise AssertionError("could not build the test image:\n" + build.stderr[-2000:])
+        ubuntu_image.build(IMAGE, IMAGE_STEPS)
 
     def run_scenario(self, state, target="helper"):
         scratch = tempfile.TemporaryDirectory()
