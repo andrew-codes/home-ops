@@ -280,21 +280,38 @@
 # script for why not filesystem.add_to_acl or a recursive filesystem.setacl.
 # It runs only while the sample file lacks edit access for an account, and it
 # writes the sample last, so a covered sample means the walk finished and a rerun
-# writes nothing. Every path is a midclt call, so a large dataset takes a while;
-# an interrupted run leaves the sample uncovered and the next run finishes it.
-- name: Add the accounts that cannot edit existing files to every file and directory
-  ansible.builtin.script:
-    executable: python3
-    cmd: "{{ truenas_hac_acl_script }} {{ truenas_hac_walk_path | quote }} {{ truenas_hac_deep_file.stdout | trim | quote }} {{ truenas_hac_file_uids | join(' ') }}"
-  vars:
+# writes nothing. Ansible shows a script's output only when it ends, so the walk
+# runs in batches to show progress. An interrupted run leaves the sample
+# uncovered and the next run lists everything again.
+- name: Work out whether existing files need an entry
+  ansible.builtin.set_fact:
     truenas_hac_file_uids: "{{ truenas_hac_file_access | rejectattr('ok') | rejectattr('denied_by') | map(attribute='uid') | list }}"
-  register: truenas_hac_files_run
-  changed_when: (truenas_hac_files_run.stdout | from_json).changed > 0
+    truenas_hac_walk_needed: >-
+      {{ truenas_hac_has_file and not ansible_check_mode
+         and truenas_hac_file_access | rejectattr('ok') | rejectattr('denied_by') | list | length > 0 }}
+
+# Holds the listing and the running totals between batches.
+- name: Make a place for the list of paths
+  ansible.builtin.tempfile:
+    prefix: truenas-hac-paths-
+  register: truenas_hac_state
+  changed_when: false
   become: "{{ truenas_hac_find_become | default(true) }}"
-  when:
-    - truenas_hac_has_file
-    - truenas_hac_file_uids | length > 0
-    - not ansible_check_mode
+  when: truenas_hac_walk_needed
+
+- name: Add the accounts that cannot edit existing files to every file and directory
+  ansible.builtin.include_tasks: home-assistant-config-files.yml
+  loop: "{{ range(1, truenas_hac_batches | int + 1) | list if truenas_hac_walk_needed else [] }}"
+  loop_control:
+    loop_var: truenas_hac_batch
+
+- name: Remove the list of paths
+  ansible.builtin.file:
+    path: "{{ truenas_hac_state.path }}"
+    state: absent
+  changed_when: false
+  become: "{{ truenas_hac_find_become | default(true) }}"
+  when: truenas_hac_walk_needed
 
 - name: Read the ACL of that file again
   ansible.builtin.command:
@@ -305,15 +322,15 @@
       - "{{ truenas_hac_deep_file.stdout | trim }}"
   register: truenas_hac_file_acl_after
   changed_when: false
-  when:
-    - truenas_hac_files_run is not skipped
+  # A sample that disappeared cannot be read; the next run picks another.
+  when: truenas_hac_walk_needed and not (truenas_hac_files_run.stdout | from_json).sample_gone
 
 - name: Work out what each account can do to the file now
   ansible.builtin.include_tasks: home-assistant-config-access.yml
   vars:
     hac_acl: "{{ (truenas_hac_file_acl_after.stdout | from_json).acl }}"
     hac_require_inherit: false
-  when: truenas_hac_files_run is not skipped
+  when: truenas_hac_file_acl_after is not skipped
 
 - name: Require that the accounts can edit the file now
   ansible.builtin.assert:
@@ -322,7 +339,7 @@
       After adding the entries, {{ hac_access | rejectattr('ok') | rejectattr('denied_by') | map(attribute='username') | join(', ') }}
       still cannot edit {{ truenas_hac_deep_file.stdout | trim }}; read its ACL
       with filesystem.getacl.
-  when: truenas_hac_files_run is not skipped
+  when: truenas_hac_file_acl_after is not skipped
 
 # --- NFS share ---
 - name: Read the NFS share
@@ -439,10 +456,11 @@
       {%- set files = 'sample file BLOCKED by a DENY entry (' ~ f.denied_by ~ '), nothing added' -%}
       {%- elif f.ok -%}
       {%- set files = 'existing files already let it edit (' ~ f.via ~ '), left as is' -%}
-      {%- elif truenas_hac_files_run is skipped -%}
+      {%- elif not truenas_hac_walk_needed -%}
       {%- set files = 'existing files would get an entry (check mode)' -%}
       {%- else -%}
-      {%- set files = 'entry added to existing files (' ~ (truenas_hac_files_run.stdout | from_json).changed ~ ' of ' ~ (truenas_hac_files_run.stdout | from_json).seen ~ ' paths)' -%}
+      {%- set run = truenas_hac_files_run.stdout | from_json -%}
+      {%- set files = 'entry added to existing files (' ~ run.changed ~ ' of ' ~ run.seen ~ ' paths' ~ (', ' ~ run.gone ~ ' gone' if run.gone else '') ~ ')' -%}
       {%- endif -%}
       {%- set ns.lines = ns.lines + ['dataset ACL for ' ~ r.username ~ ': ' ~ root ~ '; ' ~ files] -%}
       {%- endfor -%}

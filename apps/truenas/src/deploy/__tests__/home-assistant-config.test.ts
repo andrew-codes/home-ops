@@ -16,6 +16,8 @@ type Result = {
   output: string
   calls: string[]
   dir: string
+  // One entry per middleware connection the script opened.
+  connections: number
 }
 
 type Host = {
@@ -31,6 +33,13 @@ type Host = {
   dropPathWrites?: boolean
   // The NAS refuses every setacl below the root after this many have worked.
   failPathWritesAfter?: number
+  // Files of the dataset, in place of TREE_FILES.
+  files?: string[]
+  // The file is deleted, as by Home Assistant, when this call reaches it.
+  vanish?: { on: "getacl" | "setacl"; path: string }
+  // Files created once the first path below the root has been written.
+  appear?: string[]
+  batches?: number
   groups?: unknown[]
   firstmateUser?: string
   nfsShares?: unknown[]
@@ -86,8 +95,13 @@ const GROUPS = [
   { id: 11, gid: 1001 },
 ]
 const ROOT = "/mnt/fast/nfs/home-assistant-config"
+const SCRIPT = path.join(deploy, "files", "add-user-to-acls.py")
 // The files the stand-in NAS holds under the root, besides the root itself.
-const TREE_FILES = [".storage/core.config", ".git/objects/ab/1234"]
+const TREE_FILES = [
+  "configuration.yaml",
+  ".storage/core.config",
+  ".git/objects/ab/1234",
+]
 const TREE_PATHS = [
   ".storage",
   ".storage/core.config",
@@ -95,19 +109,21 @@ const TREE_PATHS = [
   ".git/objects",
   ".git/objects/ab",
   ".git/objects/ab/1234",
+  "configuration.yaml",
 ]
+const FOLDERS = TREE_PATHS.filter((p) => !TREE_FILES.includes(p))
 // A file ACL the deploy account already edits through, so a test about the
 // root does not also trigger the file step.
 const FILE_ACL_CAPTAIN = [...DEFAULT_ACL, ace("USER", 1000, "FULL_CONTROL")]
 
-// Runs tasks/home-assistant-config.yml against a stand-in midclt that keeps one
-// ACL per path, the way the NAS does: a setacl changes only the path it names,
-// and a later getacl reads it back. It logs every call and rejects flags the
-// real midclt does not have, a recursive setacl (it would drop each path's own
-// entries) and filesystem.add_to_acl (it writes nothing when the root already
-// holds the entry). Pass a earlier result to run again on the same NAS state.
-// Needs ansible-playbook and python3.
-const runPlay = (host: Host = {}, prior?: Result): Result => {
+// A stand-in NAS: a midclt that keeps one ACL per path, the way the NAS does: a
+// setacl changes only the path it names, and a later getacl reads it back. It
+// logs every call and rejects flags the real midclt does not have, a recursive
+// setacl (it would drop each path's own entries) and filesystem.add_to_acl (it
+// writes nothing when the root already holds the entry). The script's
+// truenas_api_client is a stand-in that reaches the same NAS through it. Pass an
+// earlier result to use the same NAS state again.
+const standIn = (host: Host = {}, prior?: Result) => {
   const dir =
     prior?.dir ?? fs.mkdtempSync(path.join(os.tmpdir(), "truenas-hac-"))
   if (!prior) tmpDirs.push(dir)
@@ -121,7 +137,7 @@ const runPlay = (host: Host = {}, prior?: Result): Result => {
     fs.mkdirSync(bin)
     fs.mkdirSync(state)
     if (host.fileAcl !== null) {
-      TREE_FILES.forEach((f) => {
+      ;(host.files ?? TREE_FILES).forEach((f) => {
         fs.mkdirSync(path.dirname(path.join(tree, f)), { recursive: true })
         fs.writeFileSync(path.join(tree, f), "")
       })
@@ -145,6 +161,8 @@ const runPlay = (host: Host = {}, prior?: Result): Result => {
       pathAcls: host.pathAcls ?? {},
       dropPathWrites: host.dropPathWrites ?? false,
       failAfter: host.failPathWritesAfter ?? null,
+      vanish: host.vanish ?? null,
+      appear: host.appear ?? [],
       nfs: host.nfsShares ?? [],
       smb: host.smbShares ?? [],
       snap: host.snapshotTasks ?? [],
@@ -182,6 +200,12 @@ with open(cfg["log"], "a") as f:
     f.write(" ".join(args) + "\\n")
 method = args[0]
 
+def vanish(on, p):
+    if cfg["vanish"] == {"on": on, "path": key(p)} and os.path.exists(p):
+        os.remove(p)
+        print("[ENOENT] Path " + p + " not found", file=sys.stderr)
+        sys.exit(1)
+
 def key(p):
     if p == cfg["root"]:
         return "__root__"
@@ -210,6 +234,7 @@ elif method == "pool.dataset.query":
 elif method == "service.query":
     print(json.dumps(cfg["service"]))
 elif method == "filesystem.getacl":
+    vanish("getacl", args[1])
     print(json.dumps(getacl(args[1])))
 elif method == "sharing.nfs.query":
     print(json.dumps(cfg["nfs"]))
@@ -227,6 +252,12 @@ elif method == "filesystem.setacl":
         sys.exit(1)
     k = key(body["path"])
     if k != "__root__":
+        vanish("setacl", body["path"])
+        for new in cfg["appear"]:
+            new = os.path.join(cfg["tree"], new)
+            if not os.path.exists(new):
+                os.makedirs(os.path.dirname(new), exist_ok=True)
+                open(new, "w").close()
         if body["options"].get("validate_effective_acl", True):
             print("[EPERM] validate_effective_acl refuses " + k, file=sys.stderr)
             sys.exit(1)
@@ -252,6 +283,61 @@ else:
 `,
     { mode: 0o755 },
   )
+  const client = path.join(bin, "truenas_api_client")
+  fs.mkdirSync(client, { recursive: true })
+  fs.writeFileSync(
+    path.join(client, "__init__.py"),
+    `import json, os, subprocess
+
+class ClientException(Exception):
+    pass
+
+class Client:
+    def __enter__(self):
+        with open(os.environ["STAND_IN_CONNECTIONS"], "a") as f:
+            f.write("connect\\n")
+        return self
+
+    def __exit__(self, *error):
+        return False
+
+    def call(self, method, *params, job=False):
+        words = [p if isinstance(p, str) else json.dumps(p) for p in params]
+        done = subprocess.run(
+            ["midclt", "call", *(["-j"] if job else []), method, *words],
+            capture_output=True, text=True,
+        )
+        if done.returncode != 0:
+            raise ClientException(done.stderr.strip())
+        return json.loads(done.stdout)
+`,
+  )
+  const connections = path.join(dir, "connections.log")
+  fs.rmSync(connections, { force: true })
+  const env = {
+    ...process.env,
+    PATH: `${bin}:${process.env.PATH}`,
+    PYTHONPATH: bin,
+    PYTHONDONTWRITEBYTECODE: "1",
+    STAND_IN_CONNECTIONS: connections,
+  }
+  const lines = (file: string): string[] =>
+    fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim().split("\n") : []
+  return {
+    dir,
+    tree,
+    state,
+    env,
+    calls: () => lines(log),
+    connections: () => lines(connections).length,
+  }
+}
+
+// Runs tasks/home-assistant-config.yml against it. Needs ansible-playbook and
+// python3.
+const runPlay = (host: Host = {}, prior?: Result): Result => {
+  const nas = standIn(host, prior)
+  const { dir, tree } = nas
   const playbook = path.join(dir, "play.yml")
   fs.writeFileSync(
     playbook,
@@ -271,26 +357,24 @@ else:
     [
       playbook,
       "-e",
-      `ansible_user=captain observability_host=10.5.90.20 truenas_hac_find_become=false truenas_firstmate_user=${host.firstmateUser ?? ""} truenas_hac_walk_path=${tree} truenas_hac_acl_script=${path.join(deploy, "files", "add-user-to-acls.py")}`,
+      `ansible_user=captain observability_host=10.5.90.20 truenas_hac_find_become=false truenas_firstmate_user=${host.firstmateUser ?? ""} truenas_hac_walk_path=${tree} truenas_hac_acl_script=${SCRIPT}`,
+      ...(host.batches ? ["-e", `truenas_hac_batches=${host.batches}`] : []),
     ],
     {
       encoding: "utf8",
       env: {
-        ...process.env,
-        PATH: `${bin}:${process.env.PATH}`,
+        ...nas.env,
         ANSIBLE_NOCOLOR: "1",
         ANSIBLE_HOME: path.join(dir, "ansible-home"),
         ANSIBLE_LOCAL_TEMP: path.join(dir, "tmp"),
       },
     },
   )
-  const calls = fs.existsSync(log)
-    ? fs.readFileSync(log, "utf8").trim().split("\n")
-    : []
   return {
     status: result.status,
     output: `${result.stdout}${result.stderr}`,
-    calls,
+    calls: nas.calls(),
+    connections: nas.connections(),
     dir,
   }
 }
@@ -547,11 +631,166 @@ describe("home-assistant-config tasks", () => {
         flags: { BASIC: "NOINHERIT" },
       })
       expect(result.output).toContain(
-        "dataset ACL for firstmate: root entry added; entry added to existing files (6 of 6 paths)",
+        `dataset ACL for firstmate: root entry added; entry added to existing files (${TREE_PATHS.length} of ${TREE_PATHS.length} paths)`,
       )
       expect(result.output).toContain(
         "dataset ACL for captain: root already lets it edit (USER 1000), left as is; existing files already let it edit (USER 1000), left as is",
       )
+    })
+
+    const GRANTED = {
+      firstmateUser: "firstmate",
+      acl: [...DEFAULT_ACL, ace("USER", 1000, "FULL_CONTROL")],
+    }
+    // Paths below the root, in the order they were written.
+    const written = (calls: string[]): string[] =>
+      aclWrites(calls)
+        .map((c) => body(c).path.split("/tree/")[1])
+        .filter(Boolean)
+
+    // Folders come first so new files inherit; the sample file, with its folder
+    // just before it, comes last.
+    it("writes the folders first and the sample file last", () => {
+      const result = runPlay(GRANTED)
+
+      expect(result.status).toBe(0)
+      const order = written(result.calls)
+      const sample = order.at(-1) as string
+      expect(TREE_FILES).toContain(sample)
+      expect(order.at(-2)).toBe(path.dirname(sample))
+      const before = order.slice(0, -2)
+      const folders = FOLDERS.filter((f) => f !== path.dirname(sample))
+      expect(before.slice(0, folders.length).sort()).toEqual(folders.sort())
+    })
+
+    // The pass shows its progress: one line as each batch ends, each batch on
+    // one middleware connection.
+    it("prints progress over 20 batches, each on one middleware connection", () => {
+      const result = runPlay(GRANTED)
+
+      expect(result.status).toBe(0)
+      expect(result.connections).toBe(20)
+      for (let batch = 1; batch <= 20; batch++) {
+        expect(result.output).toContain(`Progress of batch ${batch} of 20`)
+      }
+      expect(result.output).toContain(
+        `${TREE_PATHS.length} of ${TREE_PATHS.length} paths reached, ${TREE_PATHS.length} given an entry, 0 gone`,
+      )
+    })
+
+    // A path that disappears is skipped and counted, not an error.
+    it.each(["getacl", "setacl"] as const)(
+      "skips and counts a file that disappears at its %s",
+      (on) => {
+        const result = runPlay({
+          ...GRANTED,
+          batches: 3,
+          vanish: { on, path: "configuration.yaml" },
+        })
+
+        expect(result.status).toBe(0)
+        const left = TREE_PATHS.length - 1
+        expect(result.output).toContain(
+          `entry added to existing files (${left} of ${left} paths, 1 gone)`,
+        )
+      },
+    )
+
+    it("finishes without the sample file when it disappears", () => {
+      const result = runPlay({
+        ...GRANTED,
+        batches: 3,
+        files: ["configuration.yaml", ".storage/core.config"],
+        vanish: { on: "setacl", path: ".storage/core.config" },
+      })
+
+      expect(result.status).toBe(0)
+      expect(result.output).toContain(
+        "entry added to existing files (2 of 2 paths, 1 gone)",
+      )
+    })
+
+    // Paths created during the run are listed again and written before the
+    // sample file.
+    it("writes the paths created during the run before the sample file", () => {
+      const result = runPlay({
+        ...GRANTED,
+        batches: 3,
+        appear: ["custom_components/brands/icon.png"],
+      })
+
+      expect(result.status).toBe(0)
+      const order = written(result.calls)
+      expect(order).toEqual(
+        expect.arrayContaining([
+          "custom_components",
+          "custom_components/brands",
+          "custom_components/brands/icon.png",
+        ]),
+      )
+      expect(TREE_FILES).toContain(order.at(-1))
+      expect(order).toHaveLength(TREE_PATHS.length + 3)
+    })
+
+    // The next deploy must see that a pass is unfinished. Every point a pass
+    // can stop at, with and without Home Assistant replacing the sample
+    // file afterwards, which gives the new file what its folder passes on.
+    it("never leaves a covered sample file behind a path that was not written", () => {
+      const sample = ".storage/core.config"
+      const files = ["configuration.yaml", sample, "www/card.js"]
+      const paths = [...files, ".storage", "www"]
+      const holds = (acl: any[]) => acl.some((e) => e.id === 1001)
+
+      for (let stop = 0; stop <= paths.length; stop++) {
+        for (const replaced of [false, true]) {
+          const nas = standIn({
+            ...GRANTED,
+            files,
+            failPathWritesAfter: stop,
+          })
+          const listing = path.join(nas.dir, "listing.json")
+          const pass = () =>
+            [1, 2, 3].every(
+              (batch) =>
+                spawnSync(
+                  "python3",
+                  [
+                    SCRIPT,
+                    nas.tree,
+                    path.join(nas.tree, sample),
+                    listing,
+                    String(batch),
+                    "3",
+                    "1001",
+                  ],
+                  { env: nas.env },
+                ).status === 0,
+            )
+          const stateFile = (p: string) =>
+            path.join(nas.state, p.replaceAll("/", "%"))
+          const aclOf = (p: string): any[] =>
+            fs.existsSync(stateFile(p))
+              ? JSON.parse(fs.readFileSync(stateFile(p), "utf8")).acl
+              : FILE_ACL_CAPTAIN
+
+          expect(pass()).toBe(stop === paths.length)
+          if (replaced) {
+            const inherited = aclOf(path.dirname(sample)).filter(
+              (e) => e.flags.BASIC === "INHERIT",
+            )
+            fs.writeFileSync(
+              stateFile(sample),
+              JSON.stringify({ acltype: "NFS4", acl: inherited }),
+            )
+          }
+          const unwritten = paths.filter((p) => !holds(aclOf(p)))
+          expect({ stop, replaced, done: holds(aclOf(sample)) }).toEqual({
+            stop,
+            replaced,
+            done: unwritten.length === 0,
+          })
+        }
+      }
     })
 
     it("writes nothing on a second run", () => {
@@ -637,7 +876,7 @@ describe("home-assistant-config tasks", () => {
 
       expect(result.status).not.toBe(0)
       expect(result.output).toMatch(
-        /midclt call filesystem.setacl failed for \S+\/tree\/\S+: \[EFAULT\] the NAS refused/,
+        /the middleware refused \S+\/tree\/\S+: \[EFAULT\] the NAS refused/,
       )
     })
 

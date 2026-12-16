@@ -2,11 +2,18 @@
 """Adds a USER FULL_CONTROL entry to every existing file and directory under
 a dataset path, for each given uid, keeping every entry already there.
 
-Usage: add-user-to-acls.py <path> <sample> <uid> [<uid> ...]
+Usage: add-user-to-acls.py <path> <sample> <state> <batch> <batches> <uid> [<uid> ...]
+
+The play runs it once per batch, 1 to <batches>, so that Ansible can print a
+line between them. Each run holds one middleware connection. Batch 1 lists the
+share into <state>, directories first so that new files inherit the entry; the
+last batch lists it again for paths created since.
 
 The sample is the file the play reads afterwards to decide the work is done, so
 it is written last: a sample that holds the entry means every other path was
-written, and a run that stopped partway is finished by the next one.
+written, and a run that stopped partway is finished by the next one. Its folder
+is written just before it: a sample that is replaced during an unfinished run
+would otherwise inherit the entry and look finished.
 
 Why per path and not filesystem.setacl with recursive: a recursive setacl
 copies one ACL over every path and so drops the entries a path has of its own.
@@ -14,19 +21,14 @@ Why not filesystem.add_to_acl: it reads only the root's ACL and writes nothing
 when the root already holds the entry. A path that already holds an exact
 entry for the uid is skipped, so a rerun only touches what is still missing.
 Directories get an inheriting entry, files a plain one. Symlinks and paths
-that do not have an NFSv4 ACL are skipped. Prints one JSON line.
+that do not have an NFSv4 ACL are skipped, and a path that disappears is
+counted as gone. Prints one JSON line of running totals.
 """
 import json
 import os
-import subprocess
 import sys
 
-
-def midclt(path, *args):
-    done = subprocess.run(["midclt", "call", *args], capture_output=True, text=True)
-    if done.returncode != 0:
-        sys.exit("midclt call %s failed for %s: %s" % (args[0] if args[0] != "-j" else args[1], path, (done.stderr or done.stdout).strip()))
-    return json.loads(done.stdout) if done.stdout.strip() else None
+from truenas_api_client import Client, ClientException
 
 
 def entry(uid, is_dir):
@@ -49,42 +51,95 @@ def holds(acl, wanted):
     )
 
 
+def listing(root, sample):
+    """Every path to write before the sample and its folder, directories first."""
+    dirs, files = [], []
+    for base, subdirs, names in os.walk(root, followlinks=False):
+        dirs += [os.path.join(base, n) for n in subdirs]
+        files += [os.path.join(base, n) for n in names]
+    held_back = (sample, os.path.dirname(sample))
+    return [p for p in dirs + files if p not in held_back]
+
+
+def add_entries(client, path, uids):
+    current = client.call("filesystem.getacl", path)
+    if current["acltype"] != "NFS4":
+        return "skipped"
+    is_dir = os.path.isdir(path)
+    added = [entry(u, is_dir) for u in uids if not holds(current["acl"], entry(u, is_dir))]
+    if not added:
+        return "kept"
+    kept = [
+        {k: ace[k] for k in ("tag", "id", "type", "perms", "flags")}
+        for ace in current["acl"]
+    ]
+    # validate_effective_acl off, as the middleware's own add_to_acl does:
+    # the check wants every principal already in the ACL to pass through the
+    # parent folders, which is not what this play changes.
+    body = {
+        "path": path,
+        "dacl": kept + added,
+        "options": {"recursive": False, "validate_effective_acl": False},
+    }
+    client.call("filesystem.setacl", body, job=True)
+    return "changed"
+
+
+def handle(client, path, uids):
+    """What happened to the path, or None for a symlink."""
+    if os.path.islink(path):
+        return None
+    try:
+        return add_entries(client, path, uids)
+    except ClientException as error:
+        if not os.path.lexists(path):
+            return "gone"
+        sys.exit("the middleware refused %s: %s" % (path, error))
+
+
 def main():
-    root, sample, uids = sys.argv[1], sys.argv[2], [int(u) for u in sys.argv[3:]]
-    seen = changed = skipped = 0
-    paths = []
-    for base, dirs, files in os.walk(root, followlinks=False):
-        paths += [os.path.join(base, n) for n in dirs + files]
-    # os.walk lists a folder before its children, so every folder has its entry
-    # before the paths under it.
-    paths = [p for p in paths if p != sample] + [p for p in paths if p == sample]
-    for path in paths:
-        if os.path.islink(path):
-            continue
-        seen += 1
-        current = midclt(path, "filesystem.getacl", path)
-        if current["acltype"] != "NFS4":
-            skipped += 1
-            continue
-        is_dir = os.path.isdir(path)
-        added = [entry(u, is_dir) for u in uids if not holds(current["acl"], entry(u, is_dir))]
-        if not added:
-            continue
-        kept = [
-            {k: ace[k] for k in ("tag", "id", "type", "perms", "flags")}
-            for ace in current["acl"]
-        ]
-        # validate_effective_acl off, as the middleware's own add_to_acl does:
-        # the check wants every principal already in the ACL to pass through the
-        # parent folders, which is not what this play changes.
-        body = {
-            "path": path,
-            "dacl": kept + added,
-            "options": {"recursive": False, "validate_effective_acl": False},
-        }
-        midclt(path, "-j", "filesystem.setacl", json.dumps(body))
-        changed += 1
-    print(json.dumps({"seen": seen, "changed": changed, "skipped": skipped}))
+    root, sample, state_file = sys.argv[1:4]
+    batch, batches = int(sys.argv[4]), int(sys.argv[5])
+    uids = [int(u) for u in sys.argv[6:]]
+    if batch == 1:
+        state = {"paths": listing(root, sample), "seen": 0, "changed": 0, "skipped": 0, "gone": 0}
+    else:
+        with open(state_file) as f:
+            state = json.load(f)
+    paths = state["paths"]
+    count = len(paths)
+    todo = paths[(batch - 1) * count // batches : batch * count // batches]
+    later = []
+    if batch == batches:
+        listed = set(paths)
+        later = [p for p in listing(root, sample) if p not in listed]
+        todo += later + [os.path.dirname(sample), sample]
+    changed_before = state["changed"]
+    result = None
+    with Client() as client:
+        for path in todo:
+            result = handle(client, path, uids)
+            if result is None:
+                continue
+            if result == "gone":
+                state["gone"] += 1
+                continue
+            state["seen"] += 1
+            if result != "kept":
+                state[result] += 1
+    with open(state_file, "w") as f:
+        json.dump(state, f)
+    # The sample and its folder are the two paths the listing holds back.
+    total = count + len(later) + 2
+    report = {k: state[k] for k in ("seen", "changed", "skipped", "gone")}
+    report.update(
+        total=total,
+        reached=total if batch == batches else batch * count // batches,
+        batch_changed=state["changed"] - changed_before,
+        # The last path of the last batch is the sample.
+        sample_gone=batch == batches and result == "gone",
+    )
+    print(json.dumps(report))
 
 
 main()

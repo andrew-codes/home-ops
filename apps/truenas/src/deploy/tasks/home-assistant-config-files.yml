@@ -1,0 +1,19 @@
+---
+# One batch of files/add-user-to-acls.py and its progress line; see
+# tasks/home-assistant-config.yml.
+- name: Add the entries, batch {{ truenas_hac_batch }} of {{ truenas_hac_batches }}
+  ansible.builtin.script:
+    executable: python3
+    cmd: >-
+      {{ truenas_hac_acl_script }} {{ truenas_hac_walk_path | quote }}
+      {{ truenas_hac_deep_file.stdout | trim | quote }} {{ truenas_hac_state.path | quote }}
+      {{ truenas_hac_batch }} {{ truenas_hac_batches }} {{ truenas_hac_file_uids | join(' ') }}
+  register: truenas_hac_files_run
+  changed_when: (truenas_hac_files_run.stdout | from_json).batch_changed > 0
+  become: "{{ truenas_hac_find_become | default(true) }}"
+
+- name: Progress of batch {{ truenas_hac_batch }} of {{ truenas_hac_batches }}
+  ansible.builtin.debug:
+    msg: >-
+      {% set run = truenas_hac_files_run.stdout | from_json %}{{ run.reached }} of {{ run.total }} paths reached,
+      {{ run.changed }} given an entry, {{ run.gone }} gone
