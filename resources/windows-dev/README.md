@@ -291,7 +291,9 @@ ssh <username>@<ip> 'Get-ScheduledTaskInfo "home-ops Infinitary update"'
 3. On the first mate, open Settings, Devices, windows-dev and turn on **Can control your first
    mate**. Leave Infinitary open on windows-dev until that row stops saying windows-dev has not
    reached the first mate's computer, about a minute. Without the switch the work is never set up:
-   the window on windows-dev sets it up, and the first mate refuses that window.
+   the window on windows-dev sets it up, and the first mate refuses that window. The switch stays
+   on, so anyone at windows-dev's desktop, the Proxmox console included, can then see and control
+   the first mate.
 4. From the first mate, not the window on windows-dev, open the **Finish setting up windows-dev**
    card: press **Add a subscription** and sign in, then **Sign in to GitHub on windows-dev**.
 
