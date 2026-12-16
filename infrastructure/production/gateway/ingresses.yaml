@@ -1,8 +1,8 @@
 # One Ingress per home service. The backends are in the default namespace, so the
 # Ingresses are too: a Traefik Ingress can only route to Services in its own
 # namespace. TLS uses the default store certificate (the wildcard), so no
-# spec.tls is set. Nothing resolves these names to the gateway yet, so they are
-# inert until pihole points them at the home-gateway tailnet address.
+# spec.tls is set. Each name also needs its Pi-hole record
+# (apps/pihole/src/dns-hosts.ts).
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -157,3 +157,31 @@ spec:
                 name: homebox
                 port:
                   number: 7745
+---
+# The license service's owner page. Its forms work only at OWNER_URL
+# (deployments/production/control4-licenses/deployment.yaml), so the two must
+# match. The middleware is in helm-release.yaml. Traefik serves no route whose
+# middleware is missing, so this name stays off until that release has applied,
+# which is also what closes the gateway's node ports.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: c4-gateway
+  namespace: default
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+    traefik.ingress.kubernetes.io/router.middlewares: default-c4-owner-page@kubernetescrd
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: c4.smith-simms.family
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: control4-licenses
+                port:
+                  number: 8081

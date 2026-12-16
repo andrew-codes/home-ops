@@ -74,10 +74,7 @@ spec:
             - name: OWNER_PORT
               value: "8081"
             - name: OWNER_URL
-              valueFrom:
-                secretKeyRef:
-                  name: control4-licenses-owner-url
-                  key: owner-url
+              value: https://c4.smith-simms.family
             # Required, not optional: without the key the service would make a
             # new one on an empty volume, which no installed driver trusts.
             - name: LEASE_PRIVATE_KEY

@@ -12,6 +12,7 @@ const gatewayHostnames = [
   "nas",
   "synology",
   "homebox",
+  "c4",
 ] as const
 
 // Tailscale assigns device addresses from the CGNAT range 100.64.0.0/10.

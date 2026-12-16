@@ -88,13 +88,13 @@ beforeAll(() => {
   ) as Doc
 }, 60_000)
 
-// Intent: "The owner port (OWNER_PORT, OWNER_URL) is served only on the tailnet,
-// through a Tailscale Ingress", and the tunnel "sends drivers.andrew.codes to the
+// Intent: "make this available by a subdomain: c4.smith-simms.family that is only
+// accessible on my tailnet", and the tunnel "sends drivers.andrew.codes to the
 // public port only". Checked on this repository's manifests: tunnel rules, what
-// each Service exposes, and Ingress or route backends written as a Service name
-// and port.
+// each Service and the gateway's chart values expose, and Ingress or route
+// backends written as a Service name and port.
 describe("the license service's owner page", () => {
-  test("is reached through the Tailscale Ingress and by no other route", () => {
+  test("is reached through the tailnet gateway and by no other route", () => {
     const pod = deployment.spec.template
     const container = pod.spec.containers[0]
     const setting = (name: string) =>
@@ -159,14 +159,46 @@ describe("the license service's owner page", () => {
           .map(() => d),
       )
     expect(
-      ownerRoutes.map(
-        (d) => `${d.kind} ${d.metadata.name} ${d.spec.ingressClassName}`,
-      ),
-    ).toEqual(["Ingress control4-licenses tailscale"])
-    // Funnel would publish the tailnet address to the internet.
+      ownerRoutes.map((d) => [
+        `${d.kind} ${d.metadata.name} ${d.spec.ingressClassName}`,
+        d.spec.defaultBackend,
+        (d.spec.rules ?? []).map((rule: Doc) => `https://${rule.host}`),
+      ]),
+    ).toEqual([
+      // The service refuses the page's forms at any address but OWNER_URL.
+      [
+        "Ingress c4-gateway traefik",
+        undefined,
+        [container.env.find((e: Doc) => e.name === "OWNER_URL").value],
+      ],
+    ])
+
+    // The gateway itself: on the tailnet only, with nothing open on the node, no
+    // other Service in front of it, and its address in no manifest, the tunnel's
+    // rules included.
+    const gateway = documents.find(
+      (d) => d.kind === "HelmRelease" && d.metadata.name === "traefik",
+    ) as Doc
+    const { service, ports, ...values } = gateway.spec.values
+    expect(service.spec).toEqual({
+      type: "LoadBalancer",
+      loadBalancerClass: "tailscale",
+      allocateLoadBalancerNodePorts: false,
+    })
+    expect(Object.keys(service).sort()).toEqual(["annotations", "spec"])
     expect(
-      ownerRoutes[0].metadata.annotations?.["tailscale.com/funnel"],
-    ).toBeUndefined()
+      Object.values<Doc>(ports).filter((p) => p.nodePort || p.hostPort),
+    ).toEqual([])
+    expect(values.hostNetwork).toBeUndefined()
+    expect(values.extraObjects.map((d: Doc) => d.kind)).toEqual(["Middleware"])
+    const { name, namespace } = gateway.metadata
+    expect(
+      documents.filter(
+        (d) =>
+          (d.kind === "Service" && d.metadata.namespace === namespace) ||
+          JSON.stringify(d).includes(`${name}.${namespace}`),
+      ),
+    ).toEqual([])
   })
 })
 

@@ -33,6 +33,24 @@ spec:
     crds: CreateReplace
     remediation:
       retries: 3
+  # A node port would answer on the home network, past the tailnet. The
+  # allocateLoadBalancerNodePorts value below only stops new ones: Kubernetes
+  # keeps those a Service already has until each is set to 0. The chart leaves a 0
+  # out. These are JSON patches because kustomize silently ignores a merge patch
+  # whose port entries do not also name their protocol.
+  postRenderers:
+    - kustomize:
+        patches:
+          - target:
+              kind: Service
+              name: traefik
+            patch: |
+              - op: add
+                path: /spec/ports/0/nodePort
+                value: 0
+              - op: add
+                path: /spec/ports/1/nodePort
+                value: 0
   values:
     global:
       checkNewVersion: false
@@ -78,3 +96,17 @@ spec:
       spec:
         type: LoadBalancer
         loadBalancerClass: tailscale
+        allocateLoadBalancerNodePorts: false
+    # Here and not in ingresses.yaml: a new cluster has no Middleware CRD until
+    # this chart installs it.
+    extraObjects:
+      # The license service's owner port answers 404 to everything but /owner.
+      - apiVersion: traefik.io/v1alpha1
+        kind: Middleware
+        metadata:
+          name: c4-owner-page
+          namespace: default
+        spec:
+          redirectRegex:
+            regex: ^https://c4\.smith-simms\.family/?$
+            replacement: https://c4.smith-simms.family/owner

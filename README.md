@@ -17,10 +17,10 @@ Two names go through the Cloudflare tunnel (`infrastructure/production/cloudflar
 | `remodel.smith-simms.family` | the remodel site                                                                                                                                   |
 | `drivers.andrew.codes`       | the public port of the Control4 license service ([`deployments/production/control4-licenses`](deployments/production/control4-licenses/README.md)) |
 
-Everything else is tailnet-only, including the license service's owner page, which has its own port behind a Tailscale Ingress:
+Everything else is tailnet-only, including the license service's owner page at `c4.smith-simms.family`, which has its own port behind the gateway:
 
-- Pi-hole holds exact-name A records for `ha`, `grafana`, `zwave`, `ps`, `nas`, `synology` and `homebox` under `smith-simms.family` (`apps/pihole`, `yarn nx dns-records pihole`). They point at the `home-gateway` Tailscale address held in the 1Password item `home-gateway`, field `ip`.
-- That address is the Tailscale operator proxy in front of the Traefik gateway (`infrastructure/production/gateway`), tagged `tag:home-gateway`. Traefik terminates TLS with a Let's Encrypt wildcard certificate for `*.smith-simms.family` and routes by host name.
+- Pi-hole holds exact-name A records for `ha`, `grafana`, `zwave`, `ps`, `nas`, `synology`, `homebox` and `c4` under `smith-simms.family` (`apps/pihole`, `yarn nx dns-records pihole`). They point at the `home-gateway` Tailscale address held in the 1Password item `home-gateway`, field `ip`.
+- That address is the Tailscale operator proxy in front of the Traefik gateway (`infrastructure/production/gateway`), tagged `tag:home-gateway`. Traefik terminates TLS with a Let's Encrypt wildcard certificate for `*.smith-simms.family` and routes by host name. The gateway's Service has no node ports, because those would answer on the home network too.
 - In the Tailscale admin console (not managed as code), `tag:home-gateway` needs a tag owner (`tag:k8s-operator`), and a grant must let the owner's users or devices reach `tag:home-gateway` on ports 443 and 80. Devices away from home also need split DNS for `smith-simms.family` to both Pi-holes.
 - A device that is off the tailnet or does not use Pi-hole cannot reach these names. They no longer resolve in public DNS.
 

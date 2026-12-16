@@ -3,7 +3,6 @@ import path from "path"
 import { parse } from "yaml"
 import {
   buildDnsHosts,
-  gatewayHostnames,
   isMissingKeyError,
   isTailnetAddress,
 } from "../dns-hosts"
@@ -18,6 +17,7 @@ describe("buildDnsHosts", () => {
       "100.101.102.103 nas.smith-simms.family",
       "100.101.102.103 synology.smith-simms.family",
       "100.101.102.103 homebox.smith-simms.family",
+      "100.101.102.103 c4.smith-simms.family",
     ])
   })
 
@@ -25,7 +25,6 @@ describe("buildDnsHosts", () => {
     const records = buildDnsHosts("100.101.102.103").join("\n")
     expect(records).not.toContain("*")
     expect(records).not.toContain("remodel")
-    expect(gatewayHostnames).toHaveLength(7)
   })
 
   test("Trims whitespace around the address.", () => {
