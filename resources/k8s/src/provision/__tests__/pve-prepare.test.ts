@@ -109,6 +109,38 @@ const run = (
   }
 }
 
+// Reads the snippet's keys with PyYAML, the parser cloud-init uses. Ansible brings its own
+// PyYAML, so this works wherever the play does; the first python3 on PATH can lack it. The
+// yaml npm package accepts snippets cloud-init cannot use: it joins an escaped surrogate
+// pair into one character.
+const readKeys = (snippet: string): unknown => {
+  const keys = `${snippet}.keys.json`
+  const result = spawnSync(
+    "ansible",
+    [
+      "localhost",
+      "--connection",
+      "local",
+      "--module-name",
+      "copy",
+      "--args",
+      JSON.stringify({
+        // ensure_ascii=False: the default escapes would let JSON.parse join the pair too.
+        content:
+          "{{ (lookup('file', snippet) | from_yaml).ssh_authorized_keys | to_json(ensure_ascii=False) }}",
+        dest: keys,
+      }),
+      "--extra-vars",
+      JSON.stringify({ snippet }),
+    ],
+    { encoding: "utf8" },
+  )
+  if (result.status !== 0) {
+    throw new Error(`Cannot read the keys: ${result.stdout}${result.stderr}`)
+  }
+  return JSON.parse(fs.readFileSync(keys, "utf8"))
+}
+
 describe("pve-prepare.yml", () => {
   it("creates the missing snippets directory under the storage path and writes the user-data", () => {
     const result = run()
@@ -117,24 +149,11 @@ describe("pve-prepare.yml", () => {
     expect(
       fs.statSync(path.join(result.storage, "snippets")).mode & 0o777,
     ).toBe(0o755)
-    const userData = fs.readFileSync(
-      path.join(result.storage, "snippets", "k8s-main-user.yaml"),
-      "utf8",
-    )
-    expect(userData).toContain("hostname: k8s-main")
-    // The snippet is read back as YAML, as cloud-init does: every key must arrive as
-    // the exact line given, whatever its comment holds (a quote, a colon-space, a
-    // template marker, a character outside the basic plane).
-    const parsed = spawnSync(
-      "python3",
-      [
-        "-c",
-        "import json,sys,yaml;print(json.dumps(yaml.safe_load(sys.stdin)['ssh_authorized_keys'],ensure_ascii=False))",
-      ],
-      { input: userData, encoding: "utf8" },
-    )
-    expect(parsed.status).toBe(0)
-    expect(JSON.parse(parsed.stdout)).toEqual(KEYS)
+    const snippet = path.join(result.storage, "snippets", "k8s-main-user.yaml")
+    expect(fs.readFileSync(snippet, "utf8")).toContain("hostname: k8s-main")
+    // Every key must arrive as the exact line given, whatever its comment holds (a
+    // quote, a colon-space, a template marker, a character outside the basic plane).
+    expect(readKeys(snippet)).toEqual(KEYS)
     expect(result.calls).toContain(
       "pvesm set local --content iso,vztmpl,backup,snippets",
     )
