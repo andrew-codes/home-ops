@@ -2,6 +2,16 @@
 # tailnet so the node stays connected with nobody signed in. tasks/tailscale.yml prepends
 # this file to the script it runs; it only defines functions.
 
+# Tailnet devices reach Remote Desktop and SSH and nothing else. Tailscale's own firewall
+# rule allows every listening port, and only a block rule overrides an allow rule, so
+# these block the ports on either side of those. RDP also runs over UDP 3389. Home
+# network addresses are not matched.
+$TailnetAddresses = '100.64.0.0/10', 'fd7a:115c:a1e0::/48'
+$TailnetBlockedPorts = @{
+  TCP = '1-21', '23-3388', '3390-65535'
+  UDP = '1-3388', '3390-65535'
+}
+
 # The daemon may still be starting right after the install or a boot.
 $TailscaleSettleSeconds = 60
 
@@ -51,6 +61,26 @@ function Install-Tailscale {
   return $true
 }
 
+function Limit-TailnetInbound {
+  # Returns $true when it added a rule. A rule that is there is set again, so that one
+  # changed by hand does not stay open.
+  $added = $false
+  foreach ($protocol in 'TCP', 'UDP') {
+    $rule = @{
+      Name = "windows-dev-tailnet-$($protocol.ToLower())"
+      Direction = 'Inbound'; Action = 'Block'; Enabled = 'True'; Profile = 'Any'
+      Protocol = $protocol; LocalPort = $TailnetBlockedPorts[$protocol]; RemoteAddress = $TailnetAddresses
+    }
+    if (Get-NetFirewallRule -Name $rule.Name -ErrorAction SilentlyContinue) {
+      Set-NetFirewallRule @rule
+    } else {
+      $null = New-NetFirewallRule @rule -DisplayName "Tailnet: only Remote Desktop and SSH ($protocol)"
+      $added = $true
+    }
+  }
+  return $added
+}
+
 function Get-TailscaleStatus {
   $deadline = (Get-Date).AddSeconds($TailscaleSettleSeconds)
   while ($true) {
@@ -82,6 +112,8 @@ function Connect-Tailnet {
   param([string]$AuthKey, [string]$Hostname)
 
   $installed = Install-Tailscale
+  # Before the join, so that the node is never on the tailnet without the limit.
+  $limited = Limit-TailnetInbound
 
   # Unattended: stays connected with nobody signed in. Routes: Windows accepts subnet
   # routes by default, and the tailnet's subnet router advertises the home network
@@ -129,7 +161,7 @@ function Connect-Tailnet {
     'Its node key does not expire.'
   }
   [pscustomobject]@{
-    Changed = [bool]($installed -or $joined -or $state -eq 'Stopped')
-    Message = "Connected to the tailnet as $name, unattended. $expiry"
+    Changed = [bool]($installed -or $limited -or $joined -or $state -eq 'Stopped')
+    Message = "Connected to the tailnet as $name, unattended, accepting only Remote Desktop and SSH from it. $expiry"
   }
 }

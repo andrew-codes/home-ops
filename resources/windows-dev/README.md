@@ -302,6 +302,11 @@ windows-dev on the tailnet as `windows-dev`
 - **No subnet routes.** Windows accepts them by default, and the tailnet's subnet router advertises the
   home network itself, so `--accept-routes=false` keeps windows-dev's LAN traffic on the LAN. No
   Tailscale SSH, advertised routes or exit node.
+- **Only Remote Desktop and SSH.** Two Windows Firewall block rules, `windows-dev-tailnet-tcp` and
+  `-udp`, cover every port from tailnet addresses except TCP 22 and TCP and UDP 3389, and are in place
+  before the join. They override Tailscale's own rule, which allows every listening port. Ping still
+  answers. Home network addresses are not matched, so a device that reaches windows-dev through the
+  subnet router is not limited.
 - **Rerun.** A guest that is signed in to the tailnet is not joined again and needs no key; the three
   settings above and the hostname are applied again, and a stopped one is brought up. The step fails
   unless the node ends up `Running` with the tailnet name `windows-dev` (`windows-dev-1` means an old
@@ -321,8 +326,7 @@ expiry date while there is one. A tagged key avoids this, but the tag has to exi
 and the policy then decides what the tag may reach.
 
 **Who can reach it.** The tailnet policy is edited by hand in the Tailscale admin console and is not in
-this repository. Tailscale adds its own Windows Firewall rule that allows every listening port on the
-tailnet address, not only Remote Desktop and SSH, so the policy is what limits which devices get in.
+this repository. It is what limits which devices reach the two open ports.
 The subnet router already advertises the home network, so a device that accepts its routes and that the
 policy lets through could reach windows-dev's LAN address before this step.
 
@@ -580,7 +584,7 @@ at the first apply:**
   parse of their PowerShell and the task order test, never against a Windows guest. In
   particular, that `winget` and devtools' setup run to the end over an SSH session.
 - The Tailscale step: its tasks and script run against stand-ins for `win_powershell`, the download, the
-  signature check, `msiexec` and `tailscale.exe`, never against Windows or a real tailnet. The signer name
+  signature check, `msiexec`, the firewall cmdlets and `tailscale.exe`, never against Windows or a real tailnet. The signer name
   was read from the published MSI.
 - The answer file and `firstlogon.ps1` against a real Windows 11 setup (the PowerShell was
   not parsed: there is no `pwsh` here), including the drive letter of the virtio ISO.

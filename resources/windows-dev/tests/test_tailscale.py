@@ -89,6 +89,16 @@ if argv[0] == "up" and os.environ.get("STUB_UP_RC"):
 
 STAND_INS = """
 $env:ProgramFiles = $env:STUB_ROOT
+function Get-NetFirewallRule { param($Name, $ErrorAction)
+  if (Test-Path (Join-Path $env:STUB_ROOT "rule-$Name")) { $Name } }
+function Save-Rule($verb, $rule) {
+  Set-Content (Join-Path $env:STUB_ROOT "rule-$($rule.Name)") ($rule | ConvertTo-Json -Compress)
+  Add-Content (Join-Path $env:STUB_ROOT 'firewall') "$verb $($rule.Name)"
+  Add-Content (Join-Path $env:STUB_ROOT 'calls.jsonl') (@{ argv = @('firewall', $verb, $rule.Name) } | ConvertTo-Json -Compress) }
+function New-NetFirewallRule { param($Name, $DisplayName, $Direction, $Action, $Enabled, $Profile, $Protocol, $LocalPort, $RemoteAddress)
+  Save-Rule 'new' $PSBoundParameters }
+function Set-NetFirewallRule { param($Name, $Direction, $Action, $Enabled, $Profile, $Protocol, $LocalPort, $RemoteAddress)
+  Save-Rule 'set' $PSBoundParameters }
 function Invoke-WebRequest { param($Uri, $OutFile, [switch]$UseBasicParsing)
   Add-Content (Join-Path $env:STUB_ROOT 'downloads') $Uri
   Set-Content -Path $OutFile -Value 'msi' }
@@ -167,8 +177,15 @@ class TailscaleStepTests(unittest.TestCase):
         path = self.root / name
         return path.read_text().splitlines() if path.exists() else []
 
-    def calls(self):
+    def recorded(self):
         return [json.loads(line) for line in self.lines("calls.jsonl")]
+
+    def calls(self):
+        """The calls of tailscale.exe, without the firewall ones recorded beside them."""
+        return [c for c in self.recorded() if c["argv"][0] != "firewall"]
+
+    def rules(self):
+        return [json.loads(path.read_text()) for path in sorted(self.root.glob("rule-*"))]
 
     def assert_passed(self, result):
         self.assertEqual(result.returncode, 0, result.output)
@@ -183,8 +200,36 @@ class TailscaleStepTests(unittest.TestCase):
         self.assertEqual(
             [a for a in call["argv"] if not a.startswith("--auth-key=")],
             ["up", "--timeout=60s", "--unattended", "--accept-routes=false", "--hostname=windows-dev"])
-        self.assertIn("Connected to the tailnet as windows-dev, unattended.", result.stdout)
+        self.assertIn("Connected to the tailnet as windows-dev, unattended, accepting only Remote Desktop and SSH from it.", result.stdout)
         self.assertIn("changed=1", result.stdout)
+
+    def test_only_remote_desktop_and_ssh_are_left_open_to_the_tailnet(self):
+        # The captain's choice: "Only Remote Desktop and SSH". Every port of both protocols.
+        self.assert_passed(self.run_play([node("NeedsLogin"), node("Running")]))
+        rules = self.rules()
+        for rule in rules:
+            self.assertEqual(
+                (rule["Direction"], rule["Action"], rule["Enabled"], rule["Profile"]), ("Inbound", "Block", "True", "Any"))
+            self.assertEqual(rule["RemoteAddress"], ["100.64.0.0/10", "fd7a:115c:a1e0::/48"])
+        blocked = {"TCP": set(), "UDP": set()}
+        for rule in rules:
+            for span in rule["LocalPort"]:
+                first, last = (int(n) for n in span.split("-"))
+                blocked[rule["Protocol"]].update(range(first, last + 1))
+        every = set(range(1, 65536))
+        self.assertEqual(every - blocked["TCP"], {22, 3389})
+        self.assertEqual(every - blocked["UDP"], {3389})
+
+    def test_the_limit_is_in_place_before_the_join_and_a_rerun_adds_no_second_rule(self):
+        self.assert_passed(self.run_play([node("NeedsLogin"), node("Running")]))
+        self.assertEqual([c["argv"][0] for c in self.recorded()], ["firewall", "firewall", "up"])
+        result = self.run_play([node("Running")], key=None)
+        self.assert_passed(result)
+        self.assertEqual(
+            self.lines("firewall"),
+            ["new windows-dev-tailnet-tcp", "new windows-dev-tailnet-udp",
+             "set windows-dev-tailnet-tcp", "set windows-dev-tailnet-udp"])
+        self.assertIn("changed=0", result.stdout)
 
     def test_the_key_reaches_tailscale_only_through_a_file_that_is_removed(self):
         result = self.run_play([node("NeedsLogin"), node("Running")])
@@ -205,6 +250,8 @@ class TailscaleStepTests(unittest.TestCase):
 
     def test_a_joined_guest_needs_no_key_and_is_not_joined_again(self):
         self.install()
+        for protocol in ("tcp", "udp"):
+            (self.root / f"rule-windows-dev-tailnet-{protocol}").write_text("{}")
         result = self.run_play([node("Running")], key=None)
         self.assert_passed(result)
         self.assertEqual(self.lines("downloads") + self.lines("installs"), [])
@@ -321,6 +368,7 @@ class TailscaleRuleTests(unittest.TestCase):
                 . '{script}'
                 $TailscaleSettleSeconds = 0
                 function Install-Tailscale {{ $false }}
+                function Limit-TailnetInbound {{ $false }}
                 function Invoke-Tailscale {{ param([string[]]$Arguments)
                   if ($Arguments[0] -eq 'status') {{
                     $status = @{{ BackendState = $script:state; HaveNodeKey = $script:nodeKey; Self = @{{ DNSName = 'windows-dev.example.ts.net.' }} }}
