@@ -166,7 +166,8 @@ const secretManifest = (
 
 // The Secret goes to kubeseal on standard input, so no value is ever in a
 // process's arguments, where any user of the machine could read it.
-// Nothing kubeseal prints is passed on: it was handed the values.
+// What kubeseal writes to stderr is withheld, because it can repeat the values
+// it was handed. Only its stdout, the sealed Secret, is kept.
 const seal = (name: string, manifest: object, certificate: string) => {
   const result = spawnSync(
     "kubeseal",
