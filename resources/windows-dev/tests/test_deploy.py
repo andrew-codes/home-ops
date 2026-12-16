@@ -191,7 +191,7 @@ class DevtoolsTasksTests(unittest.TestCase):
         self.assertIn("'WSL and Docker Desktop' in resources/windows-dev/README.md", result.stdout)
 
     def tasks(self):
-        return [task for play in self.plays() for task in play["tasks"]]
+        return [task for play in self.plays() for entry in play["tasks"] for task in entry.get("block", [entry])]
 
     def play(self):
         (play,) = self.plays()

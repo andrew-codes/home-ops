@@ -170,6 +170,11 @@ the way its README documents for Windows. For the user `windows-dev/username` it
    session winget cannot open its `msstore` source, which makes every unscoped `winget install`
    abort, so the play removes that source first when it breaks the default lookup.
 
+A checkout with local changes, untracked files included, is never pulled. `deploy` then runs the setup from the
+commit that is there, and the devtools step ends with **devtools was NOT pulled**: it names that commit and how many
+commits it is behind `main`, also when the setup fails. Commit and push those changes or discard them, and the next
+`deploy` pulls again.
+
 The setup is not run from a desktop session, so nothing in it can answer a prompt. The play
 gives it 90 minutes (`windows_devtools_timeout`); on a fresh VM it takes about 15 minutes (measured at about 13).
 
