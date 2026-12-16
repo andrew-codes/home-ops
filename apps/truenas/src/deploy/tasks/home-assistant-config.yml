@@ -278,26 +278,36 @@
 
 # One path at a time, adding an entry and keeping the path's own: see the
 # script for why not filesystem.add_to_acl or a recursive filesystem.setacl.
-# It runs only while the sample file lacks edit access for an account, and it
-# writes the sample last, so a covered sample means the walk finished and a rerun
-# writes nothing. Ansible shows a script's output only when it ends, so the walk
-# runs in batches to show progress. An interrupted run leaves the sample
-# uncovered and the next run lists everything again.
+# It runs while the sample file lacks edit access for an account, or while the
+# state file of an unfinished pass is there: the next run may find another
+# sample, one that already holds the entry. A finished pass leaves neither, so a
+# rerun writes nothing. Ansible shows a script's output only when it ends, so the
+# walk runs in batches to show progress.
+- name: Look for an unfinished pass over the existing files
+  ansible.builtin.stat:
+    path: "{{ truenas_hac_state_file }}"
+  register: truenas_hac_state_stat
+  become: "{{ truenas_hac_find_become | default(true) }}"
+
+- name: Read the unfinished pass
+  ansible.builtin.slurp:
+    src: "{{ truenas_hac_state_file }}"
+  register: truenas_hac_unfinished
+  become: "{{ truenas_hac_find_become | default(true) }}"
+  when: truenas_hac_state_stat.stat.exists
+
+# The accounts that cannot edit the sample, and those of an unfinished pass that
+# are still wanted and not blocked.
 - name: Work out whether existing files need an entry
   ansible.builtin.set_fact:
-    truenas_hac_file_uids: "{{ truenas_hac_file_access | rejectattr('ok') | rejectattr('denied_by') | map(attribute='uid') | list }}"
-    truenas_hac_walk_needed: >-
-      {{ truenas_hac_has_file and not ansible_check_mode
-         and truenas_hac_file_access | rejectattr('ok') | rejectattr('denied_by') | list | length > 0 }}
+    truenas_hac_file_uids: >-
+      {%- set wanted = truenas_hac_file_access | rejectattr('denied_by') | list -%}
+      {%- set stopped = (truenas_hac_unfinished.content | b64decode | from_json).uids if truenas_hac_unfinished is not skipped else [] -%}
+      {{ wanted | rejectattr('ok') | map(attribute='uid') | list | union(wanted | map(attribute='uid') | list | intersect(stopped)) }}
 
-# Holds the listing and the running totals between batches.
-- name: Make a place for the list of paths
-  ansible.builtin.tempfile:
-    prefix: truenas-hac-paths-
-  register: truenas_hac_state
-  changed_when: false
-  become: "{{ truenas_hac_find_become | default(true) }}"
-  when: truenas_hac_walk_needed
+- name: Work out whether to go over the existing files
+  ansible.builtin.set_fact:
+    truenas_hac_walk_needed: "{{ truenas_hac_has_file and not ansible_check_mode and truenas_hac_file_uids | length > 0 }}"
 
 - name: Add the accounts that cannot edit existing files to every file and directory
   ansible.builtin.include_tasks: home-assistant-config-files.yml
@@ -305,11 +315,11 @@
   loop_control:
     loop_var: truenas_hac_batch
 
-- name: Remove the list of paths
+# Reached only when every batch ran.
+- name: Forget the finished pass
   ansible.builtin.file:
-    path: "{{ truenas_hac_state.path }}"
+    path: "{{ truenas_hac_state_file }}"
     state: absent
-  changed_when: false
   become: "{{ truenas_hac_find_become | default(true) }}"
   when: truenas_hac_walk_needed
 
@@ -454,7 +464,7 @@
       {%- set files = 'no existing file to check' -%}
       {%- elif f.denied_by -%}
       {%- set files = 'sample file BLOCKED by a DENY entry (' ~ f.denied_by ~ '), nothing added' -%}
-      {%- elif f.ok -%}
+      {%- elif f.ok and f.uid not in truenas_hac_file_uids -%}
       {%- set files = 'existing files already let it edit (' ~ f.via ~ '), left as is' -%}
       {%- elif not truenas_hac_walk_needed -%}
       {%- set files = 'existing files would get an entry (check mode)' -%}

@@ -6,7 +6,7 @@
     executable: python3
     cmd: >-
       {{ truenas_hac_acl_script }} {{ truenas_hac_walk_path | quote }}
-      {{ truenas_hac_deep_file.stdout | trim | quote }} {{ truenas_hac_state.path | quote }}
+      {{ truenas_hac_deep_file.stdout | trim | quote }} {{ truenas_hac_state_file | quote }}
       {{ truenas_hac_batch }} {{ truenas_hac_batches }} {{ truenas_hac_file_uids | join(' ') }}
   register: truenas_hac_files_run
   changed_when: (truenas_hac_files_run.stdout | from_json).batch_changed > 0

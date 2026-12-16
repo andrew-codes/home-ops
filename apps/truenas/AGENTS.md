@@ -15,7 +15,7 @@ Read-only checks over SSH are fine when you need the exact middleware method or 
 
 # Configure Through `midclt`, Never By Editing Files
 
-TrueNAS owns its configuration in a database behind the middleware. Do not edit files under `/etc` or `/data` to change reporting or syslog, because the middleware overwrites them. Every change goes through `midclt call`, and every task reads the current state first.
+TrueNAS owns its configuration in a database behind the middleware. Do not edit files under `/etc` or `/data` to change reporting or syslog, because the middleware overwrites them. Every change goes through `midclt call`, and every task reads the current state first. The one exception is `src/deploy/files/add-user-to-acls.py`, which calls the middleware through `truenas_api_client`, the client `midclt` itself uses, to keep one connection over many paths.
 
 # `system.advanced.update` Replaces The Whole Syslog List
 

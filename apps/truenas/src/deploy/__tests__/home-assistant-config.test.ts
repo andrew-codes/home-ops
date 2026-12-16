@@ -37,6 +37,9 @@ type Host = {
   files?: string[]
   // The file is deleted, as by Home Assistant, when this call reaches it.
   vanish?: { on: "getacl" | "setacl"; path: string }
+  // Files Home Assistant replaces once this many paths below the root have been
+  // written: each new file gets what its directory passes on.
+  replace?: { after: number; paths: string[] }
   // Files created once the first path below the root has been written.
   appear?: string[]
   batches?: number
@@ -163,6 +166,7 @@ const standIn = (host: Host = {}, prior?: Result) => {
       failAfter: host.failPathWritesAfter ?? null,
       vanish: host.vanish ?? null,
       appear: host.appear ?? [],
+      replace: host.replace ?? null,
       nfs: host.nfsShares ?? [],
       smb: host.smbShares ?? [],
       snap: host.snapshotTasks ?? [],
@@ -269,6 +273,13 @@ elif method == "filesystem.setacl":
         open(counter, "w").write(str(done + 1))
     if not (k != "__root__" and cfg["dropPathWrites"]):
         json.dump({"acltype": "NFS4", "acl": body["dacl"]}, open(state_file(k), "w"))
+    if k != "__root__" and cfg["replace"] and done + 1 == cfg["replace"]["after"]:
+        for new in cfg["replace"]["paths"]:
+            parent = os.path.dirname(os.path.join(cfg["tree"], new))
+            passed = [e for e in getacl(parent if parent != cfg["tree"] else cfg["root"])["acl"]
+                      if e["flags"]["BASIC"] == "INHERIT" and e["tag"] == "USER"]
+            acl = cfg["fileAcl"] + [e for e in passed if e not in cfg["fileAcl"]]
+            json.dump({"acltype": "NFS4", "acl": acl}, open(state_file(new), "w"))
     print("{}")
 elif method == "service.control":
     if not job:
@@ -357,7 +368,7 @@ const runPlay = (host: Host = {}, prior?: Result): Result => {
     [
       playbook,
       "-e",
-      `ansible_user=captain observability_host=10.5.90.20 truenas_hac_find_become=false truenas_firstmate_user=${host.firstmateUser ?? ""} truenas_hac_walk_path=${tree} truenas_hac_acl_script=${SCRIPT}`,
+      `ansible_user=captain observability_host=10.5.90.20 health_dir=${dir} truenas_hac_find_become=false truenas_firstmate_user=${host.firstmateUser ?? ""} truenas_hac_walk_path=${tree} truenas_hac_acl_script=${SCRIPT}`,
       ...(host.batches ? ["-e", `truenas_hac_batches=${host.batches}`] : []),
     ],
     {
@@ -648,19 +659,19 @@ describe("home-assistant-config tasks", () => {
         .map((c) => body(c).path.split("/tree/")[1])
         .filter(Boolean)
 
-    // Folders come first so new files inherit; the sample file, with its folder
-    // just before it, comes last.
+    // Folders come first so new files inherit; the sample file comes last.
     it("writes the folders first and the sample file last", () => {
       const result = runPlay(GRANTED)
 
       expect(result.status).toBe(0)
       const order = written(result.calls)
-      const sample = order.at(-1) as string
+      // The sample is the file the play reads before it runs the script.
+      const sample = result.calls
+        .find((c) => c.startsWith("filesystem.getacl") && c.includes("/tree/"))
+        ?.split("/tree/")[1]
       expect(TREE_FILES).toContain(sample)
-      expect(order.at(-2)).toBe(path.dirname(sample))
-      const before = order.slice(0, -2)
-      const folders = FOLDERS.filter((f) => f !== path.dirname(sample))
-      expect(before.slice(0, folders.length).sort()).toEqual(folders.sort())
+      expect(order.at(-1)).toBe(sample)
+      expect(order.slice(0, FOLDERS.length).sort()).toEqual([...FOLDERS].sort())
     })
 
     // The pass shows its progress: one line as each batch ends, each batch on
@@ -732,65 +743,110 @@ describe("home-assistant-config tasks", () => {
       expect(order).toHaveLength(TREE_PATHS.length + 3)
     })
 
-    // The next deploy must see that a pass is unfinished. Every point a pass
-    // can stop at, with and without Home Assistant replacing the sample
-    // file afterwards, which gives the new file what its folder passes on.
-    it("never leaves a covered sample file behind a path that was not written", () => {
-      const sample = ".storage/core.config"
-      const files = ["configuration.yaml", sample, "www/card.js"]
-      const paths = [...files, ".storage", "www"]
-      const holds = (acl: any[]) => acl.some((e) => e.id === 1001)
+    const FILES = [
+      "configuration.yaml",
+      ".storage/core.config",
+      ".storage/lovelace",
+      "www/card.js",
+    ]
+    const PATHS = [...FILES, ".storage", "www"]
+    const holds = (acl: any[]) => acl.some((e) => e.id === 1001)
+    // Runs the script's three batches on the stand-in, without the play, and
+    // says whether all of them finished.
+    const walk = (host: Host) => {
+      // The play adds the root entry before the script runs.
+      const acl = [...GRANTED.acl, ace("USER", 1001, "FULL_CONTROL")]
+      const nas = standIn({ ...GRANTED, acl, files: FILES, ...host })
+      const pass = path.join(nas.dir, "pass.json")
+      const finished = [1, 2, 3].every(
+        (batch) =>
+          spawnSync(
+            "python3",
+            [
+              SCRIPT,
+              nas.tree,
+              path.join(nas.tree, ".storage/core.config"),
+              pass,
+              String(batch),
+              "3",
+              "1001",
+            ],
+            { env: nas.env },
+          ).status === 0,
+      )
+      const unwritten = PATHS.filter((p) => {
+        const state = path.join(nas.state, p.replaceAll("/", "%"))
+        return !(
+          fs.existsSync(state) &&
+          holds(JSON.parse(fs.readFileSync(state, "utf8")).acl)
+        )
+      })
+      return { finished, unwritten, pass }
+    }
 
-      for (let stop = 0; stop <= paths.length; stop++) {
-        for (const replaced of [false, true]) {
-          const nas = standIn({
-            ...GRANTED,
-            files,
-            failPathWritesAfter: stop,
+    // The next deploy must know that a pass is unfinished, wherever it stopped:
+    // the state file is there, with the accounts, whenever a path was not
+    // written.
+    it("has the state file on disk at every point a pass can stop", () => {
+      for (let stop = 0; stop < PATHS.length; stop++) {
+        const { finished, unwritten, pass } = walk({
+          failPathWritesAfter: stop,
+        })
+
+        expect(finished).toBe(false)
+        expect(unwritten).toHaveLength(PATHS.length - stop)
+        expect(JSON.parse(fs.readFileSync(pass, "utf8")).uids).toEqual([1001])
+      }
+    })
+
+    // Home Assistant replaces files while the pass runs.
+    it("leaves no path without the entry, whenever a file is replaced", () => {
+      for (let after = 1; after <= PATHS.length; after++) {
+        for (const file of FILES) {
+          const { finished, unwritten } = walk({
+            replace: { after, paths: [file] },
           })
-          const listing = path.join(nas.dir, "listing.json")
-          const pass = () =>
-            [1, 2, 3].every(
-              (batch) =>
-                spawnSync(
-                  "python3",
-                  [
-                    SCRIPT,
-                    nas.tree,
-                    path.join(nas.tree, sample),
-                    listing,
-                    String(batch),
-                    "3",
-                    "1001",
-                  ],
-                  { env: nas.env },
-                ).status === 0,
-            )
-          const stateFile = (p: string) =>
-            path.join(nas.state, p.replaceAll("/", "%"))
-          const aclOf = (p: string): any[] =>
-            fs.existsSync(stateFile(p))
-              ? JSON.parse(fs.readFileSync(stateFile(p), "utf8")).acl
-              : FILE_ACL_CAPTAIN
 
-          expect(pass()).toBe(stop === paths.length)
-          if (replaced) {
-            const inherited = aclOf(path.dirname(sample)).filter(
-              (e) => e.flags.BASIC === "INHERIT",
-            )
-            fs.writeFileSync(
-              stateFile(sample),
-              JSON.stringify({ acltype: "NFS4", acl: inherited }),
-            )
-          }
-          const unwritten = paths.filter((p) => !holds(aclOf(p)))
-          expect({ stop, replaced, done: holds(aclOf(sample)) }).toEqual({
-            stop,
-            replaced,
-            done: unwritten.length === 0,
+          expect({ after, file, finished, unwritten }).toEqual({
+            after,
+            file,
+            finished: true,
+            unwritten: [],
           })
         }
       }
+    })
+
+    // A stopped pass, then Home Assistant replaces the files the next deploy can
+    // pick as its sample, so the sample holds the entry.
+    it("resumes a stopped pass when the sample file already holds the entry", () => {
+      const stopped = runPlay({
+        ...GRANTED,
+        batches: 3,
+        files: FILES,
+        // .storage and www, then nothing
+        failPathWritesAfter: 2,
+      })
+      expect(stopped.status).not.toBe(0)
+      for (const file of FILES.filter((f) => f.includes("/"))) {
+        fs.writeFileSync(
+          path.join(stopped.dir, "state", file.replaceAll("/", "%")),
+          JSON.stringify({
+            acltype: "NFS4",
+            acl: [...FILE_ACL_CAPTAIN, ace("USER", 1001, "FULL_CONTROL")],
+          }),
+        )
+      }
+
+      const next = runPlay({ ...GRANTED, batches: 3 }, stopped)
+
+      expect(next.status).toBe(0)
+      expect(written(next.calls)).toEqual(["configuration.yaml"])
+      expect(next.output).toContain(
+        "entry added to existing files (1 of 6 paths)",
+      )
+      const third = runPlay({ ...GRANTED, batches: 3 }, next)
+      expect(third.connections).toBe(0)
     })
 
     it("writes nothing on a second run", () => {
