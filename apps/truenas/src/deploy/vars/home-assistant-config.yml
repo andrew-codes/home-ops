@@ -13,6 +13,12 @@ truenas_hac_smb_share_name: home-assistant-config
 # Where the files can be listed on the NAS; the same as the dataset path.
 truenas_hac_walk_path: "{{ truenas_hac_path }}"
 truenas_hac_acl_script: "{{ playbook_dir }}/files/add-user-to-acls.py"
+# Progress lines printed while existing files get their entry.
+truenas_hac_batches: 20
+# Exists from the first write of that pass until its last batch ends. Outside
+# the share, in health_dir (truenas/health-dir) because TrueNAS keeps pool
+# datasets across upgrades and reboots.
+truenas_hac_state_file: "{{ health_dir }}/home-assistant-config-pass.json"
 
 # Who may use the NFS share: the Kubernetes node only. scripts/deploy.ts passes
 # its address as observability_host (k8s/ip in 1Password). A single address goes
