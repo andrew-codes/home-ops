@@ -200,9 +200,152 @@ directories and leave the existing data orphaned. The migration therefore carrie
 
 ### If a restore does not take
 
-If `kubeadm init` fails after the restore, run
-`nx run resource-k8s:deploy` (no `--restore`) to get an empty cluster, then recover each workload's data by pointing its
-PV at the old directory on the NAS (`/volume1/k8s-data/<namespace>-<pvc>-<pv>`), or use the rollback below.
+If `kubeadm init` fails after the restore, use the [rollback](#rollback) first. The VM backup has every object, and the
+volumes keep the data they have now. Use the steps below when no VM backup works.
+
+The data is not in the cluster. Each PVC on `truenas-iscsi` has its own zvol under `fast/k8s` on TrueNAS, and it stays
+there. But an empty cluster does not have two things that only etcd holds:
+
+- **The PVs** say which zvol belongs to which PVC. Without them, every app gets a new, empty zvol.
+- **The Sealed Secrets keys** open the secrets in git. The CSI driver needs one of those secrets to reach TrueNAS.
+
+So read both from the etcd snapshot, and put them into an empty cluster before you connect Flux.
+
+Do not point a PV at the old directories on the Synology (`/volume1/k8s-data` and `/volume1/k8s-data-production`). They
+stopped changing on 2026-12-11, when the volumes moved to TrueNAS.
+
+1. Read the snapshot on your machine, with Docker and `jq`. This starts a private copy of etcd and of the API server, and
+   writes `volumes.json` and `sealing-keys.json`. `sealing-keys.json` holds private keys: never print, commit or share it.
+   Stay in this directory for all the steps.
+
+   ```sh
+   cd resources/k8s/._secrets/production/backup
+   umask 077
+   ssh root@<k8s/ip> 'kubeadm config images list --kubernetes-version "$(kubeadm version -o short)"' > images.txt
+   etcd=$(grep /etcd: images.txt)
+   api=$(grep /kube-apiserver: images.txt)
+   openssl genrsa -out reader.key 2048
+   echo "$(openssl rand -hex 24),reader,reader,system:masters" > reader.csv
+
+   docker network create old-state
+   docker run --rm -v "$PWD:/backup:ro" -v old-etcd:/data "$etcd" \
+     etcdutl snapshot restore /backup/etcd-snapshot.db --data-dir /data/etcd
+   docker run -d --name old-etcd --network old-state -v old-etcd:/data "$etcd" \
+     etcd --data-dir /data/etcd --listen-client-urls http://0.0.0.0:2379 --advertise-client-urls http://old-etcd:2379
+   docker run -d --name old-api --network old-state -p 127.0.0.1:16443:6443 -v "$PWD:/backup:ro" "$api" \
+     kube-apiserver --etcd-servers=http://old-etcd:2379 --cert-dir=/tmp --token-auth-file=/backup/reader.csv \
+     --service-account-issuer=https://old-state --service-account-key-file=/backup/reader.key \
+     --service-account-signing-key-file=/backup/reader.key
+   old() {
+     kubectl --kubeconfig /dev/null --server https://127.0.0.1:16443 --insecure-skip-tls-verify \
+       --token "$(cut -d, -f1 reader.csv)" "$@"
+   }
+   until old get --raw /readyz > /dev/null 2>&1; do sleep 2; done
+
+   old get pv -o json | jq '.items |= [.[]
+     | select(.spec.csi.driver == "csi.truenas.io" and .status.phase == "Bound")
+     | {apiVersion, kind, metadata: {name: .metadata.name, annotations: .metadata.annotations}, spec}
+     | del(.spec.claimRef.uid, .spec.claimRef.resourceVersion)]' > volumes.json
+   old get secrets -n default -l sealedsecrets.bitnami.com/sealed-secrets-key -o json | jq '.items |= [.[]
+     | {apiVersion, kind, type, data, metadata: (.metadata | {name, namespace, labels})}]' > sealing-keys.json
+
+   docker rm -f old-api old-etcd
+   docker volume rm old-etcd
+   docker network rm old-state
+   rm reader.key reader.csv images.txt
+   ```
+
+2. Check both files. The first command must print 1 or more. The second must print a line for each PVC in
+   [this table](../../infrastructure/base/truenas-csi/README.md#current-volumes-that-the-limits-affect), and one for
+   `data-home-assistant-postgres-0`. `home-assistant-config` is not in the list, because its PV is in git.
+
+   ```sh
+   jq '.items | length' sealing-keys.json
+   jq -r '.items[] | [.spec.claimRef.name, .spec.capacity.storage, .metadata.name] | @tsv' volumes.json | sort
+   ```
+
+   If a line is missing, [add that volume](#if-the-snapshot-does-not-have-everything) before you go on.
+
+3. Get an empty cluster. If `ssh root@<k8s/ip> iscsiadm -m session` lists a session, the node still has volumes attached,
+   and the deploy hangs when it reboots the node. Detach them first:
+
+   ```sh
+   ssh root@<k8s/ip> 'kubeadm reset --force && iscsiadm -m node --logoutall=all'
+   ```
+
+   Then run `OP_VAULT=home-ops nx run resource-k8s:deploy`, without `--restore`.
+
+4. Put the keys and the PVs into the empty cluster:
+
+   ```sh
+   kubectl --kubeconfig ../.kube/config apply -f sealing-keys.json -f volumes.json
+   ```
+
+5. Do steps 9 and 10 of [Cut over](#cut-over). Flux makes the PVCs, and each one takes the PV that names it.
+6. Check that every PV is `Bound`, then go through [Verify](#verify):
+
+   ```sh
+   kubectl --kubeconfig ../.kube/config get -f volumes.json
+   ```
+
+7. Delete `volumes.json` and `sealing-keys.json`.
+
+If an app got a new, empty volume after all, make sure that its old zvol is in `volumes.json` and apply the file again.
+Stop the app, delete its PVC, and run `flux reconcile kustomization <name> -n default`. The new PVC takes the old zvol.
+
+#### If the snapshot does not have everything
+
+**A volume is missing.** It is newer than the snapshot. Its zvol is on TrueNAS, so find it there by size and creation time.
+Run this as root on TrueNAS:
+
+```sh
+zfs list -t volume -r -o name,volsize,creation fast/k8s
+```
+
+If two zvols look the same, read their files. This mounts a clone, so the zvol itself does not change:
+
+```sh
+zfs snapshot fast/k8s/<zvol>@look && zfs clone fast/k8s/<zvol>@look fast/k8s/look && udevadm settle
+mkdir -p /tmp/look && mount -o ro,noload /dev/zvol/fast/k8s/look /tmp/look && ls -la /tmp/look
+umount /tmp/look && zfs destroy fast/k8s/look && zfs destroy fast/k8s/<zvol>@look
+```
+
+Then add the volume to `volumes.json` on your machine, with at least the size that git asks for:
+
+```sh
+add() {
+  jq --arg pvc "$1" --arg size "$2" --arg zvol "$3" '.items += [{apiVersion: "v1", kind: "PersistentVolume",
+    metadata: {name: $zvol, annotations: {"pv.kubernetes.io/provisioned-by": "csi.truenas.io"}},
+    spec: {storageClassName: "truenas-iscsi", accessModes: ["ReadWriteOnce"], capacity: {storage: $size},
+      persistentVolumeReclaimPolicy: "Retain", claimRef: {namespace: "default", name: $pvc},
+      csi: {driver: "csi.truenas.io", volumeHandle: ("fast/k8s/" + $zvol), fsType: "ext4"}}}]' \
+    volumes.json > volumes.new && mv volumes.new volumes.json
+}
+add <pvc> <size, such as 5Gi> <zvol, such as pvc-...>
+```
+
+**The snapshot is from before 2026-12-12.** Never use it with `--restore`: its PVs are the old Synology ones, so the apps
+start on the old data. Here it gives an empty `volumes.json`, so add every volume as above. Its keys still open every secret
+that was sealed before it. Seal a newer secret again, as below.
+
+**No snapshot can be read.** Start with `echo '{"apiVersion": "v1", "kind": "List", "items": []}' > volumes.json`, add every
+volume as above, and leave the keys out of step 4. After step 5 nothing in git opens, so seal every secret again for the new
+key. Run `nx run resource-sealed-secrets:provision`, seal with the `@ha/nx-secrets-generators:seal` generator, and merge.
+
+#### If a zvol is gone too
+
+The pod then waits in `ContainerCreating`, and its events say `volume fast/k8s/pvc-... not found`. Get the data from a copy:
+
+- **A volume [in the Velero scope](../../infrastructure/base/velero/README.md#what-is-in-scope):** stop the app, delete its
+  PVC, then [restore it](../../infrastructure/base/velero/README.md#velero-volumes) from last night's backup. Velero skips a
+  PVC that exists and still says `Completed`, so check that the PVC has a new volume.
+- **Any other volume:** TrueNAS copies every zvol to `tank/replicas/fast-k8s` each night, under the same name. Stop the app,
+  delete its PVC, and let Flux make it again. Stop the app once more, and copy the data into the new zvol as root on
+  TrueNAS. `zfs recv` cannot do this, because both zvols are encrypted.
+
+  ```sh
+  dd if=/dev/zvol/tank/replicas/fast-k8s/<old zvol> of=/dev/zvol/fast/k8s/<new zvol> bs=1M status=progress
+  ```
 
 ### Rollback
 
