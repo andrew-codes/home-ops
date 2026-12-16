@@ -41,6 +41,27 @@
       changed_when: "'Already up to date' not in devtools_pull.stdout"
       when: devtools_status.stdout | trim | length == 0
 
+    # Read before the setup runs, because that is the commit it uses. The checkout's own record
+    # of main can be old, hence the fetch, which never touches the local work.
+    - name: Compare a checkout that has local work with main
+      become: false
+      when: devtools_status.stdout | trim | length > 0
+      check_mode: false
+      block:
+        - name: Fetch devtools' main
+          ansible.builtin.command: git -C {{ devtools_dir }} fetch origin main
+          changed_when: false
+
+        - name: Read the commit the checkout is on
+          ansible.builtin.command: git -C {{ devtools_dir }} rev-parse --short HEAD
+          register: devtools_commit
+          changed_when: false
+
+        - name: Count the commits of main that the checkout lacks
+          ansible.builtin.command: git -C {{ devtools_dir }} rev-list --count HEAD..origin/main
+          register: devtools_behind
+          changed_when: false
+
     - name: Create the log directory
       become: false
       ansible.builtin.file:
@@ -86,3 +107,16 @@
           - "Run `gcx login` (README, section Cluster access and Grafana)."
           - "Create ~/.gitconfig.local with the signing key and your author email."
           - "Sign in to Infinitary and your AI accounts."
+
+  # Last, so that the setup's output does not push it out of sight, and said when the setup
+  # fails too: the old commit may be why.
+  always:
+    - name: Say that devtools was not pulled
+      ansible.builtin.debug:
+        msg:
+          - "devtools was NOT pulled: {{ devtools_dir }} has local changes, so deploy left it as it was."
+          - >-
+            The setup ran from commit {{ devtools_commit.stdout }} plus those changes,
+            {{ devtools_behind.stdout }} commit{{ '' if devtools_behind.stdout == '1' else 's' }} behind main.
+          - "`git -C {{ devtools_dir }} status` in the guest lists them. Deploy pulls again once the checkout is clean."
+      when: devtools_behind.stdout is defined

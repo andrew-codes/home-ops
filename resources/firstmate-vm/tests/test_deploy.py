@@ -176,7 +176,7 @@ echo "$(basename "$0") $*" >> "$STUB_LOG"
 exit 0
 """
 PLAY = """---
-- hosts: localhost
+- hosts: all
   gather_facts: false
   vars_files:
     - "{deployment}/vars/main.yml"
@@ -190,6 +190,7 @@ class TaskFileTests(unittest.TestCase):
 
     tasks: str
     stand_ins: dict[str, str]
+    guests = ("localhost",)
 
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -237,7 +238,7 @@ class TaskFileTests(unittest.TestCase):
             )
         )
         return subprocess.run(
-            [ANSIBLE, "--inventory", "localhost,", "--extra-vars", f"@{extra}", str(self.root / "play.yml")],
+            [ANSIBLE, "--inventory", ",".join(self.guests) + ",", "--extra-vars", f"@{extra}", str(self.root / "play.yml")],
             env=self.env,
             capture_output=True,
             text=True,
@@ -397,6 +398,86 @@ class InfinitaryUpdateTaskTests(TaskFileTests):
         self.log.write_text("")
         self.assertEqual(self.changes(self.run_tasks()), [])
         self.assertRegex(self.output, r"changed=0\b")
+
+
+@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+class DevtoolsTaskTests(TaskFileTests):
+    """The user's intent: a deploy that leaves a devtools checkout with local changes unpulled says so
+    plainly, with the commit it built and how far behind main it is. Real git repositories, and a
+    setup.sh that only prints the commit it runs from. The setup task looks at its job every 30
+    seconds, so all three guests share one play."""
+
+    tasks = "devtools.yml"
+    stand_ins = {}
+    guests = ("edited", "broken", "clean")
+
+    def setUp(self):
+        super().setUp()
+        self.env.update(
+            GIT_CONFIG_GLOBAL="/dev/null",
+            GIT_AUTHOR_NAME="dev",
+            GIT_AUTHOR_EMAIL="dev@example.com",
+            GIT_COMMITTER_NAME="dev",
+            GIT_COMMITTER_EMAIL="dev@example.com",
+        )
+        self.origin = self.root / "devtools.git"
+        self.work = self.root / "work"
+        self.git("init", "--quiet", "--bare", "--initial-branch", "main", self.origin)
+        self.git("clone", "--quiet", self.origin, self.work)
+        (self.work / "setup.sh").write_text("#!/bin/sh\ngit rev-parse --short HEAD\n")
+        (self.work / "setup.sh").chmod(0o755)
+        self.git("-C", self.work, "add", "setup.sh")
+
+    def git(self, *args):
+        return subprocess.run(["git", *map(str, args)], env=self.env, check=True, capture_output=True, text=True).stdout.strip()
+
+    def push_to_main(self, message):
+        self.git("-C", self.work, "commit", "--quiet", "--allow-empty", "--message", message)
+        self.git("-C", self.work, "push", "--quiet", "origin", "HEAD:main")
+        return self.git("-C", self.work, "rev-parse", "--short", "HEAD")
+
+    def checkout(self, guest):
+        return self.root / guest / "developer" / "repos" / "devtools"
+
+    def variables(self):
+        home = f"{self.root}/{{{{ inventory_hostname }}}}"
+        return {
+            "admin_home": home,
+            "ansible_async_dir": f"{home}/async",
+            "devtools_url": str(self.origin),
+            "devtools_tools": ["git"],
+        }
+
+    def notice(self, guest):
+        said = self.output.partition("TASK [Say that devtools was not pulled]")[2]
+        match = re.search(rf"^ok: \[{guest}\] => (\{{.*?^\}})", said, re.MULTILINE | re.DOTALL)
+        return " ".join(json.loads(match.group(1))["msg"]) if match else ""
+
+    def test_an_unpulled_checkout_is_named_with_its_commit_and_its_distance_from_main(self):
+        first = self.push_to_main("first")
+        for guest in ("edited", "clean"):
+            self.git("clone", "--quiet", self.origin, self.checkout(guest))
+        second = self.push_to_main("second")
+        self.git("clone", "--quiet", self.origin, self.checkout("broken"))
+        third = self.push_to_main("third")
+        (self.checkout("edited") / "notes.md").write_text("mine\n")
+        with (self.checkout("broken") / "setup.sh").open("a") as setup:
+            setup.write("exit 1\n")
+
+        self.output = self.run_play().stdout
+
+        self.assertRegex(self.output, r"(?m)^edited .* failed=0 ", self.output)
+        self.assertIn("devtools was NOT pulled", self.notice("edited"))
+        self.assertIn(f"commit {first} plus those changes, 2 commits behind main.", self.notice("edited"))
+        self.assertEqual((self.root / "edited" / ".firstmate-vm" / "devtools-setup.log").read_text().strip(), first)
+        self.assertEqual((self.checkout("edited") / "notes.md").read_text(), "mine\n")
+
+        self.assertRegex(self.output, r"(?m)^broken .* failed=1 ", self.output)
+        self.assertIn(f"commit {second} plus those changes, 1 commit behind main.", self.notice("broken"))
+
+        self.assertRegex(self.output, r"(?m)^clean .* failed=0 ", self.output)
+        self.assertEqual(self.notice("clean"), "")
+        self.assertEqual((self.root / "clean" / ".firstmate-vm" / "devtools-setup.log").read_text().strip(), third)
 
 
 # Answers as Volta 2.0.2 does: `list` prints nothing and exits 0 while there is no default.

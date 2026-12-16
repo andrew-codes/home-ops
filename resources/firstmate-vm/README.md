@@ -465,7 +465,14 @@ because nothing recorded it.
 The play clones `andrew-codes/devtools` over its public https URL into `~/developer/repos/devtools`,
 fast-forwards it only when the checkout is clean, and runs `./setup.sh --profile personal` as the admin
 user, with a 90 minute limit and a log at `~/.firstmate-vm/devtools-setup.log`
-(`tail -f` it while `deploy` runs). On Linux that is devtools' `setup/linux.sh`:
+(`tail -f` it while `deploy` runs).
+
+A checkout with local changes, untracked files included, is never pulled. `deploy` then runs the setup from the
+commit that is there, and the devtools step ends with **devtools was NOT pulled**: it names that commit and how many
+commits it is behind `main`, also when the setup fails. Commit and push those changes or discard them, and the next
+`deploy` pulls again.
+
+On Linux the setup is devtools' `setup/linux.sh`:
 
 - It installs Determinate Nix itself, applies the standalone home-manager profile, then installs Chrome,
   Docker Engine and zsh with apt, and herdr, Claude Code and Codex as release binaries.
