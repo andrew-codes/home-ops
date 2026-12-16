@@ -163,7 +163,9 @@ SMB share (the live `/config` of Home Assistant, not the stale copy on the Synol
 
 - XFCE 4.18 on X11, with LightDM so the Proxmox console has a login on a real seat. LightDM logs the admin
   user into XFCE on that console at every boot (see [After a restart](#after-a-restart)). RDP is the second
-  desktop: it works next to the console session, with the keyring (see the table below).
+  desktop: it works next to the console session. It has the keyring while the console session holds a
+  private bus, as after a boot; after the console unlock in [After a restart](#after-a-restart) the console
+  holds the shared bus and RDP does not (see the table below).
 - **Daily use: xrdp on the loopback address, through an SSH tunnel.** xrdp listens on `127.0.0.1:3389`
   only, so the VM opens no port beyond SSH (key only, passwords refused):
 
@@ -367,8 +369,10 @@ desktop. `kubectl` fails fast instead, through its helper (see [Cluster access a
 Infinitary and the crew otherwise keep working: the GitHub sign-in and the Claude login are files, not keyring items.
 
 The automatic console desktop cannot show the **Default keyring**: its session has no Secret Service, so
-**Passwords and Keys** cannot reach it. Unlock it at the Proxmox console instead. On Dec 16, 2026 these steps
-unlocked it on the VM, and the logs showed no second password prompt:
+**Passwords and Keys** cannot reach it. Unlock it at the Proxmox console instead, with the log out and password
+sign-in below. On Dec 16, 2026 these steps unlocked it on the VM, and the logs showed no second password prompt.
+Do this with no RDP session open: a console sign-in made while one is open gets a private bus, and the keyring
+does not appear.
 
 1. Close **Passwords and Keys**, then choose **Log Out** from the desktop's Applications menu. Save any open
    work first.
@@ -379,8 +383,9 @@ unlocked it on the VM, and the logs showed no second password prompt:
 4. Stay signed in. Logging out or ending the desktop session locks the keyring again. Closing the Proxmox
    tab does not log out.
 
-Nobody has tested the unlock over RDP. An RDP login gets the shared bus, but the Default keyring unlock
-there has not been tried.
+Once the console is signed in this way it holds the shared bus, so an RDP login gets a private bus and cannot
+reach the keyring (see the table in [Using RDP and the console together](#using-rdp-and-the-console-together)).
+Nobody has tested the unlock over RDP.
 
 Infinitary 0.8.18 shows no Unlock button for the keyring after a restart, so do not look for one in
 **Settings > Secrets**. If Secrets then says **Recovery needed**, close Infinitary's window with ⌘W and click
@@ -548,8 +553,8 @@ missing item fails with `no cluster token is stored`. Only the JSON goes to stdo
 reaches stderr, a log or a file.
 
 **After a restart the keyring is locked.** It is password-protected, so `kubectl` and `gcx` fail until you
-unlock its Default keyring in Seahorse (**Passwords and Keys**) at the Proxmox console, as in [After a restart](#after-a-restart).
-Nothing else needs doing.
+unlock its Default keyring in Seahorse (**Passwords and Keys**) at the Proxmox console, after the log out and
+password sign-in described in [After a restart](#after-a-restart). Nothing else needs doing.
 
 **Walk-through (once, from the Mac).** Run it in a terminal where `kubectl` uses your admin context, with
 the VM's keyring unlocked and `deploy` already run (it installs `secret-tool` and the helper). The token
@@ -677,7 +682,8 @@ and `terraform validate`. These need the real host or guest and have not run:
   place. Seen on that boot: LightDM logged the admin user in at boot (a seat0 session with
   `Service=lightdm-autologin` and `Display=:0`), LightDM's X server kept `:0` and Infinitary's Xvfb was on `:1`,
   and the automatic login took its own private session bus (its X session log and the xfce4-session environment
-  give the same bus address). Not seen: LightDM logging the user in again after a logout; `infinitary
+  give the same bus address). On Dec 16, 2026 a logout led to the login screen, not to another automatic login,
+  and a password sign-in followed. Not seen: `infinitary
   start-at-boot` over SSH finding the user manager (it needs `XDG_RUNTIME_DIR`, which the SSH login's PAM
   sets). The hook's automatic-login case ran on the Dec 15 boot's real LightDM session. Not observed: its xrdp
   case was checked in an Ubuntu 24.04 container against a stand-in `loginctl`, not against a real xrdp login. The
