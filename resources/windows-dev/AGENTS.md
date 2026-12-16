@@ -1,12 +1,12 @@
 This project defines the `windows-dev` VM on `pve-next` and the Windows guest setup. Read [README.md](README.md) before changing anything here.
 
-# Never Run `provision`, `finish-install`, `deploy` Or `deploy-infinitary` From An Agent Session
+# Never Run `provision`, `finish-install` Or Any `deploy` Target From An Agent Session
 
 `nx run windows-dev:provision` creates mappings on the Proxmox cluster, writes an ISO to `pve-next` and runs `terraform apply` against it, and starts a 400 GiB Windows install. It needs the host prepared by `nx run pve:deploy-gpu` (or `pve:deploy`; never run from an agent session either, see [apps/pve/AGENTS.md](../../apps/pve/AGENTS.md)) and a reboot. Validate with `nx run windows-dev:lint` and `nx run windows-dev:test`, which make no host contact.
 
 # The Windows Password Stays Out Of Terraform And Logs
 
-It reaches two places, each through `runPlaybook`'s `secretVars` file: the autounattend ISO, and the guest's autologon LSA secret (`src/deployment/tasks/infinitary.yml`). Keep `no_log: true` on every task that handles it or the answer file, and keep the Windows credentials out of the `terraform.apply` variables. `tests/test_pve_prepare.py`, `tests/test_infinitary.py` and `scripts/__tests__` fail if this changes.
+It reaches two places, each through `runPlaybook`'s `secretVars` file: the autounattend ISO, and the guest's autologon LSA secret (`src/deployment/tasks/infinitary.yml`). Keep `no_log: true` on every task that handles it, the answer file or the Tailscale auth key, and keep the Windows credentials out of the `terraform.apply` variables. `tests/test_pve_prepare.py`, `tests/test_infinitary.py` and `scripts/__tests__` fail if this changes.
 
 # The Card Is Discovered, Never Hardcoded
 

@@ -48,6 +48,14 @@
         "cwd": "{projectRoot}"
       }
     },
+    "deploy-tailscale": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/deploy.ts",
+        "only": "tailscale",
+        "cwd": "{projectRoot}"
+      }
+    },
     "lint": {
       "executor": "nx:run-commands",
       "options": {
@@ -57,6 +65,7 @@
           "ansible-playbook --syntax-check --inventory localhost, --extra-vars authorized_ssh_keys=[x] src/provision/enable-ssh.yml",
           "ansible-playbook --syntax-check --inventory localhost, --extra-vars windows_timezone=UTC src/deployment/deploy.yml",
           "ansible-playbook --syntax-check --inventory localhost, --extra-vars windows_timezone=UTC src/deployment/infinitary.yml",
+          "ansible-playbook --syntax-check --inventory localhost, src/deployment/tailscale.yml",
           "terraform -chdir=src/provision fmt -check"
         ],
         "parallel": false,
