@@ -196,7 +196,7 @@ directories and leave the existing data orphaned. The migration therefore carrie
 - On the VM: `systemctl is-active iscsid multipathd` is `active`, `cat /etc/iscsi/initiatorname.iscsi` prints the
   node's IQN (this is the value a TrueNAS iSCSI target must authorise), `lsmod | grep iscsi_tcp` finds the module.
 - `qm agent 120144 ping` succeeds on pve-next.
-- Home Assistant and its database come back with their data (the local PV restore in step 8).
+- Home Assistant and its database come back with their data.
 
 ### If a restore does not take
 
@@ -216,7 +216,7 @@ stopped changing on 2026-12-11, when the volumes moved to TrueNAS.
 
 1. Read the snapshot on your machine, with Docker and `jq`. This starts a private copy of etcd and of the API server, and
    writes `volumes.json` and `sealing-keys.json`. `sealing-keys.json` holds private keys: never print, commit or share it.
-   Stay in this directory for all the steps.
+   Stay in this directory for all the steps. The node must have `kubeadm`. If the VM is new, do step 3 first.
 
    ```sh
    cd resources/k8s/._secrets/production/backup
@@ -278,20 +278,20 @@ stopped changing on 2026-12-11, when the volumes moved to TrueNAS.
 4. Put the keys and the PVs into the empty cluster:
 
    ```sh
-   kubectl --kubeconfig ../.kube/config apply -f sealing-keys.json -f volumes.json
+   export KUBECONFIG="$PWD/../.kube/config"
+   kubectl apply -f sealing-keys.json -f volumes.json
    ```
 
 5. Do steps 9 and 10 of [Cut over](#cut-over). Flux makes the PVCs, and each one takes the PV that names it.
 6. Check that every PV is `Bound`, then go through [Verify](#verify):
 
    ```sh
-   kubectl --kubeconfig ../.kube/config get -f volumes.json
+   kubectl get -f volumes.json
    ```
 
-7. Delete `volumes.json` and `sealing-keys.json`.
+   If an app has no data, [repair its volume](#if-an-app-has-an-empty-volume-or-its-zvol-is-gone).
 
-If an app got a new, empty volume after all, make sure that its old zvol is in `volumes.json` and apply the file again.
-Stop the app, delete its PVC, and run `flux reconcile kustomization <name> -n default`. The new PVC takes the old zvol.
+7. Delete `volumes.json` and `sealing-keys.json`.
 
 #### If the snapshot does not have everything
 
@@ -330,22 +330,72 @@ that was sealed before it. Seal a newer secret again, as below.
 
 **No snapshot can be read.** Start with `echo '{"apiVersion": "v1", "kind": "List", "items": []}' > volumes.json`, add every
 volume as above, and leave the keys out of step 4. After step 5 nothing in git opens, so seal every secret again for the new
-key. Run `nx run resource-sealed-secrets:provision`, seal with the `@ha/nx-secrets-generators:seal` generator, and merge.
+key. Run these two commands from the root of the repository, then commit and merge:
 
-#### If a zvol is gone too
+```sh
+OP_VAULT=home-ops nx run resource-sealed-secrets:provision
+OP_VAULT=home-ops yarn nx g @ha/secrets:seal production
+```
 
-The pod then waits in `ContainerCreating`, and its events say `volume fast/k8s/pvc-... not found`. Get the data from a copy:
+#### If an app has an empty volume, or its zvol is gone
 
-- **A volume [in the Velero scope](../../infrastructure/base/velero/README.md#what-is-in-scope):** stop the app, delete its
-  PVC, then [restore it](../../infrastructure/base/velero/README.md#velero-volumes) from last night's backup. Velero skips a
-  PVC that exists and still says `Completed`, so check that the PVC has a new volume.
-- **Any other volume:** TrueNAS copies every zvol to `tank/replicas/fast-k8s` each night, under the same name. Stop the app,
-  delete its PVC, and let Flux make it again. Stop the app once more, and copy the data into the new zvol as root on
-  TrueNAS. `zfs recv` cannot do this, because both zvols are encrypted.
+A volume is empty when its PV was not there before Flux connected. A zvol is gone when the pod waits in
+`ContainerCreating`, and its events say `volume fast/k8s/pvc-... not found`. Repair one app at a time.
 
-  ```sh
-  dd if=/dev/zvol/tank/replicas/fast-k8s/<old zvol> of=/dev/zvol/fast/k8s/<new zvol> bs=1M status=progress
-  ```
+1. Pause the app, so nothing starts it or makes its PVC before the data is back.
+   [`volumes.sh`](../../infrastructure/base/truenas-csi/migration/volumes.sh) has the workload and the Flux Kustomization of
+   each PVC. For `control4-licenses-data`, which is newer, both are called `control4-licenses`. Suspend `default` too: it is
+   the parent, and it undoes the suspend of the others.
+
+   ```sh
+   kubectl patch kustomization default <kustomization> -n default --type merge -p '{"spec":{"suspend":true}}'
+   kubectl scale <workload, such as deployment/golinks> -n default --replicas=0
+   ```
+
+   An operator runs the workloads of `victoria-metrics-data` and `victoria-logs-data`, and starts them again. Before you
+   scale one, set `spec.paused` to `true` on its VMSingle or VLSingle.
+
+2. Get the data back:
+
+   - **The volume is empty:** make sure that the old zvol is in `volumes.json` and apply that file again. Then make the PVC
+     again, as below. It takes the old zvol.
+   - **The zvol is gone, and the PVC is [in the Velero scope](../../infrastructure/base/velero/README.md#what-is-in-scope):**
+     delete the PVC, and [restore it](../../infrastructure/base/velero/README.md#velero-volumes) from last night's backup.
+     Velero skips a PVC that exists, and still says `Completed`. So check that `kubectl -n velero get datadownloads` has a
+     `Completed` line for this restore.
+   - **The zvol of the Home Assistant database is gone:** delete the PVC, and scale `statefulset/home-assistant-postgres` to
+     1 to get an empty database. Wait until the log of `home-assistant-postgres-0` says `PostgreSQL init process complete`.
+     Then [restore the newest dump](../../infrastructure/base/velero/README.md#home-assistant-database).
+   - **Any other zvol is gone:** TrueNAS copies every zvol to `tank/replicas/fast-k8s` each night, under the same name. Make
+     the PVC again, as below, to get a new, empty zvol. Then copy the data into it, as root on TrueNAS. `zfs recv` cannot do
+     this, because both zvols are encrypted.
+
+     ```sh
+     dd if=/dev/zvol/tank/replicas/fast-k8s/<old zvol> of=/dev/zvol/fast/k8s/<new zvol> bs=1M status=progress
+     ```
+
+   This makes a PVC again. Once it is `Bound`, `VOLUME` in the last line is the name of its zvol:
+
+   ```sh
+   kubectl get pvc <pvc> -n default -o json | jq '{apiVersion, kind, spec: (.spec | del(.volumeName)),
+     metadata: (.metadata | {name, namespace, labels,
+       annotations: (.annotations | with_entries(select(.key | startswith("meta.helm.sh/"))))})}' > pvc.json
+   kubectl delete pvc <pvc> -n default
+   kubectl apply -f pvc.json
+   kubectl get pvc <pvc> -n default
+   ```
+
+3. Start the app again, and check its data:
+
+   ```sh
+   kubectl scale <workload> -n default --replicas=1
+   kubectl patch kustomization default <kustomization> -n default --type merge -p '{"spec":{"suspend":false}}'
+   ```
+
+   If you paused a VMSingle or VLSingle, set its `spec.paused` back to `false`.
+
+`home-assistant-config` is not a zvol. It is the NFS dataset `fast/nfs/home-assistant-config`. If it is gone, bring it back on
+TrueNAS from its ZFS snapshots, or from the nightly copy in `tank/replicas/fast-nfs`.
 
 ### Rollback
 
