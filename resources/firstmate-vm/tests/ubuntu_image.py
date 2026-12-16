@@ -3,33 +3,48 @@
 The live archive is a set of mirrors that take an update hours apart. A build that gets the package
 list from an updated mirror and the files from one that is not fails, whatever the test is about.
 snapshot.ubuntu.com serves the whole archive as it was at one moment, so a build reads the same list
-and the same files on every run.
+and the same files on every run. The live archive is the backup for when that one server is down.
 """
 
 import subprocess
+import sys
 
 # Move these two together, and keep the snapshot no older than the image: apt cannot install a
 # package that needs an exact version of one the image already holds in a newer version.
 UBUNTU = "ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18"  # 2026-12-14
 SNAPSHOT = "https://snapshot.ubuntu.com/ubuntu/20261216T000000Z/"
 LIVE_ARCHIVE = ("archive.ubuntu.com", "security.ubuntu.com", "ports.ubuntu.com")
-# The image has no CA certificates and the snapshot is served over https only. Skipping the
-# certificate check is safe: apt still checks the archive's signature and every package's hash.
 # Without Error-Mode, `apt-get update` exits 0 when a package list cannot be read, and the install
 # after it fails for a reason that hides the cause.
-DOCKERFILE = f"""FROM {UBUNTU}
-RUN sed -i 's|^URIs: .*|URIs: {SNAPSHOT}|' /etc/apt/sources.list.d/ubuntu.sources \\
-    && echo 'Acquire::https::Verify-Peer "false"; APT::Update::Error-Mode "any";' >/etc/apt/apt.conf.d/snapshot
+FROM_LIVE_ARCHIVE = f"""FROM {UBUNTU}
+RUN echo 'APT::Update::Error-Mode "any";' >/etc/apt/apt.conf.d/error-mode
+"""
+# The image has no CA certificates and the snapshot is served over https only. Skipping the
+# certificate check is safe: apt still checks the archive's signature and every package's hash.
+FROM_SNAPSHOT = FROM_LIVE_ARCHIVE + f"""RUN sed -i 's|^URIs: .*|URIs: {SNAPSHOT}|' /etc/apt/sources.list.d/ubuntu.sources \\
+    && echo 'Acquire::https::Verify-Peer "false";' >/etc/apt/apt.conf.d/snapshot
 """
 
 
+def docker_build(tag, dockerfile, *options):
+    """Returns None when the image is built, and the end of the build's output when it is not."""
+    command = ["docker", "build", "--tag", tag, *options, "-"]
+    result = subprocess.run(command, input=dockerfile, text=True, capture_output=True)
+    return None if result.returncode == 0 else result.stderr[-2000:]
+
+
 def build(tag, steps):
-    """Builds the Dockerfile `steps` on top of Ubuntu 24.04 and raises when that fails."""
-    command = ["docker", "build", "--tag", tag]
-    for host in LIVE_ARCHIVE:
-        # A step that still reads the live archive fails on every run, not only on the days its
-        # mirrors disagree.
-        command += ["--add-host", f"{host}:127.0.0.1"]
-    result = subprocess.run([*command, "-"], input=DOCKERFILE + steps, text=True, capture_output=True)
-    if result.returncode != 0:
-        raise AssertionError("could not build the test image:\n" + result.stderr[-2000:])
+    """Builds the Dockerfile `steps` on top of Ubuntu 24.04 and raises when neither archive can."""
+    # Blocked, so a step that reads the live archive shows up as a failed snapshot build on every
+    # run, not only on the days the mirrors disagree.
+    blocked = [f"--add-host={host}:127.0.0.1" for host in LIVE_ARCHIVE]
+    snapshot_error = docker_build(tag, FROM_SNAPSHOT + steps, *blocked)
+    if snapshot_error is None:
+        return
+    print(f"{tag}: no build from {SNAPSHOT}, trying the live archive:\n{snapshot_error}", file=sys.stderr)
+    live_error = docker_build(tag, FROM_LIVE_ARCHIVE + steps)
+    if live_error is not None:
+        raise AssertionError(
+            f"could not build the test image from the snapshot:\n{snapshot_error}\n"
+            f"nor from the live archive:\n{live_error}"
+        )
