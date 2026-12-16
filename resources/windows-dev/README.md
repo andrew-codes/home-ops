@@ -601,9 +601,8 @@ at the first apply:**
   host: they were checked with stand-in cmdlets and a fake sysfs, not against Windows or `pve-next`.
   In particular that the features enable with `-NoRestart` over SSH, that the single reboot starts
   the hypervisor, and that the host's KVM has nested on.
-- The NVIDIA, Remote Desktop and UAC tasks, and the devtools tasks, of `deploy`: they were checked with `ansible-playbook --syntax-check`, a
-  parse of their PowerShell and the task order test, never against a Windows guest. In
-  particular, that `winget` and devtools' setup run to the end over an SSH session.
+- The NVIDIA, Remote Desktop and UAC tasks of `deploy`: they were checked with `ansible-playbook --syntax-check`, a
+  parse of their PowerShell and the task order test, never against a Windows guest.
 - The Tailscale step: its tasks and script run against stand-ins for `win_powershell`, the download, the
   signature check, `msiexec`, the firewall cmdlets and `tailscale.exe`, never against Windows or a real tailnet. The signer name
   was read from the published MSI.
