@@ -1,13 +1,15 @@
 """Checks of the SSH setup of the guest that need no Windows host.
 
-enable-ssh.yml runs against stand-in `qm` and `pvesh` commands that record every call:
-the play must write the rendered script into the guest, run it through the guest agent,
-and fail when the guest says SSH is not up. The script itself is parsed with PowerShell
-when `pwsh` is installed. Run with `python3 -m unittest discover -s tests` from
+enable-ssh.yml runs against stand-in `qm` and `pvesh` commands (fake_proxmox.py) that record
+every call, lose answers on request and run what they are asked to start in PowerShell: the
+play must hand the rendered script to the guest, report the script's real result whatever
+answers get lost, and fail when the guest says SSH is not up. The scripts are also parsed and
+run in parts with PowerShell. Run with `python3 -m unittest discover -s tests` from
 resources/windows-dev.
 """
 
 import base64
+import itertools
 import json
 import os
 import pathlib
@@ -17,7 +19,12 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import fake_proxmox
 
 APP = pathlib.Path(__file__).resolve().parent.parent
 PLAYBOOK = APP / "src" / "provision" / "enable-ssh.yml"
@@ -25,44 +32,24 @@ TEMPLATES = APP / "src" / "provision" / "templates"
 ANSIBLE = shutil.which("ansible-playbook")
 PWSH = shutil.which("pwsh")
 
-STUB = f"""#!{sys.executable}
-import json, os, sys
-argv = sys.argv[1:]
-name = os.path.basename(sys.argv[0])
-with open(os.environ["STUB_CALLS"], "a") as log:
-    log.write(json.dumps([name] + argv) + "\\n")
-if name == "qm" and argv[:2] == ["guest", "cmd"]:
-    sys.stderr.write("QEMU guest agent is not running")
-    sys.exit(int(os.environ.get("STUB_PING_RC", "0")))
-if name == "qm" and argv[:2] == ["guest", "exec"]:
-    if os.environ.get("STUB_NO_DIAGNOSIS") and any("Get-NetFirewallRule" in a for a in argv):
-        sys.exit(1)
-    sys.stdout.write(json.dumps({{"exited": 1, "exitcode": int(os.environ["STUB_EXITCODE"]), "out-data": "Firewall rule OpenSSH-Server-In-TCP: enabled=True profile=Private\\nNetwork Ethernet: Public"}}))
-sys.exit(0)
-"""
-
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto windows-dev's key: first"
 SECOND_KEY = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOPcCi7TXorFYSCuKiM/NcqDNNszgMqc2Thy4E0vkdYNsW0U5WTpBRWQsm0+o56+0hPS/LJbbQeGvEMRCZEnxh4= second"
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
-class EnableSshPlaybookTests(unittest.TestCase):
+class PlayCase(unittest.TestCase):
+    """Runs enable-ssh.yml against the stand-in Proxmox host."""
+
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.root = pathlib.Path(self.dir.name)
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
-        for command in ("qm", "pvesh"):
-            stub = bin_dir / command
-            stub.write_text(STUB)
-            stub.chmod(0o755)
-        self.calls_file = self.root / "calls.jsonl"
+        fake_proxmox.install(bin_dir)
         self.env = dict(
             os.environ,
             PATH=f"{bin_dir}:{os.environ['PATH']}",
-            STUB_CALLS=str(self.calls_file),
-            STUB_EXITCODE="0",
+            STUB_ROOT=str(self.root / "vms"),
             ANSIBLE_LOCAL_TEMP=str(self.root / "tmp"),
             ANSIBLE_HOME=str(self.root / "home"),
             ANSIBLE_NOCOLOR="1",
@@ -70,8 +57,12 @@ class EnableSshPlaybookTests(unittest.TestCase):
             ANSIBLE_INVENTORY_UNPARSED_WARNING="False",
         )
 
-    def run_play(self, exitcode=0, **extra_vars):
-        self.env["STUB_EXITCODE"] = str(exitcode)
+    def plan(self, vm_id="30000", **plan):
+        vm = self.root / "vms" / vm_id
+        vm.mkdir(parents=True, exist_ok=True)
+        (vm / "plan.json").write_text(json.dumps(plan))
+
+    def run_play(self, hosts=("localhost",), **extra_vars):
         extra = self.root / "vars.json"
         extra.write_text(
             json.dumps(
@@ -80,76 +71,129 @@ class EnableSshPlaybookTests(unittest.TestCase):
                     "ansible_connection": "local",
                     "ansible_become": False,
                     "authorized_ssh_keys": [{"__ansible_unsafe": k} for k in (KEY, SECOND_KEY)],
+                    "guest_agent_delay": 0,
+                    "guest_result_delay": 1,
+                    "guest_exec_timeout": 20,
                     **extra_vars,
                 }
             )
         )
         return subprocess.run(
-            [ANSIBLE, "-i", "localhost,", "-e", f"@{extra}", str(PLAYBOOK)],
+            [ANSIBLE, "-i", ",".join(hosts) + ",", "-f", "16", "-e", f"@{extra}", str(PLAYBOOK)],
             env=self.env,
             capture_output=True,
             text=True,
             cwd=str(self.root), stdin=subprocess.DEVNULL)
 
-    def calls(self):
-        return [json.loads(line) for line in self.calls_file.read_text().splitlines()]
+    def calls(self, vm_id="30000"):
+        return [json.loads(line) for line in (self.root / "vms" / vm_id / "calls.jsonl").read_text().splitlines()]
 
-    def test_it_writes_the_script_into_the_guest_then_runs_it_there(self):
+    def starts(self, vm_id="30000"):
+        return [c for c in self.calls(vm_id) if c["stdin"]]
+
+
+@unittest.skipUnless(ANSIBLE and PWSH, "ansible-playbook or pwsh is not installed")
+class EnableSshPlaybookTests(PlayCase):
+    def test_it_hands_the_rendered_script_to_the_guest(self):
         result = self.run_play()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        calls = self.calls()
-        self.assertEqual(calls[0], ["qm", "guest", "cmd", "30000", "ping"])
-        (write,) = [c for c in calls if c[0] == "pvesh"]
-        self.assertEqual(write[:3], ["pvesh", "create", "/nodes/pve-next/qemu/30000/agent/file-write"])
-        self.assertEqual(write[write.index("--file") + 1], r"C:\Windows\Temp\enable-ssh.ps1")
-        content = write[write.index("--content") + 1]
+        self.assertEqual(self.calls()[0]["call"], ["qm", "guest", "cmd", "30000", "ping"])
+        (start,) = self.starts()
+        self.assertEqual(start["call"][:4], ["qm", "guest", "exec", "30000"])
+        content = fake_proxmox.payload_of(start["stdin"])
         # Intent: HOO-3. The keys travel as base64 data, so a quote or colon in a
         # comment cannot reach the script text, and the decoded payload is the whole list.
         match = re.search(r"\$encoded = '([A-Za-z0-9+/=]*)'", content)
         self.assertIsNotNone(match)
         self.assertEqual(base64.b64decode(match.group(1)).decode().split("\n"), [KEY, SECOND_KEY])
         self.assertNotIn("windows-dev's", content)
-        (run,) = [c for c in calls if c[:3] == ["qm", "guest", "exec"]]
-        self.assertEqual(run[run.index("--") + 1 :][-2:], ["-File", r"C:\Windows\Temp\enable-ssh.ps1"])
-        self.assertLess(calls.index(write), calls.index(run))
 
     def test_a_template_marker_in_a_comment_reaches_the_script_as_data(self):
         # Intent: HOO-3. Comments are data: Ansible must not evaluate one on the controller.
         tricky = KEY + " {{ 7 * 7 }} {% if x %}"
         result = self.run_play(authorized_ssh_keys=[{"__ansible_unsafe": tricky}])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        (write,) = [c for c in self.calls() if c[0] == "pvesh"]
-        content = write[write.index("--content") + 1]
-        match = re.search(r"\$encoded = '([A-Za-z0-9+/=]*)'", content)
+        (start,) = self.starts()
+        match = re.search(r"\$encoded = '([A-Za-z0-9+/=]*)'", fake_proxmox.payload_of(start["stdin"]))
         self.assertEqual(base64.b64decode(match.group(1)).decode(), tricky)
 
     def test_it_fails_when_the_guest_reports_that_ssh_is_not_up(self):
-        result = self.run_play(exitcode=1)
+        self.plan(script="exit 1")
+        result = self.run_play()
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("(exit code 1)", result.stdout + result.stderr)
         self.assertIn("windows-dev-enable-ssh.log", result.stdout + result.stderr)
 
+    def test_a_script_that_ends_without_an_exit_code_is_a_failure(self):
+        # Intent: HOO-154, "must not report success when the script failed".
+        for script, said in (("throw 'the disk is full'", "the disk is full"), ("'fell off the end'", "exit code none")):
+            with self.subTest(script=script):
+                shutil.rmtree(self.root / "vms", ignore_errors=True)
+                self.plan(script=script)
+                result = self.run_play()
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(said, result.stdout + result.stderr)
+
+    def test_a_run_after_a_finished_one_reports_its_own_result(self):
+        # Intent: HOO-154, "must be safe to run again": the first run's result stays in the guest.
+        self.plan(script="exit 0")
+        first = self.run_play()
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.plan(script="exit 1")
+        second = self.run_play()
+        self.assertNotEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertIn("(exit code 1)", second.stdout + second.stderr)
+
     def test_it_waits_a_bounded_time_for_the_guest_agent_then_fails_clearly(self):
-        self.env["STUB_PING_RC"] = "255"
-        result = self.run_play(guest_agent_retries=3, guest_agent_delay=0)
+        self.plan(ping_rc=255)
+        result = self.run_play(guest_agent_retries=3)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("did not answer within", result.stdout + result.stderr)
-        calls = self.calls()
-        self.assertEqual(len([c for c in calls if c[:3] == ["qm", "guest", "cmd"]]), 4)  # first try + 3 retries
-        self.assertEqual([c for c in calls if c[0] == "pvesh"], [])
+        self.assertEqual([c["call"][:3] for c in self.calls()], [["qm", "guest", "cmd"]] * 4)  # first try + 3 retries
 
-    def test_it_goes_on_once_the_guest_agent_answers(self):
-        result = self.run_play(guest_agent_retries=3, guest_agent_delay=0)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+    def test_a_start_that_is_never_confirmed_is_not_a_success(self):
+        # Intent: HOO-154, "must not report success when the script failed": here nobody knows.
+        self.plan(start=["refused"] * 4)
+        result = self.run_play(guest_agent_retries=3)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unknown whether the SSH setup script ran", " ".join((result.stdout + result.stderr).split()))
+
+    def test_success_means_this_runs_script_exited_0_whatever_answers_are_lost(self):
+        # Intent: HOO-154, "finishes and reports the real result even when the Proxmox guest
+        # agent stops answering for a while during the run", and no success for a failed script.
+        # Bounded check: every combination of up to two lost or refused starts, up to two
+        # unanswered reads and each way the script can end, all in one play.
+        endings = {
+            "exits-0": ("exit 0", True),
+            "exits-1": ("exit 1", False),
+            "is-killed": ("Stop-Process -Id $PID -Force", False),
+        }
+        starts = [list(f) for n in range(3) for f in itertools.product(("lost", "refused"), repeat=n)]
+        cases = {
+            f"{'-'.join(faults) or 'started'}-{unanswered}-{ending}": (faults, unanswered, ending)
+            for faults, unanswered, ending in itertools.product(starts, range(3), endings)
+        }
+        self.assertEqual(len(cases), 7 * 3 * 3)
+        for case, (faults, unanswered, ending) in cases.items():
+            # The script notes each time it is run before it ends the way the case says.
+            script = f"Add-Content -Path '{self.root / 'vms' / case / 'runs'}' -Value ran; {endings[ending][0]}"
+            self.plan(case, start=faults, read=unanswered, script=script)
+        result = self.run_play(
+            hosts=cases, vm_id="{{ inventory_hostname }}", guest_exec_timeout=9, guest_result_delay=3
+        )
+        recap = dict(re.findall(r"^(\S+)\s+: ok=.* failed=(\d+)", result.stdout, re.M))
+        self.assertEqual(set(recap), set(cases), result.stdout[-3000:] + result.stderr)
+        for case, (faults, _unanswered, ending) in cases.items():
+            with self.subTest(case=case):
+                self.assertEqual(recap[case] == "0", endings[ending][1])
+                runs = (self.root / "vms" / case / "runs").read_text().split()
+                # A killed copy left no result, so each start that reached the guest tries again.
+                self.assertEqual(len(runs), 1 + faults.count("lost") if ending == "is-killed" else 1)
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
-class EnableSshReachabilityTests(EnableSshPlaybookTests):
+@unittest.skipUnless(ANSIBLE and PWSH, "ansible-playbook or pwsh is not installed")
+class EnableSshReachabilityTests(PlayCase):
     """The play connects to the guest's port 22 from this host and names the firewall when it cannot."""
-
-    test_it_writes_the_script_into_the_guest_then_runs_it_there = None
-    test_it_fails_when_the_guest_reports_that_ssh_is_not_up = None
-    test_it_waits_a_bounded_time_for_the_guest_agent_then_fails_clearly = None
-    test_it_goes_on_once_the_guest_agent_answers = None
 
     def test_it_passes_when_the_guest_port_answers(self):
         with socket.socket() as server:
@@ -157,7 +201,7 @@ class EnableSshReachabilityTests(EnableSshPlaybookTests):
             server.listen()
             result = self.run_play(guest_ip="127.0.0.1", guest_ssh_port=server.getsockname()[1])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(len([c for c in self.calls() if c[:3] == ["qm", "guest", "exec"]]), 1)
+        self.assertNotIn("Get-NetFirewallRule", json.dumps(self.calls()[-1]["call"]))
 
     def test_it_names_the_firewall_profile_and_network_category_when_the_port_does_not_answer(self):
         with socket.socket() as closed:
@@ -175,7 +219,7 @@ class EnableSshReachabilityTests(EnableSshPlaybookTests):
         with socket.socket() as closed:
             closed.bind(("127.0.0.1", 0))
             port = closed.getsockname()[1]
-        self.env["STUB_NO_DIAGNOSIS"] = "1"
+        self.plan(diagnosis=False)
         result = self.run_play(guest_ip="127.0.0.1", guest_ssh_port=port, guest_reach_timeout=2)
         output = result.stdout + result.stderr
         self.assertNotEqual(result.returncode, 0, output)
@@ -185,7 +229,94 @@ class EnableSshReachabilityTests(EnableSshPlaybookTests):
     def test_it_skips_the_connection_test_without_a_guest_address(self):
         result = self.run_play()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(len([c for c in self.calls() if c[:3] == ["qm", "guest", "exec"]]), 1)
+        self.assertRegex(result.stdout, r"TASK \[Connect to the guest's SSH port\] \*+\nskipping")
+
+
+@unittest.skipUnless(PWSH, "pwsh is not installed")
+class RunOnceTests(unittest.TestCase):
+    """Copies of run-enable-ssh.ps1 that meet in the guest, as real PowerShell processes.
+
+    Intent: HOO-154, "must be safe to run again after a half-finished run": the play sends the
+    start again when its answer is lost, and the operator runs the target again while the
+    script of a stopped run is still going. The script is a stand-in that notes when it starts
+    and ends; the lock and the results are the shipped wrapper's.
+    """
+
+    SCRIPT = "Add-Content '{log}' 'start {name}'; Start-Sleep -Seconds 3; Add-Content '{log}' 'end {name}'; exit {code}"
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.temp = pathlib.Path(directory.name)
+        self.log = self.temp / "log"
+
+    def copy(self, run_id, name, code=0):
+        text = (TEMPLATES / "run-enable-ssh.ps1.j2").read_text()
+        for expression, value in {
+            "{{ guest_result_path }}": rf"C:\Windows\Temp\windows-dev-enable-ssh.{run_id}.json",
+            "{{ guest_script_path }}": r"C:\Windows\Temp\enable-ssh.ps1",
+            "{{ guest_exec_timeout }}": "60",
+            "{{ lookup('ansible.builtin.template', 'templates/enable-ssh.ps1.j2') | b64encode }}": "",
+        }.items():
+            self.assertIn(expression, text)
+            text = text.replace(expression, value)
+        self.assertNotIn("{{", text)
+        script = self.SCRIPT.format(log=self.log, name=name, code=code)
+        process = subprocess.Popen(
+            [PWSH, "-NoProfile", "-Command", "& ([scriptblock]::Create([Console]::In.ReadToEnd()))"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        process.stdin.write(fake_proxmox.in_guest_temp(text, self.temp, script))
+        process.stdin.close()
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process
+
+    def wait_for_log(self, line):
+        deadline = time.monotonic() + 60
+        while not (self.log.exists() and line in self.log.read_text().splitlines()):
+            self.assertLess(time.monotonic(), deadline, f"no '{line}' in the log")
+            time.sleep(0.05)
+
+    def result(self, run_id):
+        return json.loads((self.temp / f"windows-dev-enable-ssh.{run_id}.json").read_text())
+
+    def test_a_start_sent_twice_runs_the_script_once(self):
+        first = self.copy("a", "first")
+        self.wait_for_log("start first")
+        second = self.copy("a", "second", code=7)
+        self.assertEqual((second.wait(60), first.wait(60)), (0, 0))
+        self.assertEqual(self.log.read_text().splitlines(), ["start first", "end first"])
+        self.assertEqual(self.result("a")["exitcode"], 0)
+
+    def test_a_new_run_waits_for_the_script_of_the_last_one_and_keeps_its_own_result(self):
+        first = self.copy("a", "first", code=1)
+        self.wait_for_log("start first")
+        second = self.copy("b", "second")
+        self.assertEqual((second.wait(60), first.wait(60)), (0, 0))
+        self.assertEqual(self.log.read_text().splitlines(), ["start first", "end first", "start second", "end second"])
+        self.assertEqual((self.result("a")["exitcode"], self.result("b")["exitcode"]), (1, 0))
+
+    def test_a_killed_script_leaves_no_result_and_does_not_block_the_next_start(self):
+        first = self.copy("a", "first")
+        self.wait_for_log("start first")
+        first.kill()
+        first.wait(60)
+        self.assertEqual(list(self.temp.glob("*.json")), [])
+        self.assertEqual(self.copy("a", "second").wait(60), 0)
+        self.assertEqual(self.log.read_text().splitlines(), ["start first", "start second", "end second"])
+        self.assertEqual(self.result("a")["exitcode"], 0)
+
+    def test_it_clears_old_results_but_not_one_a_play_may_still_wait_for(self):
+        for name, age in (("old", 2 * 86400), ("recent", 3600)):
+            result = self.temp / f"windows-dev-enable-ssh.{name}.json"
+            result.write_text("{}")
+            os.utime(result, (time.time() - age,) * 2)
+        self.assertEqual(self.copy("a", "first").wait(60), 0)
+        self.assertEqual(
+            sorted(p.name for p in self.temp.glob("*.json")),
+            ["windows-dev-enable-ssh.a.json", "windows-dev-enable-ssh.recent.json"],
+        )
 
 
 @unittest.skipUnless(PWSH, "pwsh is not installed")

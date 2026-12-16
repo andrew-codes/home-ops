@@ -1,0 +1,48 @@
+# Runs enable-ssh.ps1 for one run of enable-ssh.yml and leaves its exit code in a file that
+# the play reads afterwards. The guest agent can lose the answer to any single call, so the
+# play sends this text again when it did not hear that the start worked: the lock lets one
+# copy run at a time, and a copy that finds this run's result does nothing.
+#
+# The text reaches PowerShell on standard input, in the console's code page, so keep it
+# ASCII. The script itself travels as base64.
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$resultPath = '{{ guest_result_path }}'
+$scriptPath = '{{ guest_script_path }}'
+
+# Windows closes the file when the process ends, however it ends, so a killed run never
+# leaves the lock behind.
+$lock = $null
+$giveUp = (Get-Date).AddSeconds({{ guest_exec_timeout }})
+while (-not $lock) {
+  try {
+    $lock = [System.IO.File]::Open('C:\Windows\Temp\windows-dev-enable-ssh.lock', 'OpenOrCreate', 'ReadWrite', 'None')
+  } catch [System.IO.IOException] {
+    # No result is written without the lock: the copy that holds it may be this same run.
+    if ((Get-Date) -gt $giveUp) { exit 1 }
+    Start-Sleep -Seconds 2
+  }
+}
+
+try {
+  if (Test-Path -LiteralPath $resultPath) { exit 0 }
+  # A day is far longer than any play waits, so no play still needs these.
+  Get-ChildItem -Path 'C:\Windows\Temp\windows-dev-enable-ssh.*.json' |
+    Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-1) } |
+    Remove-Item -Force -ErrorAction SilentlyContinue
+
+  $answer = @{ exitcode = $null; error = $null }
+  try {
+    [System.IO.File]::WriteAllBytes($scriptPath, [System.Convert]::FromBase64String('{{ lookup('ansible.builtin.template', 'templates/enable-ssh.ps1.j2') | b64encode }}'))
+    $global:LASTEXITCODE = $null
+    & $scriptPath | Out-Null
+    $answer.exitcode = $LASTEXITCODE
+  } catch {
+    $answer.error = "$_"
+  }
+  # Renamed into place, so the play never reads half a result.
+  [System.IO.File]::WriteAllText("$resultPath.new", ($answer | ConvertTo-Json -Compress))
+  Move-Item -LiteralPath "$resultPath.new" -Destination $resultPath
+} finally {
+  $lock.Dispose()
+}
