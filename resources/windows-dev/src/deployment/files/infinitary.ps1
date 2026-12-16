@@ -18,6 +18,10 @@ $StopLimitSeconds = 120
 # Replacing an installed copy has taken over 12 minutes on a small virtual machine, several
 # times a first install.
 $InstallLimitSeconds = 1800
+# A deploy waits this long for a nightly run already under way, or the reverse. The deploy and the
+# task allow a run twice the sum of these limits (tasks/infinitary.yml), since a run ended from
+# outside skips Resume-Work.
+$LockLimitSeconds = 1800
 
 function Write-Log([string]$Message) {
   $line = '{0} {1}' -f (Get-Date -Format 's'), $Message
@@ -169,12 +173,15 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 # One run at a time across sessions: a deploy over SSH and the task on the desktop.
 $mutex = New-Object System.Threading.Mutex($false, 'Global\home-ops-infinitary')
+$held = $false
 try {
-  if (-not $mutex.WaitOne([TimeSpan]::FromMinutes(30))) { throw 'Another Infinitary update is still running.' }
-} catch [System.Threading.AbandonedMutexException] {
-  # The last holder died; this run has the mutex and Resume-Work puts the work task right.
-}
-try {
+  try {
+    $held = $mutex.WaitOne([TimeSpan]::FromSeconds($LockLimitSeconds))
+  } catch [System.Threading.AbandonedMutexException] {
+    # The last holder died; this run has the mutex and Resume-Work puts the work task right.
+    $held = $true
+  }
+  if (-not $held) { throw 'Another Infinitary update is still running.' }
   $result = Update-Infinitary
   Write-Log $result.Message
   if ($result.Changed) { Write-Output "CHANGED $($result.Message)" } else { Write-Output $result.Message }
@@ -183,5 +190,5 @@ try {
   Write-Output "FAILED $($_.Exception.Message)"
   exit 1
 } finally {
-  $mutex.ReleaseMutex()
+  if ($held) { $mutex.ReleaseMutex() }
 }

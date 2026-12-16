@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 import unittest
 
-from test_deploy import ANSIBLE, DevtoolsTasksTests
+from test_deploy import ANSIBLE, plays_of
 
 APP = pathlib.Path(__file__).resolve().parent.parent
 DEPLOYMENT = APP / "src" / "deployment"
@@ -188,7 +188,7 @@ class TaskTests(unittest.TestCase):
         return [line.split("TAGS:")[0].strip() for line in out.splitlines() if "TAGS:" in line and not line.strip().startswith("play #")]
 
     def tasks(self):
-        return DevtoolsTasksTests.plays_of(DEPLOYMENT / "tasks" / "infinitary.yml")
+        return plays_of(DEPLOYMENT / "tasks" / "infinitary.yml")
 
     def test_the_infinitary_playbook_runs_only_these_steps(self):
         self.assertEqual(self.listed("infinitary.yml"), self.STEPS)
@@ -206,10 +206,23 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(module["username"], "{{ ansible_user }}")
         self.assertEqual(module["logon_type"], "interactive_token")
 
+    # A run ended by its task or the deploy skips the script's finally block, leaving the work off.
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_a_run_is_allowed_longer_than_the_scripts_own_waits(self):
+        waits = subprocess.run(
+            [PWSH, "-NoProfile", "-NonInteractive", "-Command",
+             f". '{SCRIPT}'; $LockLimitSeconds + $TurnLimitSeconds + $StopLimitSeconds + $InstallLimitSeconds"],
+            check=True, capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
+        tasks = {t["name"]: t for t in self.tasks()}
+        limit = tasks["Update Infinitary every night at 11 PM Eastern"]["community.windows.win_scheduled_task"]["execution_time_limit"]
+        hours = int(limit.removeprefix("PT").removesuffix("H"))
+        self.assertGreater(hours * 3600, int(waits))
+        self.assertGreater(tasks["Install the newest stable Infinitary"]["async"], int(waits))
+
     def test_every_task_that_handles_the_password_hides_its_log(self):
         holders = []
         for file in (DEPLOYMENT / "deploy.yml", DEPLOYMENT / "infinitary.yml", DEPLOYMENT / "tasks" / "infinitary.yml"):
-            loaded = DevtoolsTasksTests.plays_of(file)
+            loaded = plays_of(file)
             tasks = [t for p in loaded for t in p.get("tasks", [p])]
             holders += [t for t in tasks if "windows_password" in json.dumps(t)]
         self.assertEqual([t["name"] for t in holders], ["Sign the deploy user in at every boot"])

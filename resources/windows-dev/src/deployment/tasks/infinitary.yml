@@ -33,7 +33,7 @@
     parameters:
       Script: "{{ infinitary_script.dest }}"
   register: infinitary_install
-  async: 3600
+  async: 7200
   poll: 15
 
 - name: Report the installed Infinitary
@@ -60,7 +60,7 @@
     username: "{{ ansible_user }}"
     logon_type: interactive_token
     run_level: limited
-    execution_time_limit: PT1H
+    execution_time_limit: PT2H
     disallow_start_if_on_batteries: false
     stop_if_going_on_batteries: false
     enabled: true

@@ -19,7 +19,7 @@ provider, same pinned version, local state) defines the VM, Ansible sets up the 
 | 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml)       | Checks KVM on the host offers nested virtualization, checks the card is bound to `vfio-pci` in an IOMMU group of its own, creates the two PCI resource mappings, finds the two ISOs on `nas-iso`, builds the autounattend ISO, writes the volume ids for Terraform.                                                        |
 | 2    | Terraform | [`provision.tf`](src/provision/provision.tf)             | Defines the VM: q35, OVMF with an EFI disk and TPM 2.0 state, VirtIO SCSI disk (discard, SSD emulation, I/O thread), virtio NIC, the three ISOs, the two GPU functions. The VM starts and Windows installs unattended.                                                                                                     |
 | 2b   | Ansible   | [`press-boot-key.yml`](src/provision/press-boot-key.yml) | Right after the VM starts, presses a key on its console (`qm sendkey`) to answer the Windows ISO's "Press any key to boot from CD or DVD" prompt, so the install starts with nobody there.                                                                                                                                 |
-| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, the NVIDIA driver and app, Remote Desktop on and UAC off, WSL, a check that Windows sees the card and WSL answers, Git for Windows, and the [devtools](#devtools) workbench installed and configured, and [Hyper-V](#hyper-v-and-nested-virtualization) enabled and checked. |
+| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, the NVIDIA driver and app, Remote Desktop on and UAC off, WSL, a check that Windows sees the card and WSL answers, Git for Windows, and the [devtools](#devtools) workbench installed and configured, [Hyper-V](#hyper-v-and-nested-virtualization) enabled and checked, and [Infinitary](#infinitary) installed with its daily updater and autologon. |
 
 The split follows what each tool can do:
 
@@ -33,7 +33,8 @@ The split follows what each tool can do:
   can use a mapping (`pcis.pciN.mapping`) but cannot create one. The play reads the card's
   ids from sysfs at run time (nothing hardcoded, as in `apps/pve`), makes one mapping per PCI
   function (`rtx5080-gpu`, `rtx5080-audio`) and **never changes an existing one**.
-- **The Windows password never reaches Terraform.** It goes only into the autounattend ISO,
+- **The Windows password never reaches Terraform.** It goes into the autounattend ISO, and
+  `deploy` keeps it on the guest as the autologon secret (see [Infinitary](#infinitary)), both times
   through a private file (`runPlaybook`'s `secretVars`). The Proxmox API password reaches
   Terraform as a `TF_VAR` variable, as for `resources/k8s`.
 
@@ -254,6 +255,8 @@ for the user `windows-dev/username`:
   its user is signed in. The password is the LSA secret `DefaultPassword`, not a registry value
   (`ansible.windows.win_auto_logon`, `no_log`). A change takes effect at the next boot. Anyone who
   can open the VM's console in Proxmox gets that user's desktop.
+- **Remote Desktop.** Disconnect, never sign out: signing out stops the work and the 11 PM updater
+  until the next sign-in.
 
 ### How an update stops the work
 
