@@ -11,8 +11,9 @@ import { provisionDir, vmSettings } from "./vm"
 
 /**
  * Terraform state from the time k8s-main was an LXC container would make the
- * apply destroy that container, which is the rollback. Refuse to run against
- * it; `nx run resource-k8s:clean/provision` removes it.
+ * apply destroy CT 20144. The container itself is gone since 2026-12-15, but its
+ * backups restore under the same ID. Refuse to run against that state;
+ * `nx run resource-k8s:clean/provision` removes it.
  */
 const assertNoLxcState = async (): Promise<void> => {
   const state = await fs

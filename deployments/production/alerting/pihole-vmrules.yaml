@@ -85,8 +85,8 @@ spec:
         # `pihole` label, so it is added here:
         #   pihole-1  Proxmox: system_cpu is the share of the container's cores in
         #             use, system_cpus the number of cores. host="pihole1" is the
-        #             running container; Proxmox also lists a stopped pihole2 that
-        #             always reads 0, which is not Pi-hole 2. A container that
+        #             running container; host="pihole2" was the old Pi-hole 2
+        #             container, destroyed on 15 December. A container that
         #             moves between Proxmox nodes has series under both node names
         #             for a few minutes, so the join includes the node and max takes
         #             the higher of the two readings, counting the container once.

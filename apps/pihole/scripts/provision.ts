@@ -13,8 +13,8 @@ import { getSshKeys, provisionOnTrueNAS } from "./provision-pihole2"
  * Pi-hole 1 is an LXC on pve-next (Terraform). Pi-hole 2 is a container on the
  * TrueNAS host (apps/truenas, src/containers), so losing pve-next does not take
  * both DNS servers down. Pi-hole 2 takes the address of the old Proxmox
- * container (pihole2/ip), so the captain stops that container first; it is left
- * in place as the rollback and never destroyed here.
+ * container (pihole2/ip), which was destroyed on 2026-12-15. If a rollback has
+ * restored that container, it has to be stopped before this runs.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,

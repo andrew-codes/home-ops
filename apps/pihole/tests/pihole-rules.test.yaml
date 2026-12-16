@@ -130,8 +130,8 @@ tests:
 
   # PiholeHighLoad reads each container's own CPU, not node_exporter's host-wide
   # load (see the comment on the rule). Pi-hole 1 comes from Proxmox: system_cpu is
-  # the share of its 3 cores in use, so 0.5 is 1.5 cores. The stopped pihole2
-  # container Proxmox still lists reads 0 and must not stand in for Pi-hole 2.
+  # the share of its 3 cores in use, so 0.5 is 1.5 cores. A stopped pihole2
+  # container on Proxmox reads 0 and must not stand in for Pi-hole 2.
   # The values are one point a minute; the rule averages 5 minutes, so the average
   # passes 1 core at the fourth busy sample (4 x 1.5 / 5 = 1.2) and the alert fires
   # ten minutes later, between the 22 and 24 minute checks.

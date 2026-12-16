@@ -125,10 +125,9 @@ resource "proxmox_lxc" "pihole1" {
 # Pi-hole 2 now runs on TrueNAS (apps/truenas src/containers, driven by
 # scripts/provision.ts), not on pve-next. This block only drops the old Proxmox
 # container from Terraform's state: `destroy = false` means Terraform never
-# stops or deletes it, so the old Pi-hole 2 container stays on pve-next,
-# stopped, as the rollback. Delete it by hand in Proxmox once Pi-hole 2 on
-# TrueNAS has proven itself. Without this block, removing the resource would
-# make the next apply destroy that container.
+# stops or deletes it. That container was destroyed on 2026-12-15, but a rollback
+# (README.md) restores it from its backup under the same ID. Without this block,
+# an apply with an old state would destroy the restored container.
 removed {
   from = proxmox_lxc.pihole2
 
