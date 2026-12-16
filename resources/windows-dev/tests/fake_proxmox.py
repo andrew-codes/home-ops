@@ -12,7 +12,7 @@ plan.json:
            "refused" does not start it; later starts work
   read     how many reads of the result the agent leaves unanswered
   script   PowerShell that stands in for enable-ssh.ps1
-  diagnosis  false when the guest does not answer the firewall question either
+  diagnosis  how many times the answer to the firewall question is lost
 """
 
 import base64
@@ -93,8 +93,8 @@ def main(name, argv):
         return
 
     if name == "qm":
-        if plan.get("diagnosis") is False:
-            sys.exit(1)
+        if len([c for c in before if "Get-NetFirewallRule" in c["call"][-1]]) < plan.get("diagnosis", 0):
+            no_answer((vm_id, "guest-exec-status"))
         facts = "Firewall rule OpenSSH-Server-In-TCP: enabled=True profile=Private\nNetwork Ethernet: Public"
         print(json.dumps({"exited": 1, "exitcode": 0, "out-data": facts}))
         return

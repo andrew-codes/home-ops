@@ -207,6 +207,8 @@ class EnableSshReachabilityTests(PlayCase):
         with socket.socket() as closed:
             closed.bind(("127.0.0.1", 0))
             port = closed.getsockname()[1]
+        # Intent: HOO-154. The answer to a single agent call can get lost, here the first two.
+        self.plan(diagnosis=2)
         result = self.run_play(guest_ip="127.0.0.1", guest_ssh_port=port, guest_reach_timeout=2)
         output = result.stdout + result.stderr
         self.assertNotEqual(result.returncode, 0, output)
@@ -219,7 +221,7 @@ class EnableSshReachabilityTests(PlayCase):
         with socket.socket() as closed:
             closed.bind(("127.0.0.1", 0))
             port = closed.getsockname()[1]
-        self.plan(diagnosis=False)
+        self.plan(diagnosis=99)
         result = self.run_play(guest_ip="127.0.0.1", guest_ssh_port=port, guest_reach_timeout=2)
         output = result.stdout + result.stderr
         self.assertNotEqual(result.returncode, 0, output)
@@ -254,7 +256,7 @@ class RunOnceTests(unittest.TestCase):
         text = (TEMPLATES / "run-enable-ssh.ps1.j2").read_text()
         for expression, value in {
             "{{ guest_result_path }}": rf"C:\Windows\Temp\windows-dev-enable-ssh.{run_id}.json",
-            "{{ guest_script_path }}": r"C:\Windows\Temp\enable-ssh.ps1",
+            "{{ guest_script_path }}": r"C:\Windows\Temp\windows-dev-enable-ssh.ps1",
             "{{ guest_exec_timeout }}": "60",
             "{{ lookup('ansible.builtin.template', 'templates/enable-ssh.ps1.j2') | b64encode }}": "",
         }.items():
