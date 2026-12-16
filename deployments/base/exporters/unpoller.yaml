@@ -17,12 +17,23 @@ spec:
       labels:
         app: unpoller
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: unpoller
           image: ghcr.io/unpoller/unpoller:v5.12.0
           env:
             - name: UP_INFLUXDB_DISABLE
               value: "true"
+            # Read the gateway on each scrape. The default is a cache that
+            # serves the last good copy while the gateway cannot be read, which
+            # draws an outage as zero traffic instead of a gap.
+            - name: UP_PROMETHEUS_INTERVAL
+              value: "0"
             - name: UP_UNIFI_DYNAMIC
               value: "false"
             - name: UP_UNIFI_DEFAULT_URL
@@ -46,6 +57,11 @@ spec:
               memory: 64Mi
             limits:
               memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
 ---
 apiVersion: v1
 kind: Service

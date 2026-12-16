@@ -3,6 +3,7 @@
 import json
 import re
 import subprocess
+import tempfile
 import time
 import unittest
 import urllib.parse
@@ -12,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 DASHBOARD = ROOT / "deployments/base/grafana/dashboards/wan.json"
 VMSINGLE = ROOT / "deployments/base/metrics/vmsingle.yaml"
+SCRAPES = ROOT / "deployments/base/metrics/helm-release.yaml"
 
 SCRAPE = 60
 # The router's counters as read on Dec 16, 2026, and traffic of the same size per
@@ -19,8 +21,14 @@ SCRAPE = 60
 # repeats any one of them changes.
 FIRST = {"received": 55_870_697_354, "sent": 328_804_607_557}
 STEPS = tuple(180_000_007 + 4_000_037 * i * i for i in range(12))
-RECEIVED = "sensor.unifi_dream_machine_data_received"
-SENT = "sensor.unifi_dream_machine_data_sent"
+RECEIVED = "unpoller_device_wan_receive_bytes_total"
+SENT = "unpoller_device_wan_transmit_bytes_total"
+DOWNLOAD = "unpoller_device_speedtest_download"
+UPLOAD = "unpoller_device_speedtest_upload"
+RUNDATE = "unpoller_device_speedtest_rundate_seconds"
+# The labels UnPoller 5.12.0 puts on the gateway's internet port and speed test.
+WAN = {"name": "UDM-Pro", "port": "eth8", "tag": ""}
+TEST = {"name": "UDM-Pro", "port": "if!eth8", "tag": ""}
 
 
 def panel(title):
@@ -34,15 +42,24 @@ def query(title, legend=""):
 
 
 class Store:
-    """A VictoriaMetrics of the version and query limits that run in the cluster."""
+    """A VictoriaMetrics of the version and query limits that run in the cluster.
+    It stores only what the cluster's UnPoller scrape job keeps."""
 
     def __init__(self):
         settings = VMSINGLE.read_text()
         version = re.search(r"^    tag: (v\S+)$", settings, re.M)[1]
         limits = [f"-{name}={value}" for name, value in re.findall(r'^    (search\.\w+): "?([^"\n]+)"?$', settings, re.M)]
+        job = SCRAPES.read_text().split('- job_name: "unpoller"')[1].split("- job_name:")[0]
+        (keep,) = re.findall(r'^ +regex: "(.+)"$', job, re.M)
+        relabel = tempfile.NamedTemporaryFile("w", suffix=".yaml")
+        relabel.write(f"- source_labels: [__name__]\n  regex: '{keep}'\n  action: keep\n")
+        relabel.flush()
+        Path(relabel.name).chmod(0o644)
+        self.relabel = relabel
         self.container = subprocess.run(
-            ["docker", "run", "-d", "--rm", "-p", "127.0.0.1::8428", f"victoriametrics/victoria-metrics:{version}",
-             "-retentionPeriod=100y", "-search.latencyOffset=0s",
+            ["docker", "run", "-d", "--rm", "-p", "127.0.0.1::8428", "-v", f"{relabel.name}:/relabel.yaml:ro",
+             f"victoriametrics/victoria-metrics:{version}",
+             "-retentionPeriod=100y", "-search.latencyOffset=0s", "-relabelConfig=/relabel.yaml",
              *limits],
             capture_output=True, text=True, check=True,
         ).stdout.strip()
@@ -61,13 +78,14 @@ class Store:
 
     def stop(self):
         subprocess.run(["docker", "stop", "-t", "1", self.container], capture_output=True, check=True)
+        self.relabel.close()
 
     def write(self, series):
-        """series is a list of (name, entity, {timestamp: value})."""
+        """series is a list of (name, labels, {timestamp: value})."""
         lines = [
-            json.dumps({"metric": {"__name__": name, "entity": entity},
+            json.dumps({"metric": {"__name__": name, **labels},
                         "values": list(points.values()), "timestamps": [t * 1000 for t in points]})
-            for name, entity, points in series if points
+            for name, labels, points in series if points
         ]
         urllib.request.urlopen(f"{self.url}/api/v1/import", "\n".join(lines).encode(), timeout=60)
         urllib.request.urlopen(f"{self.url}/internal/force_flush", timeout=30)
@@ -75,7 +93,8 @@ class Store:
     def _get(self, path, **parameters):
         url = f"{self.url}{path}?{urllib.parse.urlencode(parameters)}"
         with urllib.request.urlopen(url, timeout=60) as response:
-            return json.load(response)["data"]["result"]
+            data = json.load(response)["data"]
+        return data["result"] if isinstance(data, dict) else data
 
     def at(self, expr, when, window):
         """The value a stat panel shows for a time range of window seconds ending at when."""
@@ -133,7 +152,7 @@ class DataUsed(unittest.TestCase):
                 when += SCRAPE
                 if hours and i == first:
                     when += hours * 3600
-            series += [("homeassistant_sensor_data_size_b", e, p) for e, p in counters.items()]
+            series += [(e, WAN, p) for e, p in counters.items()]
             cases.append(((restart, first, missed, hours), begin, when, added))
         self.store.write(series)
 
@@ -174,8 +193,9 @@ class DataUsedOnRefresh(unittest.TestCase):
         cls.addClassCleanup(cls.store.stop)
 
     def test_the_running_total_keeps_the_bytes_moved_while_readings_were_missing(self):
-        """Readings stop for 15 minutes, as when Home Assistant is down, while
-        the line carries 90 GB."""
+        """Readings stop for 15 minutes, as when the router cannot be read,
+        while the line carries 90 GB. The router exports the port once more for
+        a tag, which must not count its bytes twice."""
         start = 1_700_000_040
         before = {start + i * SCRAPE: FIRST["sent"] + i * STEPS[0] for i in range(10)}
         back = start + 24 * SCRAPE
@@ -185,12 +205,16 @@ class DataUsedOnRefresh(unittest.TestCase):
         def line(until):
             return self.store.over(query("Data used so far", "Downloaded and uploaded"), start, until, SCRAPE)
 
-        self.store.write([("homeassistant_sensor_data_size_b", SENT, before),
-                          ("homeassistant_sensor_data_size_b", RECEIVED, {t: flat[t] for t in before})])
+        tagged = {**WAN, "tag": "office"}
+
+        def write(readings):
+            self.store.write([(name, labels, points) for labels in (WAN, tagged)
+                              for name, points in ((SENT, readings), (RECEIVED, {t: flat[t] for t in readings}))])
+
+        write(before)
         # The dashboard refreshes while the readings are missing.
         line(back - SCRAPE)
-        self.store.write([("homeassistant_sensor_data_size_b", SENT, after),
-                          ("homeassistant_sensor_data_size_b", RECEIVED, {t: flat[t] for t in after})])
+        write(after)
         self.assertEqual(line(back + 9 * SCRAPE)[back + 9 * SCRAPE], after[back + 9 * SCRAPE] - before[start])
 
 
@@ -225,20 +249,26 @@ class BusyTests(unittest.TestCase):
             if t in tests:
                 value += 560_000_000
             received[t] = value
-        download, current = {}, 790.0
+        # The router holds the newest result and when it ran. The upload of the
+        # fourth test did not finish, which reads 0.
+        uploads = {815.5: 571.25, 402.25: 160.5, 798.75: 548.5, 790.0: 0.0}
+        tests[start + 3 * 3600 + 1800] = 790.0
+        download, upload, date = {}, {}, {}
+        ran, current = start - 86400, 777.5
         for t in range(start, start + hours * 3600, SCRAPE):
-            current = tests.get(t, current)
-            download[t] = current
+            if t in tests:
+                ran, current = t, tests[t]
+            # One reading is missed just before the third test is first seen.
+            if t == start + 3 * 3600 - SCRAPE:
+                continue
+            download[t], upload[t], date[t] = current, uploads.get(current, 530.0), ran
         sent = {t: FIRST["sent"] for t in received}
-        # The upload result of each test, taken at the same moments.
-        uploads = {790.0: 540.0, 815.5: 571.25, 402.25: 160.5, 798.75: 548.5}
-        upload = {t: uploads[v] for t, v in download.items()}
-        rate = "homeassistant_sensor_data_rate_mbit_per_s"
         self.store.write([
-            ("homeassistant_sensor_data_size_b", RECEIVED, received),
-            ("homeassistant_sensor_data_size_b", SENT, sent),
-            (rate, "sensor.speedtest_download", download),
-            (rate, "sensor.speedtest_upload", upload),
+            (RECEIVED, WAN, received),
+            (SENT, WAN, sent),
+            (DOWNLOAD, TEST, download),
+            (UPLOAD, TEST, upload),
+            (RUNDATE, TEST, date),
         ])
         first, last = start + 1800, start + hours * 3600 - SCRAPE
 
@@ -246,17 +276,16 @@ class BusyTests(unittest.TestCase):
             points = self.store.over(query(title, legend), first, last, 300)
             return sorted(points.values())
 
-        self.assertEqual(results("Speed tests", "Download test"), [798.75, 815.5])
+        self.assertEqual(results("Speed tests", "Download test"), [790.0, 798.75, 815.5])
         self.assertEqual(results("Speed tests", "Download test, line busy"), [402.25])
         self.assertEqual(results("Speed tests", "Upload test"), [548.5, 571.25])
         self.assertEqual(results("Speed tests", "Upload test, line busy"), [160.5])
-        self.assertEqual(results("Speed against data used", "Download"), [798.75, 815.5])
+        self.assertEqual(results("Speed against data used", "Download"), [790.0, 798.75, 815.5])
         self.assertEqual(results("Speed against data used", "Upload"), [548.5, 571.25])
 
 
 class LongRanges(unittest.TestCase):
-    """Speed over time and data used are drawn for any time range the metrics
-    are kept for."""
+    """The dashboard answers for any time range the metrics are kept for."""
 
     @classmethod
     def setUpClass(cls):
@@ -268,28 +297,50 @@ class LongRanges(unittest.TestCase):
         # A whole day, so that the last point of a day-long step is at it.
         end = 1_700_006_400
         readings = {end - 3600 + i * SCRAPE: FIRST["sent"] + i * STEPS[0] for i in range(61)}
-        rate = "homeassistant_sensor_data_rate_mbit_per_s"
         self.store.write([
-            ("homeassistant_sensor_data_size_b", SENT, readings),
-            ("homeassistant_sensor_data_size_b", RECEIVED, {t: FIRST["received"] for t in readings}),
-            (rate, "sensor.speedtest_download", {t: 815.5 if t < end - 1800 else 798.75 for t in readings}),
+            (SENT, WAN, readings),
+            (RECEIVED, WAN, {t: FIRST["received"] for t in readings}),
+            (DOWNLOAD, TEST, {t: 815.5 for t in readings}),
+            (RUNDATE, TEST, {t: end - 3600 for t in readings}),
         ])
         targets = [(p["title"], t["legendFormat"], t["expr"], t["instant"])
                    for p in json.loads(DASHBOARD.read_text())["panels"] for t in p.get("targets", [])]
         for days, step in ((90, 7200), (years * 365, 86400)):
             window = days * 86400
             for title, legend, expr, instant in targets:
-                expr = (expr.replace("$__rate_interval", f"{step}s").replace("$plan_mbps", "1000")
-                        .replace("$datasource", ""))
+                expr = expr.replace("$__rate_interval", f"{step}s").replace("$plan_mbps", "1000")
                 with self.subTest(days=days, panel=title, legend=legend):
                     if instant:
                         self.store.at(expr, end, window)
                     else:
-                        self.store.over(expr.replace("$__range", f"{window}s"), end - window, end, step)
+                        self.store.over(expr, end - window, end, step)
             with self.subTest(days=days, panel="Data used so far, last point"):
                 line = self.store.over(query("Data used so far", "Downloaded and uploaded"),
                                        end - window // step * step, end, step)
                 self.assertEqual(line[max(line)], 60 * STEPS[0])
+
+
+class StoredReadings(unittest.TestCase):
+    """Only the internet connection's readings are kept: nothing about the
+    devices on the network."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.store = Store()
+        cls.addClassCleanup(cls.store.stop)
+
+    def test_readings_about_devices_on_the_network_are_not_stored(self):
+        """Names UnPoller 5.12.0 exports for clients, leases, firewall rules,
+        port forwards, switch ports and the gateway's uplink."""
+        dropped = ["unpoller_client_receive_bytes_total", "unpoller_client_uptime_seconds",
+                   "unpoller_dhcp_lease_info", "unpoller_firewall_policy_rule_enabled",
+                   "unpoller_port_forward_rule_info", "unpoller_device_port_receive_bytes_total",
+                   "unpoller_device_uplink_info", "unpoller_device_wan_receive_packets_total"]
+        at = 1_700_000_040
+        self.store.write([(name, {"name": "laptop", "mac": "00:00:5e:00:53:01"}, {at: 1}) for name in dropped]
+                         + [(SENT, WAN, {at: 1})])
+        stored = self.store._get("/api/v1/series", start=at - 60, **{"match[]": '{__name__!=""}'})
+        self.assertEqual([s["__name__"] for s in stored], [SENT])
 
 
 if __name__ == "__main__":

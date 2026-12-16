@@ -2,7 +2,7 @@
   "annotations": {
     "list": []
   },
-  "description": "Internet speed over time, data used in the chosen range and the router's port speed, to tell an ISP limit from your own traffic or a bad cable. Byte counters and port speed come from the router through Home Assistant; speed tests come from its Speedtest.net integration.",
+  "description": "Internet speed over time, data used in the chosen range and the router's port speed, to tell an ISP limit from your own traffic or a bad cable. All readings come from the router itself, read by UnPoller.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -43,7 +43,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(increase_prometheus(homeassistant_sensor_data_size_b{entity=\"sensor.unifi_dream_machine_data_received\"}[$__range]))",
+          "expr": "sum(max by (__name__, port) (increase_prometheus(unpoller_device_wan_receive_bytes_total[$__range]) keep_metric_names))",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -108,7 +108,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(increase_prometheus(homeassistant_sensor_data_size_b{entity=\"sensor.unifi_dream_machine_data_sent\"}[$__range]))",
+          "expr": "sum(max by (__name__, port) (increase_prometheus(unpoller_device_wan_transmit_bytes_total[$__range]) keep_metric_names))",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -173,7 +173,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(increase_prometheus(homeassistant_sensor_data_size_b{entity=~\"sensor[.]unifi_dream_machine_data_(received|sent)\"}[$__range]))",
+          "expr": "sum(max by (__name__, port) (increase_prometheus({__name__=~\"unpoller_device_wan_(receive|transmit)_bytes_total\"}[$__range]) keep_metric_names))",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -238,7 +238,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "last_over_time(max(homeassistant_sensor_data_rate_mbit_per_s{entity=\"sensor.speedtest_download\"})[$__range:5m])",
+          "expr": "last_over_time(max(unpoller_device_speedtest_download > 0)[$__range:5m])",
           "legendFormat": "Download",
           "refId": "A",
           "instant": true,
@@ -250,14 +250,14 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "last_over_time(max(homeassistant_sensor_data_rate_mbit_per_s{entity=\"sensor.speedtest_upload\"})[$__range:5m])",
+          "expr": "last_over_time(max(unpoller_device_speedtest_upload > 0)[$__range:5m])",
           "legendFormat": "Upload",
           "refId": "B",
           "instant": true,
           "range": false
         }
       ],
-      "description": "The newest Speedtest.net result in the chosen time range.",
+      "description": "The newest result of the router's own speed test in the chosen time range.",
       "fieldConfig": {
         "defaults": {
           "unit": "Mbits",
@@ -347,7 +347,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "last_over_time(max(homeassistant_sensor_data_rate_mbit_per_s{entity=\"sensor.udm_pro_port_9_link_speed\"})[$__range:5m])",
+          "expr": "last_over_time(max(unpoller_device_wan_speed_bps)[$__range:5m]) / 1000000",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -415,7 +415,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(rate(homeassistant_sensor_data_size_b{entity=\"sensor.unifi_dream_machine_data_received\"}[$__rate_interval])) * 8",
+          "expr": "sum(max by (__name__, port) (rate(unpoller_device_wan_receive_bytes_total[$__rate_interval]) keep_metric_names)) * 8",
           "legendFormat": "Download",
           "refId": "A",
           "instant": false,
@@ -427,7 +427,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(rate(homeassistant_sensor_data_size_b{entity=\"sensor.unifi_dream_machine_data_sent\"}[$__rate_interval])) * 8",
+          "expr": "sum(max by (__name__, port) (rate(unpoller_device_wan_transmit_bytes_total[$__rate_interval]) keep_metric_names)) * 8",
           "legendFormat": "Upload",
           "refId": "B",
           "instant": false,
@@ -439,7 +439,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(homeassistant_sensor_data_rate_mbit_per_s{entity=\"sensor.udm_pro_port_9_link_speed\"}) * 1000000",
+          "expr": "max(unpoller_device_wan_speed_bps)",
           "legendFormat": "Router port",
           "refId": "C",
           "instant": false,
@@ -582,7 +582,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(last_over_time((homeassistant_sensor_data_rate_mbit_per_s{entity=\"sensor.speedtest_download\"} and (changes(homeassistant_sensor_data_rate_mbit_per_s{entity=\"sensor.speedtest_download\"}[1m]) > 0) unless on() (sum(rate(homeassistant_sensor_data_size_b{entity=~\"sensor[.]unifi_dream_machine_data_(received|sent)\"}[10m] offset 3m)) * 8 > 50000000))[$__interval:1m]))",
+          "expr": "max(last_over_time(((unpoller_device_speedtest_download > 0) and on(port) (changes(unpoller_device_speedtest_rundate_seconds[1m]) > 0) unless on() (sum(max by (__name__, port) (rate({__name__=~\"unpoller_device_wan_(receive|transmit)_bytes_total\"}[10m] offset 3m) keep_metric_names)) * 8 > 50000000))[$__interval:1m]))",
           "legendFormat": "Download test",
           "refId": "A",
           "instant": false,
@@ -594,7 +594,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(last_over_time((homeassistant_sensor_data_rate_mbit_per_s{entity=\"sensor.speedtest_upload\"} and (changes(homeassistant_sensor_data_rate_mbit_per_s{entity=\"sensor.speedtest_upload\"}[1m]) > 0) unless on() (sum(rate(homeassistant_sensor_data_size_b{entity=~\"sensor[.]unifi_dream_machine_data_(received|sent)\"}[10m] offset 3m)) * 8 > 50000000))[$__interval:1m]))",
+          "expr": "max(last_over_time(((unpoller_device_speedtest_upload > 0) and on(port) (changes(unpoller_device_speedtest_rundate_seconds[1m]) > 0) unless on() (sum(max by (__name__, port) (rate({__name__=~\"unpoller_device_wan_(receive|transmit)_bytes_total\"}[10m] offset 3m) keep_metric_names)) * 8 > 50000000))[$__interval:1m]))",
           "legendFormat": "Upload test",
           "refId": "B",
           "instant": false,
@@ -606,7 +606,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(last_over_time((homeassistant_sensor_data_rate_mbit_per_s{entity=\"sensor.speedtest_download\"} and (changes(homeassistant_sensor_data_rate_mbit_per_s{entity=\"sensor.speedtest_download\"}[1m]) > 0) and on() (sum(rate(homeassistant_sensor_data_size_b{entity=~\"sensor[.]unifi_dream_machine_data_(received|sent)\"}[10m] offset 3m)) * 8 > 50000000))[$__interval:1m]))",
+          "expr": "max(last_over_time(((unpoller_device_speedtest_download > 0) and on(port) (changes(unpoller_device_speedtest_rundate_seconds[1m]) > 0) and on() (sum(max by (__name__, port) (rate({__name__=~\"unpoller_device_wan_(receive|transmit)_bytes_total\"}[10m] offset 3m) keep_metric_names)) * 8 > 50000000))[$__interval:1m]))",
           "legendFormat": "Download test, line busy",
           "refId": "C",
           "instant": false,
@@ -618,7 +618,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(last_over_time((homeassistant_sensor_data_rate_mbit_per_s{entity=\"sensor.speedtest_upload\"} and (changes(homeassistant_sensor_data_rate_mbit_per_s{entity=\"sensor.speedtest_upload\"}[1m]) > 0) and on() (sum(rate(homeassistant_sensor_data_size_b{entity=~\"sensor[.]unifi_dream_machine_data_(received|sent)\"}[10m] offset 3m)) * 8 > 50000000))[$__interval:1m]))",
+          "expr": "max(last_over_time(((unpoller_device_speedtest_upload > 0) and on(port) (changes(unpoller_device_speedtest_rundate_seconds[1m]) > 0) and on() (sum(max by (__name__, port) (rate({__name__=~\"unpoller_device_wan_(receive|transmit)_bytes_total\"}[10m] offset 3m) keep_metric_names)) * 8 > 50000000))[$__interval:1m]))",
           "legendFormat": "Upload test, line busy",
           "refId": "D",
           "instant": false,
@@ -630,8 +630,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(max_over_time(homeassistant_sensor_data_rate_mbit_per_s{entity=\"sensor.speedtest_download\"}[24h]))",
-          "legendFormat": "Best download, 24 h",
+          "expr": "max(max_over_time(unpoller_device_speedtest_download[7d]))",
+          "legendFormat": "Best download, 7 days",
           "refId": "E",
           "instant": false,
           "range": true
@@ -642,8 +642,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(max_over_time(homeassistant_sensor_data_rate_mbit_per_s{entity=\"sensor.speedtest_upload\"}[24h]))",
-          "legendFormat": "Best upload, 24 h",
+          "expr": "max(max_over_time(unpoller_device_speedtest_upload[7d]))",
+          "legendFormat": "Best upload, 7 days",
           "refId": "F",
           "instant": false,
           "range": true
@@ -661,7 +661,7 @@
           "range": true
         }
       ],
-      "description": "Each dot is one speed test. A busy test ran while other traffic averaged over 50 Mbps, so a low result there is no sign of a limit. The lines follow the best result of the previous 24 hours.",
+      "description": "Each dot is one speed test. A busy test ran while other traffic averaged over 50 Mbps, so a low result there is no sign of a limit. The router runs one a day. The lines follow the best result of the previous 7 days.",
       "interval": "5m",
       "fieldConfig": {
         "defaults": {
@@ -810,7 +810,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "Best download, 24 h"
+              "options": "Best download, 7 days"
             },
             "properties": [
               {
@@ -829,7 +829,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "Best upload, 24 h"
+              "options": "Best upload, 7 days"
             },
             "properties": [
               {
@@ -906,7 +906,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "running_sum(sum(increase(last_over_time(homeassistant_sensor_data_size_b{entity=~\"sensor[.]unifi_dream_machine_data_(received|sent)\"}[1d])[$__interval:1m])))",
+          "expr": "running_sum(sum(max by (__name__, port) (increase(last_over_time({__name__=~\"unpoller_device_wan_(receive|transmit)_bytes_total\"}[1d])[$__interval:1m]) keep_metric_names)))",
           "legendFormat": "Downloaded and uploaded",
           "refId": "A",
           "instant": false,
@@ -1004,7 +1004,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "running_sum(sum(increase(last_over_time(homeassistant_sensor_data_size_b{entity=~\"sensor[.]unifi_dream_machine_data_(received|sent)\"}[1d])[$__interval:1m])))",
+          "expr": "running_sum(sum(max by (__name__, port) (increase(last_over_time({__name__=~\"unpoller_device_wan_(receive|transmit)_bytes_total\"}[1d])[$__interval:1m]) keep_metric_names)))",
           "legendFormat": "Data used so far",
           "refId": "A",
           "instant": false,
@@ -1016,7 +1016,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(last_over_time((homeassistant_sensor_data_rate_mbit_per_s{entity=\"sensor.speedtest_download\"} and (changes(homeassistant_sensor_data_rate_mbit_per_s{entity=\"sensor.speedtest_download\"}[1m]) > 0) and on() (sum(rate(homeassistant_sensor_data_size_b{entity=~\"sensor[.]unifi_dream_machine_data_(received|sent)\"}[10m] offset 3m)) * 8 <= 50000000))[$__interval:1m]))",
+          "expr": "max(last_over_time(((unpoller_device_speedtest_download > 0) and on(port) (changes(unpoller_device_speedtest_rundate_seconds[1m]) > 0) and on() (sum(max by (__name__, port) (rate({__name__=~\"unpoller_device_wan_(receive|transmit)_bytes_total\"}[10m] offset 3m) keep_metric_names)) * 8 <= 50000000))[$__interval:1m]))",
           "legendFormat": "Download",
           "refId": "B",
           "instant": false,
@@ -1028,7 +1028,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(last_over_time((homeassistant_sensor_data_rate_mbit_per_s{entity=\"sensor.speedtest_upload\"} and (changes(homeassistant_sensor_data_rate_mbit_per_s{entity=\"sensor.speedtest_upload\"}[1m]) > 0) and on() (sum(rate(homeassistant_sensor_data_size_b{entity=~\"sensor[.]unifi_dream_machine_data_(received|sent)\"}[10m] offset 3m)) * 8 <= 50000000))[$__interval:1m]))",
+          "expr": "max(last_over_time(((unpoller_device_speedtest_upload > 0) and on(port) (changes(unpoller_device_speedtest_rundate_seconds[1m]) > 0) and on() (sum(max by (__name__, port) (rate({__name__=~\"unpoller_device_wan_(receive|transmit)_bytes_total\"}[10m] offset 3m) keep_metric_names)) * 8 <= 50000000))[$__interval:1m]))",
           "legendFormat": "Upload",
           "refId": "C",
           "instant": false,
@@ -1170,7 +1170,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "Set the time range to start at your billing cycle.\n\n- **Port under 1 Gbps:** check the cable or port first.\n- **One slow test:** the test picks its server itself, so wait for the next ones.\n- **Only busy tests are slow:** your own traffic filled the line.\n- **Quiet tests slow down after the same amount of data each cycle, and recover in the next:** likely the ISP. Repeat against a second test server before you blame it."
+        "content": "Set the time range to start at your billing cycle.\n\n- **Port under 1 Gbps:** check the cable or port first.\n- **One slow test:** the router picks the test server and offers no choice, so wait for the next days' tests.\n- **No dot for a day:** a test that did not finish reads 0 and is not drawn.\n- **Only busy tests are slow:** your own traffic filled the line.\n- **Quiet tests slow down after the same amount of data each cycle, and recover in the next:** likely the ISP."
       }
     },
     {
@@ -1192,7 +1192,7 @@
       "id": 13,
       "gridPos": {
         "h": 4,
-        "w": 8,
+        "w": 12,
         "x": 0,
         "y": 33
       },
@@ -1207,14 +1207,14 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "time() - max(tlast_over_time(homeassistant_sensor_data_size_b{entity=~\"sensor[.]unifi_dream_machine_data_(received|sent)\"}[30d]))",
+          "expr": "time() - max(tlast_over_time({__name__=~\"unpoller_device_wan_(receive|transmit)_bytes_total\"}[30d]))",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
           "range": false
         }
       ],
-      "description": "Time since the byte counters were last recorded. They come from the router over UPnP.",
+      "description": "Time since the router was last read. Its byte counters and port speed come from UnPoller.",
       "fieldConfig": {
         "defaults": {
           "unit": "s",
@@ -1265,8 +1265,8 @@
       "id": 14,
       "gridPos": {
         "h": 4,
-        "w": 8,
-        "x": 8,
+        "w": 12,
+        "x": 12,
         "y": 33
       },
       "datasource": {
@@ -1280,14 +1280,14 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "time() - max(last_over_time(homeassistant_last_updated_time_seconds{entity=\"sensor.speedtest_download\"}[30d]))",
+          "expr": "time() - max(last_over_time(unpoller_device_speedtest_rundate_seconds[30d]))",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
           "range": false
         }
       ],
-      "description": "Time since the last speed test. One runs every 6 hours.",
+      "description": "Time since the router's last speed test. One runs every day.",
       "fieldConfig": {
         "defaults": {
           "unit": "s",
@@ -1304,84 +1304,11 @@
               },
               {
                 "color": "orange",
-                "value": 23400
+                "value": 90000
               },
               {
                 "color": "red",
-                "value": 45000
-              }
-            ]
-          },
-          "mappings": [],
-          "decimals": 0
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "textMode": "auto",
-        "orientation": "auto"
-      }
-    },
-    {
-      "type": "stat",
-      "title": "Port speed age",
-      "id": 15,
-      "gridPos": {
-        "h": 4,
-        "w": 8,
-        "x": 16,
-        "y": 33
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "editorMode": "code",
-          "expr": "time() - max(tlast_over_time(homeassistant_sensor_data_rate_mbit_per_s{entity=\"sensor.udm_pro_port_9_link_speed\"}[30d]))",
-          "legendFormat": "",
-          "refId": "A",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "description": "Time since the router port's link speed was last recorded. It comes from the UniFi integration.",
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "noValue": "No data",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "orange",
-                "value": 180
-              },
-              {
-                "color": "red",
-                "value": 600
+                "value": 180000
               }
             ]
           },

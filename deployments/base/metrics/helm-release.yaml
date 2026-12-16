@@ -48,12 +48,18 @@ spec:
             - targets:
                 - "home-assistant:8123"
         # The gateway runs a speed test and counts bytes itself; UnPoller reads
-        # it on each scrape.
+        # it on each scrape. UnPoller also exports every client on the network
+        # with its name and addresses, so only the internet port and speed test
+        # readings the WAN dashboard draws are kept.
         - job_name: "unpoller"
           scrape_interval: "60s"
           static_configs:
             - targets:
                 - "unpoller:9130"
+          metric_relabel_configs:
+            - source_labels: [__name__]
+              regex: "unpoller_device_(wan_(receive_bytes_total|transmit_bytes_total|speed_bps)|speedtest_(download|upload|rundate_seconds))"
+              action: keep
         - job_name: "vmagent"
           static_configs:
             - targets:
