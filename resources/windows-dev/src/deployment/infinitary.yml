@@ -1,0 +1,20 @@
+---
+# Only the Infinitary steps of deploy.yml, for `nx run windows-dev:deploy-infinitary`. It
+# expects a guest that deploy has already set up (Git for Windows and Claude Code come with
+# devtools).
+- name: Set up Infinitary on windows-dev
+  hosts: all
+  gather_facts: false
+
+  tasks:
+    - name: Wait for the guest to answer over SSH
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+
+    # The updater's 11 PM is the machine's own clock.
+    - name: Set the time zone
+      ansible.windows.win_timezone:
+        timezone: "{{ windows_timezone }}"
+
+    - name: Set up Infinitary
+      ansible.builtin.import_tasks: tasks/infinitary.yml

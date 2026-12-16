@@ -254,6 +254,31 @@ describe("deploy", () => {
     expect(JSON.stringify(vars)).not.toContain(PASSWORD)
   })
 
+  // Intent: HOO-33's plan: autologon keeps the password out of logs and command lines.
+  it("hands the Windows password to the play only through the private variables file", async () => {
+    await deploy(configurationApi())
+
+    const [, , vars, , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
+    expect(secretVars).toEqual({ windows_password: PASSWORD })
+    expect(JSON.stringify(vars)).not.toContain(PASSWORD)
+  })
+
+  // Intent: the user's ask: an Nx target that runs only the Infinitary steps.
+  it("runs only the Infinitary playbook for deploy-infinitary", async () => {
+    const { targets } = JSON.parse(
+      fs.readFileSync(path.join(__dirname, "..", "..", "project.json"), "utf8"),
+    )
+
+    await deploy(
+      configurationApi(),
+      undefined,
+      targets["deploy-infinitary"].options,
+    )
+
+    const [playbook] = (runPlaybook as jest.Mock).mock.calls[0]
+    expect(playbook).toMatch(/src\/deployment\/infinitary\.yml$/)
+  })
+
   it("offers only the windows-dev/public key, matched in the SSH agent by its public half", async () => {
     let keyFile = ""
     ;(runPlaybook as jest.Mock).mockImplementation(async (_p, _h, vars) => {
@@ -318,9 +343,11 @@ describe("deploy", () => {
       expect.any(Number),
       expect.stringContaining("windows-dev-enable-ssh.log"),
     )
-    expect(JSON.stringify((runPlaybook as jest.Mock).mock.calls)).not.toContain(
-      PASSWORD,
+    // Everything but runPlaybook's private variables file, which holds it for autologon.
+    const onCommandLines = (runPlaybook as jest.Mock).mock.calls.map((call) =>
+      call.slice(0, 4),
     )
+    expect(JSON.stringify(onCommandLines)).not.toContain(PASSWORD)
   })
 
   it("stops with the wait error, without deploying, when port 22 never opens", async () => {

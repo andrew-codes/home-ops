@@ -174,6 +174,11 @@ class DevtoolsTasksTests(unittest.TestCase):
         return play
 
     def plays(self):
+        return self.plays_of(PLAYBOOK)
+
+    @staticmethod
+    def plays_of(path):
+        """A playbook's or a task file's YAML, read by ansible's own loader."""
         out = subprocess.run(
             [
                 shutil.which("ansible"),
@@ -187,7 +192,7 @@ class DevtoolsTasksTests(unittest.TestCase):
                 "--args",
                 'msg={{ lookup("file", playbook) | from_yaml }}',
                 "--extra-vars",
-                f"playbook={PLAYBOOK}",
+                f"playbook={path}",
             ],
             check=True,
             capture_output=True,

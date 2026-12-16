@@ -569,6 +569,10 @@
       async: "{{ windows_devtools_timeout }}"
       poll: 30
 
+    # After devtools, which installs the Git for Windows and Claude Code Infinitary uses.
+    - name: Set up Infinitary
+      ansible.builtin.import_tasks: tasks/infinitary.yml
+
     # Read only, and last, so it reports the state after every reboot. Hyper-V is usable only
     # when the hypervisor runs and vmms answers; vmms refuses to start without the hypervisor,
     # which in this VM means Proxmox did not hand it nested virtualization.
