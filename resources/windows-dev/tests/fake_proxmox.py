@@ -2,9 +2,9 @@
 
 `install` puts both commands in a directory for PATH. Every VM id has a folder of its own
 under STUB_ROOT: `calls.jsonl` records each call, `temp` is the guest's C:\\Windows\\Temp, and
-`plan.json` says what goes wrong. What the agent is asked to start runs for real, in
-PowerShell and in the background; only the payload of enable-ssh.ps1 is replaced, by the
-plan's `script`, because the real one needs Windows.
+`plan.json` says what goes wrong. What the agent is asked to run runs for real in PowerShell;
+only the payload of enable-ssh.ps1 is replaced, by the plan's `script`, and two network
+commands are functions, because the real ones need Windows.
 
 plan.json:
   ping_rc  exit code of `qm guest cmd <id> ping`
@@ -27,6 +27,14 @@ import time
 
 GUEST_TEMP = "C:\\Windows\\Temp\\"
 PAYLOAD = re.compile(r"(WriteAllBytes\(\$scriptPath, \[System\.Convert\]::FromBase64String\(')([A-Za-z0-9+/=]*)('\)\))")
+
+# The firewall of a fresh Windows 11 guest: the capability's rule covers Private only, and the
+# network is Public.
+GUEST_FIREWALL = """
+function Get-NetFirewallRule { [CmdletBinding()] param($Name)
+  if ($Name -eq 'OpenSSH-Server-In-TCP') { [pscustomobject]@{ Enabled = 'True'; Profile = 'Private' } } }
+function Get-NetConnectionProfile { [pscustomobject]@{ InterfaceAlias = 'Ethernet'; NetworkCategory = 'Public' } }
+"""
 
 
 def install(bin_dir):
@@ -95,8 +103,10 @@ def main(name, argv):
     if name == "qm":
         if len([c for c in before if "Get-NetFirewallRule" in c["call"][-1]]) < plan.get("diagnosis", 0):
             no_answer((vm_id, "guest-exec-status"))
-        facts = "Firewall rule OpenSSH-Server-In-TCP: enabled=True profile=Private\nNetwork Ethernet: Public"
-        print(json.dumps({"exited": 1, "exitcode": 0, "out-data": facts}))
+        asked = subprocess.run(
+            [shutil.which("pwsh"), "-NoProfile", "-Command", GUEST_FIREWALL + argv[-1]], capture_output=True, text=True
+        )
+        print(json.dumps({"exited": 1, "exitcode": asked.returncode, "out-data": asked.stdout}))
         return
 
     reads = len([c for c in before if c["call"][0] == "pvesh"])
