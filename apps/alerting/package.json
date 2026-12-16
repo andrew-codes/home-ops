@@ -1,7 +1,7 @@
 {
   "private": true,
   "name": "@ha/alerting",
-  "description": "Tests for the alerting deployment (deployments/base/alerting): the Alertmanager routes and Jira templates, the incident acknowledgement sync and the base alert rules.",
+  "description": "Tests for the alerting deployment (deployments/base/alerting): the Alertmanager routes and Jira templates, the incident acknowledgement sync, the base alert rules and the door lock rule.",
   "version": "0.0.1",
   "devDependencies": {
     "@ha/configure-jest": "workspace:^0.0.1",

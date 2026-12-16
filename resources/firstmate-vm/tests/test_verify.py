@@ -1,7 +1,7 @@
 """Runs src/deployment/verify.yml on localhost against stand-in system commands.
 
 The stand-ins (`systemctl`, `id`, `passwd`, `visudo`, `sshd`, `ss`, `dpkg-query`,
-`infinitary`, `infinitary-axi`, `sudo`, `tailscale`, `Xvfb`, `nproc`, `df`, `run-parts`, `dbus-launch`, `dbus-send`, `seahorse`) answer from a table, so the tests check the
+`infinitary`, `infinitary-axi`, `sudo`, `tailscale`, `Xvfb`, `nproc`, `df`, `run-parts`, `dbus-launch`, `dbus-send`, `seahorse`, `pwsh`, `yarn`) answer from a table, so the tests check the
 playbook's own logic: which results PASS, which FAIL, that devtools shows as a
 named FAIL until its profile is recorded, and that the play fails when any check fails. Needs
 `ansible-playbook` (skipped without it). Run with `python3 -m unittest discover -s tests`
@@ -41,8 +41,8 @@ sys.exit(answer.get("rc", 0))
 
 COMMANDS = (
     "systemctl", "id", "passwd", "visudo", "sshd", "ss", "dpkg-query", "infinitary", "Xvfb", "nproc", "df", "tailscale",
-    "run-parts", "dbus-launch", "dbus-send", "seahorse", "secret-tool", "kubectl-keyring-credential", "gcx",
-    "loginctl", "findmnt", "systemd-escape", "infinitary-axi", "sudo",
+    "run-parts", "dbus-launch", "dbus-send", "seahorse", "arping", "ssh", "secret-tool", "kubectl-keyring-credential", "gcx",
+    "loginctl", "findmnt", "systemd-escape", "infinitary-axi", "sudo", "pwsh", "yarn",
 )
 PINNED_INFINITARY = re.search(
     r'(?m)^infinitary_version: "(.+)"$', (APP / "src" / "deployment" / "vars" / "main.yml").read_text()
@@ -115,11 +115,14 @@ HEALTHY = {
     "loginctl list-sessions": {"stdout": "c1 1000 dev seat0 tty7\n2 1000 dev - -\n"},
     "loginctl show-session c1": {"stdout": "lightdm-autologin\n"},
     "dpkg-query --show --showformat=${Status} cifs-utils": {"stdout": "install ok installed"},
+    "dpkg-query --show --showformat=${Status} iputils-arping": {"stdout": "install ok installed"},
     "id -u dev": {"stdout": "1000\n"},
     "id -g dev": {"stdout": "1000\n"},
     "systemd-escape --path --suffix=automount": {"stdout": MOUNT_UNIT + "\n"},
     "systemctl is-active " + MOUNT_UNIT: {"stdout": "active\n"},
     "findmnt -n -o FSTYPE --mountpoint": {"stdout": "autofs\ncifs\n"},
+    "pwsh --version": {"stdout": "PowerShell 7.7.1\n"},
+    "yarn --version": {"stdout": "4.19.0\n"},
 }
 AUTOLOGIN = """[Seat:*]
 autologin-user=dev
@@ -506,6 +509,35 @@ class VerifyTests(unittest.TestCase):
     def test_reports_seahorse_missing(self):
         self.remove_tool("seahorse")
         self.only_failure("Seahorse")
+
+    def test_reports_arping_missing(self):
+        self.remove_tool("arping")
+        self.only_failure("arping (iputils-arping) is installed")
+
+    def test_reports_an_arping_command_from_another_package(self):
+        # Ubuntu's other arping package ships the same command name with different flags.
+        self.answers["dpkg-query --show --showformat=${Status} iputils-arping"] = {"stdout": "", "rc": 1}
+        self.only_failure("arping (iputils-arping) is installed")
+
+    def test_reports_ssh_client_missing(self):
+        self.remove_tool("ssh")
+        self.only_failure("OpenSSH client")
+
+    def test_reports_powershell_missing(self):
+        self.remove_tool("pwsh")
+        self.only_failure("PowerShell (pwsh) starts")
+
+    def test_reports_powershell_that_is_installed_but_does_not_start(self):
+        self.answers["pwsh --version"] = {"rc": 134}
+        self.only_failure("PowerShell (pwsh) starts")
+
+    def test_reports_yarn_missing(self):
+        self.remove_tool("yarn")
+        self.only_failure("yarn starts")
+
+    def test_reports_yarn_that_volta_cannot_start_without_a_default(self):
+        self.answers["yarn --version"] = {"rc": 126}
+        self.only_failure("yarn starts")
 
     def test_reports_secret_tool_the_helper_and_gcx_missing_one_at_a_time(self):
         bin_dir = pathlib.Path(self.env["PATH"].split(":")[0])

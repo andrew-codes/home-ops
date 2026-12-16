@@ -1,6 +1,8 @@
-# UniFi storage VLAN
+# UniFi storage VLAN and runner network
 
 Creates the storage VLAN on the UDM and puts the two ports of the storage link into it. The storage link is the 10G NAS NIC 2 and the spare pve-next port, which carry iSCSI between TrueNAS and the `k8s-main` VM so that nothing else shares that network. The whole design is in [the storage network plan](#where-this-fits); this project is only the UniFi part.
+
+It also builds the [runner network](#runner-network) for the Mac that runs CI and the captain's own macOS tests.
 
 It runs on the captain's machine with his own UniFi login. No agent runs it.
 
@@ -89,6 +91,94 @@ It puts every port that has the `Storage access` profile back on `All` (an overr
 - Ubiquiti's official Integration API for 11.1.61 can create a network (management `UNMANAGED`, which is what `vlan-only` is) but cannot write switch port profiles or port overrides, so one session covers both here.
 - `port_overrides` is replaced as a whole list by the controller. Each switch is read again right before it is written, only the entries of the listed ports change, and every other entry is sent back as it was.
 - Writes are refused on a Network application version other than `11.x`. **Not proven against a live UDM:** the exact field names of a created `vlan-only` network and of a port profile, and the `port_overrides` shape. The tests use an in-memory controller. Run `plan` first, read what it would create, and run `verify` after `apply`. If a field is rejected the controller's message is printed and nothing else is changed.
+
+## Runner network
+
+A routed VLAN for the Mac runner, with its own gateway and DHCP, its own zone in the zone-based firewall, a port profile for the Mac's switch port and firewall policies. Jobs from a public repository run on that Mac, so it must reach nothing at home. The code is in `src/runner`, the commands are `runner-probe`, `runner-plan`, `runner-apply` and `runner-verify`. It is separate from the storage commands above and shares nothing with them but the login and the client.
+
+| Object                          | Setting                                                                                          |
+| ------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Network `Runners`               | VLAN 40, `192.168.40.1/24`, DHCP `.100` to `.199`, gateway on the UDM, IPv6 off                  |
+| Firewall zone `Runners`         | Holds only that network                                                                          |
+| Port profile `Runner access`    | `Runners` as the native network, tagged VLANs blocked, no isolation                              |
+| Port (`src/runner/ports.json`)  | The profile on the Mac's switch port. Empty until the captain has picked the port with the probe |
+| Policies `Runner network - ...` | See below, in this order                                                                         |
+
+The policies, in the order the firewall evaluates them:
+
+1. SSH in (TCP 22 to the runner network) from the cluster node (`k8s/ip`), from firstmate (`firstmate-vm/ip`) and, because the plan's answer for the Mac is own-shared, from the captain's own computers (`RUNNER_CAPTAIN_IPS`, comma separated, required). One policy for each source.
+2. DNS (TCP and UDP 53) to the gateway's own address only (`192.168.40.1`). Nothing else in the Gateway zone is reachable.
+3. Block every private range (`10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `169.254/16`) towards the External zone, before the one allow, so a name that resolves to a private address is not reachable.
+4. HTTPS (TCP 443) to the names in `ALLOWED_DOMAINS` (`src/runner/settings.ts`): GitHub, its container registry, the package sources and two Apple names (`apple.com`, `cdn-apple.com`) meant for macOS updates. Whether those two names are enough for updates is not proven until the update row under [After the apply](#after-the-apply-what-is-observed-and-by-whom) has passed. By name, not by address.
+5. Block to every other zone (Internal, External, Gateway, VPN and any later one), one policy each, for IPv4 and IPv6 alike, so the LAN, the NAS, Home Assistant, the Kubernetes API and the Proxmox API are out. A zone added later gets its block the next time the plan runs.
+6. Block every new connection (states `NEW` and `INVALID`) from every other zone into the runner network, one policy each, after the SSH allows of rule 1. Replies to what the Mac started are not new connections and pass. So SSH from the three listed sources is the only way in, and the verify below checks that no other allow exists.
+
+The addresses of the cluster node, firstmate and the captain's computers come from 1Password and the environment, not from this repository.
+
+### Run order
+
+```bash
+OP_VAULT='<vault>' nx run unifi:runner-probe     # read-only: the firewall's own field names and what is missing
+OP_VAULT='<vault>' RUNNER_CAPTAIN_IPS='<ip>,<ip>' nx run unifi:runner-plan
+OP_VAULT='<vault>' RUNNER_CAPTAIN_IPS='<ip>,<ip>' UNIFI_RUNNER=apply nx run unifi:runner-apply
+OP_VAULT='<vault>' RUNNER_CAPTAIN_IPS='<ip>,<ip>' RUNNER_MAC_SSH='<user>@<mac address on the runner network>' nx run unifi:runner-verify
+```
+
+The probe and the rollback need no `RUNNER_CAPTAIN_IPS`. `RUNNER_MAC_SSH` must name the Mac by the address it has on the runner network, not by a name, so verify tests from the right machine.
+
+The Mac's port is held like the storage ports. Fill `src/runner/ports.json` after the probe, plug the Mac in, then add `RUNNER_MAC_CABLED=confirmed` to the apply. The network, zone, profile and policies need no cable and go in first.
+
+Pass `UNIFI_PORT` and `UNIFI_TLS_FINGERPRINT` as for storage.
+
+### The names are checked before any write
+
+The firewall's field names are not documented for this session API. `runner-probe` prints the zone, policy, network and port profile fields the controller uses and the `matching_target` values it has seen. `runner-plan` and `runner-apply` then refuse to go on unless the objects the controller already holds carry the keys the preflight lists (the policy keys, the network keys, the zone keys and the port profile keys, as the plan lists them; it is not every key apply writes). Two keys only exist once the object does: `source.ips` (the SSH allows) and `destination.web_domains` (the domain list). They are not seen up front and not required up front; they are confirmed afterwards by reading each rule back. Only the HTTPS rule is written disabled and enabled after its read-back. The SSH allows are written enabled and read back, source match included, before the Mac's port is touched. The probe prints what it did not see and this note. They also refuse a controller version other than `11.x`, a port that is an uplink, a zone or port profile that is not exclusively ours, policies whose order would put a block behind the HTTPS allow, a policy under our name prefix that is not exactly ours (the same check runs before apply writes, so such a policy is never updated in place), a network that is not ours on VLAN 40 or the same subnet, and a network named `Runners` that is not the one this makes. Names that are not ours are never changed.
+
+### Matching by name, and the question if it fails
+
+Repairs are made offline. When anything has to be created or changed (a network, a profile or a policy) and the Mac is on the runner port, apply refuses before it writes anything and says so. Stop the Mac, take it off the port with `UNIFI_RUNNER=remove` (with `RUNNER_MAC_STOPPED=confirmed`), then apply again; the runner is unavailable meanwhile, and that is the cost of never changing a live rule. A port counts as holding the profile by its override or by the assignment the switch itself reports. A setup that is already complete is left alone with the Mac attached. The HTTPS allow is only safe if the controller keeps its domain list. Apply writes it disabled, last, and reads every policy back. Only when all the blocks read back as written and the disabled allow kept its domains does it enable the allow, and it reads that back too. The policy order and the absence of other allows are read from one list before the policy batch and again from the stored list before the HTTPS allow is enabled, and the port's link and assignment are read again right before the port write. If the controller rejected the allow, or stored it with something other than its domain list changed, apply stops there and writes nothing after it so the order stays the planned one. It does not propose general HTTPS for a generic rejection. It asks the captain whether general HTTPS is acceptable only when the controller's own error names the matching target or the domain list as unsupported, or when the rule comes back without its domain list (that rule is then deleted). An allow is only called disabled when the controller says `enabled: false`; a rule with no `enabled` field, or a failed read, is an unknown outcome and the run says it could not be confirmed. The Mac is never on the port while the run is writing, so a stop leaves the Mac off the network. There is no fallback to general HTTPS in this code.
+
+The Mac's port is changed only after a fresh read of the controller shows the isolation holds: nothing but our policies allows traffic into or out of the zone, the blocks are in place and the network and zone are as planned. A failed isolation fails the apply, with or without the cable. The port is then decided on one more read taken just before the write, which supplies the switch's adoption, link, uplink flag and current assignment, and the override list that is written back. A retry after a failed write, or after a write that took effect but whose answer was lost, converges to the same state.
+
+### Verify
+
+`runner-verify` fails unless all of this passes:
+
+- the Network application is a known version (`11.x`);
+- the controller has what the plan describes, each of our policies is listed once, they are in the planned order (their `index` rises), every other zone's new connections into `Runners` are blocked, and no other policy allows traffic into or out of the `Runners` zone;
+- the port is listed in `src/runner/ports.json` and is not an uplink, the zone holds only the runner network and DHCP is on;
+- the Mac, asked over SSH as `RUNNER_MAC_SSH` (allowed from the captain's computers by rule 1), has its default route out of an address on the runner network and through the runner gateway, `RUNNER_MAC_SSH` is that address, its DHCP lease came from the runner gateway, and the gateway answers a DNS query for `github.com` when asked directly. Every probe below then needs the Mac's route to its target to leave through that same interface, and is bound to that address (`curl --interface`, `nc -s`, IPv4, no proxy); if the path cannot be established, that is a FAIL;
+- from the Mac, `curl` gets a 2xx or 3xx answer over HTTPS from `github.com` and `pypi.org`;
+- from the Mac, a private address stays silent. It tries the router, the NAS, the Kubernetes API, the Proxmox API, Home Assistant (port 8123), the runner gateway's own address, a public DNS resolver (`8.8.8.8:53`) and any `RUNNER_PROBE_EXTRA=host:port,...`. A connection that opens, **or is refused**, or that gets "no route to host" is a FAIL, because the address answered. Output holding both a timeout and an answer is an answer. Only a clean timeout passes;
+- from the Mac, `example.com:443`, a public name that is not on the list, stays silent.
+
+If the Mac cannot be reached over SSH, or `RUNNER_MAC_SSH` is not set, the run fails: nothing was tested from the runner network. `RUNNER_VERIFY=controller` checks the controller alone, for before the Mac is on the network, and still ends in a FAIL line so it cannot be mistaken for a pass.
+
+### Rollback
+
+```bash
+OP_VAULT='<vault>' RUNNER_MAC_STOPPED=confirmed UNIFI_RUNNER=remove nx run unifi:runner-apply
+```
+
+Stop the runner on the Mac and unplug it or turn it off first. While a port still holds the profile, the rollback refuses without `RUNNER_MAC_STOPPED=confirmed` and writes nothing. It then re-reads each switch and releases only the port listed in `src/runner/ports.json` that holds the profile, keeping the port's name and other settings. It puts the port back on `All`, or, on a controller with no profile named `All`, clears only the runner profile from it. If a port holds the profile and `ports.json` is empty, it refuses. Any other port that holds the profile keeps it, and with it the firewall. It deletes the `Runner network - ...` policies, the profile, the network and then the zone only when no port still has the profile, no other profile uses the network and no client is on `192.168.40.0/24`; otherwise the firewall stays. It deletes only policies it recognises as its own, refuses to go on when one of our names is listed twice, and keeps a zone that does not hold exactly the runner network. Before it releases a port or deletes anything, it checks every policy under our name prefix: one that is not exactly ours (our name, our action and our zone at both ends), or a name listed twice, stops the rollback with nothing changed. It also needs the switch to show no link on the Mac's port, as well as `RUNNER_MAC_STOPPED=confirmed`. A policy of someone else, not a controller default, that refers to the runner zone keeps the zone, the network, the profile and our policies, with a KEPT line. A network named `Runners` that is not on VLAN 40 with `192.168.40.1/24` is kept, and so is anything else that is not ours.
+
+### What is not proven
+
+Not proven against a live UDM: the field names of a gateway network with DHCP, of a firewall zone and of a policy (`matching_target`, `web_domains`, `port_matching_type`, `create_allow_respond`), that moving the network into the `Runners` zone is a zone update, that the router answers DHCP and DNS for a zone with no policy for them beyond rule 2, and the exact text `nc` prints on the Mac. The tests use an in-memory controller. The installed network has not been exercised either. Run the probe, then the plan, read both, and run `runner-verify` after the apply. A rejected field stops with the controller's message.
+
+### After the apply: what is observed, and by whom
+
+`runner-verify` observes the DHCP lease, gateway DNS, the allowed HTTPS to `github.com` and `pypi.org`, the blocks, and that a UDP DNS query to a public resolver (`dig +notcp +ignore -b <mac address> @8.8.8.8`, UDP only) times out with no answer at all, not even a truncated one followed by a timeout, from the Mac. A timeout is read from dig's own line, either `communications error to ...: timed out` or the `connection timed out; no servers could be reached` that the dig shipped with macOS prints; a bare `no servers could be reached` is not taken as silence. It also joins the address it probed from to the controller's client list: that client has to be on the configured switch and port. It does not observe the rest. Those are separate checks, once, with the Mac on the network:
+
+| Observation                                                    | How                                                                                                                                                                                                                                                                | Who                                                                                      |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| SSH in from each allowed source                                | `ssh <user>@<mac address>` from the cluster node, from firstmate and from each of the captain's computers                                                                                                                                                          | Crew, with the captain's consent, for the sources it can reach; the captain for the rest |
+| SSH from an unlisted source gets no answer                     | From any other computer on the home network, `nc -vz -w 3 <mac address> 22` must time out. A refusal or an authentication failure means the packet arrived, so it fails                                                                                            | The captain                                                                              |
+| A package artifact downloads                                   | On the Mac, `python3 -m pip download pip --no-deps --no-cache-dir -d "$(mktemp -d)"`, which must fetch from the network and not a cache                                                                                                                            | Crew, over SSH                                                                           |
+| macOS update discovery and retrieval, with no update installed | On the Mac, `softwareupdate --list`, then `softwareupdate --download <label>` for one listed update, and stop. Apple also lists TCP 80 for some update endpoints, and the allow is 443 by name only, so a failure here is the answer, not a reason to open port 80 | Crew, over SSH                                                                           |
+| The UDM answers DHCP and DNS for the zone                      | The first two checks of `runner-verify`                                                                                                                                                                                                                            | Captain runs it                                                                          |
+
+Only the UniFi commands and the physical cabling are the captain's. The crew can prepare the checkout and the `ports.json` entry once the captain has named the port with the probe. Until the update row has passed, the claim that the two Apple names keep updates working is unproven.
 
 ## Where this fits
 

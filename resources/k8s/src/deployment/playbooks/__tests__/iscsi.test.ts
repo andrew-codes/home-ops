@@ -17,10 +17,12 @@ const readYaml = <T>(file: string): T =>
 const vars = readYaml<{
   iscsi_initiator_name: string
   iscsi_replacement_timeout: number
+  iscsi_command_timeout: number
 }>(path.join(deployment, "vars", "iscsi.yml"))
 const iqn = vars.iscsi_initiator_name
 const timeout = vars.iscsi_replacement_timeout
 const timeoutKey = "node.session.timeo.replacement_timeout"
+const commandTimeout = vars.iscsi_command_timeout
 
 afterAll(() => {
   tmpDirs.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true }))
@@ -30,6 +32,33 @@ const scratch = (): string => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "k8s-iscsi-"))
   tmpDirs.push(dir)
   return dir
+}
+
+// One iSCSI disk as sysfs shows it: session<n>/device/target<h>:0:0/<h>:0:0:0/timeout.
+const writeDisk = (sysfs: string, n: number, value: string): string => {
+  const dir = path.join(
+    sysfs,
+    `session${n}`,
+    "device",
+    `target${n}:0:0`,
+    `${n}:0:0:0`,
+  )
+  fs.mkdirSync(dir, { recursive: true })
+  const file = path.join(dir, "timeout")
+  fs.writeFileSync(file, `${value}\n`)
+  return file
+}
+
+// The rule as the node gets it, so the verify tests read the real text.
+const udevRule = (): string => {
+  const tasks = readYaml<Task[]>(
+    path.join(deployment, "tasks", "iscsi-initiator.yml"),
+  )
+  const task = tasks.find(
+    (t) => t.name === "Set the command timeout of new iSCSI disks",
+  )
+  const { content } = task!["ansible.builtin.copy"] as { content: string }
+  return content.replace("{{ iscsi_command_timeout }}", String(commandTimeout))
 }
 
 const findValues = (node: unknown, key: string): unknown[] => {
@@ -263,6 +292,96 @@ describe("iscsi-initiator.yml", () => {
     })
   })
 
+  describe("the command timeout", () => {
+    // Runs the real tasks against a scratch rule file and sysfs tree, with
+    // udevadm swapped for a logging stand-in.
+    const applyCommandTimeout = (dir: string) => {
+      const bin = path.join(dir, "bin")
+      fs.mkdirSync(bin, { recursive: true })
+      const log = path.join(dir, "udevadm.log")
+      fs.writeFileSync(
+        path.join(bin, "udevadm"),
+        `#!/bin/sh\necho "udevadm $@" >> "${log}"\n`,
+        { mode: 0o755 },
+      )
+      const {
+        owner: _owner,
+        group: _group,
+        ...copy
+      } = find("Set the command timeout of new iSCSI disks")[
+        "ansible.builtin.copy"
+      ] as Record<string, string>
+      const play = [
+        {
+          hosts: "localhost",
+          connection: "local",
+          gather_facts: false,
+          vars_files: [path.join(deployment, "vars", "iscsi.yml")],
+          vars: {
+            iscsi_udev_rule_file: path.join(dir, "iscsi.rules"),
+            iscsi_session_sysfs: path.join(dir, "sysfs"),
+          },
+          tasks: [
+            {
+              ...find("Set the command timeout of new iSCSI disks"),
+              // The host running the test may not be root.
+              "ansible.builtin.copy": copy,
+            },
+            find("Reload the udev rules after the command timeout changed"),
+            find("Apply the command timeout to the attached iSCSI disks"),
+          ],
+        },
+      ]
+      const file = path.join(dir, "play.yml")
+      fs.writeFileSync(file, JSON.stringify(play))
+      const result = spawnSync("ansible-playbook", ["-i", "localhost,", file], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          ANSIBLE_NOCOLOR: "1",
+          ANSIBLE_LOCALHOST_WARNING: "false",
+          ANSIBLE_LOCAL_TEMP: path.join(dir, "ansible"),
+        },
+      })
+      return {
+        status: result.status,
+        calls: fs.existsSync(log)
+          ? fs.readFileSync(log, "utf8").trim().split("\n")
+          : [],
+      }
+    }
+
+    it("lets a held command outlive the replacement timeout", () => {
+      // The kernel gives a command six times its timeout: the first try and
+      // five retries. The minute covers noticing the drop and logging in again.
+      expect(6 * commandTimeout).toBeGreaterThanOrEqual(timeout + 60)
+    })
+
+    it("sets every attached disk and reloads udev only when the rule changed", () => {
+      const dir = scratch()
+      const disks = [1, 2].map((n) =>
+        writeDisk(path.join(dir, "sysfs"), n, "30"),
+      )
+      expect(applyCommandTimeout(dir)).toEqual({
+        status: 0,
+        calls: ["udevadm control --reload"],
+      })
+      for (const disk of disks) {
+        expect(fs.readFileSync(disk, "utf8")).toBe(`${commandTimeout}\n`)
+      }
+      // The same one call after a second run: no reload without a change.
+      expect(applyCommandTimeout(dir)).toEqual({
+        status: 0,
+        calls: ["udevadm control --reload"],
+      })
+    })
+
+    it("does nothing more when no disk is attached", () => {
+      expect(applyCommandTimeout(scratch()).status).toBe(0)
+    })
+  })
+
   it.each(["iscsi.yml", "prepare.yml"])("is imported by %s", (playbook) => {
     const plays = readYaml<{ tasks: Task[] }[]>(path.join(playbooks, playbook))
     const imports = plays
@@ -310,6 +429,8 @@ describe("verify-iscsi.yml", () => {
     apiPort?: () => number
     conf?: string | null
     sessions?: string[]
+    rule?: string | null
+    disks?: string[]
     vars?: Record<string, string>
   }
 
@@ -361,6 +482,11 @@ describe("verify-iscsi.yml", () => {
         `${value}\n`,
       )
     })
+    ;(options.disks ?? []).forEach((value, i) => writeDisk(sysfs, i + 1, value))
+    const ruleFile = path.join(dir, "iscsi.rules")
+    if (options.rule !== null) {
+      fs.writeFileSync(ruleFile, options.rule ?? udevRule())
+    }
     const extra: Record<string, string> = {
       truenasIp: "127.0.0.1",
       ansible_connection: "local",
@@ -368,6 +494,7 @@ describe("verify-iscsi.yml", () => {
       iscsi_initiator_file: nameFile,
       iscsi_conf_file: confFile,
       iscsi_session_sysfs: sysfs,
+      iscsi_udev_rule_file: ruleFile,
       proc_modules_file: modules,
       truenas_iscsi_port: String(port),
       truenas_api_port: String(options.apiPort ? options.apiPort() : port),
@@ -405,9 +532,12 @@ describe("verify-iscsi.yml", () => {
   }
 
   it("reports PASS for every item and exits 0 when the node is ready", () => {
-    const run = verify({ sessions: [String(timeout), String(timeout)] })
+    const run = verify({
+      sessions: [String(timeout), String(timeout)],
+      disks: [String(commandTimeout), String(commandTimeout)],
+    })
     expect(run.status).toBe(0)
-    expect(run.output.match(/PASS - /g)).toHaveLength(9)
+    expect(run.output.match(/PASS - /g)).toHaveLength(11)
     expect(run.output).not.toContain("FAIL - ")
     expect(run.nameFileUnchanged).toBe(true)
   })
@@ -464,6 +594,21 @@ describe("verify-iscsi.yml", () => {
       { sessions: [String(timeout), "120"] },
       "FAIL - live sessions use a replacement timeout",
     ],
+    [
+      "the udev rule is missing",
+      { rule: null },
+      `command timeout of ${commandTimeout} (found: none)`,
+    ],
+    [
+      "the udev rule holds another command timeout",
+      { rule: 'ACTION=="add|change", ATTR{timeout}="30"\n' },
+      `command timeout of ${commandTimeout} (found: 30)`,
+    ],
+    [
+      "an attached disk still has the stock command timeout",
+      { disks: [String(commandTimeout), "30"] },
+      `attached iSCSI disks use a command timeout of ${commandTimeout}`,
+    ],
   ] as [string, Options, string][])(
     "fails with one FAIL line when %s",
     (_name, options, expected) => {
@@ -471,7 +616,7 @@ describe("verify-iscsi.yml", () => {
       expect(run.status).not.toBe(0)
       expect(run.output).toContain(expected)
       expect(run.output.match(/FAIL - /g)).toHaveLength(1)
-      expect(run.output.match(/PASS - /g)).toHaveLength(8)
+      expect(run.output.match(/PASS - /g)).toHaveLength(10)
     },
   )
 

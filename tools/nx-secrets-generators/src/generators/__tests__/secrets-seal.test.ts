@@ -3,8 +3,20 @@ import { spawnSync } from "node:child_process"
 import { Tree } from "@nx/devkit"
 import { createTreeWithEmptyWorkspace } from "@nx/devkit/testing"
 import { uniq } from "lodash"
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
 import { SecretsGeneratorSchema } from "../schema"
 import { secretsSealGenerator } from "../secrets-seal"
+
+// Fields a test blanks in the fake vault.
+const mockBlank = new Set<string>()
 
 jest.mock("@ha/configuration-1password", () => {
   const names = [
@@ -29,9 +41,11 @@ jest.mock("@ha/configuration-1password", () => {
     sealedOnePasswordConfiguration: {
       getNames: () => names,
       get: async (name: string) =>
-        name === "velero/s3-url"
-          ? "https://s3.us-west-000.backblazeb2.com"
-          : `dummy-value-of-${name.replace("/", "-")}`,
+        mockBlank.has(name)
+          ? ""
+          : name === "velero/s3-url"
+            ? "https://s3.us-west-000.backblazeb2.com"
+            : `dummy-value-of-${name.replace("/", "-")}`,
       set: jest.fn(),
     },
   }
@@ -101,12 +115,87 @@ ${uniq(
   })
 })
 
-// Runs the real kubectl and kubeseal with the repo's public sealing keys and
-// dummy values. The @ha/kubectl wrapper points KUBECONFIG at a file that does
-// not exist, so there is no kubeconfig context, as on a fresh machine. Skipped
-// where the two binaries are not installed.
-const describeWithBinaries =
-  hasBinary("kubectl") && hasBinary("kubeseal") ? describe : describe.skip
+// Intent: the signing key and owner password must never be readable in a
+// process's arguments or in an error while they are sealed. Stand-ins for
+// kubeseal and kubectl record what they were given and then fail, which is the
+// path that prints an error. They echo their input back to stderr, as a program
+// reporting a bad input can.
+describe("secrets-seal generator handing values to other programs", () => {
+  let bin: string
+  let oldPath: string | undefined
+  let consoleError: jest.SpyInstance
+
+  beforeEach(() => {
+    bin = mkdtempSync(path.join(tmpdir(), "seal-"))
+    for (const name of ["kubeseal", "kubectl"]) {
+      writeFileSync(
+        path.join(bin, name),
+        `#!/bin/sh\necho "$@" >>"${bin}/args"\ntee -a "${bin}/stdin" >&2\nexit 1\n`,
+      )
+      chmodSync(path.join(bin, name), 0o755)
+    }
+    oldPath = process.env.PATH
+    process.env.PATH = `${bin}:${oldPath}`
+    consoleError = jest
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined)
+  })
+
+  afterEach(() => {
+    process.env.PATH = oldPath
+    consoleError.mockRestore()
+    rmSync(bin, { recursive: true, force: true })
+  })
+
+  test("sends values on standard input only, and keeps them out of errors.", async () => {
+    const env = "production"
+    const tree = createTreeWithEmptyWorkspace()
+    writeIssuersKustomization(tree, env)
+    tree.write(
+      `infrastructure/${env}/tailscale-operator/kustomization.yaml`,
+      "resources:\n  - ../../base/tailscale-operator\n",
+    )
+    await secretsSealGenerator(tree, { env })
+
+    const value = "dummy-value-of-dummy-app-token"
+    const encoded = Buffer.from(value).toString("base64")
+    const args = readFileSync(path.join(bin, "args"), "utf8")
+    const errors = consoleError.mock.calls.flat().map(String).join("\n")
+    expect(errors).toContain("kubeseal could not seal dummy-app: exit status 1")
+    for (const secret of [value, encoded]) {
+      expect(args).not.toContain(secret)
+      expect(errors).not.toContain(secret)
+    }
+    expect(readFileSync(path.join(bin, "stdin"), "utf8")).toContain(encoded)
+  })
+})
+
+// Intent: a regcred missing its server, username or password is refused, as
+// `kubectl create secret docker-registry` refused it, and nothing is written.
+describe("secrets-seal generator with a registry credential field missing", () => {
+  afterEach(() => mockBlank.clear())
+
+  test.each(["server", "username", "password"])(
+    "writes no regcred when the %s is blank.",
+    async (field) => {
+      mockBlank.add(`regcred/${field}`)
+      const env = "production"
+      const tree = createTreeWithEmptyWorkspace()
+      writeIssuersKustomization(tree, env)
+
+      await expect(secretsSealGenerator(tree, { env })).rejects.toThrow(
+        `regcred/${field} is blank`,
+      )
+      expect(
+        tree.exists(`infrastructure/${env}/secrets/regcred-sealed.yaml`),
+      ).toBe(false)
+    },
+  )
+})
+
+// Runs the real kubeseal with the repo's public sealing keys and dummy values,
+// with no kubeconfig, as on a fresh machine. Skipped where it is not installed.
+const describeWithBinaries = hasBinary("kubeseal") ? describe : describe.skip
 
 describeWithBinaries("secrets-seal generator without a kubeconfig", () => {
   let consoleError: jest.SpyInstance

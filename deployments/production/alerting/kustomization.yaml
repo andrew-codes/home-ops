@@ -11,3 +11,5 @@ resources:
   - pve-vmrules.yaml
   - exitnode-vmrules.yaml
   - infinitary-update-vmrules.yaml
+  - door-lock-vmrules.yaml
+  - license-service-vmrules.yaml

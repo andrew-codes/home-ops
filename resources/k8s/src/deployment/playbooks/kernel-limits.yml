@@ -1,0 +1,20 @@
+---
+# Raises the kernel limits of the running k8s-main. Idempotent, and it restarts
+# nothing. Run it with `nx run resource-k8s:kernel-limits`, then check the result
+# with `nx run resource-k8s:kernel-limits/verify`. A fresh deploy gets the same
+# tasks from prepare.yml.
+- name: Apply the kernel limits
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: root
+
+  vars_files:
+    - "{{ playbook_dir }}/../vars/kernel-limits.yml"
+
+  tasks:
+    - name: Apply the kernel limits
+      ansible.builtin.import_tasks: ../tasks/kernel-limits.yml

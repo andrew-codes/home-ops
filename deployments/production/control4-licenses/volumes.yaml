@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: control4-licenses-data
+  labels:
+    # Selected by the Velero offsite Schedule, see infrastructure/base/velero.
+    backup.smith-simms.family/offsite: "true"
+spec:
+  accessModes:
+    - ReadWriteOnce
+  # Block storage: the service keeps SQLite here, which must not sit on NFS.
+  storageClassName: truenas-iscsi
+  resources:
+    requests:
+      storage: 5Gi

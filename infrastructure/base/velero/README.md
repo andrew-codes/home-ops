@@ -20,6 +20,7 @@ In scope, because the data cannot be recreated:
 | `couch-colors-votes`               | couch-colors collector |
 | `ps5-config`                       | PS5 MQTT bridge        |
 | `home-assistant-app-daemon-config` | AppDaemon              |
+| `control4-licenses-data`           | Control4 licenses      |
 
 The Home Assistant database is not in the Velero scope. A block-level snapshot of a running PostgreSQL volume is only crash-consistent, so the database goes through a logical `pg_dump` instead.
 

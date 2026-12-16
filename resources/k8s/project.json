@@ -59,6 +59,20 @@
         "module": "scripts/iscsi-verify.ts"
       }
     },
+    "kernel-limits": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "cwd": "{projectRoot}",
+        "module": "scripts/kernel-limits.ts"
+      }
+    },
+    "kernel-limits/verify": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "cwd": "{projectRoot}",
+        "module": "scripts/kernel-limits-verify.ts"
+      }
+    },
     "vm-plan": {
       "executor": "@ha/nx-executors:invoke",
       "options": {
@@ -96,6 +110,8 @@
           "ansible-playbook --syntax-check src/deployment/deploy.yml",
           "ansible-playbook --syntax-check src/deployment/playbooks/iscsi.yml",
           "ansible-playbook --syntax-check src/deployment/playbooks/verify-iscsi.yml",
+          "ansible-playbook --syntax-check src/deployment/playbooks/kernel-limits.yml",
+          "ansible-playbook --syntax-check src/deployment/playbooks/verify-kernel-limits.yml",
           "ansible-playbook --syntax-check src/deployment/playbooks/storage-network.yml",
           "ansible-playbook --syntax-check src/deployment/playbooks/verify-storage-network.yml",
           "ansible-playbook --syntax-check src/deployment/playbooks/backup-state.yml",
@@ -108,6 +124,12 @@
     },
     "test": {
       "executor": "nx:run-commands",
+      "inputs": [
+        "default",
+        "{workspaceRoot}/infrastructure/**/*",
+        "{workspaceRoot}/deployments/**/*",
+        "{workspaceRoot}/clusters/**/*"
+      ],
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
         "command": "jest",

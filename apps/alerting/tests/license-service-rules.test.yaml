@@ -1,0 +1,58 @@
+---
+# vmalert-tool unit tests for deployments/production/alerting/license-service-vmrules.yaml.
+# scripts/test-rules.sh extracts the rule groups into license-service-rules.yaml next to
+# this file's copy and runs `vmalert-tool unittest`. Intent: "An alert fires when the
+# public address has not answered for an hour". The series carry the labels the vmagent
+# job control4-licenses-public writes; 1 is an answer and 0 is none.
+rule_files:
+  - license-service-rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - name: an address that answers stays quiet
+    interval: 1m
+    input_series:
+      - series: 'probe_success{cluster="home-ops",instance="https://drivers.andrew.codes/v1/keys",job="control4-licenses-public"}'
+        values: "1x180"
+    alert_rule_test:
+      - eval_time: 180m
+        alertname: LicenseServiceUnreachable
+        exp_alerts: []
+
+  # Down from minute 5, back at minute 90.
+  - name: an hour without an answer alerts, and an answer clears it
+    interval: 1m
+    input_series:
+      - series: 'probe_success{cluster="home-ops",instance="https://drivers.andrew.codes/v1/keys",job="control4-licenses-public"}'
+        values: "1x4 0x84 1x10"
+    alert_rule_test:
+      - eval_time: 64m
+        alertname: LicenseServiceUnreachable
+        exp_alerts: []
+      - eval_time: 65m
+        alertname: LicenseServiceUnreachable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              incident: "true"
+              cluster: home-ops
+              instance: https://drivers.andrew.codes/v1/keys
+              job: control4-licenses-public
+            exp_annotations:
+              summary: "The driver license service is not answering"
+              description: "https://drivers.andrew.codes/v1/keys has not answered for an hour. Licensed drivers keep working for up to 30 days, but installs, updates and approvals fail. Check the control4-licenses and cloudflared pods."
+      - eval_time: 90m
+        alertname: LicenseServiceUnreachable
+        exp_alerts: []
+
+  # One answer at minute 40 starts the hour again.
+  - name: an outage broken by one answer within the hour stays quiet
+    interval: 1m
+    input_series:
+      - series: 'probe_success{cluster="home-ops",instance="https://drivers.andrew.codes/v1/keys",job="control4-licenses-public"}'
+        values: "0x39 1 0x55"
+    alert_rule_test:
+      - eval_time: 95m
+        alertname: LicenseServiceUnreachable
+        exp_alerts: []

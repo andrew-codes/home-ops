@@ -1,0 +1,37 @@
+---
+# Microsoft's apt repository for Ubuntu 24.04, as the source of PowerShell and nothing else. It
+# also publishes kubectl, container tools and others that the guest gets elsewhere, so the
+# preferences file refuses every package but powershell, and is in place before the source is.
+# It names the repository by its Origin, not by packages.microsoft.com, which serves other
+# repositories too (VS Code's, Edge's) that a person may add.
+- name: Fetch the Microsoft signing key
+  ansible.builtin.get_url:
+    url: "{{ microsoft_key_url }}"
+    dest: "{{ microsoft_keyring_path }}"
+    checksum: "sha256:{{ microsoft_key_sha256 }}"
+    owner: "{{ system_file_owner }}"
+    group: "{{ system_file_group }}"
+    mode: "0644"
+
+- name: Take only PowerShell from the Microsoft apt repository
+  ansible.builtin.copy:
+    content: |
+      Package: *
+      Pin: release o={{ microsoft_repo_origin }}
+      Pin-Priority: -1
+
+      Package: powershell
+      Pin: release o={{ microsoft_repo_origin }}
+      Pin-Priority: 500
+    dest: "{{ microsoft_apt_preferences_file }}"
+    owner: "{{ system_file_owner }}"
+    group: "{{ system_file_group }}"
+    mode: "0644"
+
+- name: Add the Microsoft apt repository
+  ansible.builtin.copy:
+    content: "deb [arch=amd64 signed-by={{ microsoft_keyring_path }}] {{ microsoft_repo_url }} noble main\n"
+    dest: "{{ microsoft_apt_source_file }}"
+    owner: "{{ system_file_owner }}"
+    group: "{{ system_file_group }}"
+    mode: "0644"

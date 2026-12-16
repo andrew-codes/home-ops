@@ -11,5 +11,18 @@ iscsi_initiator_name: "iqn.2026-12.family.smith-simms:k8s-main"
 # is 120, which a TrueNAS reboot outlasts. One hour covers an update reboot and
 # a long outage, and the pods stay hung instead, like an NFS hard mount. Written
 # as node.session.timeo.replacement_timeout in /etc/iscsi/iscsid.conf, which
-# new node records inherit. See the CSI README, "A TrueNAS reboot is not a pause".
+# new node records inherit. It holds only together with iscsi_command_timeout.
+# See the CSI README, "A TrueNAS reboot is not a pause".
 iscsi_replacement_timeout: 3600
+
+# The SCSI command timeout (seconds) of the iSCSI disks. The kernel default is 30.
+# A write that was in flight when the session dropped is sent again on reconnect,
+# and TrueNAS answers the first command of every new session with "power on or
+# reset". The kernel retries that answer only while the command is younger than
+# six times this timeout (five retries and the first try), and fails it after. So
+# 30 loses writes after a 180 second outage, whatever the replacement timeout is.
+# Six times this value must stay above iscsi_replacement_timeout plus the seconds
+# it takes to notice the drop and log in again; a unit test checks it. The other
+# way, the disk's max_retries of -1, has no age limit but also retries a NAS that
+# keeps answering with errors for ever.
+iscsi_command_timeout: 630

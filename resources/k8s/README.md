@@ -43,17 +43,35 @@ initiator on the node. `src/deployment/tasks/iscsi-initiator.yml` installs `open
 It restarts `iscsid` only when the name file changed. `prepare.yml` (fresh deploy) and `playbooks/iscsi.yml` share it.
 It also sets `node.session.timeo.replacement_timeout` in `/etc/iscsi/iscsid.conf` to `iscsi_replacement_timeout` (3600
 seconds, see `vars/iscsi.yml`), so a TrueNAS outage hangs a pod's I/O and does not turn its filesystem read-only. New node
-records copy that default. The same task updates existing node records and writes `recovery_tmo` of live sessions, which
-takes effect at once and logs nothing out. The reasoning and the trade-off are in the
+records copy that default. The same task updates existing node records and writes `recovery_tmo` of live sessions.
+
+That hour only holds together with the SCSI command timeout of the iSCSI disks, `iscsi_command_timeout` (630 seconds; the
+kernel default of 30 loses writes after a 3 minute outage). The task writes a udev rule for new disks
+(`/etc/udev/rules.d/99-iscsi-command-timeout.rules`) and the sysfs `timeout` of attached ones. All of it takes effect at
+once, logs nothing out and leaves the VM's own disks alone. The reasoning and the trade-off are in the
 [CSI README](../../infrastructure/base/truenas-csi/README.md#a-truenas-reboot-is-not-a-pause).
 
 - `nx run resource-k8s:iscsi` applies it to the running node. Idempotent; it does not reboot the VM.
 - `nx run resource-k8s:iscsi/verify` changes nothing and prints PASS or FAIL for: `iscsiadm` and `iscsid` installed,
   `iscsid` running, `iscsi_tcp` loaded, the initiator name, the replacement timeout in `iscsid.conf` and on every live
-  session, and TCP 3260 and 443 from the node to `truenas/ip`. It exits non-zero when any item fails. After the portal cutover run it with `TRUENAS_ISCSI_PATH=storage` (needs `STORAGE_LINKS_CABLED=confirmed`): it then checks TCP 3260 on `192.168.20.1` and that every live session connects there.
+  session, the command timeout in the udev rule and on every attached iSCSI disk, and TCP 3260 and 443 from the node to `truenas/ip`. It exits non-zero when any item fails. After the portal cutover run it with `TRUENAS_ISCSI_PATH=storage` (needs `STORAGE_LINKS_CABLED=confirmed`): it then checks TCP 3260 on `192.168.20.1` and that every live session connects there.
 - The IQN is `iscsi_initiator_name` in `src/deployment/vars/iscsi.yml`. The StorageClass allows only that name
   (`iscsi.initiators` in `infrastructure/base/truenas-csi/helm-release.yaml`), so the two must stay equal; a unit test
   checks it. A rebuilt VM gets the same name back.
+
+## Kernel limits
+
+The node allows each user 8192 inotify instances (`fs.inotify.max_user_instances`, see `vars/kernel-limits.yml`), where the
+kernel default is 128. The container runtime takes one as root for every container, so the default runs out as pods are
+added, and an app then fails to restart with `EMFILE: too many open files, watch`. `src/deployment/tasks/kernel-limits.yml`
+writes `/etc/sysctl.d/90-inotify.conf`, which holds that one setting, and applies it at once, with no restart. It stops
+before any change if the file also holds another setting. `prepare.yml` (fresh deploy and worker
+nodes) and `playbooks/kernel-limits.yml` share it.
+
+- `nx run resource-k8s:kernel-limits` applies it to the running node. Idempotent.
+- `nx run resource-k8s:kernel-limits/verify` changes nothing and prints PASS or FAIL for the live value and the file. It
+  also prints an estimate of the instances root holds: it counts open descriptors, so a shared one counts twice. It exits
+  non-zero when either check fails.
 
 ## Storage network
 

@@ -68,6 +68,12 @@ class DeployTaskTests(unittest.TestCase):
             "Enable the nightly Infinitary update's timer",
             "Say that devtools is skipped",
             "Clone devtools",
+            "Check that the tools devtools installs are on the PATH",
+            "Set a default Yarn",
+            "Fetch the Microsoft signing key",
+            "Take only PowerShell from the Microsoft apt repository",
+            "Add the Microsoft apt repository",
+            "Install PowerShell",
         ]
         positions = [names.index(next(n for n in names if n.endswith(w))) for w in wanted]
         self.assertEqual(positions, sorted(positions))
@@ -78,7 +84,7 @@ class DeployTaskTests(unittest.TestCase):
         base = (tasks / "base.yml").read_text()
         for package in ("dbus-bin", "dbus-user-session", "dbus-x11", "libpam-gnome-keyring", "policykit-1-gnome"):
             self.assertRegex(desktop, rf"(?m)^\s+- {package}$", package)
-        for package in ("gnome-keyring", "seahorse"):
+        for package in ("gnome-keyring", "seahorse", "iputils-arping"):
             self.assertRegex(base, rf"(?m)^\s+- {package}$", package)
 
     def test_the_keyring_helper_and_what_it_needs_are_installed_and_gcx_is_checked(self):
@@ -215,8 +221,7 @@ class TaskFileTests(unittest.TestCase):
     def variables(self):
         return {}
 
-    def run_tasks(self):
-        """The stand-in commands the tasks ran, oldest first."""
+    def run_play(self):
         extra = self.root / "vars.json"
         extra.write_text(
             json.dumps(
@@ -231,11 +236,17 @@ class TaskFileTests(unittest.TestCase):
                 }
             )
         )
-        result = subprocess.run(
+        return subprocess.run(
             [ANSIBLE, "--inventory", "localhost,", "--extra-vars", f"@{extra}", str(self.root / "play.yml")],
             env=self.env,
             capture_output=True,
-            text=True, stdin=subprocess.DEVNULL)
+            text=True,
+            stdin=subprocess.DEVNULL,
+        )
+
+    def run_tasks(self):
+        """The stand-in commands the tasks ran, oldest first."""
+        result = self.run_play()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.output = result.stdout
         return self.log.read_text().splitlines()
@@ -386,6 +397,66 @@ class InfinitaryUpdateTaskTests(TaskFileTests):
         self.log.write_text("")
         self.assertEqual(self.changes(self.run_tasks()), [])
         self.assertRegex(self.output, r"changed=0\b")
+
+
+# Answers as Volta 2.0.2 does: `list` prints nothing and exits 0 while there is no default.
+VOLTA = """#!/bin/sh
+echo "volta $*" >> "$STUB_LOG"
+case "$*" in
+  "list --default --format plain yarn") cat "$STUB_LOG.default" 2>/dev/null || true ;;
+  "install yarn@4") echo "package-manager yarn@4.19.0 (default)" > "$STUB_LOG.default" ;;
+  *) exit 2 ;;
+esac
+"""
+
+
+@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+class YarnTaskTests(TaskFileTests):
+    """After a deploy plain `yarn` has to start on the VM, where Volta sets no default by itself."""
+
+    tasks = "yarn.yml"
+    stand_ins = {"volta": VOLTA}
+
+    def variables(self):
+        return {"devtools_path": self.env["PATH"]}
+
+    def test_sets_a_default_yarn_once_and_leaves_it_alone_after_that(self):
+        self.assertIn("volta install yarn@4", self.run_tasks())
+        self.log.write_text("")
+        self.assertNotIn("volta install yarn@4", self.run_tasks())
+        self.assertRegex(self.output, r"changed=0\b")
+
+
+@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+class PowerShellRepositoryTaskTests(TaskFileTests):
+    """Where PowerShell comes from. The install is in a file of its own, powershell.yml, so
+    that no failure here can reach the apt of the machine running the tests."""
+
+    tasks = "powershell-repository.yml"
+    stand_ins = {}
+
+    def setUp(self):
+        super().setUp()
+        self.served = self.root / "served.asc"
+        self.served.write_text("not the pinned key\n")
+        self.keyring = self.root / "microsoft-prod.asc"
+        self.source = self.root / "microsoft-prod.list"
+        self.preferences = self.root / "microsoft-prod.pref"
+
+    def variables(self):
+        return {
+            "microsoft_key_url": self.served.as_uri(),
+            "microsoft_keyring_path": str(self.keyring),
+            "microsoft_apt_source_file": str(self.source),
+            "microsoft_apt_preferences_file": str(self.preferences),
+        }
+
+    def test_another_key_than_the_pinned_one_is_not_trusted_and_the_source_is_not_added(self):
+        result = self.run_play()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("checksum", result.stdout + result.stderr)
+        self.assertFalse(self.keyring.exists())
+        self.assertFalse(self.source.exists())
 
 
 class ConsistencyTests(unittest.TestCase):

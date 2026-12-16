@@ -1,8 +1,8 @@
-This project creates the storage VLAN on the UDM and assigns the storage ports. Read [README.md](README.md) before changing anything here.
+This project creates the storage VLAN on the UDM and assigns the storage ports, and builds the runner network (VLAN 40, its zone and firewall policies) for the Mac runner. Read [README.md](README.md) before changing anything here.
 
-# Never Run `unifi:storage-apply` From An Agent Session
+# Never Run `unifi:storage-apply` Or `unifi:runner-apply` From An Agent Session
 
-It writes to the live UDM with the captain's login, and a wrong port assignment can cut a link. The captain runs it. Even `probe`, `storage-plan` and `storage-verify` log in to the UDM, so leave those to the captain too. Validate with the tests only:
+They write to the live UDM with the captain's login, and a wrong port assignment or firewall policy can cut a link or open the runner network. The captain runs them. Even `probe`, `storage-plan`, `storage-verify` and the `runner-*` read modes log in to the UDM, so leave those to the captain too. Validate with the tests only:
 
 ```bash
 nx run unifi:test
@@ -16,6 +16,10 @@ Every step that needs a cable in a port is paused until `STORAGE_LINKS_CABLED=co
 # The Controller Replaces `port_overrides` Whole
 
 Never write a list built from scratch. Read the switch again, change only the listed ports' entries and send the rest back unchanged (`applyPortSteps`).
+
+# The Runner Network Never Falls Back To General HTTPS
+
+The HTTPS allow matches by name only. If the controller cannot keep the domain list, `ensurePolicies` deletes it (it is written disabled and enabled only after every block reads back and the stored order and allows are checked again) and stops with the question for the captain. Never call a rule disabled unless the controller says `enabled: false`. Do not add a way to allow all of port 443, and keep a refused connection a FAIL in `runner-verify`: a refusal is an answer.
 
 # Maintaining this file
 

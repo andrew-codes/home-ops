@@ -1,0 +1,19 @@
+# The owner page, on the tailnet only, through the Tailscale operator
+# (infrastructure/base/tailscale-operator). The operator creates a tailnet device
+# named after the TLS host, with a Tailscale-issued certificate. OWNER_URL must
+# be that address, or the service refuses the page's forms.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: control4-licenses
+  namespace: default
+spec:
+  ingressClassName: tailscale
+  defaultBackend:
+    service:
+      name: control4-licenses
+      port:
+        number: 8081
+  tls:
+    - hosts:
+        - control4-licenses

@@ -63,6 +63,9 @@ const run = async (
       owner: owner,
       repo: repo,
       tag_name: tagName,
+      // Without this, the tag points at the newest commit on main, which can be
+      // newer than the commit the zip was built from.
+      target_commitish: gitSha,
       name: releaseName,
       body: `Automated release for commit ${gitSha}`,
       draft: false,

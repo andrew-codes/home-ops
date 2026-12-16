@@ -143,6 +143,9 @@
         command -v dbus-launch >/dev/null && echo dbus_launch=yes || echo dbus_launch=no
         command -v dbus-send >/dev/null && echo dbus_send=yes || echo dbus_send=no
         command -v seahorse >/dev/null && echo seahorse=yes || echo seahorse=no
+        command -v arping >/dev/null && echo arping=yes || echo arping=no
+        [ "$(dpkg-query --show --showformat='${Status}' iputils-arping 2>/dev/null)" = "install ok installed" ] && echo iputils_arping=yes || echo iputils_arping=no
+        command -v ssh >/dev/null && echo ssh=yes || echo ssh=no
         echo cores=$(nproc)
         echo disk_gib=$(df -BG --output=size / | tail -n 1 | tr -dc 0-9)
       args:
@@ -317,6 +320,28 @@
       environment:
         PATH: "{{ devtools_path }}"
       register: keyring_tools
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # As the admin user, whose tests run it, and started rather than only looked up.
+    - name: Ask PowerShell for its version as the admin user
+      ansible.builtin.command: pwsh --version
+      environment:
+        PATH: "{{ devtools_path }}"
+      register: powershell_version
+      become: false
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # Started too: Volta's yarn command is there even when no default Yarn is set.
+    - name: Ask Yarn for its version as the admin user
+      ansible.builtin.command: yarn --version
+      environment:
+        PATH: "{{ devtools_path }}"
+      register: yarn_version
+      become: false
       changed_when: false
       failed_when: false
       check_mode: false
@@ -585,6 +610,10 @@
             ok: "{{ ha_config_probe_result.rc | default(1) == 0 }}"
           - name: Seahorse (Passwords and Keys) is installed to manage the login keyring
             ok: "{{ (machine_facts.seahorse | default('no')) == 'yes' }}"
+          - name: arping (iputils-arping) is installed for the storage network checks
+            ok: "{{ (machine_facts.arping | default('no')) == 'yes' and (machine_facts.iputils_arping | default('no')) == 'yes' }}"
+          - name: the OpenSSH client (ssh) is installed for outbound SSH from firstmate
+            ok: "{{ (machine_facts.ssh | default('no')) == 'yes' }}"
           - name: "Infinitary {{ infinitary_version }} or newer is installed and answers --version"
             ok: >-
               {{ infinitary_state.rc | default(1) == 0 and
@@ -610,6 +639,10 @@
             ok: "{{ (machine_facts.xvfb | default('no')) == 'yes' }}"
           - name: Nix is installed
             ok: "{{ (machine_facts.nix | default('no')) == 'yes' }}"
+          - name: "PowerShell (pwsh) starts for {{ admin_username }}, for the gaming-pc tests"
+            ok: "{{ powershell_version.rc | default(1) == 0 }}"
+          - name: "yarn starts for {{ admin_username }}, for the repository's tests"
+            ok: "{{ yarn_version.rc | default(1) == 0 }}"
           - name: "the VM has {{ expected_cores }} CPUs"
             ok: "{{ (machine_facts.cores | default('0')) == (expected_cores | string) }}"
           - name: "the system disk is about {{ expected_disk_gib }} GiB (found {{ machine_facts.disk_gib | default('?') }})"

@@ -62,7 +62,7 @@ The node plugin runs `iscsiadm` on the host, through `nsenter` into the mount na
 Apply and check it with the Ansible in [`resources/k8s`](../../../resources/k8s/README.md#iscsi-initiator). A fresh `provision` or `deploy` already includes it. On the running node:
 
 ```sh
-OP_VAULT=<vault> nx run resource-k8s:iscsi          # install, load, set the initiator name, enable iscsid
+OP_VAULT=<vault> nx run resource-k8s:iscsi          # install, load, set the initiator name and both timeouts, enable iscsid
 OP_VAULT=<vault> nx run resource-k8s:iscsi/verify   # read-only, PASS or FAIL per item
 ```
 
@@ -78,7 +78,8 @@ The run is idempotent and does not reboot the VM. The IQN is the variable `iscsi
 
    The StorageClass allows only this IQN. If the VM is rebuilt, write the same name back. A different name is refused at login.
 
-4. **Reach TrueNAS** on TCP 3260 (iSCSI) and 443 (API) from the node.
+4. **Set both timeouts.** Set `node.session.timeo.replacement_timeout = 3600` in `/etc/iscsi/iscsid.conf`. Add the udev rule `/etc/udev/rules.d/99-iscsi-command-timeout.rules`, which gives each iSCSI disk a command timeout of 630. Without both, a node loses writes when TrueNAS is away for more than 2 or 3 minutes. [A TrueNAS reboot is not a pause](#a-truenas-reboot-is-not-a-pause) has the reason, and what the playbook does for volumes that are attached already.
+5. **Reach TrueNAS** on TCP 3260 (iSCSI) and 443 (API) from the node.
 
 The node plugin pod is privileged, runs with `hostPID`, and mounts `/dev`, `/lib/modules`, `/etc/iscsi`, `/var/lib/iscsi` and `/var/lib/kubelet` from the host. The namespace `truenas-csi` opts out of the restricted Pod Security profile for that reason.
 
@@ -94,34 +95,54 @@ An iSCSI volume is a disk that one node mounts. These limits apply to every volu
 
 ### A TrueNAS reboot is not a pause
 
-With NFS a `hard` mount stalls and resumes. With iSCSI the kernel gives up on a lost session after `node.session.timeo.replacement_timeout`, 120 seconds by default. It then fails the pending I/O, ext4 can remount read-only (or abort the journal), and the pods need a restart. A TrueNAS update reboot is longer than that. The PBS VM runs on the same TrueNAS.
+With NFS a `hard` mount stalls and resumes. With iSCSI two limits in the node's kernel end the wait, and both must outlast the outage. Their defaults do not outlast a TrueNAS update reboot. The PBS VM runs on the same TrueNAS.
 
-The node Ansible raises the timeout to `iscsi_replacement_timeout` in [`vars/iscsi.yml`](../../../resources/k8s/src/deployment/vars/iscsi.yml), **3600 seconds**, in `/etc/iscsi/iscsid.conf`:
+| Limit                                                                         | Default                  | Set here                                                 | When it passes                                                            |
+| ----------------------------------------------------------------------------- | ------------------------ | -------------------------------------------------------- | ------------------------------------------------------------------------- |
+| **Session.** `node.session.timeo.replacement_timeout` of open-iscsi           | 120 seconds              | 3600 seconds (`iscsi_replacement_timeout`)               | The kernel gives up on the lost session and fails all pending I/O.        |
+| **Command.** Six times the `timeout` of the SCSI disk (one try, five retries) | 6 x 30 = **180 seconds** | 6 x 630 = **3780 seconds** (`iscsi_command_timeout` 630) | The session comes back, but a write that was in flight at the drop fails. |
 
-- **Where it applies.** The node plugin creates a session with `iscsiadm -m node --op new` and a login. A new node record copies its `node.*` values from `iscsid.conf` at that moment, so volumes attached after the change get the new timeout. A node record that exists already keeps its old value, and a running session keeps what it logged in with. The playbook therefore also runs `iscsiadm -m node -o update` on the existing records and writes the value to `/sys/class/iscsi_session/session*/recovery_tmo` of live sessions. That write is immediate and logs nothing out, so a mounted volume sees no interruption. `nx run resource-k8s:iscsi/verify` checks `iscsid.conf` and every live session.
+Either way ext4 can abort its journal and stop writing, and the volume must be unmounted and mounted again, with a filesystem check. The node Ansible sets both values from [`vars/iscsi.yml`](../../../resources/k8s/src/deployment/vars/iscsi.yml).
+
+- **Why the command limit matters.** On every new session TrueNAS answers the first command to a disk with "power on, reset, or bus device reset occurred". That is normal and the kernel sends the command again, but only while the command is younger than its limit. The clock keeps running while the session is down. With the default of 30 the limit is 3 minutes. A write in flight at the drop then fails at the reconnect, even when the session limit has not passed. On 2026-12-15 this broke at least two of the five volumes that needed a repair. Their sessions had waited 42 minutes of the hour, and the kernel logged `timing out command, waited 180s` at the reconnect. A cache flush gets double the limit, so a quiet volume can survive 6 minutes.
+- **Where the session limit applies.** The node plugin creates a session with `iscsiadm -m node --op new` and a login. A new node record copies its `node.*` values from `iscsid.conf` at that moment, so volumes attached after the change get the new timeout. A node record that exists already keeps its old value, and a running session keeps what it logged in with. The playbook therefore also runs `iscsiadm -m node -o update` on the existing records and writes the value to `/sys/class/iscsi_session/session*/recovery_tmo` of live sessions.
+- **Where the command limit applies.** open-iscsi has no setting for it. The udev rule `/etc/udev/rules.d/99-iscsi-command-timeout.rules` sets it on each iSCSI disk as it appears, before the volume is mounted. The playbook writes it to the disks that are attached already. The VM's own disks keep the default of 30.
+- **Applying them interrupts nothing.** Both writes take effect at once, log nothing out and do not restart `iscsid`, so a mounted volume sees no pause. `nx run resource-k8s:iscsi/verify` checks the saved settings, every live session and every attached disk.
 - **Why one hour.** It covers an update reboot with margin and a long outage, and it is still finite. A value close to infinity (an NFS `hard` mount waits forever) gives no signal at all when TrueNAS is gone for good, and it blocks node shutdown, drain and `umount` for that long.
-- **The noop settings stay at the open-iscsi defaults** (`noop_out_interval` 5, `noop_out_timeout` 5). They decide how fast a dead connection is noticed, about 10 seconds. The replacement timer starts then, so lengthening them would only delay the start of the wait.
+- **Why 630.** Six times the value must stay above the session limit plus the seconds it takes to notice the drop and log in again. A unit test in `resources/k8s` checks it, so change the two together.
+- **What 630 costs.** TrueNAS can keep the connection alive and still not answer a command. The kernel aborts such a command only after two or three timer periods, because it pings TrueNAS first and starts the timer again. That is 21 to 31 minutes, and it was 60 to 90 seconds with the default. The kernel can then send the command up to five more times, so an app can hang for two hours or more. With the default it was about 6 to 9 minutes. These figures come from the kernel source and are not tested.
+- **The noop settings stay at the open-iscsi defaults** (`noop_out_interval` 5, `noop_out_timeout` 5). They decide how fast a dead connection is noticed, about 10 seconds. The session limit starts then, so lengthening them would only delay the start of the wait.
+- **Discards keep the 180 seconds.** The kernel gives `fstrim` a fixed timeout, so a trim in flight during a longer outage fails. That comes from the kernel source and is not tested. No file data depends on it, and the volumes are not mounted with `discard`.
 
-The trade-off: during a TrueNAS outage, pods that write to a block volume **hang** instead of failing. Their writes block in uninterruptible sleep and probes may time out. A liveness restart does not help, because the volume is still gone. In return the filesystem stays read-write and the pod continues where it was when TrueNAS answers again, like an NFS hard mount. If TrueNAS is down for longer than the timeout, the session fails as before, so a longer planned outage needs the pods scaled down first. While the session is stuck, a pod on the volume can hang in `Terminating` until the session recovers or the timeout passes.
+The trade-off: during a TrueNAS outage, pods that write to a block volume **hang** instead of failing. Their writes block in uninterruptible sleep and probes may time out. A liveness restart does not help, because the volume is still gone. In return the filesystem stays read-write and the pod continues where it was when TrueNAS answers again, like an NFS hard mount. If TrueNAS is down for longer than the hour, the session fails as before, so a longer planned outage needs the pods scaled down first. While the session is stuck, a pod on the volume can hang in `Terminating` until the session recovers or the timeout passes.
 
-Check the live value on the node:
+Check the live values on the node, 3600 for every session and 630 for every disk:
 
 ```sh
-iscsiadm -m session -P 3 | grep -E 'Target:|Recovery Timeout'
+grep . /sys/class/iscsi_session/session*/recovery_tmo
+grep . /sys/class/iscsi_session/session*/device/target*/*:*/timeout
 ```
 
-The [outage test](#outage-test) proves it, but it stops the shared iSCSI service. Do not make it a routine check: run it before the cluster carries production volumes, or in a maintenance window the captain has approved.
+After an outage, look in the node's kernel log for volumes that lost writes. `/proc/mounts` does not show them: it can still say `rw` for a filesystem that has stopped writing. In VictoriaLogs (Grafana, or `gcx` as in [AGENTS.md](../../../AGENTS.md#troubleshooting-with-gcx)):
+
+```text
+hostname:=k8s-node app_name:=kernel ("timing out command" or "I/O error" or "Aborting journal")
+```
+
+Use the `timestamp` field of those lines. When the log database was down as well, they arrive late and `_time` is the time of arrival.
+
+The [outage test](#outage-test) proves the wait, but it cuts every volume off from TrueNAS. Do not make it a routine check: run it before the cluster carries production volumes, or in a maintenance window the captain has approved.
 
 ### Current volumes that the limits affect
 
 This list comes from the manifests in `deployments/`, which are the source for current access modes and sizes. Every PVC is `ReadWriteOnce` on `truenas-iscsi`, except `home-assistant-config`, a static `ReadWriteMany` NFS volume. Every workload runs one replica on one node. One volume is mounted by more than one workload, `home-assistant-config`, and it is the only exception.
 
-| Volume                                                                                                                       | Why it needs care                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| ---------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `home-assistant-config`                                                                                                      | The one volume with more than one workload: the Deployments `home-assistant` and `home-assistant-app-daemon` both mount it. It is a static NFS volume with `ReadWriteMany`, so several workloads can share it. The TrueNAS share still allows only the configured node (`truenas_hac_nfs_hosts` in [`vars/home-assistant-config.yml`](../../../apps/truenas/src/deploy/vars/home-assistant-config.yml)), so moving a workload to another node needs that list changed first. The play reports a changed host list on an existing share as drift and does not rewrite the share, so edit the share on TrueNAS as well. The one-off Job `home-assistant-db/migrate-job.yaml` also mounts it, read-only and pinned to the control-plane node. It is applied by hand and not part of any Kustomization. |
-| `asset-catalog-data` (500Gi), `couch-colors-data` (10Gi), `remodel-gallery-captures` (50Gi)                                  | Read-only in the pod, and filled by hand. A block volume has no share to copy to, so a refill needs a pod. Thick zvols reserve their full size on a pool of about 1.8 TiB. The sizes are the right-sized ones the [migration](migration/README.md) applied.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `home-assistant-app-daemon-config`, `zwave`, `mqtt-data`, `ps5-config`, `golinks-data`, `homebox-data`, `couch-colors-votes` | Written by one pod each. ReadWriteOnce fits. Check the file ownership after any restore or copy.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `victoria-metrics-data`, `victoria-logs-data`, `grafana`                                                                     | ReadWriteOnce (Grafana is set in its chart values).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Volume                                                                                                                                                 | Why it needs care                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `home-assistant-config`                                                                                                                                | The one volume with more than one workload: the Deployments `home-assistant` and `home-assistant-app-daemon` both mount it. It is a static NFS volume with `ReadWriteMany`, so several workloads can share it. The TrueNAS share still allows only the configured node (`truenas_hac_nfs_hosts` in [`vars/home-assistant-config.yml`](../../../apps/truenas/src/deploy/vars/home-assistant-config.yml)), so moving a workload to another node needs that list changed first. The play reports a changed host list on an existing share as drift and does not rewrite the share, so edit the share on TrueNAS as well. The one-off Job `home-assistant-db/migrate-job.yaml` also mounts it, read-only and pinned to the control-plane node. It is applied by hand and not part of any Kustomization. |
+| `asset-catalog-data` (500Gi), `couch-colors-data` (10Gi), `remodel-gallery-captures` (50Gi)                                                            | Read-only in the pod, and filled by hand. A block volume has no share to copy to, so a refill needs a pod. Thick zvols reserve their full size on a pool of about 1.8 TiB. The sizes are the right-sized ones the [migration](migration/README.md) applied.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `home-assistant-app-daemon-config`, `zwave`, `mqtt-data`, `ps5-config`, `golinks-data`, `homebox-data`, `couch-colors-votes`, `control4-licenses-data` | Written by one pod each. ReadWriteOnce fits. Check the file ownership after any restore or copy.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `victoria-metrics-data`, `victoria-logs-data`, `grafana`                                                                                               | ReadWriteOnce (Grafana is set in its chart values).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 Not in this table: the Home Assistant PostgreSQL volume uses `truenas-iscsi` (`deployments/base/home-assistant-db/statefulset.yaml`). The old local PV stays in `pv.yaml` as the rollback copy. The `piper-data-pvc` and `whisper-data-pvc` claims in `deployments/production/alexa` still name the `nfs` class, but `alexa` is not deployed. The Home Assistant backups mount is a static NFS mount of a share on `tank` and is not a Kubernetes volume. It stays as it is.
 
@@ -193,22 +214,36 @@ The controller and node pods crash-loop while TrueNAS is unreachable, and they r
 
 ### Outage test
 
-Run this with a canary PVC before the cluster carries production volumes, or in a maintenance window the captain has approved. It is not a routine check, because it stops the iSCSI service for every volume. It proves the [replacement timeout](#a-truenas-reboot-is-not-a-pause). A pod writes a timestamp every 3 seconds, the iSCSI service on TrueNAS stops for 3 minutes (longer than the 120-second default, so the test fails on a node that was not changed) and starts again, and the script reports whether the writes resumed, the volume stayed read-write and the pod was not restarted. Captain-run only. Every iSCSI volume goes down with the service for 3 minutes, and so does anything else on TrueNAS that uses iSCSI. On the node, `nx run resource-k8s:iscsi/verify` must pass first.
+Run this with a canary PVC before the cluster carries production volumes, or in a maintenance window the captain has approved. It is not a routine check, because it cuts every iSCSI volume of the node off from TrueNAS for 7 minutes. NFS and the other clients of TrueNAS keep working. Captain-run only.
 
-The service is `iscsitarget` (confirm with `midclt call service.query '[["service","=","iscsitarget"]]'`). `OUTAGE_SECONDS` defaults to 180. The script needs `kubectl` for the cluster and SSH to a TrueNAS user that may run `midclt`. An exit trap starts the service again if the script is interrupted.
+`nx run resource-k8s:iscsi/verify` must pass first. Do not run the test on a node that fails it. The test would break the volumes that the timeouts protect.
+
+The test proves both [limits](#a-truenas-reboot-is-not-a-pause):
+
+- A pod writes a timestamp every 3 seconds. Four loops in it also overwrite a file each with direct I/O, so that writes are in flight when the connection drops. Without those loops the test can pass on a node that loses the writes of a busy volume.
+- The node drops its own packets to TCP 3260 for 7 minutes. That is longer than both default limits, also for a cache flush (6 minutes), so the test fails on a node without the timeouts.
+- The script passes only when the pod saw the outage, the writes resumed, the pod was not restarted and the node's kernel logged no failed write on any volume. It reads the kernel log because the pod cannot tell: the kernel can lose a buffered write and the app carries on.
+
+Do not replace the dropped packets with a stop of the iSCSI service on TrueNAS. A clean stop finishes the writes in flight first, so no old write waits for the reconnect. In a lab with the node's kernel that version passed on a node without the timeouts.
+
+The script needs `kubectl` for the cluster and SSH to the node as root. `OUTAGE_SECONDS` defaults to 420. The outage runs as a unit on the node, which removes the firewall rule when the time is over, also when the script or the SSH connection is gone. An exit trap ends it early if the script is interrupted.
 
 ```sh
 #!/usr/bin/env bash
-# Usage: TRUENAS_SSH=admin@10.5.90.74 ./outage-test.sh
+# Usage: NODE_SSH=root@<k8s/ip> ./outage-test.sh
 set -euo pipefail
 
 NS=iscsi-outage-canary
-OUTAGE_SECONDS="${OUTAGE_SECONDS:-180}"
+OUTAGE_SECONDS="${OUTAGE_SECONDS:-420}"
 RECOVERY_SECONDS="${RECOVERY_SECONDS:-300}"
-: "${TRUENAS_SSH:?set TRUENAS_SSH, for example admin@10.5.90.74}"
+: "${NODE_SSH:?set NODE_SSH, for example root@<k8s/ip>}"
 
-truenas() { ssh "$TRUENAS_SSH" "sudo midclt call -j service.control $1 iscsitarget"; }
-trap 'truenas START >/dev/null 2>&1 || true' EXIT
+RULE="OUTPUT -p tcp --dport 3260 -j DROP"
+start_outage() {
+  ssh "$NODE_SSH" "systemd-run --quiet --collect --unit=iscsi-outage --property='ExecStopPost=iptables -w -D $RULE' sh -c 'iptables -w -I $RULE && sleep $OUTAGE_SECONDS'"
+}
+end_outage() { ssh "$NODE_SSH" systemctl stop iscsi-outage 2>/dev/null || true; }
+trap end_outage EXIT
 kc() { kubectl -n "$NS" "$@"; }
 
 kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
@@ -240,7 +275,11 @@ spec:
       command:
         - sh
         - -c
-        - 'while true; do date +%s >> /data/ticks && sync; sleep 3; done'
+        - |
+          for i in 1 2 3 4; do
+            while dd if=/dev/zero of=/data/pages-$i bs=64k count=256 conv=notrunc oflag=direct 2>/dev/null; do :; done &
+          done
+          while true; do date +%s >> /data/ticks && sync; sleep 3; done
       volumeMounts:
         - name: data
           mountPath: /data
@@ -256,43 +295,49 @@ echo "Warm up: 15 seconds of writes"
 sleep 15
 ticks_before=$(kc exec ticker -- wc -l /data/ticks | awk '{print $1}')
 
-echo "Stopping the iSCSI service for ${OUTAGE_SECONDS}s"
-truenas STOP
+echo "Dropping the node's iSCSI packets for ${OUTAGE_SECONDS}s"
+started=$(ssh "$NODE_SSH" date +%s)
+start_outage
 sleep "$OUTAGE_SECONDS"
-echo "Starting the iSCSI service"
-truenas START
+end_outage
+echo "The packets pass again"
 restored=$(date +%s)
 
-echo "Waiting up to ${RECOVERY_SECONDS}s for a write after the restart"
+echo "Waiting up to ${RECOVERY_SECONDS}s for a write after the outage"
 resumed=no
 for _ in $(seq $((RECOVERY_SECONDS / 5))); do
   last=$(kc exec ticker -- tail -n 1 /data/ticks 2>/dev/null || echo 0)
   if [ "${last:-0}" -ge "$restored" ]; then resumed=yes; break; fi
   sleep 5
 done
+sleep 30 # the other volumes of the node reconnect within a few seconds
 
-mode=$(kc exec ticker -- sh -c "awk '\$2==\"/data\"{print \$4}' /proc/mounts" | cut -d, -f1)
+kernel_log=$(ssh "$NODE_SSH" journalctl -k -o cat --since "@$started")
+failed=$(grep -E 'timing out command|I/O error|Aborting journal' <<<"$kernel_log" || true)
 restarts=$(kc get pod ticker -o jsonpath='{.status.containerStatuses[0].restartCount}')
 uid_after=$(kc get pod ticker -o jsonpath='{.metadata.uid}')
-gap=$(kc exec ticker -- awk 'NR>1{d=$1-p; if(d>m)m=d} {p=$1} END{print m+0}' /data/ticks)
+gap=$(kc exec ticker -- awk 'NR>1{d=$1-p; if(d>m)m=d} {p=$1} END{print m+0}' /data/ticks || echo 0)
 
 echo
 echo "writes resumed:      $resumed"
-echo "mount mode:          $mode (want rw)"
+echo "failed writes, all volumes of the node (want none):"
+echo "${failed:-none}"
 echo "container restarts:  $restarts (want 0)"
 echo "pod replaced:        $([ "$uid_before" = "$uid_after" ] && echo no || echo yes) (want no)"
-echo "longest write gap:   ${gap}s (about the outage plus recovery)"
+echo "longest write gap:   ${gap}s (want the ${OUTAGE_SECONDS}s outage plus a few seconds)"
 echo "ticks before/after:  $ticks_before / $(kc exec ticker -- wc -l /data/ticks | awk '{print $1}')"
 
-if [ "$resumed" = yes ] && [ "$mode" = rw ] && [ "$restarts" = 0 ] && [ "$uid_before" = "$uid_after" ]; then
-  echo "PASS: the volume rode out the outage"
-else
-  echo "FAIL: see the values above, and check dmesg on the node for 'Remounting filesystem read-only'"
+if [ "$resumed" != yes ] || [ -n "$failed" ] || [ "$restarts" != 0 ] || [ "$uid_before" != "$uid_after" ]; then
+  echo "FAIL: see the values above"
+  exit 1
+elif [ "$gap" -lt $((OUTAGE_SECONDS - 10)) ]; then
+  echo "FAIL: the outage did not reach the pod, so this run proves nothing"
   exit 1
 fi
+echo "PASS: the volumes rode out the outage"
 ```
 
-Afterwards delete the namespace and remove the canary zvol and its target on TrueNAS by hand, as in step 6 above (`Retain` keeps it). If the test fails with a read-only mount or a restart, the live sessions did not get the timeout: run `iscsiadm -m session -P 3 | grep 'Recovery Timeout'` on the node.
+Afterwards delete the namespace and remove the canary zvol and its target on TrueNAS by hand, as in step 6 above (`Retain` keeps it). If the test fails, the session or the disk did not get its value: run `nx run resource-k8s:iscsi/verify`, which names the one that is wrong.
 
 ## Moving iSCSI to the storage network
 
@@ -301,6 +346,8 @@ iSCSI moves from the flat network to its own: VLAN 20, `192.168.20.0/29`, the NA
 **Cabled, and still paused.** On 2026-12-15 the captain cabled the NAS's second port and the spare port on pve-next. Both sit on the same USW Flex Mini switch, and their switch ports are listed in [`ports.json`](../../../apps/unifi/src/storage/ports.json). Git cannot show the cabling, so `ports.json` and a live link check are the only record. The second cable is in now, so before the second port's address changes, pull that cable first and put it back after the address is set (see [Before the second cable](#before-the-second-cable)). Everything from step 5 on still needs the cables confirmed, and `portal-cutover.sh` refuses to run those phases (exit 2, `PAUSED`) until the captain sets `STORAGE_LINKS_CABLED=confirmed`. Today everything is on a 1G switch, so expect 1G until the rack install; a 2.5G port on that host would cap the link at 2.5G.
 
 **The NAS main port keeps a fixed address before any second cable goes in.** See [Before the second cable](#before-the-second-cable). This is not optional: it is the rule the 2026-12-15 outage broke.
+
+**The node must be ready for a dropped connection.** Run `nx run resource-k8s:iscsi/verify` before step 1, and do not start while it fails. Without the [command limit](#a-truenas-reboot-is-not-a-pause) it checks, a drop of more than 3 minutes can break volumes.
 
 **The portal flip is a separate pull request.** The merged storage-network changes leave `truenas.iscsiPortal` in [`helm-release.yaml`](helm-release.yaml) on the original portal, so they changed nothing for the driver. Read that file for the portal in use. The one-line flip to the storage-network portal lives on the local branch `fm/ho-storage-vlan-flip` and is opened as a pull request only at step 6, when the cabling is confirmed and the portal is proven to listen on both addresses. The driver looks up the portal by that address when it starts, so the flip is the step that moves traffic, and merging it earlier would stop the controller.
 
@@ -332,7 +379,7 @@ What is not touched: the PV objects. `volumeAttributes.targetPortal` on the exis
 
 **Rollback.** Before step 9, revert the flip pull request (`iscsiPortal` back to `10.5.90.74:3260`), restart the controller and recycle the workloads again. The old address still serves them. After step 9, run `TRUENAS_ISCSI_PATH=both` first to bring the old address back. If a recycle stops half way, the trap restores the replicas and resumes Flux; check with `portal-cutover.sh status`.
 
-Unconfirmed: that the controller reads `truenas.iscsiPortal` only at start (read from the driver source, 1.4.0, not run), that `rollout restart` is enough for it to pick up the new value, and the time each recycle takes (an estimate: 2 to 5 minutes, and `replacement_timeout` is 3600 seconds, so a reload stalls rather than fails). None of it has run on the cluster.
+Unconfirmed: that the controller reads `truenas.iscsiPortal` only at start (read from the driver source, 1.4.0, not run), that `rollout restart` is enough for it to pick up the new value, and the time each recycle takes (an estimate: 2 to 5 minutes, and [both outage limits](#a-truenas-reboot-is-not-a-pause) are longer than an hour, so a reload stalls rather than fails). None of it has run on the cluster.
 
 ### Before the second cable
 
@@ -347,14 +394,14 @@ Nothing in this section is run by an agent. Each step is the captain's, on the N
 
 ### Checking the storage addresses are separate
 
-The captain runs these commands in their own terminal, never from a crew shell. Run them on a Linux machine on the main network; the first mate's host works, and its main interface is `eth0`. Install the `iputils-arping` package if `arping` is missing (it is not installed there today) and run the commands as root.
+The captain runs the ARP probes below in their own terminal, never from a crew shell. Run them on a Linux machine on the main network; the first mate's host works, and its main interface is `eth0`. Run them as root. On firstmate-vm, `deploy` installs `arping` (the `iputils-arping` package), so there is nothing to install by hand; `command -v arping` there needs no root.
 
-`arping` sends ARP requests straight out of the interface, so the answer comes from whichever port holds the address on the main network's broadcast domain, whatever the router does. Every reply line names the hardware address that answered in square brackets. List every one.
+`arping` sends ARP requests straight out of the interface, so the answer comes from whichever port holds the address on the main network's broadcast domain, whatever the router does. Every reply line names the hardware address that answered in square brackets. List every one. `-b` keeps every request a broadcast, so the first reply does not switch later requests to unicast and hide another port's answer.
 
 **Run 1, before the storage ports are assigned**, with the NAS's second cable in and its storage address set:
 
 ```
-arping -c 3 -w 5 -I eth0 <nas-storage-address>
+arping -b -c 3 -w 5 -I eth0 <nas-storage-address>
 ```
 
 The NAS's second port must answer, with the hardware address listed as `expectedMacs` in [`ports.json`](../../../apps/unifi/src/storage/ports.json). If it does not answer, this check proves nothing, so stop and find out why before the assignment.
@@ -362,8 +409,8 @@ The NAS's second port must answer, with the hardware address listed as `expected
 **Run 2, after the storage ports are assigned**:
 
 ```
-arping -c 3 -w 5 -I eth0 <nas-storage-address>
-arping -c 3 -w 5 -I eth0 <node-storage-address>
+arping -b -c 3 -w 5 -I eth0 <nas-storage-address>
+arping -b -c 3 -w 5 -I eth0 <node-storage-address>
 ```
 
 Neither address may answer with the NAS's second-port hardware address, or with the cluster VM's storage NIC address (`storage_nic_mac` in [`vars/storage-network.yml`](../../../resources/k8s/src/deployment/vars/storage-network.yml)). An answer from the NAS's main port is harmless. The spare port on pve-next has no address, so it never answers and is not part of this check.
@@ -372,10 +419,10 @@ Use the storage addresses from this section and the Kubernetes storage network s
 
 ### What is cabled now, and how to recognize a moved address
 
-| Port on the NAS | Cable | Switch port |
-| --- | --- | --- |
-| Main port (carries the main address) | Yes, on its existing switch | Not in `ports.json`; do not change it |
-| Second port (storage, VLAN 20) | Yes, from 2026-12-15 | The `nas-nic2` entry in [`ports.json`](../../../apps/unifi/src/storage/ports.json) |
+| Port on the NAS                      | Cable                       | Switch port                                                                        |
+| ------------------------------------ | --------------------------- | ---------------------------------------------------------------------------------- |
+| Main port (carries the main address) | Yes, on its existing switch | Not in `ports.json`; do not change it                                              |
+| Second port (storage, VLAN 20)       | Yes, from 2026-12-15        | The `nas-nic2` entry in [`ports.json`](../../../apps/unifi/src/storage/ports.json) |
 
 A moved address shows as:
 
@@ -395,7 +442,7 @@ Check from a machine on the main network: the main address should answer ping an
 
 ### Remounting a disk that stopped accepting writes
 
-On 2026-12-15 five disks failed about 44 minutes into the outage, earlier than the one-hour replacement timeout this runbook assumes. The kernel then remounted them read-only, and the apps failed with `Input/output error`. The cause is not established here; separate work covers it. A disk is fine once the NAS answers again, but its mount is not.
+On 2026-12-15 five disks failed when the NAS came back after 42 minutes, although the node waits an hour for a lost session. The kernel then remounted them read-only, and the apps failed with `Input/output error`. The cause was the kernel's limit on each command, 180 seconds by default, which the node did not raise then. See [A TrueNAS reboot is not a pause](#a-truenas-reboot-is-not-a-pause). A disk is fine once the NAS answers again, but its mount is not.
 
 Find the affected disks on the node, read-only: `grep . /sys/block/sd*/device/state` and `dmesg -T | grep -iE 'EXT4-fs|I/O error'`. Look for `Remounting filesystem read-only`.
 

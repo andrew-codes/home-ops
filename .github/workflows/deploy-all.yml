@@ -39,6 +39,12 @@ jobs:
       packages: write
     needs:
       - test
+    # The main build reads what is published before it publishes, so nothing
+    # else can publish in between.
+    concurrency:
+      group: publish-apps
+      cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/checkout@v4
         with:

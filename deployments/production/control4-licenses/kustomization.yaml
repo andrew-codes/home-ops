@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: default
+resources:
+  # Sealed by hand, not by @ha/secrets:seal: the value is the address the
+  # Tailscale Ingress gets, which holds the tailnet name, and no 1Password item
+  # holds it. It lives here so the generator, which rewrites the shared secrets
+  # list, cannot drop it. To change it, see README.md.
+  - owner-url-sealed.yaml
+  - volumes.yaml
+  - deployment.yaml
+  - service.yaml
+  - ingress.yaml
