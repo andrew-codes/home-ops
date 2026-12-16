@@ -36,7 +36,8 @@ spec:
   # A node port would answer on the home network, past the tailnet. The
   # allocateLoadBalancerNodePorts value below only stops new ones: Kubernetes
   # keeps those a Service already has until each is set to 0. The chart leaves a 0
-  # out, and so does a merge patch, so these are JSON patches.
+  # out. These are JSON patches because kustomize silently ignores a merge patch
+  # whose port entries do not also name their protocol.
   postRenderers:
     - kustomize:
         patches:
