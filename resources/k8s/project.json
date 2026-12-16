@@ -108,6 +108,11 @@
     },
     "test": {
       "executor": "nx:run-commands",
+      "inputs": [
+        "default",
+        "{workspaceRoot}/infrastructure/**/*",
+        "{workspaceRoot}/deployments/**/*"
+      ],
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
         "command": "jest",

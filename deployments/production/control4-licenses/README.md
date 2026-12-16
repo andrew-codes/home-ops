@@ -14,6 +14,8 @@ The image is pinned to a commit. To update it, change the tag in `deployment.yam
 
 The DNS record for `drivers.andrew.codes` is a proxied CNAME to the tunnel, made by hand in Cloudflare.
 
+How to move the service to another host and how to replace the lease key: [Control4 license service](https://smithsimms.atlassian.net/wiki/spaces/HA/pages/319979575) in Confluence.
+
 ## Secrets
 
 `control4-licenses` is sealed from the 1Password item `control4-licenses`, as every other secret (`yarn nx g @ha/secrets:seal production`). The item's spare lease key stays out of the cluster.
@@ -27,4 +29,4 @@ kubectl create secret generic control4-licenses-owner-url --namespace default --
   > deployments/production/control4-licenses/owner-url-sealed.yaml
 ```
 
-The pod reads both only when it starts: `kubectl rollout restart deploy/control4-licenses`.
+The pod reads both only when it starts: `kubectl rollout restart deploy/control4-licenses`. It exits at once, naming the entry, when the lease key or the owner password is blank.

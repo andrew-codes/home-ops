@@ -1,6 +1,8 @@
-# Probes the license service's public address through its own blackbox exporter
-# (deployments/production/control4-licenses): `probe_success` is 1 when
-# https://drivers.andrew.codes/v1/keys answered 200.
+# Probes the license service's public address through the blackbox exporter
+# (deployments/base/pihole-monitoring): `probe_success` is 1 when
+# https://drivers.andrew.codes/v1/keys answered 200. The license-service VMRule
+# in deployments/production/alerting reads it: drivers hide an outage for 30
+# days, so only this notices one.
 #
 # This patch appends to the extraScrapeConfigs list that gaming-pc-scrape.yaml
 # creates, so it must stay after that patch in kustomization.yaml.
@@ -22,4 +24,4 @@
       - source_labels: ["__param_target"]
         target_label: "instance"
       - target_label: "__address__"
-        replacement: "control4-licenses-blackbox.default.svc.cluster.local:9115"
+        replacement: "pihole-blackbox.default.svc.cluster.local:9115"
