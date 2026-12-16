@@ -19,7 +19,7 @@ $StopLimitSeconds = 120
 # times a first install.
 $InstallLimitSeconds = 1800
 # A deploy waits this long for a nightly run already under way, or the reverse. The deploy and the
-# task allow a run twice the sum of these limits (tasks/infinitary.yml), since a run ended from
+# task allow a run more than the sum of these limits (tasks/infinitary.yml), since a run ended from
 # outside skips Resume-Work.
 $LockLimitSeconds = 1800
 
