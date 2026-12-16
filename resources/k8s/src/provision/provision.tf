@@ -126,10 +126,21 @@ resource "proxmox_vm_qemu" "k8s-main-node" {
     cores   = 16
   }
   memory = 24576
+  # The minimum memory the live VM has. Without it the provider sends 0, which turns
+  # ballooning off, and Proxmox cannot do that to a running VM.
+  balloon = 16384
 
   scsihw = "virtio-scsi-pci"
 
-  bootdisk = "scsi0"
+  # A change that needs a restart fails the apply instead: this VM is the whole cluster.
+  # Cloud-init values are refused before anything is sent; another setting Proxmox cannot
+  # change on a running VM stays pending there.
+  automatic_reboot = false
+
+  # Never ignore it: the provider would then ask for the power state it last read, so a plan
+  # made while the VM was stopped would shut a running VM down, which automatic_reboot does
+  # not prevent. Never leave it unset either: the live state then plans as a change.
+  vm_state = "running"
 
   network {
     id     = 0
@@ -189,6 +200,9 @@ resource "proxmox_vm_qemu" "k8s-main-node" {
   # must not show up as an in-place change of the live VM: vm-plan and vm-apply refuse
   # every change except the storage NIC.
   lifecycle {
-    ignore_changes = [sshkeys]
+    # This VM is the whole cluster. Importing it, or a changed ID or template, plans a
+    # replacement; that plan now fails instead of destroying the VM.
+    prevent_destroy = true
+    ignore_changes  = [sshkeys]
   }
 }

@@ -4,14 +4,15 @@ import { logger } from "@ha/logger"
 import * as terraform from "@ha/terraform"
 import path from "path"
 import { checkPlan } from "./plan-check"
-import { provisionDir, vmSettings } from "./vm"
+import { assertVmState } from "./state"
+import { provisionDir, vmGuestId, vmSettings } from "./vm"
 
 /**
  * Adds the storage NIC to the running k8s-main VM and nothing else. It plans, refuses any
  * plan that is more than the NIC (see plan-check.ts), and applies that exact saved plan.
  * It never runs the pve-prepare, provision or deploy playbooks, so kubeadm is not reset.
- * Needs no cable. The Terraform state of the VM has to be on this machine. Not from an
- * agent session: it changes the live VM.
+ * Needs no cable. It stops before planning unless the Terraform state holds the VM
+ * (state.ts). Not from an agent session: it changes the live VM.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -20,6 +21,7 @@ const run = async (
     installKeys: false,
   })
   const dataDir = path.join(__dirname, "..", ".terraform")
+  await assertVmState(provisionDir, dataDir, vmGuestId(terraformVars))
   const plan = await terraform.plan(terraformVars, provisionDir, dataDir)
   const verdict = checkPlan(plan)
   verdict.summary.forEach((line) => logger.info(line))
@@ -29,9 +31,7 @@ const run = async (
       `${verdict.problems.length} problem(s) in the plan. Nothing was changed.`,
     )
   }
-  if (
-    plan.resource_changes?.every((c) => c.change.actions.join() === "no-op")
-  ) {
+  if (!verdict.changesVm) {
     logger.info("Nothing to apply.")
     return
   }
