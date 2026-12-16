@@ -1,0 +1,16 @@
+---
+# PowerShell (`pwsh`), which the tests of apps/gaming-pc run: without it neither gaming-pc:test
+# nor the repository's full test run can pass here. The package lists are refreshed on every
+# run, not only when the source is new: if a refresh fails, the next run finds the source in
+# place but apt still knows no powershell.
+#
+# After a package install Ubuntu's needrestart restarts every service that still runs an
+# outdated library, whatever was installed, and restarting xrdp ends the RDP desktop. Mode l
+# only lists them.
+- name: Install PowerShell
+  ansible.builtin.apt:
+    name: powershell
+    state: present
+    update_cache: true
+  environment:
+    NEEDRESTART_MODE: l

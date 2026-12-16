@@ -45,7 +45,7 @@ defines the VM, Ansible sets up the guest.
 | 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml) | Checks the guest id, the Ubuntu template, the memory budget and the thin pool, enables snippets, writes the cloud-init user-data snippet. Reads every other guest and changes none.                                                                                                                                                                           |
 | 2    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Defines the one VM: q35, OVMF, `host` CPU, balloon, virtio disk and NIC, guest agent, cloud-init, `prevent_destroy`.                                                                                                                                                                                                                                          |
 | 3    | Ansible   | [`provision.yml`](src/provision/provision.yml)     | Waits for the guest agent to answer and for port 22.                                                                                                                                                                                                                                                                                                          |
-| 4    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, the [Home Assistant config share](#home-assistant-config-share), XFCE, LightDM, xrdp on loopback, [console and RDP together](#using-rdp-and-the-console-together), the [keyring and keyboard](#keyring-and-keyboard-over-rdp) fixes, Infinitary, the [boot login and Infinitary at boot](#after-a-restart), its [nightly update](#nightly-update), then the [devtools](#devtools) step. |
+| 4    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, the [Home Assistant config share](#home-assistant-config-share), XFCE, LightDM, xrdp on loopback, [console and RDP together](#using-rdp-and-the-console-together), the [keyring and keyboard](#keyring-and-keyboard-over-rdp) fixes, Infinitary, the [boot login and Infinitary at boot](#after-a-restart), its [nightly update](#nightly-update), the [devtools](#devtools) step, then [PowerShell](#powershell). |
 | 5    | Ansible   | [`verify.yml`](src/deployment/verify.yml)          | PASS or FAIL for each item. It fails the run when any item fails.                                                                                                                                                                                                                                                                                             |
 
 ## The VM
@@ -462,6 +462,43 @@ Left for you in the guest either way (the same as on Windows): fill the empty se
 `twg login`, run `gcx login` and store the cluster token (see [Cluster access and
 Grafana](#cluster-access-and-grafana)), create `~/.gitconfig.local` with the signing key and your author email.
 
+## PowerShell
+
+`deploy` installs PowerShell (`pwsh`) last, in a play of its own. Nothing on the VM needs it to run. The tests of
+[`apps/gaming-pc`](../../apps/gaming-pc/README.md#tests) do, so the repository's full test run cannot pass here
+without it. The tests of `resources/windows-dev` that need it are skipped when it is missing, and run when it is
+there.
+
+- **Repository and key** are Microsoft's own for Ubuntu 24.04: `https://packages.microsoft.com/ubuntu/24.04/prod`
+  (`noble main`), signed by `https://packages.microsoft.com/keys/microsoft.asc`
+  ([`tasks/powershell-repository.yml`](src/deployment/tasks/powershell-repository.yml)). The key's SHA-256 is
+  pinned in [`vars/main.yml`](src/deployment/vars/main.yml), like Tailscale's, so a changed key stops the deploy
+  instead of being trusted unseen. To move the pin, change the checksum after checking the key's fingerprint
+  against Microsoft's docs.
+- **Only PowerShell comes from it.** The repository also publishes `kubectl`, container tools and more.
+  `/etc/apt/preferences.d/microsoft-prod.pref` refuses every package there except `powershell`.
+- **The version is not pinned.** The first deploy installs the newest stable version and later ones leave it
+  alone. `sudo apt upgrade` moves it on.
+- **The install restarts no service.** After any package install Ubuntu's `needrestart` restarts the services
+  that still run an outdated library, xrdp among them. [`tasks/powershell.yml`](src/deployment/tasks/powershell.yml)
+  makes it only list them.
+- **If Microsoft's repository is down,** the first deploy fails at its end, with everything else already set up.
+  A later deploy can stop much earlier, at the base packages: the source is registered by then, and the refresh of
+  the package lists fails when one source does. Run `deploy` again when the repository is back.
+- `verify` runs `pwsh --version` as the admin user.
+
+To run the repository's full test run on the VM:
+
+```sh
+node .yarn/releases/yarn-*.cjs install
+GIT_CONFIG_GLOBAL=/dev/null node .yarn/releases/yarn-*.cjs run test/all
+```
+
+It calls the Yarn release the repository carries, because plain `yarn` does not work on the VM: Volta has no
+Yarn set up. `GIT_CONFIG_GLOBAL=/dev/null` leaves out your global git settings, because the Pi-hole tests fail
+when those sign tags. On Linux `install` swaps the macOS packages in the checked-in `.yarn/cache` for Linux ones;
+do not commit that.
+
 ## Cluster access and Grafana
 
 On this VM, and only here, `kubectl` (and `flux`, `k9s`) reach the cluster as the `firstmate` service
@@ -620,6 +657,9 @@ and `terraform validate`. These need the real host or guest and have not run:
   model and a throwaway keyring: the update, a night with nothing newer, a held package lock, a changed
   package, a killed job, an app that was stopped, and the timer at a near time. Not seen: a run on the VM
   itself, its own keyring across a run, and xrdp staying up (a stand-in service did).
+- **PowerShell on the VM.** Its play ran from `deploy.yml` over SSH against an Ubuntu 24.04 container with systemd,
+  where the `gaming-pc` tests then passed and a service holding an outdated library was left running. It has not
+  run on the VM.
 - `deploy.yml` end to end on a real guest. Its tasks were checked by syntax and by reading; `verify.yml`
   and `pve-prepare.yml` were run against stand-ins.
 - Idle memory and CPU of the guest, and the stop and start timing of the k8s-main resize.
