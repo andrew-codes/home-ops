@@ -40,16 +40,15 @@ jobs:
     name: Package and publish affected apps
     runs-on: ubuntu-latest
     permissions:
-      actions: read
       contents: read
       packages: write
     needs:
       - test
-    # One publish job at a time, so each one sees what the others published.
-    # Without queue: max, a job that starts waiting cancels the one already
-    # waiting, even when that one has the newer commit.
+    # One publish job at a time across the workflows in this group, so each one
+    # sees what the others published. Without queue: max, a job that starts
+    # waiting cancels the one already waiting.
     concurrency:
-      group: publish-affected-apps
+      group: publish-apps
       cancel-in-progress: false
       queue: max
     steps:
@@ -81,16 +80,17 @@ jobs:
           password: ${{ secrets.GHCR_PAT }}
       - name: Install deps
         run: yarn
-      - name: Find the newest published commit
-        id: published
+      - name: Find the apps to publish
+        id: unpublished
         run: |
-          base="$(scripts/bin/publish-base.sh "$GITHUB_REF_NAME")"
-          echo "Publishing the apps that changed between $base and $GITHUB_SHA"
-          echo "base=$base" >> "$GITHUB_OUTPUT"
+          apps="$(scripts/bin/unpublished-apps.sh "$GITHUB_REF_NAME")"
+          echo "apps=$apps" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
+          GITHUB_USERNAME: ${{ github.actor }}
       - name: Publish affected apps
-        run: yarn nx affected --target=publish --parallel --base=${{ steps.published.outputs.base }} --head=HEAD --verbose --exclude=backups
+        if: steps.unpublished.outputs.apps != ''
+        run: yarn nx run-many --target=publish --parallel --projects=${{ steps.unpublished.outputs.apps }} --verbose --exclude=backups
         env:
           GITHUB_USERNAME: ${{ github.actor }}
           NODE_ENV: production

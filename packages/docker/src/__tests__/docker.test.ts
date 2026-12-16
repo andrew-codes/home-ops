@@ -120,6 +120,56 @@ describe("docker", () => {
     )
   })
 
+  // The main build compares this label with main to learn which apps it still
+  // has to publish.
+  describe("naming the commit an image was built from", () => {
+    const env = process.env
+    beforeEach(() => {
+      process.env = { ...env }
+    })
+    afterEach(() => {
+      process.env = env
+    })
+
+    const build = async () => {
+      when(sh.exec)
+        .calledWith("git rev-parse HEAD", { silent: true })
+        .mockReturnValue({
+          stderr: "",
+          stdout: "23e7fd82b1f3c5d7e9a0b2c4d6e8f0a1b3c5d7e9\n",
+          code: 0,
+        })
+      const docker = await createClient({
+        get,
+      } as unknown as ConfigurationApi<Configuration>)
+      await docker.build("some/imageName:latest")
+    }
+
+    test("An image built in CI names the checked out commit.", async () => {
+      process.env.CI = "true"
+
+      await build()
+
+      expect(sh.exec).toHaveBeenLastCalledWith(
+        expect.stringMatching(
+          /^docker buildx build .*--label org\.opencontainers\.image\.revision=23e7fd82b1f3c5d7e9a0b2c4d6e8f0a1b3c5d7e9 /,
+        ),
+        expect.anything(),
+      )
+    })
+
+    test("An image built elsewhere names none, because it can hold uncommitted changes.", async () => {
+      delete process.env.CI
+
+      await build()
+
+      expect(sh.exec).toHaveBeenLastCalledWith(
+        expect.not.stringContaining("image.revision"),
+        expect.anything(),
+      )
+    })
+  })
+
   test("Docker build CLI errors throw error.", async () => {
     when(sh.exec)
       .calledWith(expect.stringContaining("docker build"), expect.anything())
