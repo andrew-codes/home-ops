@@ -5,7 +5,7 @@ systemd runs tests/fixtures/unlock-scenario.py once; each test reads its part of
 The intent is HOO-188's and the brief's: after a restart the Default keyring can be opened
 with only a phone, "so that key can do nothing else", the password arrives on standard
 input only, and "If the host passes nothing, Infinitary still starts". Needs docker; skipped
-without it. The first run builds the image (apt, needs the network). Run with
+without it. The first run builds the image (ubuntu_image.py, needs the network). Run with
 `python3 -m unittest discover -s tests` from resources/firstmate-vm.
 """
 
@@ -17,14 +17,15 @@ import subprocess
 import unittest
 import uuid
 
+import ubuntu_image
+
 APP = pathlib.Path(__file__).resolve().parent.parent
 FILES = APP / "src" / "deployment" / "files"
 FIXTURES = APP / "tests" / "fixtures"
 VARS = (APP / "src" / "deployment" / "vars" / "main.yml").read_text()
 DOCKER = shutil.which("docker")
-IMAGE = "firstmate-vm-unlock-test:ubuntu-24.04-v1"
-DOCKERFILE = """FROM ubuntu:24.04
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\
+IMAGE = "firstmate-vm-unlock-test:ubuntu-24.04-v2"
+IMAGE_STEPS = """RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\
     dbus gnome-keyring python3 python3-gi gir1.2-glib-2.0 libglib2.0-bin openssh-server openssh-client \\
     sudo systemd procps xauth && rm -rf /var/lib/apt/lists/*
 """
@@ -51,10 +52,7 @@ class UnlockKeyringTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        build = subprocess.run(
-            [DOCKER, "build", "--tag", IMAGE, "-"], input=DOCKERFILE, text=True, capture_output=True)
-        if build.returncode != 0:
-            raise AssertionError("could not build the test image:\n" + build.stderr[-2000:])
+        ubuntu_image.build(IMAGE, IMAGE_STEPS)
         name = f"unlock-test-{uuid.uuid4().hex[:12]}"
         command = [
             # --init reaps the keyring daemon the scenario stops, which would otherwise stay as a zombie.
