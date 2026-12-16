@@ -12,6 +12,7 @@
     - "{{ playbook_dir }}/../vars/kube-version.yml"
     - "{{ playbook_dir }}/../vars/iscsi.yml"
     - "{{ playbook_dir }}/../vars/storage-network.yml"
+    - "{{ playbook_dir }}/../vars/kernel-limits.yml"
 
   tasks:
     - name: Disable password SSH access
@@ -281,6 +282,10 @@
         value: 1
         state: present
         reload: yes
+
+    # Shared with playbooks/kernel-limits.yml.
+    - name: Apply the kernel limits
+      ansible.builtin.import_tasks: ../tasks/kernel-limits.yml
 
     - name: Enable service kubelet, and enable persistently
       service:

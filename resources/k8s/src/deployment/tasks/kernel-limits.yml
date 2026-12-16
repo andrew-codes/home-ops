@@ -1,0 +1,41 @@
+# Shared by the node prep playbook (playbooks/prepare.yml) and the standalone
+# playbooks/kernel-limits.yml. It takes effect at once, survives a restart and
+# restarts nothing. Needs the vars in vars/kernel-limits.yml.
+# The write below replaces the whole file, so a setting that someone else saved
+# in it, such as max_user_watches, would be gone at the next boot. sysctl also
+# takes "/" for "." in a key, so that spelling is this setting too.
+- name: Read the other settings in the inotify drop-in
+  ansible.builtin.shell: |
+    [ ! -e "$DROPIN" ] || sed -E '/^[[:space:]]*($|[#;]|-?[[:space:]]*fs(\.inotify\.|\/inotify\/)max_user_instances[[:space:]]*=)/d' "$DROPIN"
+  environment:
+    DROPIN: "{{ inotify_sysctl_file }}"
+  register: inotify_other_settings
+  changed_when: false
+  check_mode: false
+
+- name: Refuse to overwrite another setting
+  ansible.builtin.assert:
+    that: inotify_other_settings.stdout_lines | length == 0
+    fail_msg: >-
+      {{ inotify_sysctl_file }} also holds {{ inotify_other_settings.stdout_lines | join(', ') }}.
+      Move that to another file in /etc/sysctl.d, then run this again.
+    quiet: true
+
+# The sysctl module keeps the lines it does not manage, including a
+# "-fs.inotify..." line that its reload applies after the value. Writing the
+# whole file first removes them before anything reloads it.
+- name: Keep the inotify drop-in to its one setting
+  ansible.builtin.copy:
+    dest: "{{ inotify_sysctl_file }}"
+    content: |
+      fs.inotify.max_user_instances={{ inotify_max_user_instances }}
+    mode: "0644"
+
+- name: Raise the inotify instance limit
+  ansible.posix.sysctl:
+    name: fs.inotify.max_user_instances
+    value: "{{ inotify_max_user_instances }}"
+    state: present
+    sysctl_set: true
+    reload: true
+    sysctl_file: "{{ inotify_sysctl_file }}"
