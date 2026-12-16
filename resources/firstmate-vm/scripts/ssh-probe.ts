@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process"
+import { probeSshLogin } from "@ha/ssh-public-keys"
 import net from "node:net"
 
 /**
@@ -14,28 +14,7 @@ const canLogin = (
   sshCommonArgs: string,
   connectTimeoutSeconds = 5,
 ): Promise<boolean> =>
-  new Promise((resolve) => {
-    execFile(
-      "ssh",
-      [
-        ...sshCommonArgs.split(/\s+/).filter(Boolean),
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        `ConnectTimeout=${connectTimeoutSeconds}`,
-        "-o",
-        "StrictHostKeyChecking=no",
-        "-o",
-        "UserKnownHostsFile=/dev/null",
-        "-o",
-        "LogLevel=ERROR",
-        `${username}@${ip}`,
-        "exit",
-      ],
-      { timeout: (connectTimeoutSeconds + 10) * 1000 },
-      (error) => resolve(error === null),
-    )
-  })
+  probeSshLogin(`${username}@${ip}`, sshCommonArgs, { connectTimeoutSeconds })
 
 const tryConnect = (host: string, port: number, timeoutMs: number) =>
   new Promise<boolean>((resolve) => {

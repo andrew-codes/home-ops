@@ -25,9 +25,12 @@ the deploy paths.
    Ubuntu cloud image if the template ID does not exist yet.
 2. Terraform (`src/provision/provision.tf`): clones the template into the VM.
 3. `src/provision/provision.yml`: waits for SSH.
+
 4. `nx run resource-k8s:deploy` (`scripts/deploy.ts`): `reset-k8s` (skipped on a fresh VM with no kubeadm), `prepare` (packages, containerd, kubeadm, iSCSI,
    multipath), `restore-state` (only with `--restore`), `setup-k8s` (kubeadm init,
    Flannel). It then saves the kubeconfig to `k8s/config`.
+
+The VM accepts every public key in `proxmox/ssh-key/public` and `dev/ssh-key/public` (one key per line, checked before any write, see [`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md)); each lands as one quoted line in the cloud-init user-data. Cloud-init seeds the keys when the VM is created and does not backfill a running k8s-main: a key added later reaches it only by adding the line to `~/.ssh/authorized_keys` there. Do not run `nx run resource-k8s:provision` or `nx run resource-k8s:deploy` to add a key: both reset kubeadm. Terraform ignores changes to `sshkeys`, so editing the 1Password fields never shows up as a change that `vm-plan` or `vm-apply` (the NIC-only workflow) would refuse.
 
 This is how the running VM was created. The VM (guest ID `120144`) runs on `pve-next` after the cut-over described
 [below](#migrating-from-the-lxc-container-ct-20144---done), and the old container is stopped.

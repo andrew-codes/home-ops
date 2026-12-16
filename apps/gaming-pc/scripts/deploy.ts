@@ -4,6 +4,7 @@ import sh from "shelljs"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { throwIfError } from "@ha/shell-utils"
+import { parseSshPublicKeyFields } from "@ha/ssh-public-keys"
 
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -15,8 +16,18 @@ const run = async (
   const username = await configurationApi.get("gaming-pc/username")
   const password = await configurationApi.get("gaming-pc/password")
   const andrewPassword = await configurationApi.get("gaming-pc/andrew-password")
-  const haSshPub = await configurationApi.get("home-assistant/ssh-key-public")
-  const devSshPub = await configurationApi.get("dev/ssh-key/public")
+  // Each field holds one public key per line. Both are checked before the first
+  // file is written; a key both fields hold is written once.
+  const authorizedKeys = parseSshPublicKeyFields([
+    {
+      field: "home-assistant/ssh-key-public",
+      value: await configurationApi.get("home-assistant/ssh-key-public"),
+    },
+    {
+      field: "dev/ssh-key/public",
+      value: await configurationApi.get("dev/ssh-key/public"),
+    },
+  ])
   const nutMonitorUsername = await configurationApi.get("nut/monitor-username")
   const nutMonitorPassword = await configurationApi.get("nut/monitor-password")
   // The UPS (NUT) server is the TrueNAS box, see apps/truenas.
@@ -74,8 +85,7 @@ gaming_pc_storage_required: ${storageRequired}
   )
   await fs.writeFile(
     path.join(__dirname, "..", ".secrets", "authorized_keys"),
-    `${haSshPub}
-${devSshPub}`,
+    `${authorizedKeys.join("\n")}\n`,
     "utf8",
   )
 

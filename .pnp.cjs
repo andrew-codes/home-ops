@@ -191,6 +191,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:packages/shell-utils"\
     },\
     {\
+      "name": "@ha/ssh-public-keys",\
+      "reference": "workspace:packages/ssh-public-keys"\
+    },\
+    {\
       "name": "@ha/string-utils",\
       "reference": "workspace:packages/string-utils"\
     },\
@@ -290,6 +294,7 @@ const RAW_RUNTIME_STATE =
     ["@ha/secret-utils", ["workspace:packages/secret-utils"]],\
     ["@ha/secrets", ["workspace:tools/nx-secrets-generators"]],\
     ["@ha/shell-utils", ["workspace:packages/shell-utils"]],\
+    ["@ha/ssh-public-keys", ["workspace:packages/ssh-public-keys"]],\
     ["@ha/string-utils", ["workspace:packages/string-utils"]],\
     ["@ha/tailscale", ["workspace:apps/tailscale"]],\
     ["@ha/terraform", ["workspace:packages/terraform"]],\
@@ -4390,6 +4395,7 @@ const RAW_RUNTIME_STATE =
           ["@ha/firstmate-vm", "workspace:resources/firstmate-vm"],\
           ["@ha/logger", "workspace:packages/logger"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
+          ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
           ["@ha/terraform", "workspace:packages/terraform"],\
           ["@types/jest", "npm:29.5.14"],\
           ["@types/node", "npm:18.19.76"],\
@@ -4436,6 +4442,7 @@ const RAW_RUNTIME_STATE =
           ["@ha/gaming-pc", "workspace:apps/gaming-pc"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/shell-utils", "workspace:packages/shell-utils"],\
+          ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
           ["@octokit/core", "npm:4.2.4"],\
           ["nx", "virtual:85c0f521a8514f30adb5df44e947480f889fddbd4d831b7a7931b9b48ec636974b64721eaf015f6c33825b027d85f89b8520b643715314ce34e26dfb4936c1a3#npm:24.1.1"],\
           ["shelljs", "npm:0.8.5"]\
@@ -4795,6 +4802,7 @@ const RAW_RUNTIME_STATE =
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/pihole", "workspace:apps/pihole"],\
           ["@ha/shell-utils", "workspace:packages/shell-utils"],\
+          ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
           ["@ha/terraform", "workspace:packages/terraform"],\
           ["@types/jest", "npm:29.5.14"],\
           ["@types/node", "npm:18.19.76"],\
@@ -4839,6 +4847,7 @@ const RAW_RUNTIME_STATE =
           ["@ha/logger", "workspace:packages/logger"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/pve", "workspace:apps/pve"],\
+          ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
           ["nx", "virtual:85c0f521a8514f30adb5df44e947480f889fddbd4d831b7a7931b9b48ec636974b64721eaf015f6c33825b027d85f89b8520b643715314ce34e26dfb4936c1a3#npm:24.1.1"]\
         ],\
         "linkType": "SOFT"\
@@ -4873,6 +4882,7 @@ const RAW_RUNTIME_STATE =
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/resource-k8s", "workspace:resources/k8s"],\
           ["@ha/shell-utils", "workspace:packages/shell-utils"],\
+          ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
           ["@ha/terraform", "workspace:packages/terraform"],\
           ["@types/jest", "npm:29.5.14"],\
           ["@types/node", "npm:18.19.76"],\
@@ -4965,6 +4975,23 @@ const RAW_RUNTIME_STATE =
         "linkType": "SOFT"\
       }]\
     ]],\
+    ["@ha/ssh-public-keys", [\
+      ["workspace:packages/ssh-public-keys", {\
+        "packageLocation": "./packages/ssh-public-keys/",\
+        "packageDependencies": [\
+          ["@ha/configure-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest"],\
+          ["@ha/nx-executors", "workspace:packages/nx-executors"],\
+          ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
+          ["@types/jest", "npm:29.5.14"],\
+          ["@types/node", "npm:18.19.76"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
+          ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.9"],\
+          ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
     ["@ha/string-utils", [\
       ["workspace:packages/string-utils", {\
         "packageLocation": "./packages/string-utils/",\
@@ -4996,6 +5023,7 @@ const RAW_RUNTIME_STATE =
           ["@ha/logger", "workspace:packages/logger"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/shell-utils", "workspace:packages/shell-utils"],\
+          ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
           ["@ha/tailscale", "workspace:apps/tailscale"],\
           ["@ha/terraform", "workspace:packages/terraform"],\
           ["nx", "virtual:85c0f521a8514f30adb5df44e947480f889fddbd4d831b7a7931b9b48ec636974b64721eaf015f6c33825b027d85f89b8520b643715314ce34e26dfb4936c1a3#npm:24.1.1"],\
@@ -5139,6 +5167,7 @@ const RAW_RUNTIME_STATE =
           ["@ha/configure-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest"],\
           ["@ha/logger", "workspace:packages/logger"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
+          ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
           ["@ha/terraform", "workspace:packages/terraform"],\
           ["@ha/windows-dev", "workspace:resources/windows-dev"],\
           ["@types/jest", "npm:29.5.14"],\

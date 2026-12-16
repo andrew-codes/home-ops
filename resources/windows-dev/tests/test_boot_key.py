@@ -103,8 +103,7 @@ class PressBootKeyPlaybookTests(unittest.TestCase):
                 [ANSIBLE, "--inventory", "localhost,", "--extra-vars", json.dumps(extra), str(PLAYBOOK)],
                 capture_output=True,
                 text=True,
-                env=env,
-            )
+                env=env, stdin=subprocess.DEVNULL)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             logged = [json.loads(line) for line in calls.read_text().splitlines()]
             self.assertIn(["qm", "sendkey", "30000", "f12"], logged)

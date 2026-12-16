@@ -22,7 +22,8 @@ import unittest
 APP = pathlib.Path(__file__).resolve().parent.parent
 PLAYBOOK = APP / "src" / "deployment" / "verify.yml"
 ANSIBLE = shutil.which("ansible-playbook")
-KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOperatorKeyForTests operator"
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto operator"
+SECOND_KEY = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOPcCi7TXorFYSCuKiM/NcqDNNszgMqc2Thy4E0vkdYNsW0U5WTpBRWQsm0+o56+0hPS/LJbbQeGvEMRCZEnxh4= laptop's: second"
 
 STUB = f"""#!{sys.executable}
 import json, os, sys
@@ -227,7 +228,7 @@ class VerifyTests(unittest.TestCase):
     def git(self, args):
         # Newer git detaches an automatic maintenance run after a commit; its lock file
         # can still exist when the tree is first listed and be gone by the second listing.
-        subprocess.run(["git", "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-C", str(self.mount), *args], check=True, capture_output=True, env=dict(os.environ, **GIT_IDENTITY))
+        subprocess.run(["git", "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-C", str(self.mount), *args], check=True, capture_output=True, env=dict(os.environ, **GIT_IDENTITY), stdin=subprocess.DEVNULL)
 
     def run_play(self, variables=None):
         extra = self.root / "vars.json"
@@ -238,7 +239,7 @@ class VerifyTests(unittest.TestCase):
                     "ansible_connection": "local",
                     "ansible_become": False,
                     "admin_username": "dev",
-                    "admin_ssh_public_key": KEY,
+                    "admin_ssh_public_keys": [{"__ansible_unsafe": KEY}],
                     "authorized_keys_file": str(self.keys),
                     "devtools_profile_file": str(self.profile),
                     "sudoers_file": str(self.root / "sudoers"),
@@ -273,8 +274,7 @@ class VerifyTests(unittest.TestCase):
             [ANSIBLE, "--inventory", "localhost,", "--extra-vars", f"@{extra}", str(PLAYBOOK)],
             env=self.env,
             capture_output=True,
-            text=True,
-        )
+            text=True, stdin=subprocess.DEVNULL)
 
     def lines(self, result):
         text = result.stdout.replace('\\"', '"')
@@ -319,7 +319,17 @@ class VerifyTests(unittest.TestCase):
     def test_reports_a_missing_operator_key(self):
         self.keys.write_text("ssh-ed25519 AAAAsomeoneelse other\n")
         failing = self.failing(self.run_play())
-        self.assertTrue(any("SSH key is authorised" in line for line in failing), failing)
+        self.assertTrue(any("SSH keys are authorised" in line for line in failing), failing)
+
+    def test_every_operator_key_must_be_authorised(self):
+        # Intent: HOO-3, several operator keys; one missing key is a failed check.
+        keys = {"admin_ssh_public_keys": [{"__ansible_unsafe": KEY}, {"__ansible_unsafe": SECOND_KEY}]}
+        self.keys.write_text(f"{KEY}\n")
+        failing = self.failing(self.run_play(keys))
+        self.assertTrue(any("SSH keys are authorised" in line for line in failing), failing)
+        self.keys.write_text(f"other\n{SECOND_KEY}\n{KEY}\n")
+        failing = self.failing(self.run_play(keys))
+        self.assertFalse(any("SSH keys are authorised" in line for line in failing), failing)
 
     def test_reports_ssh_passwords_allowed(self):
         self.answers["sshd -T"] = {"stdout": "passwordauthentication yes\npermitrootlogin yes\n"}

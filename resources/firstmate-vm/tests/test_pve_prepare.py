@@ -40,7 +40,8 @@ sys.exit(answer.get("rc", 0))
 
 GIB = 1024**3
 MIB = 1024**2
-KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOperatorKeyForTests operator"
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto operator"
+SECOND_KEY = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOPcCi7TXorFYSCuKiM/NcqDNNszgMqc2Thy4E0vkdYNsW0U5WTpBRWQsm0+o56+0hPS/LJbbQeGvEMRCZEnxh4= laptop's: second"
 TEMPLATE = "qm config 9000"
 
 
@@ -142,8 +143,7 @@ class PvePrepareTests(unittest.TestCase):
             [ANSIBLE, "--inventory", "localhost,", "--extra-vars", f"@{extra}", str(PLAYBOOK)],
             env=self.env,
             capture_output=True,
-            text=True,
-        )
+            text=True, stdin=subprocess.DEVNULL)
 
     def snippet(self):
         return self.storage / "snippets" / "firstmate-user.yaml"
@@ -158,6 +158,27 @@ class PvePrepareTests(unittest.TestCase):
         self.assertIn("lock_passwd: true", text)
         self.assertIn("NOPASSWD:ALL", text)
         self.assertNotIn("passwd:", text.replace("lock_passwd", ""))
+
+    def test_every_key_reaches_the_snippet_as_one_complete_yaml_line(self):
+        # Intent: HOO-3. A comment such as "laptop's: second" holds a quote and a
+        # colon-space that a bare YAML scalar would split into a mapping, and a character
+        # outside the basic plane must reach the snippet whole, not as a surrogate escape.
+        keys = [KEY, SECOND_KEY, SECOND_KEY.split(" ")[0] + " " + SECOND_KEY.split(" ")[1] + " {{ 7 * 7 }} {% if x %} caf\u00e9 \U0001F600"]
+        result = self.run_play({"ssh_public_keys": [{"__ansible_unsafe": k} for k in keys]})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        check = self.root / "check.yml"
+        check.write_text(
+            "- hosts: localhost\n  gather_facts: no\n  tasks:\n"
+            "    - ansible.builtin.assert:\n"
+            "        that: (lookup('file', snippet) | from_yaml).users[0].ssh_authorized_keys == keys\n"
+        )
+        extra = self.root / "check-vars.json"
+        extra.write_text(json.dumps({"snippet": str(self.snippet()), "keys": [{"__ansible_unsafe": k} for k in keys],
+                                     "ansible_python_interpreter": sys.executable}))
+        verdict = subprocess.run(
+            [ANSIBLE, "--inventory", "localhost,", "--extra-vars", f"@{extra}", str(check)],
+            env=self.env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(verdict.returncode, 0, verdict.stdout + verdict.stderr)
 
     def test_stops_while_k8s_main_still_has_64_gib(self):
         self.guests([guest(120144, "k8s-main", 65536)] + RESIZED[1:4])

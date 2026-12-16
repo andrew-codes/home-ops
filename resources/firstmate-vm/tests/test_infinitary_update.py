@@ -191,7 +191,7 @@ class CommandTests(unittest.TestCase):
         (self.root / request).write_text(json.dumps({"channel": request, "value": value}))
 
     def call(self, *arguments, **env):
-        return subprocess.run([str(SCRIPT), *arguments], env={**self.env, **env}, capture_output=True, text=True, timeout=60)
+        return subprocess.run([str(SCRIPT), *arguments], env={**self.env, **env}, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
 
     def test_a_night_with_nothing_newer_starts_a_stopped_app_and_asks_for_nothing_else(self):
         self.answer("inf:update:check", {"currentVersion": OLD, "updateAvailable": False})
@@ -246,8 +246,7 @@ class TimerTests(unittest.TestCase):
             with self.subTest(machine_zone=zone):
                 out = subprocess.run(
                     ["systemd-analyze", "calendar", "--iterations=400", "--base-time=2026-12-15 12:00:00 UTC", calendar],
-                    check=True, capture_output=True, text=True, env=dict(os.environ, TZ=zone, LC_ALL="C"),
-                ).stdout
+                    check=True, capture_output=True, text=True, env=dict(os.environ, TZ=zone, LC_ALL="C"), stdin=subprocess.DEVNULL).stdout
                 # On a machine in UTC the list is in UTC alone; elsewhere each run also has a UTC line.
                 utc = re.findall(r"\w{3} (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC", out)
                 runs = [

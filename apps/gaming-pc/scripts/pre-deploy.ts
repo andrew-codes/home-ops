@@ -2,6 +2,10 @@ import { spawnSync } from "child_process"
 import type { SpawnSyncReturns } from "child_process"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
+import {
+  encodeSshPublicKeysForPowerShell,
+  parseSshPublicKeys,
+} from "@ha/ssh-public-keys"
 
 /**
  * Prepares both ends of `nx deploy gaming-pc`.
@@ -13,7 +17,7 @@ import type { Configuration } from "@ha/configuration-workspace"
  *   is; nothing is upgraded behind the operator's back.
  * - The Windows half cannot be automated from here without lying about it.
  *   That block is what *enables* SSH, so there is no SSH to run it over. It is
- *   emitted as a ready-to-paste block with the real public key already
+ *   emitted as a ready-to-paste block with the real public keys already
  *   substituted, which removes the one genuinely error-prone step, and then
  *   the result is verified so the operator learns the prerequisites are
  *   satisfied before running a deploy rather than watching one fail.
@@ -144,7 +148,9 @@ const ensureCollection = (name: string): string => {
   return installed ? `installed (${installed})` : "installed"
 }
 
-const windowsPrerequisiteBlock = (publicKey: string): string =>
+export const windowsPrerequisiteBlock = (
+  publicKeys: ReadonlyArray<string>,
+): string =>
   `# Install the OpenSSH server that ships with Windows.
 Get-WindowsCapability -Online -Name OpenSSH.Server* | Add-WindowsCapability -Online
 
@@ -161,12 +167,32 @@ New-ItemProperty -Path HKLM:\\SOFTWARE\\OpenSSH -Name DefaultShell \`
   -Value ${POWERSHELL_DEFAULT_SHELL} \`
   -PropertyType String -Force
 
-# Authorize this Mac's public key. Until the playbook installs its own
-# sshd_config, administrators share one key file.
-$key = '${publicKey.trim().replace(/'/g, "''")}'
+# Authorize this Mac's public keys (base64 of the key list, so a comment cannot
+# break the string). Until the playbook installs its own sshd_config,
+# administrators share one key file; keys already in it are left alone.
+$keys = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${encodeSshPublicKeysForPowerShell(publicKeys)}')) -split "\`n"
 $adminKeys = "$env:ProgramData\\ssh\\administrators_authorized_keys"
-if (-not (Select-String -Path $adminKeys -SimpleMatch $key -ErrorAction SilentlyContinue)) {
-  Add-Content -Path $adminKeys -Value $key
+$utf8 = New-Object System.Text.UTF8Encoding $false
+# Read and append as UTF-8 without a byte order mark: Add-Content and Select-String
+# use the ANSI code page in Windows PowerShell and would garble a non-ASCII comment.
+# Keys are appended, never rewritten, so a failed write cannot remove a key that works.
+$existing = ''
+if (Test-Path -LiteralPath $adminKeys) { $existing = [System.IO.File]::ReadAllText($adminKeys, $utf8) }
+# A key counts as present only as an active entry (not a comment line, and not text
+# inside another key's comment) with the same type and key data; case matters in base64.
+$present = @($existing -split "\`r?\`n" | ForEach-Object { $_.Trim() } |
+  Where-Object { $_ -and -not $_.StartsWith('#') } | ForEach-Object { ($_ -split '\\s+')[0..1] -join ' ' })
+foreach ($key in $keys) {
+  $entry = $key.Trim()
+  if (-not $entry) { continue }
+  $identity = ($entry -split '\\s+')[0..1] -join ' '
+  if ($present -cnotcontains $identity) {
+    $prefix = ''
+    if ($existing -and -not $existing.EndsWith("\`n")) { $prefix = "\`r\`n" }
+    [System.IO.File]::AppendAllText($adminKeys, $prefix + $entry + "\`r\`n", $utf8)
+    $existing += $prefix + $entry + "\`r\`n"
+    $present += $identity
+  }
 }
 icacls $adminKeys /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F'`
 
@@ -344,12 +370,15 @@ const run = async (
     console.log(`  ${collection}: ${ensureCollection(collection)}`)
   }
 
-  const publicKey = await configurationApi.get("dev/ssh-key/public")
+  const publicKeys = parseSshPublicKeys(
+    "dev/ssh-key/public",
+    await configurationApi.get("dev/ssh-key/public"),
+  )
   const host = await configurationApi.get("gaming-pc/ip")
   const username = await configurationApi.get("gaming-pc/username")
 
   // The address and the account name come from 1Password and stay out of the
-  // report; only the public key, which is public by construction and has to be
+  // report; only the public keys, which are public by construction and have to be
   // pasted onto the machine, is printed.
   const redact = (text: string): string =>
     text
@@ -403,8 +432,8 @@ const run = async (
       "This part cannot be automated from here: the block below is what\n" +
       "enables SSH, so there is no SSH to run it over. Open an Administrator\n" +
       "PowerShell **on the gaming PC** and paste it. It is safe to re-run, it\n" +
-      "downloads nothing, and it needs no reboot. This Mac's public key is\n" +
-      "already filled in.\n\n" +
+      "downloads nothing, and it needs no reboot. This Mac's public keys\n" +
+      "are already filled in.\n\n" +
       "If the machine was provisioned before this repo moved to SSH, run\n" +
       "`choco uninstall openssh -y` first: the Chocolatey package registers a\n" +
       "competing sshd from a different OpenSSH build.\n",
@@ -412,7 +441,7 @@ const run = async (
   console.log(
     "-------------------------- copy from here --------------------------",
   )
-  console.log(windowsPrerequisiteBlock(publicKey))
+  console.log(windowsPrerequisiteBlock(publicKeys))
   console.log(
     "--------------------------- to here --------------------------------\n",
   )

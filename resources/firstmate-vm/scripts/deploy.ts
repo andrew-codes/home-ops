@@ -73,6 +73,7 @@ const run = async (
       },
       undefined,
       {
+        ...guest.secretVars,
         admin_password: password,
         ...(tailscaleAuthKey ? { tailscale_auth_key: tailscaleAuthKey } : {}),
         ...(truenasUsername && truenasPassword

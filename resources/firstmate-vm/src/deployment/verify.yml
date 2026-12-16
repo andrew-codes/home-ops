@@ -37,12 +37,13 @@
         wanted: "{{ lookup('ansible.builtin.template', 'infinitary-update.service.j2') }}"
 
   tasks:
-    - name: Require the admin account and its key
+    - name: Require the admin account and its keys
       ansible.builtin.assert:
         that:
           - admin_username is defined
           - admin_username | length > 0
-          - admin_ssh_public_key is defined
+          - admin_ssh_public_keys is defined
+          - admin_ssh_public_keys | length > 0
         quiet: true
 
     - name: Check the guest agent
@@ -518,8 +519,8 @@
             ok: "{{ admin_groups.rc | default(1) == 0 and 'sudo' in (admin_groups.stdout | default('') | split(' ')) }}"
           - name: the admin user has a password set
             ok: "{{ (admin_passwd.stdout | default('') | split(' '))[1] | default('') == 'P' }}"
-          - name: the operator's SSH key is authorised for the admin user
-            ok: "{{ admin_ssh_public_key in (authorized_keys.content | default('') | b64decode | split('\n') | map('trim') | list) }}"
+          - name: the operator's SSH keys are authorised for the admin user
+            ok: "{{ admin_ssh_public_keys | map('trim') | difference(authorized_keys.content | default('') | b64decode | split('\n') | map('trim') | list) | length == 0 }}"
           - name: the admin user has a valid passwordless sudo rule
             ok: "{{ sudoers_check.rc | default(1) == 0 }}"
           - name: SSH accepts no passwords

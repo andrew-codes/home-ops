@@ -22,7 +22,7 @@ const run = async (
 
   const pveNextHost = await configurationApi.get("pve-next/host")
   const rootPassword = await configurationApi.get("pve-next/password")
-  const sshPublicKey = await configurationApi.get("proxmox-ssh-key/public")
+  const operatorKeys = await configurationApi.get("proxmox-ssh-key/public")
 
   const playbook = path.join(
     __dirname,
@@ -31,14 +31,14 @@ const run = async (
     "deploy",
     "gpu-passthrough.yml",
   )
-  await withOperatorIdentity(sshPublicKey, (sshCommonArgs) =>
+  await withOperatorIdentity(operatorKeys, pveNextHost, (sshVars) =>
     runPlaybook(
       playbook,
       [pveNextHost],
       {
         // Key first, password as the fallback: the first run has only the password,
         // and once the playbook has run, root accepts keys only.
-        ansible_ssh_common_args: sshCommonArgs,
+        ...sshVars,
       },
       undefined,
       { ansible_password: rootPassword },

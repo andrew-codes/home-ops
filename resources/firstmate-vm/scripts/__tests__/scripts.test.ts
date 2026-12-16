@@ -4,6 +4,7 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import * as terraform from "@ha/terraform"
 import fs from "fs/promises"
+import fsSync from "fs"
 import os from "os"
 import path from "path"
 import deploy from "../deploy"
@@ -27,7 +28,15 @@ const API_PASSWORD = "root-api-password"
 const TAILSCALE_KEY = "tskey-auth-kTestNotReal-abcdef"
 const SMB_PASSWORD = "nas pa$$word,with=odd#chars"
 const SMB_USERNAME = "firstmate-nas"
-const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey operator"
+// Disposable keys made with ssh-keygen; the private halves were discarded.
+const KEY =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto operator"
+const SECOND_KEY =
+  "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOPcCi7TXorFYSCuKiM/NcqDNNszgMqc2Thy4E0vkdYNsW0U5WTpBRWQsm0+o56+0hPS/LJbbQeGvEMRCZEnxh4= Andrew's laptop: second"
+
+const unsafe = (...keys: string[]) =>
+  keys.map((key) => ({ __ansible_unsafe: key }))
+const keysVars = { admin_ssh_public_keys: unsafe(KEY) }
 
 const values: Record<string, string> = {
   "pve-next/host": "pve-next.local",
@@ -61,6 +70,38 @@ const configurationApi = (overrides: Record<string, string | null> = {}) => {
     get,
   }
 }
+
+// A stand-in ssh for the deploy's own connection: it plays a control master that
+// logged in with the identity file it was given, and keeps running until stopped.
+const standInSshDirectory = fsSync.mkdtempSync(
+  path.join(os.tmpdir(), "stand-in-ssh-"),
+)
+fsSync.writeFileSync(
+  path.join(standInSshDirectory, "ssh"),
+  `#!/bin/sh
+[ "$1" = "-G" ] && exit 0
+for a in "$@"; do
+  case "$a" in
+    ControlPath=*) socket="\${a#ControlPath=}" ;;
+    IdentityFile=*) key="\${a#IdentityFile=}" ;;
+  esac
+done
+: > "$socket"
+fingerprint=$(ssh-keygen -lf "$key" | cut -d" " -f2)
+echo "debug1: Server accepts key: $key ED25519 $fingerprint agent" >&2
+echo 'Authenticated to host ([10.2.0.181]:22) using "publickey".' >&2
+exec sleep 60
+`,
+  { mode: 0o755 },
+)
+const pathBefore = process.env.PATH
+beforeAll(() => {
+  process.env.PATH = `${standInSshDirectory}:${pathBefore}`
+})
+afterAll(() => {
+  process.env.PATH = pathBefore
+  fsSync.rmSync(standInSshDirectory, { recursive: true, force: true })
+})
 
 const calls: string[] = []
 
@@ -114,7 +155,8 @@ describe("provision", () => {
   it("runs the prepare playbook on pve-next with the VM's size and the admin account", async () => {
     await provision(configurationApi().api)
 
-    const [playbook, hosts, vars] = (runPlaybook as jest.Mock).mock.calls[0]
+    const [playbook, hosts, vars, , secretVars] = (runPlaybook as jest.Mock)
+      .mock.calls[0]
     expect(playbook).toMatch(/src\/provision\/pve-prepare\.yml$/)
     expect(hosts).toEqual(["pve-next.local"])
     expect(vars).toEqual({
@@ -131,8 +173,20 @@ describe("provision", () => {
       host_reserve_mib: 8192,
       pool_reserve_gib: 150,
       admin_username: "dev",
-      ssh_public_keys: [KEY],
     })
+    expect(secretVars).toEqual({ ssh_public_keys: unsafe(KEY) })
+  })
+
+  it("passes every key of the list to cloud-init, the prepare playbook and the Terraform snippet", async () => {
+    const field = `${KEY}\r\n\r\n${SECOND_KEY}\n${KEY}\n`
+    await provision(configurationApi({ "firstmate-vm/public": field }).api)
+
+    const [, , , , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
+    expect(secretVars).toEqual({
+      ssh_public_keys: unsafe(KEY, SECOND_KEY),
+    })
+    const [vars] = (terraform.applyPlan as jest.Mock).mock.calls[0]
+    expect(vars.sshKey).toBe(`${KEY}\n${SECOND_KEY}`)
   })
 
   it("defines one VM with 32 cores, a 48 GiB ceiling and a 24 GiB balloon floor", async () => {
@@ -179,7 +233,7 @@ describe("provision", () => {
     ])
     expect(everything).not.toContain(PASSWORD)
     for (const call of (runPlaybook as jest.Mock).mock.calls) {
-      expect(call[4]).toBeUndefined()
+      expect(Object.keys(call[4] ?? {})).not.toContain("admin_password")
     }
   })
 
@@ -188,8 +242,12 @@ describe("provision", () => {
     ["a reserved username", { "firstmate-vm/username": "root" }],
     ["a username with a space", { "firstmate-vm/username": "dev user" }],
     ["a bad address", { "firstmate-vm/ip": "10.2.0" }],
-    ["two keys", { "firstmate-vm/public": `${KEY}\n${KEY}` }],
+    ["an empty key field", { "firstmate-vm/public": " \n" }],
     ["a key that is not a key", { "firstmate-vm/public": "hello" }],
+    [
+      "a good key then a private key line",
+      { "firstmate-vm/public": `${KEY}\n-----BEGIN OPENSSH PRIVATE KEY-----` },
+    ],
     ["a missing Proxmox password", { "pve-next/password": null }],
   ])("stops before touching anything on %s", async (_name, overrides) => {
     await expect(
@@ -304,10 +362,40 @@ describe("deploy", () => {
       ansible_port: 22,
       vm_name: "firstmate",
       admin_username: "dev",
-      admin_ssh_public_key: KEY,
       observability_host: "192.0.2.20",
     })
+    expect(vars).not.toHaveProperty("admin_ssh_public_keys")
     expect(vars.ansible_ssh_common_args).toContain("IdentitiesOnly=yes")
+    expect(vars.ansible_ssh_common_args).toContain(
+      "PreferredAuthentications=publickey ",
+    )
+  })
+
+  it("authorizes the whole list and offers the one key that logs in, tried on its own connection", async () => {
+    ;(canLogin as jest.Mock)
+      .mockReset()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true)
+
+    await deploy(
+      configurationApi({ "firstmate-vm/public": `${KEY}\n${SECOND_KEY}` }).api,
+    )
+
+    const [, , vars, , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
+    expect(secretVars.admin_ssh_public_keys).toEqual(unsafe(KEY, SECOND_KEY))
+    const probes = (canLogin as jest.Mock).mock.calls.map((call) => call[2])
+    expect(probes).toHaveLength(2)
+    for (const probe of probes) {
+      expect(probe.match(/IdentityFile=/g)).toHaveLength(1)
+    }
+    expect(probes[0]).toContain("operator-1.pub")
+    expect(probes[1]).toContain("operator-2.pub")
+    // The deploy offers the probed key and adds its own connection socket.
+    expect(vars.ansible_ssh_common_args).toMatch(
+      new RegExp(
+        `^${probes[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} -o ControlPath=/tmp/ssh-cp-\\w+/m$`,
+      ),
+    )
   })
 
   it("hands the admin password to the playbook only through the secret file", async () => {
@@ -315,7 +403,7 @@ describe("deploy", () => {
 
     const [, , vars, privateKey, secretVars] = (runPlaybook as jest.Mock).mock
       .calls[0]
-    expect(secretVars).toEqual({ admin_password: PASSWORD })
+    expect(secretVars).toEqual({ ...keysVars, admin_password: PASSWORD })
     expect(privateKey).toBeUndefined()
     expect(JSON.stringify(vars)).not.toContain(PASSWORD)
   })
@@ -329,6 +417,7 @@ describe("deploy", () => {
     const [, , vars, privateKey, secretVars] = (runPlaybook as jest.Mock).mock
       .calls[0]
     expect(secretVars).toEqual({
+      ...keysVars,
       admin_password: PASSWORD,
       tailscale_auth_key: TAILSCALE_KEY,
     })
@@ -340,7 +429,7 @@ describe("deploy", () => {
     await deploy(configurationApi().api)
 
     const [, , , , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
-    expect(secretVars).toEqual({ admin_password: PASSWORD })
+    expect(secretVars).toEqual({ ...keysVars, admin_password: PASSWORD })
     expect(secretVars).not.toHaveProperty("tailscale_auth_key")
   })
 
@@ -350,6 +439,7 @@ describe("deploy", () => {
     )
 
     expect((runPlaybook as jest.Mock).mock.calls[0][4]).toEqual({
+      ...keysVars,
       admin_password: PASSWORD,
     })
   })
@@ -365,6 +455,7 @@ describe("deploy", () => {
     const [, , vars, privateKey, secretVars] = (runPlaybook as jest.Mock).mock
       .calls[0]
     expect(secretVars).toEqual({
+      ...keysVars,
       admin_password: PASSWORD,
       truenas_smb_username: SMB_USERNAME,
       truenas_smb_password: SMB_PASSWORD,
@@ -382,6 +473,7 @@ describe("deploy", () => {
     await deploy(configurationApi().api)
 
     expect((runPlaybook as jest.Mock).mock.calls[0][4]).toEqual({
+      ...keysVars,
       admin_password: PASSWORD,
     })
     expect(logger.warn).not.toHaveBeenCalled()
@@ -396,6 +488,7 @@ describe("deploy", () => {
       await deploy(configurationApi(half).api)
 
       expect((runPlaybook as jest.Mock).mock.calls[0][4]).toEqual({
+        ...keysVars,
         admin_password: PASSWORD,
       })
       expect(logger.warn).toHaveBeenCalledTimes(1)
@@ -463,7 +556,7 @@ describe("deploy", () => {
     ;(canLogin as jest.Mock).mockReset().mockResolvedValue(false)
 
     await expect(deploy(configurationApi().api)).rejects.toThrow(
-      /rejects the key in firstmate-vm\/public/,
+      /rejects every key in firstmate-vm\/public/,
     )
     expect(runPlaybook).not.toHaveBeenCalled()
   })
@@ -492,8 +585,8 @@ describe("verify", () => {
       .mock.calls[0]
     expect(playbook).toMatch(/src\/deployment\/verify\.yml$/)
     expect(hosts).toEqual(["10.2.0.182"])
+    expect(secretVars).toEqual(keysVars)
     expect(vars).toMatchObject({ observability_host: "192.0.2.20" })
-    expect(secretVars).toBeUndefined()
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/password")
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/truenas")
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/truenas-username")
@@ -502,11 +595,27 @@ describe("verify", () => {
 
 describe("scripts do not leak into the temp directory", () => {
   it("leaves no operator key file behind", async () => {
+    const used: string[] = []
+    ;(runPlaybook as jest.Mock).mockImplementationOnce(
+      async (_playbook, _hosts, vars) => {
+        // The files exist while the playbook runs; read their real paths.
+        const paths = [
+          ...String(vars.ansible_ssh_common_args).matchAll(
+            /IdentityFile=(\S+)/g,
+          ),
+        ].map((match) => match[1])
+        for (const path of paths) {
+          await fs.access(path)
+          used.push(path)
+        }
+      },
+    )
+
     await deploy(configurationApi().api)
 
-    const leftovers = (await fs.readdir(os.tmpdir())).filter((name) =>
-      name.startsWith("firstmate-vm-operator-key-"),
-    )
-    expect(leftovers).toEqual([])
+    expect(used).toHaveLength(1)
+    for (const path of used) {
+      await expect(fs.access(path)).rejects.toThrow()
+    }
   })
 })

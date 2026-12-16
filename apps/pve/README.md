@@ -95,9 +95,11 @@ The root password is used once, to create the account every later run uses:
 - Gives it passwordless sudo through `/etc/sudoers.d/90-andrew`, checked with
   `visudo -cf` before it is installed. Passwordless, because the account has no password
   to ask for.
-- Adds the public key from 1Password (`proxmox-ssh-key/public`) to the user's
-  `authorized_keys`, once, with `lineinfile`. The play stops if the value is not a public
-  key (`ssh-`, `ecdsa-` or `sk-`).
+- Adds each public key from 1Password (`proxmox-ssh-key/public`, one key per line, see
+  [`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md)) to the user's
+  `authorized_keys`, once each, with `lineinfile`. `scripts/deploy.ts` rejects an empty field or a line that is not
+  a public key before it connects; the play stops too if a line does not start with `ssh-`, `ecdsa-` or `sk-`.
+  Keys already in the file stay.
 
 This task file leaves root alone; root's key and the password logins are handled last, in
 [3b. SSH hardening](#3b-ssh-hardening-tasksssh-hardeningyml).
@@ -107,8 +109,9 @@ This task file leaves root alone; root's key and the password logins are handled
 Runs last in the play (tag `ssh-hardening`), because the rest of the play still logs in as root
 with the password. It:
 
-- Adds the same public key (`proxmox-ssh-key/public`) to `/root/.ssh/authorized_keys`, once, and
-  stops if the key is not a public key or is not in the file when read back.
+- Adds the same public keys (`proxmox-ssh-key/public`) to `/root/.ssh/authorized_keys`, once each, and
+  stops if a line is not a public key or **any** key is not in the file when read back. Password logins stay on
+  until every key is there.
 - Writes the drop-in `/etc/ssh/sshd_config.d/00-pve-hardening.conf` with
   `PasswordAuthentication no`, `KbdInteractiveAuthentication no`, `PubkeyAuthentication yes` and
   `PermitRootLogin prohibit-password`. The file is checked with `sshd -t -f` before it lands, the
@@ -792,7 +795,7 @@ values, and `apps/pihole` (Pi-hole 1; Pi-hole 2 is on TrueNAS, not here), `apps/
 | `pbs/ip`, `pbs/backup-username`, `pbs/backup-password` | The Proxmox Backup Server on TrueNAS and the datastore account (owned by [`resources/pbs`](../../resources/pbs/README.md)).                                       |
 | `pbs/fingerprint`                                      | The PBS TLS fingerprint - see [PBS TLS fingerprint](#pbs-tls-fingerprint). Add it to the `pbs` item if it is missing.                                             |
 | `nut/monitor-username`, `nut/monitor-password`         | The NUT monitor account, shared with [`pbs`](../../resources/pbs/README.md#nut-ups-monitoring) and [`gaming-pc`](../gaming-pc/README.md#nut-ups-monitoring).      |
-| `proxmox-ssh-key/public`                               | The operator's SSH **public** key, one line, authorized for root and the admin user. Never read the private field.                                                |
+| `proxmox-ssh-key/public`                               | The operator's SSH **public** keys, one per line (a single key still works), authorized for root and the admin user. Never read the private field.                |
 | `k8s/ip`                                               | The k8s-main VM, for `deploy-metrics` (and the observability tasks). It must be the address k8s-main has once it runs on pve-next.                                |
 
 **Update before the first `provision` run against pve-next, and not before the guests have
@@ -811,8 +814,12 @@ missing - it does not silently skip a step.
   are not on the `ansible-playbook` command line, so `ps` and shell history never show them.
 - Every task that carries a password (`pvesm add` and `set` with the ISO and PBS passwords,
   the NUT config) has `no_log: true`. A test fails if one is added without it.
-- `ansible_ssh_common_args` makes ssh use the password only, so the SSH agent does not offer
-  every key first.
+- `withOperatorIdentity` hands each play the SSH variables (`ansible_ssh_common_args` and the Ansible
+  settings that keep commands and transfers on one connection) for the one operator key that logs in
+  to root on its own fresh connection, with the password as the fallback while no key works yet, so a
+  long key list cannot use up the server's `MaxAuthTries` first. Your other agent keys and
+  certificates are not offered to root; a key file your ssh configuration names for the host may still
+  be tried after the selected key, but it never counts when the deploy picks its key.
 
 ## Deploying
 

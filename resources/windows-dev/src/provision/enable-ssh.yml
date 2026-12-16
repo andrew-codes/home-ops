@@ -1,12 +1,16 @@
 ---
 # Repairs an installed windows-dev VM that has no reachable SSH server, without
 # reinstalling it. It runs on pve-next, never inside the guest over the network: the
-# same enable-ssh.ps1 the first logon runs is rendered with the operator's public key,
+# same enable-ssh.ps1 the first logon runs is rendered with the operator's public keys (one per line of windows-dev/public),
 # written into the guest through the QEMU guest agent (the file-write API) and run by
 # it (`qm guest exec`). Needs the guest agent to answer (the virtio guest tools) and
 # the VM to be running. Safe to run again: the script checks before every step. It
 # changes only the guest's SSH server, firewall rule and administrators_authorized_keys.
-# No password is involved, only the public key.
+# No password is involved, only the public keys. It is additive: keys already in
+# administrators_authorized_keys stay, a configured key whose type and key data are
+# missing is appended, and the file's ACL is set only when the script creates the file.
+# It exits non-zero when a key cannot be written, so it also adds a key to a healthy
+# guest that was installed with fewer: run `nx run windows-dev:enable-ssh`, no reinstall.
 - name: Install and configure the OpenSSH server in windows-dev
   hosts: all
   become: true

@@ -84,8 +84,7 @@ class TailscaleJoinTests(unittest.TestCase):
              "--extra-vars", json.dumps(extra), "--inventory", "localhost,", str(self.root / "play.yml")],
             capture_output=True,
             text=True,
-            env=dict(self.env, **env),
-        )
+            env=dict(self.env, **env), stdin=subprocess.DEVNULL)
 
     def calls(self):
         if not self.record.exists():

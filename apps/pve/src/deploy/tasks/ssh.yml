@@ -1,16 +1,18 @@
 ---
 # The setup connects as root with the root password, once. This task creates the
-# account every later run uses: a non-root admin user with the operator's key and
+# account every later run uses: a non-root admin user with the operator's keys and
 # passwordless sudo (the account has no password, so sudo cannot ask for one).
 # Root keeps its password login; this task neither enables nor removes it.
-- name: Check that the operator's public key looks like an SSH public key
+- name: Check that the operator's public keys look like SSH public keys
   ansible.builtin.assert:
     that:
-      - ssh_public_key is defined
-      - ssh_public_key | trim is match('^(ssh-|ecdsa-|sk-)')
+      - ssh_public_keys is defined
+      - ssh_public_keys | length > 0
+      - ssh_public_keys | reject('match', '^(ssh-|ecdsa-|sk-)') | list | length == 0
     fail_msg: >-
-      ssh_public_key is empty or is not a public key. The proxmox-ssh-key/public
-      secret must hold the one-line public key, not a private key.
+      ssh_public_keys is empty or holds a line that is not a public key. The
+      proxmox-ssh-key/public secret must hold one public key per line, not a
+      private key.
     quiet: true
 
 - name: Install sudo (a fresh Proxmox VE install does not always include it)
@@ -47,12 +49,13 @@
     group: "{{ pve_admin_user }}"
     mode: "0700"
 
-- name: Ensure the operator's SSH public key is authorized for the admin user
+- name: Ensure the operator's SSH public keys are authorized for the admin user
   ansible.builtin.lineinfile:
     path: "/home/{{ pve_admin_user }}/.ssh/authorized_keys"
-    line: "{{ ssh_public_key | trim }}"
+    line: "{{ item | trim }}"
     create: yes
     state: present
     owner: "{{ pve_admin_user }}"
     group: "{{ pve_admin_user }}"
     mode: "0600"
+  loop: "{{ ssh_public_keys }}"

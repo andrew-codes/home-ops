@@ -23,7 +23,7 @@ pretend otherwise:
 | Half        | What `pre-deploy` does                                                                                                                                                                                                                              |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Mac**     | Fully automated. Installs Ansible and the two collections, skips whatever is already present, and never upgrades a working install.                                                                                                                 |
-| **Windows** | Cannot be run from here: the block below is what _enables_ SSH, so there is no SSH to run it over. The target prints that block with this Mac's public key already substituted, and checks over SSH what the machine still needs before you deploy. |
+| **Windows** | Cannot be run from here: the block below is what _enables_ SSH, so there is no SSH to run it over. The target prints that block with this Mac's public keys (`dev/ssh-key/public`, one per line) already substituted, and checks over SSH what the machine still needs before you deploy. |
 
 It is safe to re-run, and re-running is how you confirm the manual half landed.
 It exits non-zero until the machine answers SSH, accepts this Mac's key, and
@@ -72,12 +72,34 @@ New-ItemProperty -Path HKLM:\SOFTWARE\OpenSSH -Name DefaultShell `
   -Value C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe `
   -PropertyType String -Force
 
-# Authorize the Mac's public key (1Password: dev/ssh-key/public). Until the
-# playbook installs its own sshd_config, administrators share one key file.
-$key = '<paste dev/ssh-key/public here>'
+# Authorize the Mac's public keys (1Password: dev/ssh-key/public, one per line).
+# Until the playbook installs its own sshd_config, administrators share one key
+# file. `pre-deploy` fills in the keys as base64 so a comment (an apostrophe, a
+# colon, non-ASCII text) cannot break the string; if you build the block by hand, make
+# the base64 on the Mac with `op read <reference> | base64`.
+$keys = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('<base64 of dev/ssh-key/public>')) -split "`n"
 $adminKeys = "$env:ProgramData\ssh\administrators_authorized_keys"
-if (-not (Select-String -Path $adminKeys -SimpleMatch $key -ErrorAction SilentlyContinue)) {
-  Add-Content -Path $adminKeys -Value $key
+$utf8 = New-Object System.Text.UTF8Encoding $false
+# UTF-8 without a byte order mark: Add-Content and Select-String use the ANSI
+# code page in Windows PowerShell and would garble a non-ASCII comment. Keys are
+# appended, never rewritten, so a failed write cannot remove a key that works.
+$existing = ''
+if (Test-Path -LiteralPath $adminKeys) { $existing = [System.IO.File]::ReadAllText($adminKeys, $utf8) }
+# A key counts as present only as an active entry (not a comment line, and not text
+# inside another key's comment) with the same type and key data; case matters in base64.
+$present = @($existing -split "`r?`n" | ForEach-Object { $_.Trim() } |
+  Where-Object { $_ -and -not $_.StartsWith('#') } | ForEach-Object { ($_ -split '\s+')[0..1] -join ' ' })
+foreach ($key in $keys) {
+  $entry = $key.Trim()
+  if (-not $entry) { continue }
+  $identity = ($entry -split '\s+')[0..1] -join ' '
+  if ($present -cnotcontains $identity) {
+    $prefix = ''
+    if ($existing -and -not $existing.EndsWith("`n")) { $prefix = "`r`n" }
+    [System.IO.File]::AppendAllText($adminKeys, $prefix + $entry + "`r`n", $utf8)
+    $existing += $prefix + $entry + "`r`n"
+    $present += $identity
+  }
 }
 icacls $adminKeys /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F'
 ```
@@ -133,7 +155,7 @@ happens to be first on `PATH`, and on a Homebrew Python it is refused outright
 also where Ansible already lives on the Mac this repo is driven from.
 
 `pywinrm` is not required _for deploying this app_. The Mac authenticates with the
-private key whose public half is `dev/ssh-key/public`, so that key must be
+private key whose public half is a line of `dev/ssh-key/public`, so that key must be
 loaded in the SSH agent or be the default identity.
 
 Note that WinRM is not gone from the gaming PC. The machine is a backup target,

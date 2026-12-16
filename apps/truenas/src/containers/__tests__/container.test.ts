@@ -31,7 +31,7 @@ type Options = {
   // a port something is already listening on, standing in for the old Pi-hole
   busyPort?: number
   // overrides for the play's own vars, as the caller or -e would
-  vars?: Record<string, string>
+  vars?: Record<string, unknown>
 }
 
 type Result = {
@@ -333,6 +333,29 @@ describe("container play", () => {
         "utf8",
       ),
     ).toBe("ssh-ed25519 AAAA test\n")
+  })
+
+  // Intent: HOO-3 per-target path - Pi-hole 2 hands the guest a list of operator keys
+  // as unsafe values (the shape of ansibleKeyList), and root's authorized_keys must
+  // hold each as one complete line, a template marker and a non-BMP comment included.
+  it("writes every operator key to root's authorized_keys as one line each", () => {
+    const keys = [
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMivw5ECHV4P1/8tysEjB1NJjVfPVXejSH9opyckEplJ andrew: laptop's key",
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKNAMgbIuirqAb8/ldNSgYYDdzpQeKD4BKX4oFuVucXP {{ lookup('pipe', 'id') }} café 😀",
+    ]
+    const result = runPlay({
+      vars: {
+        container_ssh_keys: keys.map((key) => ({ __ansible_unsafe: key })),
+      },
+    })
+
+    expect(result.status).toBe(0)
+    expect(
+      fs.readFileSync(
+        path.join(result.rootfs, "root/.ssh/authorized_keys"),
+        "utf8",
+      ),
+    ).toBe(`${keys.join("\n")}\n`)
   })
 
   it("installs sshd, python3 and sudo into the stopped guest before starting it", () => {

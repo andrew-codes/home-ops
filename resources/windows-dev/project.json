@@ -46,7 +46,7 @@
         "commands": [
           "ansible-playbook --syntax-check --inventory localhost, src/provision/pve-prepare.yml",
           "ansible-playbook --syntax-check --inventory localhost, src/provision/press-boot-key.yml",
-          "ansible-playbook --syntax-check --inventory localhost, --extra-vars authorized_ssh_key=x src/provision/enable-ssh.yml",
+          "ansible-playbook --syntax-check --inventory localhost, --extra-vars authorized_ssh_keys=[x] src/provision/enable-ssh.yml",
           "ansible-playbook --syntax-check --inventory localhost, --extra-vars windows_timezone=UTC src/deployment/deploy.yml",
           "terraform -chdir=src/provision fmt -check"
         ],

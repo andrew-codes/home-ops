@@ -11,6 +11,7 @@ import kernelLimits from "../kernel-limits"
 import kernelLimitsVerify from "../kernel-limits-verify"
 import provision from "../provision"
 import reset from "../reset"
+import { vmSettings } from "../vm"
 
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
 jest.mock("@ha/terraform", () => ({ apply: jest.fn() }))
@@ -29,6 +30,14 @@ jest.mock("@ha/kubectl", () => ({
 }))
 jest.mock("fs/promises")
 
+// Disposable keys made with ssh-keygen; the private halves were discarded.
+const PROXMOX_KEY =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMivw5ECHV4P1/8tysEjB1NJjVfPVXejSH9opyckEplJ proxmox"
+const DEV_KEY =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKNAMgbIuirqAb8/ldNSgYYDdzpQeKD4BKX4oFuVucXP dev"
+const DEV_KEY_2 =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto Andrew's laptop: second"
+
 const values: Record<string, string> = {
   env: "production",
   "k8s/ip": "10.2.0.144",
@@ -39,8 +48,8 @@ const values: Record<string, string> = {
   "pve-next/host": "pve-next.local",
   "proxmox/username": "root@pam",
   "proxmox/password": "pw",
-  "proxmox/ssh-key/public": "ssh-ed25519 AAA proxmox",
-  "dev/ssh-key/public": "ssh-ed25519 BBB dev",
+  "proxmox/ssh-key/public": PROXMOX_KEY,
+  "dev/ssh-key/public": `${DEV_KEY}\r\n${DEV_KEY_2}\n`,
   "proxmox/nameserver": "10.0.0.2",
   "proxmox/vm-template-id": "9000",
 }
@@ -118,15 +127,50 @@ describe("k8s scripts read configuration values as strings", () => {
       pmUsername: "root@pam",
       pmPassword: "pw",
       hostname: "k8s-main",
-      sshKey: "ssh-ed25519 AAA proxmox\nssh-ed25519 BBB dev",
+      sshKey: `${PROXMOX_KEY}\n${DEV_KEY}\n${DEV_KEY_2}`,
       nameserver: "10.0.0.2",
       vmId: "120144",
       targetNode: "pve-next",
       sourceTemplateId: "9000",
     })
-    expect((runPlaybook as jest.Mock).mock.calls[0][1]).toEqual([
-      "pve-next.local",
-    ])
+    const [, hosts, , , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
+    expect(hosts).toEqual(["pve-next.local"])
+    expect(secretVars).toEqual({
+      ssh_public_keys: [PROXMOX_KEY, DEV_KEY, DEV_KEY_2].map((key) => ({
+        __ansible_unsafe: key,
+      })),
+    })
+  })
+
+  it("provision stops before any write when a key line is not a public key", async () => {
+    await expect(
+      provision(
+        createApi({ "dev/ssh-key/public": `${DEV_KEY}\nhello` }),
+        {},
+        {},
+      ),
+    ).rejects.toThrow("dev/ssh-key/public, line 2")
+    expect(runPlaybook).not.toHaveBeenCalled()
+    expect(terraform.apply).not.toHaveBeenCalled()
+  })
+})
+
+describe("vmSettings", () => {
+  // Intent: HOO-3, key-list edits must not block the NIC-only workflow. vm-plan and
+  // vm-apply read the settings without installing keys, so a malformed line in a key
+  // field must not stop them before the plan guard runs.
+  const bad = () => createApi({ "dev/ssh-key/public": "hello" })
+
+  it("rejects a malformed key list where keys can be installed", async () => {
+    await expect(vmSettings(bad())).rejects.toThrow(
+      "dev/ssh-key/public, line 1",
+    )
+  })
+
+  it("reads the same fields as written, without validating them, for the NIC-only path", async () => {
+    const settings = await vmSettings(bad(), { installKeys: false })
+    expect(settings.terraformVars.sshKey).toBe(`${PROXMOX_KEY}\nhello`)
+    expect(settings.sshPublicKeys).toEqual([])
   })
 })
 

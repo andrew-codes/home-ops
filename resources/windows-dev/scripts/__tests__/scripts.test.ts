@@ -3,6 +3,8 @@ import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import * as terraform from "@ha/terraform"
 import fs from "fs"
+import os from "os"
+import path from "path"
 import deploy from "../deploy"
 import enableSsh from "../enable-ssh"
 import provision from "../provision"
@@ -22,6 +24,12 @@ const PASSWORD = "windows pa$$word"
 const API_PASSWORD = "root-api-password"
 const PRODUCT_KEY = "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE"
 
+// Disposable keys made with ssh-keygen; the private halves were discarded.
+const KEY =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto windows-dev"
+const SECOND_KEY =
+  "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOPcCi7TXorFYSCuKiM/NcqDNNszgMqc2Thy4E0vkdYNsW0U5WTpBRWQsm0+o56+0hPS/LJbbQeGvEMRCZEnxh4= Andrew's laptop: second"
+
 const values: Record<string, string> = {
   "pve-next/host": "pve-next.local",
   "pve-next/password": API_PASSWORD,
@@ -29,7 +37,7 @@ const values: Record<string, string> = {
   "windows-dev/username": "dev",
   "windows-dev/password": PASSWORD,
   "windows-dev/product-key": PRODUCT_KEY,
-  "windows-dev/public": "ssh-ed25519 AAA windows-dev\n",
+  "windows-dev/public": `${KEY}\n`,
   "dev/ssh-key/public": "ssh-ed25519 BBB other-dev\n",
 }
 
@@ -47,6 +55,38 @@ const configurationApi = (overrides: Record<string, string | null> = {}) => {
     set: jest.fn(),
   } as unknown as ConfigurationApi<Configuration>
 }
+
+// A stand-in ssh for the deploy's own connection: it plays a control master that
+// logged in with the identity file it was given, and keeps running until stopped.
+const standInSshDirectory = fs.mkdtempSync(
+  path.join(os.tmpdir(), "stand-in-ssh-"),
+)
+fs.writeFileSync(
+  path.join(standInSshDirectory, "ssh"),
+  `#!/bin/sh
+[ "$1" = "-G" ] && exit 0
+for a in "$@"; do
+  case "$a" in
+    ControlPath=*) socket="\${a#ControlPath=}" ;;
+    IdentityFile=*) key="\${a#IdentityFile=}" ;;
+  esac
+done
+: > "$socket"
+fingerprint=$(ssh-keygen -lf "$key" | cut -d" " -f2)
+echo "debug1: Server accepts key: $key ED25519 $fingerprint agent" >&2
+echo 'Authenticated to host ([10.2.0.181]:22) using "publickey".' >&2
+exec sleep 60
+`,
+  { mode: 0o755 },
+)
+const pathBefore = process.env.PATH
+beforeAll(() => {
+  process.env.PATH = `${standInSshDirectory}:${pathBefore}`
+})
+afterAll(() => {
+  process.env.PATH = pathBefore
+  fs.rmSync(standInSshDirectory, { recursive: true, force: true })
+})
 
 const calls: string[] = []
 
@@ -90,7 +130,6 @@ describe("provision", () => {
       gpu_mapping_id: "rtx5080-gpu",
       gpu_audio_mapping_id: "rtx5080-audio",
       windows_username: "dev",
-      authorized_ssh_key: "ssh-ed25519 AAA windows-dev",
     })
   })
 
@@ -102,6 +141,7 @@ describe("provision", () => {
     expect(secretVars).toEqual({
       windows_password: PASSWORD,
       windows_product_key: PRODUCT_KEY,
+      authorized_ssh_keys: [{ __ansible_unsafe: KEY }],
     })
     expect(privateKey).toBeUndefined()
     expect(JSON.stringify(vars)).not.toContain(PASSWORD)
@@ -156,6 +196,25 @@ describe("provision", () => {
     )
   })
 
+  // The autounattend ISO holds the Windows password, so finish-install has to
+  // delete it even when the SSH key field would be rejected: the keys are only
+  // written by the install.
+  it.each([
+    ["empty", ""],
+    ["malformed", "not a key"],
+  ])(
+    "finish-install still detaches and deletes the media when windows-dev/public is %s",
+    async (_name, value) => {
+      await provision(
+        configurationApi({ "windows-dev/public": value }),
+        undefined,
+        { installMedia: "false" },
+      )
+
+      expect(calls).toEqual(["terraform", "playbook"])
+    },
+  )
+
   it("treats a boolean false option like the string", async () => {
     await provision(configurationApi(), undefined, { installMedia: false })
 
@@ -188,6 +247,9 @@ describe("deploy", () => {
       ansible_user: "dev",
       ansible_connection: "ssh",
       ansible_shell_type: "powershell",
+      ansible_ssh_executable: "ssh",
+      ansible_ssh_private_key_file: "/dev/null",
+      ansible_scp_extra_args: "",
     })
     expect(JSON.stringify(vars)).not.toContain(PASSWORD)
   })
@@ -199,9 +261,7 @@ describe("deploy", () => {
       expect(args).toContain("-o IdentitiesOnly=yes")
       expect(args).toContain("-o PreferredAuthentications=publickey")
       keyFile = args.match(/IdentityFile=(\S+)/)![1]
-      expect(fs.readFileSync(keyFile, "utf8")).toBe(
-        "ssh-ed25519 AAA windows-dev\n",
-      )
+      expect(fs.readFileSync(keyFile, "utf8")).toBe(`${KEY}\n`)
     })
 
     await deploy(configurationApi())
@@ -227,9 +287,18 @@ describe("deploy", () => {
     ;(waitForPort as jest.Mock).mockImplementation(async () => {
       calls.push("wait")
     })
+    // Intent: the review of HOO-5: the Proxmox repair play runs inside the deploy's
+    // callback and keeps the operator's own Ansible environment.
+    const before = { ...process.env }
+    const environments: Array<Record<string, string | undefined>> = []
+    ;(runPlaybook as jest.Mock).mockImplementation(async () => {
+      calls.push("playbook")
+      environments.push({ ...process.env })
+    })
 
     await deploy(configurationApi())
 
+    expect(environments[0]).toEqual(before)
     expect(calls).toEqual(["playbook", "wait", "playbook"])
     const [first, second] = (runPlaybook as jest.Mock).mock.calls
     expect(first[0]).toMatch(/src\/provision\/enable-ssh\.yml$/)
@@ -237,8 +306,10 @@ describe("deploy", () => {
     expect(first[2]).toEqual({
       pve_node: "pve-next",
       vm_id: "30000",
-      authorized_ssh_key: "ssh-ed25519 AAA windows-dev",
       guest_ip: "10.2.0.181",
+    })
+    expect(first[4]).toEqual({
+      authorized_ssh_keys: [{ __ansible_unsafe: KEY }],
     })
     expect(second[0]).toMatch(/src\/deployment\/deploy\.yml$/)
     expect(waitForPort).toHaveBeenCalledWith(
@@ -260,6 +331,40 @@ describe("deploy", () => {
 
     await expect(deploy(configurationApi())).rejects.toThrow("port 22")
     expect(runPlaybook).toHaveBeenCalledTimes(1)
+  })
+
+  it("tries each key on its own connection and offers only the one that logs in", async () => {
+    const identityFiles = (args: string) =>
+      [...args.matchAll(/IdentityFile=(\S+)/g)].map((m) =>
+        fs.readFileSync(m[1], "utf8"),
+      )
+    const probed: string[][] = []
+    ;(canLogin as jest.Mock).mockImplementation(
+      async (_ip: string, _user: string, args: string) => {
+        const files = identityFiles(args)
+        probed.push(files)
+        return files[0] === `${SECOND_KEY}\n`
+      },
+    )
+    let offered: string[] = []
+    ;(runPlaybook as jest.Mock).mockImplementation(async (_p, _h, vars) => {
+      offered = identityFiles(vars.ansible_ssh_common_args as string)
+    })
+
+    await deploy(
+      configurationApi({ "windows-dev/public": `${KEY}\r\n${SECOND_KEY}\n` }),
+    )
+
+    expect(probed).toEqual([[`${KEY}\n`], [`${SECOND_KEY}\n`]])
+    expect(offered).toEqual([`${SECOND_KEY}\n`])
+  })
+
+  it("stops before any login or write when the list holds a malformed line", async () => {
+    await expect(
+      deploy(configurationApi({ "windows-dev/public": `${KEY}\nnot a key` })),
+    ).rejects.toThrow("windows-dev/public, line 2")
+    expect(canLogin).not.toHaveBeenCalled()
+    expect(runPlaybook).not.toHaveBeenCalled()
   })
 
   it("stops, naming windows-dev/public, when the key is missing", async () => {
@@ -286,10 +391,11 @@ describe("enable-ssh", () => {
     expect(vars).toEqual({
       pve_node: "pve-next",
       vm_id: "30000",
-      authorized_ssh_key: "ssh-ed25519 AAA windows-dev",
       guest_ip: "10.2.0.181",
     })
-    expect(secretVars).toBeUndefined()
+    expect(secretVars).toEqual({
+      authorized_ssh_keys: [{ __ansible_unsafe: KEY }],
+    })
     expect(JSON.stringify((runPlaybook as jest.Mock).mock.calls)).not.toContain(
       PASSWORD,
     )

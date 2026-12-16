@@ -2,6 +2,7 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import * as terraform from "@ha/terraform"
+import { ansibleKeyList } from "@ha/ssh-public-keys"
 import fs from "fs/promises"
 import path from "path"
 import deploy from "./deploy"
@@ -31,16 +32,22 @@ const run = async (
 ): Promise<void> => {
   await assertNoLxcState()
 
-  const { ip, pveNextHost, sshKey, sourceTemplateId, terraformVars } =
+  const { ip, pveNextHost, sshPublicKeys, sourceTemplateId, terraformVars } =
     await vmSettings(configurationApi)
 
   // Puts the cloud-init user-data snippet and the Ubuntu cloud-image template
   // on pve-next, so the clone below has something to boot from.
-  await runPlaybook(path.join(provisionDir, "pve-prepare.yml"), [pveNextHost], {
-    hostname: nodeHostname,
-    template_id: sourceTemplateId,
-    ssh_public_keys: sshKey.split("\n").filter((key) => key.trim().length > 0),
-  })
+  await runPlaybook(
+    path.join(provisionDir, "pve-prepare.yml"),
+    [pveNextHost],
+    {
+      hostname: nodeHostname,
+      template_id: sourceTemplateId,
+    },
+    undefined,
+    // A private vars file, so a comment holding a quote cannot break the command line.
+    { ssh_public_keys: ansibleKeyList(sshPublicKeys) },
+  )
 
   await terraform.apply(
     terraformVars,

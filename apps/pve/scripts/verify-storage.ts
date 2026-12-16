@@ -19,7 +19,7 @@ const run = async (
 
   const pveNextHost = await configurationApi.get("pve-next/host")
   const rootPassword = await configurationApi.get("pve-next/password")
-  const sshPublicKey = await configurationApi.get("proxmox-ssh-key/public")
+  const operatorKeys = await configurationApi.get("proxmox-ssh-key/public")
 
   const playbook = path.join(
     __dirname,
@@ -28,13 +28,13 @@ const run = async (
     "deploy",
     "storage-verify.yml",
   )
-  await withOperatorIdentity(sshPublicKey, (sshCommonArgs) =>
+  await withOperatorIdentity(operatorKeys, pveNextHost, (sshVars) =>
     runPlaybook(
       playbook,
       [pveNextHost],
       {
         // Key first, password as the fallback, like `deploy`.
-        ansible_ssh_common_args: sshCommonArgs,
+        ...sshVars,
         ...storageVars(process.env, { needNic: true }),
       },
       undefined,

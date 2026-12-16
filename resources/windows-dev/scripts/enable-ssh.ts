@@ -3,6 +3,7 @@ import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import path from "path"
+import { ansibleKeyList, parseSshPublicKeys } from "@ha/ssh-public-keys"
 import { requireConfig } from "./config"
 import { nodeName, vmId } from "./vm"
 
@@ -10,14 +11,17 @@ import { nodeName, vmId } from "./vm"
  * Repairs an installed windows-dev VM that has no SSH server (the first-logon
  * script did not finish), so `deploy` can reach it. The playbook runs on pve-next and
  * uses the QEMU guest agent to run the SSH setup script in the guest, with the public
- * half of `windows-dev/public` as the authorized key. No password is involved.
+ * keys of `windows-dev/public` (one per line) as the authorized keys. No password is involved.
  * `deploy` runs the same step (`ensureSshServer`) itself when SSH does not work.
  */
 const ensureSshServer = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
   const pveHost = await requireConfig(configurationApi, "pve-next/host")
-  const sshKey = await requireConfig(configurationApi, "windows-dev/public")
+  const sshKeys = parseSshPublicKeys(
+    "windows-dev/public",
+    await requireConfig(configurationApi, "windows-dev/public"),
+  )
   const ip = await requireConfig(configurationApi, "windows-dev/ip")
 
   await runPlaybook(
@@ -26,9 +30,10 @@ const ensureSshServer = async (
     {
       pve_node: nodeName,
       vm_id: vmId,
-      authorized_ssh_key: sshKey.trim(),
       guest_ip: ip.trim(),
     },
+    undefined,
+    { authorized_ssh_keys: ansibleKeyList(sshKeys) },
   )
 }
 

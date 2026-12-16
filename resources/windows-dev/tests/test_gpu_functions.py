@@ -21,8 +21,7 @@ spec.loader.exec_module(gpu_functions)
 def report(sysfs):
     return json.loads(
         subprocess.run(
-            [sys.executable, str(SCRIPT), "--sysfs", str(sysfs)], capture_output=True, text=True, check=True
-        ).stdout
+            [sys.executable, str(SCRIPT), "--sysfs", str(sysfs)], capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL).stdout
     )
 
 

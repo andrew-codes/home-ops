@@ -2,6 +2,7 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
+import { ansibleKeyList, parseSshPublicKeyFields } from "@ha/ssh-public-keys"
 import path from "path"
 import deploy from "./deploy"
 
@@ -12,10 +13,21 @@ import deploy from "./deploy"
 const getSshKeys = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<string[]> => {
-  const proxmoxSshKey = await configurationApi.get("proxmox/ssh-key/public")
-  const devSshKey = await configurationApi.get("dev/ssh-key/public")
-  const haSshKey = await configurationApi.get("home-assistant/ssh-key-public")
-  return [proxmoxSshKey, devSshKey, haSshKey].map((key) => key.trim())
+  // One public key per line in each field; a key two fields hold is kept once.
+  return parseSshPublicKeyFields([
+    {
+      field: "proxmox/ssh-key/public",
+      value: await configurationApi.get("proxmox/ssh-key/public"),
+    },
+    {
+      field: "dev/ssh-key/public",
+      value: await configurationApi.get("dev/ssh-key/public"),
+    },
+    {
+      field: "home-assistant/ssh-key-public",
+      value: await configurationApi.get("home-assistant/ssh-key-public"),
+    },
+  ])
 }
 
 /**
@@ -50,9 +62,11 @@ const provisionOnTrueNAS = async (
       container_name: "pihole2",
       container_ip: ip2,
       container_gateway: gateway,
-      container_ssh_keys: sshKeys,
       container_nic_attach: nic,
     },
+    undefined,
+    // A private vars file, so a comment holding a quote cannot break the command line.
+    { container_ssh_keys: ansibleKeyList(sshKeys) },
   )
 }
 

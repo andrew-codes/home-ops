@@ -2,6 +2,7 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
+import { joinSshPublicKeys } from "@ha/ssh-public-keys"
 import * as terraform from "@ha/terraform"
 import path from "path"
 import { v4 as uuid } from "uuid"
@@ -36,7 +37,7 @@ const run = async (
     pmApiUrl: `https://${pveHost}/api2/json`,
     pmUsername,
     pmPassword,
-    sshKey: sshKeys.join("\n"),
+    sshKey: joinSshPublicKeys(sshKeys),
     hostname: `pihole1-${uuid()}`,
     nameserver: "1.1.1.1",
     vmId,

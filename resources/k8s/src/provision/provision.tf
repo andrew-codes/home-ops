@@ -184,4 +184,11 @@ resource "proxmox_vm_qemu" "k8s-main-node" {
 
   # q35 is kept from the original definition; the VM has no passthrough devices.
   machine = "q35"
+
+  # Cloud-Init seeds the key list when the VM is created. Editing the list in 1Password
+  # must not show up as an in-place change of the live VM: vm-plan and vm-apply refuse
+  # every change except the storage NIC.
+  lifecycle {
+    ignore_changes = [sshkeys]
+  }
 }

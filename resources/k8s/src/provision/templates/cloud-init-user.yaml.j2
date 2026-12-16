@@ -8,7 +8,7 @@ ssh_pwauth: false
 disable_root: false
 ssh_authorized_keys:
 {% for key in ssh_public_keys %}
-  - {{ key }}
+  - {{ key | to_json(ensure_ascii=False) }}
 {% endfor %}
 package_update: true
 packages:
