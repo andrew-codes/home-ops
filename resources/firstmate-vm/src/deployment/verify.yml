@@ -142,6 +142,9 @@
         command -v dbus-launch >/dev/null && echo dbus_launch=yes || echo dbus_launch=no
         command -v dbus-send >/dev/null && echo dbus_send=yes || echo dbus_send=no
         command -v seahorse >/dev/null && echo seahorse=yes || echo seahorse=no
+        command -v arping >/dev/null && echo arping=yes || echo arping=no
+        [ "$(dpkg-query --show --showformat='${Status}' iputils-arping 2>/dev/null)" = "install ok installed" ] && echo iputils_arping=yes || echo iputils_arping=no
+        command -v ssh >/dev/null && echo ssh=yes || echo ssh=no
         echo cores=$(nproc)
         echo disk_gib=$(df -BG --output=size / | tail -n 1 | tr -dc 0-9)
       args:
@@ -584,6 +587,10 @@
             ok: "{{ ha_config_probe_result.rc | default(1) == 0 }}"
           - name: Seahorse (Passwords and Keys) is installed to manage the login keyring
             ok: "{{ (machine_facts.seahorse | default('no')) == 'yes' }}"
+          - name: arping (iputils-arping) is installed for the storage network checks
+            ok: "{{ (machine_facts.arping | default('no')) == 'yes' and (machine_facts.iputils_arping | default('no')) == 'yes' }}"
+          - name: the OpenSSH client (ssh) is installed for outbound SSH from firstmate
+            ok: "{{ (machine_facts.ssh | default('no')) == 'yes' }}"
           - name: "Infinitary {{ infinitary_version }} or newer is installed and answers --version"
             ok: >-
               {{ infinitary_state.rc | default(1) == 0 and

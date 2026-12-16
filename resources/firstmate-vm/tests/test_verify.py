@@ -40,7 +40,7 @@ sys.exit(answer.get("rc", 0))
 
 COMMANDS = (
     "systemctl", "id", "passwd", "visudo", "sshd", "ss", "dpkg-query", "infinitary", "Xvfb", "nproc", "df", "tailscale",
-    "run-parts", "dbus-launch", "dbus-send", "seahorse", "secret-tool", "kubectl-keyring-credential", "gcx",
+    "run-parts", "dbus-launch", "dbus-send", "seahorse", "arping", "ssh", "secret-tool", "kubectl-keyring-credential", "gcx",
     "loginctl", "findmnt", "systemd-escape", "infinitary-axi", "sudo",
 )
 PINNED_INFINITARY = re.search(
@@ -114,6 +114,7 @@ HEALTHY = {
     "loginctl list-sessions": {"stdout": "c1 1000 dev seat0 tty7\n2 1000 dev - -\n"},
     "loginctl show-session c1": {"stdout": "lightdm-autologin\n"},
     "dpkg-query --show --showformat=${Status} cifs-utils": {"stdout": "install ok installed"},
+    "dpkg-query --show --showformat=${Status} iputils-arping": {"stdout": "install ok installed"},
     "id -u dev": {"stdout": "1000\n"},
     "id -g dev": {"stdout": "1000\n"},
     "systemd-escape --path --suffix=automount": {"stdout": MOUNT_UNIT + "\n"},
@@ -496,6 +497,19 @@ class VerifyTests(unittest.TestCase):
     def test_reports_seahorse_missing(self):
         self.remove_tool("seahorse")
         self.only_failure("Seahorse")
+
+    def test_reports_arping_missing(self):
+        self.remove_tool("arping")
+        self.only_failure("arping (iputils-arping) is installed")
+
+    def test_reports_an_arping_command_from_another_package(self):
+        # Ubuntu's other arping package ships the same command name with different flags.
+        self.answers["dpkg-query --show --showformat=${Status} iputils-arping"] = {"stdout": "", "rc": 1}
+        self.only_failure("arping (iputils-arping) is installed")
+
+    def test_reports_ssh_client_missing(self):
+        self.remove_tool("ssh")
+        self.only_failure("OpenSSH client")
 
     def test_reports_secret_tool_the_helper_and_gcx_missing_one_at_a_time(self):
         bin_dir = pathlib.Path(self.env["PATH"].split(":")[0])
