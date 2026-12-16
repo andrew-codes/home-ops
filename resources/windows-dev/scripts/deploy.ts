@@ -16,24 +16,33 @@ import { canLogin, waitForPort } from "./ssh-probe"
  * over the OpenSSH server the first-logon script installed, with the operator's
  * keys `windows-dev/public` (its private half stays in the SSH agent, 1Password's, and
  * is matched by the public half). The transport lives here, not in
- * the playbook. The Windows password is not needed: nothing here elevates.
+ * the playbook. The Windows password goes to the play only for autologon,
+ * through runPlaybook's private `secretVars` file; nothing here elevates.
  *
  * Before the play, a read-only login probe checks that SSH works. When it does
  * not (no server yet, a first logon that did not finish, a missing key), the
  * idempotent enable-ssh step runs through the Proxmox guest agent first, then
  * deploy waits a bounded time for port 22. A working guest is not touched.
+ *
+ * With `only: "infinitary"` (the `deploy-infinitary` target) only the
+ * Infinitary steps run.
  */
 const sshWaitMs = 120_000
 
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
+  _context?: unknown,
+  options?: Record<string, unknown>,
 ): Promise<void> => {
+  const playbook =
+    options?.only === "infinitary" ? "infinitary.yml" : "deploy.yml"
   const ip = await requireConfig(configurationApi, "windows-dev/ip")
   const username = await requireConfig(configurationApi, "windows-dev/username")
   const sshPublicKeys = parseSshPublicKeys(
     "windows-dev/public",
     await requireConfig(configurationApi, "windows-dev/public"),
   )
+  const password = await requireConfig(configurationApi, "windows-dev/password")
 
   await withSshPublicKeyIdentities(
     sshPublicKeys,
@@ -57,7 +66,7 @@ const run = async (
         identity = await select(login)
       }
       await runPlaybook(
-        path.join(__dirname, "..", "src", "deployment", "deploy.yml"),
+        path.join(__dirname, "..", "src", "deployment", playbook),
         [ip],
         {
           ansible_user: username,
@@ -68,6 +77,8 @@ const run = async (
           ansible_port: 22,
           windows_timezone: "Eastern Standard Time",
         },
+        undefined,
+        { windows_password: password },
       )
     },
     { destination: `${username}@${ip}` },

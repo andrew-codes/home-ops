@@ -21,6 +21,30 @@ ANSIBLE = shutil.which("ansible-playbook")
 PWSH = shutil.which("pwsh")
 
 
+def plays_of(path):
+    """A playbook's or a task file's YAML, read by ansible's own loader."""
+    out = subprocess.run(
+        [
+            shutil.which("ansible"),
+            "localhost",
+            "--inventory",
+            "localhost,",
+            "--connection",
+            "local",
+            "--module-name",
+            "debug",
+            "--args",
+            'msg={{ lookup("file", playbook) | from_yaml }}',
+            "--extra-vars",
+            f"playbook={path}",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "ANSIBLE_LOCALHOST_WARNING": "false"}, stdin=subprocess.DEVNULL).stdout
+    return json.loads(out[out.index("=>") + 2 :])["msg"]
+
+
 @unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
 class DevtoolsTasksTests(unittest.TestCase):
     def names(self):
@@ -174,26 +198,7 @@ class DevtoolsTasksTests(unittest.TestCase):
         return play
 
     def plays(self):
-        out = subprocess.run(
-            [
-                shutil.which("ansible"),
-                "localhost",
-                "--inventory",
-                "localhost,",
-                "--connection",
-                "local",
-                "--module-name",
-                "debug",
-                "--args",
-                'msg={{ lookup("file", playbook) | from_yaml }}',
-                "--extra-vars",
-                f"playbook={PLAYBOOK}",
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-            env={**os.environ, "ANSIBLE_LOCALHOST_WARNING": "false"}, stdin=subprocess.DEVNULL).stdout
-        return json.loads(out[out.index("=>") + 2 :])["msg"]
+        return plays_of(PLAYBOOK)
 
     # Tools setup/windows.sh installs through winget (plus Volta and Go): the contract the
     # devtools task must verify, taken from the user's intent that devtools ends up installed.

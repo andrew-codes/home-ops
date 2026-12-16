@@ -19,7 +19,7 @@ provider, same pinned version, local state) defines the VM, Ansible sets up the 
 | 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml)       | Checks KVM on the host offers nested virtualization, checks the card is bound to `vfio-pci` in an IOMMU group of its own, creates the two PCI resource mappings, finds the two ISOs on `nas-iso`, builds the autounattend ISO, writes the volume ids for Terraform.                                                        |
 | 2    | Terraform | [`provision.tf`](src/provision/provision.tf)             | Defines the VM: q35, OVMF with an EFI disk and TPM 2.0 state, VirtIO SCSI disk (discard, SSD emulation, I/O thread), virtio NIC, the three ISOs, the two GPU functions. The VM starts and Windows installs unattended.                                                                                                     |
 | 2b   | Ansible   | [`press-boot-key.yml`](src/provision/press-boot-key.yml) | Right after the VM starts, presses a key on its console (`qm sendkey`) to answer the Windows ISO's "Press any key to boot from CD or DVD" prompt, so the install starts with nobody there.                                                                                                                                 |
-| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, the NVIDIA driver and app, Remote Desktop on and UAC off, WSL, a check that Windows sees the card and WSL answers, Git for Windows, and the [devtools](#devtools) workbench installed and configured, and [Hyper-V](#hyper-v-and-nested-virtualization) enabled and checked. |
+| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, the NVIDIA driver and app, Remote Desktop on and UAC off, WSL, a check that Windows sees the card and WSL answers, Git for Windows, and the [devtools](#devtools) workbench installed and configured, [Hyper-V](#hyper-v-and-nested-virtualization) enabled and checked, and [Infinitary](#infinitary) installed with its daily updater and autologon. |
 
 The split follows what each tool can do:
 
@@ -33,7 +33,8 @@ The split follows what each tool can do:
   can use a mapping (`pcis.pciN.mapping`) but cannot create one. The play reads the card's
   ids from sysfs at run time (nothing hardcoded, as in `apps/pve`), makes one mapping per PCI
   function (`rtx5080-gpu`, `rtx5080-audio`) and **never changes an existing one**.
-- **The Windows password never reaches Terraform.** It goes only into the autounattend ISO,
+- **The Windows password never reaches Terraform.** It goes into the autounattend ISO, and
+  `deploy` keeps it on the guest as the autologon secret (see [Infinitary](#infinitary)), both times
   through a private file (`runPlaybook`'s `secretVars`). The Proxmox API password reaches
   Terraform as a `TF_VAR` variable, as for `resources/k8s`.
 
@@ -234,6 +235,61 @@ that has not happened: run `deploy` again.
 The guest GPU check runs after the same reboot, so a Code 43 caused by Hyper-V's hypervisor
 (the NVIDIA driver now sees Microsoft's, not only KVM's) shows up there.
 
+## Infinitary
+
+windows-dev runs tasks for the first mate on firstmate-vm that need Windows. `deploy` (or
+`OP_VAULT=home-ops nx run windows-dev:deploy-infinitary`, which runs only these steps) sets it up
+for the user `windows-dev/username`:
+
+- **Install.** [`infinitary.ps1`](src/deployment/files/infinitary.ps1), copied to
+  `%LOCALAPPDATA%\home-ops`, takes the newest stable release of
+  [infinitary-labs/infinitary-apps](https://github.com/infinitary-labs/infinitary-apps/releases),
+  checks the installer against its `.sha256` and installs it with `/S`, for that user only and with
+  no elevation. It installs only when the release is newer than what is there, so it never
+  downgrades.
+- **Daily update.** The scheduled task `home-ops Infinitary update` runs the same script every day at
+  11 PM Eastern, daylight saving included (the time zone `deploy` sets). Infinitary takes no update
+  from the first mate on a Windows PC, so this is what keeps it current. A night the machine is off is
+  skipped.
+- **Autologon.** The deploy user is signed in at every boot, since Infinitary's work runs only while
+  its user is signed in. The password is the LSA secret `DefaultPassword`, not a registry value
+  (`ansible.windows.win_auto_logon`, `no_log`). A change takes effect at the next boot. Anyone who
+  can open the VM's console in Proxmox gets that user's desktop.
+- **Remote Desktop.** Disconnect, never sign out: signing out stops the work and the 11 PM updater
+  until the next sign-in.
+
+### How an update stops the work
+
+When a newer release is out, the script downloads and checks it first, then:
+
+1. Turns off the work task `com.getinfinitary.infinitary.work`, so it does not start the run again.
+2. Waits up to 2 minutes for running turns to finish.
+3. Writes `run-stop.json` in `%APPDATA%\infinitary\work`, which the run stops cleanly on. A turn
+   still running ends there, and Infinitary carries it on after the restart. A command that turn was
+   running is cut with it.
+4. Installs, then turns the task on again and starts it. A task that was paused stays paused.
+
+The install can take over 10 minutes on a slow disk or CPU, with the work off for that long. It
+also closes an open Infinitary window and does not reopen it. The work runs without the window.
+
+Nothing is killed: if the run does not end within 2 minutes, nothing is installed and the task is
+started again. Infinitary's own update also refuses new commands while it waits, which only the first
+mate can ask for, and it asks a Windows PC for no update.
+
+What each run did is in `%LOCALAPPDATA%\home-ops\infinitary.log`, and the task's last result is
+non-zero when it failed:
+
+```bash
+ssh <username>@<ip> 'Get-Content -Tail 20 $env:LOCALAPPDATA\home-ops\infinitary.log'
+ssh <username>@<ip> 'Get-ScheduledTaskInfo "home-ops Infinitary update"'
+```
+
+### Joining it to the first mate (once, by hand)
+
+1. On the first mate, add a computer that only takes work (Settings, Devices) and make a link.
+2. On windows-dev's desktop, open Infinitary and paste the link.
+3. Sign in to a model subscription and to GitHub for windows-dev where the first mate asks.
+
 ## Secrets
 
 Read through [`packages/configuration-1password`](../../packages/configuration-1password)
@@ -242,7 +298,7 @@ from the vault `home-ops`, like every other app. Create the item **`windows-dev`
 | Field         | Value                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `username`    | The local administrator the install creates.                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `password`    | Its password. Goes only into the autounattend ISO.                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `password`    | Its password. Goes into the autounattend ISO, and `deploy` keeps it on the guest as the autologon secret (see [Infinitary](#infinitary)).                                                                                                                                                                                                                                                                                                           |
 | `ip`          | The VM's address (a DHCP reservation for its MAC). Used by `deploy`.                                                                                                                                                                                                                                                                                                                                                                                |
 | `public`      | The operator's SSH **public** keys, one per line. Never read the private field. Authorized in the guest, and the keys `deploy` offers (`IdentitiesOnly`, one identity per key through a private agent socket that signs via your own agent; your other agent keys and certificates are not offered; a key file your ssh configuration names for the guest may still be tried after the selected key, but never counts when `deploy` picks its key). |
 | `product-key` | Optional. Without it Windows installs unactivated.                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -276,8 +332,8 @@ the machine that runs it, and the host prepared as below.
 is not touched. When it does not (no SSH server, a first logon that did not finish, a missing key),
 `deploy` runs the same idempotent step as `nx run windows-dev:enable-ssh` on `pve-next` through the
 guest agent, waits up to 5 minutes for the agent and then up to 2 minutes for port 22, and fails with
-an error naming the guest log if either wait runs out. Only then does it run the play. No password is
-involved.
+an error naming the guest log if either wait runs out. Only then does it run the play. SSH never uses
+the password.
 
 ### What `deploy` sets up
 
@@ -311,6 +367,7 @@ Over SSH, idempotently, with at most one reboot:
   passthrough (the guest driver refusing a card it can see, for instance because it detects the
   hypervisor), not at the playbook: see "If it goes wrong".
 - Git for Windows and devtools, as above.
+- **Infinitary.** The newest stable release, its daily updater and autologon, see [Infinitary](#infinitary).
 - **Hyper-V check.** The last task, read only: fails unless the hypervisor runs, `vmms` is up and
   `Get-VM` works, and says where to look if not.
 
@@ -321,15 +378,16 @@ Over SSH, idempotently, with at most one reboot:
 
 ### Nx targets
 
-| Target            | What it does                                                                                                                                                                     |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `test`            | Python unit tests (the card discovery, and the prepare playbook against stand-in `pvesh`, `xorriso` and `apt-get` and a fake sysfs), then Jest for the scripts. No host contact. |
-| `lint`            | `ansible-playbook --syntax-check` of every playbook and `terraform fmt -check`. No host contact.                                                                                 |
-| `provision`       | Steps 1 and 2 above. Creates the VM.                                                                                                                                             |
-| `finish-install`  | `provision` with the install media detached; removes the autounattend ISO.                                                                                                       |
-| `enable-ssh`      | Repairs an installed VM that has no SSH server, see [No SSH](#if-it-goes-wrong). Runs on `pve-next` through the guest agent. `deploy` runs it by itself when SSH does not work.  |
-| `deploy`          | Step 3 above.                                                                                                                                                                    |
-| `clean/provision` | Removes the local Terraform state and working files.                                                                                                                             |
+| Target              | What it does                                                                                                                                                                     |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `test`              | Python unit tests (the card discovery, and the prepare playbook against stand-in `pvesh`, `xorriso` and `apt-get` and a fake sysfs), then Jest for the scripts. No host contact. |
+| `lint`              | `ansible-playbook --syntax-check` of every playbook and `terraform fmt -check`. No host contact.                                                                                 |
+| `provision`         | Steps 1 and 2 above. Creates the VM.                                                                                                                                             |
+| `finish-install`    | `provision` with the install media detached; removes the autounattend ISO.                                                                                                       |
+| `enable-ssh`        | Repairs an installed VM that has no SSH server, see [No SSH](#if-it-goes-wrong). Runs on `pve-next` through the guest agent. `deploy` runs it by itself when SSH does not work.  |
+| `deploy`            | Step 3 above.                                                                                                                                                                    |
+| `deploy-infinitary` | Only the [Infinitary](#infinitary) steps of `deploy`, on a guest `deploy` has set up.                                                                                            |
+| `clean/provision`   | Removes the local Terraform state and working files.                                                                                                                             |
 
 `deploy` is excluded from `yarn deploy/all` (see the `--exclude` flag in the root
 [`package.json`](../../package.json) and [Deploy exclusions](../../README.md#deploy-exclusions)):

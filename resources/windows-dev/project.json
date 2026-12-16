@@ -40,6 +40,14 @@
         "cwd": "{projectRoot}"
       }
     },
+    "deploy-infinitary": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/deploy.ts",
+        "only": "infinitary",
+        "cwd": "{projectRoot}"
+      }
+    },
     "lint": {
       "executor": "nx:run-commands",
       "options": {
@@ -48,6 +56,7 @@
           "ansible-playbook --syntax-check --inventory localhost, src/provision/press-boot-key.yml",
           "ansible-playbook --syntax-check --inventory localhost, --extra-vars authorized_ssh_keys=[x] src/provision/enable-ssh.yml",
           "ansible-playbook --syntax-check --inventory localhost, --extra-vars windows_timezone=UTC src/deployment/deploy.yml",
+          "ansible-playbook --syntax-check --inventory localhost, --extra-vars windows_timezone=UTC src/deployment/infinitary.yml",
           "terraform -chdir=src/provision fmt -check"
         ],
         "parallel": false,

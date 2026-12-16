@@ -1,0 +1,75 @@
+---
+# Infinitary on windows-dev, so it can run a first mate's tasks: the newest stable release for
+# the deploy user, a daily updater, and a sign-in at every boot (its work runs only while that
+# user is signed in). Imported by deploy.yml and by infinitary.yml.
+- name: Find the deploy user's local app data folder
+  ansible.windows.win_powershell:
+    script: |
+      $Ansible.Changed = $false
+      $Ansible.Result = $env:LOCALAPPDATA
+  register: infinitary_local_app_data
+
+- name: Create the folder of the Infinitary update script
+  ansible.windows.win_file:
+    path: "{{ infinitary_local_app_data.result }}\\home-ops"
+    state: directory
+
+- name: Install the Infinitary update script
+  ansible.windows.win_copy:
+    src: ../files/infinitary.ps1
+    dest: "{{ infinitary_local_app_data.result }}\\home-ops\\infinitary.ps1"
+  register: infinitary_script
+
+# The same file and command line the daily task uses. It does nothing when the installed
+# version is the newest stable release or newer.
+- name: Install the newest stable Infinitary
+  ansible.windows.win_powershell:
+    script: |
+      param($Script)
+      $output = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Script
+      $Ansible.Changed = [bool]($output -match '^CHANGED ')
+      $Ansible.Result = @($output)
+      if ($LASTEXITCODE -ne 0) { throw "Installing Infinitary failed: $($output -join ' ')" }
+    parameters:
+      Script: "{{ infinitary_script.dest }}"
+  register: infinitary_install
+  async: 7200
+  poll: 15
+
+- name: Report the installed Infinitary
+  ansible.builtin.debug:
+    msg: "{{ infinitary_install.result }}"
+
+# The start time has no UTC offset, so it is the machine's own clock: 11 PM Eastern the whole
+# year, since the play sets the Eastern time zone. A night the machine is off is skipped
+# rather than run in the middle of the next day's work.
+- name: Update Infinitary every night at 11 PM Eastern
+  community.windows.win_scheduled_task:
+    name: home-ops Infinitary update
+    description: Installs a newer stable Infinitary and restarts its work (home-ops, resources/windows-dev).
+    actions:
+      - path: powershell.exe
+        arguments: >-
+          -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass
+          -File "{{ infinitary_script.dest }}"
+    triggers:
+      - type: daily
+        start_boundary: "2026-01-01T23:00:00"
+    # The deploy user's own signed-in session, so no password is stored in the task and the
+    # work it starts again is in the same session.
+    username: "{{ ansible_user }}"
+    logon_type: interactive_token
+    run_level: limited
+    execution_time_limit: PT2H
+    disallow_start_if_on_batteries: false
+    stop_if_going_on_batteries: false
+    enabled: true
+    state: present
+
+# The password is kept as the LSA secret DefaultPassword, not as a registry value.
+- name: Sign the deploy user in at every boot
+  ansible.windows.win_auto_logon:
+    username: "{{ ansible_user }}"
+    password: "{{ windows_password }}"
+    state: present
+  no_log: true
