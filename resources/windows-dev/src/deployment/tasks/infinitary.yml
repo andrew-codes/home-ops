@@ -9,10 +9,15 @@
       $Ansible.Result = $env:LOCALAPPDATA
   register: infinitary_local_app_data
 
+- name: Create the folder of the Infinitary update script
+  ansible.windows.win_file:
+    path: "{{ infinitary_local_app_data.result }}\\home-ops"
+    state: directory
+
 - name: Install the Infinitary update script
   ansible.windows.win_copy:
     src: ../files/infinitary.ps1
-    dest: "{{ infinitary_local_app_data.result[0] }}\\home-ops\\infinitary.ps1"
+    dest: "{{ infinitary_local_app_data.result }}\\home-ops\\infinitary.ps1"
   register: infinitary_script
 
 # The same file and command line the daily task uses. It does nothing when the installed

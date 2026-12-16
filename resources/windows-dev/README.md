@@ -266,6 +266,9 @@ When a newer release is out, the script downloads and checks it first, then:
    running is cut with it.
 4. Installs, then turns the task on again and starts it. A task that was paused stays paused.
 
+The install can take over 10 minutes on a slow disk or CPU, with the work off for that long. It
+also closes an open Infinitary window and does not reopen it. The work runs without the window.
+
 Nothing is killed: if the run does not end within 2 minutes, nothing is installed and the task is
 started again. Infinitary's own update also refuses new commands while it waits, which only the first
 mate can ask for, and it asks a Windows PC for no update.

@@ -173,6 +173,7 @@ class TaskTests(unittest.TestCase):
         "Wait for the guest to answer over SSH",
         "Set the time zone",
         "Find the deploy user's local app data folder",
+        "Create the folder of the Infinitary update script",
         "Install the Infinitary update script",
         "Install the newest stable Infinitary",
         "Report the installed Infinitary",

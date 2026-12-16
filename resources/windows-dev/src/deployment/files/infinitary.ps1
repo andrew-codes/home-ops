@@ -15,7 +15,9 @@ $StateDir = $PSScriptRoot
 # How long running turns get to finish, the limit Infinitary's own update gives them.
 $TurnLimitSeconds = 120
 $StopLimitSeconds = 120
-$InstallLimitSeconds = 900
+# Replacing an installed copy has taken over 12 minutes on a small virtual machine, several
+# times a first install.
+$InstallLimitSeconds = 1800
 
 function Write-Log([string]$Message) {
   $line = '{0} {1}' -f (Get-Date -Format 's'), $Message
