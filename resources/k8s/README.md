@@ -32,6 +32,9 @@ the deploy paths.
 
 The VM accepts every public key in `proxmox/ssh-key/public` and `dev/ssh-key/public` (one key per line, checked before any write, see [`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md)); each lands as one quoted line in the cloud-init user-data. Cloud-init seeds the keys when the VM is created and does not backfill a running k8s-main: a key added later reaches it only by adding the line to `~/.ssh/authorized_keys` there. Do not run `nx run resource-k8s:provision` or `nx run resource-k8s:deploy` to add a key: both reset kubeadm. Terraform ignores changes to `sshkeys`, so editing the 1Password fields never shows up as a change that `vm-plan` or `vm-apply` (the NIC-only workflow) would refuse.
 
+This is how the running VM was created. The VM (guest ID `120144`) runs on `pve-next` after the cut-over described
+[below](#migrating-from-the-lxc-container-ct-20144---done), and the old container is gone.
+
 ## Terraform state
 
 There is no remote backend, and nothing backs the state up or restores it. The VM's state is the git-ignored
@@ -41,9 +44,6 @@ There is no remote backend, and nothing backs the state up or restores it. The V
 
 `nx run resource-k8s:clean/provision` deletes the state. Run it only to drop a state that no longer describes a guest you
 want to keep.
-
-This is how the running VM was created. The VM (guest ID `120144`) runs on `pve-next` after the cut-over described
-[below](#migrating-from-the-lxc-container-ct-20144---done), and the old container is gone.
 
 ## iSCSI initiator
 
@@ -106,9 +106,9 @@ The node reaches the NAS for iSCSI over its own network: VLAN 20, `192.168.20.0/
 
 **Verify.** `storage-network/verify` ([`playbooks/verify-storage-network.yml`](src/deployment/playbooks/verify-storage-network.yml)) prints PASS or FAIL for the NIC by MAC, the netplan file, exactly `192.168.20.2/29` on it, no default route and no route but its own subnet through it, and the default route still on the first NIC. With the cable confirmed it also pings the NAS and checks TCP 3260 from the storage address.
 
-On a disposable Proxmox VE 9 host, the telmate provider added the NIC to a running VM in place, with no restart and no
-other change. Unconfirmed: the same on pve-next, where `vm-plan` refuses and says what differs if it shows anything
-else, and that the cloud image renders netplan with `systemd-networkd`, which `networkctl reload` assumes.
+Unconfirmed: that the telmate provider adds a NIC to a running VM in place (hot-plug) and shows no other diff on
+pve-next, where `vm-plan` refuses and says what differs if it shows anything else, and that the cloud image renders
+netplan with `systemd-networkd`, which `networkctl reload` assumes.
 
 **Rollback.** Remove the `network` block with `id = 1` from `provision.tf` and run `vm-plan`: it will refuse (a removed NIC), so remove the NIC on pve-next with `qm set 120144 --delete net1` and delete `/etc/netplan/60-storage.yaml` on the node, then `networkctl reload`.
 
@@ -128,9 +128,17 @@ To roll back, stop the VM, run `qm set 120144 --memory 65536`, start it, and set
 The VM's minimum memory (`balloon`) is 16 GiB: when the host runs short, Proxmox can take the guest down to that.
 `provision.tf` states it, because the provider otherwise sends 0, which turns ballooning off.
 
-No apply restarts the VM: `provision.tf` sets `automatic_reboot = false`, which the provider would otherwise default to
-on. An apply of a change that needs a restart fails instead, and Proxmox keeps the change pending until the VM is next
-stopped and started. `qm pending 120144` shows it, and `qm set 120144 --revert <setting>` drops it.
+An apply that changes the VM in place never restarts or shuts it down: `provision.tf` sets `automatic_reboot = false`
+(the provider defaults it to on) and `vm_state = "running"`. This does not cover replacing the VM: a changed `k8s/ip` or
+`proxmox/vm-template-id` still makes `provision` destroy and create it.
+
+An apply of a change that needs a restart fails instead:
+
+- A cloud-init value (nameserver, address, user, user-data file) is refused before anything is sent, so nothing is
+  pending and a restart would change nothing. Make the change on pve-next with `qm set` (for example
+  `qm set 120144 --nameserver "<servers>"`); it takes effect at the VM's next start.
+- Another setting may already be on Proxmox, pending until the VM is next stopped and started. `qm pending 120144` shows
+  it, and `qm set 120144 --revert <setting>` drops it.
 
 ## Migrating from the LXC container (CT 20144) - done
 

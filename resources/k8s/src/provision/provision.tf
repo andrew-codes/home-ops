@@ -133,8 +133,14 @@ resource "proxmox_vm_qemu" "k8s-main-node" {
   scsihw = "virtio-scsi-pci"
 
   # A change that needs a restart fails the apply instead: this VM is the whole cluster.
-  # The change stays pending on Proxmox until the VM is stopped and started by hand.
+  # Cloud-init values are refused before anything is sent; another setting Proxmox cannot
+  # change on a running VM stays pending there.
   automatic_reboot = false
+
+  # Stated, never left unset or ignored: the provider then asks for the power state it last
+  # read, so a plan made while the VM was stopped would shut a running VM down, which
+  # automatic_reboot does not prevent.
+  vm_state = "running"
 
   network {
     id     = 0
@@ -192,10 +198,8 @@ resource "proxmox_vm_qemu" "k8s-main-node" {
 
   # Cloud-Init seeds the key list when the VM is created. Editing the list in 1Password
   # must not show up as an in-place change of the live VM: vm-plan and vm-apply refuse
-  # every change except the storage NIC. vm_state is not set here, but the provider writes the
-  # live power state into it on every read, which otherwise plans as a change and makes the
-  # connection attributes unknown with it.
+  # every change except the storage NIC.
   lifecycle {
-    ignore_changes = [sshkeys, vm_state]
+    ignore_changes = [sshkeys]
   }
 }
