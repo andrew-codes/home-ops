@@ -9,11 +9,13 @@ import { vmId, vmName } from "./vm"
  * before Terraform runs. `nx run firstmate-vm:clean/provision` removes a state
  * that does not belong here.
  */
-const assertOwnState = async (provisionDir: string): Promise<void> => {
+const assertOwnState = async (
+  provisionDir: string,
+): Promise<{ holdsVm: boolean }> => {
   const raw = await fs
     .readFile(path.join(provisionDir, "terraform.tfstate"), "utf8")
     .catch(() => "")
-  if (!raw.trim()) return
+  if (!raw.trim()) return { holdsVm: false }
 
   let state: any
   try {
@@ -24,6 +26,7 @@ const assertOwnState = async (provisionDir: string): Promise<void> => {
     )
   }
 
+  let holdsVm = false
   for (const resource of state.resources ?? []) {
     const instances: any[] = resource.instances ?? []
     const own =
@@ -39,7 +42,9 @@ const assertOwnState = async (provisionDir: string): Promise<void> => {
         `src/provision/terraform.tfstate tracks ${resource.type}.${resource.name}, which is not the ${vmName} VM (${vmId}). Run \`nx run firstmate-vm:clean/provision\` so Terraform does not touch it.`,
       )
     }
+    holdsVm = holdsVm || instances.length > 0
   }
+  return { holdsVm }
 }
 
 export { assertOwnState }

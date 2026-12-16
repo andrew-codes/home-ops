@@ -493,11 +493,11 @@
       failed_when: false
       check_mode: false
 
-    # With nothing on standard input the program can only report: it opens nothing.
+    # With nothing on standard input the program can only report: it opens nothing. The
+    # redirect matters: over SSH the task has a terminal, where the program would prompt and
+    # wait, and Ansible passes no input at all for an empty `stdin:`.
     - name: Ask whether the Default keyring is open
-      ansible.builtin.command: "{{ keyring_unlock_program }}"
-      args:
-        stdin: ""
+      ansible.builtin.shell: '"{{ keyring_unlock_program }}" < /dev/null'
       register: keyring_state
       become: false
       changed_when: false

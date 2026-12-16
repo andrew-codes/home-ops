@@ -165,9 +165,9 @@ for name, command in {
 report["requests"] = requests
 
 
-def forwarded(extra, probe):
-    """Opens a forwarding connection with the key and tries to use it. True when it carried anything."""
-    client = subprocess.Popen(["ssh", *COMMON, "-N", *extra, TARGET], stdin=subprocess.DEVNULL,
+def forwarded(key, extra, probe):
+    """Opens a forwarding connection with the key and tries to use it. Returns what the probe saw."""
+    client = subprocess.Popen(["ssh", *key, "-N", *extra, TARGET], stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     try:
         time.sleep(1.5)
@@ -175,6 +175,11 @@ def forwarded(extra, probe):
     finally:
         client.kill()
         client.wait()
+
+
+def listening(port):
+    return bool(answers(port, b"x")) or subprocess.run(
+        ["bash", "-c", f"exec 3<>/dev/tcp/127.0.0.1/{port}"], capture_output=True).returncode == 0
 
 
 def answers(port, greeting=b""):
@@ -188,41 +193,46 @@ def answers(port, greeting=b""):
         return ""
 
 
-forwarding = {}
-# A port on the guest (the RDP listener is one), the user's D-Bus socket, which holds the whole
-# keyring, and the guest listening for connections back.
-forwarding["local_port"] = forwarded(["-L", "7001:127.0.0.1:22"], lambda _: answers(7001))
-forwarding["local_bus_socket"] = forwarded(
-    ["-L", f"7002:{RUNTIME}/bus"], lambda _: answers(7002, b"\0AUTH EXTERNAL\r\n"))
-# SOCKS4 CONNECT to 127.0.0.1:22.
-forwarding["dynamic"] = forwarded(
-    ["-D", "7003"], lambda _: answers(7003, b"\x04\x01\x00\x16\x7f\x00\x00\x01\x00")[1:2].replace("[", ""))
-forwarding["remote_port"] = forwarded(["-R", "7004:127.0.0.1:22"], lambda _: answers(7004))
-forwarding["remote_socket"] = forwarded(
-    ["-R", "/tmp/marks/remote.sock:127.0.0.1:22"], lambda _: os.path.exists("/tmp/marks/remote.sock"))
-report["forwarding"] = forwarding
+def forwards(key, base, remote_socket):
+    """What one key can forward: per kind, what came back through it."""
+    seen = {}
+    port = [str(base + number) for number in range(4)]
+    # A port on the guest (the RDP listener is one), the user's D-Bus socket, which holds the
+    # whole keyring, and the guest listening for connections back.
+    seen["local_port"] = forwarded(key, ["-L", f"{port[0]}:127.0.0.1:22"], lambda _: answers(base))
+    seen["local_bus_socket"] = forwarded(
+        key, ["-L", f"{port[1]}:{RUNTIME}/bus"], lambda _: answers(base + 1, b"\0AUTH EXTERNAL\r\n"))
+    # SOCKS4 CONNECT to 127.0.0.1:22.
+    seen["dynamic"] = forwarded(
+        key, ["-D", port[2]], lambda _: answers(base + 2, b"\x04\x01\x00\x16\x7f\x00\x00\x01\x00")[1:2])
+    seen["remote_port"] = forwarded(key, ["-R", f"{port[3]}:127.0.0.1:22"], lambda _: answers(base + 3))
+    seen["remote_socket"] = forwarded(
+        key, ["-R", f"{remote_socket}:127.0.0.1:22"], lambda _: os.path.exists(remote_socket))
 
-# Agent and X11 forwarding belong to a session, so hold one open at the password prompt.
+    # Agent and X11 forwarding belong to a session, so hold one open: the phone's key at the
+    # password prompt, any other at a shell.
+    held = subprocess.Popen(["ssh", *key, "-A", "-Y", "-o", "XAuthLocation=/root/xauth", TARGET], env=agent_env,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    time.sleep(2)
+    seen["agent"] = subprocess.run(
+        ["find", "/tmp", "/home/tester/.ssh", "-user", "tester", "-type", "s", "-name", "*agent*"],
+        capture_output=True, text=True).stdout
+    seen["x11"] = listening(6010)
+    seen["held_output"] = held.communicate(b"", timeout=30)[0].decode()
+    return seen
+
+
 agent = subprocess.run(["ssh-agent", "-s"], capture_output=True, text=True, check=True).stdout
 agent_env = dict(os.environ, **dict(part.split("=", 1) for part in agent.replace("\n", "").split(";") if "=" in part),
                  DISPLAY=":0")
 pathlib.Path("/root/xauth").write_text("#!/bin/sh\necho 'u:0  MIT-MAGIC-COOKIE-1  00112233445566778899aabbccddeeff'\n")
 os.chmod("/root/xauth", 0o755)
-
-
-def listening(port):
-    return bool(answers(port, b"x")) or subprocess.run(
-        ["bash", "-c", f"exec 3<>/dev/tcp/127.0.0.1/{port}"], capture_output=True).returncode == 0
-
-
-held = subprocess.Popen(["ssh", *COMMON, "-A", "-Y", "-o", "XAuthLocation=/root/xauth", TARGET], env=agent_env,
-                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-time.sleep(2)
-forwarding["agent"] = subprocess.run(
-    ["find", "/tmp", "/home/tester/.ssh", "-user", "tester", "-type", "s", "-name", "*agent*"],
-    capture_output=True, text=True).stdout
-forwarding["x11"] = listening(6010)
-forwarding["held_output"] = held.communicate(b"", timeout=30)[0].decode()
+report["forwarding"] = forwards(COMMON, 7000, "/tmp/marks/remote.sock")
+# The control: a second key with no restriction shows that each probe can succeed at all.
+subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", "/root/control"], check=True)
+with (ssh_dir / "authorized_keys").open("a") as keys:
+    keys.write(pathlib.Path("/root/control.pub").read_text())
+report["control_forwarding"] = forwards(["-i", "/root/control", *COMMON[2:]], 7100, "/tmp/control.sock")
 
 # --- arbitrary command lines
 FRAGMENTS = ["touch", "/tmp/marks/fuzz", ";", "&&", "||", "|", "$(", ")", "`", ">", "<", "\n", " ", "'", "\"",

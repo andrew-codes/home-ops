@@ -3,7 +3,7 @@ import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import path from "path"
-import { optionalConfig, requireConfig } from "./config"
+import { optionalConfig, removableConfig, requireConfig } from "./config"
 import { devtoolsGate, withGuest } from "./guest"
 import { phoneUnlockKey } from "./keyring"
 import { assertIpv4 } from "./vm"
@@ -65,8 +65,8 @@ const run = async (
   }
 
   // Optional: until the phone's button exists there is no key, and an emptied field takes
-  // the phone's access away again.
-  const phoneKeyField = await optionalConfig(
+  // the phone's access away again. A field that cannot be read stops the deploy instead.
+  const phoneKeyField = await removableConfig(
     configurationApi,
     "firstmate-vm/phone-unlock-key",
   )

@@ -2,7 +2,7 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import path from "path"
-import { optionalConfig } from "./config"
+import { removableConfig } from "./config"
 import { devtoolsGate, withGuest } from "./guest"
 import { phoneUnlockKey } from "./keyring"
 
@@ -16,7 +16,7 @@ const run = async (
   _context?: unknown,
   options?: Record<string, unknown>,
 ): Promise<void> => {
-  const phoneKeyField = await optionalConfig(
+  const phoneKeyField = await removableConfig(
     configurationApi,
     "firstmate-vm/phone-unlock-key",
   )

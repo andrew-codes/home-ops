@@ -45,7 +45,7 @@ defines the VM, Ansible sets up the guest.
 
 | Step | Tool      | File                                               | What it does                                                                                                                                                                                                                                                                                                                                                  |
 | ---- | --------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml) | Checks the guest id, the Ubuntu template, the memory budget and the thin pool, enables snippets, writes the cloud-init user-data snippet and the [keyring password file](#the-keyring-opens-by-itself). Reads every other guest and changes none.                                                                                                                                                                           |
+| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml) | Stops when the VM exists and this clone's Terraform state does not hold it. Checks the guest id, the Ubuntu template, the memory budget and the thin pool, enables snippets, writes the cloud-init user-data snippet and the [keyring password file](#the-keyring-opens-by-itself). Reads every other guest and changes none.                                                                                                                                                                           |
 | 2    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Defines the one VM: q35, OVMF, `host` CPU, balloon, virtio disk and NIC, guest agent, cloud-init, `prevent_destroy`, and the `args` line that names the keyring password file.                                                                                                                                                                                                                                          |
 | 3    | Ansible   | [`provision.yml`](src/provision/provision.yml)     | Checks that the VM's settings name the keyring password file, then waits for the guest agent and port 22.                                                                                                                                                                                                                                                                                                         |
 | 4    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, the [Home Assistant config share](#home-assistant-config-share), XFCE, LightDM, xrdp on loopback, [console and RDP together](#using-rdp-and-the-console-together), the [keyring and keyboard](#keyring-and-keyboard-over-rdp) fixes, Infinitary, the [boot login and Infinitary at boot](#after-a-restart), the [keyring unlock](#the-keyring-opens-by-itself), its [nightly update](#nightly-update), the [devtools](#devtools) step, then what the repository's tests need: a default [Yarn](#yarn-and-the-full-test-run) and [PowerShell](#powershell). |
@@ -414,7 +414,7 @@ The backup when the keyring is locked anyway. `deploy` authorizes the key in `fi
 for the admin user as `restrict,command="/usr/local/bin/unlock-keyring"`: whatever a client with that key asks
 for, the server runs `unlock-keyring` and nothing else, with no terminal or forwarding. It still needs the
 keyring's password, sent on standard input. A wrong one costs 3 seconds; attempts on parallel connections are
-not serialized. An empty field removes the key at the next `deploy`, and `deploy` refuses a key that another
+not serialized. An empty or absent field removes the key at the next `deploy` (a failed 1Password read stops it instead), and `deploy` refuses a key that another
 line of `authorized_keys` already allows to do more.
 
 On the iPhone (on the tailnet), in **Shortcuts**:
@@ -699,8 +699,8 @@ puts a credential on disk and defeats the keyring).
 
 ## Resizing, rebuilding, removing
 
-- **Memory or CPU:** change `scripts/vm.ts`, then `plan` and `provision`. Proxmox applies a memory
-  decrease on the next stop and start.
+- **Memory or CPU:** change `scripts/vm.ts`, then `plan` and `provision`, then press **Reboot** on the VM
+  in Proxmox. Terraform never restarts it, so the change stays pending until then.
 - **Rebuild:** `prevent_destroy` stops a plan that would destroy or replace the VM. Remove it by hand
   in `provision.tf`, deliberately, and restore it afterwards.
 - **Another VM's state in this project's Terraform state:** `provision` and `plan` refuse to run. Run

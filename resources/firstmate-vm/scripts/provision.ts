@@ -31,7 +31,8 @@ const terraformDataDir = path.join(__dirname, "..", ".terraform")
 /**
  * Creates the firstmate VM, in this order:
  *
- *  1. pve-prepare.yml on pve-next: refuses to go on unless the running guests
+ *  1. pve-prepare.yml on pve-next: refuses to go on when the VM exists and this
+ *     clone's state does not hold it, and unless the running guests
  *     plus this VM fit in the host's memory, the thin pool has room, the guest
  *     id is free (or already this VM) and the Ubuntu template exists; then
  *     writes the cloud-init snippet and the root-only file that holds the
@@ -52,7 +53,7 @@ const terraformDataDir = path.join(__dirname, "..", ".terraform")
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
-  await assertOwnState(provisionDir)
+  const { holdsVm } = await assertOwnState(provisionDir)
   const settings = await loadProvisionSettings(configurationApi)
   const keyringPassword = keyringPasswordBase64(
     await requireConfig(configurationApi, "firstmate-vm/keyring-password"),
@@ -65,6 +66,7 @@ const run = async (
       pve_node: nodeName,
       vm_id: vmId,
       vm_name: vmName,
+      vm_in_state: holdsVm,
       template_id: settings.templateId,
       snippet_storage: snippetStorage,
       snippet_name: snippetName,
@@ -107,7 +109,7 @@ const run = async (
   )
 
   logger.info(
-    "firstmate is created and answering on SSH. Next: `nx run firstmate-vm:deploy`, then `nx run firstmate-vm:verify`.",
+    "firstmate is answering on SSH. Next: `nx run firstmate-vm:deploy`; if this run changed the settings of a running VM, press Reboot on it in Proxmox; then `nx run firstmate-vm:verify`.",
   )
 }
 

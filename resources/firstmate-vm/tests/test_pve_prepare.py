@@ -214,8 +214,18 @@ class PvePrepareTests(unittest.TestCase):
     def test_a_rerun_with_the_vm_already_there_does_not_count_it_twice(self):
         self.answer("qm config 30100", "name: firstmate\nmemory: 49152\n")
         self.guests(RESIZED + [guest(30100, "firstmate", 49152)])
-        result = self.run_play()
+        result = self.run_play({"vm_in_state": True})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_stops_before_writing_when_the_state_does_not_hold_the_existing_vm(self):
+        # Intent: HOO-194. A clone without the Terraform state must not change the host.
+        self.answer("qm config 30100", "name: firstmate\nmemory: 49152\n")
+        self.guests(RESIZED + [guest(30100, "firstmate", 49152)])
+        result = self.run_play()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Terraform state", result.stdout + result.stderr)
+        self.assertFalse(self.snippet().exists())
+        self.assertFalse(self.credential().exists())
 
     def test_refuses_a_guest_id_that_belongs_to_something_else(self):
         self.answer("qm config 30100", "name: other-vm\n")

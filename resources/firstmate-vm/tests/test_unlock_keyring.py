@@ -111,6 +111,10 @@ class UnlockKeyringTests(unittest.TestCase):
             forwarding,
             {"local_port": "", "local_bus_socket": "", "dynamic": "", "remote_port": "", "remote_socket": False,
              "agent": "", "x11": False})
+        # The same probes with an unrestricted key get through, so an empty answer above means refused.
+        control = dict(self.report["control_forwarding"])
+        control.pop("held_output")
+        self.assertEqual([kind for kind, seen in control.items() if not seen], [], control)
 
     def test_no_command_line_sent_with_the_phone_key_is_run(self):
         # Property test, seed 20261216: command lines built from shell metacharacters and programs.

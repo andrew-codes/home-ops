@@ -62,7 +62,11 @@ const configurationApi = (overrides: Record<string, string | null> = {}) => {
   const get = jest.fn(async (name: string) => {
     const value = all[name]
     if (value === null || value === undefined) {
-      throw new Error(`item ${name} not found`)
+      // The words `op read` has for a field the item does not hold.
+      const [item, field] = name.split("/")
+      throw new Error(
+        `item ${name} not found: 'home-ops/${item}' does not have a field '${field}'`,
+      )
     }
     return value
   })
@@ -169,6 +173,7 @@ describe("provision", () => {
       pve_node: "pve-next",
       vm_id: "30100",
       vm_name: "firstmate",
+      vm_in_state: false,
       template_id: "9000",
       snippet_storage: "local",
       snippet_name: "firstmate-user.yaml",
@@ -306,6 +311,28 @@ describe("provision", () => {
       await fs.rm(stateFile, { force: true })
     })
 
+    // HOO-194: provision must stop before writing to the host when the VM exists and
+    // this clone's state does not hold it, so the play has to know which it is.
+    it.each([
+      ["holds the firstmate VM", [{ attributes: { vmid: 30100, name: "firstmate" } }], true],
+      ["lists the resource with no VM", [], false],
+    ])("tells the prepare playbook when the state %s", async (_name, instances, held) => {
+      await fs.writeFile(
+        stateFile,
+        JSON.stringify({
+          resources: [
+            { mode: "managed", type: "proxmox_vm_qemu", name: "firstmate", instances },
+          ],
+        }),
+      )
+
+      await provision(configurationApi().api)
+
+      expect((runPlaybook as jest.Mock).mock.calls[0][2]).toMatchObject({
+        vm_in_state: held,
+      })
+    })
+
     it("refuses a state that tracks something other than the firstmate VM", async () => {
       await fs.writeFile(
         stateFile,
@@ -409,6 +436,29 @@ describe("deploy", () => {
       expect.stringContaining("firstmate-vm/phone-unlock-key is empty"),
     )
   })
+
+  // Intent: the plan, "An empty field removes it": an unreadable one is not known to be empty.
+  it.each([
+    ["deploy", deploy],
+    ["verify", verify],
+  ])(
+    "%s runs no playbook when the phone key cannot be read, so the guest keeps the key it has",
+    async (_name, script) => {
+      const { api, get } = configurationApi()
+      const read = get.getMockImplementation()!
+      get.mockImplementation(async (name: string) => {
+        if (name === "firstmate-vm/phone-unlock-key") {
+          throw new Error("could not read secret: connection reset by peer")
+        }
+        return read(name)
+      })
+
+      await expect(script(api)).rejects.toThrow(
+        /firstmate-vm\/phone-unlock-key" could not be read/,
+      )
+      expect(runPlaybook).not.toHaveBeenCalled()
+    },
+  )
 
   it.each([
     ["that is not a key", "hello"],

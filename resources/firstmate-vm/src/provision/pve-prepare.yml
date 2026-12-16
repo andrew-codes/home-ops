@@ -7,7 +7,8 @@
 # Ubuntu template and every other guest.
 #
 # Checks (any failure stops the run before Terraform):
-#   1. the guest id is free, or is already a VM named vm_name (a re-run);
+#   1. the guest id is free, or is already a VM named vm_name that this clone's
+#      Terraform state holds (a re-run);
 #   2. the Ubuntu 24.04 template exists and is a template (it is built by
 #      resources/k8s's pve-prepare, which this play does not repeat);
 #   3. memory: the configured maximum of every running guest except this one,
@@ -51,6 +52,8 @@
     keyring_credential_file: /var/lib/firstmate-vm/keyring.smbios
     keyring_credential_owner: root
     keyring_credential_group: root
+    # provision passes what its Terraform state says.
+    vm_in_state: false
 
   tasks:
     - name: Require the values the play cannot guess
@@ -84,6 +87,16 @@
       ansible.builtin.fail:
         msg: Guest {{ vm_id }} exists and is not named {{ vm_name }}. Nothing was changed. Pick another id in resources/firstmate-vm/scripts/vm.ts.
       when: "vm_config.rc == 0 and (vm_config.stdout | regex_search('(?m)^name:\\s*' ~ vm_name ~ '\\s*$')) is none"
+
+    # The state is a file in one clone. Without it Terraform plans a new VM and fails only
+    # after this play has written to the host, with a hint (force_create) that stops the VM.
+    - name: Refuse to run without the state of a VM that exists
+      ansible.builtin.fail:
+        msg: >-
+          Guest {{ vm_id }} is already the {{ vm_name }} VM, and this clone's Terraform state
+          (resources/firstmate-vm/src/provision/terraform.tfstate) does not hold it. Nothing was changed. Run
+          provision from the clone that has that file. Do not set force_create: it stops the VM.
+      when: vm_config.rc == 0 and not (vm_in_state | bool)
 
     - name: Look for the template
       ansible.builtin.command: qm config {{ template_id }}

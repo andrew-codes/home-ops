@@ -35,6 +35,9 @@ for length in range(len(argv), -1, -1):
     if answer is not None:
         break
 answer = answer or {{"rc": 127}}
+# Over SSH anything but /dev/null can be a terminal, where the unlock program waits for a password.
+if name == "unlock-keyring" and os.fstat(0).st_rdev != os.stat(os.devnull).st_rdev:
+    answer = {{"rc": 2}}
 sys.stdout.write(answer.get("stdout", ""))
 sys.exit(answer.get("rc", 0))
 """

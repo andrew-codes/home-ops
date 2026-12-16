@@ -40,4 +40,33 @@ const optionalConfig = async (
   }
 }
 
-export { optionalConfig, requireConfig }
+// What `op read` says about an item that has no such field.
+const absentField =
+  /does not have a field|isn't a field|could not find (the )?field/
+
+/**
+ * Reads an optional value whose emptiness takes something away. `undefined`
+ * means the field is known to be empty or absent; a read that fails any other
+ * way stops the script, so an outage is never taken for an emptied field.
+ */
+const removableConfig = async (
+  configurationApi: ConfigurationApi<Configuration>,
+  name: keyof Configuration,
+): Promise<string | undefined> => {
+  let value: unknown
+  try {
+    value = await configurationApi.get(name)
+  } catch (error) {
+    if (error instanceof Error && absentField.test(error.message)) {
+      return undefined
+    }
+    throw new Error(
+      `Configuration value "${String(name)}" could not be read from 1Password, so nothing was changed. Run the script again; if it has no such field on purpose, add the field and leave it empty.`,
+    )
+  }
+  return typeof value === "string" && value.trim() !== ""
+    ? value.trim()
+    : undefined
+}
+
+export { optionalConfig, removableConfig, requireConfig }
