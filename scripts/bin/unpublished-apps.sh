@@ -76,8 +76,8 @@ for app in $apps; do
     continue
   fi
   for commit in HEAD $newer; do
-    changed="$(yarn nx show projects --json --affected --base="$published" --head="$commit")"
-    if ! jq -e --arg app "$app" 'index($app)' <<<"$changed" >/dev/null; then
+    changed="$(yarn nx show projects --json --affected --base="$published" --head="$commit" | jq -r '.[]')"
+    if ! grep -Fxq "$app" <<<"$changed"; then
       echo "$app: skip, published from $published" >&2
       continue 2
     fi

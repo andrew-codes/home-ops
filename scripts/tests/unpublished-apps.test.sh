@@ -42,6 +42,7 @@ check() { # name, expected, actual
 mkdir -p "$WORK/bin"
 cat >"$WORK/bin/yarn" <<'STUB'
 #!/usr/bin/env bash
+exec 3>&1
 base="" head=""
 for arg in "$@"; do
   case "$arg" in
@@ -50,6 +51,7 @@ for arg in "$@"; do
   esac
 done
 if [ -n "$base" ]; then
+  [ -z "${NX_GARBLED:-}" ] || echo "NX  a line that is not JSON" >&3
   git diff --name-only "$base...$head" | cut -d/ -f2 | sort -u
 else
   tr ' ' '\n' <<<"$APPS"
@@ -147,6 +149,10 @@ check "an image that names a commit that is not on main is published again" \
   "app-AAAA" "$(published_by 3 3 app-AAAA)"
 check "a registry that cannot be read stops the publish" \
   "error" "$(REGISTRY_FAILS=1 published_by 3 3 app-AAAA)"
+
+echo "${merge[0]}" >"$IMAGES/app-ABBB"
+check "an answer from nx that cannot be read stops the publish" \
+  "error" "$(NX_GARBLED=1 published_by 1 1 app-ABBB)"
 
 echo "${merge[3]}" >"$IMAGES/whisper"
 check "the alexa app is published as the whisper image" \
