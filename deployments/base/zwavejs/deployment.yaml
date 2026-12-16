@@ -16,7 +16,7 @@ spec:
     spec:
       containers:
         - name: zwavejs
-          image: zwavejs/zwave-js-ui:11.27.0
+          image: zwavejs/zwave-js-ui:11.28.0
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
