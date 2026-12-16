@@ -102,10 +102,11 @@ It's picked up automatically by `@langchain/core`; no code changes are needed.
 `LANGCHAIN_API_KEY` from the `voice-agent` secret (optional — pods start fine
 without it). To enable production tracing:
 
-1. Re-seal the `voice-agent` secret to add `langsmith-api-key`:
+1. Put the LangSmith key in the `langsmith-api-key` field of the 1Password item
+   `voice-agent`, then re-seal the `voice-agent` secret:
 
 ```sh
-yarn nx generate @ha/secrets:seal production
+OP_VAULT=home-ops yarn nx g @ha/secrets:seal production
 ```
 
 2. Change `LANGCHAIN_TRACING_V2` from `"false"` to `"true"` in both deployment
@@ -127,22 +128,22 @@ yarn nx run voice-agent:publish
 Manifests: `deployments/base/voice-agent` + `deployments/production/voice-agent`,
 wired into `clusters/production/apps.yaml` as the `voice-agent` Kustomization.
 
-It needs a `voice-agent` secret with `home-assistant-token` and
-`anthropic-api-key` (and optionally `langsmith-api-key` for tracing). Create a
-SealedSecret and add it to `infrastructure/production/secrets`:
+It needs a `voice-agent` secret with `home-assistant-token` and `anthropic-api-key` (and
+`langsmith-api-key` for tracing). The values come from the 1Password item `voice-agent` in
+the `home-ops` vault, which has one field for each. Fill in all three fields, because the
+generator stops at a field that it cannot read. If you have no LangSmith key, enter a
+placeholder: the pods use that key only for tracing.
+
+**Seal the secret** (signed in to 1Password). The three fields are in the sealed list of
+`packages/configuration-1password`:
 
 ```sh
-kubectl create secret generic voice-agent -n default \
-  --from-literal=home-assistant-token="<HA long-lived token>" \
-  --from-literal=anthropic-api-key="sk-ant-..." \
-  --from-literal=langsmith-api-key="lsv2_..." \
-  --dry-run=client -o yaml \
-| kubeseal --format yaml \
-  > infrastructure/production/secrets/voice-agent-sealed.yaml
-
-# voice-agent-sealed.yaml is already in
-# infrastructure/production/secrets/kustomization.yaml
+OP_VAULT=home-ops yarn nx g @ha/secrets:seal production
 ```
+
+This reseals every secret in the list. It writes
+`infrastructure/production/secrets/voice-agent-sealed.yaml` and adds it to that directory's
+`kustomization.yaml`. Commit the new file and the kustomization change.
 
 Once deployed, the agent is reachable in-cluster at `http://voice-agent:8000`,
 which is what the Home Assistant integration points at.

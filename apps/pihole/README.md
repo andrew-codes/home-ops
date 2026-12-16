@@ -244,7 +244,7 @@ rsyslog ruleset, so they do not also fill `/var/log/syslog` on the Pi-hole.
    in the sealed list of `packages/configuration-1password`:
 
    ```bash
-   yarn nx g @ha/nx-secrets-generators:seal --env production
+   OP_VAULT=home-ops yarn nx g @ha/secrets:seal production
    ```
 
    This reseals every secret in the list. It writes `infrastructure/production/secrets/pihole-sealed.yaml` and

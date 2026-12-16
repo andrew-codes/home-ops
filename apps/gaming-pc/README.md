@@ -785,20 +785,18 @@ fails the deploy:
   (key `ip`, from 1Password `gaming-pc/ip`) through the `GAMING_PC_IP` environment
   variable, so no address is committed. The secret is optional: until it exists
   vmagent skips these two targets and keeps running every other job.
-- **Seal the secret** (once, as the captain, signed in to 1Password):
+- **Seal the secret** (once, as the captain, signed in to 1Password). `gaming-pc/ip` is
+  in the sealed list of `packages/configuration-1password`:
 
   ```bash
-  OP_VAULT=<vault> sh -c 'kubectl create secret generic gaming-pc \
-    --from-literal="ip=$(op read --no-newline "op://$OP_VAULT/gaming-pc/ip")" \
-    --namespace default --dry-run=client -o yaml \
-    | kubeseal --format=yaml --cert=resources/sealed-secrets/keys/production.pub' \
-    > infrastructure/production/secrets/gaming-pc-sealed.yaml
+  OP_VAULT=home-ops yarn nx g @ha/secrets:seal production
   ```
 
-  then add `- gaming-pc-sealed.yaml` to `infrastructure/production/secrets/kustomization.yaml`.
-  `gaming-pc/ip` is also in the sealed list in `packages/configuration-1password`, so
-  `yarn nx g @ha/nx-secrets-generators:seal --env production` produces the same file
-  (it reseals every secret). Restart vmagent (recreate the pod) after the secret lands:
+  This reseals every secret in the list. It writes
+  `infrastructure/production/secrets/gaming-pc-sealed.yaml` and adds it to that directory's
+  `kustomization.yaml`. Commit the new file and the kustomization change.
+
+  Restart vmagent (recreate the pod) after the secret lands:
   vmagent expands `%{GAMING_PC_IP}` from its environment at startup, and the secret
   reference is optional, so a pod started before the secret existed has no variable
   and skips both gaming-pc targets.
