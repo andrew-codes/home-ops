@@ -103,7 +103,8 @@ class Store:
 
     def over(self, expr, start, end, step):
         """The points a graph panel draws, by their timestamp."""
-        expr = expr.replace("$__interval", f"{step}s")
+        expr = expr.replace("$__interval", f"{step}s").replace("$__rate_interval", f"{step}s")
+        expr = expr.replace("$__range", f"{end - start}s").replace("$plan_mbps", "1000")
         result = self._get("/api/v1/query_range", query=expr, start=start, end=end, step=step)
         return {int(t): float(v) for series in result for t, v in series["values"]}
 
@@ -308,7 +309,6 @@ class LongRanges(unittest.TestCase):
         for days, step in ((90, 7200), (years * 365, 86400)):
             window = days * 86400
             for title, legend, expr, instant in targets:
-                expr = expr.replace("$__rate_interval", f"{step}s").replace("$plan_mbps", "1000")
                 with self.subTest(days=days, panel=title, legend=legend):
                     if instant:
                         self.store.at(expr, end, window)
