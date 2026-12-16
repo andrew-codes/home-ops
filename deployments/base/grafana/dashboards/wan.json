@@ -661,7 +661,7 @@
           "range": true
         }
       ],
-      "description": "Each dot is one speed test. A busy test ran while other traffic averaged over 50 Mbps, so a low result there is no sign of a limit. The router runs one a day. The lines follow the best result of the previous 7 days.",
+      "description": "Each dot is one speed test. A busy test ran while other traffic averaged over 50 Mbps, so a low result there is no sign of a limit. The router runs one every 6 hours. The lines follow the best result of the previous 7 days.",
       "interval": "5m",
       "fieldConfig": {
         "defaults": {
@@ -1170,7 +1170,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "Set the time range to start at your billing cycle.\n\n- **Port under 1 Gbps:** check the cable or port first.\n- **One slow test:** the router picks the test server and offers no choice, so wait for the next days' tests.\n- **No dot for a day:** a test that did not finish reads 0 and is not drawn.\n- **Only busy tests are slow:** your own traffic filled the line.\n- **Quiet tests slow down after the same amount of data each cycle, and recover in the next:** likely the ISP."
+        "content": "Set the time range to start at your billing cycle.\n\n- **Port under 1 Gbps:** check the cable or port first.\n- **One slow test:** the router picks the test server and offers no choice, so wait for the next few tests.\n- **No dot after 6 hours:** a test that did not finish reads 0 and is not drawn.\n- **Only busy tests are slow:** your own traffic filled the line.\n- **Quiet tests slow down after the same amount of data each cycle, and recover in the next:** likely the ISP."
       }
     },
     {
@@ -1287,7 +1287,7 @@
           "range": false
         }
       ],
-      "description": "Time since the last speed test of the internet port in use. One runs every day.",
+      "description": "Time since the last speed test of the internet port in use. One runs every 6 hours.",
       "fieldConfig": {
         "defaults": {
           "unit": "s",
@@ -1304,11 +1304,11 @@
               },
               {
                 "color": "orange",
-                "value": 90000
+                "value": 25200
               },
               {
                 "color": "red",
-                "value": 180000
+                "value": 46800
               }
             ]
           },
