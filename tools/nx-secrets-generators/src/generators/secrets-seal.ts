@@ -130,8 +130,14 @@ const base64 = (value: string) => Buffer.from(value, "utf8").toString("base64")
 
 // The data of a kubernetes.io/dockerconfigjson Secret, as `kubectl create secret
 // docker-registry` builds it.
-const dockerConfig = (kv: Record<string, string>) =>
-  JSON.stringify({
+const dockerConfig = (kv: Record<string, string>) => {
+  // A blank one still seals, and then no image can be pulled with it.
+  for (const field of ["server", "username", "password"]) {
+    if (!kv[field]?.trim()) {
+      throw new SecretValueError(`regcred/${field} is blank`)
+    }
+  }
+  return JSON.stringify({
     auths: {
       [kv.server]: {
         username: kv.username,
@@ -141,6 +147,7 @@ const dockerConfig = (kv: Record<string, string>) =>
       },
     },
   })
+}
 
 const secretManifest = (
   name: string,
@@ -159,16 +166,18 @@ const secretManifest = (
 
 // The Secret goes to kubeseal on standard input, so no value is ever in a
 // process's arguments, where any user of the machine could read it.
-const seal = (manifest: object, certificate: string) => {
+// Nothing kubeseal prints is passed on: it was handed the values.
+const seal = (name: string, manifest: object, certificate: string) => {
   const result = spawnSync(
     "kubeseal",
     ["--format=yaml", `--cert=${certificate}`],
     { input: JSON.stringify(manifest), encoding: "utf8", env },
   )
   if (result.status !== 0) {
-    throw new Error(
-      `kubeseal failed: ${result.error?.message ?? result.stderr}`,
-    )
+    const reason =
+      (result.error as NodeJS.ErrnoException | undefined)?.code ??
+      `exit status ${result.status}`
+    throw new Error(`kubeseal could not seal ${name}: ${reason}`)
   }
   return result.stdout
 }
@@ -263,6 +272,7 @@ export async function secretsSealGenerator(
       }
 
       const sealedSecret = seal(
+        k8sName,
         manifest,
         path.join(
           __dirname,

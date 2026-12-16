@@ -111,7 +111,8 @@
       "inputs": [
         "default",
         "{workspaceRoot}/infrastructure/**/*",
-        "{workspaceRoot}/deployments/**/*"
+        "{workspaceRoot}/deployments/**/*",
+        "{workspaceRoot}/clusters/**/*"
       ],
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {

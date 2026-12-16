@@ -15,6 +15,9 @@ import path from "node:path"
 import { SecretsGeneratorSchema } from "../schema"
 import { secretsSealGenerator } from "../secrets-seal"
 
+// Fields a test blanks in the fake vault.
+const mockBlank = new Set<string>()
+
 jest.mock("@ha/configuration-1password", () => {
   const names = [
     "dummy-app/token",
@@ -38,9 +41,11 @@ jest.mock("@ha/configuration-1password", () => {
     sealedOnePasswordConfiguration: {
       getNames: () => names,
       get: async (name: string) =>
-        name === "velero/s3-url"
-          ? "https://s3.us-west-000.backblazeb2.com"
-          : `dummy-value-of-${name.replace("/", "-")}`,
+        mockBlank.has(name)
+          ? ""
+          : name === "velero/s3-url"
+            ? "https://s3.us-west-000.backblazeb2.com"
+            : `dummy-value-of-${name.replace("/", "-")}`,
       set: jest.fn(),
     },
   }
@@ -113,7 +118,8 @@ ${uniq(
 // Intent: the signing key and owner password must never be readable in a
 // process's arguments or in an error while they are sealed. Stand-ins for
 // kubeseal and kubectl record what they were given and then fail, which is the
-// path that prints an error.
+// path that prints an error. They echo their input back to stderr, as a program
+// reporting a bad input can.
 describe("secrets-seal generator handing values to other programs", () => {
   let bin: string
   let oldPath: string | undefined
@@ -124,7 +130,7 @@ describe("secrets-seal generator handing values to other programs", () => {
     for (const name of ["kubeseal", "kubectl"]) {
       writeFileSync(
         path.join(bin, name),
-        `#!/bin/sh\necho "$@" >>"${bin}/args"\ncat >>"${bin}/stdin"\necho refused >&2\nexit 1\n`,
+        `#!/bin/sh\necho "$@" >>"${bin}/args"\ntee -a "${bin}/stdin" >&2\nexit 1\n`,
       )
       chmodSync(path.join(bin, name), 0o755)
     }
@@ -155,13 +161,36 @@ describe("secrets-seal generator handing values to other programs", () => {
     const encoded = Buffer.from(value).toString("base64")
     const args = readFileSync(path.join(bin, "args"), "utf8")
     const errors = consoleError.mock.calls.flat().map(String).join("\n")
-    expect(errors).toContain("refused")
+    expect(errors).toContain("kubeseal could not seal dummy-app: exit status 1")
     for (const secret of [value, encoded]) {
       expect(args).not.toContain(secret)
       expect(errors).not.toContain(secret)
     }
     expect(readFileSync(path.join(bin, "stdin"), "utf8")).toContain(encoded)
   })
+})
+
+// Intent: a regcred missing its server, username or password is refused, as
+// `kubectl create secret docker-registry` refused it, and nothing is written.
+describe("secrets-seal generator with a registry credential field missing", () => {
+  afterEach(() => mockBlank.clear())
+
+  test.each(["server", "username", "password"])(
+    "writes no regcred when the %s is blank.",
+    async (field) => {
+      mockBlank.add(`regcred/${field}`)
+      const env = "production"
+      const tree = createTreeWithEmptyWorkspace()
+      writeIssuersKustomization(tree, env)
+
+      await expect(secretsSealGenerator(tree, { env })).rejects.toThrow(
+        `regcred/${field} is blank`,
+      )
+      expect(
+        tree.exists(`infrastructure/${env}/secrets/regcred-sealed.yaml`),
+      ).toBe(false)
+    },
+  )
 })
 
 // Runs the real kubeseal with the repo's public sealing keys and dummy values,

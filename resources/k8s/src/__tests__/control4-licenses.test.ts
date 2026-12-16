@@ -24,12 +24,18 @@ const render = (dir: string): Doc[] => {
   return documentsIn(result.stdout, dir)
 }
 
+const rendered = [
+  "deployments/production/control4-licenses",
+  "infrastructure/production/cloudflared",
+]
+
 // Read as written: every other manifest in the repository. Rendering them all
 // would fetch remote bases, and an upstream base cannot name this service.
 const manifests = (dir: string): Doc[] =>
   fs
     .readdirSync(path.join(root, dir), { recursive: true, encoding: "utf8" })
     .filter((file) => /\.ya?ml$/.test(file) && !file.includes("node_modules"))
+    .filter((file) => !rendered.includes(path.dirname(path.join(dir, file))))
     .flatMap((file) => {
       const relative = path.join(dir, file)
       return documentsIn(
@@ -74,8 +80,7 @@ let deployment: Doc
 
 beforeAll(() => {
   documents = [
-    ...render("deployments/production/control4-licenses"),
-    ...render("infrastructure/production/cloudflared"),
+    ...rendered.flatMap(render),
     ...["infrastructure", "deployments", "clusters"].flatMap(manifests),
   ]
   deployment = documents.find(
@@ -85,7 +90,9 @@ beforeAll(() => {
 
 // Intent: "The owner port (OWNER_PORT, OWNER_URL) is served only on the tailnet,
 // through a Tailscale Ingress", and the tunnel "sends drivers.andrew.codes to the
-// public port only". Every route any manifest in the repository declares.
+// public port only". Checked on this repository's manifests: tunnel rules, what
+// each Service exposes, and Ingress or route backends written as a Service name
+// and port.
 describe("the license service's owner page", () => {
   test("is reached through the Tailscale Ingress and by no other route", () => {
     const pod = deployment.spec.template
@@ -115,10 +122,11 @@ describe("the license service's owner page", () => {
       )
       return listening(entry.targetPort ?? entry.port)
     }
-    // A NodePort or LoadBalancer would open the page beyond the cluster.
-    expect(services.map((s) => s.spec.type ?? "ClusterIP")).toEqual(
-      services.map(() => "ClusterIP"),
-    )
+    // A NodePort, LoadBalancer or external IP would open the page beyond the
+    // cluster.
+    expect(
+      services.map((s) => [s.spec.type ?? "ClusterIP", s.spec.externalIPs]),
+    ).toEqual(services.map(() => ["ClusterIP", undefined]))
 
     const tunnel = documents.find(
       (d) =>
@@ -148,9 +156,17 @@ describe("the license service's owner page", () => {
       .flatMap((d) =>
         serviceReferences(d.spec, names)
           .filter((r) => target(r.name, r.port) === setting("OWNER_PORT"))
-          .map(() => `${d.kind} ${d.spec.ingressClassName}`),
+          .map(() => d),
       )
-    expect([...new Set(ownerRoutes)]).toEqual(["Ingress tailscale"])
+    expect(
+      ownerRoutes.map(
+        (d) => `${d.kind} ${d.metadata.name} ${d.spec.ingressClassName}`,
+      ),
+    ).toEqual(["Ingress control4-licenses tailscale"])
+    // Funnel would publish the tailnet address to the internet.
+    expect(
+      ownerRoutes[0].metadata.annotations?.["tailscale.com/funnel"],
+    ).toBeUndefined()
   })
 })
 
