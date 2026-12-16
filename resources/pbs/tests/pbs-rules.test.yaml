@@ -305,6 +305,11 @@ tests:
         values: "0x30 1x60"
       - series: 'pbs_backup_last_task_ok{datastore="main",backup_type="vm",backup_id="102"}'
         values: "1x90"
+      # The retired containers failed their last task; they must stay silent.
+      - series: 'pbs_backup_last_task_ok{datastore="main",backup_type="ct",backup_id="20131"}'
+        values: "0x60"
+      - series: 'pbs_backup_last_task_ok{datastore="main",backup_type="ct",backup_id="20144"}'
+        values: "0x60"
     alert_rule_test:
       # Not yet: it waits 5 minutes so a retry that succeeds does not page.
       - { eval_time: 3m, alertname: PBSBackupFailed, exp_alerts: [] }
@@ -357,9 +362,28 @@ tests:
   #   vm/300 (daily)   4.1 days, 4.1 intervals: critical, and not the warning too
   #   ct/400 (weekly)  5.1 days, 0.7 intervals: fine, a weekly guest is not a late daily one
   #   ct/500 (weekly)  11.1 days, 1.6 intervals: warning
+  # The retired containers ct/20131 and ct/20144 are silent however old they are:
+  # 1.6 intervals on main (where Stale would fire) and 11.1 on backblaze-offsite
+  # (where VeryStale would fire). Their exclusion is tested by both datastores.
   - name: stale backups
     interval: 1m
     input_series:
+      - series: 'pbs_backup_last_success_timestamp_seconds{datastore="main",backup_type="ct",backup_id="20131"}'
+        values: "946556760x180"
+      - series: 'pbs_backup_interval_seconds{datastore="main",backup_type="ct",backup_id="20131"}'
+        values: "86400x180"
+      - series: 'pbs_backup_last_success_timestamp_seconds{datastore="backblaze-offsite",backup_type="ct",backup_id="20131"}'
+        values: "945734400x180"
+      - series: 'pbs_backup_interval_seconds{datastore="backblaze-offsite",backup_type="ct",backup_id="20131"}'
+        values: "86400x180"
+      - series: 'pbs_backup_last_success_timestamp_seconds{datastore="main",backup_type="ct",backup_id="20144"}'
+        values: "946556760x180"
+      - series: 'pbs_backup_interval_seconds{datastore="main",backup_type="ct",backup_id="20144"}'
+        values: "86400x180"
+      - series: 'pbs_backup_last_success_timestamp_seconds{datastore="backblaze-offsite",backup_type="ct",backup_id="20144"}'
+        values: "945734400x180"
+      - series: 'pbs_backup_interval_seconds{datastore="backblaze-offsite",backup_type="ct",backup_id="20144"}'
+        values: "86400x180"
       - series: 'pbs_backup_last_success_timestamp_seconds{datastore="main",backup_type="vm",backup_id="100"}'
         values: "946681200x180"
       - series: 'pbs_backup_interval_seconds{datastore="main",backup_type="vm",backup_id="100"}'

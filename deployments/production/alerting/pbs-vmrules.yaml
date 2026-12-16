@@ -167,13 +167,18 @@ spec:
             description: "Datastore {{ $labels.datastore }} is over 70% full and the 7 day trend of its free space reaches zero within 14 days. Check what grew (a new guest, a longer retention) and the prune job, or add space to the disk behind the datastore."
             dashboard_url: https://grafana.smith-simms.family/dashboards?query=Proxmox%20Backup%20Server
     - name: pbs-backups
+      # ct/20131 and ct/20144 were destroyed on 15 December, and their backup
+      # groups remain in PBS. They are excluded by VMID here until those groups
+      # are forgotten in the PBS UI. Drop the exclusion then, and also if either
+      # VMID is taken by a new guest, which would otherwise have no backup alerts.
+      # Proxmox VMIDs are unique across guests, so no VM matches.
       rules:
         # The newest finished backup task of each guest, so this clears by
         # itself when the next backup succeeds. A failure that is older than 14
         # days drops out of the health timer's window; PBSBackupStale covers a
         # guest that is not backed up any more.
         - alert: PBSBackupFailed
-          expr: last_over_time(pbs_backup_last_task_ok[15m]) == 0
+          expr: last_over_time(pbs_backup_last_task_ok{backup_id!~"20131|20144"}[15m]) == 0
           for: 5m
           labels:
             severity: warning
@@ -190,7 +195,7 @@ spec:
           expr: >-
             (
               (
-                time() - last_over_time(pbs_backup_last_success_timestamp_seconds[15m])
+                time() - last_over_time(pbs_backup_last_success_timestamp_seconds{backup_id!~"20131|20144"}[15m])
                 > 1.5 * last_over_time(pbs_backup_interval_seconds[15m])
               )
               unless
@@ -208,7 +213,7 @@ spec:
             dashboard_url: https://grafana.smith-simms.family/dashboards?query=Proxmox%20Backup%20Server
         - alert: PBSBackupVeryStale
           expr: >-
-            time() - last_over_time(pbs_backup_last_success_timestamp_seconds[15m])
+            time() - last_over_time(pbs_backup_last_success_timestamp_seconds{backup_id!~"20131|20144"}[15m])
             > 3 * last_over_time(pbs_backup_interval_seconds[15m])
           for: 15m
           labels:
