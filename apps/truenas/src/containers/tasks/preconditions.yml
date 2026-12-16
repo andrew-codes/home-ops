@@ -71,8 +71,8 @@
     container_existing: "{{ (container_query.stdout | from_json) | first | default(none) }}"
 
 # A container that already exists owns its address. Otherwise the address must
-# be free: the old Pi-hole 2 on Proxmox has to be stopped first, or two hosts
-# answer on one IP.
+# be free: a Pi-hole 2 that a rollback restored on Proxmox has to be stopped
+# first, or two hosts answer on one IP.
 - name: Check nothing answers on the container's address yet
   ansible.builtin.wait_for:
     host: "{{ container_ip }}"
@@ -90,9 +90,9 @@
 - name: Fail when the address is still in use
   ansible.builtin.fail:
     msg: >-
-      {{ container_ip }} still answers on port 22, so the old container is
-      probably running. Stop the old Pi-hole 2 on Proxmox first (apps/pihole
-      README, "Pi-hole 2 on TrueNAS"), then run this again.
+      {{ container_ip }} still answers on port 22, so another host has the
+      address, such as a Pi-hole 2 restored on Proxmox. Stop it first
+      (apps/pihole README, "Pi-hole 2 on TrueNAS"), then run this again.
   when: container_existing is none and container_ip_free is failed
 
 - name: Read the image registry

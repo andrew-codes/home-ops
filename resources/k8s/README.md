@@ -9,7 +9,7 @@ the deploy paths.
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Hostname        | `k8s-main` (fixed in `scripts/node.ts`: workloads and the local PV pin to this node name)                                                                                                                |
 | Address         | `k8s/ip` (10.2.0.144), the same as the old container                                                                                                                                                     |
-| Guest ID        | `1` + the address digits (`120144`). The old container is CT `20144`; guest IDs are unique, so the container stays as the rollback                                                                       |
+| Guest ID        | `1` + the address digits (`120144`). The old container was CT `20144`, destroyed on 2026-12-15; see [Rollback](#rollback)                                                                                |
 | Size            | 16 cores (host CPU type), 24 GiB RAM, 320 GiB disk on `local-lvm`. Starts at boot, order 3. The memory was 64 GiB, the old container's limit; see [Memory](#memory)                                      |
 | Boot            | Clone of the Ubuntu 24.04 cloud-image template `proxmox/vm-template-id`, cloud-init user-data from the `local` snippet storage                                                                           |
 | Storage network | A second NIC on `vmbr1` (fixed MAC `storage_nic_mac` in [`vars/storage-network.yml`](src/deployment/vars/storage-network.yml)) at `192.168.20.2/29`, no gateway; see [Storage network](#storage-network) |
@@ -33,7 +33,7 @@ the deploy paths.
 The VM accepts every public key in `proxmox/ssh-key/public` and `dev/ssh-key/public` (one key per line, checked before any write, see [`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md)); each lands as one quoted line in the cloud-init user-data. Cloud-init seeds the keys when the VM is created and does not backfill a running k8s-main: a key added later reaches it only by adding the line to `~/.ssh/authorized_keys` there. Do not run `nx run resource-k8s:provision` or `nx run resource-k8s:deploy` to add a key: both reset kubeadm. Terraform ignores changes to `sshkeys`, so editing the 1Password fields never shows up as a change that `vm-plan` or `vm-apply` (the NIC-only workflow) would refuse.
 
 This is how the running VM was created. The VM (guest ID `120144`) runs on `pve-next` after the cut-over described
-[below](#migrating-from-the-lxc-container-ct-20144---done), and the old container is stopped.
+[below](#migrating-from-the-lxc-container-ct-20144---done), and the old container is gone.
 
 ## iSCSI initiator
 
@@ -117,12 +117,12 @@ Do not run `nx run resource-k8s:provision` while `provision.tf` and the live VM 
 
 ## Migrating from the LXC container (CT 20144) - done
 
-> **Historical record.** The cut-over has happened: `k8s-main` runs as the VM, the container CT 20144 is stopped (it is
-> kept, not destroyed) and the node object and PVCs in the cluster keep their original creation dates, so the etcd restore
-> carried across. The steps below are kept as the record of what was done and as the rebuild path for a fresh VM. Two
-> things changed after the cut-over: the Home Assistant PostgreSQL volume and the other volumes moved from NFS to TrueNAS
-> iSCSI, so `/mnt/data/home-assistant-postgres` and the local PV `home-assistant-postgres-pv` (now `Released`) are no
-> longer used; and the container's etcd is the copy from before the cut-over (see [Rollback](#rollback)).
+> **Historical record.** The cut-over has happened: `k8s-main` runs as the VM, and the node object and PVCs in the cluster
+> keep their original creation dates, so the etcd restore carried across. The steps below are kept as the record of what was
+> done and as the rebuild path for a fresh VM. Two things changed after the cut-over: the Home Assistant PostgreSQL volume
+> and the other volumes moved from NFS to TrueNAS iSCSI, so `/mnt/data/home-assistant-postgres` and the local PV
+> `home-assistant-postgres-pv` (now `Released`) are no longer used; and the container CT 20144 was destroyed on 2026-12-15,
+> so there is no container to stop in a rebuild or to start in a [rollback](#rollback).
 
 The cluster's objects (PVCs and the NFS paths they bind to, Secrets, the Sealed Secrets key, Flux state) live in etcd.
 The NFS provisioner names each volume directory after the PVC's UID, so an **empty** new cluster would create new, empty
@@ -146,7 +146,7 @@ directories and leave the existing data orphaned. The migration therefore carrie
 ### Cut over
 
 5. On pve-next: `pct shutdown 20144` then `pct set 20144 --onboot 0`. The VM takes the same address, so the container
-   must not start again by accident. Do not destroy it.
+   must not start again by accident. Skip this step in a rebuild, because the container is gone.
 6. `nx run resource-k8s:clean/provision` to drop any Terraform state from the container days (provision refuses to run
    while the state tracks an LXC, since applying it would destroy the container).
 7. `OP_VAULT=home-ops nx run resource-k8s:provision --restore`. It takes the pve-prepare, Terraform and deploy steps
@@ -177,13 +177,44 @@ PV at the old directory on the NAS (`/volume1/k8s-data/<namespace>-<pvc>-<pv>`),
 
 ### Rollback
 
-Rolling back returns the cluster to the container's etcd, which is the state at the cut-over. Later changes, such as the
-volumes that moved from NFS to TrueNAS iSCSI, are not in it, so roll back with that in mind.
+There is no old container to go back to: CT 20144 was destroyed on 2026-12-15. To go back, restore the VM from its own
+nightly backup. The [`daily-pbs` job](../../apps/pve/README.md#6-backup-job-tasksbackup-jobyml) saves it at 21:00 to the
+`pbs-nas` storage.
 
-On pve-next: `qm shutdown 120144` (or `qm stop 120144`), `qm set 120144 --onboot 0`, then `pct start 20144` and
-`pct set 20144 --onboot 1`. The container's own disk and etcd are untouched, so the cluster comes back as it was at the
-cut-over. Only once the VM has run well for a few days: `pct destroy 20144 --purge`, and remove the container from the PBS
-backup retention if you want the space.
+The restore brings back the node's disk and the VM's settings as they were at the backup: etcd with every Kubernetes
+object, the PKI and the installed packages. The volumes are on TrueNAS, so they keep the data they have now. The cluster is
+down from step 4 until the VM runs again.
+
+Run the `pvesm`, `vzdump`, `qm` and `qmrestore` commands as root on pve-next. Keep the VM running until steps 1 to 3 have
+worked.
+
+1. Find the backup: `pvesm list pbs-nas --vmid 120144`. The time in the name is UTC. Take the newest one from before the
+   problem, and none older than `2026-12-12`: those are from before the volumes moved to TrueNAS.
+2. Check that it can be read: `pvesm extractconfig <backup>`, with the whole name from step 1 (`pbs-nas:backup/vm/...`). It
+   prints the VM settings in the backup. If it fails, stop here. The backups are encrypted, so the usual cause is the
+   [key](../../apps/pve/README.md#restoring-guests-from-the-old-backups). Compare the output with `qm config 120144` and
+   note what differs: a backup from before the resize has 64 GiB of [memory](#memory), and an old one can lack the
+   [storage NIC](#storage-network).
+3. Save the current state, so you can come back to it: `vzdump 120144 --storage pbs-nas --mode snapshot`. If the API server
+   still answers, also run `kubectl get pv --sort-by=.metadata.creationTimestamp`. The restored cluster does not know a
+   volume that is newer than the backup. Flux then claims an empty one in its place, and the data stays in the old zvol on
+   TrueNAS. Take a newer backup, or [restore that volume](../../infrastructure/base/velero/README.md#restore) afterwards.
+4. `qm shutdown 120144`, or `qm stop 120144` if it hangs.
+5. `qmrestore <backup> 120144 --storage local-lvm --force`. This replaces the VM's disk. If it fails half way, fix the cause
+   and run it again: the backup is not changed.
+6. Put back the settings you noted in step 2, for example `qm set 120144 --memory 24576`.
+7. `qm start 120144`, then go through [Verify](#verify). Flux brings the cluster up to the current commit on its own.
+
+PBS copies the backups to an offsite datastore too. pve-next has no storage entry for that one, so add it before you can
+restore from it.
+
+**The backups of CT 20144 are not a rollback.** PBS still has them, the last one from 2026-12-14. Their etcd is from the
+cut-over on 2026-12-10, before the volumes moved, so the cluster would start on the old NFS copies and lose everything
+written since 2026-12-11. The container also cannot run the iSCSI initiator. Use them only to read an old file:
+`pct restore <free ID> <backup> --storage local-lvm --onboot 0`, then `pct mount <free ID>`. Never start that container
+while the VM runs, because it has the same address.
+
+These commands were run on a disposable Proxmox VE 9 host with a small test VM, not on pve-next.
 
 ## Not in scope
 

@@ -128,7 +128,7 @@ ssh <truenas/username>@<truenas/ip> "midclt call container.device.nic_attach_cho
 Do this from the captain's machine, not an agent session. Everything below writes to the live NAS, Proxmox or the Pi-holes.
 
 1. **Set `pihole2/nic`** in 1Password (see above), and check the NAS runs 27.0 (`nx run truenas:upgrade-check`).
-2. **Stop the old Pi-hole 2 on Proxmox and stop it autostarting**, so the address is free: `pct stop <vmid>` on `pve-next` (the vmid is `pihole2/ip` without its first octet, dots removed), or Stop in the web interface. Do not destroy it. Then run `pct set <vmid> --onboot 0` on `pve-next`. Without this, the old container autostarts when `pve-next` reboots (or if anyone starts it), and it would share `pihole2/ip` with the NAS container: a duplicate address that takes out half of DNS. Pi-hole 1 now answers all DNS alone. The alerts are per Pi-hole, so `PiholeDnsNotAnswering` and `PiholeHostDown` for `pihole-2` fire (critical) once it has been down for 2 and 3 minutes; silence them in Alertmanager first, or expect them until step 4 finishes.
+2. **Only if a Pi-hole 2 runs on Proxmox, stop it and stop it autostarting**, so the address is free. The old container was destroyed on 2026-12-15, so there is one only after a [rollback](#rollback). Run `pct stop <vmid>` on `pve-next` (the vmid is `pihole2/ip` without its first octet, dots removed), or press Stop in the web interface. Then run `pct set <vmid> --onboot 0` on `pve-next`. Without this, that container autostarts when `pve-next` reboots (or if anyone starts it), and it would share `pihole2/ip` with the NAS container: a duplicate address that takes out half of DNS. Pi-hole 1 now answers all DNS alone. The alerts are per Pi-hole, so `PiholeDnsNotAnswering` and `PiholeHostDown` for `pihole-2` fire (critical) once it has been down for 2 and 3 minutes; silence them in Alertmanager first, or expect them until step 4 finishes.
 3. **Dry run (optional, read-only):** `ansible-playbook --check -i "<truenas/ip>," -e ansible_user=<user> -e container_name=pihole2 -e container_ip=<pihole2/ip> -e container_gateway=<unifi/ip> -e '{"container_ssh_keys":["<a public key>"]}' -e container_nic_attach=<nic> apps/truenas/src/containers/index.yml`.
 4. **Provision and deploy:** `OP_VAULT=<vault> nx run pihole:provision-pihole2`. It creates the container, waits for SSH, and runs the [deploy](#deploy-nx-run-piholedeploy) on both Pi-holes: it installs Pi-hole on the fresh Pi-hole 2 and leaves the working Pi-hole 1 as it is (no installer, no `setupVars.conf`, `pihole-FTL` kept running). Do not use `pihole:provision` for this, see below. To deploy again without provisioning: `nx run pihole:deploy`. Before the first run, check Pi-hole 1 answers (`dig @<pihole/ip> example.com`).
 5. **Verify DNS from a client** (replace `<pihole2/ip>`):
@@ -151,7 +151,23 @@ The script has no guard: it does not check which host `proxmox/host/pve` names o
 
 ### Rollback
 
-The old Pi-hole 2 container is still on `pve-next`, stopped and with autostart off (`--onboot 0`, step 2 of the runbook). Terraform no longer manages it: `provision.tf` has a `removed` block with `destroy = false`, which drops it from Terraform's state without touching it, so an apply never stops or deletes it. To go back: stop the TrueNAS container (web interface, Containers, Stop, or `midclt call container.stop <id>`), then, only once the NAS container is stopped, `pct set <vmid> --onboot 1` and `pct start <vmid>` on `pve-next`. The address is the same, so the scrape jobs, probes and the other alerts keep working. Pi-hole 2's CPU does not: `PiholeHighLoad` and the dashboard read it from the NAS's container series, which stop after the rollback, so point both at Proxmox's `host="pihole2"` series (as for Pi-hole 1) in the same change. Delete the old container by hand in Proxmox, and the NAS container if you give up on it, only when you are sure; nothing in the repo deletes either.
+The old Pi-hole 2 container on Proxmox is gone: it was destroyed on 2026-12-15. There are two ways back.
+
+**Only the container on the NAS is broken.** Make it again. Delete it in the NAS web interface (Containers), then run `nx run pihole:provision-pihole2`. Its settings come from this repo; the query history is lost.
+
+**Pi-hole 2 has to leave the NAS.** Restore the old container from its last backup, made on 2026-12-14, onto `pve-next`. It holds Pi-hole as it was when the container was stopped on 2026-12-10. The vmid is `pihole2/ip` without its first octet, dots removed. Run the `pvesm` and `pct` commands as root on `pve-next`. Leave the container on the NAS running until step 4.
+
+1. Check Pi-hole 1 answers, because it serves all DNS alone during the switch: `dig @<pihole/ip> example.com +short`.
+2. Find the backup: `pvesm list pbs-nas --vmid <vmid>`. If the list is empty, the backups were removed and this way is closed: make the container on the NAS again instead.
+3. Restore it: `pct restore <vmid> <backup> --storage local-lvm --onboot 0`, with the whole name from step 2 (`pbs-nas:backup/ct/...`). It stays stopped. If it fails, nothing has changed for DNS. The backups are encrypted, so the usual cause is the [key](../pve/README.md#restoring-guests-from-the-old-backups).
+4. Turn off autostart on the NAS container and stop it. Use the web interface (Containers), or on the NAS `midclt call container.query` for the id, then `midclt call container.update <id> '{"autostart": false}'` and `midclt call --job container.stop <id>`. With autostart on, the NAS starts it again at its next boot, and two hosts share `pihole2/ip`.
+5. Start the restored container: `pct start <vmid>`, then `pct set <vmid> --onboot 1`. Check it answers: `dig @<pihole2/ip> example.com +short`. If it does not, stop it with `pct stop <vmid>` and start the NAS container again.
+6. Bring its settings up to date: `nx run pihole:deploy`, `nx run pihole:dns-records` and `nx run pve:deploy-guest-observability`.
+7. Change the monitoring in this repo. Pi-hole 2's CPU comes from the NAS's container series, which have stopped: point `PiholeHighLoad` and the `Pi-hole` dashboard at Proxmox's `host="pihole2"` series, as for Pi-hole 1. Take the vmid out of the three backup rules in [`pbs-vmrules.yaml`](../../deployments/production/alerting/pbs-vmrules.yaml), or nothing alerts when a backup of the restored container fails. The address is the same, so the scrape jobs, probes and other alerts keep working.
+
+Nothing in the repo deletes either container. Terraform does not manage the Proxmox one: `provision.tf` has a `removed` block with `destroy = false`, so an apply never stops or deletes it.
+
+The Proxmox commands were run on a disposable Proxmox VE 9 host with a small test container, not on `pve-next`. The NAS commands come from the [TrueNAS 27.0 API reference](https://api.truenas.com/v27.0/api_methods_container.update.html) and were not run.
 
 ### The NAS rebooting takes Pi-hole 2 down
 
@@ -211,8 +227,8 @@ hypervisor's CPU, so they report whatever else runs on the host (Pi-hole 1 looke
 was busy). The dashboard's CPU used, CPU used over time and Waiting for CPU panels and the `PiholeHighLoad` alert read the
 container's own use instead: Proxmox's `system_cpu`, `system_cpus` and `system_pressurecpusome` for `host="pihole1"`, and the
 NAS's `cgroup_lxc_<id>.cpu.user`, `.cpu.system` and `.cpu_some_pressure.some_10` series for Pi-hole 2, matched by pattern because the
-container id is in the series name. Proxmox still lists a stopped `pihole2` container that always reads 0, so Pi-hole 2 is never
-read from Proxmox. Neither source has a `pihole` label, so each query adds it. Pi-hole 2's series are averaged over five
+container id is in the series name. Pi-hole 2 is never read from Proxmox: the `host="pihole2"` series there are the old
+container's, which was destroyed on 2026-12-15. Neither source has a `pihole` label, so each query adds it. Pi-hole 2's series are averaged over five
 minutes and not wrapped in a subquery, which reads about five times too low.
 
 `pihole.log` has one line per query, so it is the biggest log stream here (VictoriaLogs keeps 14 days, capped at 40 GiB, see
