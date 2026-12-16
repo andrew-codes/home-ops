@@ -1,0 +1,78 @@
+---
+# What opens the Default keyring after a restart: the unlock-keyring program, the user service
+# that feeds it the password the Proxmox host passes (provision/pve-prepare.yml), and the
+# phone's SSH key, which may run that program and nothing else. The password itself never
+# passes through this play. Kept in its own file so the tests can run exactly these tasks
+# against scratch paths (tests/test_keyring_unlock_tasks.py).
+#
+# phone_unlock_key is `<type> <base64>` from firstmate-vm/phone-unlock-key, checked by
+# scripts/deploy.ts. It is absent when the field is empty, which removes the phone's line.
+- name: Install the keyring unlock program
+  ansible.builtin.copy:
+    src: "{{ keyring_unlock_source }}"
+    dest: "{{ keyring_unlock_program }}"
+    owner: "{{ system_file_owner }}"
+    group: "{{ system_file_group }}"
+    mode: "0755"
+
+- name: Make the admin user's systemd folders
+  ansible.builtin.file:
+    path: "{{ keyring_unlock_user_unit_link | dirname }}"
+    state: directory
+    owner: "{{ admin_username }}"
+    group: "{{ admin_group }}"
+
+- name: Install the service that opens the keyring at boot
+  ansible.builtin.copy:
+    src: "{{ keyring_unlock_service }}"
+    dest: "{{ keyring_unlock_user_unit }}"
+    owner: "{{ admin_username }}"
+    group: "{{ admin_group }}"
+    mode: "0644"
+
+# Enabled with the link systemctl would make, so deploy needs no user bus. The next boot reads it.
+- name: Enable the service that opens the keyring at boot
+  ansible.builtin.file:
+    src: "{{ keyring_unlock_user_unit }}"
+    dest: "{{ keyring_unlock_user_unit_link }}"
+    state: link
+    owner: "{{ admin_username }}"
+    group: "{{ admin_group }}"
+
+- name: Add or remove the phone's key
+  block:
+    - name: Read the admin user's authorized keys
+      ansible.builtin.slurp:
+        src: "{{ authorized_keys_file }}"
+      register: authorized_keys_before
+
+    # sshd takes the first line that holds the key, so one more line without the restriction
+    # would give the phone a shell.
+    - name: Refuse a phone key that may already do more
+      ansible.builtin.assert:
+        that:
+          - authorized_keys_before.content | b64decode
+            | split('\n')
+            | select('search', phone_unlock_key.split(' ')[1] | regex_escape)
+            | reject('match', keyring_phone_key_options | regex_escape ~ ' ')
+            | select('match', '^[ \t]*[^# \t]')
+            | list | length == 0
+        fail_msg: >-
+          The key in firstmate-vm/phone-unlock-key is already in {{ authorized_keys_file }} on a line
+          that does not restrict it. Make a new key for the phone, or remove that line.
+        quiet: true
+      when: phone_unlock_key is defined
+
+    - name: Let the phone's key run only the unlock program
+      ansible.builtin.lineinfile:
+        path: "{{ authorized_keys_file }}"
+        regexp: "^{{ keyring_phone_key_options | regex_escape }} "
+        line: "{{ keyring_phone_key_options }} {{ phone_unlock_key }} phone-unlock"
+      when: phone_unlock_key is defined
+
+    - name: Remove the phone's key
+      ansible.builtin.lineinfile:
+        path: "{{ authorized_keys_file }}"
+        regexp: "^{{ keyring_phone_key_options | regex_escape }} "
+        state: absent
+      when: phone_unlock_key is not defined

@@ -16,6 +16,8 @@
 #      resized. Guests fill their memory with page cache, so the configured
 #      maximum is what each one will take;
 #   4. the thin pool has at least pool_reserve_gib free.
+# It also writes the file that hands the VM its keyring password at every start
+# (see the last task).
 - name: Prepare pve-next for the firstmate VM
   hosts: all
   become: true
@@ -44,6 +46,11 @@
     # Overridable so the tests can run the play as an unprivileged user.
     snippet_owner: root
     snippet_group: root
+    # QEMU reads this file at every start of the VM, and the VM does not start without it,
+    # so no run removes it. Kept equal to scripts/vm.ts by a test.
+    keyring_credential_file: /var/lib/firstmate-vm/keyring.smbios
+    keyring_credential_owner: root
+    keyring_credential_group: root
 
   tasks:
     - name: Require the values the play cannot guess
@@ -57,6 +64,15 @@
           - ssh_public_keys | length > 0
         fail_msg: template_id, admin_username and ssh_public_keys are required (nx run firstmate-vm:provision passes them).
         quiet: true
+
+    - name: Require the keyring password
+      ansible.builtin.assert:
+        that:
+          - keyring_password_base64 is defined
+          - keyring_password_base64 | length > 0
+        fail_msg: keyring_password_base64 is required (nx run firstmate-vm:provision passes it).
+        quiet: true
+      no_log: true
 
     - name: Look for a guest with the VM's id
       ansible.builtin.command: qm config {{ vm_id }}
@@ -160,3 +176,23 @@
         owner: "{{ snippet_owner }}"
         group: "{{ snippet_group }}"
         mode: "0644"
+
+    - name: Create the folder for the keyring password
+      ansible.builtin.file:
+        path: "{{ keyring_credential_file | dirname }}"
+        state: directory
+        owner: "{{ keyring_credential_owner }}"
+        group: "{{ keyring_credential_group }}"
+        mode: "0700"
+
+    # One SMBIOS type 11 string, which systemd in the guest reads as the system credential
+    # firstmate.keyring. The VM's args name this file, so the password is in neither the VM's
+    # settings, its disk, its backups nor a process list. No newline after the value.
+    - name: Write the keyring password for the VM to read at its next start
+      ansible.builtin.copy:
+        content: "io.systemd.credential.binary:firstmate.keyring={{ keyring_password_base64 }}"
+        dest: "{{ keyring_credential_file }}"
+        owner: "{{ keyring_credential_owner }}"
+        group: "{{ keyring_credential_group }}"
+        mode: "0600"
+      no_log: true

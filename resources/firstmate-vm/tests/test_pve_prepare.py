@@ -8,6 +8,7 @@ password and no template change can happen. Needs `ansible-playbook` (skipped
 without it). Run with `python3 -m unittest discover -s tests` from resources/firstmate-vm.
 """
 
+import base64
 import json
 import os
 import pathlib
@@ -43,6 +44,8 @@ MIB = 1024**2
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto operator"
 SECOND_KEY = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOPcCi7TXorFYSCuKiM/NcqDNNszgMqc2Thy4E0vkdYNsW0U5WTpBRWQsm0+o56+0hPS/LJbbQeGvEMRCZEnxh4= laptop's: second"
 TEMPLATE = "qm config 9000"
+KEYRING_PASSWORD = "invented {{ keyring }} pa$$word ü"
+KEYRING_BASE64 = base64.b64encode(KEYRING_PASSWORD.encode()).decode()
 
 
 def guest(vmid, name, mib, status="running", kind="qemu"):
@@ -134,6 +137,10 @@ class PvePrepareTests(unittest.TestCase):
                     "template_id": "9000",
                     "admin_username": "dev",
                     "ssh_public_keys": [KEY],
+                    "keyring_password_base64": KEYRING_BASE64,
+                    "keyring_credential_file": str(self.credential()),
+                    "keyring_credential_owner": pwd_user(),
+                    "keyring_credential_group": str(os.getgid()),
                     **(variables or {}),
                 }
             )
@@ -144,6 +151,9 @@ class PvePrepareTests(unittest.TestCase):
             env=self.env,
             capture_output=True,
             text=True, stdin=subprocess.DEVNULL)
+
+    def credential(self):
+        return self.root / "firstmate-vm" / "keyring.smbios"
 
     def snippet(self):
         return self.storage / "snippets" / "firstmate-user.yaml"
@@ -237,6 +247,36 @@ class PvePrepareTests(unittest.TestCase):
         self.assertEqual(second.returncode, 0)
         recap = [line for line in second.stdout.splitlines() if "changed=" in line][0]
         self.assertIn("changed=0", recap)
+
+    # Intent: the brief, "a root-only 0600 file on the Proxmox host as a systemd credential string".
+    def test_writes_the_keyring_password_as_one_credential_string_only_its_owner_can_read(self):
+        result = self.run_play()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            self.credential().read_bytes(),
+            b"io.systemd.credential.binary:firstmate.keyring=aW52ZW50ZWQge3sga2V5cmluZyB9fSBwYSQkd29yZCDDvA==",
+        )
+        self.assertEqual(self.credential().stat().st_mode & 0o7777, 0o600)
+        self.assertEqual(self.credential().parent.stat().st_mode & 0o7777, 0o700)
+        for secret in (KEYRING_PASSWORD, KEYRING_BASE64):
+            self.assertNotIn(secret, result.stdout + result.stderr)
+            self.assertNotIn(secret, self.snippet().read_text())
+            self.assertNotIn(secret, self.calls_file.read_text())
+
+    def test_closes_a_keyring_password_file_that_others_could_read(self):
+        self.credential().parent.mkdir(mode=0o755)
+        self.credential().write_text("old")
+        self.credential().chmod(0o644)
+        self.assertEqual(self.run_play().returncode, 0)
+        self.assertEqual(self.credential().stat().st_mode & 0o7777, 0o600)
+        self.assertEqual(self.credential().parent.stat().st_mode & 0o7777, 0o700)
+
+    def test_stops_before_anything_without_the_keyring_password(self):
+        result = self.run_play({"keyring_password_base64": ""})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(self.snippet().exists())
+        self.assertFalse(self.credential().exists())
 
     def test_it_only_reads_proxmox(self):
         self.assertEqual(self.run_play().returncode, 0)

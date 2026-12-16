@@ -155,6 +155,14 @@ variable "diskGiB" {
   }
 }
 
+variable "keyringCredentialFile" {
+  type = string
+  validation {
+    condition     = length(var.keyringCredentialFile) > 0
+    error_message = "Keyring credential file is required."
+  }
+}
+
 variable "startupOrder" {
   type = number
 }
@@ -179,9 +187,14 @@ resource "proxmox_vm_qemu" "firstmate" {
   # QoL runtime settings
   define_connection_info = false
   agent_timeout          = 120
-  vmid                   = var.vmId
-  name                   = var.vmName
-  target_node            = var.targetNode
+  # A setting that needs a restart stays pending until somebody reboots the VM in Proxmox:
+  # the provider would otherwise restart it, and with it everything running inside. The
+  # severity is a warning so that the apply which leaves it pending still succeeds.
+  automatic_reboot          = false
+  automatic_reboot_severity = "warning"
+  vmid                      = var.vmId
+  name                      = var.vmName
+  target_node               = var.targetNode
 
   clone_id           = var.sourceTemplateId
   full_clone         = true
@@ -246,6 +259,10 @@ resource "proxmox_vm_qemu" "firstmate" {
       }
     }
   }
+
+  # Hands the guest the keyring password from a file on this host (pve-prepare.yml writes
+  # it first). Only the path is here, never the password. Only root@pam may set args.
+  args = "-smbios type=11,path=${var.keyringCredentialFile}"
 
   # Cloud-init: the user-data snippet pve-prepare.yml wrote creates the admin
   # user (key only, passwordless sudo). The static address is set here.

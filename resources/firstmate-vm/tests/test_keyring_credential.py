@@ -42,7 +42,8 @@ FAST_SECONDS = 5.0
 # The route that unlocked the VM's Default keyring on Dec 16, 2026 (README, After a restart). Nobody
 # has tested the unlock over RDP, so the message must not send a locked-out reader there.
 LOCKED_MESSAGE = (
-    "the keyring is locked. At the Proxmox console, with no RDP session open, log out and sign in with the "
+    "the keyring is locked. Press the iPhone unlock button, or at the Proxmox console, with no RDP session open, "
+    "log out and sign in with the "
     "account password. "
     "If Default Keyring is still locked, unlock it in Passwords and Keys (README, section After a restart)."
 )

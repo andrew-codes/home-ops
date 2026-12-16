@@ -20,6 +20,8 @@ type Guest = {
    * user, and the address the guest pushes its metrics to.
    */
   guestVars: Record<string, any>
+  /** The keys of firstmate-vm/public, each `<type> <base64> [comment]`. */
+  operatorKeys: string[]
   /** The operator keys as Ansible data, for runPlaybook's private vars file. */
   secretVars: Record<string, any>
 }
@@ -80,6 +82,7 @@ const withGuest = async <T>(
       return use({
         ip,
         username,
+        operatorKeys: sshPublicKeys,
         secretVars: { admin_ssh_public_keys: ansibleKeyList(sshPublicKeys) },
         guestVars: {
           ansible_user: username,

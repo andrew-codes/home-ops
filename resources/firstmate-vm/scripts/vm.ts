@@ -64,6 +64,12 @@ const poolReserveGiB = 150
 /** Name of the cloud-init user-data snippet on `snippetStorage`. */
 const snippetName = `${vmName}-user.yaml`
 
+/**
+ * The file on the Proxmox host that hands the VM its keyring password (pve-prepare.yml
+ * writes it, the VM's args name it).
+ */
+const keyringCredentialFile = "/var/lib/firstmate-vm/keyring.smbios"
+
 const reservedUsernames = ["root", "admin", "ubuntu"]
 
 /**
@@ -111,6 +117,7 @@ export {
   diskGiB,
   diskStorage,
   hostReserveMiB,
+  keyringCredentialFile,
   memoryMiB,
   nodeName,
   poolReserveGiB,

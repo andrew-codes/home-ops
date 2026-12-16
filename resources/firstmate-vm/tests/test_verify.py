@@ -1,7 +1,7 @@
 """Runs src/deployment/verify.yml on localhost against stand-in system commands.
 
 The stand-ins (`systemctl`, `id`, `passwd`, `visudo`, `sshd`, `ss`, `dpkg-query`,
-`infinitary`, `infinitary-axi`, `sudo`, `tailscale`, `Xvfb`, `nproc`, `df`, `run-parts`, `dbus-launch`, `dbus-send`, `seahorse`, `pwsh`, `yarn`) answer from a table, so the tests check the
+`infinitary`, `infinitary-axi`, `sudo`, `unlock-keyring`, `tailscale`, `Xvfb`, `nproc`, `df`, `run-parts`, `dbus-launch`, `dbus-send`, `seahorse`, `pwsh`, `yarn`) answer from a table, so the tests check the
 playbook's own logic: which results PASS, which FAIL, that devtools shows as a
 named FAIL until its profile is recorded, and that the play fails when any check fails. Needs
 `ansible-playbook` (skipped without it). Run with `python3 -m unittest discover -s tests`
@@ -42,7 +42,7 @@ sys.exit(answer.get("rc", 0))
 COMMANDS = (
     "systemctl", "id", "passwd", "visudo", "sshd", "ss", "dpkg-query", "infinitary", "Xvfb", "nproc", "df", "tailscale",
     "run-parts", "dbus-launch", "dbus-send", "seahorse", "arping", "ssh", "secret-tool", "kubectl-keyring-credential", "gcx",
-    "loginctl", "findmnt", "systemd-escape", "infinitary-axi", "sudo", "pwsh", "yarn",
+    "loginctl", "findmnt", "systemd-escape", "infinitary-axi", "sudo", "pwsh", "yarn", "unlock-keyring",
 )
 PINNED_INFINITARY = re.search(
     r'(?m)^infinitary_version: "(.+)"$', (APP / "src" / "deployment" / "vars" / "main.yml").read_text()
@@ -123,7 +123,14 @@ HEALTHY = {
     "findmnt -n -o FSTYPE --mountpoint": {"stdout": "autofs\ncifs\n"},
     "pwsh --version": {"stdout": "PowerShell 7.7.1\n"},
     "yarn --version": {"stdout": "4.19.0\n"},
+    "dpkg-query --show --showformat=${Status} python3-gi": {"stdout": "install ok installed"},
+    "systemctl --user show firstmate-keyring.service": {
+        "stdout": "Result=success\nExecMainStartTimestampMonotonic=8123456\n"
+    },
+    # The stand-in for the unlock program: nothing here may reach the machine's real keyring.
+    "unlock-keyring": {"stdout": "The keyring is already open.\n"},
 }
+PHONE = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEr5Ql1m6S0D0n4c0mYc2Ck1l3Yk6hXo0m3bqv1xQnD"
 AUTOLOGIN = """[Seat:*]
 autologin-user=dev
 autologin-user-timeout=0
@@ -210,6 +217,17 @@ class VerifyTests(unittest.TestCase):
         self.linger = self.root / "linger"
         self.linger.mkdir()
         (self.linger / "dev").write_text("")
+        # The installed program is the stand-in, and the play is told it is what deploy copies.
+        self.unlock = bin_dir / "unlock-keyring"
+        self.unlock.chmod(0o755)
+        self.unlock_source = self.root / "unlock-keyring.source"
+        self.unlock_source.write_text(self.unlock.read_text())
+        units = self.root / "keyring-units"
+        (units / "default.target.wants").mkdir(parents=True)
+        self.keyring_unit = units / "firstmate-keyring.service"
+        shutil.copy(APP / "src" / "deployment" / "files" / "firstmate-keyring.service", self.keyring_unit)
+        self.keyring_link = units / "default.target.wants" / "firstmate-keyring.service"
+        self.keyring_link.symlink_to(self.keyring_unit)
 
     def update_service(self):
         """The unit deploy would install, from its template with this test's values."""
@@ -265,6 +283,10 @@ class VerifyTests(unittest.TestCase):
                     "infinitary_update_script": str(self.update / "infinitary-update"),
                     "infinitary_update_unit_dir": str(self.update),
                     "infinitary_update_needrestart_file": str(self.update / "infinitary-update-needrestart.conf"),
+                    "keyring_unlock_program": str(self.unlock),
+                    "keyring_unlock_source": str(self.unlock_source),
+                    "keyring_unlock_user_unit": str(self.keyring_unit),
+                    "keyring_unlock_user_unit_link": str(self.keyring_link),
                     **(variables or {}),
                 }
             )
@@ -814,6 +836,63 @@ class VerifyTests(unittest.TestCase):
         (self.mount / ".git").chmod(0o555)
         self.addCleanup((self.mount / ".git").chmod, 0o755)
         self.only_failure("inside the share's .git")
+
+    # Intent: the brief, "Verify checks it": the program, the phone key's line, the service's
+    # result and that the keyring is open.
+    def phone_line(self, key=PHONE):
+        return f'restrict,command="{self.unlock}" {key} phone-unlock'
+
+    def phone_failures(self, keys, variables=None):
+        self.keys.write_text(keys)
+        self.profile.write_text("personal\n")
+        return self.failing(self.run_play({"devtools_enabled": True, **(variables or {})}))
+
+    def test_passes_with_the_phone_key_restricted(self):
+        keys = f"{KEY}\n{self.phone_line()}\n"
+        self.assertEqual(self.phone_failures(keys, {"phone_unlock_key": PHONE}), [])
+
+    def test_no_phone_key_passes_whatever_the_operator_keys_are_called(self):
+        self.assertEqual(self.phone_failures(f"{KEY}\n# the key for the old phone\nssh-ed25519 AAAAother my key\n"), [])
+
+    def test_reports_a_phone_key_line_that_is_missing_wrong_or_left_behind(self):
+        cases = {
+            "missing": (f"{KEY}\n", PHONE),
+            "unrestricted": (f"{KEY}\n{PHONE} phone-unlock\n", PHONE),
+            "also unrestricted": (f"{KEY}\n{self.phone_line()}\n{PHONE}\n", PHONE),
+            "another key": (f"{KEY}\n{self.phone_line()}\n{self.phone_line('ssh-ed25519 AAAAold')}\n", PHONE),
+            "left behind": (f"{KEY}\n{self.phone_line()}\n", None),
+        }
+        for name, (keys, phone) in cases.items():
+            with self.subTest(name):
+                failing = self.phone_failures(keys, {"phone_unlock_key": phone} if phone else None)
+                self.assertEqual(len(failing), 1, failing)
+                self.assertIn("phone's key may only run", failing[0])
+
+    def test_reports_a_locked_keyring(self):
+        self.answers["unlock-keyring"] = {"stdout": "Still locked: no password arrived.\n", "rc": 1}
+        self.only_failure("the Default keyring is open")
+
+    def test_reports_a_keyring_service_that_failed_or_never_ran_at_this_start(self):
+        for stdout in ("Result=exit-code\nExecMainStartTimestampMonotonic=8123456\n",
+                       "Result=success\nExecMainStartTimestampMonotonic=0\n"):
+            with self.subTest(stdout.splitlines()):
+                self.answers["systemctl --user show firstmate-keyring.service"] = {"stdout": stdout}
+                self.only_failure("opened the keyring at this start")
+
+    def test_reports_an_outdated_unlock_program(self):
+        self.unlock_source.write_text("#!/bin/sh\n# a newer program\n")
+        self.only_failure("is installed, current and runnable")
+
+    def test_reports_a_missing_python_gi(self):
+        self.answers["dpkg-query --show --showformat=${Status} python3-gi"] = {"stdout": "", "rc": 1}
+        self.only_failure("is installed, current and runnable")
+
+    def test_reports_a_keyring_service_that_is_not_enabled_or_outdated(self):
+        self.keyring_link.unlink()
+        self.only_failure("firstmate-keyring.service is installed, current and enabled")
+        self.keyring_link.symlink_to(self.keyring_unit)
+        self.keyring_unit.write_text("[Service]\n")
+        self.only_failure("firstmate-keyring.service is installed, current and enabled")
 
     def test_does_not_need_the_admin_password(self):
         result = self.run_play()

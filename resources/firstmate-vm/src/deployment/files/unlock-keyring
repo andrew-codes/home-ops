@@ -1,0 +1,72 @@
+#!/usr/bin/python3 -I
+"""Opens the default GNOME keyring of the user who runs it.
+
+The password comes from standard input: typed without echo on a terminal, or piped by the
+boot service and by the phone's SSH key. It is never an argument, a file or a log line.
+The phone's key may run only this program (tasks/keyring-unlock.yml), so it takes no
+arguments and answers with one line on standard output, which is all a phone shows.
+"""
+import getpass
+import os
+import sys
+import time
+
+from gi.repository import Gio, GLib
+
+PATH = "/org/freedesktop/secrets"
+SERVICE = "org.freedesktop.Secret.Service"
+# gnome-keyring's own call, the only one that takes the password without opening a prompt.
+OWN = "org.gnome.keyring.InternalUnsupportedGuiltRiddenInterface"
+
+
+def answer(line, status):
+    print(line)
+    sys.exit(status)
+
+
+def main():
+    # An SSH session has no session bus address, and the keyring is on the user's own bus.
+    bus = Gio.DBusConnection.new_for_address_sync(
+        f"unix:path=/run/user/{os.getuid()}/bus",
+        Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+        None, None)
+
+    def call(path, interface, method, arguments):
+        return bus.call_sync(
+            "org.freedesktop.secrets", path, interface, method, arguments, None, 0, 20000, None).unpack()
+
+    def locked(ring):
+        return call(ring, "org.freedesktop.DBus.Properties", "Get",
+                    GLib.Variant("(ss)", ("org.freedesktop.Secret.Collection", "Locked")))[0]
+
+    ring = call(PATH, SERVICE, "ReadAlias", GLib.Variant("(s)", ("default",)))[0]
+    if ring == "/":
+        answer("There is no default keyring.", 1)
+    if not locked(ring):
+        answer("The keyring is already open.", 0)
+    # Bytes, so the keyring gets exactly what was sent whatever the session's locale is.
+    if sys.stdin.isatty():
+        password = getpass.getpass("Keyring password: ").encode()
+    else:
+        password = sys.stdin.buffer.readline().rstrip(b"\r\n")
+    if not password:
+        answer("Still locked: no password arrived.", 1)
+    session = call(PATH, SERVICE, "OpenSession", GLib.Variant("(sv)", ("plain", GLib.Variant("s", ""))))[1]
+    try:
+        call(PATH, OWN, "UnlockWithMasterPassword",
+             GLib.Variant("(o(oayays))", (ring, (session, b"", password, "text/plain"))))
+    except GLib.Error:
+        # A wrong password is answered with an error. Whether the keyring opened is read below.
+        pass
+    if locked(ring):
+        # Slows somebody guessing with the phone in their hand.
+        time.sleep(3)
+        answer("Still locked: that password did not open it.", 1)
+    answer("The keyring is open.", 0)
+
+
+try:
+    main()
+except GLib.Error:
+    # A phone shows standard output only, so a traceback would look like no answer at all.
+    answer("Still locked: the keyring service did not answer.", 1)

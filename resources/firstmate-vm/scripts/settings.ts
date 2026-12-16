@@ -11,6 +11,7 @@ import {
   cpuUnits,
   diskGiB,
   diskStorage,
+  keyringCredentialFile,
   memoryMiB,
   nodeName,
   snippetStorage,
@@ -23,6 +24,7 @@ import {
  * What `plan` and `provision` need. The admin password is deliberately not
  * here: it is read only by `deploy`, so it can never reach Terraform, its
  * state, the cloud-init snippet or the playbooks that touch the Proxmox host.
+ * The keyring password is not here either: `provision` reads it for the host file alone.
  */
 type ProvisionSettings = {
   pveHost: string
@@ -84,6 +86,7 @@ const terraformVars = (settings: ProvisionSettings): Record<string, any> => ({
   diskStorage,
   snippetStorage,
   startupOrder,
+  keyringCredentialFile,
 })
 
 export { loadProvisionSettings, terraformVars }

@@ -6,8 +6,8 @@ The `firstmate` development VM on `pve-next`: Ubuntu 24.04 LTS with an XFCE desk
 development happens, so it carries the QEMU guest agent, an admin account from 1Password and the
 personal-profile devtools.
 
-**Nothing here has been applied.** The VM does not exist, and an agent session must never create it
-(see [AGENTS.md](AGENTS.md)). What the code and tests could not check is listed in
+**The VM is live.** An agent session must never run `provision`, `deploy` or `verify` against it (see
+[AGENTS.md](AGENTS.md)). What the code and tests could not check is listed in
 [Not verified](#not-verified).
 
 ## Run order
@@ -23,7 +23,7 @@ see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
    minutes.
 2. **Resize windows-dev** to a 32 GiB maximum (24 GiB minimum). It is a separate change and not part of
    this project.
-3. Create the four 1Password items below, the Tailscale auth key field (see [Tailscale](#tailscale)) and the two TrueNAS fields the first `deploy` needs (see [Home Assistant config share](#home-assistant-config-share)).
+3. Create the 1Password fields below (`keyring-password` included: `provision` needs it), the Tailscale auth key field (see [Tailscale](#tailscale)) and the two TrueNAS fields the first `deploy` needs (see [Home Assistant config share](#home-assistant-config-share)).
 4. `OP_VAULT=home-ops nx run firstmate-vm:plan` shows what Terraform would create and changes nothing.
 5. `OP_VAULT=home-ops nx run firstmate-vm:provision` creates the VM.
 6. `OP_VAULT=home-ops nx run firstmate-vm:deploy` sets up the guest. Run it again at any time.
@@ -45,10 +45,10 @@ defines the VM, Ansible sets up the guest.
 
 | Step | Tool      | File                                               | What it does                                                                                                                                                                                                                                                                                                                                                  |
 | ---- | --------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml) | Checks the guest id, the Ubuntu template, the memory budget and the thin pool, enables snippets, writes the cloud-init user-data snippet. Reads every other guest and changes none.                                                                                                                                                                           |
-| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Defines the one VM: q35, OVMF, `host` CPU, balloon, virtio disk and NIC, guest agent, cloud-init, `prevent_destroy`.                                                                                                                                                                                                                                          |
-| 3    | Ansible   | [`provision.yml`](src/provision/provision.yml)     | Waits for the guest agent to answer and for port 22.                                                                                                                                                                                                                                                                                                          |
-| 4    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, the [Home Assistant config share](#home-assistant-config-share), XFCE, LightDM, xrdp on loopback, [console and RDP together](#using-rdp-and-the-console-together), the [keyring and keyboard](#keyring-and-keyboard-over-rdp) fixes, Infinitary, the [boot login and Infinitary at boot](#after-a-restart), its [nightly update](#nightly-update), the [devtools](#devtools) step, then what the repository's tests need: a default [Yarn](#yarn-and-the-full-test-run) and [PowerShell](#powershell). |
+| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml) | Checks the guest id, the Ubuntu template, the memory budget and the thin pool, enables snippets, writes the cloud-init user-data snippet and the [keyring password file](#the-keyring-opens-by-itself). Reads every other guest and changes none.                                                                                                                                                                           |
+| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Defines the one VM: q35, OVMF, `host` CPU, balloon, virtio disk and NIC, guest agent, cloud-init, `prevent_destroy`, and the `args` line that names the keyring password file.                                                                                                                                                                                                                                          |
+| 3    | Ansible   | [`provision.yml`](src/provision/provision.yml)     | Checks that the VM's settings name the keyring password file, then waits for the guest agent and port 22.                                                                                                                                                                                                                                                                                                         |
+| 4    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, the [Home Assistant config share](#home-assistant-config-share), XFCE, LightDM, xrdp on loopback, [console and RDP together](#using-rdp-and-the-console-together), the [keyring and keyboard](#keyring-and-keyboard-over-rdp) fixes, Infinitary, the [boot login and Infinitary at boot](#after-a-restart), the [keyring unlock](#the-keyring-opens-by-itself), its [nightly update](#nightly-update), the [devtools](#devtools) step, then what the repository's tests need: a default [Yarn](#yarn-and-the-full-test-run) and [PowerShell](#powershell). |
 | 5    | Ansible   | [`verify.yml`](src/deployment/verify.yml)          | PASS or FAIL for each item. It fails the run when any item fails.                                                                                                                                                                                                                                                                                             |
 
 ## The VM
@@ -111,10 +111,13 @@ rest is already there for k8s-main and windows-dev (`pve-next/host`, `pve-next/p
 | `tailscale-auth-key` | A Tailscale auth key, see [Tailscale](#tailscale). Optional once the node is on the tailnet.                                                      |
 | `truenas-username`   | The TrueNAS account that mounts the Home Assistant config share, see [Home Assistant config share](#home-assistant-config-share).                 |
 | `truenas`            | That account's SMB password, one line. Concealed field. Optional once the guest holds its credentials file.                                       |
+| `keyring-password`   | The **Default keyring's** own password, one line, used nowhere else. Concealed field. See [The keyring opens by itself](#the-keyring-opens-by-itself). |
+| `phone-unlock-key`   | The public key the iPhone button makes, one line. Optional: empty means no phone key. See [The phone button](#the-phone-button).                   |
 
 The admin has passwordless `sudo`, so the password is for the desktop login (and the Proxmox console) only.
 
-**The password never reaches Terraform, its state, the cloud-init snippet or a command line.**
+**The account password never reaches the Proxmox host, Terraform, its state, the cloud-init snippet or a command line.**
+`keyring-password` is a different password and does reach the Proxmox host (see [The keyring opens by itself](#the-keyring-opens-by-itself)).
 
 - The snippet on `pve-next` is world-readable, so it holds the user, the public keys and passwordless
   sudo with a **locked** password, and nothing else. Only `provision` reads the other values.
@@ -330,7 +333,8 @@ the RDP client, keyboard_type ... keyboard_subtype ... keylayout ...`) and what 
 ## After a restart
 
 With nobody there, a restart ends with the admin user logged into XFCE on the console and Infinitary
-running. `deploy` sets this up (`tasks/autologin-boot.yml`); the first restart after a deploy brings it
+running, with the Default keyring open. `deploy` sets this up (`tasks/autologin-boot.yml` and
+`tasks/keyring-unlock.yml`); the first restart after a deploy brings the boot login
 into effect, because `deploy` never restarts LightDM (that would end the console session and what runs in
 it).
 
@@ -366,15 +370,71 @@ done
 
 Run the application with those two values (`DISPLAY=:N XAUTHORITY=... <app>`). A crew shell does not have them: it inherits Infinitary's own hidden display (`DISPLAY=:1`, with `XAUTHORITY` in `~/.config/infinitary/display.auth`), where nobody sees a window, so a native test must set both values from the console session. On Dec 15, 2026 on the real VM, a window run with the console's values appeared on seat0, and one run with the inherited values did not.
 
-**The keyring stays password-protected.** The automatic login has no password to hand to PAM, so it does
-not unlock the **Default keyring** at boot, and the keyring keeps its password. Until it is unlocked,
-programs that want a secret from the Secret Service, `gcx` among them, wait on an unlock prompt on the
-desktop. `kubectl` fails fast instead, through its helper (see [Cluster access and Grafana](#cluster-access-and-grafana)).
-Infinitary and the crew otherwise keep working: the GitHub sign-in and the Claude login are files, not keyring items.
+### The keyring opens by itself
 
-The automatic console desktop cannot show the **Default keyring**: its session has no Secret Service, so
-**Passwords and Keys** cannot reach it. Unlock it at the Proxmox console instead, with the log out and password
-sign-in below. On Dec 16, 2026 these steps unlocked it on the VM, and the logs showed no second password prompt.
+The automatic login has no password to hand to PAM, so it does not unlock the **Default keyring**, where
+Infinitary, `gcx` and the `kubectl` helper keep their items. The keyring keeps its own password, and the
+Proxmox host hands that password to the VM at every start:
+
+1. `provision` reads `firstmate-vm/keyring-password` and writes it, base64 in a systemd credential string, to
+   `/var/lib/firstmate-vm/keyring.smbios` on `pve-next` (owner root, mode 0600, in a 0700 folder).
+2. The VM's settings name that file, never the password: `args: -smbios type=11,path=...`. systemd in the
+   guest reads it into the system credential `firstmate.keyring`, which only root can read.
+3. The admin's user service [`firstmate-keyring.service`](src/deployment/files/firstmate-keyring.service)
+   runs before Infinitary's and pipes the credential into
+   [`unlock-keyring`](src/deployment/files/unlock-keyring). The password travels on standard input only.
+
+If the host passes nothing, or the password no longer matches, the service fails, Infinitary still starts and
+the keyring stays locked. `systemctl --user status firstmate-keyring.service` says what happened.
+
+**Setting it up.**
+
+1. Give the Default keyring its own password: in **Passwords and Keys**, right-click **Default Keyring** and
+   choose **Change Password**. Save it in `firstmate-vm/keyring-password`.
+2. Run `provision`, then `deploy`.
+3. In the Proxmox web page, select `firstmate` and press **Reboot**. Terraform writes the new `args` line but
+   never restarts the VM, and a restart from inside the VM does not pick the line up.
+4. Run `verify`.
+
+**What this trusts.**
+
+- Someone who takes a switched-off Proxmox host, or takes over a running one, can read the password.
+- The VM's disk holds no copy of it, so a stolen disk or a restored backup alone stays locked.
+- The admin has passwordless `sudo`, so a program running as the admin can read the password, not only the
+  open keyring. That is why the password must be used nowhere else.
+- A Proxmox snapshot that includes memory holds it. The nightly backup does not include memory.
+- Only `root@pam` may set `args`, which is the account the provider already signs in with.
+- While the VM's settings name the file, the VM does not start without it. A restore on another host needs
+  the file (run `provision`), or that one `args` line removed.
+- After changing the keyring's password, update 1Password and run `provision`, then stop and start the VM.
+
+### The phone button
+
+The backup when the keyring is locked anyway. `deploy` authorizes the key in `firstmate-vm/phone-unlock-key`
+for the admin user as `restrict,command="/usr/local/bin/unlock-keyring"`: whatever a client with that key asks
+for, the server runs `unlock-keyring` and nothing else, with no terminal or forwarding. It still needs the
+keyring's password, sent on standard input. A wrong one costs 3 seconds; attempts on parallel connections are
+not serialized. An empty field removes the key at the next `deploy`, and `deploy` refuses a key that another
+line of `authorized_keys` already allows to do more.
+
+On the iPhone (on the tailnet), in **Shortcuts**:
+
+1. Make a shortcut named **Unlock firstmate-vm**.
+2. Add **Ask for Input**, type Text, with the question `Keyring password`. What you type shows on the screen.
+3. Add **Run Script Over SSH**: host `firstmate`, port 22, the admin user, authentication **SSH Key**,
+   input **Provided Input**, script `unlock-keyring`.
+4. Tap **SSH Key**, keep or choose ed25519, **Copy Public Key**, and save it in `firstmate-vm/phone-unlock-key`.
+5. Add **Show Result** with **Shell Script Result**.
+6. Run `deploy`.
+
+Paste the password from 1Password each time; do not save it in the shortcut. The answer is one line, such as
+`The keyring is open.` or `Still locked: that password did not open it.`
+
+### At the console
+
+If neither works, unlock at the Proxmox console. The automatic console desktop cannot show the **Default
+keyring**: its session has no Secret Service, so **Passwords and Keys** cannot reach it. On Dec 16, 2026 the
+steps below unlocked it on the VM, and the logs showed no second password prompt.
 Do this with no RDP session open: a console sign-in made while one is open gets a private bus, and the keyring
 does not appear.
 
@@ -383,23 +443,23 @@ does not appear.
 2. At the login screen, sign in as the same user with the account password.
 3. Open **Passwords and Keys** (Seahorse). **Default Keyring** appears in the list on the left after this
    sign-in. If it is still locked, select it and choose **Unlock**. If it asks for a password, type the
-   Default keyring's own password, which may differ from the account password.
-4. Stay signed in. Logging out or ending the desktop session locks the keyring again. Closing the Proxmox
-   tab does not log out.
+   Default keyring's own password, which differs from the account password.
+4. Stay signed in. Closing the Proxmox tab does not log out.
 
 Once the console is signed in this way it holds the shared bus, so an RDP login gets a private bus and cannot
 reach the keyring (see the table in [Using RDP and the console together](#using-rdp-and-the-console-together)).
 Nobody has tested the unlock over RDP.
+
+While the keyring is locked, programs that want a secret from the Secret Service, `gcx` among them, wait on an
+unlock prompt on the desktop, and `kubectl` fails fast through its helper (see
+[Cluster access and Grafana](#cluster-access-and-grafana)). Infinitary and the crew otherwise keep working:
+the GitHub sign-in and the Claude login are files, not keyring items.
 
 Infinitary 0.8.18 shows no Unlock button for the keyring after a restart, so do not look for one in
 **Settings > Secrets**. If Secrets then says **Recovery needed**, close Infinitary's window with ⌘W and click
 Infinitary in the Dock to open it again. Do not quit the app: quitting stops the crew working on that Mac.
 If it still says **Recovery needed**, leave **Start over** and **Restore** alone. Start over erases the stored
 secrets; Restore replaces them from a backup and resets saved permissions and approved devices.
-Clearing the keyring password so it opens at boot is not done here.
-
-Only a restart of the VM or the end of the desktop session locks the keyring. A restart of Infinitary
-itself, as the [nightly update](#nightly-update) does, leaves it unlocked.
 
 ## Infinitary
 
@@ -563,9 +623,8 @@ prompt nobody answers. A locked keyring therefore fails within seconds with `the
 missing item fails with `no cluster token is stored`. Only the JSON goes to stdout; the token never
 reaches stderr, a log or a file.
 
-**After a restart the keyring is locked.** It is password-protected, so `kubectl` and `gcx` fail until you
-unlock its Default keyring in Seahorse (**Passwords and Keys**) at the Proxmox console, after the log out and
-password sign-in described in [After a restart](#after-a-restart). Nothing else needs doing.
+**After a restart the keyring opens by itself** (see [The keyring opens by itself](#the-keyring-opens-by-itself)).
+If `kubectl` says it is locked, use [the phone button](#the-phone-button) or [the console](#at-the-console).
 
 **Walk-through (once, from the Mac).** Run it in a terminal where `kubectl` uses your admin context, with
 the VM's keyring unlocked and `deploy` already run (it installs `secret-tool` and the helper). The token
@@ -689,6 +748,10 @@ and `terraform validate`. These need the real host or guest and have not run:
   auth whoami` runs the README's own kubeconfig against a stand-in API server that accepts only the stored
   token (`tests/test_keyring_credential.py`). It has not run on the guest, against Infinitary's keyring, or
   against the real cluster, and `gcx login` over SSH is unseen until the walk-through is run.
+- **The keyring opening by itself.** The service, the unlock program, the phone key's limits and the host file
+  were run in containers and a throwaway VM with an invented password. Not seen: the real Proxmox host passing
+  the credential to this VM, the provider leaving `args` on the real host, the Default keyring opening on
+  `firstmate-vm`, or the Shortcuts steps on an iPhone.
 - **Restart.** On Dec 15, 2026 the VM was restarted with the autologin drop-in, linger and the service in
   place. Seen on that boot: LightDM logged the admin user in at boot (a seat0 session with
   `Service=lightdm-autologin` and `Display=:0`), LightDM's X server kept `:0` and Infinitary's Xvfb was on `:1`,
