@@ -366,8 +366,22 @@ programs that want a secret from the Secret Service, `gcx` among them, wait on a
 desktop. `kubectl` fails fast instead, through its helper (see [Cluster access and Grafana](#cluster-access-and-grafana)).
 Infinitary and the crew otherwise keep working: the GitHub sign-in and the Claude login are files, not keyring items.
 
-To unlock it, connect over RDP from the Mac (that session holds the shared bus, see the table above), open
-**Passwords and Keys** (Seahorse), right-click **Default keyring**, choose **Unlock** and type its password.
+The automatic console desktop cannot show the **Default keyring**: its session has no Secret Service, so
+**Passwords and Keys** cannot reach it. Unlock it at the Proxmox console instead. On Dec 16, 2026 these steps
+unlocked it on the VM, and the logs showed no second password prompt:
+
+1. Close **Passwords and Keys**, then choose **Log Out** from the desktop's Applications menu. Save any open
+   work first.
+2. At the login screen, sign in as the same user with the account password.
+3. Open **Passwords and Keys** (Seahorse). **Default Keyring** appears in the list on the left after this
+   sign-in. If it is still locked, select it and choose **Unlock**. If it asks for a password, type the
+   Default keyring's own password, which may differ from the account password.
+4. Stay signed in. Logging out or ending the desktop session locks the keyring again. Closing the Proxmox
+   tab does not log out.
+
+Nobody has tested the unlock over RDP. An RDP login gets the shared bus, but the Default keyring unlock
+there has not been tried.
+
 Infinitary 0.8.18 shows no Unlock button for the keyring after a restart, so do not look for one in
 **Settings > Secrets**. If Secrets then says **Recovery needed**, close Infinitary's window with ⌘W and click
 Infinitary in the Dock to open it again. Do not quit the app: quitting stops the crew working on that Mac.
@@ -534,7 +548,7 @@ missing item fails with `no cluster token is stored`. Only the JSON goes to stdo
 reaches stderr, a log or a file.
 
 **After a restart the keyring is locked.** It is password-protected, so `kubectl` and `gcx` fail until you
-unlock its Default keyring in Seahorse (**Passwords and Keys**) over RDP, as in [After a restart](#after-a-restart).
+unlock its Default keyring in Seahorse (**Passwords and Keys**) at the Proxmox console, as in [After a restart](#after-a-restart).
 Nothing else needs doing.
 
 **Walk-through (once, from the Mac).** Run it in a terminal where `kubectl` uses your admin context, with
@@ -643,8 +657,9 @@ and `terraform validate`. These need the real host or guest and have not run:
 - **The keyring unlocking over RDP.** The PAM lines are the ones LightDM has, and xrdp's session setup
   passes the typed password on to PAM, but an RDP login unlocking the Login keyring has not been tried.
   Whether Infinitary's Secrets confirmation needs the Secret Service, and so the first session, is not known.
-- **The Default keyring steps on the guest.** Unlocking the Default keyring in Passwords and Keys over RDP, and
-  reopening Infinitary's window after it, have not been run on the VM. The helper's locked-keyring message is
+- **The Default keyring steps on the guest.** The console steps in [After a restart](#after-a-restart) unlocked
+  the Default keyring on the VM on Dec 16, 2026. Unlocking it over RDP, and reopening Infinitary's window after
+  either unlock, have not been run on the VM. The helper's locked-keyring message is
   checked in a container with a throwaway keyring: that shows the message and the fast failure, not that the
   Default keyring is the locked one on the guest.
 - **The keyboard.** What a Mac Windows App reports (type, subtype, layout id) and why `!`, `|` and `~` came out
