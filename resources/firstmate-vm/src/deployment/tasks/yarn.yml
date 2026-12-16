@@ -1,0 +1,20 @@
+---
+# A default Yarn for the admin user. devtools installs Volta, whose `yarn` command stops with
+# "Yarn is not available" until a default is set. Its version does not matter to this
+# repository, whose .yarnrc.yml hands over to the Yarn release it carries, so a default that is
+# already there is left alone. It is set here and not in devtools, which sets up every computer.
+- name: Ask Volta for its default Yarn
+  become: false
+  ansible.builtin.command: volta list --default --format plain yarn
+  environment:
+    PATH: "{{ devtools_path }}"
+  register: volta_default_yarn
+  changed_when: false
+  check_mode: false
+
+- name: Set a default Yarn
+  become: false
+  ansible.builtin.command: volta install yarn@4
+  environment:
+    PATH: "{{ devtools_path }}"
+  when: volta_default_yarn.stdout | trim | length == 0

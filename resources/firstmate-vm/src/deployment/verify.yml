@@ -334,6 +334,17 @@
       failed_when: false
       check_mode: false
 
+    # Started too: Volta's yarn command is there even when no default Yarn is set.
+    - name: Ask Yarn for its version as the admin user
+      ansible.builtin.command: yarn --version
+      environment:
+        PATH: "{{ devtools_path }}"
+      register: yarn_version
+      become: false
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
     # The Home Assistant config share (tasks/home-assistant-config.yml). Everything that
     # touches the share runs as the admin, the account that works on it. The only write
     # is one probe file inside .git, removed again; the working tree is never written to.
@@ -629,6 +640,8 @@
             ok: "{{ (machine_facts.nix | default('no')) == 'yes' }}"
           - name: "PowerShell (pwsh) starts for {{ admin_username }}, for the gaming-pc tests"
             ok: "{{ powershell_version.rc | default(1) == 0 }}"
+          - name: "yarn starts for {{ admin_username }}, for the repository's tests"
+            ok: "{{ yarn_version.rc | default(1) == 0 }}"
           - name: "the VM has {{ expected_cores }} CPUs"
             ok: "{{ (machine_facts.cores | default('0')) == (expected_cores | string) }}"
           - name: "the system disk is about {{ expected_disk_gib }} GiB (found {{ machine_facts.disk_gib | default('?') }})"

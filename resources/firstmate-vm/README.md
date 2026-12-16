@@ -45,7 +45,7 @@ defines the VM, Ansible sets up the guest.
 | 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml) | Checks the guest id, the Ubuntu template, the memory budget and the thin pool, enables snippets, writes the cloud-init user-data snippet. Reads every other guest and changes none.                                                                                                                                                                           |
 | 2    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Defines the one VM: q35, OVMF, `host` CPU, balloon, virtio disk and NIC, guest agent, cloud-init, `prevent_destroy`.                                                                                                                                                                                                                                          |
 | 3    | Ansible   | [`provision.yml`](src/provision/provision.yml)     | Waits for the guest agent to answer and for port 22.                                                                                                                                                                                                                                                                                                          |
-| 4    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, the [Home Assistant config share](#home-assistant-config-share), XFCE, LightDM, xrdp on loopback, [console and RDP together](#using-rdp-and-the-console-together), the [keyring and keyboard](#keyring-and-keyboard-over-rdp) fixes, Infinitary, the [boot login and Infinitary at boot](#after-a-restart), its [nightly update](#nightly-update), the [devtools](#devtools) step, then [PowerShell](#powershell). |
+| 4    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, the [Home Assistant config share](#home-assistant-config-share), XFCE, LightDM, xrdp on loopback, [console and RDP together](#using-rdp-and-the-console-together), the [keyring and keyboard](#keyring-and-keyboard-over-rdp) fixes, Infinitary, the [boot login and Infinitary at boot](#after-a-restart), its [nightly update](#nightly-update), the [devtools](#devtools) step, then what the repository's tests need: a default [Yarn](#yarn-and-the-full-test-run) and [PowerShell](#powershell). |
 | 5    | Ansible   | [`verify.yml`](src/deployment/verify.yml)          | PASS or FAIL for each item. It fails the run when any item fails.                                                                                                                                                                                                                                                                                             |
 
 ## The VM
@@ -437,8 +437,9 @@ sudo systemctl disable --now infinitary-update.timer   # stop the nightly update
 ## devtools
 
 `deploy` applies the personal-profile devtools by default (`devtools_enabled: true` in
-[`vars/main.yml`](src/deployment/vars/main.yml)). Pass `--devtools=false` to skip it for one run;
-`verify` then reports the devtools profile as a **FAIL**, because nothing recorded it.
+[`vars/main.yml`](src/deployment/vars/main.yml)). Pass `--devtools=false` to skip it for one run, and the
+[default Yarn](#yarn-and-the-full-test-run) with it; `verify` then reports the devtools profile as a **FAIL**,
+because nothing recorded it.
 
 The play clones `andrew-codes/devtools` over its public https URL into `~/developer/repos/devtools`,
 fast-forwards it only when the checkout is clean, and runs `./setup.sh --profile personal` as the admin
@@ -464,10 +465,10 @@ Grafana](#cluster-access-and-grafana)), create `~/.gitconfig.local` with the sig
 
 ## PowerShell
 
-`deploy` installs PowerShell (`pwsh`) last, in a play of its own. Nothing on the VM needs it to run. The tests of
-[`apps/gaming-pc`](../../apps/gaming-pc/README.md#tests) do, so the repository's full test run cannot pass here
-without it. The tests of `resources/windows-dev` that need it are skipped when it is missing, and run when it is
-there.
+`deploy` installs PowerShell (`pwsh`) last, in the play for what the repository's tests need. Nothing on the VM
+needs it to run. The tests of [`apps/gaming-pc`](../../apps/gaming-pc/README.md#tests) do, so the repository's full
+test run cannot pass here without it. The tests of `resources/windows-dev` that need it are skipped when it is
+missing, and run when it is there.
 
 - **Repository and key** are Microsoft's own for Ubuntu 24.04: `https://packages.microsoft.com/ubuntu/24.04/prod`
   (`noble main`), signed by `https://packages.microsoft.com/keys/microsoft.asc`
@@ -487,17 +488,28 @@ there.
   the package lists fails when one source does. Run `deploy` again when the repository is back.
 - `verify` runs `pwsh --version` as the admin user.
 
+## Yarn and the full test run
+
+devtools installs Volta, which runs `yarn` only after a default Yarn is set. `deploy` sets one for the admin user
+([`tasks/yarn.yml`](src/deployment/tasks/yarn.yml)), in the same play as PowerShell.
+
+- **In this repository the default's version does not matter.** `.yarnrc.yml` hands over to the Yarn release that
+  the repository carries.
+- **A default that is already there stays.** `deploy` installs the newest Yarn 4 only when Volta has no default. To
+  change it, run `volta install yarn@<version>`.
+- **It is set here and not in devtools,** because devtools also sets up the other computers.
+- `verify` runs `yarn --version` as the admin user.
+
 To run the repository's full test run on the VM:
 
 ```sh
-node .yarn/releases/yarn-*.cjs install
-GIT_CONFIG_GLOBAL=/dev/null node .yarn/releases/yarn-*.cjs run test/all
+yarn install
+GIT_CONFIG_GLOBAL=/dev/null yarn run test/all
 ```
 
-It calls the Yarn release the repository carries, because plain `yarn` does not work on the VM: Volta has no
-Yarn set up. `GIT_CONFIG_GLOBAL=/dev/null` leaves out your global git settings, because the Pi-hole tests fail
-when those sign tags. On Linux `install` swaps the macOS packages in the checked-in `.yarn/cache` for Linux ones;
-do not commit that.
+`GIT_CONFIG_GLOBAL=/dev/null` leaves out your global git settings, because the Pi-hole tests fail when those sign
+tags. On Linux `install` swaps the macOS packages in the checked-in `.yarn/cache` for Linux ones; do not commit
+that.
 
 ## Cluster access and Grafana
 
@@ -660,6 +672,8 @@ and `terraform validate`. These need the real host or guest and have not run:
 - **PowerShell on the VM.** Its play ran from `deploy.yml` over SSH against an Ubuntu 24.04 container with systemd,
   where the `gaming-pc` tests then passed and a service holding an outdated library was left running. It has not
   run on the VM.
+- **The default Yarn on the VM.** Its tasks ran from `deploy.yml` over SSH against an Ubuntu 24.04 container with the
+  VM's own Volta. They have not run on the VM.
 - `deploy.yml` end to end on a real guest. Its tasks were checked by syntax and by reading; `verify.yml`
   and `pve-prepare.yml` were run against stand-ins.
 - Idle memory and CPU of the guest, and the stop and start timing of the k8s-main resize.
