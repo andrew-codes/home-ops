@@ -536,6 +536,10 @@
                     6
                   ]
                 }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
               }
             ]
           }
@@ -1166,7 +1170,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "Set the time range to start at your billing cycle.\n\n- **Port under 1 Gbps:** check the cable or port first.\n- **Only busy tests are slow:** your own traffic filled the line.\n- **Quiet tests slow down after the same amount of data each cycle, and recover in the next:** likely the ISP. Repeat against a second test server before you blame it."
+        "content": "Set the time range to start at your billing cycle.\n\n- **Port under 1 Gbps:** check the cable or port first.\n- **One slow test:** the test picks its server itself, so wait for the next ones.\n- **Only busy tests are slow:** your own traffic filled the line.\n- **Quiet tests slow down after the same amount of data each cycle, and recover in the next:** likely the ISP. Repeat against a second test server before you blame it."
       }
     },
     {

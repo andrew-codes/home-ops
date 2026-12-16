@@ -34,13 +34,16 @@ def query(title, legend=""):
 
 
 class Store:
-    """A VictoriaMetrics of the version that runs in the cluster."""
+    """A VictoriaMetrics of the version and query limits that run in the cluster."""
 
     def __init__(self):
-        version = re.search(r"^    tag: (v\S+)$", VMSINGLE.read_text(), re.M)[1]
+        settings = VMSINGLE.read_text()
+        version = re.search(r"^    tag: (v\S+)$", settings, re.M)[1]
+        limits = [f"-{name}={value}" for name, value in re.findall(r'^    (search\.\w+): "?([^"\n]+)"?$', settings, re.M)]
         self.container = subprocess.run(
             ["docker", "run", "-d", "--rm", "-p", "127.0.0.1::8428", f"victoriametrics/victoria-metrics:{version}",
-             "-retentionPeriod=100y", "-search.latencyOffset=0s"],
+             "-retentionPeriod=100y", "-search.latencyOffset=0s",
+             *limits],
             capture_output=True, text=True, check=True,
         ).stdout.strip()
         port = subprocess.run(["docker", "port", self.container, "8428"], capture_output=True, text=True,
@@ -81,14 +84,14 @@ class Store:
 
     def over(self, expr, start, end, step):
         """The points a graph panel draws, by their timestamp."""
-        expr = expr.replace("$__interval", f"{step}s").replace("$__rate_interval", f"{max(step, 4 * 15)}s")
+        expr = expr.replace("$__interval", f"{step}s")
         result = self._get("/api/v1/query_range", query=expr, start=start, end=end, step=step)
         return {int(t): float(v) for series in result for t, v in series["values"]}
 
 
 class DataUsed(unittest.TestCase):
-    """The captain asked to "see the amount of bandwidth used in the given time
-    frame", and the accepted plan counts it with the router's byte counters."""
+    """The data used in the chosen time range is the sum of what the router's
+    byte counters added in it, across restarts and missed readings."""
 
     @classmethod
     def setUpClass(cls):
@@ -192,9 +195,9 @@ class DataUsedOnRefresh(unittest.TestCase):
 
 
 class BusyTests(unittest.TestCase):
-    """The accepted plan marks a speed test as busy when other traffic averaged
-    over 50 Mbps in the 10 minutes before it, and does not let the test count
-    itself."""
+    """A speed test is busy when other traffic averaged over 50 Mbps in the 10
+    minutes before it. The test's own traffic does not count. A slow busy test is
+    no sign of a limit, so only quiet tests are set against the data used."""
 
     @classmethod
     def setUpClass(cls):
@@ -227,20 +230,66 @@ class BusyTests(unittest.TestCase):
             current = tests.get(t, current)
             download[t] = current
         sent = {t: FIRST["sent"] for t in received}
+        # The upload result of each test, taken at the same moments.
+        uploads = {790.0: 540.0, 815.5: 571.25, 402.25: 160.5, 798.75: 548.5}
+        upload = {t: uploads[v] for t, v in download.items()}
         rate = "homeassistant_sensor_data_rate_mbit_per_s"
         self.store.write([
             ("homeassistant_sensor_data_size_b", RECEIVED, received),
             ("homeassistant_sensor_data_size_b", SENT, sent),
             (rate, "sensor.speedtest_download", download),
+            (rate, "sensor.speedtest_upload", upload),
         ])
         first, last = start + 1800, start + hours * 3600 - SCRAPE
 
-        def results(legend):
-            points = self.store.over(query("Speed tests", legend), first, last, 300)
+        def results(title, legend):
+            points = self.store.over(query(title, legend), first, last, 300)
             return sorted(points.values())
 
-        self.assertEqual(results("Download test"), [798.75, 815.5])
-        self.assertEqual(results("Download test, line busy"), [402.25])
+        self.assertEqual(results("Speed tests", "Download test"), [798.75, 815.5])
+        self.assertEqual(results("Speed tests", "Download test, line busy"), [402.25])
+        self.assertEqual(results("Speed tests", "Upload test"), [548.5, 571.25])
+        self.assertEqual(results("Speed tests", "Upload test, line busy"), [160.5])
+        self.assertEqual(results("Speed against data used", "Download"), [798.75, 815.5])
+        self.assertEqual(results("Speed against data used", "Upload"), [548.5, 571.25])
+
+
+class LongRanges(unittest.TestCase):
+    """Speed over time and data used are drawn for any time range the metrics
+    are kept for."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.store = Store()
+        cls.addClassCleanup(cls.store.stop)
+
+    def test_every_query_answers_over_90_days_and_the_whole_retention(self):
+        years = int(re.search(r'^  retentionPeriod: "(\d+)y"$', VMSINGLE.read_text(), re.M)[1])
+        # A whole day, so that the last point of a day-long step is at it.
+        end = 1_700_006_400
+        readings = {end - 3600 + i * SCRAPE: FIRST["sent"] + i * STEPS[0] for i in range(61)}
+        rate = "homeassistant_sensor_data_rate_mbit_per_s"
+        self.store.write([
+            ("homeassistant_sensor_data_size_b", SENT, readings),
+            ("homeassistant_sensor_data_size_b", RECEIVED, {t: FIRST["received"] for t in readings}),
+            (rate, "sensor.speedtest_download", {t: 815.5 if t < end - 1800 else 798.75 for t in readings}),
+        ])
+        targets = [(p["title"], t["legendFormat"], t["expr"], t["instant"])
+                   for p in json.loads(DASHBOARD.read_text())["panels"] for t in p.get("targets", [])]
+        for days, step in ((90, 7200), (years * 365, 86400)):
+            window = days * 86400
+            for title, legend, expr, instant in targets:
+                expr = (expr.replace("$__rate_interval", f"{step}s").replace("$plan_mbps", "1000")
+                        .replace("$datasource", ""))
+                with self.subTest(days=days, panel=title, legend=legend):
+                    if instant:
+                        self.store.at(expr, end, window)
+                    else:
+                        self.store.over(expr.replace("$__range", f"{window}s"), end - window, end, step)
+            with self.subTest(days=days, panel="Data used so far, last point"):
+                line = self.store.over(query("Data used so far", "Downloaded and uploaded"),
+                                       end - window // step * step, end, step)
+                self.assertEqual(line[max(line)], 60 * STEPS[0])
 
 
 if __name__ == "__main__":

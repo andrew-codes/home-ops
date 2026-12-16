@@ -22,6 +22,10 @@ spec:
     # Graphite plaintext listener (TCP and UDP) for the TrueNAS Reporting
     # Exporter. The vmsingle-graphite-node-port Service publishes it.
     graphiteListenAddr: ":2003"
+    # The Internet (WAN) dashboard reads minute by minute over the chosen range.
+    # The default of 100000 points refuses ranges over 69 days; this covers the
+    # whole retention period.
+    search.maxPointsSubqueryPerTimeseries: "1100000"
     # Forward Grafana's rules and alerts API calls (/api/v1/rules, /api/v1/alerts)
     # to vmalert. Without it VMSingle answers them with an empty list, so
     # Grafana's Alert rules page shows nothing. The vmalert Service is
