@@ -13,7 +13,7 @@ spec:
       port: 80
       targetPort: public
       protocol: TCP
-    # The tailnet gateway's route (ingress.yaml) only.
+    # The tailnet gateway (infrastructure/production/gateway/ingresses.yaml) only.
     - name: owner
       port: 8081
       targetPort: owner

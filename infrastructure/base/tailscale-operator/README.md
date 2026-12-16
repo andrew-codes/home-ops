@@ -2,7 +2,7 @@
 
 The operator gives a Service or Ingress its own tailnet device, a MagicDNS name and a Tailscale-issued HTTPS certificate. Grafana has one: [`deployments/base/grafana/ingress.yaml`](../../../deployments/base/grafana/ingress.yaml) serves it at `https://grafana.<tailnet>.ts.net`, so the Grafana CLI (`gcx`) works from any tailnet machine. Browsers reach `https://grafana.smith-simms.family` through the `home-gateway` LoadBalancer Service (`infrastructure/production/gateway`, tag `tag:home-gateway`); Grafana is no longer exposed through the Cloudflare tunnel. The Proxmox LXC in `apps/tailscale` (subnet router and exit node) is not involved.
 
-Flux runs the operator through the `tailscale-operator` Kustomization in [`clusters/production/infrastructure.yaml`](../../../clusters/production/infrastructure.yaml), in the `tailscale` namespace. Until the OAuth secret below is sealed and committed, the operator pod cannot start and that Kustomization stays unready. Only the home gateway depends on that Kustomization (and the license service on the gateway), and the Grafana Ingress does nothing without the operator.
+Flux runs the operator through the `tailscale-operator` Kustomization in [`clusters/production/infrastructure.yaml`](../../../clusters/production/infrastructure.yaml), in the `tailscale` namespace. Until the OAuth secret below is sealed and committed, the operator pod cannot start and that Kustomization stays unready. Only the home gateway depends on that Kustomization, and the Grafana Ingress does nothing without the operator.
 
 ## One-time setup
 

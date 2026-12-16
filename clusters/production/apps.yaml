@@ -344,8 +344,6 @@ metadata:
   namespace: default
 spec:
   dependsOn:
-    # Its route needs the gateway's CRDs (deployments/production/control4-licenses/ingress.yaml).
-    - name: gateway
     - name: truenas-csi
     - name: sealed-secrets
     - name: secrets

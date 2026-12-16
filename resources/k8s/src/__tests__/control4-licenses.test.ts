@@ -167,7 +167,7 @@ describe("the license service's owner page", () => {
     ).toEqual([
       // The service refuses the page's forms at any address but OWNER_URL.
       [
-        "Ingress control4-licenses traefik",
+        "Ingress c4-gateway traefik",
         undefined,
         [container.env.find((e: Doc) => e.name === "OWNER_URL").value],
       ],
@@ -190,7 +190,7 @@ describe("the license service's owner page", () => {
       Object.values<Doc>(ports).filter((p) => p.nodePort || p.hostPort),
     ).toEqual([])
     expect(values.hostNetwork).toBeUndefined()
-    expect(values.extraObjects).toBeUndefined()
+    expect(values.extraObjects.map((d: Doc) => d.kind)).toEqual(["Middleware"])
     const { name, namespace } = gateway.metadata
     expect(
       documents.filter(
