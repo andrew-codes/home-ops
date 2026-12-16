@@ -35,8 +35,8 @@ spec:
       retries: 3
   # A node port would answer on the home network, past the tailnet. The
   # allocateLoadBalancerNodePorts value below only stops new ones: Kubernetes
-  # keeps those a Service already has until each is set to 0, and the chart
-  # leaves a 0 out.
+  # keeps those a Service already has until each is set to 0. The chart leaves a 0
+  # out, and so does a merge patch, so these are JSON patches.
   postRenderers:
     - kustomize:
         patches:
@@ -44,16 +44,12 @@ spec:
               kind: Service
               name: traefik
             patch: |
-              apiVersion: v1
-              kind: Service
-              metadata:
-                name: traefik
-              spec:
-                ports:
-                  - port: 80
-                    nodePort: 0
-                  - port: 443
-                    nodePort: 0
+              - op: add
+                path: /spec/ports/0/nodePort
+                value: 0
+              - op: add
+                path: /spec/ports/1/nodePort
+                value: 0
   values:
     global:
       checkNewVersion: false
