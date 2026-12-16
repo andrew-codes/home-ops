@@ -1,5 +1,6 @@
 import { runPlaybook } from "@ha/ansible"
 import dnsRecords from "../../scripts/dns-records"
+import { buildDnsHosts } from "../dns-hosts"
 
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
 jest.mock("@ha/logger", () => ({ logger: { info: jest.fn() } }))
@@ -64,7 +65,6 @@ describe("dns-records", () => {
     const [playbook, hosts, vars] = mockedRunPlaybook.mock.calls[0]
     expect(playbook).toMatch(/src\/dns-records\/index\.yml$/)
     expect(hosts).toEqual(["10.0.0.2", "10.0.0.3"])
-    expect(vars.dnsHosts).toContain("100.101.102.103 ha.smith-simms.family")
-    expect(vars.dnsHosts).toHaveLength(7)
+    expect(vars.dnsHosts).toEqual(buildDnsHosts("100.101.102.103"))
   })
 })

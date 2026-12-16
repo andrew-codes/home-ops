@@ -1,8 +1,9 @@
 # One Ingress per home service. The backends are in the default namespace, so the
 # Ingresses are too: a Traefik Ingress can only route to Services in its own
 # namespace. TLS uses the default store certificate (the wildcard), so no
-# spec.tls is set. Nothing resolves these names to the gateway yet, so they are
-# inert until pihole points them at the home-gateway tailnet address.
+# spec.tls is set. Each name also needs its Pi-hole record
+# (apps/pihole/src/dns-hosts.ts). The license service's owner page has its
+# Ingress in deployments/production/control4-licenses.
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress

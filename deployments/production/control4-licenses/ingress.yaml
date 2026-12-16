@@ -1,19 +1,42 @@
-# The owner page, on the tailnet only, through the Tailscale operator
-# (infrastructure/base/tailscale-operator). The operator creates a tailnet device
-# named after the TLS host, with a Tailscale-issued certificate. OWNER_URL must
-# be that address, or the service refuses the page's forms.
+# The owner page at https://c4.smith-simms.family, through the gateway
+# (infrastructure/production/gateway), which answers on the tailnet only.
+# OWNER_URL must be this address, or the service refuses the page's forms.
+#
+# It is here and not with the gateway's other Ingresses because the Middleware
+# needs a CRD that the gateway installs. In the gateway's own Kustomization, a
+# new cluster could never apply it. This one depends on the gateway
+# (clusters/production/apps.yaml), so the name also never goes live while the
+# gateway is failing to apply.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: control4-licenses
   namespace: default
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+    traefik.ingress.kubernetes.io/router.middlewares: default-control4-licenses-owner@kubernetescrd
 spec:
-  ingressClassName: tailscale
-  defaultBackend:
-    service:
-      name: control4-licenses
-      port:
-        number: 8081
-  tls:
-    - hosts:
-        - control4-licenses
+  ingressClassName: traefik
+  rules:
+    - host: c4.smith-simms.family
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: control4-licenses
+                port:
+                  number: 8081
+---
+# The owner port answers 404 to everything but /owner.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: control4-licenses-owner
+  namespace: default
+spec:
+  redirectRegex:
+    regex: ^https://c4\.smith-simms\.family/?$
+    replacement: https://c4.smith-simms.family/owner
