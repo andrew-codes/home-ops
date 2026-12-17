@@ -37,8 +37,8 @@ const valueNames: Record<string, string> = {
  *
  * These are the settings the provider (Telmate 3.0.2-rc10, `cloudinit.NeedsReboot`)
  * refuses to change without a restart. `sshkeys` is not one of them: it sends that one.
- * Two others cannot differ in an update: a new `cicustom` plans a replacement, and
- * Terraform never holds a `cipassword` here.
+ * Three others it refuses cannot come up here: a new `cicustom` plans a replacement, and
+ * provision.tf sets neither `cipassword` nor `ciupgrade`.
  */
 const cloudInitValues = (settings: Settings): Map<string, string> => {
   const values = new Map<string, string>()
