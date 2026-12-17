@@ -1,8 +1,7 @@
 ---
 # Reduces who can reach the iSCSI targets without changing any login:
 #   - the portal listens on the addresses of truenas_iscsi_path instead of
-#     0.0.0.0 (the NAS address, and during the cutover also the storage
-#     address, see vars/storage-network.yml);
+#     0.0.0.0 (see vars/storage-network.yml for the addresses of each path);
 #   - every CSI target accepts logins from the Kubernetes node addresses of that
 #     path only (iscsi.target auth_networks), in addition to the initiator IQN
 #     allow-list the driver sets.
