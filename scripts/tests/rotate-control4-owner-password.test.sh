@@ -141,11 +141,13 @@ committed_annotation_matches_new_ciphertext() {
 deployment_changed_by_one_line() {
   [ "$(git -C "$WORK/repo" show --numstat --format= HEAD -- "$DEPLOYMENT" | awk '{print $1 "+" $2}')" = "1+1" ]
 }
-# The committed owner password, unsealed with the test's own key. The lease key's
-# entry is sealed with the production key, which the test does not hold, so it is
-# left out of the copy that is unsealed. The value is never echoed.
+# The committed owner password, unsealed with the test's own key. Every other
+# entry is sealed with the production key, which the test does not hold, and
+# kubeseal refuses the whole secret when one entry cannot be decrypted, so only
+# the owner-password entry stays in the copy that is unsealed. The value is never
+# echoed.
 sealed_owner_value() {
-  grep -v '^    lease-private-key: ' "$WORK/committed-sealed.yaml" \
+  awk '!/^    [a-z0-9-]+: / || /^    owner-password: /' "$WORK/committed-sealed.yaml" \
     | kubeseal --recovery-unseal --recovery-private-key "$WORK/recovery.key" \
     | jq -r '.data["owner-password"]' | openssl base64 -d -A
 }
