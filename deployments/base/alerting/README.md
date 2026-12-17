@@ -442,8 +442,9 @@ Until the secret has both fields, the receiver cannot open work items and the `i
 - `vmalert-tool` tests of `TargetDown`, `IncidentAckSyncFailing`, `DoorLockUnavailable`, `LicenseServiceUnreachable`,
   `ProcessRestartingTooOften` (a planned rollout counts as one restart, in whatever order the readings of the old and
   new pods arrive, and three restarts in 30 minutes fire),
-  `VMAgentDroppingData` and `VMAgentQueueDroppingData` (a rollout never fires them for data dropped long before, and
-  data dropped around it fires one alert, whichever pod dropped it);
+  `VMAgentDroppingData` and `VMAgentQueueDroppingData` (a rollout does not fire them for data dropped long before, and
+  data dropped around it fires one alert, whichever pod dropped it), `VMAgentRemoteWriteRetries` and
+  `VMAgentScrapeErrorsHigh` (a rollout does not restart their 15 minute timer);
 - two vmagents at once on the scrape job vmagent has for itself, as in a rolling update: none of their counters goes
   down within a series, and the series that tell when vmagent started stay shared.
 

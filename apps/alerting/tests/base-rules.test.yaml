@@ -282,3 +282,166 @@ tests:
               summary: "vmagent keeps restarting"
               description: "vmagent (localhost:8429) restarted 3 times in the last 30 minutes. It is crash-looping or being killed."
               dashboard_url: https://grafana.smith-simms.family/dashboards?query=VictoriaMetrics
+
+  # Intent of the two dropped data tests: "VMAgentDroppingData cannot fire for data
+  # dropped long before" a rollout, and data dropped around one still fires one
+  # alert. Each vmagent pod writes its counters to its own series, as
+  # scripts/test-self-scrape.sh checks, and for two scrapes both pods write.
+  - name: a rollout stays quiet about data that vmagent dropped long before
+    interval: 10s
+    input_series:
+      - series: 'vmagent_remotewrite_packets_dropped_total{cluster="home-ops",job="vmagent",instance="localhost:8429",url="1:secret-url",pod="vmagent-old"}'
+        values: "5000x61"
+      - series: 'vmagent_remotewrite_packets_dropped_total{cluster="home-ops",job="vmagent",instance="localhost:8429",url="1:secret-url",pod="vmagent-new"}'
+        values: "_x60 0x60"
+      - series: 'vm_persistentqueue_bytes_dropped_total{cluster="home-ops",job="vmagent",instance="localhost:8429",path="/tmpData/persistent-queue/1_6EF5AA819049808F",pod="vmagent-old"}'
+        values: "8589934592x61"
+      - series: 'vm_persistentqueue_bytes_dropped_total{cluster="home-ops",job="vmagent",instance="localhost:8429",path="/tmpData/persistent-queue/1_6EF5AA819049808F",pod="vmagent-new"}'
+        values: "_x60 0x60"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: VMAgentDroppingData
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: VMAgentDroppingData
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: VMAgentDroppingData
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: VMAgentQueueDroppingData
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: VMAgentQueueDroppingData
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: VMAgentQueueDroppingData
+        exp_alerts: []
+
+  # The old pod drops data at 9 minutes. The rollout is at 10 minutes. The new pod
+  # drops blocks before its first reading and fills its queue 20 seconds later, then
+  # drops more at 20 minutes. The labels never change, so it is one incident.
+  - name: data dropped by either pod around a rollout fires one alert
+    interval: 10s
+    input_series:
+      - series: 'vmagent_remotewrite_packets_dropped_total{cluster="home-ops",job="vmagent",instance="localhost:8429",url="1:secret-url",pod="vmagent-old"}'
+        values: "5000x53 5003x7"
+      - series: 'vmagent_remotewrite_packets_dropped_total{cluster="home-ops",job="vmagent",instance="localhost:8429",url="1:secret-url",pod="vmagent-new"}'
+        values: "_x60 4x59 9x60"
+      - series: 'vm_persistentqueue_bytes_dropped_total{cluster="home-ops",job="vmagent",instance="localhost:8429",path="/tmpData/persistent-queue/1_6EF5AA819049808F",pod="vmagent-old"}'
+        values: "8589934592x53 8593080320x7"
+      - series: 'vm_persistentqueue_bytes_dropped_total{cluster="home-ops",job="vmagent",instance="localhost:8429",path="/tmpData/persistent-queue/1_6EF5AA819049808F",pod="vmagent-new"}'
+        values: "_x60 0x1 4194304x57 9437184x60"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: VMAgentDroppingData
+        exp_alerts:
+          - exp_labels: &dropping
+              severity: critical
+              cluster: home-ops
+              job: vmagent
+              instance: localhost:8429
+            exp_annotations:
+              summary: "vmagent is losing metrics"
+              description: "vmagent (localhost:8429) dropped 3 blocks of samples in the last 5 minutes before they reached VictoriaMetrics. Those metrics are lost; VictoriaMetrics is rejecting or not accepting writes."
+              dashboard_url: https://grafana.smith-simms.family/dashboards?query=vmagent
+      - eval_time: 11m
+        alertname: VMAgentDroppingData
+        exp_alerts:
+          - exp_labels: *dropping
+            exp_annotations:
+              summary: "vmagent is losing metrics"
+              description: "vmagent (localhost:8429) dropped 7 blocks of samples in the last 5 minutes before they reached VictoriaMetrics. Those metrics are lost; VictoriaMetrics is rejecting or not accepting writes."
+              dashboard_url: https://grafana.smith-simms.family/dashboards?query=vmagent
+      - eval_time: 17m
+        alertname: VMAgentDroppingData
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: VMAgentDroppingData
+        exp_alerts:
+          - exp_labels: *dropping
+            exp_annotations:
+              summary: "vmagent is losing metrics"
+              description: "vmagent (localhost:8429) dropped 5 blocks of samples in the last 5 minutes before they reached VictoriaMetrics. Those metrics are lost; VictoriaMetrics is rejecting or not accepting writes."
+              dashboard_url: https://grafana.smith-simms.family/dashboards?query=vmagent
+      - eval_time: 9m
+        alertname: VMAgentQueueDroppingData
+        exp_alerts:
+          - exp_labels: *dropping
+            exp_annotations:
+              summary: "vmagent is losing queued metrics"
+              description: "vmagent (localhost:8429) dropped 3MiB of queued samples in the last 5 minutes because its disk queue is full. Those metrics are lost; VictoriaMetrics has been unreachable or too slow for a long time."
+              dashboard_url: https://grafana.smith-simms.family/dashboards?query=vmagent
+      - eval_time: 11m
+        alertname: VMAgentQueueDroppingData
+        exp_alerts:
+          - exp_labels: *dropping
+            exp_annotations:
+              summary: "vmagent is losing queued metrics"
+              description: "vmagent (localhost:8429) dropped 7MiB of queued samples in the last 5 minutes because its disk queue is full. Those metrics are lost; VictoriaMetrics has been unreachable or too slow for a long time."
+              dashboard_url: https://grafana.smith-simms.family/dashboards?query=vmagent
+      - eval_time: 17m
+        alertname: VMAgentQueueDroppingData
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: VMAgentQueueDroppingData
+        exp_alerts:
+          - exp_labels: *dropping
+            exp_annotations:
+              summary: "vmagent is losing queued metrics"
+              description: "vmagent (localhost:8429) dropped 5MiB of queued samples in the last 5 minutes because its disk queue is full. Those metrics are lost; VictoriaMetrics has been unreachable or too slow for a long time."
+              dashboard_url: https://grafana.smith-simms.family/dashboards?query=vmagent
+
+  # Intent of the next two tests: a rollout does not restart the 15 minute timer of
+  # an alert on vmagent's counters. Every 10 seconds from 5 minutes on, vmagent
+  # retries a write (100m retries/s is 0.1). The rollout is at 12 minutes.
+  - name: retries that go on through a rollout fire 15 minutes after the first one
+    interval: 10s
+    input_series:
+      - series: 'vmagent_remotewrite_retries_count_total{cluster="home-ops",job="vmagent",instance="localhost:8429",url="1:secret-url",pod="vmagent-old"}'
+        values: "0x29 1+1x43"
+      - series: 'vmagent_remotewrite_retries_count_total{cluster="home-ops",job="vmagent",instance="localhost:8429",url="1:secret-url",pod="vmagent-new"}'
+        values: "_x72 0+1x60"
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: VMAgentRemoteWriteRetries
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: VMAgentRemoteWriteRetries
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              cluster: home-ops
+              job: vmagent
+              instance: localhost:8429
+            exp_annotations:
+              summary: "vmagent cannot write to VictoriaMetrics reliably"
+              description: "vmagent (localhost:8429) has been retrying remote writes to VictoriaMetrics for 15 minutes (100m retries/s)."
+              dashboard_url: https://grafana.smith-simms.family/dashboards?query=vmagent
+
+  # Two of every five scrapes fail from the start, and the rollout is at 4 minutes.
+  - name: scrapes that keep failing through a rollout fire after 15 minutes
+    interval: 10s
+    input_series:
+      - series: 'vm_promscrape_scrapes_failed_total{cluster="home-ops",job="vmagent",instance="localhost:8429",pod="vmagent-old"}'
+        values: "0+2x25"
+      - series: 'vm_promscrape_scrapes_failed_total{cluster="home-ops",job="vmagent",instance="localhost:8429",pod="vmagent-new"}'
+        values: "_x24 0+2x90"
+      - series: 'vm_promscrape_scrapes_total{cluster="home-ops",job="vmagent",instance="localhost:8429",pod="vmagent-old"}'
+        values: "0+5x25"
+      - series: 'vm_promscrape_scrapes_total{cluster="home-ops",job="vmagent",instance="localhost:8429",pod="vmagent-new"}'
+        values: "_x24 0+5x90"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: VMAgentScrapeErrorsHigh
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: VMAgentScrapeErrorsHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              cluster: home-ops
+            exp_annotations:
+              summary: "Many scrapes are failing"
+              description: "40% of vmagent scrapes failed over the last 10 minutes. Several targets may be down; see which ones in the TargetDown alerts or the vmagent dashboard."
+              dashboard_url: https://grafana.smith-simms.family/dashboards?query=vmagent
