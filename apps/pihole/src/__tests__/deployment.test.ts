@@ -180,11 +180,24 @@ cp '${commands}/pihole' '${commands}/pihole-FTL' '${bin}/'
 touch '${state}/active' '${state}/enabled'
 `,
   )
+  // Signing is off: git settings that sign commits or tags can have no key for a
+  // temporary folder, and then the repository has no v6.0.4 tag to check out.
   const git = (...args: string[]) =>
-    spawnSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], {
-      cwd: installerRepo,
-      encoding: "utf8",
-    })
+    spawnSync(
+      "git",
+      [
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "-c",
+        "commit.gpgSign=false",
+        "-c",
+        "tag.gpgSign=false",
+        ...args,
+      ],
+      { cwd: installerRepo, encoding: "utf8" },
+    )
   git("init", "-q", "-b", "main")
   git("add", ".")
   git("commit", "-qm", "installer")
