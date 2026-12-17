@@ -216,14 +216,13 @@ tests:
   # the alert, three real restarts in 30 minutes do". The first process runs for
   # 40 minutes in each, because the first reading of a new series counts as a start.
   # The readings have the shape of a production rolling update: for two scrapes the
-  # old and the new vmagent both write their start time to the one series that
-  # localhost:8429 gives them.
+  # old and the new vmagent both write their start time, each to its own series.
   - name: one vmagent rollout with overlapping pods stays quiet
     interval: 10s
     input_series:
-      - series: 'process_start_time_seconds{cluster="home-ops",job="vmagent",instance="localhost:8429"}'
+      - series: 'process_start_time_seconds{cluster="home-ops",job="vmagent",instance="localhost:8429",pod="vmagent-old"}'
         values: "946557302x241"
-      - series: 'process_start_time_seconds{cluster="home-ops",job="vmagent",instance="localhost:8429"}'
+      - series: 'process_start_time_seconds{cluster="home-ops",job="vmagent",instance="localhost:8429",pod="vmagent-new"}'
         values: "_x240 946687198x180"
     alert_rule_test:
       - eval_time: 41m
@@ -237,7 +236,7 @@ tests:
   - name: three restarts in half an hour fire
     interval: 10s
     input_series:
-      - series: 'process_start_time_seconds{cluster="home-ops",job="vmagent",instance="localhost:8429"}'
+      - series: 'process_start_time_seconds{cluster="home-ops",job="vmagent",instance="localhost:8429",pod="vmagent-old"}'
         values: "946557302x239 946687198x47 946687678x47 946688158x120"
     alert_rule_test:
       - eval_time: 55m
@@ -264,7 +263,7 @@ tests:
   - name: three restarts after an outage fire
     interval: 10s
     input_series:
-      - series: 'process_start_time_seconds{cluster="home-ops",job="vmagent",instance="localhost:8429"}'
+      - series: 'process_start_time_seconds{cluster="home-ops",job="vmagent",instance="localhost:8429",pod="vmagent-old"}'
         values: "946557302x239 _x120 946688398x47 946688878x47 946689358x60"
     alert_rule_test:
       - eval_time: 75m

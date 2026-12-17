@@ -27,7 +27,9 @@ docker run --rm -i "$yq_image" '{"groups": .spec.groups}' <"$license_service_vmr
 cp "$root/tests/base-rules.test.yaml" "$root/tests/door-lock-rules.test.yaml" \
   "$root/tests/license-service-rules.test.yaml" "$work/"
 node "$root/tests/restart-orders.cjs" >"$work/restart-orders.test.yaml"
+node "$root/tests/drop-orders.cjs" >"$work/drop-orders.test.yaml"
 
 docker run --rm -v "$work:/work:ro" -w /work "$image" \
   unittest --disableAlertgroupLabel --files=/work/base-rules.test.yaml --files=/work/door-lock-rules.test.yaml \
-  --files=/work/license-service-rules.test.yaml --files=/work/restart-orders.test.yaml
+  --files=/work/license-service-rules.test.yaml --files=/work/restart-orders.test.yaml \
+  --files=/work/drop-orders.test.yaml
