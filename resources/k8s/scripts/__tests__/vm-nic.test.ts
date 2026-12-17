@@ -107,7 +107,13 @@ describe.each([
     ["no state (older Terraform)", "", "nothing"],
     [
       "no state (Terraform 1.15.3)",
-      JSON.stringify({ version: 4, serial: 0, lineage: "", outputs: {}, resources: [] }),
+      JSON.stringify({
+        version: 4,
+        serial: 0,
+        lineage: "",
+        outputs: {},
+        resources: [],
+      }),
       "nothing",
     ],
     ["a state that tracks nothing", '{"version":4,"resources":[]}', "nothing"],

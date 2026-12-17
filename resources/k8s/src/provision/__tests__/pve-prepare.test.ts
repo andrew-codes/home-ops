@@ -177,7 +177,9 @@ describe("pve-prepare.yml", () => {
 
     expect(result.status).not.toBe(0)
     expect(result.output).toContain("does not hold it")
-    expect(result.calls.filter((call) => !call.startsWith("qm config"))).toEqual([])
+    expect(
+      result.calls.filter((call) => !call.startsWith("qm config")),
+    ).toEqual([])
     expect(fs.existsSync(path.join(result.storage, "snippets"))).toBe(false)
   })
 

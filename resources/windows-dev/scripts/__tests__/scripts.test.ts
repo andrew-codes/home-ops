@@ -100,14 +100,14 @@ afterAll(() => {
 
 // What `terraform state pull` printed for a key with no state, on Terraform 1.15.3.
 const emptyKeyState = JSON.stringify({
-    version: 4,
-    terraform_version: "1.15.3",
-    serial: 0,
-    lineage: "",
-    outputs: {},
-    resources: [],
-    check_results: null,
-  })
+  version: 4,
+  terraform_version: "1.15.3",
+  serial: 0,
+  lineage: "",
+  outputs: {},
+  resources: [],
+  check_results: null,
+})
 
 const calls: string[] = []
 
@@ -122,7 +122,9 @@ beforeEach(() => {
     calls.push("terraform")
   })
   // A state pull of a key that holds no state.
-  ;(terraform.statePull as jest.Mock).mockReset().mockResolvedValue(emptyKeyState)
+  ;(terraform.statePull as jest.Mock)
+    .mockReset()
+    .mockResolvedValue(emptyKeyState)
 })
 
 // Intent: HOO-217, a read-only plan of windows-dev, so a state copied to the shared bucket
