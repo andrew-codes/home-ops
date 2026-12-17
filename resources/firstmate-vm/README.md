@@ -12,8 +12,9 @@ personal-profile devtools.
 
 ## Run order
 
-These steps built the VM, which is running now. Only a rebuild needs all of them. To change the running
-VM, run `provision` or `deploy` again and then `verify`.
+These steps built the VM, which is running now. Only a rebuild needs all of them. To change a setting of the
+VM itself, see [Resizing, rebuilding, removing](#resizing-rebuilding-removing). To change what is set up inside
+it, run `deploy` again and then `verify`.
 
 `provision` stops before it changes anything if the VM does not fit in the host's memory next to k8s-main
 and windows-dev. Both were made smaller on 2026-12-14, so it fits, see [Memory budget](#memory-budget).
@@ -770,22 +771,22 @@ nobody has recorded seeing them there:
 - Tailscale: joining the real tailnet with the key on standard input, and the tunnel over the tailnet name.
   `deploy` installed Tailscale from the pinned repository on an Ubuntu 24.04 container and joined it to a
   local control server (Headscale).
-- XFCE, xrdp, `xorgxrdp` and Infinitary on software rendering under xrdp.
+- Infinitary on software rendering under xrdp.
 - **Console and RDP together.** The bug and the fix are reproduced and checked in an Ubuntu 24.04 container
   (a second `xfce4-session` exits 0 in under a second on a shared bus; with the hook installed both run, each
   owning `org.xfce.SessionManager` on its own bus), not on this VM, LightDM or xrdp. That the console login
   through LightDM sources the hook is observed: the Dec 15 boot's X session log has the hook's message. That
   xrdp's `startwm.sh` sources it is read from Debian's `/etc/X11/Xsession`, not observed.
 - **The keyring unlocking over RDP.** The PAM lines are the ones LightDM has, and xrdp's session setup
-  passes the typed password on to PAM, but an RDP login unlocking the Login keyring has not been tried.
+  passes the typed password on to PAM, but nobody has recorded an RDP login that unlocks the Login keyring.
   Whether Infinitary's Secrets confirmation needs the Secret Service, and so the first session, is not known.
 - **The Default keyring steps on the guest.** The console steps in [After a restart](#after-a-restart) unlocked
   the Default keyring on the VM on Dec 16, 2026. Unlocking it over RDP, and reopening Infinitary's window after
   either unlock, have not been run on the VM.
 - **The keyboard.** What a Mac Windows App reports (type, subtype, layout id) and why `!`, `|` and `~` came out
-  wrong are not known: no RDP client was run. The overrides follow xrdp 0.9.24's source, and Unicode mode's
-  behaviour follows xrdp's `xrdp_wm_key_unicode` and Microsoft's description of **Keyboard Mode**. Treat the
-  symbol keys as untested until you type them.
+  wrong are not known: the work on the overrides ran no RDP client. The overrides follow xrdp 0.9.24's source,
+  and Unicode mode's behaviour follows xrdp's `xrdp_wm_key_unicode` and Microsoft's description of **Keyboard
+  Mode**. Treat the symbol keys as untested until you type them.
 - The `Policy=Default` finding rests on the shipped `sesman.ini` and the xrdp source. Whether this VM's
   reconnects reattach has not been seen.
 - **The keyring helper on the VM.** `kubectl-keyring-credential` is run against a throwaway gnome-keyring in an

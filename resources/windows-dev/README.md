@@ -539,17 +539,15 @@ Run `nx run windows-dev:plan` to check the state against the running VM: it must
 
 ## Host readiness plan
 
-**A plan only. Nothing below has been done.** The repo already has the host side:
+**The host side is done.** When `provision` built the VM on Dec 11, 2026, it found the card bound to `vfio-pci`
+in an IOMMU group of its own, and the VM has used the card since. The steps below are for a rebuilt host or
+another card. The repo has them in
 [`apps/pve/src/deploy/tasks/gpu-passthrough.yml`](../../apps/pve/src/deploy/tasks/gpu-passthrough.yml)
 (never run from an agent session, see [apps/pve/AGENTS.md](../../apps/pve/AGENTS.md)). This
 project adds no host change of its own beyond the PCI mappings and the autounattend ISO,
 which happen only at `provision`.
 
-**Current state of the card and the host: not inspected.** The lane that wrote this had no
-login to `pve-next` (its 1Password vault holds only the cluster's read-only kubeconfig), and
-`pve-next` forwards no kernel IOMMU or vfio lines to VictoriaLogs. So whether the IOMMU is on,
-the card is bound to `vfio-pci`, and the card shares a group with other devices is unknown.
-Check it first, read-only, on the host:
+To check the card and the host, run these read-only commands on the host:
 
 ```bash
 pveversion; uname -r; cat /proc/cmdline
