@@ -6,12 +6,13 @@ Every PVC of the deployed workloads has moved off the Synology: the block volume
 
 ## What this installs
 
-| Piece                                                                                         | Where                                                                                          |
-| --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| External snapshot controller and VolumeSnapshot CRDs (`external-snapshotter` v8.7.1)          | [`../snapshot-controller`](../snapshot-controller), Kustomization `snapshot-controller`        |
-| The driver, chart `truenas-csi` 1.4.0 with driver image `v1.4.0`                              | [`helm-release.yaml`](helm-release.yaml), Kustomization `truenas-csi`, namespace `truenas-csi` |
-| StorageClasses `truenas-iscsi` and `truenas-nfs`, VolumeSnapshotClass `truenas-snapshotclass` | Values of the HelmRelease                                                                      |
-| The API key Secret `truenas` in `truenas-csi`                                                 | Sealed by the seal generator, see [The API key](#the-api-key)                                  |
+| Piece                                                                                         | Where                                                                                               |
+| --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| External snapshot controller and VolumeSnapshot CRDs (`external-snapshotter` v8.7.1)          | [`../snapshot-controller`](../snapshot-controller), Kustomization `snapshot-controller`             |
+| The driver, chart `truenas-csi` 1.4.0 with driver image `v1.4.0`                              | [`helm-release.yaml`](helm-release.yaml), Kustomization `truenas-csi`, namespace `truenas-csi`      |
+| StorageClasses `truenas-iscsi` and `truenas-nfs`, VolumeSnapshotClass `truenas-snapshotclass` | Values of the HelmRelease                                                                           |
+| The API key Secret `truenas` in `truenas-csi`                                                 | Sealed by the seal generator, see [The API key](#the-api-key)                                       |
+| `iscsi-lock-cleaner` DaemonSet, which removes a stale open-iscsi lock                         | [`iscsi-lock-cleaner.yaml`](iscsi-lock-cleaner.yaml), see [A stale iSCSI lock](#a-stale-iscsi-lock) |
 
 The StorageClass `truenas-iscsi` has these settings:
 
@@ -145,6 +146,21 @@ This list comes from the manifests in `deployments/`, which are the source for c
 | `victoria-metrics-data`, `victoria-logs-data`, `grafana`                                                                                               | ReadWriteOnce (Grafana is set in its chart values).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 Not in this table: the Home Assistant PostgreSQL volume uses `truenas-iscsi` (`deployments/base/home-assistant-db/statefulset.yaml`). The old local PV stays in `pv.yaml` as the rollback copy. The `piper-data-pvc` and `whisper-data-pvc` claims in `deployments/production/alexa` still name the `nfs` class, but `alexa` is not deployed. The Home Assistant backups mount is a static NFS mount of a share on `tank` and is not a Kubernetes volume. It stays as it is.
+
+## A stale iSCSI lock
+
+After the node restarts, a pod can stay without its volume until a person acts. Pods that existed before the restart show status `Unknown` (`0/1`); pods created afterwards show `ContainerCreating`. open-iscsi takes its lock by linking `/run/lock/iscsi/lock` to `lock.write` and frees it by deleting `lock.write`. The lock records no owner. The driver ends `iscsiadm` with SIGKILL when it runs past its limit, for example while the node's disk stalls during the first seconds of attaching 15 volumes. The killed `iscsiadm` never frees the lock, and every call that lists, creates, updates or deletes a node record, or logs in, then blocks until the next reboot. Listing sessions, logging out and rescanning still work. In a lab with the real driver, a stall of 15 seconds during the attach left 0 of 15 volumes attached.
+
+The `iscsi-lock-cleaner` DaemonSet removes `lock.write` once it is more than 60 seconds old, checking every 10 seconds. A normal hold lasts milliseconds and the driver's longest limit is 30 seconds. Its age comes from the file's ctime, because linking does not change mtime. With the cleaner running, the same stall ended with all 15 volumes attached after 72 to 84 seconds and nobody touching the node. A holder that is alive but frozen for over a minute could see a second call write records at once, which is why the limit is 60 seconds and not lower.
+
+Signs of the problem:
+
+- A pod event `failed to create the iSCSI node record` or `failed to connect to iSCSI target`, and `failed to list iSCSI sessions` or `lock discovery DB` in the `csi-node` logs.
+- The cleaner's log line after it acted: `removed /run/lock/iscsi/lock.write, taken <UTC time> and never released`. Read it with `kubectl logs -n truenas-csi -l app.kubernetes.io/name=iscsi-lock-cleaner`.
+
+Manual fix, when the cleaner is not running: delete `/run/lock/iscsi/lock.write` on the node. Kubelet retries the volumes by itself.
+
+The test in [`iscsi.test.ts`](../../../resources/k8s/src/deployment/playbooks/__tests__/iscsi.test.ts) runs the manifest's own script and checks, for every age from 0 to 120 seconds, that a lock of 60 seconds or less stays and an older one goes.
 
 ## NFS volumes (`truenas-nfs`)
 
