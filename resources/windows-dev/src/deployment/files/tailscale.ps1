@@ -12,6 +12,9 @@ $TailnetBlockedPorts = @{
   UDP = '1-3388', '3390-65535'
 }
 
+# Where scripts/deploy.ts reads the auth key, for the messages.
+$AuthKeyField = 'tailscale/auth-key'
+
 # The daemon may still be starting right after the install or a boot.
 $TailscaleSettleSeconds = 60
 
@@ -103,7 +106,9 @@ function Invoke-TailscaleUp {
   # A node waiting for approval times out too: the caller's last check says what to do.
   if ($r.ExitCode -ne 0 -and (Get-TailscaleStatus).BackendState -ne 'NeedsMachineAuth') {
     $said = if ($Secret) { $r.Output.Replace($Secret, '***') } else { $r.Output }
-    throw "tailscale up failed (exit code $($r.ExitCode)): $said"
+    # Goes with every failed join: Tailscale's words for a refused key vary.
+    $advice = if ($Secret) { ". If Tailscale refused the auth key (expired, already used, revoked or mistyped), save a new one in the 1Password field $AuthKeyField, see 'Tailscale' in resources/windows-dev/README.md." }
+    throw "tailscale up failed (exit code $($r.ExitCode)): $said$advice"
   }
 }
 
@@ -137,7 +142,7 @@ function Connect-Tailnet {
   } else {
     $AuthKey = "$AuthKey".Trim()
     if (-not $AuthKey -or $AuthKey -match '\s') {
-      throw "windows-dev is not on a tailnet and windows-dev/tailscale-auth-key is empty, not set or not one word. Save a new auth key there, see 'Tailscale' in resources/windows-dev/README.md."
+      throw "windows-dev is not on a tailnet and the 1Password field $AuthKeyField is empty, not set or not one word. Save a new auth key there, see 'Tailscale' in resources/windows-dev/README.md."
     }
     # The key goes through a file in the deploy user's own temp folder, never a command line.
     $keyFile = Join-Path ([IO.Path]::GetTempPath()) "tailscale-$([guid]::NewGuid().ToString('N'))"

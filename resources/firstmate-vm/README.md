@@ -201,8 +201,8 @@ hostname `firstmate` ([`tasks/tailscale.yml`](src/deployment/tasks/tailscale.yml
   no exit node, and DNS and every other setting keep Tailscale's defaults. The daemon is enabled at boot.
 - **The auth key** comes from 1Password through the configuration API, like the password. Add the field
   `tailscale-auth-key` to the `firstmate-vm` item (`op://home-ops/firstmate-vm/tailscale-auth-key`; the
-  existing `tailscale/auth-key` belongs to the exit-node LXC and is not reused, so the two can differ in
-  tags and be revoked separately). Generate it in the Tailscale admin console under Settings, Keys:
+  existing `tailscale/auth-key` is for the exit-node LXC and windows-dev and is not reused, so the two can
+  differ in tags and be revoked separately). Generate it in the Tailscale admin console under Settings, Keys:
   **one-time use (not reusable)**, **pre-authorized** if device approval is on, **tag** it (for
   example `tag:firstmate`, which must exist in the tailnet policy), and a short expiry such as 1 day,
   since the key only matters for the first join. A tagged node has key expiry disabled; an untagged one

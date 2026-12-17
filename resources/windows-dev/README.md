@@ -319,18 +319,29 @@ windows-dev on the tailnet as `windows-dev`
   unless the node ends up `Running` with the tailnet name `windows-dev` (`windows-dev-1` means an old
   `windows-dev` is still listed in the admin console).
 
-**The auth key** is the field `tailscale-auth-key` of the `windows-dev` item
-(`op://home-ops/windows-dev/tailscale-auth-key`). Create it in the Tailscale admin console, Settings,
-Keys, Generate auth key: **not reusable**, **not ephemeral** (an ephemeral node is removed when it goes
-offline), **pre-approved** if device approval is on, expiry 1 day. It only matters for the first join;
-delete the field afterwards. It reaches the guest through `runPlaybook`'s private variables file and a
-temporary key file that is removed, never a command line.
+**The auth key** is the field `auth-key` of the `tailscale` item (`op://home-ops/tailscale/auth-key`).
+[`apps/tailscale`](../../apps/tailscale/README.md) reads the same field to join a new exit node, so keep
+the field after the join. A key only matters while windows-dev is signed out of the tailnet. If the key is
+then missing, expired, already used or revoked, the step stops and says so: save a new key in the field
+and run it again. The key reaches the guest through `runPlaybook`'s private variables file and a temporary
+key file that is removed, never a command line.
+
+Generate the key in the Tailscale admin console under Settings, Keys. For windows-dev it needs these
+settings ([Tailscale's documentation](https://tailscale.com/docs/features/access-control/auth-keys)):
+
+- **Reusable or not: both work.** One-off is the safer choice. Tailscale revokes a one-off key when a
+  machine joins with it, so the next machine to join, windows-dev or an exit node, needs a new key.
+- **Not ephemeral.** Tailscale removes an ephemeral node when it goes offline.
+- **No tags.** windows-dev takes every tag on the key, and the tailnet policy then treats it as that tag.
+  A tag meant for the exit node must not reach windows-dev.
+- **Pre-approved** if device approval is on.
+- **Not expired at the join.** A key lasts 1 to 90 days, 90 if you do not choose. 1 day is enough. A
+  machine that has joined stays joined after its key expires or is revoked.
 
 **Node key expiry.** A node joined with an untagged key belongs to you, and its node key expires (180
 days unless the tailnet says otherwise), which would drop it off the tailnet. After the first join, open
 the admin console, Machines, `windows-dev`, and choose **Disable key expiry**. The deploy prints the
-expiry date while there is one. A tagged key avoids this, but the tag has to exist in the tailnet policy
-and the policy then decides what the tag may reach.
+expiry date while there is one.
 
 **Who can reach it.** The tailnet policy is edited by hand in the Tailscale admin console and is not in
 this repository. It is what limits which devices reach the two open ports.
@@ -342,18 +353,17 @@ policy lets through could reach windows-dev's LAN address before this step.
 Read through [`packages/configuration-1password`](../../packages/configuration-1password)
 from the vault `home-ops`, like every other app. Create the item **`windows-dev`**:
 
-| Field                | Value                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `username`           | The local administrator the install creates.                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `password`           | Its password. Goes into the autounattend ISO, and `deploy` keeps it on the guest as the autologon secret (see [Infinitary](#infinitary)).                                                                                                                                                                                                                                                                                                           |
-| `ip`                 | The VM's address (a DHCP reservation for its MAC). Used by `deploy`.                                                                                                                                                                                                                                                                                                                                                                                |
-| `public`             | The operator's SSH **public** keys, one per line. Never read the private field. Authorized in the guest, and the keys `deploy` offers (`IdentitiesOnly`, one identity per key through a private agent socket that signs via your own agent; your other agent keys and certificates are not offered; a key file your ssh configuration names for the guest may still be tried after the selected key, but never counts when `deploy` picks its key). |
-| `tailscale-auth-key` | A Tailscale auth key, see [Tailscale](#tailscale). Optional once the guest is on the tailnet.                                                                                                                                                                                                                                                                                                                                                       |
-| `product-key`        | Optional. Without it Windows installs unactivated.                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Field         | Value                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `username`    | The local administrator the install creates.                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `password`    | Its password. Goes into the autounattend ISO, and `deploy` keeps it on the guest as the autologon secret (see [Infinitary](#infinitary)).                                                                                                                                                                                                                                                                                                           |
+| `ip`          | The VM's address (a DHCP reservation for its MAC). Used by `deploy`.                                                                                                                                                                                                                                                                                                                                                                                |
+| `public`      | The operator's SSH **public** keys, one per line. Never read the private field. Authorized in the guest, and the keys `deploy` offers (`IdentitiesOnly`, one identity per key through a private agent socket that signs via your own agent; your other agent keys and certificates are not offered; a key file your ssh configuration names for the guest may still be tried after the selected key, but never counts when `deploy` picks its key). |
+| `product-key` | Optional. Without it Windows installs unactivated.                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 Already there and reused: `pve-next/host` and `pve-next/password` (the Proxmox API login is
 `root@pam`, the same account `nx run pve:deploy` uses; the old host's `proxmox/*` entries are
-not used).
+not used), and `tailscale/auth-key` (see [Tailscale](#tailscale)).
 
 ## Using it
 

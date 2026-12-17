@@ -27,8 +27,8 @@ import { canLogin, waitForPort } from "./ssh-probe"
  * With `only: "infinitary"` or `only: "tailscale"` (the `deploy-infinitary` and
  * `deploy-tailscale` targets) only those steps run.
  *
- * The Tailscale auth key, when 1Password has one, goes the same private way as the
- * password; a guest already on the tailnet needs none.
+ * The Tailscale auth key (shared with apps/tailscale), when 1Password has one, goes the
+ * same private way as the password; a guest already on the tailnet needs none.
  */
 const sshWaitMs = 120_000
 
@@ -50,7 +50,7 @@ const run = async (
   const tailscaleAuthKey =
     only === "infinitary"
       ? ""
-      : await readOptional(configurationApi, "windows-dev/tailscale-auth-key")
+      : await readOptional(configurationApi, "tailscale/auth-key")
 
   await withSshPublicKeyIdentities(
     sshPublicKeys,
