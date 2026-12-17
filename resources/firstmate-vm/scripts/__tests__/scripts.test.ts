@@ -14,7 +14,11 @@ import { canLogin, waitForPort } from "../ssh-probe"
 import verify from "../verify"
 
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
-jest.mock("@ha/terraform", () => ({ plan: jest.fn(), applyPlan: jest.fn() }))
+jest.mock("@ha/terraform", () => ({
+  plan: jest.fn(),
+  applyPlan: jest.fn(),
+  statePull: jest.fn(),
+}))
 jest.mock("../ssh-probe", () => ({
   canLogin: jest.fn(),
   waitForPort: jest.fn(),
@@ -112,6 +116,17 @@ afterAll(() => {
   fsSync.rmSync(standInSshDirectory, { recursive: true, force: true })
 })
 
+// What `terraform state pull` printed for a key with no state, on Terraform 1.15.3.
+const emptyKeyState = JSON.stringify({
+    version: 4,
+    terraform_version: "1.15.3",
+    serial: 0,
+    lineage: "",
+    outputs: {},
+    resources: [],
+    check_results: null,
+  })
+
 const calls: string[] = []
 
 beforeEach(() => {
@@ -127,6 +142,8 @@ beforeEach(() => {
     .mockImplementation(async () => {
       calls.push("apply")
     })
+  // What `terraform state pull` prints when the key holds no state.
+  ;(terraform.statePull as jest.Mock).mockReset().mockResolvedValue(emptyKeyState)
   ;(terraform.plan as jest.Mock).mockReset().mockImplementation(async () => {
     calls.push("plan")
     return { resource_changes: [] }
@@ -298,55 +315,70 @@ describe("provision", () => {
   })
 
   describe("terraform state", () => {
-    const stateFile = path.join(
-      __dirname,
-      "..",
-      "..",
-      "src",
-      "provision",
-      "terraform.tfstate",
-    )
-
-    afterEach(async () => {
-      await fs.rm(stateFile, { force: true })
-    })
-
-    // HOO-194: provision must stop before writing to the host when the VM exists and
-    // this clone's state does not hold it, so the play has to know which it is.
-    it.each([
-      ["holds the firstmate VM", [{ attributes: { vmid: 30100, name: "firstmate" } }], true],
-      ["lists the resource with no VM", [], false],
-    ])("tells the prepare playbook when the state %s", async (_name, instances, held) => {
-      await fs.writeFile(
-        stateFile,
-        JSON.stringify({
-          resources: [
-            { mode: "managed", type: "proxmox_vm_qemu", name: "firstmate", instances },
-          ],
-        }),
+    const holds = (state: unknown) =>
+      (terraform.statePull as jest.Mock).mockResolvedValue(
+        JSON.stringify(state),
       )
 
-      await provision(configurationApi().api)
-
-      expect((runPlaybook as jest.Mock).mock.calls[0][2]).toMatchObject({
-        vm_in_state: held,
-      })
-    })
-
-    it("refuses a state that tracks something other than the firstmate VM", async () => {
-      await fs.writeFile(
-        stateFile,
-        JSON.stringify({
+    // HOO-194: provision must stop before writing to the host when the VM exists and
+    // the state does not hold it, so the play has to know which it is.
+    // HOO-217: the state is the shared bucket's, read through Terraform, not a file.
+    it.each([
+      [
+        "holds the firstmate VM",
+        [{ attributes: { vmid: 30100, name: "firstmate" } }],
+        true,
+      ],
+      ["lists the resource with no VM", [], false],
+    ])(
+      "tells the prepare playbook when the state %s",
+      async (_name, instances, held) => {
+        holds({
           resources: [
             {
               mode: "managed",
               type: "proxmox_vm_qemu",
-              name: "k8s_main",
-              instances: [{ attributes: { vmid: 120144, name: "k8s-main" } }],
+              name: "firstmate",
+              instances,
             },
           ],
-        }),
-      )
+        })
+
+        await provision(configurationApi().api)
+
+        expect((runPlaybook as jest.Mock).mock.calls[0][2]).toMatchObject({
+          vm_in_state: held,
+        })
+      },
+    )
+
+    it("tells the prepare playbook the VM is not in the state when the key holds none", async () => {
+      await provision(configurationApi().api)
+
+      expect((runPlaybook as jest.Mock).mock.calls[0][2]).toMatchObject({
+        vm_in_state: false,
+      })
+    })
+
+    it("reads the state from the project's own folder through Terraform", async () => {
+      await provision(configurationApi().api)
+
+      const [cwd, dataDir] = (terraform.statePull as jest.Mock).mock.calls[0]
+      expect(cwd).toMatch(/resources\/firstmate-vm\/src\/provision$/)
+      expect(dataDir).toMatch(/resources\/firstmate-vm\/\.terraform$/)
+    })
+
+    it("refuses a state that tracks something other than the firstmate VM", async () => {
+      holds({
+        resources: [
+          {
+            mode: "managed",
+            type: "proxmox_vm_qemu",
+            name: "k8s_main",
+            instances: [{ attributes: { vmid: 120144, name: "k8s-main" } }],
+          },
+        ],
+      })
 
       await expect(provision(configurationApi().api)).rejects.toThrow(
         /not the firstmate VM/,
@@ -356,19 +388,16 @@ describe("provision", () => {
     })
 
     it("accepts a state that tracks only the firstmate VM", async () => {
-      await fs.writeFile(
-        stateFile,
-        JSON.stringify({
-          resources: [
-            {
-              mode: "managed",
-              type: "proxmox_vm_qemu",
-              name: "firstmate",
-              instances: [{ attributes: { vmid: 30100, name: "firstmate" } }],
-            },
-          ],
-        }),
-      )
+      holds({
+        resources: [
+          {
+            mode: "managed",
+            type: "proxmox_vm_qemu",
+            name: "firstmate",
+            instances: [{ attributes: { vmid: 30100, name: "firstmate" } }],
+          },
+        ],
+      })
 
       await provision(configurationApi().api)
 

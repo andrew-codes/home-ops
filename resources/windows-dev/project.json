@@ -11,6 +11,13 @@
         "cwd": "{projectRoot}"
       }
     },
+    "plan": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/plan.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
     "provision": {
       "executor": "@ha/nx-executors:invoke",
       "options": {

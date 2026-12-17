@@ -31,8 +31,8 @@ const terraformDataDir = path.join(__dirname, "..", ".terraform")
 /**
  * Creates the firstmate VM, in this order:
  *
- *  1. pve-prepare.yml on pve-next: refuses to go on when the VM exists and this
- *     clone's state does not hold it, and unless the running guests
+ *  1. pve-prepare.yml on pve-next: refuses to go on when the VM exists and the
+ *     shared state does not hold it, and unless the running guests
  *     plus this VM fit in the host's memory, the thin pool has room, the guest
  *     id is free (or already this VM) and the Ubuntu template exists; then
  *     writes the cloud-init snippet and the root-only file that holds the
@@ -53,7 +53,7 @@ const terraformDataDir = path.join(__dirname, "..", ".terraform")
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
-  const { holdsVm } = await assertOwnState(provisionDir)
+  const { holdsVm } = await assertOwnState(provisionDir, terraformDataDir)
   const settings = await loadProvisionSettings(configurationApi)
   const keyringPassword = keyringPasswordBase64(
     await requireConfig(configurationApi, "firstmate-vm/keyring-password"),

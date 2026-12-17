@@ -28,6 +28,22 @@
     template_image_path: /var/tmp/ubuntu-2404-cloud.img
 
   tasks:
+    - name: Look for a guest with the VM's id
+      command: qm config {{ vm_id }}
+      register: vm_config
+      failed_when: false
+      changed_when: false
+
+    # Terraform gives no error for an empty or wrong place for the state: it only plans a new
+    # VM, and this play would already have rewritten the VM's cloud-init snippet by then.
+    - name: Refuse to run without the state of a VM that exists
+      fail:
+        msg: >-
+          Guest {{ vm_id }} already exists, and the Terraform state in the shared state bucket (key
+          k8s/terraform.tfstate) does not hold it. Nothing was changed. Check the terraform-state item in
+          1Password and that the state was copied there (see packages/terraform/README.md).
+      when: vm_config.rc == 0 and not (vm_in_state | bool)
+
     - name: Read the content types of the snippet storage
       command: pvesh get /storage/{{ snippet_storage }} --output-format json
       register: snippet_storage_config

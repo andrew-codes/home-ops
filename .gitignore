@@ -49,3 +49,6 @@ terraform.plan
 default.profraw
 __pycache__/
 *.pyc
+
+# Local states moved aside by packages/terraform/copy-states.sh
+.stale-terraform-states/

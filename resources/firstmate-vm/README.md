@@ -29,27 +29,27 @@ see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 6. `OP_VAULT=home-ops nx run firstmate-vm:deploy` sets up the guest. Run it again at any time.
 7. `OP_VAULT=home-ops nx run firstmate-vm:verify` prints PASS or FAIL per check.
 
-| Target                            | What it does                                                                                                             | Changes something |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------- |
-| `plan`                            | `terraform init` and `terraform plan` only.                                                                              | No                |
-| `provision`                       | Prepares the host, then Terraform plan and apply, then waits for the guest agent and SSH.                                | Yes               |
-| `deploy`                          | Ansible over SSH as the admin user. Applies devtools too; pass `--devtools=false` to skip it for one run.                | Yes               |
-| `verify`                          | Checks over SSH. Exits non-zero when any check fails. Its only write is one probe file, created and removed in the share's `.git`. | Probe file only  |
-| `clean/provision`, `lint`, `test` | Drop the local Terraform state, check syntax and formatting, run the jest, Python and alert rule tests (the last need Docker). None of them touches a host. | Local only        |
+| Target                            | What it does                                                                                                                                                          | Changes something |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| `plan`                            | `terraform init` and `terraform plan` only.                                                                                                                           | No                |
+| `provision`                       | Prepares the host, then Terraform plan and apply, then waits for the guest agent and SSH.                                                                             | Yes               |
+| `deploy`                          | Ansible over SSH as the admin user. Applies devtools too; pass `--devtools=false` to skip it for one run.                                                             | Yes               |
+| `verify`                          | Checks over SSH. Exits non-zero when any check fails. Its only write is one probe file, created and removed in the share's `.git`.                                    | Probe file only   |
+| `clean/provision`, `lint`, `test` | Drop the clone's Terraform working files, check syntax and formatting, run the jest, Python and alert rule tests (the last need Docker). None of them touches a host. | Local only        |
 
 ## How it is built
 
 It follows [`resources/k8s`](../k8s/README.md) and [`resources/windows-dev`](../windows-dev/README.md):
-Ansible prepares the host, Terraform (Telmate `proxmox` provider, same pinned version, local state)
+Ansible prepares the host, Terraform (Telmate `proxmox` provider, same pinned version, state in the shared Backblaze bucket)
 defines the VM, Ansible sets up the guest.
 
-| Step | Tool      | File                                               | What it does                                                                                                                                                                                                                                                                                                                                                  |
-| ---- | --------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml) | Stops when the VM exists and this clone's Terraform state does not hold it. Checks the guest id, the Ubuntu template, the memory budget and the thin pool, enables snippets, writes the cloud-init user-data snippet and the [keyring password file](#the-keyring-opens-by-itself). Reads every other guest and changes none.                                                                                                                                                                           |
-| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Defines the one VM: q35, OVMF, `host` CPU, balloon, virtio disk and NIC, guest agent, cloud-init, `prevent_destroy`, and the `args` line that names the keyring password file.                                                                                                                                                                                                                                          |
-| 3    | Ansible   | [`provision.yml`](src/provision/provision.yml)     | Checks that the VM's settings name the keyring password file, then waits for the guest agent and port 22.                                                                                                                                                                                                                                                                                                         |
+| Step | Tool      | File                                               | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---- | --------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml) | Stops when the VM exists and the shared Terraform state does not hold it. Checks the guest id, the Ubuntu template, the memory budget and the thin pool, enables snippets, writes the cloud-init user-data snippet and the [keyring password file](#the-keyring-opens-by-itself). Reads every other guest and changes none.                                                                                                                                                                                                                                                                                                              |
+| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Defines the one VM: q35, OVMF, `host` CPU, balloon, virtio disk and NIC, guest agent, cloud-init, `prevent_destroy`, and the `args` line that names the keyring password file.                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| 3    | Ansible   | [`provision.yml`](src/provision/provision.yml)     | Checks that the VM's settings name the keyring password file, then waits for the guest agent and port 22.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | 4    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, the [Home Assistant config share](#home-assistant-config-share), XFCE, LightDM, xrdp on loopback, [console and RDP together](#using-rdp-and-the-console-together), the [keyring and keyboard](#keyring-and-keyboard-over-rdp) fixes, Infinitary, the [boot login and Infinitary at boot](#after-a-restart), the [keyring unlock](#the-keyring-opens-by-itself), its [nightly update](#nightly-update), the [devtools](#devtools) step, then what the repository's tests need: a default [Yarn](#yarn-and-the-full-test-run) and [PowerShell](#powershell). |
-| 5    | Ansible   | [`verify.yml`](src/deployment/verify.yml)          | PASS or FAIL for each item. It fails the run when any item fails.                                                                                                                                                                                                                                                                                             |
+| 5    | Ansible   | [`verify.yml`](src/deployment/verify.yml)          | PASS or FAIL for each item. It fails the run when any item fails.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 ## The VM
 
@@ -102,17 +102,17 @@ Create the item `firstmate-vm` in the vault `OP_VAULT` points to (`home-ops`) wi
 rest is already there for k8s-main and windows-dev (`pve-next/host`, `pve-next/password`,
 `proxmox/nameserver`, `proxmox/vm-template-id`, `unifi/ip`, and `truenas/ip` for the Home Assistant config share).
 
-| Field                | Content                                                                                                                                           |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ip`                 | The VM's static IPv4 address: free, outside the DHCP range, not `k8s/ip`.                                                                         |
-| `username`           | The admin account. Lowercase letters, digits, `_` and `-`, starting with a letter or `_`, at most 31 characters, not `root`, `admin` or `ubuntu`. |
-| `password`           | The account's password, one line. Concealed field.                                                                                                |
-| `public`             | The SSH public keys, one per line (`ssh-ed25519 AAAA... comment`). The private halves stay in the 1Password SSH agent.                            |
-| `tailscale-auth-key` | A Tailscale auth key, see [Tailscale](#tailscale). Optional once the node is on the tailnet.                                                      |
-| `truenas-username`   | The TrueNAS account that mounts the Home Assistant config share, see [Home Assistant config share](#home-assistant-config-share).                 |
-| `truenas`            | That account's SMB password, one line. Concealed field. Optional once the guest holds its credentials file.                                       |
+| Field                | Content                                                                                                                                                |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ip`                 | The VM's static IPv4 address: free, outside the DHCP range, not `k8s/ip`.                                                                              |
+| `username`           | The admin account. Lowercase letters, digits, `_` and `-`, starting with a letter or `_`, at most 31 characters, not `root`, `admin` or `ubuntu`.      |
+| `password`           | The account's password, one line. Concealed field.                                                                                                     |
+| `public`             | The SSH public keys, one per line (`ssh-ed25519 AAAA... comment`). The private halves stay in the 1Password SSH agent.                                 |
+| `tailscale-auth-key` | A Tailscale auth key, see [Tailscale](#tailscale). Optional once the node is on the tailnet.                                                           |
+| `truenas-username`   | The TrueNAS account that mounts the Home Assistant config share, see [Home Assistant config share](#home-assistant-config-share).                      |
+| `truenas`            | That account's SMB password, one line. Concealed field. Optional once the guest holds its credentials file.                                            |
 | `keyring-password`   | The **Default keyring's** own password, one line, used nowhere else. Concealed field. See [The keyring opens by itself](#the-keyring-opens-by-itself). |
-| `phone-unlock-key`   | The public key the iPhone button makes, one line. Optional: empty means no phone key. See [The phone button](#the-phone-button).                   |
+| `phone-unlock-key`   | The public key the iPhone button makes, one line. Optional: empty means no phone key. See [The phone button](#the-phone-button).                       |
 
 The admin has passwordless `sudo`, so the password is for the desktop login (and the Proxmox console) only.
 
@@ -719,8 +719,11 @@ puts a credential on disk and defeats the keyring).
   unlock the password.
 - **Rebuild:** `prevent_destroy` stops a plan that would destroy or replace the VM. Remove it by hand
   in `provision.tf`, deliberately, and restore it afterwards.
-- **Another VM's state in this project's Terraform state:** `provision` and `plan` refuse to run. Run
-  `nx run firstmate-vm:clean/provision` only if the VM does not exist yet.
+- **Another VM's state in this project's Terraform state:** `provision` and `plan` refuse to run. The state is the
+  `firstmate-vm/terraform.tfstate` key of the shared bucket, so `clean/provision` does not clear it; find who wrote it.
+- **Where the state is:** in the private Backblaze B2 bucket in the 1Password item `terraform-state`, not in the clone
+  (see [`resources/k8s`](../k8s/README.md#terraform-state); to copy an older state in, see
+  [Copying existing states in](../../packages/terraform/README.md#copying-existing-states-in)). `provision` and `plan` read it through `terraform state pull`.
 
 ## Not verified
 
@@ -761,7 +764,7 @@ and `terraform validate`. These need the real host or guest and have not run:
   reconnects reattach has not been seen.
 - **The keyring helper on the VM.** `kubectl-keyring-credential` is run against a throwaway gnome-keyring in an
   Ubuntu 24.04 container (unlocked, locked as after a restart with a display present, missing), and `kubectl
-  auth whoami` runs the README's own kubeconfig against a stand-in API server that accepts only the stored
+auth whoami` runs the README's own kubeconfig against a stand-in API server that accepts only the stored
   token (`tests/test_keyring_credential.py`). It has not run on the guest, against Infinitary's keyring, or
   against the real cluster, and `gcx login` over SSH is unseen until the walk-through is run.
 - **The keyring opening by itself.** The service, the unlock program, the phone key's limits and the host file
@@ -774,7 +777,7 @@ and `terraform validate`. These need the real host or guest and have not run:
   and the automatic login took its own private session bus (its X session log and the xfce4-session environment
   give the same bus address). On Dec 16, 2026 a logout led to the login screen, not to another automatic login,
   and a password sign-in followed. Not seen: `infinitary
-  start-at-boot` over SSH finding the user manager (it needs `XDG_RUNTIME_DIR`, which the SSH login's PAM
+start-at-boot` over SSH finding the user manager (it needs `XDG_RUNTIME_DIR`, which the SSH login's PAM
   sets). The hook's automatic-login case ran on the Dec 15 boot's real LightDM session. Not observed: its xrdp
   case was checked in an Ubuntu 24.04 container against a stand-in `loginctl`, not against a real xrdp login. The
   inherited shared address case was checked in tests only, not against an address pam_systemd set.

@@ -18,7 +18,7 @@ const terraformDataDir = path.join(__dirname, "..", ".terraform")
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
-  await assertOwnState(provisionDir)
+  await assertOwnState(provisionDir, terraformDataDir)
   const settings = await loadProvisionSettings(configurationApi)
 
   const result = await terraform.plan(

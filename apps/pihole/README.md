@@ -152,9 +152,9 @@ Before step 1, in the terminal you run every `nx` command from: `export OP_VAULT
 `nx run pihole:provision` still creates Pi-hole 1 with Terraform (`src/provision`), then runs the same Pi-hole 2 step as `provision-pihole2`, then deploys. **It is not safe to run yet**, for two reasons:
 
 1. It reads `proxmox/host/pve`, `proxmox/username` and `proxmox/password`, which are the old Proxmox host's values, but Pi-hole 1 now lives on `pve-next`. Run against them, the apply fails with `api error: code: 401 message: authentication failure` (provider `telmate/proxmox`, `provision.tf` line 12).
-2. Pi-hole 1 on `pve-next` was restored from a PBS backup, not created by Terraform. An apply would try to create a container whose vmid already exists, and Terraform state knows nothing about it.
+2. Pi-hole 1 on `pve-next` was restored from a PBS backup, not created by Terraform. An apply would try to create a container whose vmid already exists, and the Terraform state (key `pihole/terraform.tfstate` of the shared bucket) knows nothing about it.
 
-The script has no guard: it does not check which host `proxmox/host/pve` names or whether the vmid already exists. Use `provision-pihole2` to provision only Pi-hole 2. Before running `pihole:provision`, reconcile it with the restored container: either import the container into Terraform state, or point the Terraform at `pve-next` settings and stop it from creating Pi-hole 1. That reconciliation has not been done.
+The script has no guard: it does not check which host `proxmox/host/pve` names or whether the vmid already exists. Use `provision-pihole2` to provision only Pi-hole 2. Before running `pihole:provision`, point the Terraform at `pve-next` settings and stop it from creating Pi-hole 1. Do not import the restored container: Terraform then follows the old container id and plans to replace the running container. That change has not been done.
 
 ### Rollback
 

@@ -4,6 +4,9 @@
 # re-run. It logs in as the admin user that `nx run pve:deploy` created (same as
 # resources/k8s pve-prepare.yml), and never starts, stops or reboots anything.
 #
+# Before any write it stops if guest vm_id exists and the Terraform state does not hold it
+# (vm_in_state), because Terraform would then plan to create a VM that is already there.
+#
 # With install_media true (the default) it:
 #   1. finds the Windows 11 and virtio-win ISOs on nas-iso (it does not copy or
 #      change them) and stops, naming the candidates, if it cannot pick one of each;
@@ -78,6 +81,23 @@
     virtio_driver_windows: w11
 
   tasks:
+    # 0. The state. Terraform gives no error for an empty or wrong place for it: it only
+    # plans a new VM, and this play would already have put the autounattend ISO, which
+    # holds the Windows password, on the host.
+    - name: Look for a guest with the VM's id
+      command: qm config {{ vm_id }}
+      register: vm_config
+      failed_when: false
+      changed_when: false
+
+    - name: Refuse to run without the state of a VM that exists
+      fail:
+        msg: >-
+          Guest {{ vm_id }} already exists, and the Terraform state in the shared state bucket (key
+          windows-dev/terraform.tfstate) does not hold it. Nothing was changed. Check the terraform-state
+          item in 1Password and that the state was copied there (see packages/terraform/README.md).
+      when: vm_config.rc == 0 and not (vm_in_state | bool)
+
     # 1. The card and its mappings.
     - name: Check the card and create its PCI mappings
       when: install_media | bool

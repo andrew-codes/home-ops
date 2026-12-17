@@ -4,6 +4,7 @@
   "main": "src/index.ts",
   "private": true,
   "dependencies": {
+    "@ha/configuration-1password": "workspace:^0.0.1",
     "@ha/logger": "workspace:^0.0.1",
     "@ha/shell-utils": "workspace:^1.0.0",
     "shelljs": "^0.8.5"

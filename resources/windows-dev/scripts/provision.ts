@@ -6,17 +6,9 @@ import * as terraform from "@ha/terraform"
 import path from "path"
 import { ansibleKeyList, parseSshPublicKeys } from "@ha/ssh-public-keys"
 import { readOptional, requireConfig } from "./config"
-import {
-  apiUsername,
-  diskStorage,
-  gpuAudioMappingId,
-  gpuMappingId,
-  nodeName,
-  vmId,
-} from "./vm"
-
-const provisionDir = path.join(__dirname, "..", "src", "provision")
-const terraformDataDir = path.join(__dirname, "..", ".terraform")
+import { gpuAudioMappingId, gpuMappingId, nodeName, vmId } from "./vm"
+import { stateHoldsVm } from "./state"
+import { provisionDir, terraformDataDir, terraformVars } from "./terraform-vars"
 
 /**
  * Creates the windows-dev VM, or with `installMedia: "false"` (the
@@ -72,12 +64,18 @@ const run = async (
     "windows-dev/product-key",
   )
 
+  // The prepare play stops before it writes to the host when the guest exists and the
+  // state does not hold it.
+  const vmInState = await stateHoldsVm(provisionDir, terraformDataDir)
+
   const prepare = async (): Promise<void> => {
     await runPlaybook(
       path.join(provisionDir, "pve-prepare.yml"),
       [pveHost],
       {
         install_media: installMedia,
+        vm_id: vmId,
+        vm_in_state: vmInState,
         pve_node: nodeName,
         gpu_mapping_id: gpuMappingId,
         gpu_audio_mapping_id: gpuAudioMappingId,
@@ -94,17 +92,7 @@ const run = async (
 
   const applyVm = async (): Promise<void> => {
     await terraform.apply(
-      {
-        pmApiUrl: `https://${pveHost}:8006/api2/json`,
-        pmUsername: apiUsername,
-        pmPassword,
-        targetNode: nodeName,
-        vmId,
-        diskStorage,
-        gpuMappingId,
-        gpuAudioMappingId,
-        installMedia,
-      },
+      terraformVars(pveHost, pmPassword, installMedia),
       provisionDir,
       terraformDataDir,
     )
@@ -133,6 +121,13 @@ const run = async (
     return
   }
 
+  // finish-install applies before its play, so the play's stop is too late for it: without
+  // this, Terraform would try to create the VM that already exists.
+  if (!vmInState) {
+    throw new Error(
+      "The Terraform state in the shared state bucket (key windows-dev/terraform.tfstate) does not hold the windows-dev VM, and finish-install only runs on a VM that exists. Nothing was changed. Check the terraform-state item in 1Password and that the state was copied there (see packages/terraform/README.md).",
+    )
+  }
   await applyVm()
   await prepare()
   logger.info(

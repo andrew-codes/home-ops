@@ -8,11 +8,16 @@ import os from "os"
 import path from "path"
 import deploy from "../deploy"
 import enableSsh from "../enable-ssh"
+import plan from "../plan"
 import provision from "../provision"
 import { canLogin, waitForPort } from "../ssh-probe"
 
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
-jest.mock("@ha/terraform", () => ({ apply: jest.fn() }))
+jest.mock("@ha/terraform", () => ({
+  apply: jest.fn(),
+  plan: jest.fn(),
+  statePull: jest.fn(),
+}))
 jest.mock("../ssh-probe", () => ({
   canLogin: jest.fn(),
   waitForPort: jest.fn(),
@@ -93,6 +98,28 @@ afterAll(() => {
   fs.rmSync(standInSshDirectory, { recursive: true, force: true })
 })
 
+// What `terraform state pull` printed for a key with no state, on Terraform 1.15.3.
+const emptyKeyState = JSON.stringify({
+  version: 4,
+  terraform_version: "1.15.3",
+  serial: 0,
+  lineage: "",
+  outputs: {},
+  resources: [],
+  check_results: null,
+})
+
+// The state a copied windows-dev key holds.
+const vmState = JSON.stringify({
+  resources: [
+    {
+      type: "proxmox_vm_qemu",
+      name: "windows_dev",
+      instances: [{ attributes: { id: "pve-next/qemu/30000" } }],
+    },
+  ],
+})
+
 const calls: string[] = []
 
 beforeEach(() => {
@@ -104,6 +131,37 @@ beforeEach(() => {
   ;(waitForPort as jest.Mock).mockReset().mockResolvedValue(undefined)
   ;(terraform.apply as jest.Mock).mockReset().mockImplementation(async () => {
     calls.push("terraform")
+  })
+  // A state pull of a key that holds no state.
+  ;(terraform.statePull as jest.Mock)
+    .mockReset()
+    .mockResolvedValue(emptyKeyState)
+})
+
+// Intent: HOO-217, a read-only plan of windows-dev, so a state copied to the shared bucket
+// can be checked against the running VM before anything is applied.
+describe("plan", () => {
+  it("plans the finished VM and changes nothing", async () => {
+    ;(terraform.plan as jest.Mock).mockResolvedValue({ resource_changes: [] })
+
+    await plan(configurationApi())
+
+    expect(terraform.plan).toHaveBeenCalledTimes(1)
+    const [vars, cwd] = (terraform.plan as jest.Mock).mock.calls[0]
+    expect(vars).toMatchObject({ vmId: "30000", installMedia: false })
+    expect(cwd).toMatch(/src\/provision$/)
+    expect(terraform.apply).not.toHaveBeenCalled()
+    expect(runPlaybook).not.toHaveBeenCalled()
+  })
+
+  it("never reads the Windows credentials", async () => {
+    ;(terraform.plan as jest.Mock).mockResolvedValue({ resource_changes: [] })
+    const api = configurationApi()
+
+    await plan(api)
+
+    const read = (api.get as jest.Mock).mock.calls.map(([name]) => name)
+    expect(read).toEqual(["pve-next/host", "pve-next/password"])
   })
 })
 
@@ -131,10 +189,54 @@ describe("provision", () => {
     expect(hosts).toEqual(["pve-next.local"])
     expect(vars).toEqual({
       install_media: true,
+      vm_id: "30000",
+      vm_in_state: false,
       pve_node: "pve-next",
       gpu_mapping_id: "rtx5080-gpu",
       gpu_audio_mapping_id: "rtx5080-audio",
       windows_username: "dev",
+    })
+  })
+
+  // HOO-217: Terraform gives no error for an empty or wrong place for the state, so the
+  // prepare play has to know whether the shared state holds the VM before it writes.
+  it("tells the prepare playbook when the shared state holds the VM", async () => {
+    ;(terraform.statePull as jest.Mock).mockResolvedValue(
+      JSON.stringify({
+        resources: [
+          {
+            type: "proxmox_vm_qemu",
+            name: "windows_dev",
+            instances: [{ attributes: { id: "pve-next/qemu/30000" } }],
+          },
+        ],
+      }),
+    )
+
+    await provision(configurationApi())
+
+    expect((runPlaybook as jest.Mock).mock.calls[0][2]).toMatchObject({
+      vm_in_state: true,
+    })
+  })
+
+  it("does not take another VM's state for its own", async () => {
+    ;(terraform.statePull as jest.Mock).mockResolvedValue(
+      JSON.stringify({
+        resources: [
+          {
+            type: "proxmox_vm_qemu",
+            name: "windows_dev",
+            instances: [{ attributes: { id: "pve-next/qemu/120144" } }],
+          },
+        ],
+      }),
+    )
+
+    await provision(configurationApi())
+
+    expect((runPlaybook as jest.Mock).mock.calls[0][2]).toMatchObject({
+      vm_in_state: false,
     })
   })
 
@@ -186,7 +288,18 @@ describe("provision", () => {
     expect(secretVars.windows_product_key).toBe("")
   })
 
+  // HOO-217: the finish-install apply runs before the prepare play, so it stops itself.
+  it("finish-install stops before Terraform or the play when the state does not hold the VM", async () => {
+    await expect(
+      provision(configurationApi(), undefined, { installMedia: "false" }),
+    ).rejects.toThrow("does not hold the windows-dev VM")
+
+    expect(terraform.apply).not.toHaveBeenCalled()
+    expect(runPlaybook).not.toHaveBeenCalled()
+  })
+
   it("detaches the install media before it removes the autounattend ISO", async () => {
+    ;(terraform.statePull as jest.Mock).mockResolvedValue(vmState)
     await provision(configurationApi(), undefined, { installMedia: "false" })
 
     expect(calls).toEqual(["terraform", "playbook"])
@@ -210,6 +323,7 @@ describe("provision", () => {
   ])(
     "finish-install still detaches and deletes the media when windows-dev/public is %s",
     async (_name, value) => {
+      ;(terraform.statePull as jest.Mock).mockResolvedValue(vmState)
       await provision(
         configurationApi({ "windows-dev/public": value }),
         undefined,
@@ -224,6 +338,7 @@ describe("provision", () => {
   // stays readable in Windows until the person who ran finish-install does.
   it("finish-install ends by asking for a Reboot in Proxmox", async () => {
     ;(logger.info as jest.Mock).mockClear()
+    ;(terraform.statePull as jest.Mock).mockResolvedValue(vmState)
 
     await provision(configurationApi(), undefined, { installMedia: "false" })
 
@@ -233,6 +348,7 @@ describe("provision", () => {
   })
 
   it("treats a boolean false option like the string", async () => {
+    ;(terraform.statePull as jest.Mock).mockResolvedValue(vmState)
     await provision(configurationApi(), undefined, { installMedia: false })
 
     expect(calls).toEqual(["terraform", "playbook"])
@@ -357,8 +473,8 @@ describe("deploy", () => {
     expect(api.get).not.toHaveBeenCalledWith("windows-dev/crew-signing-key")
   })
 
-  // Intent: the Terraform state is git-ignored in another clone, so this target must
-  // run Ansible only.
+  // Intent: this target needs no Terraform state, so it must run Ansible only and
+  // never read the shared bucket.
   it("runs only the Tailscale playbook for deploy-tailscale", async () => {
     await deploy(
       configurationApi(),

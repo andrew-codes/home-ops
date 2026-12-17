@@ -14,7 +14,7 @@ import reset from "../reset"
 import { vmSettings } from "../vm"
 
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
-jest.mock("@ha/terraform", () => ({ apply: jest.fn() }))
+jest.mock("@ha/terraform", () => ({ apply: jest.fn(), statePull: jest.fn() }))
 jest.mock("@ha/logger", () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }))
@@ -64,7 +64,20 @@ const createApi = (overrides: Record<string, string | undefined> = {}) => {
   } as any
 }
 
+// What `terraform state pull` printed for a key with no state, on Terraform 1.15.3.
+const emptyKeyState = JSON.stringify({
+  version: 4,
+  terraform_version: "1.15.3",
+  serial: 0,
+  lineage: "",
+  outputs: {},
+  resources: [],
+  check_results: null,
+})
+
 beforeEach(() => {
+  // What `terraform state pull` prints when the key holds no state.
+  ;(terraform.statePull as jest.Mock).mockResolvedValue(emptyKeyState)
   ;(fs.readFile as jest.Mock).mockResolvedValue("kubeconfig")
   ;(fs.mkdir as jest.Mock).mockResolvedValue(undefined)
   ;(fs.access as jest.Mock).mockResolvedValue(undefined)
@@ -152,6 +165,65 @@ describe("k8s scripts read configuration values as strings", () => {
     ).rejects.toThrow("dev/ssh-key/public, line 2")
     expect(runPlaybook).not.toHaveBeenCalled()
     expect(terraform.apply).not.toHaveBeenCalled()
+  })
+})
+
+// Intent: HOO-217, the old-container check reads the shared state through Terraform, so it
+// works with the bucket and not with a file in the clone.
+describe("provision with the state of the old LXC container", () => {
+  it("stops before any write, without a state file in the clone", async () => {
+    ;(terraform.statePull as jest.Mock).mockResolvedValue(
+      JSON.stringify({
+        resources: [
+          { mode: "managed", type: "proxmox_lxc", name: "k8s-main-node" },
+        ],
+      }),
+    )
+
+    await expect(provision(createApi(), {}, {})).rejects.toThrow(
+      "still tracks an LXC container",
+    )
+    expect(runPlaybook).not.toHaveBeenCalled()
+    expect(terraform.apply).not.toHaveBeenCalled()
+  })
+})
+
+// Intent: HOO-217, the prepare play stops before it writes when the guest exists and the
+// shared state does not hold it, so provision has to tell it which it is.
+describe("provision and the state of the running VM", () => {
+  it.each([
+    ["holds the VM", "pve-next/qemu/120144", true],
+    ["holds another guest", "pve-next/qemu/100", false],
+  ])(
+    "tells the prepare playbook when the state %s",
+    async (_name, id, held) => {
+      ;(terraform.statePull as jest.Mock).mockResolvedValue(
+        JSON.stringify({
+          resources: [
+            {
+              type: "proxmox_vm_qemu",
+              name: "k8s-main-node",
+              instances: [{ attributes: { id } }],
+            },
+          ],
+        }),
+      )
+
+      await provision(createApi(), {}, {})
+
+      expect((runPlaybook as jest.Mock).mock.calls[0][2]).toMatchObject({
+        vm_id: "120144",
+        vm_in_state: held,
+      })
+    },
+  )
+
+  it("tells it the VM is not in the state when the key holds no state", async () => {
+    await provision(createApi(), {}, {})
+
+    expect((runPlaybook as jest.Mock).mock.calls[0][2]).toMatchObject({
+      vm_in_state: false,
+    })
   })
 })
 

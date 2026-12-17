@@ -3,27 +3,28 @@ import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import * as terraform from "@ha/terraform"
 import { ansibleKeyList } from "@ha/ssh-public-keys"
-import fs from "fs/promises"
 import path from "path"
 import deploy from "./deploy"
 import { nodeHostname } from "./node"
-import { provisionDir, vmSettings } from "./vm"
+import { holdsVm } from "./state"
+import { provisionDir, vmGuestId, vmSettings } from "./vm"
+
+const dataDir = path.join(__dirname, "..", ".terraform")
 
 /**
  * Terraform state from the time k8s-main was an LXC container would make the
  * apply destroy CT 20144. The container itself is gone since 2026-12-15, but its
- * backups restore under the same ID. Refuse to run against that state;
- * `nx run resource-k8s:clean/provision` removes it.
+ * backups restore under the same ID. Refuse to run against that state. It is read
+ * through Terraform, from the shared state bucket.
  */
-const assertNoLxcState = async (): Promise<void> => {
-  const state = await fs
-    .readFile(path.join(provisionDir, "terraform.tfstate"), "utf8")
-    .catch(() => "")
+const readState = async (): Promise<string> => {
+  const state = await terraform.statePull(provisionDir, dataDir)
   if (state.includes('"proxmox_lxc"')) {
     throw new Error(
-      "src/provision/terraform.tfstate still tracks an LXC container. Run `nx run resource-k8s:clean/provision` first so Terraform does not destroy it.",
+      "The k8s Terraform state still tracks an LXC container. Nothing was changed. Do not apply it: Terraform would destroy the container. Ask who wrote it to the k8s key of the state bucket.",
     )
   }
+  return state
 }
 
 const run = async (
@@ -31,10 +32,11 @@ const run = async (
   context,
   options?: Record<string, string>,
 ): Promise<void> => {
-  await assertNoLxcState()
+  const state = await readState()
 
   const { ip, pveNextHost, sshPublicKeys, sourceTemplateId, terraformVars } =
     await vmSettings(configurationApi)
+  const guestId = vmGuestId(terraformVars)
 
   // Puts the cloud-init user-data snippet and the Ubuntu cloud-image template
   // on pve-next, so the clone below has something to boot from.
@@ -44,17 +46,16 @@ const run = async (
     {
       hostname: nodeHostname,
       template_id: sourceTemplateId,
+      // The play stops before writing when the guest exists and the state does not hold it.
+      vm_id: terraformVars.vmId,
+      vm_in_state: holdsVm(state, guestId),
     },
     undefined,
     // A private vars file, so a comment holding a quote cannot break the command line.
     { ssh_public_keys: ansibleKeyList(sshPublicKeys) },
   )
 
-  await terraform.apply(
-    terraformVars,
-    provisionDir,
-    path.join(__dirname, "..", ".terraform"),
-  )
+  await terraform.apply(terraformVars, provisionDir, dataDir)
 
   await runPlaybook(path.join(provisionDir, "provision.yml"), [ip], {})
 

@@ -1,6 +1,6 @@
 """Runs src/provision/pve-prepare.yml with ansible-playbook against stand-in Proxmox commands.
 
-`pvesh`, `xorriso` and `apt-get` are stand-ins on PATH that record every call. The
+`pvesh`, `qm`, `xorriso` and `apt-get` are stand-ins on PATH that record every call. The
 GPU is a fake sysfs tree. The playbook runs on localhost, so the tests check which
 commands it issues, that a second run changes nothing, that nothing it must not do
 happens (no change to an existing mapping, no reboot) and that the Windows password
@@ -62,7 +62,7 @@ class PvePrepareTests(unittest.TestCase):
         self.root = pathlib.Path(self.dir.name)
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
-        for command in ("pvesh", "xorriso", "apt-get"):
+        for command in ("pvesh", "qm", "xorriso", "apt-get"):
             stub = bin_dir / command
             stub.write_text(STUB)
             stub.chmod(0o755)
@@ -86,6 +86,8 @@ class PvePrepareTests(unittest.TestCase):
             ANSIBLE_INVENTORY_UNPARSED_WARNING="False",
         )
         self.answers = {}
+        # No guest 30000 yet: `qm config` fails for a guest that does not exist.
+        self.answer("qm config 30000", rc=2)
         self.listing([WINDOWS_ISO, VIRTIO_ISO, OTHER_ISO])
         self.mappings([])
         self.answer(
@@ -126,6 +128,8 @@ class PvePrepareTests(unittest.TestCase):
                     "sysfs_root": str(self.sysfs.root),
                     "unattend_staging_dir": str(self.staging),
                     "tfvars_path": str(self.tfvars),
+                    "vm_id": "30000",
+                    "vm_in_state": False,
                     "windows_username": "dev",
                     "windows_password": SECRET,
                     "authorized_ssh_keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto dev'key"],
@@ -179,6 +183,20 @@ class PvePrepareTests(unittest.TestCase):
             {"windowsIso": WINDOWS_ISO, "virtioIso": VIRTIO_ISO, "unattendIso": "local:iso/windows-dev-autounattend.iso"},
         )
         self.assertNoSecret(result)
+
+    # HOO-217: Terraform gives no error for an empty or wrong place for the state, so the play
+    # stops before it puts the autounattend ISO (with the Windows password) on the host.
+    def test_a_guest_that_exists_and_is_not_in_the_state_stops_the_play_before_any_write(self):
+        self.answer("qm config 30000", stdout="name: windows-dev\n")
+        result = self.run_play()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not hold it", result.stdout + result.stderr)
+        self.assertEqual(self.writes(), [])
+        self.assertFalse(self.tfvars.exists())
+
+    def test_a_guest_that_exists_and_is_in_the_state_goes_on(self):
+        self.answer("qm config 30000", stdout="name: windows-dev\n")
+        self.assertSucceeded(self.run_play({"vm_in_state": True}))
 
     def test_the_answer_file_installs_windows_11_without_bypasses(self):
         self.assertSucceeded(self.run_play({"windows_product_key": "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE"}))
