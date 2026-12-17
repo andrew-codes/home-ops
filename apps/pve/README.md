@@ -670,7 +670,7 @@ Carries the storage network between the NAS and k8s-main (VLAN 20, `192.168.20.0
 
 It is a separate playbook, not part of `deploy`, and the old `storage` tag of `index.yml` (Proxmox storage) is not used.
 
-**Cabled, and still paused.** The spare port was plugged in on 2026-12-15. Writing the bridge needs no cable (a bridge over a port without a link is valid), so that step can go first. The link check waits for the captain to run it with `STORAGE_LINKS_CABLED=confirmed` and is reported as `PAUSED` otherwise. Nothing in this app moves traffic onto the storage network; that is the cutover in [`infrastructure/base/truenas-csi`](../../infrastructure/base/truenas-csi/README.md).
+**Cabled, and in use.** The spare port was plugged in on 2026-12-15. Writing the bridge needs no cable (a bridge over a port without a link is valid), so that step can go first. The link check waits for the captain to run it with `STORAGE_LINKS_CABLED=confirmed` and is reported as `PAUSED` otherwise. Nothing in this app moves traffic onto the storage network; that is the cutover in [`infrastructure/base/truenas-csi`](../../infrastructure/base/truenas-csi/README.md).
 
 **The spare port is not a default: read it from the host before any write.** On 2026-12-15 the captain's reading named nic1 as the spare port, in its own bridge. Read it again. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 

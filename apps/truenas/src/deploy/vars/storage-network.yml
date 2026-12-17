@@ -32,7 +32,8 @@ truenas_storage_apply: false
 # serve iSCSI waits for it, and then for the link of the NIC to be up.
 truenas_links_cabled: false
 
-# Set TRUENAS_OLD_PATH_CHECKED=yes only when `iscsiadm -m session` on the node
-# shows no session to the old portal address and the NAS cannot tell by itself
-# (see tasks/iscsi-exposure.yml).
+# Gate for removing the old portal address (step 9 of the cutover, which has
+# run). Set TRUENAS_OLD_PATH_CHECKED=yes only when `iscsiadm -m session` on the
+# node shows no session to the old portal address and the NAS cannot tell by
+# itself (see tasks/iscsi-exposure.yml).
 truenas_iscsi_sessions_checked: false

@@ -16,10 +16,11 @@
 # confirmation. Every phase prints PASS or FAIL per check, a last PASS or FAIL
 # line, exits 1 on a failure, and can be started again.
 #
-# PAUSED UNTIL THE CABLE IS IN. Every phase except status needs the storage
-# cables plugged in (the NAS port and the pve-next port) and refuses to run
-# until the captain sets STORAGE_LINKS_CABLED=confirmed. preflight then also
-# proves from the node that both addresses answer on TCP 3260.
+# The cutover has run: every volume is on the storage network. Every phase
+# except status needs the storage cables plugged in (the NAS port and the
+# pve-next port) and refuses to run until the captain sets
+# STORAGE_LINKS_CABLED=confirmed. preflight then also proves from the node that
+# both addresses answer on TCP 3260.
 #
 # Why recycle: a volume's session is created at attach time (ControllerPublish),
 # from the portal the controller was started with, and a VolumeAttachment keeps
