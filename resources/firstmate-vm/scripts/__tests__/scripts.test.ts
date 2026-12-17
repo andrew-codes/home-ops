@@ -454,11 +454,28 @@ describe("deploy", () => {
       })
 
       await expect(script(api)).rejects.toThrow(
-        /firstmate-vm\/phone-unlock-key" could not be read/,
+        /firstmate-vm\/phone-unlock-key" could not be read.*1Password said: could not read secret: connection reset by peer/,
       )
       expect(runPlaybook).not.toHaveBeenCalled()
     },
   )
+
+  it("names what 1Password said about an unreadable phone key, one short line of it", async () => {
+    const { api, get } = configurationApi()
+    const read = get.getMockImplementation()!
+    get.mockImplementation(async (name: string) => {
+      if (name === "firstmate-vm/phone-unlock-key") {
+        throw new Error(`session expired\nlater line ${"x".repeat(300)}`)
+      }
+      return read(name)
+    })
+
+    const failure = await deploy(api).catch((error: Error) => error)
+
+    expect((failure as Error).message).toContain("1Password said: session expired ")
+    expect((failure as Error).message).not.toContain("later line")
+    expect((failure as Error).message.length).toBeLessThan(400)
+  })
 
   it.each([
     ["that is not a key", "hello"],
