@@ -12,14 +12,14 @@ import { assertIpv4 } from "./vm"
  * (key and password hash), Tailscale, the desktop, Infinitary and the personal-profile
  * devtools (skip it with `--devtools=false`). Every task is safe to re-run.
  *
- * The password (and the Tailscale auth key, when 1Password has one) goes to the playbook through a private file
- * (`runPlaybook`'s `secretVars`, mode 0600, removed afterwards), never on a
- * command line. The play hashes the password on the guest from stdin and gives
- * the key to `tailscale up` from a 0600 file it removes. The TrueNAS login for
- * the Home Assistant config share (`firstmate-vm/truenas-username` and
- * `firstmate-vm/truenas`) takes the same path and the play keeps it in a root-only
- * file on the guest, so it is only needed the first time. The other values are
- * not secrets.
+ * The password goes to the playbook through a private file (`runPlaybook`'s
+ * `secretVars`, mode 0600, removed afterwards), never on a command line. The play
+ * hashes it on the guest from stdin. The TrueNAS login for the Home Assistant config
+ * share (`firstmate-vm/truenas-username` and `firstmate-vm/truenas`) takes the same
+ * path and the play keeps it in a root-only file on the guest, so it is only needed
+ * the first time. The Tailscale auth key goes in the environment instead;
+ * src/deployment/tasks/tailscale.yml says how it reaches Tailscale from there. The
+ * other values are not secrets.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -63,27 +63,36 @@ const run = async (
   }
 
   await withGuest(configurationApi, async (guest) => {
-    await runPlaybook(
-      path.join(__dirname, "..", "src", "deployment", "deploy.yml"),
-      [guest.ip],
-      {
-        ...guest.guestVars,
-        ...devtoolsGate(options),
-        truenas_ip: truenasIp,
-      },
-      undefined,
-      {
-        ...guest.secretVars,
-        admin_password: password,
-        ...(tailscaleAuthKey ? { tailscale_auth_key: tailscaleAuthKey } : {}),
-        ...(truenasUsername && truenasPassword
-          ? {
-              truenas_smb_username: truenasUsername,
-              truenas_smb_password: truenasPassword,
-            }
-          : {}),
-      },
-    )
+    // An environment variable, which the play reads with lookup('env', ...): the
+    // command line is visible in the process list, and a file stays behind when the run
+    // is killed. It is set for this call only, because shelljs writes the whole
+    // environment to a temporary file whenever it runs a command synchronously. Without
+    // a key in 1Password it is empty, so the play never uses one from the caller's shell.
+    process.env.TAILSCALE_AUTH_KEY = tailscaleAuthKey ?? ""
+    try {
+      await runPlaybook(
+        path.join(__dirname, "..", "src", "deployment", "deploy.yml"),
+        [guest.ip],
+        {
+          ...guest.guestVars,
+          ...devtoolsGate(options),
+          truenas_ip: truenasIp,
+        },
+        undefined,
+        {
+          ...guest.secretVars,
+          admin_password: password,
+          ...(truenasUsername && truenasPassword
+            ? {
+                truenas_smb_username: truenasUsername,
+                truenas_smb_password: truenasPassword,
+              }
+            : {}),
+        },
+      )
+    } finally {
+      delete process.env.TAILSCALE_AUTH_KEY
+    }
   })
 
   logger.info(

@@ -4,9 +4,10 @@
 # on the loopback address, so RDP reaches the VM through an SSH tunnel to its
 # tailnet address (see the README).
 #
-# The auth key arrives in tailscale_auth_key from a private file (scripts/deploy.ts)
-# and is only needed while the node is not yet connected. A node that already
-# runs is left alone, so a second deploy neither re-authenticates nor needs the key.
+# The auth key arrives in the environment variable TAILSCALE_AUTH_KEY, which
+# scripts/deploy.ts sets, and is only needed while the node is not yet connected. A node
+# that already runs is left alone, so a second deploy neither re-authenticates nor needs
+# the key.
 - name: Fetch the Tailscale signing key
   ansible.builtin.get_url:
     url: "{{ tailscale_key_url }}"
@@ -54,11 +55,12 @@
 
 - name: Join the tailnet
   when: tailscale_join | bool
+  vars:
+    tailscale_auth_key: "{{ lookup('env', 'TAILSCALE_AUTH_KEY') }}"
   block:
     - name: Require the Tailscale auth key and a one-line value
       ansible.builtin.assert:
         that:
-          - tailscale_auth_key is defined
           - tailscale_auth_key | length > 0
           - '"\n" not in tailscale_auth_key'
           - '"\r" not in tailscale_auth_key'
@@ -68,29 +70,18 @@
         quiet: true
       no_log: true
 
-    - name: Make a private directory for the auth key
-      ansible.builtin.tempfile:
-        state: directory
-        prefix: tailscale-
-      register: tailscale_key_dir
-
-    - name: Write the auth key where only root can read it
-      ansible.builtin.copy:
-        content: "{{ tailscale_auth_key }}"
-        dest: "{{ tailscale_key_dir.path }}/auth-key"
-        mode: "0600"
-      no_log: true
-
+    # The key reaches tailscale on its standard input, so it is on no command line.
+    # Pipelining keeps it out of files: without it Ansible writes a task's values to
+    # temporary files on both machines, and an interrupted run leaves them there.
+    # no_log keeps it out of the output and the guest's journal.
     - name: Connect to the tailnet
-      ansible.builtin.command: >-
-        tailscale up
-        --auth-key=file:{{ tailscale_key_dir.path }}/auth-key
-        --hostname={{ tailscale_hostname }}
+      ansible.builtin.command:
+        argv:
+          - tailscale
+          - up
+          - --auth-key=file:/dev/stdin
+          - --hostname={{ tailscale_hostname }}
+        stdin: "{{ tailscale_auth_key }}"
+      vars:
+        ansible_pipelining: true
       no_log: true
-
-  always:
-    - name: Remove the auth key
-      ansible.builtin.file:
-        path: "{{ tailscale_key_dir.path }}"
-        state: absent
-      when: tailscale_key_dir.path is defined
