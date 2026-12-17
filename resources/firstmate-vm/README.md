@@ -711,12 +711,12 @@ puts a credential on disk and defeats the keyring).
 
   These are cloud-init values, as is the admin username, and the provider refuses to change one without a restart.
   If one differs, `provision` sends nothing to Proxmox, not even the other changes of that run. It still ends without
-  an error, except for a changed address: it then waits 5 minutes for SSH on the new address and fails.
-- **After a change of the address, gateway, nameserver, admin username or key list:** cloud-init repeats its first-boot
-  steps at the next **Reboot** in Proxmox. It locks the admin password, which the desktop and RDP need, and makes new SSH
-  host keys. Your SSH key still works: run `sudo usermod -U <admin>` on the VM. `deploy` does not unlock the
-  password. `provision` writes the username and the key list (`firstmate-vm/public`) to the VM's cloud-init file, even
-  when it sends nothing to Proxmox.
+  an error, except for a changed address: it then waits 5 minutes for SSH on the new address and fails. By then it has
+  written a changed username to the VM's cloud-init file, which cloud-init reads at the next **Reboot** in Proxmox.
+- **After a change of the address, gateway, nameserver or key list (`firstmate-vm/public`):** cloud-init repeats its
+  first-boot steps at the next **Reboot** in Proxmox. It locks the admin password, which the desktop and RDP need, and
+  makes new SSH host keys. Your SSH key still works: run `sudo usermod -U <admin>` on the VM. `deploy` does not
+  unlock the password.
 - **Rebuild:** `prevent_destroy` stops a plan that would destroy or replace the VM. Remove it by hand
   in `provision.tf`, deliberately, and restore it afterwards.
 - **Another VM's state in this project's Terraform state:** `provision` and `plan` refuse to run. Run
