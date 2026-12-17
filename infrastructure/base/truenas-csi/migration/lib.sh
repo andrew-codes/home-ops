@@ -115,6 +115,52 @@ doc_access_mode() {
   printf '%s\n' "$1" | awk '/accessModes:/ { f = 1; next } f && /^[ \t]*-/ { sub(/^[ \t]*-[ \t]*/, ""); print; exit }'
 }
 
+# --- the Flux pause ----------------------------------------------------------
+
+# The Kustomizations to suspend for the loaded unit. `default` applies all the others, and its next round
+# removes a suspend that kubectl set on them, so it is part of every pause. It comes first both ways:
+# suspended last it could undo the others in between, and resumed first it turns them on again by itself when
+# the script dies before the rest.
+flux_kustomizations() { echo "default $V_KUSTOMIZATION $V_EXTRA_KS"; }
+
+patch_suspend() { # kind name true|false
+  kw -n "$NS" patch "$1" "$2" --type merge -p "{\"spec\":{\"suspend\":$3}}" >/dev/null
+}
+
+suspend_flux() {
+  local ks
+  for ks in $(flux_kustomizations); do
+    patch_suspend kustomization "$ks" true && pass "Flux Kustomization $ks suspended" || fail "could not suspend the Flux Kustomization $ks"
+  done
+}
+
+# The request for a round goes in with the resume, in one patch: a round of `default` also removes an annotation
+# that kubectl set, so a request that comes later can be gone before its controller reads it. The controller
+# copies RECONCILE_TOKEN to status.lastHandledReconcileAt, which stays.
+resume_flux() {
+  local ks
+  RECONCILE_TOKEN="$(date -u +%s)"
+  for ks in $(flux_kustomizations); do
+    kw -n "$NS" patch kustomization "$ks" --type merge \
+      -p "{\"metadata\":{\"annotations\":{\"reconcile.fluxcd.io/requestedAt\":\"$RECONCILE_TOKEN\"}},\"spec\":{\"suspend\":false}}" >/dev/null ||
+      fail "the Flux Kustomization $ks is still suspended. Resume it: kubectl patch kustomization $ks -n $NS --type merge -p '{\"spec\":{\"suspend\":false}}'"
+  done
+}
+
+# pause_held: did the pause survive? A round that was already running when the pause began can still undo it.
+# Ask once the pods are gone: by then that round is over.
+pause_held() {
+  local x
+  [ "$DRY_RUN" = 1 ] && return 0
+  for x in $(flux_kustomizations); do
+    [ "$(k -n "$NS" get kustomization "$x" -o 'jsonpath={.spec.suspend}' 2>/dev/null)" = true ] || return 1
+  done
+  for x in $V_STOP_FIRST $V_SCALE; do
+    # A rollback of the database finds no StatefulSet: the swap deleted it.
+    case "$(k -n "$NS" get "$x" -o 'jsonpath={.spec.replicas}' 2>/dev/null)" in 0 | "") ;; *) return 1 ;; esac
+  done
+}
+
 # --- cluster lookups -------------------------------------------------------
 
 pvc_field() { k -n "$NS" get pvc "$1" -o "jsonpath=$2" 2>/dev/null; }

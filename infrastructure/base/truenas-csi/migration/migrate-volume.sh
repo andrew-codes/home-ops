@@ -69,13 +69,6 @@ stop_if_failed() {
   fi
 }
 
-patch_suspend() { # kind name true|false
-  kw -n "$NS" patch "$1" "$2" --type merge -p "{\"spec\":{\"suspend\":$3}}" >/dev/null
-}
-reconcile() { # kind name
-  kw -n "$NS" annotate "$1" "$2" --overwrite "reconcile.fluxcd.io/requestedAt=$(date -u +%s)" >/dev/null
-}
-
 reconcile_source() {
   local token
   token="$(date -u +%s)"
@@ -92,8 +85,6 @@ reconcile_source() {
   done
   pass "GitRepository default fetched the latest commit"
 }
-
-all_kustomizations() { printf '%s %s' "$V_KUSTOMIZATION" "$V_EXTRA_KS"; }
 
 # Replica counts are saved once, before the first scale-down, so a re-run never
 # saves a 0 that this script itself caused.
@@ -329,7 +320,7 @@ fix_strategies() {
 # instead of waiting out the timeout in silence. A Ready=False that predates
 # the reconcile request (the previous failure) is not counted.
 wait_flux_ready() {
-  local kind="$1" name="$2" polls=0 bad=0 status msg want handled stalled
+  local kind="$1" name="$2" polls=0 bad=0 status msg handled stalled
   [ "$DRY_RUN" = 1 ] && return 0
   while :; do
     status="$(k -n "$NS" get "$kind" "$name" -o 'jsonpath={.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)"
@@ -339,13 +330,12 @@ wait_flux_ready() {
       return 0
     fi
     stalled="$(k -n "$NS" get "$kind" "$name" -o 'jsonpath={.status.conditions[?(@.type=="Stalled")].status}' 2>/dev/null)"
-    want="$(k -n "$NS" get "$kind" "$name" -o 'jsonpath={.metadata.annotations.reconcile\.fluxcd\.io/requestedAt}' 2>/dev/null)"
     handled="$(k -n "$NS" get "$kind" "$name" -o 'jsonpath={.status.lastHandledReconcileAt}' 2>/dev/null)"
-    if [ "$stalled" = True ] && [ "$handled" = "$want" ]; then
+    if [ "$stalled" = True ] && [ "$handled" = "$RECONCILE_TOKEN" ]; then
       fail "$kind $name is Stalled. Flux says: $msg"
       return 1
     fi
-    if [ "$status" = False ] && [ "$handled" = "$want" ]; then bad=$((bad + 1)); else bad=0; fi
+    if [ "$status" = False ] && [ "$handled" = "$RECONCILE_TOKEN" ]; then bad=$((bad + 1)); else bad=0; fi
     if [ "$bad" -ge 2 ]; then
       fail "$kind $name is not Ready. Flux says: $msg"
       return 1
@@ -365,22 +355,16 @@ wait_ks_ready() { wait_flux_ready kustomization "$1"; }
 # retry. This is `flux reconcile helmrelease NAME --reset --force`: the three
 # annotations the helm-controller reads to reset the retry counter and retry.
 reset_helmrelease() {
-  local token
-  token="$(date -u +%s)"
   kw -n "$NS" annotate helmrelease "$1" --overwrite \
-    "reconcile.fluxcd.io/requestedAt=$token" \
-    "reconcile.fluxcd.io/resetAt=$token" \
-    "reconcile.fluxcd.io/forceAt=$token" >/dev/null
+    "reconcile.fluxcd.io/requestedAt=$RECONCILE_TOKEN" \
+    "reconcile.fluxcd.io/resetAt=$RECONCILE_TOKEN" \
+    "reconcile.fluxcd.io/forceAt=$RECONCILE_TOKEN" >/dev/null
 }
 
 phase_quiesce() {
   confirm "Stop $V_SCALE for unit $unit (downtime starts)?"
   save_replicas
-  local ks
-  for ks in $(all_kustomizations); do
-    patch_suspend kustomization "$ks" true
-    pass "Flux Kustomization $ks suspended"
-  done
+  suspend_flux
   if [ -n "$V_HELMRELEASE" ]; then
     patch_suspend helmrelease "$V_HELMRELEASE" true
     pass "HelmRelease $V_HELMRELEASE suspended"
@@ -424,6 +408,7 @@ phase_quiesce() {
     }
     wait_until 600 "no pod mounts $pvc" no_pods_using "$pvc"
   done
+  pause_held || fail "Flux was in the middle of a round and undid the pause: run this phase again"
   stop_if_failed quiesce
 }
 
@@ -611,15 +596,14 @@ resume_all() {
   local ks r n cur
   reconcile_source
   stop_if_failed resume-source
-  for ks in $(all_kustomizations); do patch_suspend kustomization "$ks" false; done
+  resume_flux
   [ -z "$V_HELMRELEASE" ] || patch_suspend helmrelease "$V_HELMRELEASE" false
   [ -z "$V_PAUSE" ] || kw -n "$NS" patch "$V_PAUSE" --type merge -p '{"spec":{"paused":false}}' >/dev/null
-  for ks in $(all_kustomizations); do reconcile kustomization "$ks"; done
   if [ -n "$V_HELMRELEASE" ]; then
     reset_helmrelease "$V_HELMRELEASE"
     wait_flux_ready helmrelease "$V_HELMRELEASE" || FAILED=1
   fi
-  for ks in $(all_kustomizations); do wait_ks_ready "$ks" || FAILED=1; done
+  for ks in $(flux_kustomizations); do wait_ks_ready "$ks" || FAILED=1; done
   stop_if_failed resume-ready
   # Operator-managed workloads come back by themselves when un-paused.
   if [ -z "$V_PAUSE" ]; then
@@ -716,9 +700,17 @@ phase_rollback() {
     fi
     [ -z "$V_STS" ] || kw -n "$NS" delete statefulset "$V_STS" --cascade=orphan --ignore-not-found >/dev/null
     if migrated "$pvc"; then
-      kw -n "$NS" delete pvc "$pvc" --ignore-not-found --wait=true --timeout=300s >/dev/null && pass "new PVC $pvc deleted (the zvol stays: Retain)"
+      # The pod of a finished Job still uses the PVC, and a PVC in use is never removed.
+      kw -n "$NS" delete job "migrate-copy-$pvc" "migrate-verify-$pvc" "migrate-back-$pvc" --ignore-not-found --wait=true >/dev/null
+      kw -n "$NS" delete pvc "$pvc" --ignore-not-found --wait=true --timeout=300s >/dev/null && pass "new PVC $pvc deleted (the zvol stays: Retain)" || {
+        fail "could not delete PVC $pvc"
+        continue
+      }
     fi
+    # The PV names the PVC, not the other way round: Flux removes a volumeName that kubectl set, the API server
+    # refuses that on a bound PVC, and resume would never get a Ready Kustomization.
     kw patch pv "${OLD_PV:-OLD_PV}" --type json -p '[{"op":"remove","path":"/spec/claimRef"}]' >/dev/null || true
+    kw patch pv "${OLD_PV:-OLD_PV}" --type merge -p "{\"spec\":{\"claimRef\":{\"namespace\":\"$NS\",\"name\":\"$pvc\"}}}" >/dev/null
     kw_stdin -n "$NS" apply -f - >/dev/null <<YAML
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -728,13 +720,13 @@ metadata:
 spec:
   accessModes: [${OLD_MODE:-ReadWriteMany}]
   storageClassName: ${OLD_CLASS:-nfs}
-  volumeName: ${OLD_PV:-OLD_PV}
   resources:
     requests:
       storage: ${OLD_SIZE:-1Gi}
 YAML
     [ "$DRY_RUN" = 1 ] || kw -n "$NS" wait "pvc/$pvc" --for=jsonpath='{.status.phase}'=Bound --timeout=300s >/dev/null &&
-      pass "old PVC $pvc is Bound to ${OLD_PV:-OLD_PV} again" || fail "old PVC $pvc did not bind"
+      [ "$(pvc_field "$pvc" '{.spec.volumeName}')" = "$OLD_PV" ] &&
+      pass "old PVC $pvc is Bound to ${OLD_PV:-OLD_PV} again" || fail "PVC $pvc is not bound to its old volume ${OLD_PV:-OLD_PV}"
   done
   stop_if_failed rollback
   echo "PASS: rolled back. The workload is still down and Flux is suspended."
@@ -756,7 +748,7 @@ phase_status() {
     [ -f "$f" ] && sed 's/^/    /' "$f" || echo "    no state file (protect has not run)"
   done
   local ks
-  for ks in $(all_kustomizations); do echo "Kustomization $ks suspend=$(k -n "$NS" get kustomization "$ks" -o 'jsonpath={.spec.suspend}' 2>/dev/null)"; done
+  for ks in $(flux_kustomizations); do echo "Kustomization $ks suspend=$(k -n "$NS" get kustomization "$ks" -o 'jsonpath={.spec.suspend}' 2>/dev/null)"; done
   for r in $V_SCALE; do echo "$r replicas=$(k -n "$NS" get "$r" -o 'jsonpath={.spec.replicas}' 2>/dev/null) saved=$(saved_replicas "$r")"; done
 }
 
