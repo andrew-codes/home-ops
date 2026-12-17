@@ -5,3 +5,4 @@ resources:
   - helm-source.yaml
   - node-exporter.yaml
   - kube-state-metrics.yaml
+  - unpoller.yaml

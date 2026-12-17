@@ -22,5 +22,6 @@ configMapGenerator:
       - dashboards/tailscale-exit-node.json
       - dashboards/truenas.json
       - dashboards/velero.json
+      - dashboards/wan.json
 generatorOptions:
   disableNameSuffixHash: true

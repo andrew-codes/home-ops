@@ -9,7 +9,9 @@
       "inputs": [
         "{projectRoot}/**/*",
         "{workspaceRoot}/deployments/base/grafana/dashboards/velero.json",
-        "{workspaceRoot}/deployments/base/metrics/vmsingle.yaml"
+        "{workspaceRoot}/deployments/base/grafana/dashboards/wan.json",
+        "{workspaceRoot}/deployments/base/metrics/vmsingle.yaml",
+        "{workspaceRoot}/deployments/base/metrics/helm-release.yaml"
       ],
       "options": {
         "command": "python3 -I -m unittest discover -s tests -p 'test_*.py'",

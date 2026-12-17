@@ -131,6 +131,9 @@ const sealedSecretNames = [
   // cluster.
   "control4-licenses/lease-private-key",
   "control4-licenses/owner-password",
+  // The password of the view-only UniFi user `unpoller`, which the UnPoller
+  // collector signs in to the gateway with (deployments/base/exporters).
+  "unpoller/password",
 ] as const
 
 // Every name the workspace reads and the scaffold generator creates. The sealed
