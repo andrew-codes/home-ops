@@ -36,10 +36,11 @@ spec:
       # The driver looks up an existing TrueNAS iSCSI portal on this address and
       # does not create one. Without it, volume creation fails. This is the NAS on
       # the storage network (VLAN 20, apps/truenas): the address a new volume's
-      # session is made to. Do not merge this change before the cutover reaches
-      # this point (README, "Moving iSCSI to the storage network"): the portal has
-      # to listen on this address first, or the controller cannot start. The API
-      # URL above stays on the management address.
+      # session is made to. The portal has to listen on this address first: without
+      # it, creating a volume fails, and a volume attached after its pod restarts
+      # gets an address the node cannot log in to (README, "Moving iSCSI to the
+      # storage network"). Applying this also restarts the driver pods, because the
+      # chart checksums this config. The API URL above stays on the management address.
       iscsiPortal: 192.168.20.1:3260
       defaultPool: fast
       # The certificate TrueNAS ships with is self-signed and issued for
