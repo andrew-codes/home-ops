@@ -832,9 +832,10 @@ missing - it does not silently skip a step.
 ### Keeping secrets out of logs
 
 - The root password is read in [`scripts/deploy.ts`](scripts/deploy.ts) and passed to
-  `runPlaybook` as `secretVars`, which hands them to `ansible-playbook` in its environment,
-  not in a file. They are not on the `ansible-playbook` command line, so `ps` and shell
-  history never show them.
+  `runPlaybook` as `secretVars`, which hands them to `ansible-playbook` in its environment
+  rather than in a file. They are not on the `ansible-playbook` command line, so `ps` and
+  shell history never show them. The `pvesm` tasks that pass the ISO and PBS passwords run
+  with pipelining, so Ansible does not write those to its temporary files either.
 - Every task that carries a password (`pvesm add` and `set` with the ISO and PBS passwords,
   the NUT config) has `no_log: true`. A test fails if one is added without it.
 - `withOperatorIdentity` hands each play the SSH variables (`ansible_ssh_common_args` and the Ansible

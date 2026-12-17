@@ -3,7 +3,9 @@
 # The server, datastore user and TLS fingerprint come from 1Password (the pbs
 # item, owned by resources/pbs). The password never reaches a log: every task
 # that carries it has no_log, and a failure of pvesm shows its error with the
-# credentials hidden.
+# credentials hidden. The pvesm tasks that pass it run with pipelining: without it
+# Ansible writes a task's values to temporary files on both machines, and an
+# interrupted run leaves them there.
 #
 # resources/pbs creates the backup user as "<pbs/backup-username>@pbs", and the
 # secret holds the bare name. Proxmox needs the realm, so it is added here, unless
@@ -61,6 +63,8 @@
   register: pbs_add
   failed_when: false
   changed_when: pbs_add.rc == 0
+  vars:
+    ansible_pipelining: true
   no_log: true
 
 - name: Hide the credentials in the pvesm add error
@@ -99,6 +103,8 @@
   register: pbs_set
   failed_when: false
   changed_when: false
+  vars:
+    ansible_pipelining: true
   no_log: true
 
 - name: Hide the credentials in the pvesm set error

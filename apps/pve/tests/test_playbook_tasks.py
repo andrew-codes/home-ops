@@ -56,6 +56,17 @@ sys.exit(answer.get("rc", 0))
 
 SECRET = "s3cret pass'word"
 
+# Stand-in interpreter. Without pipelining, Ansible writes a module and its arguments to
+# a temporary file, copies it to the host and runs `python <file>` there; this keeps a
+# copy of each such file. A pipelined module comes on standard input and leaves none.
+INTERPRETER = f"""#!{sys.executable}
+import os, shutil, sys
+if len(sys.argv) > 1 and os.path.isfile(sys.argv[1]):
+    staged = os.environ["STAGED_MODULES"]
+    shutil.copy(sys.argv[1], os.path.join(staged, f"{{len(os.listdir(staged)):03d}}-{{os.path.basename(sys.argv[1])}}"))
+os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+"""
+
 
 @unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
 class PlaybookTaskTests(unittest.TestCase):
@@ -324,6 +335,52 @@ class PlaybookTaskTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("update failed for ***", output)
         self.assertNotIn(SECRET, output)
+
+    # The password on its way to pvesm
+
+    def test_no_password_is_staged_in_a_file_on_its_way_to_pvesm(self):
+        # Plain letters, so it reads the same in every encoding Ansible writes it in.
+        password = "StandInPvesmPassword"
+        interpreter = self.root / "python"
+        interpreter.write_text(INTERPRETER)
+        interpreter.chmod(0o755)
+        storages = {
+            "storage-nas-iso.yml": (
+                {**self.iso_vars, "nas_iso_password": password},
+                "Name Type Status\nnas-iso cifs active\n",
+                {"server": "truenas.example", "share": "isos", "content": "iso,vztmpl"},
+            ),
+            "storage-pbs.yml": (
+                {**self.pbs_vars, "pbs_password": password},
+                "Name Type Status\npbs-nas pbs active\n",
+                {"server": "pbs.example", "datastore": "main"},
+            ),
+        }
+        for task_file, (variables, listed, config) in storages.items():
+            for registered in (False, True):
+                with self.subTest(task_file=task_file, registered=registered):
+                    staged = self.root / f"staged-{task_file}-{registered}"
+                    staged.mkdir()
+                    self.env["STAGED_MODULES"] = str(staged)
+                    self.answers = {}
+                    if registered:
+                        self.answer("pvesm status", listed)
+                        self.answer("pvesh get", json.dumps(config))
+                    else:
+                        self.answer("pvesm status", rc=255)
+                    result = self.run_tasks(
+                        task_file, {**variables, "ansible_python_interpreter": str(interpreter)}
+                    )
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    (write,) = self.writes()
+                    self.assertEqual(write[write.index("--password") + 1], password)
+                    modules = sorted(staged.iterdir())
+                    # The status check still runs from a file, so the copies are kept.
+                    self.assertNotEqual(modules, [])
+                    self.assertEqual(
+                        [module.name for module in modules if password in module.read_text(errors="replace")],
+                        [],
+                    )
 
     # interfaces-syntax-check.yml (used by network.yml)
 

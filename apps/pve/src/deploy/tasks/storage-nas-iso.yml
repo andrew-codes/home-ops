@@ -3,6 +3,9 @@
 # TrueNAS shares over SMB. The server comes from truenas/ip, the share name and the
 # account from the pve-next-iso 1Password item (the share is not defined in this
 # repo). The password never reaches a log: every task that carries it has no_log.
+# The pvesm tasks that pass it run with pipelining: without it Ansible writes a
+# task's values to temporary files on both machines, and an interrupted run leaves
+# them there.
 - name: Check whether the ISO storage is already registered
   ansible.builtin.command:
     argv: [pvesm, status, --storage, "{{ nas_iso_storage_id }}"]
@@ -54,6 +57,8 @@
   register: nas_iso_add
   failed_when: false
   changed_when: nas_iso_add.rc == 0
+  vars:
+    ansible_pipelining: true
   no_log: true
 
 # The scrubbed text is built in a no_log task, because that task reads the password.
@@ -103,6 +108,8 @@
     - nas_iso_set.rc == 0
     - (nas_iso_config.stdout | from_json).content | default('') | split(',') | sort
       != nas_iso_content | split(',') | sort
+  vars:
+    ansible_pipelining: true
   no_log: true
 
 - name: Hide the credentials in the pvesm set error

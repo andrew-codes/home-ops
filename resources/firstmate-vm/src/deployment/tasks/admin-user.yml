@@ -1,11 +1,13 @@
 ---
 # cloud-init created the admin user with its public key and passwordless sudo;
 # these tasks make that true on a VM that was created some other way, and set the
-# password. The password arrives in the variable admin_password from a private
-# file (scripts/deploy.ts), never on a command line. It is hashed on the guest
-# with `openssl passwd -6` from stdin and only the hash is stored. The salt is
+# password. The password arrives in the variable admin_password from scripts/deploy.ts,
+# through ansible-playbook's environment, never on a command line. It is hashed on the
+# guest with `openssl passwd -6` from stdin and only the hash is stored. The salt is
 # fixed per VM, so the hash is the same on every run (idempotent) and a changed
-# password in 1Password changes the hash.
+# password in 1Password changes the hash. The two tasks that carry the password or its
+# hash run with pipelining: without it Ansible writes a task's values to temporary
+# files on both machines, and an interrupted run leaves them there.
 - name: Require the admin password and a one-line value
   ansible.builtin.assert:
     that:
@@ -60,6 +62,8 @@
   register: admin_password_hash
   changed_when: false
   check_mode: false
+  vars:
+    ansible_pipelining: true
   no_log: true
 
 # cloud-init locks the password again whenever it repeats its first-boot steps (README,
@@ -71,4 +75,6 @@
     password: "{{ admin_password_hash.stdout }}"
     password_lock: false
     update_password: always
+  vars:
+    ansible_pipelining: true
   no_log: true

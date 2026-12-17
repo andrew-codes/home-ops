@@ -125,9 +125,11 @@ The admin has passwordless `sudo`, so the password is for the desktop login (and
 - The snippet on `pve-next` is world-readable, so it holds the user, the public keys and passwordless
   sudo with a **locked** password, and nothing else. Only `provision` reads the other values.
 - `deploy` hands the password to Ansible through `runPlaybook`'s `secretVars`, which ansible-playbook gets in
-  its environment, not in a file. On the guest a `no_log` task hashes it with
+  its environment rather than from a file. On the guest a `no_log` task hashes it with
   `openssl passwd -6 -salt <fixed> -stdin`, from stdin, and `ansible.builtin.user` stores the hash. The
   salt is fixed per VM, so a second run changes nothing and a new password in 1Password changes the hash.
+  Both tasks run with pipelining, so Ansible does not write the password or the hash to its temporary
+  files either, which a killed deploy would leave behind.
   `deploy` also unlocks the password when cloud-init has [locked it again](#resizing-rebuilding-removing).
 - Scripts read values with `requireConfig`, which names the key and never the value. The tests assert
   that the password cannot reach Terraform, the snippet, Ansible variables or an error message.
