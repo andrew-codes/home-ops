@@ -95,8 +95,8 @@
       ansible.builtin.fail:
         msg: >-
           Guest {{ vm_id }} is already the {{ vm_name }} VM, and the Terraform state in the shared
-          state bucket (key firstmate-vm/terraform.tfstate) does not hold it. Nothing was changed. Check the
-          terraform-state item in 1Password, the bucket and key it names, and the recovery steps in
+          state bucket (key firstmate-vm/terraform.tfstate) does not hold it. Nothing was changed. Check that the bucket named by the
+          terraform-state item in 1Password holds the key above, and see the recovery steps in
           packages/terraform/README.md. Do not set force_create: it stops the VM.
       when: vm_config.rc == 0 and not (vm_in_state | bool)
 
