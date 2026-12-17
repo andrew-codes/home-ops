@@ -657,9 +657,9 @@ and `terraform validate`. These need the real host or guest and have not run:
   an EFI system partition and should boot. The fallback is SeaBIOS, as k8s-main uses.
 - Whether the host really has one NUMA node and 32 threads (`lscpu`, `numactl -H`), and the free space in
   the thin pool. `pve-prepare.yml` checks the pool.
-- Tailscale: joining the real tailnet as `firstmate`, and the tunnel over the tailnet name. `deploy` installed
-  Tailscale from the pinned repository on an Ubuntu 24.04 container and joined it to a local control server
-  (Headscale).
+- Tailscale: joining the real tailnet with the key on standard input, and the tunnel over the tailnet name.
+  `deploy` installed Tailscale from the pinned repository on an Ubuntu 24.04 container and joined it to a
+  local control server (Headscale).
 - The Home Assistant share: the cifs mount on the guest, the account's permissions on the NAS and git over the
   mount. The credentials, fstab, automount and verify logic ran against stand-in commands only.
 - XFCE, xrdp, `xorgxrdp` and the GNOME keyring unlocking through PAM, and Infinitary on software
