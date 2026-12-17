@@ -8,6 +8,8 @@ it. A stand-in `ssh` keeps what Ansible sends to Windows for the step and then r
 connection, which ends the run. No host contact, and no step ever runs.
 """
 
+import base64
+import gzip
 import json
 import pathlib
 import subprocess
@@ -51,6 +53,9 @@ class BackgroundStepTests(unittest.TestCase):
             self.assertTrue(sent.exists(), result.stdout + result.stderr)
             # Ansible's own wrapper, four NUL characters, then the actions Windows is to take.
             _, manifest = sent.read_text().split("\0\0\0\0")
+        # Plain JSON up to Ansible 2.21, gzipped and base64-encoded from 2.22.
+        if not manifest.lstrip().startswith("{"):
+            manifest = gzip.decompress(base64.b64decode(manifest))
         (start,) = [a for a in json.loads(manifest)["actions"] if a["name"] == "async_wrapper.ps1"]
         return start["params"]["StartupTimeout"]
 
