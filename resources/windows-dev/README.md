@@ -17,12 +17,12 @@ The `nx` commands on this page read 1Password. If the terminal loads an
 It follows `resources/k8s`: Ansible prepares the host, Terraform (Telmate `proxmox`
 provider, same pinned version, local state) defines the VM, Ansible sets up the guest.
 
-| Step | Tool      | File                                                     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| ---- | --------- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml)       | Checks KVM on the host offers nested virtualization, checks the card is bound to `vfio-pci` in an IOMMU group of its own, creates the two PCI resource mappings, finds the two ISOs on `nas-iso`, builds the autounattend ISO, writes the volume ids for Terraform.                                                                                                                                                                                   |
-| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)             | Defines the VM: q35, OVMF with an EFI disk and TPM 2.0 state, VirtIO SCSI disk (discard, SSD emulation, I/O thread), virtio NIC, the three ISOs, the two GPU functions. The VM starts and Windows installs unattended.                                                                                                                                                                                                                                |
-| 2b   | Ansible   | [`press-boot-key.yml`](src/provision/press-boot-key.yml) | Right after the VM starts, presses a key on its console (`qm sendkey`) to answer the Windows ISO's "Press any key to boot from CD or DVD" prompt, so the install starts with nobody there.                                                                                                                                                                                                                                                            |
-| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, the NVIDIA driver and app, Remote Desktop on and UAC off, WSL, a check that Windows sees the card and WSL answers, [Tailscale](#tailscale) joined as `windows-dev`, Git for Windows, and the [devtools](#devtools) workbench installed and configured, [Hyper-V](#hyper-v-and-nested-virtualization) enabled and checked, and [Infinitary](#infinitary) installed with its daily updater and autologon. |
+| Step | Tool      | File                                                     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ---- | --------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml)       | Checks KVM on the host offers nested virtualization, checks the card is bound to `vfio-pci` in an IOMMU group of its own, creates the two PCI resource mappings, finds the two ISOs on `nas-iso`, builds the autounattend ISO, writes the volume ids for Terraform.                                                                                                                                                                                                                                                         |
+| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)             | Defines the VM: q35, OVMF with an EFI disk and TPM 2.0 state, VirtIO SCSI disk (discard, SSD emulation, I/O thread), virtio NIC, the three ISOs, the two GPU functions. The VM starts and Windows installs unattended.                                                                                                                                                                                                                                                                                                      |
+| 2b   | Ansible   | [`press-boot-key.yml`](src/provision/press-boot-key.yml) | Right after the VM starts, presses a key on its console (`qm sendkey`) to answer the Windows ISO's "Press any key to boot from CD or DVD" prompt, so the install starts with nobody there.                                                                                                                                                                                                                                                                                                                                  |
+| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, the NVIDIA driver and app, Remote Desktop on and UAC off, WSL, the [C++ tools](#c-tools) for Unreal Engine, a check that Windows sees the card, WSL answers and the C++ tools are there, [Tailscale](#tailscale) joined as `windows-dev`, Git for Windows, and the [devtools](#devtools) workbench installed and configured, [Hyper-V](#hyper-v-and-nested-virtualization) enabled and checked, and [Infinitary](#infinitary) installed with its daily updater and autologon. |
 
 The split follows what each tool can do:
 
@@ -202,6 +202,31 @@ the empty secret names it stubs in `~/.env`, `twg login`, and `~/.gitconfig.loca
 and author email). These installers need a desktop and may stop or warn when run this way: the
 Microsoft Store package (Raycast) and Dia's own installer. See devtools'
 [`setup/windows-parity.md`](https://github.com/andrew-codes/devtools/blob/main/setup/windows-parity.md).
+
+## C++ tools
+
+`deploy` installs what Unreal Engine 5.8 and 5.9 compile C++ projects with
+([`cpp-tools.ps1`](src/deployment/files/cpp-tools.ps1)):
+
+| Tool                                  | Component                                                 | Why this version                                                                                          |
+| ------------------------------------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Visual Studio 2022 Build Tools, 17.14 | the installer from `aka.ms/vs/17/release`                 | Unreal Engine 5.9 needs at least 17.14, the last minor version of Visual Studio 2022. No IDE.             |
+| MSVC 14.44, 14.44.35211 or later      | `Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64` | Unreal Engine 5.9 refuses earlier 14.44 builds and MSVC 14.51. This component never moves to a later one. |
+| Windows 11 SDK 10.0.26100             | `Microsoft.VisualStudio.Component.Windows11SDK.26100`     | Unreal Engine 5.9's main SDK version. 5.8 accepts it too.                                                 |
+| .NET Framework 4.8 SDK                | `Microsoft.Net.Component.4.8.SDK`                         | Unreal's build tool looks for it and for its `mscoree.h`.                                                 |
+
+- **License.** The installer runs with `--quiet`, which accepts
+  [Microsoft's license terms](https://visualstudio.microsoft.com/license-terms/vs2022-ga-diagnosticbuildtools/) for the Build Tools.
+- **Install.** The installer runs only when a tool is missing or has the wrong version, and only when its
+  Authenticode signature is valid and Microsoft's. When every tool is there, `deploy` downloads and changes nothing.
+  A first install took about 10 minutes on a test VM.
+- **Update.** If Build Tools are there but a tool is missing or too old, or their install did not finish, the
+  installer updates them first and then adds what is still missing. Otherwise `deploy` never updates them.
+- **Restart.** The installer never restarts Windows. If it asks for a restart, the play's single reboot covers it.
+- **Check.** After that reboot, `deploy` reads the tools again and fails with the name of each one that is missing,
+  or when Visual Studio still waits for a restart. In both cases, run `deploy` again.
+- **Compiler version.** Read it from `cl.exe`, as Unreal does. The folder it is in keeps the name
+  `14.44.35207`, a version Unreal refuses, when the compiler inside is a later one.
 
 ## Hyper-V and nested virtualization
 
@@ -436,9 +461,10 @@ Over SSH, idempotently, with at most one reboot:
   interactive session: it answers "The Windows Subsystem for Linux is not installed" and exits 1). It is
   skipped when `wsl --status` already works, and installs no distribution (devtools or you add one). The
   reboot below covers the restart the features and the package need. See [WSL and Docker Desktop](#wsl-and-docker-desktop).
-- **Reboot.** `win_reboot` runs once, only when UAC, the Hyper-V features or the WSL install changed something, or Windows reports a pending reboot.
+- **C++ tools.** What Unreal Engine compiles C++ projects with, see [C++ tools](#c-tools).
+- **Reboot.** `win_reboot` runs once, only when UAC, the Hyper-V features or the WSL install changed something, the C++ tools wait for a restart, or Windows reports a pending reboot.
 - **Check.** Fails unless the adapter's PnP status is `OK`, `nvidia-smi` reports an RTX 5080,
-  TCP 3389 listens, UAC is off and `wsl --status` succeeds. A Code 43 or a missing `nvidia-smi` here points at the
+  TCP 3389 listens, UAC is off, `wsl --status` succeeds and every C++ tool is there. A Code 43 or a missing `nvidia-smi` here points at the
   passthrough (the guest driver refusing a card it can see, for instance because it detects the
   hypervisor), not at the playbook: see "If it goes wrong".
 - Git for Windows and devtools, as above.
@@ -586,6 +612,11 @@ or device was found`.** The key press missed the prompt (or the VM was created b
   the SSH session. `deploy` now repairs the sources, retries and falls back to the official
   installer. If it still fails, the task output shows winget's own messages; run
   `winget source update` in the guest (from an RDP session) and run `deploy` again.
+- **`deploy` fails at "Install the C++ tools for Unreal Engine".** Ansible's first line only says
+  `Unknown error`. The step's message is in the `error` output below it. It has the installer's exit code,
+  what it means, the tools that are still missing and the installer's own errors. Its full logs are the
+  `dd_*.log` files in the folder the message names. Fix the cause and run `deploy` again: it
+  continues with what is missing. If the Visual Studio Installer is open in the guest, close it first.
 - **<a id="wsl-and-docker-desktop"></a>WSL and Docker Desktop.** Docker Desktop with the WSL2 engine
   cannot start without WSL, and shows "WSL not installed. Install it by running wsl --install in an
   administrative PowerShell, then select Restart". The play installs WSL before the devtools step, with
@@ -627,6 +658,7 @@ at the first apply:**
 - The Tailscale step: its tasks and script run against stand-ins for `win_powershell`, the download, the
   signature check, `msiexec`, the firewall cmdlets and `tailscale.exe`, never against Windows or a real tailnet. The signer name
   was read from the published MSI.
+- The C++ tools step has not run on windows-dev, and no project was compiled there with Unreal Engine.
 - The answer file and `firstlogon.ps1` against a real Windows 11 setup (the PowerShell was
   not parsed: there is no `pwsh` here), including the drive letter of the virtio ISO.
 - That the `local-lvm` storage exists on `pve-next` and `nas-iso` lists both ISOs with names

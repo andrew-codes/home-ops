@@ -333,6 +333,26 @@
       async: 3600
       poll: 30
 
+    # Unreal Engine compiles C++ projects with these (files/cpp-tools.ps1 names them). The
+    # installer runs only when one is missing, and never restarts Windows itself.
+    - name: Install the C++ tools for Unreal Engine
+      ansible.windows.win_powershell:
+        script: |
+          $Ansible.Changed = $false
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          {{ lookup('ansible.builtin.file', 'files/cpp-tools.ps1') }}
+          $done = Install-CppTools
+          $Ansible.Changed = $done.Changed
+          $Ansible.Result = @{ restart = $done.Restart; message = $done.Message }
+      register: cpp_tools
+      async: 7200
+      poll: 30
+      vars:
+        # Seconds. Ansible's default of 5 is too short for the task to start on a busy guest.
+        ansible_win_async_startup_timeout: 60
+
     - name: Check whether Windows needs a reboot
       ansible.windows.win_powershell:
         script: |
@@ -342,11 +362,11 @@
           $Ansible.Result = $pending
       register: reboot_pending
 
-    # One reboot at most: for the UAC change, the Hyper-V features, the WSL install, a driver that asks for it, or any of them.
+    # One reboot at most: for the UAC change, the Hyper-V features, the WSL install, the C++ tools, a driver that asks for it, or any of them.
     - name: Reboot once when UAC or Hyper-V changed or Windows asks for it
       ansible.windows.win_reboot:
         reboot_timeout: 900
-      when: uac_setting.changed or hyperv_feature.changed or wsl_install.changed or reboot_pending.result | bool
+      when: uac_setting.changed or hyperv_feature.changed or wsl_install.changed or cpp_tools.result.restart or reboot_pending.result | bool
 
     # Reports what Windows sees, and fails unless the driver is loaded and the card is
     # healthy. A Code 43 here, or a missing nvidia-smi, usually means the passthrough hides
@@ -392,9 +412,19 @@
           $Ansible.Result.Add('WSL answers wsl --status')
       register: gpu_check
 
+    # After the reboot, which an install may need to finish.
+    - name: Check the C++ tools for Unreal Engine
+      ansible.windows.win_powershell:
+        script: |
+          $Ansible.Changed = $false
+          $ErrorActionPreference = 'Stop'
+          {{ lookup('ansible.builtin.file', 'files/cpp-tools.ps1') }}
+          $Ansible.Result = Confirm-CppTools
+      register: cpp_tools_check
+
     - name: Report what Windows sees
       ansible.builtin.debug:
-        msg: "{{ gpu_check.result }}"
+        msg: "{{ gpu_check.result + [cpp_tools_check.result] }}"
 
     # Git for Windows is what the devtools setup runs in (its bash), so it comes first.
     # winget is the mechanism devtools itself uses for Git.Git (setup/windows.sh step 1);
