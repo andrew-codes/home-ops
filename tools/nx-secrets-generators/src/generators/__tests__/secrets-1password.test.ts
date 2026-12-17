@@ -1,169 +1,244 @@
 import { execFile } from "node:child_process"
 import { env } from "node:process"
+import {
+  onePasswordConfiguration,
+  sealedOnePasswordConfiguration,
+} from "@ha/configuration-1password"
 import { Tree } from "@nx/devkit"
 import { createTreeWithEmptyWorkspace } from "@nx/devkit/testing"
+import { secrets1passwordGenerator } from "../secrets-1password"
 
 jest.mock("node:child_process", () => ({
   execFile: jest.fn(),
 }))
 
-jest.mock("@ha/configuration-1password", () => ({
-  onePasswordConfiguration: {
-    getNames: () => ["k8s/ip", "nas/openclaw/username", "tsauthkey"],
-    get: jest.fn(),
-    set: jest.fn(),
-  },
-  toOnePasswordReference: (secretName: string, vault: string) => {
-    const parts = secretName.split("/")
-    if (parts.length === 1) return `op://${vault}/${secretName}/credential`
-    const field = parts[parts.length - 1]
-    const item = parts.slice(0, -1).join("-")
-    return `op://${vault}/${item}/${field}`
-  },
-}))
-
 const mockedExecFile = execFile as unknown as jest.Mock
+
+type Field = { section?: string; label: string; value: string }
+type Vault = Record<string, Array<Field>>
+
+// Answers like op 2.34.0: a blank field reads as missing, `op item get` lists
+// it without a value, and a dot in an assignment splits off a section.
+// Returns the calls that change the vault.
+const useVault = (vault: Vault, unreachableItem?: string) => {
+  const writes: Array<Array<string>> = []
+  const answer = (args: Array<string>): string => {
+    const [command, action, target] = args
+    if (command === "read") {
+      const [, , vaultName, item, label] = args[args.length - 1].split("/")
+      if (vaultName !== env["OP_VAULT"]) {
+        throw new Error(`"${vaultName}" isn't a vault in this account.`)
+      }
+      const value = vault[item]?.find(
+        (f) => !f.section && f.label === label,
+      )?.value
+      if (item === unreachableItem || !value) {
+        throw new Error(`could not read secret 'op://${vaultName}/${item}'`)
+      }
+      return value
+    }
+    const vaultName = args[args.indexOf("--vault") + 1]
+    if (action === "get") {
+      if (target === unreachableItem) {
+        throw new Error("connection reset by peer")
+      }
+      if (!vault[target]) {
+        throw new Error(
+          `[ERROR] "${target}" isn't an item in the "${vaultName}" vault. Specify the item with its UUID, name, or domain.`,
+        )
+      }
+      return JSON.stringify({
+        title: target,
+        fields: vault[target].map(({ label, value }) =>
+          value ? { label, value } : { label },
+        ),
+      })
+    }
+    writes.push(args)
+    const item =
+      action === "create" ? args[args.indexOf("--title") + 1] : target
+    const [, section, label, value] =
+      /^(?:([^.]+)\.)?(.+)\[text\]=(.*)$/.exec(args[args.length - 1]) ?? []
+    vault[item] = (vault[item] ?? [])
+      .filter((f) => f.section !== section || f.label !== label)
+      .concat({ section, label, value })
+    return ""
+  }
+  mockedExecFile.mockImplementation((_file, args, callback) => {
+    try {
+      callback(null, { stdout: answer(args), stderr: "" })
+    } catch (error) {
+      callback(error)
+    }
+  })
+  return writes
+}
+
+const fillBlankFields = (vault: Vault) => {
+  for (const field of Object.values(vault).flat()) {
+    field.value ||= "filled in"
+  }
+}
 
 describe("secrets-1password generator", () => {
   let tree: Tree
 
   beforeEach(() => {
     tree = createTreeWithEmptyWorkspace()
-    env["OP_VAULT"] = "test-vault"
+    env["OP_VAULT"] = "home-ops"
     mockedExecFile.mockReset()
+    jest.spyOn(console, "log").mockImplementation()
   })
 
   afterEach(() => {
     delete env["OP_VAULT"]
+    jest.restoreAllMocks()
   })
 
   test("Throws when OP_VAULT is not set.", async () => {
     delete env["OP_VAULT"]
-    const { secrets1passwordGenerator } = await import("../secrets-1password")
     await expect(secrets1passwordGenerator(tree, {})).rejects.toThrow(
       "OP_VAULT environment variable is not set.",
     )
   })
 
   test("Skips secrets that already have a value in 1Password.", async () => {
-    mockedExecFile.mockImplementation((_file, args, callback) => {
-      if (args[0] === "read") {
-        callback(null, { stdout: "existing-value", stderr: "" })
-      }
+    const writes = useVault({
+      tsauthkey: [{ label: "credential", value: "a" }],
     })
-    const { secrets1passwordGenerator } = await import("../secrets-1password")
 
     await secrets1passwordGenerator(tree, {})
 
-    const createCalls = mockedExecFile.mock.calls.filter(
-      ([, args]) => args[0] === "create",
-    )
-    expect(createCalls).toHaveLength(0)
+    expect(writes.filter((args) => args.includes("tsauthkey"))).toEqual([])
   })
 
   test("Creates a new item and field when neither exists in 1Password.", async () => {
-    mockedExecFile.mockImplementation((_file, args, callback) => {
-      if (args[0] === "read") {
-        callback(new Error("item not found"), null)
-      } else if (args[0] === "item" && args[1] === "get") {
-        callback(new Error("item not found"), null)
-      } else if (args[0] === "item" && args[1] === "create") {
-        callback(null, { stdout: "", stderr: "" })
-      }
-    })
-    const { secrets1passwordGenerator } = await import("../secrets-1password")
+    const vault: Vault = {}
+    useVault(vault)
 
     await secrets1passwordGenerator(tree, {})
 
-    const createCalls = mockedExecFile.mock.calls.filter(
-      ([, args]) => args[0] === "item" && args[1] === "create",
-    )
-    expect(createCalls).toHaveLength(3)
+    expect(vault["dev-ssh-key"]).toContainEqual({ label: "public", value: "" })
   })
 
   test("Adds a field to an existing item when the item exists but field does not.", async () => {
-    mockedExecFile.mockImplementation((_file, args, callback) => {
-      if (args[0] === "read") {
-        callback(new Error("field not found"), null)
-      } else if (args[0] === "item" && args[1] === "get") {
-        callback(null, { stdout: "", stderr: "" })
-      } else if (args[0] === "item" && args[1] === "edit") {
-        callback(null, { stdout: "", stderr: "" })
-      }
-    })
-    const { secrets1passwordGenerator } = await import("../secrets-1password")
+    const writes = useVault({ k8s: [{ label: "ip", value: "192.0.2.10" }] })
 
     await secrets1passwordGenerator(tree, {})
 
-    const editCalls = mockedExecFile.mock.calls.filter(
-      ([, args]) => args[0] === "item" && args[1] === "edit",
-    )
-    expect(editCalls).toHaveLength(3)
-    const createCalls = mockedExecFile.mock.calls.filter(
-      ([, args]) => args[0] === "item" && args[1] === "create",
-    )
-    expect(createCalls).toHaveLength(0)
+    expect(writes.filter((args) => args.includes("k8s"))).toEqual([
+      ["item", "edit", "k8s", "--vault", "home-ops", "pod-network-cidr[text]="],
+    ])
   })
 
   test("Creates item with correct title, vault, and field arguments.", async () => {
-    mockedExecFile.mockImplementation((_file, args, callback) => {
-      if (args[0] === "read") {
-        callback(new Error("not found"), null)
-      } else if (args[0] === "item" && args[1] === "get") {
-        callback(new Error("not found"), null)
-      } else {
-        callback(null, { stdout: "", stderr: "" })
-      }
-    })
-    const { secrets1passwordGenerator } = await import("../secrets-1password")
+    const writes = useVault({})
 
     await secrets1passwordGenerator(tree, {})
 
-    expect(mockedExecFile).toHaveBeenCalledWith(
-      "op",
-      [
-        "item",
-        "create",
-        "--category",
-        "API Credential",
-        "--title",
-        "k8s",
-        "--vault",
-        "test-vault",
-        "ip[text]=",
-      ],
-      expect.any(Function),
-    )
+    expect(writes).toContainEqual([
+      "item",
+      "create",
+      "--category",
+      "API Credential",
+      "--title",
+      "k8s",
+      "--vault",
+      "home-ops",
+      "ip[text]=",
+    ])
   })
 
   test("Correctly maps a single-segment secret name to item and credential field.", async () => {
-    mockedExecFile.mockImplementation((_file, args, callback) => {
-      if (args[0] === "read") {
-        callback(new Error("not found"), null)
-      } else if (args[0] === "item" && args[1] === "get") {
-        callback(new Error("not found"), null)
-      } else {
-        callback(null, { stdout: "", stderr: "" })
-      }
-    })
-    const { secrets1passwordGenerator } = await import("../secrets-1password")
+    const writes = useVault({})
 
     await secrets1passwordGenerator(tree, {})
 
-    expect(mockedExecFile).toHaveBeenCalledWith(
-      "op",
+    expect(writes).toContainEqual([
+      "item",
+      "create",
+      "--category",
+      "API Credential",
+      "--title",
+      "tsauthkey",
+      "--vault",
+      "home-ops",
+      "credential[text]=",
+    ])
+  })
+
+  // Guards against two bugs: the seal generator stopped on fields this generator
+  // had not created, and every run wrote each blank field to the vault again.
+  describe("creates every field the seal generator reads, keeps what is there and writes nothing the second time", () => {
+    const readEverySealedField = async () => {
+      for (const name of sealedOnePasswordConfiguration.getNames()) {
+        await sealedOnePasswordConfiguration.get(name)
+      }
+    }
+
+    const expectCompleteAndStable = async (vault: Vault) => {
+      const before = structuredClone(vault)
+      useVault(vault)
+      await secrets1passwordGenerator(tree, {})
+      for (const [item, fields] of Object.entries(before)) {
+        expect(vault[item]).toEqual(expect.arrayContaining(fields))
+      }
+
+      const writes = useVault(vault)
+      await secrets1passwordGenerator(tree, {})
+      fillBlankFields(vault)
+      await secrets1passwordGenerator(tree, {})
+      expect(writes).toEqual([])
+
+      await readEverySealedField()
+    }
+
+    test("From an empty vault.", async () => {
+      await expectCompleteAndStable({})
+    })
+
+    test.each<[string, (vault: Vault, item: string, field: Field) => void]>([
+      ["its item is missing", (vault, item) => delete vault[item]],
       [
-        "item",
-        "create",
-        "--category",
-        "API Credential",
-        "--title",
-        "tsauthkey",
-        "--vault",
-        "test-vault",
-        "credential[text]=",
+        "it is missing from its item",
+        (vault, item, field) => {
+          vault[item] = vault[item].filter(({ label }) => label !== field.label)
+        },
       ],
-      expect.any(Function),
+      [
+        "it is blank",
+        (vault, item, field) => {
+          vault[item] = vault[item].map((f) =>
+            f.label === field.label ? { ...f, value: "" } : f,
+          )
+        },
+      ],
+      ["it has a value", () => undefined],
+    ])("For each field in turn, when %s.", async (_state, change) => {
+      const complete: Vault = {}
+      useVault(complete)
+      await secrets1passwordGenerator(tree, {})
+      fillBlankFields(complete)
+
+      for (const [item, fields] of Object.entries(complete)) {
+        for (const field of fields) {
+          const vault = structuredClone(complete)
+          change(vault, item, field)
+          await expectCompleteAndStable(vault)
+        }
+      }
+    })
+  })
+
+  test("Stops without a write when an item cannot be looked up.", async () => {
+    const vault: Vault = {}
+    useVault(vault)
+    await secrets1passwordGenerator(tree, {})
+    const writes = useVault(vault, "tunnel-credentials")
+
+    await expect(secrets1passwordGenerator(tree, {})).rejects.toThrow(
+      "connection reset by peer",
     )
+    expect(writes).toEqual([])
   })
 })
