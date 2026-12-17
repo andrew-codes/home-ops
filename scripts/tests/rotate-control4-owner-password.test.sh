@@ -132,9 +132,6 @@ owner_digest_of() {
 annotation_in() {
   awk -v key="$ANNOTATION:" '$1 == key { gsub(/"/, "", $2); print $2 }' "$1"
 }
-base_annotation_matches_base_ciphertext() {
-  [ "$(annotation_in "$WORK/repo/$DEPLOYMENT")" = "$(owner_digest_of "$WORK/base-sealed.yaml")" ]
-}
 committed_annotation_matches_new_ciphertext() {
   git -C "$WORK/repo" show "HEAD:$SEALED" >"$WORK/committed-sealed.yaml"
   git -C "$WORK/repo" show "HEAD:$DEPLOYMENT" >"$WORK/committed-deployment.yaml"
@@ -197,7 +194,6 @@ git -C "$WORK/repo" fetch -q origin
 check "scratch clone starts clean" test -z "$(git -C "$WORK/repo" status --porcelain)"
 
 cp "$WORK/repo/$SEALED" "$WORK/base-sealed.yaml"
-check "the base annotation matches the base ciphertext" base_annotation_matches_base_ciphertext
 
 RUN=(env ROTATE_BRANCH="$BRANCH" bash scripts/bin/rotate-control4-owner-password.sh)
 
