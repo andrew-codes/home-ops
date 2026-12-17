@@ -97,6 +97,36 @@ class Store:
         urllib.request.urlopen(f"{self.url}/api/v1/import", "\n".join(lines).encode(), timeout=60)
         urllib.request.urlopen(f"{self.url}/internal/force_flush", timeout=30)
 
+    def end(self, series, at):
+        """The marker the scrape stores for each series (name, labels) when the router
+        cannot be read, then a merge, which is when this store changes what it returns
+        for readings beside the marker."""
+        def varint(n):
+            out = b""
+            while True:
+                out += bytes([n & 0x7F | (0x80 if n >> 7 else 0)])
+                n >>= 7
+                if not n:
+                    return out
+
+        def sub(number, payload):
+            return varint(number << 3 | 2) + varint(len(payload)) + payload
+
+        stale_nan = 0x7FF0000000000002
+        sample = bytes([0x09]) + stale_nan.to_bytes(8, "little") + bytes([0x10]) + varint(at * 1000)
+        body = b""
+        for name, labels in series:
+            pairs = {"__name__": name, **labels}
+            body += sub(1, b"".join(sub(1, sub(1, k.encode()) + sub(2, v.encode())) for k, v in sorted(pairs.items())) + sub(2, sample))
+        # Snappy's literal form: a length, then the bytes after a 4 byte literal length.
+        packed = varint(len(body)) + bytes([63 << 2]) + (len(body) - 1).to_bytes(4, "little") + body
+        urllib.request.urlopen(urllib.request.Request(
+            f"{self.url}/api/v1/write", packed,
+            {"Content-Encoding": "snappy", "Content-Type": "application/x-protobuf"}), timeout=30)
+        urllib.request.urlopen(f"{self.url}/internal/force_flush", timeout=30)
+        urllib.request.urlopen(f"{self.url}/internal/force_merge", timeout=30)
+        time.sleep(2)
+
     def _get(self, path, **parameters):
         url = f"{self.url}{path}?{urllib.parse.urlencode(parameters)}"
         with urllib.request.urlopen(url, timeout=60) as response:
@@ -320,19 +350,24 @@ class OutageOnRefresh(unittest.TestCase):
         ran = start + 5 * SCRAPE
         back = start + 90 * SCRAPE
 
+        # A 6:44 PM test: its milliseconds make the store read it 0.0002 high after an end
+        # marker is merged beside it, as it does once the collector has been down.
+        ran_ms = ran * 1000 + 726
+
         def write(times):
             self.store.write([
                 (SENT, WAN, {t: FIRST["sent"] for t in times}),
                 (RECEIVED, WAN, {t: FIRST["received"] for t in times}),
                 (LINK, WAN, {t: 1_000_000_000 for t in times}),
                 (DOWNLOAD, TEST, {t: 815.5 if t >= ran else 790.0 for t in times}),
-                (TESTED, TEST, {t: (ran if t >= ran else start - 86400) * 1000 for t in times}),
+                (TESTED, TEST, {t: ran_ms if t >= ran else (start - 86400) * 1000 for t in times}),
             ])
 
         def drawn(until):
             return self.store.over(query("Speed tests", "Download test"), start, until, 300)
 
         write(range(start, start + 15 * SCRAPE, SCRAPE))
+        self.store.end([(SENT, WAN), (RECEIVED, WAN), (LINK, WAN), (DOWNLOAD, TEST), (TESTED, TEST)], start + 15 * SCRAPE)
         # The dashboard refreshes while the readings are missing.
         self.assertEqual(list(drawn(back - 5 * SCRAPE).values()), [815.5])
         write(range(back, back + 10 * SCRAPE, SCRAPE))
