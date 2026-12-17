@@ -4,3 +4,4 @@ resources:
   - namespace.yaml
   - helm-source.yaml
   - helm-release.yaml
+  - iscsi-lock-cleaner.yaml

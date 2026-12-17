@@ -1,0 +1,65 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: iscsi-lock-cleaner
+  namespace: truenas-csi
+  labels:
+    app.kubernetes.io/name: iscsi-lock-cleaner
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: iscsi-lock-cleaner
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: iscsi-lock-cleaner
+    spec:
+      automountServiceAccountToken: false
+      priorityClassName: system-node-critical
+      # No pod network needed, so it runs before the CNI is up.
+      hostNetwork: true
+      tolerations:
+        - operator: Exists
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: cleaner
+          image: busybox:1.37.0
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -c
+            - |
+              # Linking lock to lock.write takes open-iscsi's lock and deleting
+              # lock.write frees it. It records no owner, so the age comes from ctime:
+              # linking does not change mtime. The settings are variables only so a
+              # test can run this script with a short age.
+              lock=${LOCK_FILE:-/run/lock/iscsi/lock.write}
+              max_age=${MAX_AGE_SECONDS:-60}
+              while :; do
+                if taken=$(stat -c %Z "$lock" 2>/dev/null) && [ $(( $(date +%s) - taken )) -gt "$max_age" ]; then
+                  rm -f "$lock" && echo "removed $lock, taken $(date -u -d "@$taken" +%FT%TZ) and never released"
+                fi
+                sleep "${SCAN_INTERVAL_SECONDS:-10}"
+              done
+          resources:
+            requests:
+              cpu: 5m
+              memory: 8Mi
+            limits:
+              memory: 32Mi
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: iscsi-lock
+              mountPath: /run/lock/iscsi
+      volumes:
+        - name: iscsi-lock
+          hostPath:
+            path: /run/lock/iscsi
+            type: DirectoryOrCreate

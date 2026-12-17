@@ -626,3 +626,63 @@ describe("verify-iscsi.yml", () => {
     expect(run.output).toContain("truenasIp is not set")
   })
 })
+
+describe("the iscsi-lock-cleaner DaemonSet", () => {
+  // Intent: a lock 60 seconds old or younger is never removed, and an older one is.
+  const manifest = readYaml<{
+    spec: {
+      template: {
+        spec: { containers: { command: string[] }[] }
+      }
+    }
+  }>(
+    path.join(
+      repo,
+      "infrastructure",
+      "base",
+      "truenas-csi",
+      "iscsi-lock-cleaner.yaml",
+    ),
+  )
+  const script = manifest.spec.template.spec.containers[0].command[2]
+
+  // ctime cannot be set back, so the test waits instead and shortens the age.
+  const runFor = (lock: string, ageSeconds: string, ms: number): string => {
+    const run = spawnSync("sh", ["-c", script], {
+      env: {
+        PATH: process.env.PATH,
+        LOCK_FILE: lock,
+        MAX_AGE_SECONDS: ageSeconds,
+        SCAN_INTERVAL_SECONDS: "1",
+      },
+      timeout: ms,
+      encoding: "utf8",
+    })
+    return run.stdout
+  }
+
+  it("leaves a lock younger than the age alone", () => {
+    const lock = path.join(scratch(), "lock.write")
+    fs.writeFileSync(lock, "")
+    const out = runFor(lock, "60", 3500)
+    expect(fs.existsSync(lock)).toBe(true)
+    expect(out).toBe("")
+  })
+
+  it("removes a lock older than the age and says so", () => {
+    const lock = path.join(scratch(), "lock.write")
+    fs.writeFileSync(lock, "")
+    const out = runFor(lock, "1", 4500)
+    expect(fs.existsSync(lock)).toBe(false)
+    expect(out).toMatch(
+      new RegExp(
+        `^removed ${lock}, taken \\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ and never released\\n`,
+      ),
+    )
+  })
+
+  it("does nothing when there is no lock", () => {
+    const lock = path.join(scratch(), "lock.write")
+    expect(runFor(lock, "1", 2500)).toBe("")
+  })
+})
