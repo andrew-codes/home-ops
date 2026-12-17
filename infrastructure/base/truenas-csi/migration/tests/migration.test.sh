@@ -35,7 +35,6 @@ case "$args" in
   *"get pv "*"nfs.path"*) echo /volume1/k8s-data/old ;;
   *"get pv "*"local.path"*) echo "${STUB_LOCAL:-}" ;;
   *"get pv "*reclaim*) echo Retain ;;
-  *"get "*requestedAt*) echo "${STUB_KS_WANT:-100}" ;;
   *"get "*lastHandledReconcileAt*) echo "${STUB_KS_HANDLED:-100}" ;;
   *"get "*message*) echo "${STUB_KS_MSG:-}" ;;
   *"get "*Stalled*) echo "${STUB_STALLED:-}" ;;
@@ -201,7 +200,8 @@ t "postgres swap orphan-deletes the StatefulSet" grep -q 'delete statefulset hom
 t "postgres swap keeps the old PV object" bash -c "! grep -E 'delete (pv|persistentvolume) ' '$WORK/pgswap.out'"
 
 run homebox-data rollback >"$WORK/rollback.out" 2>&1
-t "rollback clears the claimRef instead of deleting a PV" bash -c "grep -q 'remove.*claimRef' '$WORK/rollback.out' && ! grep -E 'delete (pv|persistentvolume) ' '$WORK/rollback.out'"
+t "the dry run of a rollback goes to its end" eq "$?" 0
+t "rollback gives the old PV to the PVC instead of deleting a PV" bash -c "grep -q 'patch pv .*\"path\":\"/spec/claimRef\".*\"name\":\"homebox-data\"' '$WORK/rollback.out' && ! grep -E 'delete (pv|persistentvolume) ' '$WORK/rollback.out'"
 
 # The Home Assistant config: PV first, then the PVC, and a plain-attribute copy.
 mkdir -p "$WORK/state/home-assistant-config"
@@ -240,12 +240,13 @@ cat >"$WORK/wait.sh" <<WAIT
 . "$MIG/volumes.sh"
 DRY_RUN=0
 POLL_SECONDS=0.1
+RECONCILE_TOKEN=100
 . <(sed -n '/^wait_flux_ready() {/,/^}/p;/^wait_ks_ready() /p' "$MIG/migrate-volume.sh")
 wait_ks_ready remodel-gallery
 WAIT
 STUB_KS_READY=False STUB_KS_MSG="Deployment is invalid: may not be specified when strategy type is Recreate" bash "$WORK/wait.sh" >"$WORK/w1.out" 2>&1
 t "a not Ready Kustomization fails fast with the Flux message" bash -c "grep -q 'FAIL: kustomization remodel-gallery is not Ready. Flux says: Deployment is invalid' '$WORK/w1.out'"
-STUB_KS_READY=False STUB_KS_WANT=200 STUB_KS_HANDLED=100 KS_MAX_POLLS=3 bash "$WORK/wait.sh" >"$WORK/w3.out" 2>&1
+STUB_KS_READY=False STUB_KS_HANDLED=99 KS_MAX_POLLS=3 bash "$WORK/wait.sh" >"$WORK/w3.out" 2>&1
 t "a stale Ready=False from before the reconcile request is not a fast failure" bash -c "grep -q 'was not Ready after 3 polls' '$WORK/w3.out' && ! grep -q 'is not Ready. Flux says' '$WORK/w3.out'"
 STUB_KS_READY=True bash "$WORK/wait.sh" >"$WORK/w2.out" 2>&1
 t "a Ready Kustomization passes" grep -q 'PASS: kustomization remodel-gallery is Ready' "$WORK/w2.out"
@@ -256,6 +257,7 @@ cat >"$WORK/waithr.sh" <<WAIT
 . "$MIG/volumes.sh"
 DRY_RUN=0
 POLL_SECONDS=0.1
+RECONCILE_TOKEN=100
 . <(sed -n '/^wait_flux_ready() {/,/^}/p' "$MIG/migrate-volume.sh")
 wait_flux_ready helmrelease grafana
 WAIT

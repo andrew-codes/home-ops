@@ -2,7 +2,7 @@
 # shellcheck disable=SC2034,SC2015,SC2155,SC2029
 # Moves the iSCSI sessions of every volume from the old TrueNAS address to the
 # storage network (VLAN 20), one workload at a time. Captain-run: it scales
-# workloads down and up, and suspends their Flux Kustomizations while it does.
+# workloads down and up, and suspends their Flux Kustomizations and `default` for it.
 # Agent sessions never run it. See ../README.md, "Moving iSCSI to the storage network".
 #
 #   portal-cutover.sh status                  # read-only: where each volume's session points
@@ -314,7 +314,6 @@ ACTIVE_UNIT=""
 UDIR=""
 replicas_file=""
 
-patch_suspend() { kw -n "$NS" patch "$1" "$2" --type merge -p "{\"spec\":{\"suspend\":$3}}" >/dev/null; }
 scale_to() { kw -n "$NS" scale "$1" --replicas="$2" >/dev/null; }
 saved_replicas() { awk -v r="$1" '$1 == r { print $2 }' "$replicas_file" 2>/dev/null; }
 
@@ -340,24 +339,29 @@ save_replicas() {
 restore_unit() {
   [ -n "$ACTIVE_UNIT" ] || return 0
   load_volume "$ACTIVE_UNIT" || return 0
-  local r n ks
+  local r n flux=resumed
+  resume_flux || flux="NOT resumed, see above"
   for r in $V_SCALE $V_STOP_FIRST; do
     n="$(saved_replicas "$r")"
     [ -n "$n" ] && [ "$n" != 0 ] && scale_to "$r" "$n"
   done
   [ -z "$V_PAUSE" ] || kw -n "$NS" patch "$V_PAUSE" --type merge -p '{"spec":{"paused":false}}' >/dev/null
   [ -z "$V_HELMRELEASE" ] || patch_suspend helmrelease "$V_HELMRELEASE" false
-  for ks in $V_KUSTOMIZATION $V_EXTRA_KS; do patch_suspend kustomization "$ks" false; done
-  note "unit $ACTIVE_UNIT put back: replicas restored, Flux resumed"
+  note "unit $ACTIVE_UNIT put back: replicas restored, Flux $flux"
 }
 
-on_exit() {
-  local rc=$?
-  trap - EXIT INT TERM
+on_exit() { # [exit code, for a signal]
+  local rc="${1:-$?}"
+  trap - EXIT
+  # A second Ctrl-C must not stop this half-way: nothing else resumes `default`, or scales the app up.
+  trap '' HUP INT TERM PIPE
+  # A signal that arrives inside wait_until finds its output sent to /dev/null.
+  exec >&3 2>&4
   if [ -n "$ACTIVE_UNIT" ]; then
-    printf 'FAIL: interrupted or failed inside unit %s. Putting it back.\n' "$ACTIVE_UNIT" >&2
+    note "stopped inside unit $ACTIVE_UNIT: putting it back"
     restore_unit
   fi
+  [ $# = 0 ] || echo "FAIL: interrupted. Run the same command again." >&2
   exit "$rc"
 }
 
@@ -397,11 +401,8 @@ recycle_unit() {
   confirm "Stop $V_SCALE for unit $unit (downtime starts, a few minutes)?"
   ACTIVE_UNIT="$unit"
   save_replicas
-  local ks r
-  for ks in $V_KUSTOMIZATION $V_EXTRA_KS; do
-    patch_suspend kustomization "$ks" true
-    pass "Flux Kustomization $ks suspended"
-  done
+  local r
+  suspend_flux
   [ -z "$V_HELMRELEASE" ] || {
     patch_suspend helmrelease "$V_HELMRELEASE" true
     pass "HelmRelease $V_HELMRELEASE suspended"
@@ -417,6 +418,10 @@ recycle_unit() {
   for pvc in $V_PVCS; do
     wait_until 600 "no pod mounts $pvc" no_pods_using "$pvc" || return 1
   done
+  pause_held || {
+    fail "Flux was in the middle of a round and undid the pause"
+    return 1
+  }
   for pv in $pvs; do
     wait_until 300 "the node no longer holds $pv" node_released "$pv" || return 1
     # The attach-detach controller removes the attachment once the node lets go. Give it a
@@ -433,9 +438,6 @@ recycle_unit() {
 
   restore_unit
   ACTIVE_UNIT=""
-  for ks in $V_KUSTOMIZATION $V_EXTRA_KS; do
-    kw -n "$NS" annotate kustomization "$ks" --overwrite "reconcile.fluxcd.io/requestedAt=$(date -u +%s)" >/dev/null
-  done
   if [ -z "$V_PAUSE" ]; then
     for r in $V_SCALE; do
       [ "$(saved_replicas "$r")" = 0 ] && continue
@@ -457,14 +459,18 @@ phase_recycle() {
     die "no passing canary on record. Run restart-controller and canary first: they prove a new attachment takes $STORAGE_PORTAL."
   fi
   [ -n "$unit_arg" ] || die "name a unit or all (units: ${CUTOVER_UNITS[*]})"
-  trap on_exit EXIT INT TERM
+  exec 3>&1 4>&2
+  trap on_exit EXIT
+  trap 'on_exit 1' HUP INT TERM
   local units=()
   if [ "$unit_arg" = all ]; then units=("${CUTOVER_UNITS[@]}"); else units=("$unit_arg"); fi
   local u
   for u in "${units[@]}"; do
     note "unit $u"
     recycle_unit "$u" || {
-      echo "FAIL: unit $u. It was put back. Fix the cause and run the same command again." >&2
+      restore_unit
+      ACTIVE_UNIT=""
+      echo "FAIL: unit $u. Fix the cause and run the same command again." >&2
       exit 1
     }
     pass "unit $u is on $STORAGE_PORTAL"

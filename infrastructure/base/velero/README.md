@@ -133,23 +133,44 @@ The seal generator trims whitespace around `bucket`, `s3-url`, `region`, `key-id
 
 ### Velero volumes
 
-Restore a PVC into its own namespace and name. Delete the broken PVC first, or restore into a scratch namespace and copy the files.
+Restore a PVC into its own namespace and name, and pause its app first. Without the pause, Flux makes an empty PVC in place of the one you delete. Velero skips a PVC that exists, restores nothing and still says `Completed`.
 
-```sh
-velero backup get                                   # pick a backup
-velero restore create --from-backup <backup> \
-  --include-resources persistentvolumeclaims,persistentvolumes \
-  --selector backup.smith-simms.family/offsite=true \
-  --wait
-```
+1. Pause the app, as in step 1 of [If an app has an empty volume, or its zvol is gone](../../../resources/k8s/README.md#if-an-app-has-an-empty-volume-or-its-zvol-is-gone). That step suspends the Kustomization `default` too, because it undoes the suspend of the others.
+2. Delete the broken PVC. Its zvol stays on TrueNAS (reclaim policy `Retain`).
 
-The data mover downloads the files from the bucket into a new volume on the default storage class. Check the progress with `kubectl -n velero get datadownloads`. Scale the workload down before the restore and up again after, so no pod holds the volume.
+   ```sh
+   kubectl delete pvc <pvc> -n default
+   ```
+
+3. Restore it. `<restore>` is a new name of your choice. Velero restores every PVC of the backup that the cluster does not have, and skips the others.
+
+   ```sh
+   velero backup get                                   # pick a backup
+   velero restore create <restore> --from-backup <backup> \
+     --include-resources persistentvolumeclaims,persistentvolumes \
+     --selector backup.smith-simms.family/offsite=true \
+     --wait
+   ```
+
+   The data mover downloads the files from the bucket into a new volume on the default storage class.
+
+4. Check that the restore has a `Completed` line for the PVC. If it has no line, Velero skipped the PVC.
+
+   ```sh
+   kubectl -n velero get datadownloads -l velero.io/restore-name=<restore>
+   ```
+
+5. Start the app again, as in step 3 of the same section, and check its data.
+
+If you want to keep the broken PVC, restore into a scratch namespace instead and copy the files while the app is paused.
 
 To restore on a machine without the cluster's backups, install Velero against the same bucket with the same `repository-password`. It syncs the backup list from the bucket on its own.
 
 ### Home Assistant database
 
 The dumps are in `tank/backups/home-assistant/postgres` on TrueNAS, named `homeassistant-<UTC time>.dump`, in PostgreSQL custom format. The newest 14 are kept. The TrueNAS Backblaze cloud sync uploads the share at 07:00.
+
+These steps do not suspend Flux. Git sets no replica count for Home Assistant, so Flux leaves it at 0 until you start it.
 
 ```sh
 # Scale Home Assistant down, so nothing writes while the restore runs.

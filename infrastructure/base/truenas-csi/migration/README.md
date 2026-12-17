@@ -16,6 +16,7 @@ Scripts the captain runs, one volume at a time, to move every PVC from the Synol
 | [`volumes.sh`](volumes.sh)                                         | The table of units: PVCs, Flux Kustomization, workload, backup scope                                                                                                                                                                        |
 | [`jobs/copy.sh`](jobs/copy.sh), [`jobs/verify.sh`](jobs/verify.sh) | What runs inside the copy and the verify Job                                                                                                                                                                                                |
 | [`tests/migration.test.sh`](tests/migration.test.sh)               | Offline tests with a stub `kubectl`                                                                                                                                                                                                         |
+| [`tests/flux-pause.test.sh`](tests/flux-pause.test.sh)             | Offline: both scripts against a stub `kubectl` that plays Flux. Nothing starts an app that a script has stopped                                                                                                                             |
 
 Every script prints `PASS:` or `FAIL:` per check and a last `PASS:` or `FAIL:` line, exits 1 on a failure, reads the cluster to see what is done already, and can be started again. `--dry-run` prints each change instead of making it. `--yes` skips the confirmation. State (the old PV name, the NFS path, the saved replica counts, the copy logs) is kept in `~/.local/state/home-ops-volume-migration/` (`MIGRATE_STATE_DIR`), outside git.
 
@@ -68,7 +69,7 @@ $M/migrate-volume.sh <unit> backup-check   # Velero-scope units: take a backup, 
 What the phases do:
 
 1. **preflight**: the checks above, plus the PVC manifest of the PR says `truenas-iscsi` and `ReadWriteOnce`, the measured data fits with 25% headroom, and for a Velero-scope unit the backup gate passes.
-2. **quiesce**: first switches a live Deployment that the PR moves to the `Recreate` strategy (`V_RECREATE` in `volumes.sh`) with a one-time patch that clears `rollingUpdate`, because Flux cannot apply `Recreate` over the defaulted `rollingUpdate` block. This patch is the whole fix: unit PRs only set `type: Recreate` in the manifest and do not null `rollingUpdate`. Then it suspends the Flux Kustomization (and the HelmRelease, and pauses the VictoriaMetrics operator resource), scales the workload to 0 and waits until no pod mounts the PVC. The replica counts are saved first. Flux stays suspended so that it does not undo this, and so that it never applies a PVC spec that differs from the bound one.
+2. **quiesce**: first switches a live Deployment that the PR moves to the `Recreate` strategy (`V_RECREATE` in `volumes.sh`) with a one-time patch that clears `rollingUpdate`, because Flux cannot apply `Recreate` over the defaulted `rollingUpdate` block. This patch is the whole fix: unit PRs only set `type: Recreate` in the manifest and do not null `rollingUpdate`. Then it suspends `default` and the app's Flux Kustomization (and the HelmRelease, and pauses the VictoriaMetrics operator resource), scales the workload to 0 and waits until no pod mounts the PVC. The replica counts are saved first. Flux stays suspended so that it does not undo this, and so that it never applies a PVC spec that differs from the bound one. `default` applies every other Kustomization and undoes their suspend, so it stays suspended too. Until `cutover` or `resume` turns it on again, changes in `clusters/production` wait. Finish one unit before you start the next, because `cutover` resumes every app that is still paused.
 3. **protect**: sets the old PV to `Retain`, reads it back, and records its NFS server and path (or host path). The `nfs` class would otherwise delete the Synology directory with the PVC.
 4. **swap**: deletes the old PVC (the PV and its data stay) and creates the new PVC on `truenas-iscsi`. The name stays the same.
 5. **copy**: a Job runs `rsync -aHAX --numeric-ids --exclude=/lost+found /src/ /dst/` as root. The old export is mounted read-only. There is no `--delete`, so a second run only adds.
@@ -108,11 +109,12 @@ $M/migrate-volume.sh <unit> rollback [--copy-back]   # new PVC deleted, old PV r
 $M/migrate-volume.sh <unit> resume
 ```
 
-`--copy-back` first copies what was written to the new volume since cutover back to the old export (add-only). The new zvol stays on TrueNAS (`Retain`). Remove old PVs, Synology directories and zvols much later, by hand.
+`--copy-back` first copies what was written to the new volume since cutover back to the old export (add-only). The new zvol stays on TrueNAS (`Retain`). Rollback also deletes the copy and verify Jobs of the unit, because their finished pods keep the new PVC in use. Remove old PVs, Synology directories and zvols much later, by hand.
 
 ## Tests
 
 ```sh
 infrastructure/base/truenas-csi/migration/tests/migration.test.sh
+infrastructure/base/truenas-csi/migration/tests/flux-pause.test.sh
 shellcheck -x infrastructure/base/truenas-csi/migration/*.sh
 ```

@@ -364,6 +364,15 @@ A volume is empty when its PV was not there before Flux connected. A zvol is gon
    An operator runs the workloads of `victoria-metrics-data` and `victoria-logs-data`, and starts them again. Before you
    scale one, set `spec.paused` to `true` on its VMSingle or VLSingle.
 
+   Wait until the pods of the app are gone, and check that the pause held. A round of `default` that was already running
+   undoes it, for example right after you resumed another app. If a pod stays for more than a minute, a line does not say
+   `true`, or the workload is not at 0, do this step again.
+
+   ```sh
+   kubectl get kustomization default <kustomization> -n default -o custom-columns=NAME:.metadata.name,SUSPENDED:.spec.suspend
+   kubectl get <workload> -n default
+   ```
+
 2. Get the data back:
 
    - **The volume is empty:** make sure that the old zvol is in `volumes.json` and apply that file again. Then make the PVC
