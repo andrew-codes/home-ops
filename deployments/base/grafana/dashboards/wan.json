@@ -890,7 +890,7 @@
       "title": "Data used so far",
       "id": 9,
       "gridPos": {
-        "h": 8,
+        "h": 10,
         "w": 16,
         "x": 0,
         "y": 24
@@ -1118,6 +1118,12 @@
         "mapping": "manual",
         "series": [
           {
+            "frame": {
+              "matcher": {
+                "id": "byIndex",
+                "options": 0
+              }
+            },
             "x": {
               "matcher": {
                 "id": "byName",
@@ -1132,6 +1138,12 @@
             }
           },
           {
+            "frame": {
+              "matcher": {
+                "id": "byIndex",
+                "options": 0
+              }
+            },
             "x": {
               "matcher": {
                 "id": "byName",
@@ -1163,7 +1175,7 @@
       "title": "How to read this",
       "id": 11,
       "gridPos": {
-        "h": 8,
+        "h": 10,
         "w": 8,
         "x": 16,
         "y": 24
@@ -1181,7 +1193,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 32
+        "y": 34
       },
       "collapsed": false,
       "panels": []
@@ -1194,7 +1206,7 @@
         "h": 4,
         "w": 12,
         "x": 0,
-        "y": 33
+        "y": 35
       },
       "datasource": {
         "type": "prometheus",
@@ -1267,7 +1279,7 @@
         "h": 4,
         "w": 12,
         "x": 12,
-        "y": 33
+        "y": 35
       },
       "datasource": {
         "type": "prometheus",
