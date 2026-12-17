@@ -7,6 +7,7 @@ then the repos directory, then the clone, then the setup). Skipped without
 resources/windows-dev.
 """
 
+import itertools
 import json
 import os
 import pathlib
@@ -150,27 +151,36 @@ class DevtoolsTasksTests(unittest.TestCase):
             "ssh andrew@windows-dev 'Get-Content -Wait $env:USERPROFILE\\.windows-dev\\devtools-setup.log'", text
         )
 
-    def run_final_check(self, wsl_exit):
-        """Runs the real final-check script under pwsh with stand-ins for the Windows cmdlets."""
+    def run_final_check(self, wsl_exit=0, cards=("OK",)):
+        """Runs the real final-check script as win_powershell does, in a runspace of its own whose
+        $Ansible.Result starts as an empty object, with stand-ins for the Windows cmdlets and one
+        RTX 5080 for each status in `cards`. Prints the result as the JSON the module returns."""
         (task,) = [t for t in self.tasks() if t.get("name", "").startswith("Check the NVIDIA driver")]
         script = task["ansible.windows.win_powershell"]["script"]
+        devices = ", ".join(
+            "[pscustomobject]@{ InstanceId = 'PCI\\VEN_10DE&DEV_2C02'; FriendlyName = 'NVIDIA GeForce RTX 5080'; Status = '%s' }" % status
+            for status in cards)
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             smi = root / "nvidia-smi.exe"
-            smi.write_text("#!/bin/sh\necho 'NVIDIA GeForce RTX 5080, 570.00'\n")
+            smi.write_text("#!/bin/sh\n" + "echo 'NVIDIA GeForce RTX 5080, 570.00'\n" * len(cards))
             smi.chmod(0o755)
             harness = root / "harness.ps1"
             harness.write_text(
-                "$ErrorActionPreference = 'Stop'\n"
-                "$Ansible = [pscustomobject]@{ Changed = $false; Result = [System.Collections.Generic.List[string]]::new() }\n"
-                "function Get-PnpDevice { [CmdletBinding()] param($Class) [pscustomobject]@{ InstanceId = 'PCI\\VEN_10DE&DEV_2C02'; FriendlyName = 'NVIDIA GeForce RTX 5080'; Status = 'OK' } }\n"
+                "$ps = [PowerShell]::Create()\n"
+                "$ps.Runspace.SessionStateProxy.SetVariable('Ansible', [pscustomobject]@{ Changed = $true; Result = @{} })\n"
+                "$null = $ps.AddScript(@'\n"
+                f"function Get-PnpDevice {{ [CmdletBinding()] param($Class) @({devices}) }}\n"
+                "function Get-PnpDeviceProperty { [CmdletBinding()] param($InstanceId, $KeyName) [pscustomobject]@{ Data = 43 } }\n"
                 f"function Get-Command {{ [CmdletBinding()] param($Name) [pscustomobject]@{{ Source = '{smi}' }} }}\n"
                 "function Get-NetTCPConnection { [CmdletBinding()] param($LocalPort, $State) [pscustomobject]@{ LocalPort = 3389 } }\n"
                 "function Get-ItemProperty { [CmdletBinding()] param($Path) [pscustomobject]@{ EnableLUA = 0 } }\n"
                 f"function wsl.exe {{ 'WSL stand-in output'; $global:LASTEXITCODE = {wsl_exit} }}\n"
-                f"$sb = [scriptblock]::Create(@'\n{script}\n'@)\n"
-                "try { & $sb } catch { Write-Output \"THROWN=$($_.Exception.Message)\"; exit 1 }\n"
-                "$Ansible.Result | ForEach-Object { Write-Output \"RESULT: $_\" }\n"
+                "'@).Invoke()\n"
+                "$ps.Commands.Clear()\n"
+                f"$null = $ps.AddScript(@'\n{script}\n'@)\n"
+                "try { $null = $ps.Invoke() } catch { Write-Output \"THROWN=$($_.Exception.InnerException.Message)\"; exit 1 }\n"
+                "ConvertTo-Json -InputObject $ps.Runspace.SessionStateProxy.GetVariable('Ansible').Result\n"
             )
             return subprocess.run(
                 [PWSH, "-NoProfile", "-NonInteractive", "-File", str(harness)],
@@ -179,13 +189,39 @@ class DevtoolsTasksTests(unittest.TestCase):
 
     @unittest.skipUnless(PWSH, "pwsh is not installed")
     def test_the_final_check_passes_when_wsl_answers(self):
-        result = self.run_final_check(0)
+        result = self.run_final_check()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("RESULT: WSL answers wsl --status", result.stdout)
+        self.assertIn('"WSL answers wsl --status"', result.stdout)
+
+    # A deploy stopped at the report because the check handed it an empty object, not a list.
+    # The rule: whatever cards Windows lists, the check stops with its reason or the report
+    # prints a line for each card. Every list of up to three cards, each working or stopped.
+    @unittest.skipUnless(PWSH, "pwsh is not installed")
+    def test_the_report_prints_a_line_for_each_card_or_the_check_says_what_is_wrong(self):
+        (report,) = [t for t in self.tasks() if t.get("name") == "Report what Windows sees"]
+        cpp_tools = "Visual Studio 2022 Build Tools 17.14.38010.16 with MSVC 14.44.35230.0"
+        for cards in (c for n in range(4) for c in itertools.product(("OK", "Error"), repeat=n)):
+            with self.subTest(cards=cards):
+                check = self.run_final_check(cards=cards)
+                if not cards:
+                    self.assertIn("THROWN=Windows lists no NVIDIA display adapter", check.stdout)
+                elif "Error" in cards:
+                    self.assertIn("THROWN=The NVIDIA adapter 'NVIDIA GeForce RTX 5080' is Error (problem code 43)", check.stdout)
+                else:
+                    self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+                    lines = self.render(report["ansible.builtin.debug"]["msg"], {
+                        "gpu_check": {"result": json.loads(check.stdout)}, "cpp_tools_check": {"result": cpp_tools}})
+                    self.assertEqual(lines, ["NVIDIA GeForce RTX 5080 (OK)"] * len(cards) + [
+                        "nvidia-smi: " + " ".join(["NVIDIA GeForce RTX 5080, 570.00"] * len(cards)),
+                        "RDP listens on 3389",
+                        "UAC is off (EnableLUA=0)",
+                        "WSL answers wsl --status",
+                        cpp_tools,
+                    ])
 
     @unittest.skipUnless(PWSH, "pwsh is not installed")
     def test_the_final_check_fails_loudly_without_wsl_and_points_at_the_readme(self):
-        result = self.run_final_check(1)
+        result = self.run_final_check(wsl_exit=1)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("THROWN=WSL is not working (wsl --status exit code 1)", result.stdout)
         self.assertIn("WSL stand-in output", result.stdout)

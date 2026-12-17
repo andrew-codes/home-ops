@@ -376,6 +376,8 @@
       ansible.windows.win_powershell:
         script: |
           $Ansible.Changed = $false
+          # win_powershell starts the result as a hashtable, which takes no .Add of a line.
+          $Ansible.Result = [System.Collections.Generic.List[string]]::new()
           $cards = @(Get-PnpDevice -Class Display -ErrorAction SilentlyContinue |
             Where-Object { $_.InstanceId -like 'PCI\VEN_10DE*' })
           if ($cards.Count -eq 0) {
