@@ -41,7 +41,7 @@ The UDM serves a self-signed certificate. Without a pin the connection is accept
 
 **Phase 1, the network (needs no cable).** `storage-apply` creates the network and the profile. It does not touch any port.
 
-**Phase 2, the ports (needs the cables in).** This is paused until the captain has plugged the NAS NIC 2 and the pve-next storage port into the two ports chosen for them. The apply refuses to run this phase until all of these hold:
+**Phase 2, the ports (needs the cables in).** The ports are assigned and in use. For any later run of this phase, it needs the captain to have plugged the NAS NIC 2 and the pve-next storage port into the two ports chosen for them. The apply refuses to run this phase until all of these hold:
 
 1. `src/storage/ports.json` lists both ends (see below). With an empty list the phase is skipped.
 2. `STORAGE_LINKS_CABLED=confirmed` is set, by hand, after the cables are in. Any other value keeps the phase held.
@@ -186,6 +186,6 @@ Only the UniFi commands and the physical cabling are the captain's. The crew can
 
 ## Where this fits
 
-The storage network plan has four parts: this project (VLAN and ports), `apps/truenas` (NIC 2 address, portal and target limits), `apps/pve` and `resources/k8s` (the `vmbr1` bridge, the second vNIC and the guest network), and `infrastructure/base/truenas-csi` (the portal switch and the workload cutover). Everything that needs a cable in a port is paused until `STORAGE_LINKS_CABLED=confirmed`, in every project.
+The storage network plan has four parts: this project (VLAN and ports), `apps/truenas` (NIC 2 address, portal and target limits), `apps/pve` and `resources/k8s` (the `vmbr1` bridge, the second vNIC and the guest network), and `infrastructure/base/truenas-csi` (the portal switch and the workload cutover). Every step that needs a cable in a port is gated on `STORAGE_LINKS_CABLED=confirmed` in every project; the storage network's cables are in and in use.
 
 Tests: `nx run unifi:test` and `nx run unifi-client:test`. They need no controller.

@@ -666,7 +666,7 @@ A stopped guest has no alert: the Pi-hole and tailscale containers have their ow
 
 ### 12. Storage bridge ([`tasks/storage-bridge.yml`](src/deploy/tasks/storage-bridge.yml))
 
-Carries the storage network between the NAS and k8s-main (VLAN 20, `192.168.20.0/29`, no gateway, no DHCP). iSCSI shares one flat network with everything else today, so a UniFi firewall rule cannot filter it; a separate segment can. The spare physical port of pve-next goes into its own bridge, `vmbr1`, with no address and no VLAN tag. UniFi puts the switch port into VLAN 20 ([apps/unifi](../unifi/README.md)), so the guest sees an untagged storage network, and k8s-main gets a second NIC on `vmbr1` ([resources/k8s](../../resources/k8s/README.md)). The host itself is not on the storage network. `vmbr0` and `/etc/network/interfaces` are not touched, and `ifreload --all` is never run: only `ifup vmbr1`.
+Carries the storage network between the NAS and k8s-main (VLAN 20, `192.168.20.0/29`, no gateway, no DHCP). Before the cutover, iSCSI shared one flat network with everything else, so a UniFi firewall rule could not filter it; the separate segment can. The spare physical port of pve-next goes into its own bridge, `vmbr1`, with no address and no VLAN tag. UniFi puts the switch port into VLAN 20 ([apps/unifi](../unifi/README.md)), so the guest sees an untagged storage network, and k8s-main gets a second NIC on `vmbr1` ([resources/k8s](../../resources/k8s/README.md)). The host itself is not on the storage network. `vmbr0` and `/etc/network/interfaces` are not touched, and `ifreload --all` is never run: only `ifup vmbr1`.
 
 It is a separate playbook, not part of `deploy`, and the old `storage` tag of `index.yml` (Proxmox storage) is not used.
 

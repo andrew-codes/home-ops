@@ -10,17 +10,19 @@
 #   portal-cutover.sh restart-controller      # restarts the CSI controller so it reads the new portal
 #   portal-cutover.sh canary                  # a scratch PVC and pod; its session must use the storage portal
 #   portal-cutover.sh recycle <unit>|all      # stop, detach, start again: the new session uses the storage portal
-#   portal-cutover.sh verify                  # read-only: every attachment uses the storage portal
+#   portal-cutover.sh verify                  # read-only: every iSCSI attachment uses the storage portal
 #
 # Options: --dry-run prints each change instead of making it, --yes skips the
 # confirmation. Every phase prints PASS or FAIL per check, a last PASS or FAIL
 # line, exits 1 on a failure, and can be started again.
 #
-# The cutover has run: every volume is on the storage network. Every phase
-# except status needs the storage cables plugged in (the NAS port and the
-# pve-next port) and refuses to run until the captain sets
-# STORAGE_LINKS_CABLED=confirmed. preflight then also proves from the node that
-# both addresses answer on TCP 3260.
+# The cutover has run: every iSCSI attachment is on the storage portal. The NFS
+# volume home-assistant-config is not part of it. status needs no cable. Every
+# other phase needs the storage cables plugged in (the NAS port and the pve-next
+# port) and refuses to run until the captain sets STORAGE_LINKS_CABLED=confirmed.
+# preflight proves from the node that both addresses answer on TCP 3260, and
+# checks the portal's listen list when TRUENAS_SSH is set. verify runs after the
+# recycle and lists every iSCSI attachment.
 #
 # Why recycle: a volume's session is created at attach time (ControllerPublish),
 # from the portal the controller was started with, and a VolumeAttachment keeps
@@ -58,7 +60,7 @@ unit_arg=""
 for a in "$@"; do
   case "$a" in
     -h | --help)
-      sed -n '2,32p' "${BASH_SOURCE[0]}"
+      sed -n '2,/^set -uo pipefail/{/^set -uo pipefail/!p}' "${BASH_SOURCE[0]}"
       exit 0
       ;;
     --dry-run) DRY_RUN=1 ;;

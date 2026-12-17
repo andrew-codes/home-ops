@@ -4,8 +4,8 @@
 # half. Read by tasks/storage-network.yml, tasks/iscsi-exposure.yml and
 # storage-verify.yml.
 
-# The second 10G port of the NAS. The health metrics report it as enp3s0f0np0
-# with no carrier; enp3s0f1np1 is the port that carries truenas/ip. The play
+# The second 10G port of the NAS. The health metrics name it enp3s0f0np0 (it had
+# no carrier before its cable went in); enp3s0f1np1 is the port that carries truenas/ip. The play
 # fails when this interface is missing, holds another address or is the one
 # that carries the management address, so a wrong name cannot move anything.
 truenas_storage_nic: enp3s0f0np0
@@ -15,10 +15,12 @@ truenas_storage_prefix: 29
 truenas_storage_node_address: 192.168.20.2
 
 # Which network the iSCSI targets are reachable on:
-#   mgmt    the NAS address (truenas/ip) only. Today's state.
+#   mgmt    the NAS address (truenas/ip) only. The software default, and the
+#           state before the cutover.
 #   both    the NAS address and the storage address, for the cutover: every
 #           target accepts the node on either address.
-#   storage the storage address only. The old path is gone.
+#   storage the storage address only. The old path is gone: the state the
+#           cluster uses now.
 # scripts/deploy.ts sets it from TRUENAS_ISCSI_PATH (default mgmt). `both` and
 # `storage` need the cable in (see truenas_links_cabled).
 truenas_iscsi_path: mgmt
