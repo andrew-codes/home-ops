@@ -21,15 +21,17 @@ const terraformDataDir = path.join(__dirname, "..", ".terraform")
 /**
  * Creates the windows-dev VM, or with `installMedia: "false"` (the
  * `finish-install` target) detaches the install media after Windows is in.
+ * Neither restarts a running VM: a change that needs a restart, the detach
+ * included, stays pending until somebody presses Reboot on the VM in Proxmox.
  *
  * Creating: pve-prepare.yml checks the card and the ISOs on pve-next, makes the
  * PCI mappings and builds the autounattend ISO; then Terraform defines the VM,
  * which starts and installs Windows by itself once press-boot-key.yml has
  * answered the ISO's "Press any key to boot from CD or DVD" prompt.
  *
- * Finishing: Terraform detaches the ISOs and turns the guest agent on first, and
- * only then does the playbook delete the autounattend ISO, so the Windows
- * password does not stay on the host.
+ * Finishing: Terraform takes the ISOs out of the VM's settings and turns the guest
+ * agent on first, and only then does the playbook delete the autounattend ISO, so
+ * the Windows password does not stay on the host.
  *
  * The Windows password and product key go to the playbook through a private
  * file (runPlaybook's secretVars), never on a command line. They do not reach
@@ -126,7 +128,7 @@ const run = async (
     await applyVm()
     await pressBootKey()
     logger.info(
-      "windows-dev is created and Windows installs by itself. Watch it in the Proxmox console. When the desktop is up, run `nx run windows-dev:finish-install`, then `nx run windows-dev:deploy`.",
+      "windows-dev is created and Windows installs by itself. Watch it in the Proxmox console. When the desktop is up, run `nx run windows-dev:finish-install`, press Reboot on the VM in Proxmox, then run `nx run windows-dev:deploy`.",
     )
     return
   }
@@ -134,7 +136,7 @@ const run = async (
   await applyVm()
   await prepare()
   logger.info(
-    "The install media is detached and the autounattend ISO is gone from pve-next.",
+    "The autounattend ISO is gone from pve-next. The running VM was not restarted, so a change that needs a restart is still pending. Right after the install that is the detach of the install media, which Windows can read until then, and the guest agent. Save open work and press Reboot on the VM in Proxmox, then run `nx run windows-dev:deploy` if this was the install.",
   )
 }
 

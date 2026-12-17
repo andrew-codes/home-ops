@@ -1,6 +1,7 @@
 import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
+import { logger } from "@ha/logger"
 import * as terraform from "@ha/terraform"
 import fs from "fs"
 import os from "os"
@@ -215,6 +216,18 @@ describe("provision", () => {
       expect(calls).toEqual(["terraform", "playbook"])
     },
   )
+
+  // Terraform never restarts the VM, so the media, with the Windows password on it,
+  // stays readable in Windows until the person who ran finish-install does.
+  it("finish-install ends by asking for a Reboot in Proxmox", async () => {
+    ;(logger.info as jest.Mock).mockClear()
+
+    await provision(configurationApi(), undefined, { installMedia: "false" })
+
+    expect((logger.info as jest.Mock).mock.calls.at(-1)?.[0]).toMatch(
+      /press Reboot on the VM in Proxmox/,
+    )
+  })
 
   it("treats a boolean false option like the string", async () => {
     await provision(configurationApi(), undefined, { installMedia: false })
