@@ -170,6 +170,11 @@ the way its README documents for Windows. For the user `windows-dev/username` it
    session winget cannot open its `msstore` source, which makes every unscoped `winget install`
    abort, so the play removes that source first when it breaks the default lookup.
 
+A checkout with local changes, untracked files included, is never pulled. `deploy` then runs the setup from the
+commit that is there, and the devtools step ends with **devtools was NOT pulled**: it names that commit and how many
+commits it is behind `main`, also when the setup fails. Commit and push those changes or discard them, and the next
+`deploy` pulls again.
+
 The setup is not run from a desktop session, so nothing in it can answer a prompt. The play
 gives it 90 minutes (`windows_devtools_timeout`); on a fresh VM it takes about 15 minutes (measured at about 13).
 
@@ -596,9 +601,8 @@ at the first apply:**
   host: they were checked with stand-in cmdlets and a fake sysfs, not against Windows or `pve-next`.
   In particular that the features enable with `-NoRestart` over SSH, that the single reboot starts
   the hypervisor, and that the host's KVM has nested on.
-- The NVIDIA, Remote Desktop and UAC tasks, and the devtools tasks, of `deploy`: they were checked with `ansible-playbook --syntax-check`, a
-  parse of their PowerShell and the task order test, never against a Windows guest. In
-  particular, that `winget` and devtools' setup run to the end over an SSH session.
+- The NVIDIA, Remote Desktop and UAC tasks of `deploy`: they were checked with `ansible-playbook --syntax-check`, a
+  parse of their PowerShell and the task order test, never against a Windows guest.
 - The Tailscale step: its tasks and script run against stand-ins for `win_powershell`, the download, the
   signature check, `msiexec`, the firewall cmdlets and `tailscale.exe`, never against Windows or a real tailnet. The signer name
   was read from the published MSI.
