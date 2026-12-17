@@ -25,6 +25,9 @@ const PASSWORD = "windows pa$$word"
 const API_PASSWORD = "root-api-password"
 const PRODUCT_KEY = "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE"
 const TAILSCALE_KEY = "tskey-auth-kTestNotReal-abcdef"
+// Not a real key: the shape is a private key file's, several lines.
+const CREW_KEY =
+  "-----BEGIN OPENSSH PRIVATE KEY-----\nTESTNOTREALTESTNOTREAL\n-----END OPENSSH PRIVATE KEY-----\n"
 
 // Disposable keys made with ssh-keygen; the private halves were discarded.
 const KEY =
@@ -328,6 +331,31 @@ describe("deploy", () => {
       expect(secretVars).toEqual({ windows_password: PASSWORD })
     },
   )
+
+  // Intent: the user's choice to restore the crew's commit-signing key from 1Password,
+  // so a rebuilt windows-dev signs again; the key is a secret like the password.
+  it.each(["deploy", "deploy-infinitary"])(
+    "%s hands the crew signing key to the play only through the private variables file",
+    async (target) => {
+      await deploy(
+        configurationApi({ "windows-dev/crew-signing-key": CREW_KEY }),
+        undefined,
+        targetOptions(target),
+      )
+
+      const [, , vars, , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
+      expect(secretVars.crew_signing_key).toEqual(CREW_KEY.trim())
+      expect(JSON.stringify(vars)).not.toContain("TESTNOTREAL")
+    },
+  )
+
+  it("does not read the crew signing key for deploy-tailscale", async () => {
+    const api = configurationApi({ "windows-dev/crew-signing-key": CREW_KEY })
+
+    await deploy(api, undefined, targetOptions("deploy-tailscale"))
+
+    expect(api.get).not.toHaveBeenCalledWith("windows-dev/crew-signing-key")
+  })
 
   // Intent: the Terraform state is git-ignored in another clone, so this target must
   // run Ansible only.

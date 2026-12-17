@@ -1,7 +1,8 @@
 ---
 # Infinitary on windows-dev, so it can run a first mate's tasks: the newest stable release for
 # the deploy user, a daily updater, and a sign-in at every boot (its work runs only while that
-# user is signed in). Imported by deploy.yml and by infinitary.yml.
+# user is signed in), and the commit signing of the crew with its key from 1Password. Imported
+# by deploy.yml and by infinitary.yml.
 - name: Find the deploy user's local app data folder
   ansible.windows.win_powershell:
     script: |
@@ -73,3 +74,46 @@
     password: "{{ windows_password }}"
     state: present
   no_log: true
+
+# The crew signs its commits with its own key, restored from 1Password, so the key registered
+# on GitHub survives a rebuild. The key arrives in crew_signing_key from a private file
+# (scripts/deploy.ts). devtools keeps commit signing on everywhere and sets no key, so without
+# the key every crew commit on the guest fails to sign: the skip notice below says so. Git's own
+# ssh-keygen signs, since the Windows one on the PATH asks an agent on the OpenSSH pipe.
+- name: Set up the crew's commit signing
+  ansible.windows.win_powershell:
+    script: |
+      param($PrivateKey)
+      $ErrorActionPreference = 'Stop'
+      {{ lookup('ansible.builtin.file', '../files/crew-signing.ps1') }}
+      try {
+        $keygen = Join-Path $env:ProgramFiles 'Git\usr\bin\ssh-keygen.exe'
+        if (-not (Test-Path -LiteralPath $keygen)) { throw "Git for Windows' ssh-keygen is missing at $keygen" }
+        $Ansible.Changed = [bool](Install-CrewSigning -PrivateKey $PrivateKey -UserHome $env:USERPROFILE -AppData $env:APPDATA -SshKeygen $keygen)
+        $Ansible.Result = @{ ok = $true; message = '' }
+      } catch {
+        $Ansible.Changed = $false
+        $Ansible.Result = @{ ok = $false; message = $_.Exception.Message }
+      }
+    parameters:
+      PrivateKey: "{{ crew_signing_key }}"
+  register: crew_signing
+  failed_when: false
+  when: crew_signing_key | default('') | length > 0
+  # no_log hides a failure too, so the script hands its error to the next task. The messages
+  # never carry the key.
+  no_log: true
+
+- name: Report the crew's commit signing
+  ansible.builtin.assert:
+    that: (crew_signing.result | default({})).ok | default(false)
+    fail_msg: "The crew's commit signing failed: {{ (crew_signing.result | default({})).message | default(crew_signing.msg | default('the step did not run')) }}"
+  when: crew_signing_key | default('') | length > 0
+
+- name: Say that the crew's commit signing was skipped
+  ansible.builtin.debug:
+    msg: >-
+      The crew's commit signing was not set up: the field crew-signing-key of the windows-dev
+      1Password item is empty or missing. Crew commits on this guest fail to sign
+      unless signing is already set up there. Add the private key there (README, section Secrets).
+  when: crew_signing_key | default('') | length == 0

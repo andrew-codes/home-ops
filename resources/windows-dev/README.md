@@ -17,12 +17,12 @@ The `nx` commands on this page read 1Password. If the terminal loads an
 It follows `resources/k8s`: Ansible prepares the host, Terraform (Telmate `proxmox`
 provider, same pinned version, local state) defines the VM, Ansible sets up the guest.
 
-| Step | Tool      | File                                                     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ---- | --------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml)       | Checks KVM on the host offers nested virtualization, checks the card is bound to `vfio-pci` in an IOMMU group of its own, creates the two PCI resource mappings, finds the two ISOs on `nas-iso`, builds the autounattend ISO, writes the volume ids for Terraform.                                                                                                                                                                                                                                                         |
-| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)             | Defines the VM: q35, OVMF with an EFI disk and TPM 2.0 state, VirtIO SCSI disk (discard, SSD emulation, I/O thread), virtio NIC, the three ISOs, the two GPU functions. The VM starts and Windows installs unattended.                                                                                                                                                                                                                                                                                                      |
-| 2b   | Ansible   | [`press-boot-key.yml`](src/provision/press-boot-key.yml) | Right after the VM starts, presses a key on its console (`qm sendkey`) to answer the Windows ISO's "Press any key to boot from CD or DVD" prompt, so the install starts with nobody there.                                                                                                                                                                                                                                                                                                                                  |
-| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, the NVIDIA driver and app, Remote Desktop on and UAC off, WSL, the [C++ tools](#c-tools) for Unreal Engine, a check that Windows sees the card, WSL answers and the C++ tools are there, [Tailscale](#tailscale) joined as `windows-dev`, Git for Windows, and the [devtools](#devtools) workbench installed and configured, [Hyper-V](#hyper-v-and-nested-virtualization) enabled and checked, and [Infinitary](#infinitary) installed with its daily updater and autologon. |
+| Step | Tool      | File                                                     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ---- | --------- | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml)       | Checks KVM on the host offers nested virtualization, checks the card is bound to `vfio-pci` in an IOMMU group of its own, creates the two PCI resource mappings, finds the two ISOs on `nas-iso`, builds the autounattend ISO, writes the volume ids for Terraform.                                                                                                                                                                                                                                                                                        |
+| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)             | Defines the VM: q35, OVMF with an EFI disk and TPM 2.0 state, VirtIO SCSI disk (discard, SSD emulation, I/O thread), virtio NIC, the three ISOs, the two GPU functions. The VM starts and Windows installs unattended.                                                                                                                                                                                                                                                                                                                                     |
+| 2b   | Ansible   | [`press-boot-key.yml`](src/provision/press-boot-key.yml) | Right after the VM starts, presses a key on its console (`qm sendkey`) to answer the Windows ISO's "Press any key to boot from CD or DVD" prompt, so the install starts with nobody there.                                                                                                                                                                                                                                                                                                                                                                 |
+| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, the NVIDIA driver and app, Remote Desktop on and UAC off, WSL, the [C++ tools](#c-tools) for Unreal Engine, a check that Windows sees the card, WSL answers and the C++ tools are there, [Tailscale](#tailscale) joined as `windows-dev`, Git for Windows, and the [devtools](#devtools) workbench installed and configured, [Hyper-V](#hyper-v-and-nested-virtualization) enabled and checked, and [Infinitary](#infinitary) installed with its daily updater and autologon, and the crew's commit signing. |
 
 The split follows what each tool can do:
 
@@ -300,6 +300,16 @@ for the user `windows-dev/username`:
   its user is signed in. The password is the LSA secret `DefaultPassword`, not a registry value
   (`ansible.windows.win_auto_logon`, `no_log`). A change takes effect at the next boot. Anyone who
   can open the VM's console in Proxmox gets that user's desktop.
+- **Crew commit signing.** The crew signs its commits with its own key, apart from the user's
+  personal one. [`crew-signing.ps1`](src/deployment/files/crew-signing.ps1) restores the private key
+  from the `crew-signing-key` field of the `windows-dev` item (see [Secrets](#secrets)) to
+  `~\.ssh\infinitary_crew_signing_ed25519`, derives its `.pub` with Git for Windows' `ssh-keygen`,
+  and writes `~\.config\infinitary\crew-signing.gitconfig` and `crew-allowed-signers`. The last
+  lines of `~\.gitconfig.local` load that config only for repositories under
+  `%APPDATA%\infinitary`, so a repository elsewhere keeps the signer devtools set up; the block is
+  kept last, so a signer devtools writes later lands above it. A rerun changes nothing. The key must
+  be registered once on GitHub as a **signing** key; the registration survives a rebuild because the
+  key does. Without the field, the play says so and writes nothing, and a rebuilt guest then has no key, so its crew commits fail to sign, because devtools keeps signing on without one. A key that ssh-keygen cannot read stops the step and leaves the key already on the guest untouched.
 - **Remote Desktop.** Disconnect, never sign out: signing out stops the work and the 11 PM updater
   until the next sign-in.
 
@@ -406,6 +416,10 @@ from the vault `home-ops`, like every other app. Create the item **`windows-dev`
 | `public`      | The operator's SSH **public** keys, one per line. Never read the private field. Authorized in the guest, and the keys `deploy` offers (`IdentitiesOnly`, one identity per key through a private agent socket that signs via your own agent; your other agent keys and certificates are not offered; a key file your ssh configuration names for the guest may still be tried after the selected key, but never counts when `deploy` picks its key). |
 | `product-key` | Optional. Without it Windows installs unactivated.                                                                                                                                                                                                                                                                                                                                                                                                  |
 
+The field `crew-signing-key` is optional too: the **private** key the Infinitary crew signs commits with,
+the whole OpenSSH key file (`ssh-keygen -t ed25519 -N ""`, no passphrase). `deploy` restores it, see
+[Infinitary](#infinitary). Never print it. Its public half is the signing key to register on GitHub.
+
 Already there and reused: `pve-next/host` and `pve-next/password` (the Proxmox API login is
 `root@pam`, the same account `nx run pve:deploy` uses; the old host's `proxmox/*` entries are
 not used), and `tailscale/auth-key` (see [Tailscale](#tailscale)).
@@ -478,7 +492,7 @@ Over SSH, idempotently, with at most one reboot:
   passthrough (the guest driver refusing a card it can see, for instance because it detects the
   hypervisor), not at the playbook: see "If it goes wrong".
 - Git for Windows and devtools, as above.
-- **Infinitary.** The newest stable release, its daily updater and autologon, see [Infinitary](#infinitary).
+- **Infinitary.** The newest stable release, its daily updater and autologon, and the crew's commit signing, see [Infinitary](#infinitary).
 - **Hyper-V check.** The last task, read only: fails unless the hypervisor runs, `vmms` is up and
   `Get-VM` works, and says where to look if not.
 
@@ -669,6 +683,7 @@ at the first apply:**
 - The Tailscale step: its tasks and script run against stand-ins for `win_powershell`, the download, the
   signature check, `msiexec`, the firewall cmdlets and `tailscale.exe`, never against Windows or a real tailnet. The signer name
   was read from the published MSI.
+- The crew's commit signing step has not run on windows-dev (a deploy never runs from an agent session).
 - The C++ tools step has not run on windows-dev, and no project was compiled there with Unreal Engine.
 - The answer file and `firstlogon.ps1` against a real Windows 11 setup (the PowerShell was
   not parsed: there is no `pwsh` here), including the drive letter of the virtio ISO.

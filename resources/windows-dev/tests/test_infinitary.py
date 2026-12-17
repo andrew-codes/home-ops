@@ -179,6 +179,9 @@ class TaskTests(unittest.TestCase):
         "Report the installed Infinitary",
         "Update Infinitary every night at 11 PM Eastern",
         "Sign the deploy user in at every boot",
+        "Set up the crew's commit signing",
+        "Report the crew's commit signing",
+        "Say that the crew's commit signing was skipped",
     ]
 
     def listed(self, playbook):
@@ -228,6 +231,14 @@ class TaskTests(unittest.TestCase):
         self.assertEqual([t["name"] for t in holders], ["Sign the deploy user in at every boot"])
         self.assertIs(holders[0]["no_log"], True)
 
+    # The key is a secret like the password: restored from 1Password, never in a log. Only a
+    # task's `when` may name it; a debug task that printed it would hold it like any other.
+    def test_the_crew_key_is_handled_only_by_a_task_that_hides_its_log(self):
+        def holds(task):
+            return "crew_signing_key" in json.dumps({k: v for k, v in task.items() if k != "when"})
+        holders = [t for t in self.tasks() if holds(t)]
+        self.assertEqual([t["name"] for t in holders], ["Set up the crew's commit signing"])
+        self.assertIs(holders[0]["no_log"], True)
 
 if __name__ == "__main__":
     unittest.main()

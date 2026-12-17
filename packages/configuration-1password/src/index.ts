@@ -216,6 +216,9 @@ const secretNames = [
   "windows-dev/password",
   "windows-dev/product-key",
   "windows-dev/public",
+  // The private key the Infinitary crew signs commits with on windows-dev, restored by
+  // deploy. Optional: without it the crew's signing is not set up.
+  "windows-dev/crew-signing-key",
   // The firstmate VM (resources/firstmate-vm). The address is the static IPv4 the
   // VM is given by cloud-init. The account is the admin user cloud-init creates
   // (key only) and deploy then sets the password hash on. `public` is the
