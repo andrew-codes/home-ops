@@ -708,7 +708,8 @@ forward everything to the cluster as RFC 5424 over TCP, check the whole rsyslog 
 `rsyslogd -N1` and roll back a config that does not load. In LXC containers it also comments out
 the `imklog` module in `/etc/rsyslog.conf`, because an unprivileged container cannot read
 `/proc/kmsg` and the module would log a permission error on every start. A guest's journal reaches rsyslog on
-Debian and Ubuntu by default, so services that only log to journald are forwarded too. Guests have no
+Debian and Ubuntu by default, so services that only log to journald are forwarded too. An Ubuntu 24.04 container needs
+[one more rule](#the-journal-of-an-ubuntu-2404-container) for that, which the same tasks add. Guests have no
 metric server, so nothing else is installed or changed. Each guest's logs carry a display name
 (`pihole-1`, `pihole-2`, `tailscale`, `k8s-node`) from `guestNames` in
 `scripts/deploy-guest-observability.ts` as their `hostname`, through rsyslog's `localHostname`, so a
@@ -740,6 +741,22 @@ session. These guests need a manual step:
 
 A guest that is not a Debian or Ubuntu system with `apt` (an appliance image, for one) needs its own
 rsyslog or syslog forwarder, pointed at the same node and port.
+
+#### The journal of an Ubuntu 24.04 container
+
+The kernel that Proxmox VE 9 runs checks journald's hand-over to rsyslog against rsyslogd's AppArmor profile, and
+Ubuntu 24.04's profile does not allow it in a container ([Launchpad #2123821](https://bugs.launchpad.net/bugs/2123821)).
+Without the missing rule the container sends the lines of its boot and then nothing. `rsyslog.service` stays active and
+connected, so only the Proxmox host's kernel log shows it. In VictoriaLogs:
+
+```text
+hostname:=pve-next "DENIED" "rsyslogd" "journal/dev-log" | stats by (_time:1d) count()
+```
+
+[`tasks/rsyslog-apparmor.yml`](src/deploy/tasks/rsyslog-apparmor.yml) adds the rule to
+`/etc/apparmor.d/local/usr.sbin.rsyslogd`, loads the profile and restarts `syslog.socket`. The container does not need a
+restart, and the rule is still there after one. Restarting rsyslog alone is not enough: the socket keeps the old profile
+until systemd makes a new one. A guest with no such profile (Debian) or with AppArmor off is left alone.
 
 ## Manual steps that cannot be automated
 

@@ -66,7 +66,7 @@ class PlaybookTaskTests(unittest.TestCase):
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         for command in ("pveversion", "pvesh", "pvesm", "ifreload", "lspci", "proxmox-boot-tool",
-                        "reboot", "shutdown", "systemctl", "poweroff"):
+                        "reboot", "shutdown", "systemctl", "poweroff", "apparmor_parser"):
             stub = bin_dir / command
             stub.write_text(STUB)
             stub.chmod(0o755)
@@ -394,6 +394,78 @@ class PlaybookTaskTests(unittest.TestCase):
         )
         self.assertNotEqual(wrong.returncode, 0)
         self.assertIn(f"192.0.2.1:{port}", wrong.stdout + wrong.stderr)
+
+    # rsyslog-apparmor.yml
+
+    def apparmor_dir(self, profile=True):
+        """/etc/apparmor.d as Ubuntu 24.04 has it, with a rule someone added by hand."""
+        root = self.root / "apparmor.d"
+        (root / "local").mkdir(parents=True)
+        (root / "local" / "usr.sbin.rsyslogd").write_text("/srv/log/** rw,\n")
+        if profile:
+            (root / "usr.sbin.rsyslogd").write_text(
+                "profile rsyslogd /usr/sbin/rsyslogd {\n  #include <local/usr.sbin.rsyslogd>\n}\n"
+            )
+        self.answer("systemctl show", "LoadState=loaded\nActiveState=active\n")
+        return root
+
+    def changes_to_the_guest(self):
+        return [c for c in self.calls() if c[:2] != ["systemctl", "show"]]
+
+    # The bug: the exit node's journal stopped reaching VictoriaLogs, and the exit node must not be
+    # restarted to fix it. On a Proxmox VE 9 kernel journald stayed refused after a profile reload
+    # and after an rsyslog restart; only a new syslog socket, made after the reload, let lines through.
+    def test_an_lxc_guests_journal_is_let_through_with_a_new_syslog_socket_after_the_profile_reload(self):
+        root = self.apparmor_dir()
+        variables = {"rsyslog_apparmor_dir": str(root)}
+        result = self.run_tasks("rsyslog-apparmor.yml", variables)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            (root / "local" / "usr.sbin.rsyslogd").read_text(),
+            "/srv/log/** rw,\n/run/systemd/journal/dev-log r,\n",
+        )
+        self.assertEqual(
+            self.changes_to_the_guest(),
+            [
+                ["apparmor_parser", "--replace", str(root / "usr.sbin.rsyslogd")],
+                ["systemctl", "restart", "syslog.socket"],
+            ],
+        )
+
+        again = self.run_tasks("rsyslog-apparmor.yml", variables)
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertEqual(self.changes_to_the_guest(), [])
+
+    # README.md#proxmox-guests: the play is safe to run again. A run that stops halfway must not make the
+    # next one pass while journald is still refused.
+    def test_a_run_that_could_not_apply_the_journal_rule_fails_and_the_next_one_applies_it(self):
+        root = self.apparmor_dir()
+        variables = {"rsyslog_apparmor_dir": str(root)}
+        load = ["apparmor_parser", "--replace", str(root / "usr.sbin.rsyslogd")]
+        restart = ["systemctl", "restart", "syslog.socket"]
+        for command, reason in (
+            ("apparmor_parser", "AppArmor parser error in usr.sbin.rsyslogd at line 60: syntax error"),
+            ("systemctl restart", "Job for syslog.socket failed."),
+        ):
+            with self.subTest(failing=command):
+                self.answer(command, rc=1, stderr=reason)
+                failed = self.run_tasks("rsyslog-apparmor.yml", variables)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertIn(reason, failed.stdout + failed.stderr)
+
+                self.answer(command)
+                again = self.run_tasks("rsyslog-apparmor.yml", variables)
+                self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+                self.assertEqual(self.changes_to_the_guest(), [load, restart])
+            (root / "local" / "usr.sbin.rsyslogd").write_text("")
+
+    # README.md#proxmox-guests: the play is safe on every guest, and a Debian guest has no such profile.
+    def test_a_guest_without_an_rsyslogd_profile_is_left_alone(self):
+        root = self.apparmor_dir(profile=False)
+        result = self.run_tasks("rsyslog-apparmor.yml", {"rsyslog_apparmor_dir": str(root)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((root / "local" / "usr.sbin.rsyslogd").read_text(), "/srv/log/** rw,\n")
+        self.assertEqual(self.changes_to_the_guest(), [])
 
     # backup-job.yml
 
