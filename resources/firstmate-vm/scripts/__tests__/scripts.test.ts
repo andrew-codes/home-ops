@@ -275,17 +275,22 @@ describe("provision", () => {
           updatePlan({ ipconfig0: `ip=${ip},gw=${gw}`, ...settings }),
         )
 
-        const error = await provision(configurationApi().api).catch((e) => e)
+        const error = await provision(configurationApi().api).then(
+          () => undefined,
+          (e) => e,
+        )
 
         const expected = chosen.map(([, , line]) => line).filter(Boolean)
         const combination = chosen.map(([name]) => name).join(", ") || "nothing"
         expect({
           combination,
+          ended: error ? "with an error" : "without an error",
           named: listed(error?.message ?? "").sort(),
           applied: (terraform.applyPlan as jest.Mock).mock.calls.length,
           plays: (runPlaybook as jest.Mock).mock.calls.length,
         }).toEqual({
           combination,
+          ended: expected.length === 0 ? "without an error" : "with an error",
           named: expected.sort(),
           applied: expected.length === 0 ? 1 : 0,
           plays: expected.length === 0 ? 2 : 0,
