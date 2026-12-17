@@ -145,10 +145,11 @@ const base: Nas = {
   addresses: [NAS, "fe80::1"],
 }
 
-const iscsiVars = {
+const iscsiHosts = {
   observability_host: NODE,
   truenas_iscsi_portal_ip: NAS,
 }
+const iscsiVars = { ...iscsiHosts, truenas_iscsi_path: "mgmt" }
 
 describe("isos NFS export", () => {
   const vars = { truenas_isos_nfs_hosts: [PROXMOX] }
@@ -469,6 +470,133 @@ describe("iSCSI exposure on the storage path", () => {
       expect(refused.output).toContain("do not report their address")
       expect(checked.status).toBe(0)
       expect(checked.writes).toHaveLength(2)
+    })
+  })
+
+  describe("with no path named, on a cluster that uses the storage path", () => {
+    const done: Nas = {
+      ...ready,
+      addresses: [NAS, STORAGE_NAS],
+      portals: [portal(STORAGE_NAS)],
+      targets: [target(4, [`${STORAGE_NODE}/32`])],
+      sessions: [{ initiator_addr: STORAGE_NODE }],
+    }
+    const withNewVolume = { ...done, targets: [...done.targets, target(6, [])] }
+    const apply = {
+      ...iscsiHosts,
+      truenas_links_cabled: true,
+      truenas_iscsi_exposure_apply: true,
+    }
+
+    it("has nothing to change, report or pause", () => {
+      const applied = runPlay("iscsi-exposure", done, apply)
+      const reported = runPlay("iscsi-exposure", done, iscsiHosts)
+
+      expect(applied.status).toBe(0)
+      expect(applied.writes).toEqual([])
+      expect(reported.status).toBe(0)
+      expect(reported.output).toContain("Nothing held.")
+      expect(reported.output).not.toContain("PAUSED")
+    })
+
+    it("limits the target of a new volume to the storage address and nothing else", () => {
+      const reported = runPlay("iscsi-exposure", withNewVolume, iscsiHosts)
+      const applied = runPlay("iscsi-exposure", withNewVolume, apply)
+
+      expect(reported.writes).toEqual([])
+      expect(reported.output).toContain("1 CSI target(s) not limited")
+      expect(reported.output).toContain(
+        "HELD: set TRUENAS_ISCSI_EXPOSURE=apply to put them on path storage",
+      )
+      expect(applied.status).toBe(0)
+      expect(applied.writes).toEqual([
+        `iscsi.target.update 6 {"auth_networks": ["${STORAGE_NODE}/32"]}`,
+      ])
+    })
+
+    it("refuses after a rollback, while the sessions use the old address", () => {
+      const result = runPlay(
+        "iscsi-exposure",
+        {
+          ...done,
+          portals: [portal(NAS)],
+          targets: [target(4, [`${NODE}/32`])],
+          sessions: [{ initiator_addr: NODE }],
+        },
+        apply,
+      )
+
+      expect(result.status).not.toBe(0)
+      expect(result.writes).toEqual([])
+      expect(result.output).toContain("1 session(s) still log in")
+    })
+  })
+
+  describe("going back to the old path", () => {
+    const onStorage: Nas = {
+      ...ready,
+      addresses: [NAS, STORAGE_NAS],
+      portals: [portal(STORAGE_NAS)],
+      targets: [target(4, [`${STORAGE_NODE}/32`])],
+      sessions: [{ initiator_addr: STORAGE_NODE }, { initiator_addr: NODE }],
+    }
+    const apply = { ...iscsiVars, truenas_iscsi_exposure_apply: true }
+    const backOnMgmt = [
+      `iscsi.target.update 4 {"auth_networks": ["${NODE}/32"]}`,
+      `iscsi.portal.update 1 {"listen": [{"ip": "${NAS}"}]}`,
+    ]
+
+    it("refuses while a session still logs in from the storage address", () => {
+      const result = runPlay("iscsi-exposure", onStorage, apply)
+
+      expect(result.status).not.toBe(0)
+      expect(result.writes).toEqual([])
+      expect(result.output).toContain("1 session(s) log in from the storage")
+      expect(result.output).toContain("TRUENAS_ISCSI_PATH=both")
+    })
+
+    it("leaves only the old address once no session uses the storage one", () => {
+      const result = runPlay(
+        "iscsi-exposure",
+        { ...onStorage, sessions: [{ initiator_addr: NODE }] },
+        apply,
+      )
+
+      expect(result.status).toBe(0)
+      expect(result.writes).toEqual(backOnMgmt)
+    })
+
+    it("takes a check of the storage portal, not of the old one, for sessions that do not say where they come from", () => {
+      const unknown = { ...onStorage, sessions: [{ target: "iqn.x:csi-1" }] }
+
+      const oldPortalChecked = runPlay("iscsi-exposure", unknown, {
+        ...apply,
+        truenas_iscsi_sessions_checked: true,
+      })
+      const storagePortalChecked = runPlay("iscsi-exposure", unknown, {
+        ...apply,
+        truenas_iscsi_storage_sessions_checked: true,
+      })
+
+      expect(oldPortalChecked.status).not.toBe(0)
+      expect(oldPortalChecked.writes).toEqual([])
+      expect(oldPortalChecked.output).toContain("do not report their address")
+      expect(storagePortalChecked.status).toBe(0)
+      expect(storagePortalChecked.writes).toEqual(backOnMgmt)
+    })
+
+    it("applies with the storage link down, whatever sessions the NAS still lists", () => {
+      const result = runPlay(
+        "iscsi-exposure",
+        {
+          ...onStorage,
+          storageNic: { addresses: [STORAGE_NAS], link: "LINK_STATE_DOWN" },
+        },
+        apply,
+      )
+
+      expect(result.status).toBe(0)
+      expect(result.writes).toEqual(backOnMgmt)
     })
   })
 
