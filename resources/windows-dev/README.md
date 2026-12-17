@@ -22,7 +22,7 @@ provider, same pinned version, local state) defines the VM, Ansible sets up the 
 | 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml)       | Checks KVM on the host offers nested virtualization, checks the card is bound to `vfio-pci` in an IOMMU group of its own, creates the two PCI resource mappings, finds the two ISOs on `nas-iso`, builds the autounattend ISO, writes the volume ids for Terraform.                                                                                                                                                                                                                                                         |
 | 2    | Terraform | [`provision.tf`](src/provision/provision.tf)             | Defines the VM: q35, OVMF with an EFI disk and TPM 2.0 state, VirtIO SCSI disk (discard, SSD emulation, I/O thread), virtio NIC, the three ISOs, the two GPU functions. The VM starts and Windows installs unattended.                                                                                                                                                                                                                                                                                                      |
 | 2b   | Ansible   | [`press-boot-key.yml`](src/provision/press-boot-key.yml) | Right after the VM starts, presses a key on its console (`qm sendkey`) to answer the Windows ISO's "Press any key to boot from CD or DVD" prompt, so the install starts with nobody there.                                                                                                                                                                                                                                                                                                                                  |
-| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, the NVIDIA driver and app, Remote Desktop on and UAC off, WSL, the [C++ tools](#c-tools) for Unreal Engine, a check that Windows sees the card, WSL answers and the C++ tools are there, [Tailscale](#tailscale) joined as `windows-dev`, Git for Windows, and the [devtools](#devtools) workbench installed and configured, [Hyper-V](#hyper-v-and-nested-virtualization) enabled and checked, and [Infinitary](#infinitary) installed with its daily updater and autologon. |
+| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, the NVIDIA driver and app, Remote Desktop on and UAC off, WSL, the [C++ tools](#c-tools) for Unreal Engine, a check that Windows sees the card, WSL answers and the C++ tools are there, [Tailscale](#tailscale) joined as `windows-dev`, Git for Windows, and the [devtools](#devtools) workbench installed and configured, [Hyper-V](#hyper-v-and-nested-virtualization) enabled and checked, and [Infinitary](#infinitary) installed with its daily updater and autologon, and the crew's commit signing. |
 
 The split follows what each tool can do:
 
@@ -302,7 +302,7 @@ for the user `windows-dev/username`:
   `%APPDATA%\infinitary`, so a repository elsewhere keeps the signer devtools set up; the block is
   kept last, so a signer devtools writes later lands above it. A rerun changes nothing. The key must
   be registered once on GitHub as a **signing** key; the registration survives a rebuild because the
-  key does. Without the field, the play says so and writes nothing.
+  key does. Without the field, the play says so and writes nothing, and then crew commits on the guest fail to sign, because devtools keeps signing on without a key. A key that ssh-keygen cannot read stops the step and leaves the key already on the guest untouched.
 - **Remote Desktop.** Disconnect, never sign out: signing out stops the work and the 11 PM updater
   until the next sign-in.
 
@@ -482,7 +482,7 @@ Over SSH, idempotently, with at most one reboot:
   passthrough (the guest driver refusing a card it can see, for instance because it detects the
   hypervisor), not at the playbook: see "If it goes wrong".
 - Git for Windows and devtools, as above.
-- **Infinitary.** The newest stable release, its daily updater and autologon, see [Infinitary](#infinitary).
+- **Infinitary.** The newest stable release, its daily updater and autologon, and the crew's commit signing, see [Infinitary](#infinitary).
 - **Hyper-V check.** The last task, read only: fails unless the hypervisor runs, `vmms` is up and
   `Get-VM` works, and says where to look if not.
 
@@ -672,6 +672,7 @@ at the first apply:**
 - The Tailscale step: its tasks and script run against stand-ins for `win_powershell`, the download, the
   signature check, `msiexec`, the firewall cmdlets and `tailscale.exe`, never against Windows or a real tailnet. The signer name
   was read from the published MSI.
+- The crew's commit signing has not run on windows-dev itself (a deploy never runs from an agent session). It ran against a disposable Windows 11 VM with a throwaway key; see [Infinitary](#infinitary).
 - The C++ tools step has not run on windows-dev, and no project was compiled there with Unreal Engine.
 - The answer file and `firstlogon.ps1` against a real Windows 11 setup (the PowerShell was
   not parsed: there is no `pwsh` here), including the drive letter of the virtio ISO.

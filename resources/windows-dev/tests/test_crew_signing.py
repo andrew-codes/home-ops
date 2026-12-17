@@ -6,6 +6,7 @@ the hand-made setup does - with the crew's own key, only for repositories under 
 folder, with no prompt - and a rerun changes nothing.
 """
 
+import os
 import pathlib
 import shutil
 import subprocess
@@ -37,16 +38,28 @@ class CrewSigningTests(unittest.TestCase):
         self.keygen = self.tmp / "ssh-keygen"
         self.keygen.write_text(f'#!/bin/sh\nunset LD_LIBRARY_PATH\nexec "{KEYGEN}" "$@"\n')
         self.keygen.chmod(0o755)
+        # icacls.exe exists only on Windows. The stand-in records its arguments and does what
+        # the real call is for here: leaving the file readable by its owner alone.
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.icacls_log = self.tmp / "icacls.log"
+        icacls = self.bin / "icacls.exe"
+        icacls.write_text(f'#!/bin/sh\necho "$@" >> "{self.icacls_log}"\nchmod 600 "$1"\n')
+        icacls.chmod(0o755)
 
-    def install(self, private=None):
+    def install(self, private=None, fail=False):
         harness = self.tmp / "harness.ps1"
         harness.write_text(
             f". '{SCRIPT}'\n$r = Install-CrewSigning -PrivateKey @'\n{private or self.private}\n'@"
             f" -UserHome '{self.home}' -AppData '{self.appdata}' -SshKeygen '{self.keygen}'\n$r\n")
+        env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "USERNAME": "tester"}
         done = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File", str(harness)],
-                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120, env=env)
         self.assertNotIn(self.private.splitlines()[1], done.stdout + done.stderr)
+        if fail:
+            self.assertNotEqual(done.returncode, 0)
+            return done.stdout + done.stderr
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         return done.stdout.strip()
 
     def git(self, cwd, *args):
@@ -87,20 +100,41 @@ class CrewSigningTests(unittest.TestCase):
         self.assertEqual(self.git(outside, "config", "--get", "user.signingkey").stdout, "")
         self.assertNotEqual(self.git(outside, "commit", "-q", "--allow-empty", "-m", "x").returncode, 0)
 
-    def test_a_signer_devtools_writes_later_lands_above_the_include(self):
+    def test_lines_added_with_git_config_survive_the_next_run_and_land_above_the_include(self):
+        # devtools and the author email step add their lines with `git config --file`.
         (self.home / ".gitconfig").write_text("[include]\n\tpath = ~/.gitconfig.local\n")
         (self.home / ".gitconfig.local").write_text('[url "x"]\n\tinsteadOf = y\n')
         self.install()
-        with open(self.home / ".gitconfig.local", "a") as f:
-            f.write('[user]\n\tsigningKey = personal\n')
+        for key, value in (("user.email", "me@example.com"), ("user.signingkey", "personal"), ("gpg.ssh.program", "1password")):
+            self.assertEqual(self.git(self.home, "config", "--file", ".gitconfig.local", key, value).returncode, 0)
         self.install()
         text = self.local_config()
-        self.assertTrue(text.index("personal") < text.index("includeIf"))
+        for kept in ("me@example.com", "personal", "1password", "insteadOf = y"):
+            self.assertTrue(text.index(kept) < text.index("includeIf"), kept)
         self.assertTrue(text.rstrip().endswith("home-ops end: Infinitary crew commit signing"))
         self.assertEqual(text.count("includeIf"), 1)
-        self.assertIn('insteadOf = y', text)
-        repo = self.repo(self.appdata / "infinitary" / "w")
-        self.assertTrue(self.git(repo, "config", "--get", "user.signingkey").stdout.strip().endswith(".pub"))
+        self.assertEqual(text.count("[user]"), 1)
+        crew = self.repo(self.appdata / "infinitary" / "w")
+        self.assertTrue(self.git(crew, "config", "--get", "user.signingkey").stdout.strip().endswith(".pub"))
+        outside = self.repo(self.tmp / "elsewhere")
+        self.assertEqual(self.git(outside, "config", "--get", "user.signingkey").stdout.strip(), "personal")
+        self.assertEqual(self.git(outside, "config", "--get", "user.email").stdout.strip(), "me@example.com")
+
+    def test_a_key_ssh_keygen_cannot_read_leaves_the_working_key_in_place(self):
+        self.install()
+        keyfile = self.home / ".ssh" / "infinitary_crew_signing_ed25519"
+        before = keyfile.read_bytes()
+        out = self.install("not a key\n", fail=True)
+        self.assertIn("crew-signing-key", out)
+        self.assertEqual(keyfile.read_bytes(), before)
+        self.assertEqual(sorted(p.name for p in keyfile.parent.iterdir()),
+                         ["infinitary_crew_signing_ed25519", "infinitary_crew_signing_ed25519.pub"])
+
+    def test_the_private_key_is_restricted_with_icacls_to_its_user_system_and_the_administrators(self):
+        self.install()
+        calls = self.icacls_log.read_text().splitlines()
+        keyfile = str(self.home / ".ssh" / "infinitary_crew_signing_ed25519")
+        self.assertEqual(calls, [f"{keyfile}.new /inheritance:r /grant:r tester:F SYSTEM:F Administrators:F"])
 
     def test_a_second_run_changes_nothing(self):
         self.assertEqual(self.install(), "True")

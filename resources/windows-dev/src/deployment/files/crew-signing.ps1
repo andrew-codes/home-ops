@@ -32,13 +32,8 @@ function Protect-PrivateKey {
   # ssh-keygen refuses a private key other users can read. Keeps SYSTEM, the administrators
   # and the user.
   param([string]$Path)
-  if (Get-Command icacls.exe -ErrorAction SilentlyContinue) {
-    $null = & icacls.exe $Path /inheritance:r /grant:r "$($env:USERNAME):F" 'SYSTEM:F' 'Administrators:F'
-    if ($LASTEXITCODE -ne 0) { throw "icacls could not restrict $Path" }
-  } elseif (Get-Command chmod -ErrorAction SilentlyContinue) {
-    # Only the checks run here, on Linux; the guest takes the branch above.
-    & chmod 600 $Path
-  }
+  $null = & icacls.exe $Path /inheritance:r /grant:r "$($env:USERNAME):F" 'SYSTEM:F' 'Administrators:F'
+  if ($LASTEXITCODE -ne 0) { throw "icacls could not restrict $Path" }
 }
 
 function Get-PublicKeyOf {
@@ -46,20 +41,25 @@ function Get-PublicKeyOf {
   # allowed-signers file carry.
   param([string]$SshKeygen, [string]$Path)
   $line = & $SshKeygen -y -f $Path
-  if ($LASTEXITCODE -ne 0 -or -not $line) { throw "ssh-keygen could not read the crew signing key at $Path" }
+  if ($LASTEXITCODE -ne 0 -or -not $line) { throw "ssh-keygen could not read the private key; check the field $CrewKeyField of the 1Password item" }
   ($line -join '').Trim()
 }
 
 function Update-GitConfigLocal {
-  # Puts the crew block last in ~/.gitconfig.local, replacing an earlier copy. Last, because
-  # git applies the include where it stands: a signer or key devtools writes later must land
-  # above it. The empty sections give those lines a place above the include.
+  # Puts the include last in ~/.gitconfig.local, in a marked block that is replaced on every
+  # run. Last, because git applies the include where it stands: a signer or key that devtools
+  # or `git config --file` adds later must land above it. The two sections are kept above the
+  # block, outside it, so that such lines are in the user's part of the file and survive the
+  # next run; they are added only when missing.
   param([string]$Path, [string]$Block)
   $text = ''
   if (Test-Path -LiteralPath $Path) { $text = [IO.File]::ReadAllText($Path).Replace("`r`n", "`n") }
   $pattern = '(?ms)^' + [regex]::Escape($CrewBlockBegin) + '\n.*?^' + [regex]::Escape($CrewBlockEnd) + '\n?'
   $rest = [regex]::Replace($text, $pattern, '')
   if ($rest -and -not $rest.EndsWith("`n")) { $rest += "`n" }
+  foreach ($section in '[user]', '[gpg "ssh"]') {
+    if ($rest -notmatch ('(?m)^' + [regex]::Escape($section) + '[ \t]*$')) { $rest += "$section`n" }
+  }
   Set-FileText $Path ($rest + $Block)
 }
 
@@ -77,10 +77,24 @@ function Install-CrewSigning {
   $changed = $false
 
   $keyText = ($PrivateKey.Replace("`r`n", "`n").Trim()) + "`n"
-  if (Set-FileText $privatePath $keyText) { $changed = $true }
-  Protect-PrivateKey $privatePath
-
-  $publicKey = Get-PublicKeyOf $SshKeygen $privatePath
+  # The new key is read by ssh-keygen in a protected temporary file before it replaces the
+  # key in place: a badly pasted field must not destroy the key that works.
+  $current = $null
+  if (Test-Path -LiteralPath $privatePath) { $current = [IO.File]::ReadAllText($privatePath) }
+  if ($current -ceq $keyText) {
+    $publicKey = Get-PublicKeyOf $SshKeygen $privatePath
+  } else {
+    $pending = "$privatePath.new"
+    try {
+      $null = Set-FileText $pending $keyText
+      Protect-PrivateKey $pending
+      $publicKey = Get-PublicKeyOf $SshKeygen $pending
+      Move-Item -LiteralPath $pending -Destination $privatePath -Force
+      $changed = $true
+    } finally {
+      if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending -Force }
+    }
+  }
   if (Set-FileText $publicPath "$publicKey`n") { $changed = $true }
 
   $signersPath = Join-Path $crewDir 'crew-allowed-signers'
@@ -98,8 +112,6 @@ function Install-CrewSigning {
 
   $block = @(
     $CrewBlockBegin
-    '[user]'
-    '[gpg "ssh"]'
     "[includeIf `"gitdir/i:$(ConvertTo-GitPath $AppData)/infinitary/`"]"
     "`tpath = $(ConvertTo-GitPath $crewConfig)"
     $CrewBlockEnd
