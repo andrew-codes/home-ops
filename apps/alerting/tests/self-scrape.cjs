@@ -2,8 +2,9 @@
 // format, one series per line) for scripts/test-self-scrape.sh.
 //   wait <count>  succeeds once <count> vmagents have 3 readings each
 //   check         Intent: "a planned vmagent rollout no longer inflates vmagent's
-//                 own counters". A counter that goes down within one series reads
-//                 as a reset, and the next reading counts in full.
+//                 own counters, so its dashboard shows no false spike". A counter
+//                 that goes down within one series reads as a reset, and the next
+//                 reading counts in full.
 const readings = require("fs")
   .readFileSync(0, "utf8")
   .split("\n")
@@ -28,7 +29,7 @@ if (mode === "wait") {
 const failures = []
 
 const counters = readings.filter(({ metric }) =>
-  metric.__name__.endsWith("_total"),
+  /_(total|sum|count|bucket)$/.test(metric.__name__),
 )
 const falling = counters.filter(({ values }) =>
   values.some((value, i) => i > 0 && value < values[i - 1]),
@@ -37,12 +38,20 @@ if (counters.length === 0) failures.push("vmagent stored no counters")
 for (const { metric, values } of falling)
   failures.push(`${metric.__name__} goes down: ${values.join(" ")}`)
 
-// TargetDown opens an incident per set of labels on `up`.
-const targets = named("up")
-if (targets.length !== 1)
-  failures.push(
-    `up has ${targets.length} series instead of 1: ${JSON.stringify(targets.map(({ metric }) => metric))}`,
-  )
+// ProcessRestartingTooOften reads the first across pods, the dashboard's Uptime
+// table matches the other two with each other, and TargetDown opens an incident
+// per set of labels on `up`.
+for (const name of [
+  "process_start_time_seconds",
+  "vm_app_start_timestamp",
+  "up",
+]) {
+  const labels = named(name).map(({ metric }) => metric)
+  if (labels.length !== 1)
+    failures.push(
+      `${name} has ${labels.length} series instead of 1: ${JSON.stringify(labels)}`,
+    )
+}
 
 if (failures.length > 0) {
   console.error(`FAIL: ${failures.length} problem(s)`)
@@ -50,5 +59,5 @@ if (failures.length > 0) {
   process.exit(1)
 }
 console.log(
-  `two vmagents at once: none of ${counters.length} counter series goes down, and up has one series`,
+  `two vmagents at once: none of ${counters.length} counter series goes down, and the start times stay in one series`,
 )
