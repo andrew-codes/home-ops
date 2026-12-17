@@ -15,9 +15,9 @@
 
   tasks:
     # Terraform's apply succeeds even when the provider dropped the change, and its warning is
-    # not printed. provision.ts refuses the one known cause, a changed cloud-init value, before
-    # it applies. qm config shows pending values, so this holds before and after the reboot that
-    # brings them into effect.
+    # not printed. provision.ts refuses a changed cloud-init value before it applies; this finds
+    # a change dropped for another reason, when the args line is missing because of it. qm config
+    # shows pending values, so this holds before and after the reboot that brings them into effect.
     - name: Read the VM's settings
       ansible.builtin.command: qm config {{ vm_id }}
       register: vm_settings

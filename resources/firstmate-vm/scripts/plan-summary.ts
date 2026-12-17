@@ -71,11 +71,12 @@ const cloudInitChanges = (plan: TerraformPlan): string[] =>
     })
 
 /**
- * Why applying the plan would send nothing to Proxmox and what to do about it, or
- * `undefined` when the plan can be applied. provision.tf turns `automatic_reboot` off,
- * so the provider drops an update that changes a cloud-init value, with every other
- * change in it. The apply still succeeds, with a warning that packages/terraform does
- * not print, so the plan is the only place to see it.
+ * The cloud-init values that differ, because of which applying the plan would send nothing
+ * to Proxmox, and what to do about it, or `undefined` when none differs. provision.tf turns
+ * `automatic_reboot` off, so the provider drops an update that changes one of them, with
+ * every other change in it. The apply still succeeds, with a warning that packages/terraform
+ * does not print, so the plan is the only place to see it. The provider can drop an update
+ * for other reasons too, which this does not look for.
  */
 const droppedPlanReason = (plan: TerraformPlan): string | undefined => {
   const changes = cloudInitChanges(plan)
