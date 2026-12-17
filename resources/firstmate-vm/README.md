@@ -210,10 +210,11 @@ hostname `firstmate` ([`tasks/tailscale.yml`](src/deployment/tasks/tailscale.yml
   example `tag:firstmate`, which must exist in the tailnet policy), and a short expiry such as 1 day,
   since the key only matters for the first join. A tagged node has key expiry disabled; an untagged one
   would need re-authenticating in the console after the node key expires.
-- **The key never leaves the secret path.** It reaches the play through `runPlaybook`'s `secretVars`
-  file, is written to a root-only 0600 file in a private temporary directory, handed to
-  `tailscale up --auth-key=file:...` and the directory is removed straight after (also when the join
-  fails). It is on no command line, in no log (`no_log: true`), not in Terraform or the cloud-init snippet.
+- **The key is never on a command line, in a log or in a file**, so a run that you stop or that is killed
+  leaves no copy of it. Ansible gets it in the environment variable `TAILSCALE_AUTH_KEY`, which only your
+  account and an administrator can read while the run lasts. On the guest, `tailscale up` reads the key from
+  its standard input. It is not in Terraform or the cloud-init snippet. If you stop the run during the join,
+  the guest can still finish joining.
 - **Idempotent.** When `tailscale status` says the node is `Running`, the join is skipped and the key is
   not needed or read by the play, so a second deploy changes nothing and a revoked or expired key does no
   harm. The field can be deleted after the first join. If the node is not connected and the field is
@@ -656,9 +657,9 @@ and `terraform validate`. These need the real host or guest and have not run:
   an EFI system partition and should boot. The fallback is SeaBIOS, as k8s-main uses.
 - Whether the host really has one NUMA node and 32 threads (`lscpu`, `numactl -H`), and the free space in
   the thin pool. `pve-prepare.yml` checks the pool.
-- Tailscale: the apt repository, the pinned key, `tailscale up --auth-key=file:...` joining the tailnet
-  as `firstmate`, and the tunnel over the tailnet name. The join logic was run against a stand-in
-  `tailscale` (connected, not connected, with and without a key), not a real tailnet.
+- Tailscale: joining the real tailnet as `firstmate`, and the tunnel over the tailnet name. `deploy` installed
+  Tailscale from the pinned repository on an Ubuntu 24.04 container and joined it to a local control server
+  (Headscale).
 - The Home Assistant share: the cifs mount on the guest, the account's permissions on the NAS and git over the
   mount. The credentials, fstab, automount and verify logic ran against stand-in commands only.
 - XFCE, xrdp, `xorgxrdp` and the GNOME keyring unlocking through PAM, and Infinitary on software

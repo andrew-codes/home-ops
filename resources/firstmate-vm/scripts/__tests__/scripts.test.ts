@@ -107,6 +107,7 @@ const calls: string[] = []
 
 beforeEach(() => {
   calls.length = 0
+  delete process.env.TAILSCALE_AUTH_KEY
   ;(runPlaybook as jest.Mock).mockReset().mockImplementation(async () => {
     calls.push("playbook")
   })
@@ -408,41 +409,53 @@ describe("deploy", () => {
     expect(JSON.stringify(vars)).not.toContain(PASSWORD)
   })
 
-  it("hands the Tailscale auth key over only through the secret file", async () => {
-    await deploy(
-      configurationApi({ "firstmate-vm/tailscale-auth-key": TAILSCALE_KEY })
-        .api,
-    )
+  // The goal this holds: the auth key reaches the play without being on a command line or
+  // in a file. runPlaybook puts its arguments on one or in the other.
+  it.each([
+    { ending: "works", failure: undefined },
+    { ending: "fails", failure: new Error("the play failed") },
+  ])(
+    "hands the Tailscale auth key over only in the environment, and clears it when the play $ending",
+    async ({ failure }) => {
+      let given: string | undefined
+      ;(runPlaybook as jest.Mock).mockImplementationOnce(async () => {
+        given = process.env.TAILSCALE_AUTH_KEY
+        if (failure) throw failure
+      })
 
-    const [, , vars, privateKey, secretVars] = (runPlaybook as jest.Mock).mock
-      .calls[0]
-    expect(secretVars).toEqual({
-      ...keysVars,
-      admin_password: PASSWORD,
-      tailscale_auth_key: TAILSCALE_KEY,
-    })
-    expect(privateKey).toBeUndefined()
-    expect(JSON.stringify(vars)).not.toContain(TAILSCALE_KEY)
-  })
+      const error = await deploy(
+        configurationApi({ "firstmate-vm/tailscale-auth-key": TAILSCALE_KEY })
+          .api,
+      ).catch((e) => e)
 
-  it("deploys without a Tailscale auth key, for a node that is already connected", async () => {
-    await deploy(configurationApi().api)
+      expect(error).toBe(failure)
+      expect(given).toBe(TAILSCALE_KEY)
+      expect(
+        JSON.stringify((runPlaybook as jest.Mock).mock.calls),
+      ).not.toContain(TAILSCALE_KEY)
+      expect(process.env).not.toHaveProperty("TAILSCALE_AUTH_KEY")
+    },
+  )
 
-    const [, , , , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
-    expect(secretVars).toEqual({ ...keysVars, admin_password: PASSWORD })
-    expect(secretVars).not.toHaveProperty("tailscale_auth_key")
-  })
+  it.each([
+    { field: "missing", value: null },
+    { field: "blank", value: "  \n" },
+  ])(
+    "deploys without a Tailscale auth key when the field is $field, and never uses the caller's own",
+    async ({ value }) => {
+      process.env.TAILSCALE_AUTH_KEY = "tskey-auth-kFromTheShell-abcdef"
+      let given: string | undefined
+      ;(runPlaybook as jest.Mock).mockImplementationOnce(async () => {
+        given = process.env.TAILSCALE_AUTH_KEY
+      })
 
-  it("treats an empty Tailscale auth key as absent", async () => {
-    await deploy(
-      configurationApi({ "firstmate-vm/tailscale-auth-key": "  \n" }).api,
-    )
+      await deploy(
+        configurationApi({ "firstmate-vm/tailscale-auth-key": value }).api,
+      )
 
-    expect((runPlaybook as jest.Mock).mock.calls[0][4]).toEqual({
-      ...keysVars,
-      admin_password: PASSWORD,
-    })
-  })
+      expect(given).toBe("")
+    },
+  )
 
   it("hands the TrueNAS login to the playbook only through the secret file", async () => {
     await deploy(
