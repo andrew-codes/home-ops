@@ -34,6 +34,8 @@ Everything is applied by one playbook, [`scripts/deploy.yml`](scripts/deploy.yml
 
 ## Deploying
 
+If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
+
 ```bash
 OP_VAULT=<vault-name> nx run pbs:deploy
 ```

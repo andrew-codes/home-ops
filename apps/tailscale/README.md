@@ -14,6 +14,9 @@ A freshly provisioned exit node resolves DNS through both Pi-holes: the `nameser
 holds `pihole/ip` and `pihole2/ip` space-separated. tailscaled's peerapi forwards the phone's DNS queries with that
 resolver (the LXC's OS resolver, `/etc/resolv.conf`).
 
+The `nx` commands on this page read 1Password. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the
+`home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
+
 ### Changing the resolvers of the existing exit node
 
 Required for the critical alert to match the phone's path: until the live LXC's `/etc/resolv.conf` lists both Pi-holes, a
@@ -85,7 +88,9 @@ the live LXC's `/etc/resolv.conf` lists both Pi-holes; see the section above for
 ### One-time setup
 
 1. **Seal the exit node's address** (the captain, signed in to 1Password). The vmagent jobs read the `tailscale` secret
-   (`ip`, from 1Password `tailscale/ip`), which is in the sealed list of `packages/configuration-1password`:
+   (`ip`, from 1Password `tailscale/ip`), which is in the sealed list of `packages/configuration-1password`.
+   If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run
+   `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
    ```bash
    OP_VAULT=home-ops yarn nx g @ha/secrets:seal production

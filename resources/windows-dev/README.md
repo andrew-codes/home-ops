@@ -8,6 +8,10 @@ itself from the Windows 11 and virtio-win ISOs that are already on the `nas-iso`
 on 2026-12-14 and has 32 GiB now, see [Resizing memory](#resizing-memory). The parts that were never
 checked on the real host are listed in [Not verified](#not-verified).
 
+The `nx` commands on this page read 1Password. If the terminal loads an
+`OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run
+`unset OP_SERVICE_ACCOUNT_TOKEN` first.
+
 ## How it is built
 
 It follows `resources/k8s`: Ansible prepares the host, Terraform (Telmate `proxmox`
@@ -378,6 +382,9 @@ not used), and `tailscale/auth-key` (see [Tailscale](#tailscale)).
 
 Not from an agent session: see [AGENTS.md](AGENTS.md). Needs `terraform` and `ansible` on
 the machine that runs it, and the host prepared as below.
+
+If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault,
+run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 1. **Prepare the host** (`nx run pve:deploy-gpu`, then reboot from the console and
    `nx run pve:verify-gpu`) - see [apps/pve](../pve/README.md#running-the-gpu-preparation)

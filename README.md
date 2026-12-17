@@ -8,6 +8,8 @@ This mono-repo consists of all the applications and services used in my home lab
 - service configuration and secrets are managed by a 1Password vault
 - centralized logging, metrics, and monitoring
 
+Most `nx` commands in this repository read the 1Password vault `home-ops`. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see it, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
+
 ## Access model
 
 Two names go through the Cloudflare tunnel (`infrastructure/production/cloudflared/config.yaml`). The tunnel's catch-all returns 404.

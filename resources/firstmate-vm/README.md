@@ -15,6 +15,9 @@ personal-profile devtools.
 The host has 123.5 GiB of memory and two other big guests, so the order matters. `provision` stops
 before it changes anything if the VM does not fit.
 
+The `nx` commands read 1Password. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot
+see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
+
 1. **Resize k8s-main** from 64 GiB to 24 GiB. It is its own change, see
    [`resources/k8s`](../k8s/README.md) and the memory budget below. It stops the cluster for a few
    minutes.

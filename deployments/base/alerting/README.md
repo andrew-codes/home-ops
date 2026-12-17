@@ -408,7 +408,9 @@ the same way (see [One-time setup](#one-time-setup)).
    Issues, Edit Issues and Transition Issues in `HO`. Create an API token for it at
    `https://id.atlassian.com/manage-profile/security/api-tokens`. Atlassian API tokens expire after at most a
    year, so note the date.
-2. Add the two fields to the 1Password item `alertmanager-receivers` in the `home-ops` vault:
+2. Add the two fields to the 1Password item `alertmanager-receivers` in the `home-ops` vault.
+   If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run
+   `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
    ```sh
    export OP_VAULT=home-ops
@@ -519,7 +521,9 @@ writes the SealedSecrets.
 
 1. Pick a long random webhook id (for example `openssl rand -hex 24`) and take the ping URL from the
    Healthchecks.io check (step 3).
-2. Scaffold the 1Password item (safe to re-run, existing values are never overwritten):
+2. Scaffold the 1Password item (safe to re-run, existing values are never overwritten).
+   If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run
+   `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
    ```sh
    export OP_VAULT=home-ops

@@ -131,7 +131,9 @@ this is the order to do them in.
 2. **Network.** Plug in the wired network. Give the PC the IP in `gaming-pc/ip`
    in 1Password (a DHCP reservation on the router, or a static IP in Windows).
    If the IP changed, update that 1Password field.
-3. **Enable SSH.** On the Mac, from the repo root:
+3. **Enable SSH.** If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that
+   cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
+   On the Mac, from the repo root:
 
    ```bash
    yarn nx pre-deploy gaming-pc
@@ -162,6 +164,9 @@ this is the order to do them in.
    every run. The Mac's private key must be loaded in the SSH agent.
 
 ## 5. Run the deploy
+
+If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the
+`home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 From the repo root, on the Mac:
 

@@ -5,14 +5,25 @@ import { ConfigurationApi } from "@ha/configuration-api"
 
 const execFile = promisify(execFileCb)
 
-const toOnePasswordReference = (secretName: string, vault: string): string => {
+// The one mapping from a secret name to its place in 1Password. What reads a
+// field and what creates it must both use it. A file extension is left out
+// because op reads `credentials.json[text]=` as section `credentials`, field
+// `json`.
+const toOnePasswordItemAndField = (
+  secretName: string,
+): { item: string; field: string } => {
   const parts = secretName.split("/")
   if (parts.length === 1) {
-    return `op://${vault}/${secretName}/credential`
+    return { item: secretName, field: "credential" }
   }
-  const rawField = parts[parts.length - 1]
-  const field = rawField.replace(/\.[^.]+$/, "")
-  const item = parts.slice(0, -1).join("-")
+  return {
+    item: parts.slice(0, -1).join("-"),
+    field: parts[parts.length - 1].replace(/\.[^.]+$/, ""),
+  }
+}
+
+const toOnePasswordReference = (secretName: string, vault: string): string => {
+  const { item, field } = toOnePasswordItemAndField(secretName)
   return `op://${vault}/${item}/${field}`
 }
 
@@ -122,6 +133,8 @@ const sealedSecretNames = [
   "control4-licenses/owner-password",
 ] as const
 
+// Every name the workspace reads and the scaffold generator creates. The sealed
+// names are part of it, so a name the seal generator reads is always created.
 const secretNames = [
   "nas/ip",
   "dev/ssh-key/public",
@@ -131,9 +144,6 @@ const secretNames = [
   "home-assistant/ssh-key-public",
   "k8s/ip",
   "k8s/pod-network-cidr",
-  "pihole/ip",
-  "pihole/password",
-  "pihole2/ip",
   // The TrueNAS bridge or interface on the same layer 2 network as pihole2/ip,
   // which the Pi-hole 2 container attaches to (apps/truenas src/containers,
   // apps/pihole scripts/provision.ts). Required there: no default.
@@ -149,7 +159,6 @@ const secretNames = [
   // Joins the exit node (apps/tailscale) and windows-dev to the tailnet. What kind of
   // key it must be is in resources/windows-dev/README.md, "Tailscale".
   "tailscale/auth-key",
-  "tailscale/ip",
   "tailscale/subnet-routes",
   "truenas/ip",
   "truenas/username",
@@ -169,7 +178,6 @@ const secretNames = [
   // deploy runs without it.
   "firstmate-vm/truenas",
   "unifi/ip",
-  "gaming-pc/ip",
   // The Tailscale address of the home gateway (the tailnet-only entry point for
   // ha, grafana, zwave, ps, nas, synology and homebox). apps/pihole writes it
   // into Pi-hole's dns.hosts. Absent until the gateway exists.
@@ -220,58 +228,9 @@ const secretNames = [
   "firstmate-vm/tailscale-auth-key",
   "nut/monitor-username",
   "nut/monitor-password",
-  "grafana-admin/admin-password",
-  "grafana-admin/admin",
-  "home-assistant-token/token",
-  "mqtt-credentials/password",
-  "mqtt-credentials/username",
-  "mqtt-passwd/passwd",
-  "psn-accounts/accounts",
-  "regcred/email",
-  "regcred/password",
-  "regcred/server",
-  "regcred/username",
-  "tsauthkey",
-  "tunnel-credentials/credentials.json",
   "unifi/password",
   "unifi/username",
-  "homebox-oidc/client-secret",
-  "homebox-oidc/client-id",
-  "homebox-oidc/issuer-url",
-  "home-assistant/ssh-key-private",
-  "voice-agent/home-assistant-token",
-  "voice-agent/anthropic-api-key",
-  "voice-agent/langsmith-api-key",
-  "alertmanager-receivers/home-assistant-webhook-url",
-  "alertmanager-receivers/healthchecks-ping-url",
-  "alertmanager-receivers/jira-user",
-  "alertmanager-receivers/jira-api-token",
-  "tailscale-operator-oauth/client-id",
-  "tailscale-operator-oauth/client-secret",
-  "truenas/csi-api-key",
-  "cloudflare-dns/api-token",
-  // The owner token for the couch-colors vote collector's /results endpoint
-  // (deployments/production/couch-colors). Sealed into the default namespace.
-  "couch-colors-results/token",
-  // Offsite backup of the block volumes to Backblaze B2 (infrastructure/base/velero).
-  // The velero item holds the bucket, its S3 endpoint and region, and a B2
-  // application key scoped to that bucket. The seal generator builds the
-  // credentials file `cloud` from key-id and application-key. The repository
-  // password encrypts the kopia repository in the bucket: losing it makes the
-  // backups unreadable. Sealed into the velero namespace, see
-  // tools/nx-secrets-generators/src/generators/secrets-seal.ts.
-  "velero/bucket",
-  "velero/s3-url",
-  "velero/region",
-  "velero/key-id",
-  "velero/application-key",
-  "velero-repo-credentials/repository-password",
-  // The Control4 license service (deployments/production/control4-licenses): the
-  // current lease signing key and the owner page password. The item also holds a
-  // spare lease key, which is never registered here, so it never reaches the
-  // cluster.
-  "control4-licenses/lease-private-key",
-  "control4-licenses/owner-password",
+  ...sealedSecretNames,
 ] as const
 
 const onePasswordConfiguration = createOnePasswordConfigurationApi(secretNames)
@@ -281,6 +240,7 @@ const sealedOnePasswordConfiguration =
 export {
   onePasswordConfiguration,
   sealedOnePasswordConfiguration,
+  toOnePasswordItemAndField,
   toOnePasswordReference,
 }
 export default createOnePasswordConfigurationApi

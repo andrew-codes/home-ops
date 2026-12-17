@@ -23,6 +23,8 @@ The destination is the Kubernetes node (`k8s/ip`), on the NodePorts the `metrics
 
 ## Deploying
 
+If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
+
 ```bash
 OP_VAULT=<vault-name> nx run truenas:deploy
 ```
@@ -47,6 +49,8 @@ Run it as the captain, not from an agent session - see [AGENTS.md](AGENTS.md). [
 ## Upgrading TrueNAS
 
 [`src/upgrade/index.yml`](src/upgrade/index.yml) upgrades the NAS through the middleware's own update API (`update.run`), the same call the web interface makes. The captain runs it, never an agent session - see [AGENTS.md](AGENTS.md).
+
+If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 ```bash
 OP_VAULT=<vault-name> nx run truenas:upgrade-check   # pre-checks only, writes nothing

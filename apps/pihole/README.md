@@ -10,6 +10,9 @@ provisioned exit node gets both resolvers from the `nameserver` variable, which 
 `pihole/ip` and `pihole2/ip`. Provision only creates a new container, so it cannot change the existing one. Change the
 existing exit node in place, with the commands in [apps/tailscale/README.md](../tailscale/README.md#changing-the-resolvers-of-the-existing-exit-node).
 
+The `nx` commands on this page read 1Password. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops`
+vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
+
 ## Deploy (`nx run pihole:deploy`)
 
 `nx run pihole:deploy` runs [`src/deployment/index.yml`](src/deployment/index.yml) on both Pi-holes (`pihole/ip`, `pihole2/ip`), then `pihole:deploy-observability`. The play is safe to run against a live Pi-hole, because the household's DNS is the Pi-hole. It first looks at each host (pre-flight) and prints what it found:
@@ -245,7 +248,9 @@ rsyslog ruleset, so they do not also fill `/var/log/syslog` on the Pi-hole.
 
 1. **Seal the credentials** (the captain, signed in to 1Password). The exporter and the vmagent jobs read the `pihole`
    (`ip`, `password`) and `pihole2` (`ip`) secrets, from 1Password `pihole/ip`, `pihole/password` and `pihole2/ip`, which are
-   in the sealed list of `packages/configuration-1password`:
+   in the sealed list of `packages/configuration-1password`.
+   If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run
+   `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
    ```bash
    OP_VAULT=home-ops yarn nx g @ha/secrets:seal production

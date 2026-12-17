@@ -20,6 +20,8 @@ Everything is found by name or by switch MAC, never by position. Names that are 
 
 ## Run order
 
+If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
+
 ```bash
 OP_VAULT=<vault> nx run unifi:probe          # read-only: switches, ports, free ports, link speeds, profiles
 OP_VAULT=<vault> nx run unifi:storage-plan   # read-only: what would change, what is held
@@ -116,6 +118,8 @@ The policies, in the order the firewall evaluates them:
 The addresses of the cluster node, firstmate and the captain's computers come from 1Password and the environment, not from this repository.
 
 ### Run order
+
+If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 ```bash
 OP_VAULT='<vault>' nx run unifi:runner-probe     # read-only: the firewall's own field names and what is missing

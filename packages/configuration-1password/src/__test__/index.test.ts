@@ -28,6 +28,14 @@ describe("toOnePasswordReference", () => {
       "op://my-vault/tsauthkey/credential",
     )
   })
+
+  // The field the production vault already holds.
+  test("Leaves the file extension out of the field.", async () => {
+    const { toOnePasswordReference } = await import("..")
+    expect(
+      toOnePasswordReference("tunnel-credentials/credentials.json", "my-vault"),
+    ).toEqual("op://my-vault/tunnel-credentials/credentials")
+  })
 })
 
 describe("createOnePasswordConfigurationApi", () => {

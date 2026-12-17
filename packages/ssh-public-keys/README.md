@@ -37,7 +37,7 @@ The 1Password app folds the line breaks of these fields. A field made by `op` (e
 
 ## Adding a key
 
-1. Edit the field with the `op` command line, not in the 1Password app. Read the current list, then write it back with the new key on its own line (never paste a private key):
+1. Edit the field with the `op` command line, not in the 1Password app. Read the current list, then write it back with the new key on its own line (never paste a private key). If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
    ```sh
    current=$(op read "op://<vault>/<item>/<field>") &&

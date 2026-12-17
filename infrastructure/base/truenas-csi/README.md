@@ -39,6 +39,8 @@ The Flux Kustomizations `snapshot-controller` and `truenas-csi` in [`clusters/pr
 
 The playbook in [`apps/truenas`](../../../apps/truenas/README.md#kubernetes-volumes) does steps 1 and 6 and the NFS parts below (`OP_VAULT=<vault> nx run truenas:deploy`, captain-run). Do the rest once in the TrueNAS UI or shell. Agent sessions never run them, in line with [`apps/truenas/AGENTS.md`](../../../apps/truenas/AGENTS.md). Never paste the API key into chat, a log or a file.
 
+The `nx` commands on this page read 1Password. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
+
 1. **Parent dataset (playbook).** The play creates the filesystem dataset `fast/k8s` with LZ4, no share and no quota. Set a quota on it by hand only if the cluster should have a hard ceiling. `fast` is one mirror of two 2 TB SSDs, and thick zvols reserve their full size, so check that the volumes planned for it fit.
 2. **iSCSI service and portal.** Start the iSCSI service and set it to start at boot. Under Shares, iSCSI, Portals, create a portal that listens on the NAS address, port 3260, and set `truenas.iscsiPortal` in [`helm-release.yaml`](helm-release.yaml) to it. That value is the portal the driver uses today. The storage network (see [Moving iSCSI to the storage network](#moving-iscsi-to-the-storage-network)) adds a second address to the portal, and the driver moves to it only at its cutover step. The driver looks for that portal and does not create one. If no portal listens on that address, volume creation fails with `no iSCSI portal listens on`. The driver creates the targets, extents and initiator groups itself. Leave the global base name at its default.
 3. **API user and key.** Create a local user for the driver, for example `k8s-csi`, with no password login and no SSH access. Give it the Full Administrator privilege. Narrower roles do not cover dataset and snapshot deletion on 25.10 ([truenas-csi issue 12](https://github.com/truenas/truenas-csi/issues/12)). TrueNAS cannot scope a key to one dataset, so a leaked key can reach every pool. The `Retain` policy and the initiator allow-list limit the damage a mistaken PVC delete can do. Create an API key for that user under Credentials, API Keys. The key is shown once.
@@ -61,6 +63,8 @@ What stays manual:
 The node plugin runs `iscsiadm` on the host, through `nsenter` into the mount namespace of PID 1. It does not bring its own initiator. The VM needs this before the first volume.
 
 Apply and check it with the Ansible in [`resources/k8s`](../../../resources/k8s/README.md#iscsi-initiator). A fresh `provision` or `deploy` already includes it. On the running node:
+
+If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 ```sh
 OP_VAULT=<vault> nx run resource-k8s:iscsi          # install, load, set the initiator name and both timeouts, enable iscsid
@@ -201,6 +205,8 @@ Use the IP and not `nas.smith-simms.family`. That name resolves to the tailnet g
 ## The API key
 
 The key is never in this repo. The chart reads it from the Secret `truenas`, key `csi-api-key`, in the `truenas-csi` namespace (`truenas.existingSecret` and `truenas.existingSecretKey`). The seal generator builds that Secret from the 1Password field `csi-api-key` on the `truenas` item:
+
+If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 ```sh
 OP_VAULT=<vault that holds the truenas item> yarn nx g @ha/secrets:seal production
@@ -368,6 +374,8 @@ iSCSI moves from the flat network to its own: VLAN 20, `192.168.20.0/29`, the NA
 **The portal flip is a separate pull request.** The merged storage-network changes leave `truenas.iscsiPortal` in [`helm-release.yaml`](helm-release.yaml) on the original portal, so they changed nothing for the driver. Read that file for the portal in use. The one-line flip to the storage-network portal lives on the local branch `fm/ho-storage-vlan-flip` and is opened as a pull request only at step 6, when the cabling is confirmed and the portal is proven to listen on both addresses. The driver looks up the portal by that address when it starts, so the flip is the step that moves traffic, and merging it earlier would stop the controller.
 
 Why the order is add, move, remove: a volume's session is made at attach time, to the portal the controller was started with, and a VolumeAttachment keeps its old portal even across a node reboot. A volume only moves when its attachment is recreated, which means its workload stops. So the old address stays up until every attachment has moved.
+
+The `nx` commands in the table read 1Password. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 | Step | Needs the cable | What                                                                                       | How                                                                                                                                                                                                                                                                                 |
 | ---- | --------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

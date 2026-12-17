@@ -48,6 +48,8 @@ Installed from the Mac App Store, declared in [`src/mas-apps.nix`](src/mas-apps.
 
 ## Deploying
 
+If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the vault in `op://…`, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
+
 ```bash
 NAS_HOST=<nas-ip-or-hostname> \
 NAS_USERNAME=<nas-user> \
