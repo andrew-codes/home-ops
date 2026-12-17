@@ -412,10 +412,6 @@ from the vault `home-ops`, like every other app. Create the item **`windows-dev`
 The field `crew-signing-key` is optional too: the **private** key the Infinitary crew signs commits with,
 the whole OpenSSH key file (`ssh-keygen -t ed25519 -N ""`, no passphrase). `deploy` restores it, see
 [Infinitary](#infinitary). Never print it. Its public half is the signing key to register on GitHub.
-To save the key that is on a running guest, run `scripts/save-crew-signing-key.sh` from a computer that has
-`op`, `jq` and SSH access to windows-dev. It reads the address and user from the item, shows the key on no
-screen and no command line, stops unless the text is an OpenSSH private key, replaces the field if it
-exists, and ends by printing the saved key's fingerprint to compare with the signing key on GitHub.
 
 Already there and reused: `pve-next/host` and `pve-next/password` (the Proxmox API login is
 `root@pam`, the same account `nx run pve:deploy` uses; the old host's `proxmox/*` entries are
