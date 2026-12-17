@@ -12,11 +12,12 @@ truenas_isos_nfs_hosts: []
 # The old iSCSI path: the portal address is the NAS itself (truenas/ip) and the
 # source the targets accept is the Kubernetes node (k8s/ip, as
 # observability_host). Both are passed in by scripts/deploy.ts. Only the `mgmt`
-# and `both` paths use them. The default path, `storage`, takes its two addresses
-# from vars/storage-network.yml.
+# and `both` paths open these addresses. `storage`, the default, takes its two
+# from vars/storage-network.yml, but still reads the list below to refuse while a
+# session comes from an old node address.
 truenas_iscsi_portal_ip: ""
 # For `mgmt` and `both`, another cluster node is a one-line addition to this
-# list. `storage` never reads it, so a node added only here cannot log in there.
+# list. On `storage`, a node added only here cannot log in.
 truenas_iscsi_allowed_networks:
   - "{{ observability_host | default('') }}/32"
 
