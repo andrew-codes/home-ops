@@ -7,7 +7,7 @@ Runs `ghcr.io/andrew-codes/control4-license-service`, which [`andrew-codes/contr
 | Public port | 8080, reached only through the Cloudflare tunnel (`infrastructure/production/cloudflared/config.yaml`)                          |
 | Owner page  | 8081, on the tailnet only, at `https://c4.smith-simms.family` through the [gateway](../../../README.md#access-model)            |
 | Data        | PVC `control4-licenses-data` on `truenas-iscsi`, in the [nightly offsite backup](../../../infrastructure/base/velero/README.md) |
-| Secrets     | `control4-licenses` (lease key and owner password)                                                                              |
+| Secrets     | `control4-licenses` (lease key, owner password and the Google client secret of the calendar sign-in)                            |
 | Alert       | `LicenseServiceUnreachable`, after an hour without an answer at the public address                                              |
 
 The image is pinned to a commit. To update it, change the tag in `deployment.yaml`.
