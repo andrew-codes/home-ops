@@ -28,6 +28,13 @@ state = os.environ["STANDIN_VM_STATE"]
 with open(os.environ["STANDIN_LOG"], "a") as f:
     f.write("qm %s\\n" % " ".join(args))
 if args[0] == "config":
+    if args[1] != "9000":
+        # The k8s-main guest itself: STANDIN_GUEST names a file when it exists.
+        if not os.path.exists(os.environ["STANDIN_GUEST"]):
+            sys.stderr.write("Configuration file does not exist\\n")
+            sys.exit(2)
+        print("name: k8s-main")
+        sys.exit(0)
     if not os.path.exists(state):
         sys.stderr.write("Configuration file 'nodes/pve-next/qemu-server/9000.conf' does not exist\\n")
         sys.exit(2)
@@ -55,6 +62,7 @@ const KEYS = [
 const run = (
   setup: (dir: string, vmState: string) => void = () => undefined,
   vars: Record<string, unknown> = {},
+  guestExists = false,
 ): Run => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "k8s-pve-prepare-"))
   tmpDirs.push(dir)
@@ -78,6 +86,8 @@ const run = (
     snippet_group: String(process.getgid?.() ?? 0),
     hostname: "k8s-main",
     template_id: "9000",
+    vm_id: "120144",
+    vm_in_state: false,
     // Keys reach Ansible as unsafe text, as runPlaybook's private vars file sends them:
     // the third comment must not be evaluated.
     ssh_public_keys: KEYS.map((key) => ({ __ansible_unsafe: key })),
@@ -98,6 +108,7 @@ const run = (
         STANDIN_CONTENT: "iso,vztmpl,backup",
         STANDIN_LOG: log,
         STANDIN_VM_STATE: vmState,
+        STANDIN_GUEST: guestExists ? log : path.join(dir, "no-guest"),
       },
     },
   )
@@ -159,10 +170,28 @@ describe("pve-prepare.yml", () => {
     )
   })
 
+  // HOO-217: Terraform gives no error for an empty or wrong place for the state, so the play
+  // stops before it rewrites the running VM's cloud-init snippet.
+  it("stops before any write when the guest exists and the state does not hold it", () => {
+    const result = run(undefined, {}, true)
+
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("does not hold it")
+    expect(result.calls.filter((call) => !call.startsWith("qm config"))).toEqual([])
+    expect(fs.existsSync(path.join(result.storage, "snippets"))).toBe(false)
+  })
+
+  it("goes on when the guest exists and the state holds it", () => {
+    const result = run(undefined, { vm_in_state: true }, true)
+
+    expect(result.status).toBe(0)
+  })
+
   it("builds the template, importing the image into the boot disk", () => {
     const result = run()
 
     expect(result.calls.filter((call) => call.startsWith("qm "))).toEqual([
+      "qm config 120144",
       "qm config 9000",
       expect.stringMatching(
         /^qm create 9000 --name ubuntu-2404-cloud .*--agent enabled=1 --serial0 socket$/,
@@ -182,6 +211,7 @@ describe("pve-prepare.yml", () => {
 
     expect(result.output).toContain("failed=0")
     expect(result.calls.filter((call) => call.startsWith("qm "))).toEqual([
+      "qm config 120144",
       "qm config 9000",
     ])
   })

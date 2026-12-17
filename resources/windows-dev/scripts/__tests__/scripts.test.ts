@@ -13,7 +13,11 @@ import provision from "../provision"
 import { canLogin, waitForPort } from "../ssh-probe"
 
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
-jest.mock("@ha/terraform", () => ({ apply: jest.fn(), plan: jest.fn() }))
+jest.mock("@ha/terraform", () => ({
+  apply: jest.fn(),
+  plan: jest.fn(),
+  statePull: jest.fn(),
+}))
 jest.mock("../ssh-probe", () => ({
   canLogin: jest.fn(),
   waitForPort: jest.fn(),
@@ -94,6 +98,17 @@ afterAll(() => {
   fs.rmSync(standInSshDirectory, { recursive: true, force: true })
 })
 
+// What `terraform state pull` printed for a key with no state, on Terraform 1.15.3.
+const emptyKeyState = JSON.stringify({
+    version: 4,
+    terraform_version: "1.15.3",
+    serial: 0,
+    lineage: "",
+    outputs: {},
+    resources: [],
+    check_results: null,
+  })
+
 const calls: string[] = []
 
 beforeEach(() => {
@@ -106,6 +121,8 @@ beforeEach(() => {
   ;(terraform.apply as jest.Mock).mockReset().mockImplementation(async () => {
     calls.push("terraform")
   })
+  // A state pull of a key that holds no state.
+  ;(terraform.statePull as jest.Mock).mockReset().mockResolvedValue(emptyKeyState)
 })
 
 // Intent: HOO-217, a read-only plan of windows-dev, so a state copied to the shared bucket
@@ -159,10 +176,54 @@ describe("provision", () => {
     expect(hosts).toEqual(["pve-next.local"])
     expect(vars).toEqual({
       install_media: true,
+      vm_id: "30000",
+      vm_in_state: false,
       pve_node: "pve-next",
       gpu_mapping_id: "rtx5080-gpu",
       gpu_audio_mapping_id: "rtx5080-audio",
       windows_username: "dev",
+    })
+  })
+
+  // HOO-217: Terraform gives no error for an empty or wrong place for the state, so the
+  // prepare play has to know whether the shared state holds the VM before it writes.
+  it("tells the prepare playbook when the shared state holds the VM", async () => {
+    ;(terraform.statePull as jest.Mock).mockResolvedValue(
+      JSON.stringify({
+        resources: [
+          {
+            type: "proxmox_vm_qemu",
+            name: "windows_dev",
+            instances: [{ attributes: { id: "pve-next/qemu/30000" } }],
+          },
+        ],
+      }),
+    )
+
+    await provision(configurationApi())
+
+    expect((runPlaybook as jest.Mock).mock.calls[0][2]).toMatchObject({
+      vm_in_state: true,
+    })
+  })
+
+  it("does not take another VM's state for its own", async () => {
+    ;(terraform.statePull as jest.Mock).mockResolvedValue(
+      JSON.stringify({
+        resources: [
+          {
+            type: "proxmox_vm_qemu",
+            name: "windows_dev",
+            instances: [{ attributes: { id: "pve-next/qemu/120144" } }],
+          },
+        ],
+      }),
+    )
+
+    await provision(configurationApi())
+
+    expect((runPlaybook as jest.Mock).mock.calls[0][2]).toMatchObject({
+      vm_in_state: false,
     })
   })
 
@@ -385,7 +446,7 @@ describe("deploy", () => {
     expect(api.get).not.toHaveBeenCalledWith("windows-dev/crew-signing-key")
   })
 
-  // Intent: the Terraform state is git-ignored in another clone, so this target must
+  // Intent: the Terraform state is in the shared bucket, which this target must
   // run Ansible only.
   it("runs only the Tailscale playbook for deploy-tailscale", async () => {
     await deploy(

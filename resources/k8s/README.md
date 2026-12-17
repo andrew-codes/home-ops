@@ -51,13 +51,17 @@ version of a state file, so a bad write can be rolled back in the Backblaze web 
 
 `vm-plan` and `vm-apply` read the state with `terraform state pull` and stop before planning unless it holds
 `pve-next/qemu/120144`, saying what it holds instead. Terraform gives no error for an empty or wrong place, it only plans a
-create, so that check is the guard. `provision` also stops when the state still tracks an LXC container.
+create, so that check is the guard. `provision` also stops when the state still tracks an LXC container, and its prepare play stops before it writes when the
+guest exists and the state does not hold it.
 
 Do not import the VM to rebuild a lost state: an import plans a replacement, because the state then lacks `clone_id`.
 `prevent_destroy` makes that plan fail.
 
 `nx run resource-k8s:clean/provision` deletes the clone's working files and any leftover local `terraform.tfstate`. It does
-not touch the bucket.
+not touch the bucket. Run it only to drop a local state that no longer describes a guest you want to keep, and never before
+`terraform state pull` shows that the bucket holds the VM: in a clone whose local file is the only copy, it deletes the only
+copy. To copy older states into the bucket, see
+[Copying existing states in](../../packages/terraform/README.md#copying-existing-states-in).
 
 ## iSCSI initiator
 

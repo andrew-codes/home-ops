@@ -12,7 +12,8 @@ const assertOwnState = async (
   provisionDir: string,
   dataDir: string,
 ): Promise<{ holdsVm: boolean }> => {
-  // Terraform prints nothing, and exits 0, when the key holds no state at all.
+  // A key with no state prints nothing on older Terraform and a state with no
+  // resources on 1.15.3.
   const raw = await terraform.statePull(provisionDir, dataDir)
   if (!raw.trim()) return { holdsVm: false }
 

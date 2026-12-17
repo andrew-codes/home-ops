@@ -10,7 +10,7 @@ import sh from "shelljs"
  * key in it. The bucket and the application key come from the `terraform-state` item
  * in 1Password, so every clone reads the same states.
  */
-type Backend = { initCommand: string; env: Record<string, string> }
+type Backend = Record<string, string>
 
 const readBackend = async (): Promise<Backend> => {
   const read = async (
@@ -20,11 +20,18 @@ const readBackend = async (): Promise<Backend> => {
       | "terraform-state/key-id"
       | "terraform-state/application-key",
   ): Promise<string> => {
-    const value = (await onePasswordConfiguration.get(name))?.trim()
-    if (!value) {
-      throw new Error(
-        `Configuration value not found, ${name}. The Terraform states live in the 1Password item terraform-state.`,
+    const notFound = (why: string) =>
+      new Error(
+        `Configuration value not found, ${name}. The Terraform states live in the 1Password item terraform-state. ${why}`.trim(),
       )
+    // An absent item or field makes `op read` fail; keep its reason.
+    const value = (
+      await onePasswordConfiguration.get(name).catch((error) => {
+        throw notFound(error instanceof Error ? error.message : String(error))
+      })
+    )?.trim()
+    if (!value) {
+      throw notFound("")
     }
     return value
   }
@@ -36,37 +43,36 @@ const readBackend = async (): Promise<Backend> => {
     )
   }
   // https://s3.us-west-004.backblazeb2.com: the region is the second part of the host.
-  const region = new URL(s3Url).hostname.split(".")[1]
+  const region = (() => {
+    try {
+      return new URL(s3Url).hostname.split(".")[1]
+    } catch {
+      return undefined
+    }
+  })()
   if (!region) {
     throw new Error(
-      "terraform-state/s3-url must be the bucket's S3 endpoint, such as https://s3.us-west-004.backblazeb2.com.",
+      `terraform-state/s3-url must be the bucket's S3 endpoint with https://, such as https://s3.us-west-004.backblazeb2.com. It holds "${s3Url}".`,
     )
   }
   return {
     // -input=false: a clone with a leftover local state would otherwise ask whether to
     // copy it over the shared one, and answering yes would overwrite the good state.
-    initCommand: `terraform init --upgrade -input=false -backend-config="bucket=${bucket}"`,
-    env: {
-      AWS_ACCESS_KEY_ID: await read("terraform-state/key-id"),
-      AWS_SECRET_ACCESS_KEY: await read("terraform-state/application-key"),
-      AWS_ENDPOINT_URL_S3: s3Url,
-      AWS_REGION: region,
-      // Without it Backblaze answers every write with 501. `skip_s3_checksum` in the
-      // backend block alone is not enough.
-      AWS_REQUEST_CHECKSUM_CALCULATION: "when_required",
-    },
+    // The bucket name was checked above, so the space-separated value cannot be split.
+    TF_CLI_ARGS_init: `-input=false -backend-config=bucket=${bucket}`,
+    AWS_ACCESS_KEY_ID: await read("terraform-state/key-id"),
+    AWS_SECRET_ACCESS_KEY: await read("terraform-state/application-key"),
+    AWS_ENDPOINT_URL_S3: s3Url,
+    AWS_REGION: region,
+    // Without it Backblaze answers every write with 501. `skip_s3_checksum` in the
+    // backend block alone is not enough.
+    AWS_REQUEST_CHECKSUM_CALCULATION: "when_required",
   }
 }
 
 // One read of the four 1Password fields per process: a plan runs Terraform several times.
 let backendRead: Promise<Backend> | undefined
-const backend = (): Promise<Backend> => {
-  backendRead ??= readBackend().catch((error) => {
-    backendRead = undefined
-    throw error
-  })
-  return backendRead
-}
+const backend = (): Promise<Backend> => (backendRead ??= readBackend())
 
 const environment = (
   vars?: Record<string, any> | undefined,
@@ -84,14 +90,14 @@ const environment = (
 }
 
 const run = async (
-  command: (initCommand: string) => string,
+  command: string,
   vars?: Record<string, any> | undefined,
   cwd?: string | undefined,
   dataDir?: string | undefined,
 ): Promise<string> => {
-  const { initCommand, env } = await backend()
+  const env = await backend()
   return throwIfError(
-    sh.exec(command(initCommand), {
+    sh.exec(command, {
       async: true,
       silent: true,
       cwd: cwd ?? process.cwd(),
@@ -111,8 +117,7 @@ const apply = async (
 ): Promise<void> => {
   logger.info("Applying terraform")
   await run(
-    (init) =>
-      `${init} && terraform plan --out=terraform.plan && terraform apply "terraform.plan"`,
+    `terraform init --upgrade && terraform plan --out=terraform.plan && terraform apply "terraform.plan"`,
     vars,
     cwd,
     dataDir,
@@ -131,13 +136,13 @@ const plan = async (
 ): Promise<TerraformPlan> => {
   logger.info("Planning terraform")
   await run(
-    (init) => `${init} && terraform plan --out=terraform.plan`,
+    `terraform init --upgrade && terraform plan --out=terraform.plan`,
     vars,
     cwd,
     dataDir,
   )
   return JSON.parse(
-    await run(() => `terraform show -json terraform.plan`, vars, cwd, dataDir),
+    await run(`terraform show -json terraform.plan`, vars, cwd, dataDir),
   ) as TerraformPlan
 }
 
@@ -148,7 +153,7 @@ const applyPlan = async (
   dataDir?: string | undefined,
 ): Promise<void> => {
   logger.info("Applying the saved terraform plan")
-  await run(() => `terraform apply "terraform.plan"`, vars, cwd, dataDir)
+  await run(`terraform apply "terraform.plan"`, vars, cwd, dataDir)
 }
 
 /**
@@ -161,8 +166,8 @@ const statePull = async (
   dataDir?: string | undefined,
 ): Promise<string> => {
   // Separate runs: what `init` prints must not end up in the JSON.
-  await run((init) => init, undefined, cwd, dataDir)
-  return run(() => `terraform state pull`, undefined, cwd, dataDir)
+  await run(`terraform init --upgrade`, undefined, cwd, dataDir)
+  return run(`terraform state pull`, undefined, cwd, dataDir)
 }
 
 type TerraformPlan = {

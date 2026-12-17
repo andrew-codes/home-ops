@@ -7,6 +7,7 @@ import path from "path"
 import { ansibleKeyList, parseSshPublicKeys } from "@ha/ssh-public-keys"
 import { readOptional, requireConfig } from "./config"
 import { gpuAudioMappingId, gpuMappingId, nodeName, vmId } from "./vm"
+import { stateHoldsVm } from "./state"
 import { provisionDir, terraformDataDir, terraformVars } from "./terraform-vars"
 
 /**
@@ -63,12 +64,18 @@ const run = async (
     "windows-dev/product-key",
   )
 
+  // The prepare play stops before it writes to the host when the guest exists and the
+  // state does not hold it.
+  const vmInState = await stateHoldsVm(provisionDir, terraformDataDir)
+
   const prepare = async (): Promise<void> => {
     await runPlaybook(
       path.join(provisionDir, "pve-prepare.yml"),
       [pveHost],
       {
         install_media: installMedia,
+        vm_id: vmId,
+        vm_in_state: vmInState,
         pve_node: nodeName,
         gpu_mapping_id: gpuMappingId,
         gpu_audio_mapping_id: gpuAudioMappingId,

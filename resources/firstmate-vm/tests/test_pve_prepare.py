@@ -218,7 +218,7 @@ class PvePrepareTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_stops_before_writing_when_the_state_does_not_hold_the_existing_vm(self):
-        # Intent: HOO-194. A clone without the Terraform state must not change the host.
+        # Intent: HOO-194. A run whose Terraform state does not hold the VM must not change the host.
         self.answer("qm config 30100", "name: firstmate\nmemory: 49152\n")
         self.guests(RESIZED + [guest(30100, "firstmate", 49152)])
         result = self.run_play()

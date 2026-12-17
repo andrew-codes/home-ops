@@ -116,6 +116,17 @@ afterAll(() => {
   fsSync.rmSync(standInSshDirectory, { recursive: true, force: true })
 })
 
+// What `terraform state pull` printed for a key with no state, on Terraform 1.15.3.
+const emptyKeyState = JSON.stringify({
+    version: 4,
+    terraform_version: "1.15.3",
+    serial: 0,
+    lineage: "",
+    outputs: {},
+    resources: [],
+    check_results: null,
+  })
+
 const calls: string[] = []
 
 beforeEach(() => {
@@ -132,7 +143,7 @@ beforeEach(() => {
       calls.push("apply")
     })
   // What `terraform state pull` prints when the key holds no state.
-  ;(terraform.statePull as jest.Mock).mockReset().mockResolvedValue("")
+  ;(terraform.statePull as jest.Mock).mockReset().mockResolvedValue(emptyKeyState)
   ;(terraform.plan as jest.Mock).mockReset().mockImplementation(async () => {
     calls.push("plan")
     return { resource_changes: [] }

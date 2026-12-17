@@ -722,7 +722,8 @@ puts a credential on disk and defeats the keyring).
 - **Another VM's state in this project's Terraform state:** `provision` and `plan` refuse to run. The state is the
   `firstmate-vm/terraform.tfstate` key of the shared bucket, so `clean/provision` does not clear it; find who wrote it.
 - **Where the state is:** in the private Backblaze B2 bucket in the 1Password item `terraform-state`, not in the clone
-  (see [`resources/k8s`](../k8s/README.md#terraform-state)). `provision` and `plan` read it through `terraform state pull`.
+  (see [`resources/k8s`](../k8s/README.md#terraform-state); to copy an older state in, see
+  [Copying existing states in](../../packages/terraform/README.md#copying-existing-states-in)). `provision` and `plan` read it through `terraform state pull`.
 
 ## Not verified
 

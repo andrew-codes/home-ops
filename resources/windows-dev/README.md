@@ -513,8 +513,8 @@ Over SSH, idempotently, with at most one reboot:
 | `deploy`            | Step 3 above.                                                                                                                                                                    |
 | `deploy-infinitary` | Only the [Infinitary](#infinitary) steps of `deploy`, on a guest `deploy` has set up.                                                                                            |
 | `deploy-tailscale`  | Only the [Tailscale](#tailscale) step of `deploy`, on a guest whose SSH works. No reboot, so work on the guest carries on.                                                       |
-| `plan`              | Read-only: plans the finished VM against the shared state and prints each change. Anything but no change means the state does not hold this VM.                                  |
-| `clean/provision`   | Removes the clone's Terraform working files and any leftover local state.                                                                                                        |
+| `plan`              | Read-only: plans the finished VM against the shared state and prints each change. Create, delete or replace means the state does not hold this VM.                               |
+| `clean/provision`   | Removes the clone's Terraform working files and any leftover local state. Not before the bucket holds the VM's state.                                                            |
 
 `deploy` is excluded from `yarn deploy/all` (see the `--exclude` flag in the root
 [`package.json`](../../package.json) and [Deploy exclusions](../../README.md#deploy-exclusions)):
@@ -523,9 +523,13 @@ it configures one VM that may not exist, which would fail the whole fan-out.
 ### State
 
 The Terraform state is in the shared Backblaze B2 bucket, key `windows-dev/terraform.tfstate`, the same place as for
-[`resources/k8s`](../k8s/README.md#terraform-state). It is not in the clone. Losing a clone does not lose it. If the
-bucket's key is empty, Terraform would plan to create the VM, which fails on the guest id. Do not import it to rebuild the
-state: an import of a cloned VM plans a replacement. Copy the old state with `terraform state push` instead.
+[`resources/k8s`](../k8s/README.md#terraform-state). It is not in the clone. Losing a clone does not lose it. `provision`
+and `finish-install` read it first and stop before they write to the host when the guest 30000 exists and the state does
+not hold it. If the bucket's key is empty, Terraform would plan to create the VM, which fails on the guest id.
+
+Do not import the VM to rebuild a lost state: importing it has not been tried here, and a failed import would leave a state
+that plans a replacement. Restore the previous version of the key in the Backblaze web page instead. To copy the state in
+from an older clone, see [Copying existing states in](../../packages/terraform/README.md#copying-existing-states-in).
 Run `nx run windows-dev:plan` to check the state against the running VM: it must not say create, delete or replace.
 
 ## Host readiness plan

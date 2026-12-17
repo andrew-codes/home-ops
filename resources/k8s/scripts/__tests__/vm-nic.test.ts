@@ -96,14 +96,20 @@ describe("vm-plan and vm-apply", () => {
   })
 })
 
-// Intent: HOO-215, stop with a clear message unless the local state holds the running VM.
+// Intent: HOO-215, stop with a clear message unless the state holds the running VM.
 describe.each([
   ["vm-plan", vmPlan],
   ["vm-apply", vmApply],
 ])("%s without the state of the running VM", (_name, run) => {
   it.each([
-    // What `terraform state pull` prints with no state at all.
-    ["no state", "", "nothing"],
+    // What `terraform state pull` printed for a key with no state: nothing on older
+    // Terraform, a state with no resources on 1.15.3.
+    ["no state (older Terraform)", "", "nothing"],
+    [
+      "no state (Terraform 1.15.3)",
+      JSON.stringify({ version: 4, serial: 0, lineage: "", outputs: {}, resources: [] }),
+      "nothing",
+    ],
     ["a state that tracks nothing", '{"version":4,"resources":[]}', "nothing"],
     [
       "the state of the old container",

@@ -30,25 +30,47 @@ variables:
 
 Things that are easy to get wrong:
 
-- `-input=false`: a clone with a leftover local `terraform.tfstate` otherwise gets a hidden question whether to copy it
-  over the shared state, and yes would overwrite the good state. With it, `init` stops at once and changes nothing. Run
-  `nx run <project>:clean/provision` there.
+- `-input=false` (passed through `TF_CLI_ARGS_init`): a clone with a leftover local `terraform.tfstate` would otherwise get
+  a hidden question whether to copy it over the shared state, and yes would overwrite the good state. With it, `init`
+  stops at once and changes nothing.
 - `AWS_REQUEST_CHECKSUM_CALCULATION=when_required` is set for Terraform: without it every write to Backblaze fails with 501.
   `skip_s3_checksum` in the backend block alone is not enough.
 - Backblaze gives no state locking. Only one person provisions at a time.
-- Terraform gives no error for an empty or wrong place: it only plans to create. A script that must not create a guest that
-  exists reads the state with `statePull` first (`resources/k8s/scripts/state.ts`, `resources/firstmate-vm/scripts/state.ts`).
-- Do not import a lost state: for a cloned VM an import plans a replacement, and for a container, Terraform follows the old
-  container id and plans to replace the running one.
-
-## Setting it up
-
-1. In Backblaze, create a **private** bucket and keep its default lifecycle rule **Keep all versions**: the old versions
-   are how a bad write is rolled back.
-2. Create an application key limited to that bucket, with read and write access. Do not use the master key.
-3. Save `bucket`, `s3-url`, `key-id` and `application-key` in the 1Password item `terraform-state` of the home-ops vault.
+- Terraform gives no error for an empty or wrong place: it only plans to create. A script that must not write to the host
+  for a guest that exists reads the state with `statePull` first and stops: `provision` of resources/k8s, windows-dev
+  (also `finish-install`) and firstmate-vm, and `vm-plan` and `vm-apply` of resources/k8s.
+- Do not import a lost state. For a cloned VM an import plans a replacement, and for a container Terraform follows the old
+  container id and plans to replace the running one. For windows-dev, which is installed from an ISO, an import has not
+  been tried.
+- `nx run <project>:clean/provision` deletes the clone's local state files. Run it only once `statePull` shows that the
+  bucket holds that VM, and never in a clone whose local state file is the only copy.
+- The bucket's lifecycle rule must keep all versions. A bad write is then rolled back by restoring the previous version in
+  the Backblaze web page.
 
 ## Copying existing states in
 
-`terraform state push` copies a state file into the bucket. It refuses to overwrite a state that is already there with a
-different one. The merge card of the change that introduced the backend has the exact commands.
+The states of the cluster VM, windows-dev and firstmate-vm were made before the backend existed. `copy-states.sh` copies
+them into the bucket from the old clone and proves each copy by reading it back from the bucket:
+
+```sh
+bash ~/developer/repos/home-automation/packages/terraform/copy-states.sh
+```
+
+(An argument names the old clone's folder instead of `~/developer/repos/firstmate/projects/home-ops`.) It needs the
+`terraform`, `op` and `jq` commands and the 1Password item `terraform-state`. It stops at the first failure, and:
+
+- refuses to run from the old folder, and never changes or deletes anything there;
+- refuses unless each `provision.tf` of the clone has the s3 backend, so a failed `git pull` cannot send the states to local
+  files while it prints success;
+- checks that each old state holds its guest (120144, 30000, 30100) before it pushes;
+- stops when the bucket already holds a different state for a project, and skips a project already copied;
+- moves the clone's own stale local state files to `.stale-terraform-states/` instead of deleting them;
+- prints `same` for a project only after `terraform state pull` through the s3 backend returns what the old file holds.
+
+It must print `same` three times. Then run the three read-only plans, `OP_VAULT=home-ops yarn nx run firstmate-vm:plan`,
+`yarn nx run resource-k8s:vm-plan` and `yarn nx run windows-dev:plan`. None may say create, delete or replace
+(firstmate-vm's plan shows the changes of its own pending work). Delete the old folder only after all three pass.
+
+Until the copy is done, do not run `provision`, `finish-install`, `plan`, `vm-plan` or `vm-apply` of these projects: with
+the key still empty, `plan` says create for a VM that exists, and the `provision` scripts of resources/k8s and windows-dev
+stop at the prepare play only because they ask the host.

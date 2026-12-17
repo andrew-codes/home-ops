@@ -9,10 +9,12 @@ jest.mock("shelljs", () => ({ __esModule: true, default: { exec: jest.fn() } }))
 const item: Record<string, string | undefined> = {}
 // Not a jest.fn: the project's jest config resets mock implementations before each test.
 let reads = 0
+const rejects = new Set<string>()
 jest.mock("@ha/configuration-1password", () => ({
   onePasswordConfiguration: {
     get: async (name: string) => {
       reads += 1
+      if (rejects.has(name)) throw new Error(item[name])
       return item[name]
     },
   },
@@ -42,6 +44,7 @@ beforeEach(() => {
   for (const key of Object.keys(item)) delete item[key]
   fillItem()
   reads = 0
+  rejects.clear()
   // The command's stdout, which `throwIfError` is mocked to hand back unchanged.
   exec.mockImplementation(() => "{}")
 })
@@ -52,10 +55,13 @@ describe("terraform backend", () => {
 
     const [command, options] = exec.mock.calls[0]
     expect(command).toBe(
-      'terraform init --upgrade -input=false -backend-config="bucket=home-ops-terraform-state" && terraform plan --out=terraform.plan && terraform apply "terraform.plan"',
+      'terraform init --upgrade && terraform plan --out=terraform.plan && terraform apply "terraform.plan"',
     )
     expect(options.cwd).toBe("/work")
     expect(options.env).toMatchObject({
+      // -input=false keeps a leftover local state from being copied over the shared one.
+      TF_CLI_ARGS_init:
+        "-input=false -backend-config=bucket=home-ops-terraform-state",
       AWS_ACCESS_KEY_ID: "004abc",
       AWS_SECRET_ACCESS_KEY: "K004secret",
       AWS_ENDPOINT_URL_S3: "https://s3.us-west-004.backblazeb2.com",
@@ -97,7 +103,7 @@ describe("terraform backend", () => {
     await expect(load().statePull("/w", "/d")).resolves.toBe('{"resources":[]}')
 
     expect(exec.mock.calls.map(([command]) => command)).toEqual([
-      'terraform init --upgrade -input=false -backend-config="bucket=home-ops-terraform-state"',
+      "terraform init --upgrade",
       "terraform state pull",
     ])
   })
@@ -119,6 +125,27 @@ describe("terraform backend", () => {
 
     await expect(load().statePull("/w", "/d")).rejects.toThrow(
       `Configuration value not found, ${name}`,
+    )
+    expect(exec).not.toHaveBeenCalled()
+  })
+
+  // HOO-272: the likeliest setup mistakes get the message written for them.
+  it("says what is wrong when the S3 endpoint was saved without https://", async () => {
+    item["terraform-state/s3-url"] = "s3.us-west-004.backblazeb2.com"
+
+    await expect(load().statePull("/w", "/d")).rejects.toThrow(
+      /s3-url must be the bucket's S3 endpoint with https:\/\/.*"s3\.us-west-004\.backblazeb2\.com"/,
+    )
+    expect(exec).not.toHaveBeenCalled()
+  })
+
+  it("names the field, and keeps op's reason, when 1Password cannot read it", async () => {
+    item["terraform-state/key-id"] =
+      "boom: item terraform-state isn't in vault home-ops"
+    rejects.add("terraform-state/key-id")
+
+    await expect(load().statePull("/w", "/d")).rejects.toThrow(
+      /Configuration value not found, terraform-state\/key-id.*isn't in vault home-ops/,
     )
     expect(exec).not.toHaveBeenCalled()
   })
