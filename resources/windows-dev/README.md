@@ -77,29 +77,32 @@ Why 32 GiB: `pve-next` is short of memory and the firstmate VM needs it. The gue
 average, but it once peaked at 48 GiB (install day), so check the guest before shrinking it again.
 
 The running VM was resized from 48 GiB to 32 GiB on 2026-12-14, so nothing is left to do for the current
-setting. Terraform changing `memory` on a running VM only writes a pending value; it takes effect after a
-full stop and start (a guest reboot is not enough). For another size, change `memory` and `balloon` in
-[`provision.tf`](src/provision/provision.tf), then resize the VM by hand, in this order:
+setting. A new value takes effect after a full stop and start (a guest reboot is not enough). For another
+size, resize the VM by hand, in the order below, and change [`provision.tf`](src/provision/provision.tf)
+last. Do not run `provision` or `finish-install` while the file and the VM differ. The provider's
+`automatic_reboot` is on by default, so they restart the running VM to apply the file's values, and
+unsaved work is lost.
 
 1. **Pre-flight.** In the guest, check what it really uses now and over the last days, and that nothing
    running needs more than the new size (Task Manager, Performance, Memory; or over SSH
    `Get-CimInstance Win32_OperatingSystem | % { [math]::Round(($_.TotalVisibleMemorySize - $_.FreePhysicalMemory)/1MB,1) }`
    for GiB in use). Save open work, and stop Hyper-V guests and WSL (`wsl --shutdown`). On `pve-next`:
    `qm config 30000 | grep -E '^(memory|balloon|hostpci)'` (expect `memory: 32768`, `balloon: 24576`, two
-   `hostpci` lines) and `free -g`. Note the two memory values for step 6. If the new size is larger, check
+   `hostpci` lines) and `free -g`. Note the two memory values for step 7. If the new size is larger, check
    that the host has the difference free.
 2. **Stop.** `qm shutdown 30000 --timeout 180` (a clean Windows shutdown). Confirm with `qm status 30000`
    (`status: stopped`). Use `qm stop 30000` only if the shutdown timed out and the guest is hung.
-3. **Resize.** `qm set 30000 --memory <memory> --balloon <balloon>`, with the new values from
-   `provision.tf`, so a later `terraform plan` shows no change for memory.
+3. **Resize.** `qm set 30000 --memory <memory> --balloon <balloon>`, with the new values in MiB.
 4. **Start.** `qm start 30000`. The OVMF start with the card attached is slow; wait for the guest agent
    (`qm agent 30000 ping`).
 5. **Verify.** `qm config 30000 | grep -E '^(memory|balloon)'` shows the new values; `free -g` on the host
    shows the difference; in the guest `Get-CimInstance Win32_ComputerSystem | % TotalPhysicalMemory` is
    about the new size, `Get-PnpDevice -Class Display` lists the NVIDIA card, and Remote Desktop and `ssh`
    work.
-6. **Roll back.** Stop as in step 2, run the `qm set` of step 3 with the values from step 1, start as in
-   step 4, and put the old values back in `provision.tf`.
+6. **Record it.** Set `memory` and `balloon` in `provision.tf` to the same values, so a later
+   `terraform plan` shows no change for memory.
+7. **Roll back.** Stop as in step 2, run the `qm set` of step 3 with the values from step 1, and start as
+   in step 4. If `provision.tf` has the new values by then, put the old ones back in it afterwards.
 
 ## The unattended install
 
