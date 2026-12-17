@@ -68,7 +68,7 @@ bash ~/developer/repos/home-automation/packages/terraform/copy-states.sh
 - prints `same` for a project only after `terraform state pull` through the s3 backend returns what the old file holds.
 
 It must print `same` three times. Then run the three read-only plans, `OP_VAULT=home-ops yarn nx run firstmate-vm:plan`,
-`yarn nx run resource-k8s:vm-plan` and `yarn nx run windows-dev:plan`. None may say create, delete or replace
+`yarn nx run resource-k8s:vm-plan` and `yarn nx run windows-dev:plan`. None may say create, delete or replace.
 Delete the old folder only after all three pass.
 
 Until the copy is done, do not run `provision`, `finish-install`, `plan`, `vm-plan` or `vm-apply` of these projects: with
