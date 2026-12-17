@@ -528,8 +528,7 @@ and `finish-install` read it first and stop before they write to the host when t
 not hold it. If the bucket's key is empty, Terraform would plan to create the VM, which fails on the guest id.
 
 Do not import the VM to rebuild a lost state: importing it has not been tried here, and a failed import would leave a state
-that plans a replacement. Restore the previous version of the key in the Backblaze web page instead. To copy the state in
-from an older clone, see [Copying existing states in](../../packages/terraform/README.md#copying-existing-states-in).
+that plans a replacement. Restore the previous version of the key in the Backblaze web page instead.
 Run `nx run windows-dev:plan` to check the state against the running VM: it must not say create, delete or replace.
 
 ## Host readiness plan

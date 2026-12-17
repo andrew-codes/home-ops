@@ -60,8 +60,7 @@ Do not import the VM to rebuild a lost state: an import plans a replacement, bec
 `nx run resource-k8s:clean/provision` deletes the clone's working files and any leftover local `terraform.tfstate`. It does
 not touch the bucket. Run it only to drop a local state that no longer describes a guest you want to keep, and never before
 `terraform state pull` shows that the bucket holds the VM: in a clone whose local file is the only copy, it deletes the only
-copy. To copy older states into the bucket, see
-[Copying existing states in](../../packages/terraform/README.md#copying-existing-states-in).
+copy.
 
 ## iSCSI initiator
 
