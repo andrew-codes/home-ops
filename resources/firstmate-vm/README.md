@@ -596,12 +596,10 @@ To run the repository's full test run on the VM:
 
 ```sh
 yarn install
-GIT_CONFIG_GLOBAL=/dev/null yarn run test/all
+yarn run test/all
 ```
 
-`GIT_CONFIG_GLOBAL=/dev/null` leaves out your global git settings, because the Pi-hole tests fail when those sign
-tags. On Linux `install` swaps the macOS packages in the checked-in `.yarn/cache` for Linux ones; do not commit
-that.
+On Linux `install` swaps the macOS packages in the checked-in `.yarn/cache` for Linux ones; do not commit that.
 
 ## Cluster access and Grafana
 
