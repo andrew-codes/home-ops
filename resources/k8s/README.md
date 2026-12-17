@@ -365,8 +365,8 @@ A volume is empty when its PV was not there before Flux connected. A zvol is gon
    scale one, set `spec.paused` to `true` on its VMSingle or VLSingle.
 
    Wait until the pods of the app are gone, and check that the pause held. A round of `default` that was already running
-   undoes it, for example right after you resumed another app. If a line does not say `true`, or the workload is not at 0,
-   do this step again.
+   undoes it, for example right after you resumed another app. If a pod stays for more than a minute, a line does not say
+   `true`, or the workload is not at 0, do this step again.
 
    ```sh
    kubectl get kustomization default <kustomization> -n default -o custom-columns=NAME:.metadata.name,SUSPENDED:.spec.suspend
