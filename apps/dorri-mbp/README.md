@@ -69,6 +69,8 @@ Homebrew has no per-account cask install. Its `--appdir` is a property of the Ho
 
 ## Deploying
 
+If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the vault in `op://…`, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
+
 ```bash
 ADMIN_USERNAME=andrewsmith \
 ADMIN_PASSWORD="$(op read 'op://…')" \

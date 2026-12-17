@@ -72,13 +72,15 @@ Create these two items in the vault the seal generator reads:
 
 The repository password encrypts every backup. **If it is lost the backups cannot be read**, so it lives in 1Password and nowhere else needs it. Changing it later does not re-encrypt the existing repository, so pick it once.
 
-The field names are registered in [`packages/configuration-1password`](../../../packages/configuration-1password/src/index.ts). To create the empty items, run the 1Password generator and fill the values in:
+The field names are registered in [`packages/configuration-1password`](../../../packages/configuration-1password/src/index.ts). To create the empty items, run the 1Password generator and fill the values in. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 ```sh
 OP_VAULT=<vault> yarn nx g @ha/secrets:1password production
 ```
 
 ### 3. Seal
+
+If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 ```sh
 OP_VAULT=<vault> yarn nx g @ha/secrets:seal production
@@ -124,7 +126,7 @@ It must print exactly three lines: `[default]`, `aws_access_key_id=<hidden>` and
 The seal generator trims whitespace around `bucket`, `s3-url`, `region`, `key-id` and `application-key`, and fails with the field name when a value is empty or has whitespace inside. It leaves `repository-password` as it is, because trimming it would change the password of an existing kopia repository. To fix a Secret sealed before that check:
 
 1. Remove the stray whitespace from the 1Password fields `velero/key-id` and `velero/application-key`.
-2. Run `OP_VAULT=home-ops yarn nx g @ha/secrets:seal production`, then commit and merge.
+2. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first. Then run `OP_VAULT=home-ops yarn nx g @ha/secrets:seal production`, commit and merge.
 3. Restart Velero so it reads the new Secret: `kubectl rollout restart deploy/velero -n velero`.
 
 ## Restore

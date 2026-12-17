@@ -12,7 +12,7 @@ Flux runs the operator through the `tailscale-operator` Kustomization in [`clust
    - A grant or ACL that lets the users or devices that run agents reach `tag:k8s` on port 443.
    - For the home gateway: `tag:home-gateway` owned by `tag:k8s-operator`, and a grant that lets the owner's users or devices reach `tag:home-gateway` on ports 443 and 80. Without the tag owner the gateway Service gets no tailnet address.
 3. **Tailscale admin, OAuth client:** create an OAuth client with the scopes the operator docs list (Devices Core, Auth Keys and Services, each Read and Write) and the tag `tag:k8s-operator`.
-4. **1Password:** create the item `tailscale-operator-oauth` in the `home-ops` vault with the text fields `client-id` and `client-secret`. `OP_VAULT=home-ops yarn nx g @ha/secrets:1password` scaffolds the empty item. Fill in the client ID and secret.
+4. **1Password:** create the item `tailscale-operator-oauth` in the `home-ops` vault with the text fields `client-id` and `client-secret`. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first. `OP_VAULT=home-ops yarn nx g @ha/secrets:1password` scaffolds the empty item. Fill in the client ID and secret.
 5. **Seal and commit:**
 
    ```sh

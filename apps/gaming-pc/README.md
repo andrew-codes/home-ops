@@ -11,6 +11,9 @@ mode, the games drive): follow the [rebuild runbook](docs/rebuild-runbook.md).
 
 ## Prerequisites
 
+If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the
+`home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
+
 Start here, from the repo root:
 
 ```bash
@@ -164,6 +167,9 @@ and `apps/backups` still reaches the Windows hosts it targets over WinRM on port
 and `pywinrm` is still needed to deploy backups.
 
 ## Running
+
+If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the
+`home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 From the repo root:
 
@@ -786,7 +792,9 @@ fails the deploy:
   variable, so no address is committed. The secret is optional: until it exists
   vmagent skips these two targets and keeps running every other job.
 - **Seal the secret** (once, as the captain, signed in to 1Password). `gaming-pc/ip` is
-  in the sealed list of `packages/configuration-1password`:
+  in the sealed list of `packages/configuration-1password`.
+  If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault,
+  run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
   ```bash
   OP_VAULT=home-ops yarn nx g @ha/secrets:seal production

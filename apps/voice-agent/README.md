@@ -81,6 +81,9 @@ LangGraph Studio lets you step through the graph node-by-node, inspect state at
 each checkpoint, replay from any node, and inject test inputs without going
 through the full HTTP server.
 
+If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the
+`home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
+
 ```sh
 yarn nx run voice-agent:start
 ```
@@ -103,7 +106,9 @@ It's picked up automatically by `@langchain/core`; no code changes are needed.
 without it). To enable production tracing:
 
 1. Put the LangSmith key in the `langsmith-api-key` field of the 1Password item
-   `voice-agent`, then re-seal the `voice-agent` secret:
+   `voice-agent`, then re-seal the `voice-agent` secret.
+   If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the
+   `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 ```sh
 OP_VAULT=home-ops yarn nx g @ha/secrets:seal production
@@ -135,7 +140,9 @@ generator stops at a field that it cannot read. If you have no LangSmith key, en
 placeholder: the pods use that key only for tracing.
 
 **Seal the secret** (signed in to 1Password). The three fields are in the sealed list of
-`packages/configuration-1password`:
+`packages/configuration-1password`.
+If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault,
+run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 ```sh
 OP_VAULT=home-ops yarn nx g @ha/secrets:seal production

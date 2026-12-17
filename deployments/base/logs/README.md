@@ -14,6 +14,9 @@ TrueNAS           -> syslog  -+                                                 
 
 ## What ships logs, and where it is configured
 
+The `nx` commands in the table read 1Password. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot
+see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
+
 | Source                        | How                                                                                                | Configured in                                                                    | Deploy                                  |
 | ----------------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | --------------------------------------- |
 | Kubernetes pods               | `vlagent` DaemonSet reads the node's container log files and adds the pod metadata                 | `vlagent.yaml` (this directory)                                                  | Flux, the `logs` Kustomization          |

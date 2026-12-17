@@ -20,7 +20,11 @@ How to move the service to another host and how to replace the lease key: [Contr
 
 ## Secrets
 
-`control4-licenses` is sealed from the 1Password item `control4-licenses`, as every other secret (`yarn nx g @ha/secrets:seal production`). The item's spare lease key stays out of the cluster.
+`control4-licenses` is sealed from the 1Password item `control4-licenses`, as every other secret. The item's spare lease key stays out of the cluster. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
+
+```sh
+OP_VAULT=home-ops yarn nx g @ha/secrets:seal production
+```
 
 The pod reads it only when it starts: `kubectl rollout restart deploy/control4-licenses`. It exits at once, naming the entry, when the lease key or the owner password is blank.
 

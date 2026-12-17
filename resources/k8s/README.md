@@ -17,6 +17,9 @@ the deploy paths.
 
 ## How it is provisioned
 
+The `nx` commands on this page read 1Password. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the
+`home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
+
 `nx run resource-k8s:provision` does, in order:
 
 1. `src/provision/pve-prepare.yml` on pve-next (as the admin user `pve:deploy` created, with your SSH key): enables
@@ -80,6 +83,9 @@ added, and an app then fails to restart with `EMFILE: too many open files, watch
 writes `/etc/sysctl.d/90-inotify.conf`, which holds that one setting, and applies it at once, with no restart. It stops
 before any change if the file also holds another setting. `prepare.yml` (fresh deploy and worker
 nodes) and `playbooks/kernel-limits.yml` share it.
+
+If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run
+`unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 - `nx run resource-k8s:kernel-limits` applies it to the running node. Idempotent.
 - `nx run resource-k8s:kernel-limits/verify` changes nothing and prints PASS or FAIL for the live value and the file. It
@@ -159,6 +165,9 @@ directories and leave the existing data orphaned. The migration therefore carrie
 (`--restore`), and Flux then simply reconnects to the same cluster.
 
 ### Before: save state (container still running)
+
+If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run
+`unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 1. `OP_VAULT=home-ops nx run resource-k8s:backup` saves an etcd snapshot and `/etc/kubernetes/pki` to
    `resources/k8s/._secrets/<env>/backup/` (git-ignored, private keys: never print, commit or share it). Check that

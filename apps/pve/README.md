@@ -13,6 +13,9 @@ and the playbooks are syntax-checked, but no task has run on a Proxmox VE host -
 
 ## Start-to-finish guide
 
+The `nx` commands read 1Password. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that
+cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
+
 1. **Bare-metal ISO install of Proxmox VE 9.3** (out of scope for this automation - do
    it by hand following [Proxmox's own installer docs](https://pve.proxmox.com/pve-docs/pve-admin-guide.html#chapter_installation)).
    Choose DHCP, set the host name to `pve-next`, and note the root password for
@@ -282,6 +285,9 @@ to go on until the card is bound to `vfio-pci` in an IOMMU group of its own.
 The GPU step has its own playbook and two nx targets, so it runs without the network,
 storage and backup steps of `deploy`. Neither is run from an agent session
 ([AGENTS.md](AGENTS.md)).
+
+If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault,
+run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 ```bash
 OP_VAULT=home-ops nx run pve:deploy-gpu     # pre-check, then change only what differs; never reboots
@@ -666,7 +672,7 @@ It is a separate playbook, not part of `deploy`, and the old `storage` tag of `i
 
 **Cabled, and still paused.** The spare port was plugged in on 2026-12-15. Writing the bridge needs no cable (a bridge over a port without a link is valid), so that step can go first. The link check waits for the captain to run it with `STORAGE_LINKS_CABLED=confirmed` and is reported as `PAUSED` otherwise. Nothing in this app moves traffic onto the storage network; that is the cutover in [`infrastructure/base/truenas-csi`](../../infrastructure/base/truenas-csi/README.md).
 
-**The spare port is not a default: read it from the host before any write.** On 2026-12-15 the captain's reading named nic1 as the spare port, in its own bridge. Read it again:
+**The spare port is not a default: read it from the host before any write.** On 2026-12-15 the captain's reading named nic1 as the spare port, in its own bridge. Read it again. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 ```bash
 OP_VAULT=home-ops nx run pve:probe-storage            # read-only: every physical port, its link, speed, address and bridge
@@ -822,6 +828,9 @@ missing - it does not silently skip a step.
   be tried after the selected key, but it never counts when the deploy picks its key.
 
 ## Deploying
+
+If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault,
+run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 ```bash
 OP_VAULT=home-ops nx run pve:deploy            # set up pve-next, as root with the password
