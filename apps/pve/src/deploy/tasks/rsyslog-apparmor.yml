@@ -15,25 +15,43 @@
     path: "{{ rsyslog_apparmor_dir | default('/etc/apparmor.d') }}/usr.sbin.rsyslogd"
   register: rsyslog_apparmor_profile
 
-- name: Allow rsyslogd to receive the container's journal
-  ansible.builtin.lineinfile:
-    path: "{{ rsyslog_apparmor_dir | default('/etc/apparmor.d') }}/local/usr.sbin.rsyslogd"
-    line: "/run/systemd/journal/dev-log r,"
-    create: yes
-    mode: "0644"
+# The load and the restart run only when this run wrote the rule. A failure takes
+# the rule out again, or the next run would find it, skip both and pass while
+# journald is still refused.
+- name: Let the container's journal through to rsyslogd
   when: rsyslog_apparmor_profile.stat.exists
-  register: rsyslog_apparmor_rule
+  block:
+    - name: Allow rsyslogd to receive the container's journal
+      ansible.builtin.lineinfile:
+        path: "{{ rsyslog_apparmor_dir | default('/etc/apparmor.d') }}/local/usr.sbin.rsyslogd"
+        line: "/run/systemd/journal/dev-log r,"
+        create: yes
+        mode: "0644"
+      register: rsyslog_apparmor_rule
 
-- name: Load the changed AppArmor profile
-  ansible.builtin.command: "apparmor_parser --replace {{ rsyslog_apparmor_profile.stat.path }}"
-  when: rsyslog_apparmor_rule is changed
+    - name: Load the changed AppArmor profile
+      ansible.builtin.command: "apparmor_parser --replace {{ rsyslog_apparmor_profile.stat.path }}"
+      when: rsyslog_apparmor_rule is changed
 
-# The socket, not rsyslogd, carries the old profile: systemd holds it open, so
-# journald stays refused after a profile reload and a restart of rsyslog.
-# Restarting the socket unit makes a new one and restarts rsyslog with it
-# (rsyslog.service requires syslog.socket). The container keeps running.
-- name: Replace the syslog socket so that the rule applies without a container restart
-  ansible.builtin.systemd:
-    name: syslog.socket
-    state: restarted
-  when: rsyslog_apparmor_rule is changed
+    # The socket, not rsyslogd, carries the old profile: systemd holds it open, so
+    # journald stays refused after a profile reload and a restart of rsyslog.
+    # Restarting the socket unit makes a new one and restarts rsyslog with it
+    # (rsyslog.service requires syslog.socket). The container keeps running.
+    - name: Replace the syslog socket so that the rule applies without a container restart
+      ansible.builtin.systemd:
+        name: syslog.socket
+        state: restarted
+      when: rsyslog_apparmor_rule is changed
+  rescue:
+    - name: Take the rule out again so that the next run retries
+      ansible.builtin.lineinfile:
+        path: "{{ rsyslog_apparmor_dir | default('/etc/apparmor.d') }}/local/usr.sbin.rsyslogd"
+        line: "/run/systemd/journal/dev-log r,"
+        state: absent
+      when: rsyslog_apparmor_rule is changed
+
+    - name: Fail because rsyslogd still cannot receive the container's journal
+      ansible.builtin.fail:
+        msg: >-
+          The AppArmor rule for the container's journal was not applied and was taken out again:
+          {{ ansible_failed_result.stderr | default(ansible_failed_result.msg, true) }}

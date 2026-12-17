@@ -436,6 +436,29 @@ class PlaybookTaskTests(unittest.TestCase):
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertEqual(self.changes_to_the_guest(), [])
 
+    # README.md#proxmox-guests: the play is safe to run again. A run that stops halfway must not make the
+    # next one pass while journald is still refused.
+    def test_a_run_that_could_not_apply_the_journal_rule_fails_and_the_next_one_applies_it(self):
+        root = self.apparmor_dir()
+        variables = {"rsyslog_apparmor_dir": str(root)}
+        load = ["apparmor_parser", "--replace", str(root / "usr.sbin.rsyslogd")]
+        restart = ["systemctl", "restart", "syslog.socket"]
+        for command, reason in (
+            ("apparmor_parser", "AppArmor parser error in usr.sbin.rsyslogd at line 60: syntax error"),
+            ("systemctl restart", "Job for syslog.socket failed."),
+        ):
+            with self.subTest(failing=command):
+                self.answer(command, rc=1, stderr=reason)
+                failed = self.run_tasks("rsyslog-apparmor.yml", variables)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertIn(reason, failed.stdout + failed.stderr)
+
+                self.answer(command)
+                again = self.run_tasks("rsyslog-apparmor.yml", variables)
+                self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+                self.assertEqual(self.changes_to_the_guest(), [load, restart])
+            (root / "local" / "usr.sbin.rsyslogd").write_text("")
+
     # README.md#proxmox-guests: the play is safe on every guest, and a Debian guest has no such profile.
     def test_a_guest_without_an_rsyslogd_profile_is_left_alone(self):
         root = self.apparmor_dir(profile=False)
