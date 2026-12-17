@@ -473,8 +473,8 @@ describe("deploy", () => {
     expect(api.get).not.toHaveBeenCalledWith("windows-dev/crew-signing-key")
   })
 
-  // Intent: the Terraform state is in the shared bucket, which this target must
-  // run Ansible only.
+  // Intent: this target needs no Terraform state, so it must run Ansible only and
+  // never read the shared bucket.
   it("runs only the Tailscale playbook for deploy-tailscale", async () => {
     await deploy(
       configurationApi(),
