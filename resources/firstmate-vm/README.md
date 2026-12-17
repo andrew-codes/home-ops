@@ -12,22 +12,20 @@ personal-profile devtools.
 
 ## Run order
 
-The host has 123.5 GiB of memory and two other big guests, so the order matters. `provision` stops
-before it changes anything if the VM does not fit.
+These steps built the VM, which is running now. Only a rebuild needs all of them. To change the running
+VM, run `provision` or `deploy` again and then `verify`.
+
+`provision` stops before it changes anything if the VM does not fit in the host's memory next to k8s-main
+and windows-dev. Both were made smaller on 2026-12-14, so it fits, see [Memory budget](#memory-budget).
 
 The `nx` commands read 1Password. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot
 see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
-1. **Resize k8s-main** from 64 GiB to 24 GiB. It is its own change, see
-   [`resources/k8s`](../k8s/README.md) and the memory budget below. It stops the cluster for a few
-   minutes.
-2. **Resize windows-dev** to a 32 GiB maximum (24 GiB minimum). It is a separate change and not part of
-   this project.
-3. Create the 1Password fields below (`keyring-password` included: `provision` needs it), the Tailscale auth key field (see [Tailscale](#tailscale)) and the two TrueNAS fields the first `deploy` needs (see [Home Assistant config share](#home-assistant-config-share)).
-4. `OP_VAULT=home-ops nx run firstmate-vm:plan` shows what Terraform would create and changes nothing.
-5. `OP_VAULT=home-ops nx run firstmate-vm:provision` creates the VM.
-6. `OP_VAULT=home-ops nx run firstmate-vm:deploy` sets up the guest. Run it again at any time.
-7. `OP_VAULT=home-ops nx run firstmate-vm:verify` prints PASS or FAIL per check.
+1. Create the 1Password fields below (`keyring-password` included: `provision` needs it), the Tailscale auth key field (see [Tailscale](#tailscale)) and the two TrueNAS fields the first `deploy` needs (see [Home Assistant config share](#home-assistant-config-share)).
+2. `OP_VAULT=home-ops nx run firstmate-vm:plan` shows what Terraform would create and changes nothing.
+3. `OP_VAULT=home-ops nx run firstmate-vm:provision` creates the VM.
+4. `OP_VAULT=home-ops nx run firstmate-vm:deploy` sets up the guest. Run it again at any time.
+5. `OP_VAULT=home-ops nx run firstmate-vm:verify` prints PASS or FAIL per check.
 
 | Target                            | What it does                                                                                                                                                          | Changes something |
 | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
@@ -60,7 +58,7 @@ defines the VM, Ansible sets up the guest.
 | Clone             | the Ubuntu 24.04 template (`proxmox/vm-template-id`), full clone | The template is only read. It is built by `resources/k8s`.                                                                       |
 | CPU               | `host`, 1 socket x 32 cores, `units` 50                          | Every logical CPU on `pve-next`. Under contention k8s-main and windows-dev get twice firstmate's share; idle, it can use all 32. |
 | Memory            | 49152 MiB (48 GiB) maximum, 24576 MiB (24 GiB) balloon floor     | See [Memory budget](#memory-budget).                                                                                             |
-| Machine, firmware | `q35`, OVMF with a 4m EFI disk                                   | As asked. See [Not verified](#not-verified) for cloning a SeaBIOS template.                                                      |
+| Machine, firmware | `q35`, OVMF with a 4m EFI disk                                   | As asked. The template is a SeaBIOS one; its clone boots with OVMF.                                                              |
 | System disk       | 500 GiB on `local-lvm`, `scsi0`, virtio-scsi, discard, thin      | Only used blocks count. `pve-prepare.yml` stops when the pool has less than 150 GiB free.                                        |
 | Network           | virtio on `vmbr0`, static address from cloud-init                | As k8s-main: `firstmate-vm/ip`, gateway `unifi/ip`.                                                                              |
 | Display           | `virtio` VGA                                                     | A resizable Proxmox console.                                                                                                     |
@@ -77,20 +75,20 @@ by GPU passthrough, the host takes about 6.3 GiB, the two containers about 5 GiB
 | ------------------------------- | --------- |
 | Host (Proxmox, QEMU, cache)     | 6.3       |
 | Containers (pihole1, tailscale) | 5         |
-| windows-dev (after its resize)  | 32        |
-| k8s-main (after its resize)     | 24        |
+| windows-dev                     | 32        |
+| k8s-main                        | 24        |
 | firstmate maximum               | 48        |
 | **Total**                       | **115.3** |
 | Slack against 123.5             | about 8   |
 
 `pve-prepare.yml` is stricter on purpose: it adds the **configured maximum** of every running guest
 (not the 6.3 GiB the host really takes), this VM's maximum and an 8 GiB reserve, and stops when the
-sum is above the host's memory. It reads the guests live, so it holds before and after either resize.
-With k8s-main still at 64 GiB or windows-dev still at 48 GiB it fails, names the numbers and
-changes nothing.
+sum is above the host's memory. It reads the guests live, so it notices when one of them grows again.
+With k8s-main back at 64 GiB or windows-dev back at 48 GiB, their sizes until 2026-12-14, it fails, names
+the numbers and changes nothing.
 
 - k8s-main uses about 6.8 GiB at the worst sustained moment (27 days of node and container
-  metrics) and 21 GiB at the single worst working-set peak, so 24 GiB is generous. Its 64 GiB let the
+  metrics) and 21 GiB at the single worst working-set peak, so 24 GiB is generous. Its old 64 GiB let the
   guest hoard host memory as page cache.
 - 64 GiB for firstmate does not fit unless windows-dev drops to about 26 GiB. The maximum is a constant
   in [`scripts/vm.ts`](scripts/vm.ts), and `tests/test_deploy.py` keeps it equal to the
@@ -762,21 +760,16 @@ the token from the Default keyring.
 
 ## Not verified
 
-Written and tested without Proxmox access. The local tests cover the scripts (jest), the host
-preparation and the verify play against stand-in commands (Python), `ansible-playbook --syntax-check`
-and `terraform validate`. These need the real host or guest and have not run:
+The VM is running, and a full `deploy` and `verify` ran on it on Dec 16, 2026. The local tests cover the
+scripts (jest), the host preparation and the verify play against stand-in commands (Python),
+`ansible-playbook --syntax-check` and `terraform validate`. These have not run on the real host or guest, or
+nobody has recorded seeing them there:
 
-- Cloning the SeaBIOS Ubuntu template into an OVMF VM with Telmate `3.0.2-rc10`. Ubuntu's cloud image has
-  an EFI system partition and should boot. The fallback is SeaBIOS, as k8s-main uses.
 - Whether the host really has one NUMA node and 32 threads (`lscpu`, `numactl -H`), and the free space in
   the thin pool. `pve-prepare.yml` checks the pool.
 - Tailscale: joining the real tailnet with the key on standard input, and the tunnel over the tailnet name.
   `deploy` installed Tailscale from the pinned repository on an Ubuntu 24.04 container and joined it to a
   local control server (Headscale).
-- The Home Assistant share: the cifs mount on the guest, the account's permissions on the NAS and git over the
-  mount. The credentials, fstab, automount and verify logic ran against stand-in commands only.
-- XFCE, xrdp, `xorgxrdp` and the GNOME keyring unlocking through PAM, and Infinitary on software
-  rendering under xrdp.
 - XFCE, xrdp, `xorgxrdp` and Infinitary on software rendering under xrdp.
 - **Console and RDP together.** The bug and the fix are reproduced and checked in an Ubuntu 24.04 container
   (a second `xfce4-session` exits 0 in under a second on a shared bus; with the hook installed both run, each
@@ -788,9 +781,7 @@ and `terraform validate`. These need the real host or guest and have not run:
   Whether Infinitary's Secrets confirmation needs the Secret Service, and so the first session, is not known.
 - **The Default keyring steps on the guest.** The console steps in [After a restart](#after-a-restart) unlocked
   the Default keyring on the VM on Dec 16, 2026. Unlocking it over RDP, and reopening Infinitary's window after
-  either unlock, have not been run on the VM. The helper's locked-keyring message is
-  checked in a container with a throwaway keyring: that shows the message and the fast failure, not that the
-  Default keyring is the locked one on the guest.
+  either unlock, have not been run on the VM.
 - **The keyboard.** What a Mac Windows App reports (type, subtype, layout id) and why `!`, `|` and `~` came out
   wrong are not known: no RDP client was run. The overrides follow xrdp 0.9.24's source, and Unicode mode's
   behaviour follows xrdp's `xrdp_wm_key_unicode` and Microsoft's description of **Keyboard Mode**. Treat the
@@ -800,8 +791,9 @@ and `terraform validate`. These need the real host or guest and have not run:
 - **The keyring helper on the VM.** `kubectl-keyring-credential` is run against a throwaway gnome-keyring in an
   Ubuntu 24.04 container (unlocked, locked as after a restart with a display present, missing), and `kubectl
 auth whoami` runs the README's own kubeconfig against a stand-in API server that accepts only the stored
-  token (`tests/test_keyring_credential.py`). It has not run on the guest, against Infinitary's keyring, or
-  against the real cluster.
+  token (`tests/test_keyring_credential.py`). On the VM, `kubectl` reads the real cluster with the token from
+  its keyring. After the restart on Dec 17, 2026 it stopped at once and said that the keyring is locked. Not
+  seen there: the helper's message for a missing token.
 - **gcx after a restart.** The launcher and the deploy step ran with gcx 1.8.0 in an Ubuntu 24.04 container,
   with a throwaway Login and Default keyring, a display that a prompt could open on and two stand-in Grafana
   servers (`tests/test_gcx.py`). Not seen: the deploy storing the real token on the guest, or `gcx` reading
@@ -820,15 +812,11 @@ start-at-boot` over SSH finding the user manager (it needs `XDG_RUNTIME_DIR`, wh
   sets). The hook's automatic-login case ran on the Dec 15 boot's real LightDM session. Not observed: its xrdp
   case was checked in an Ubuntu 24.04 container against a stand-in `loginctl`, not against a real xrdp login. The
   inherited shared address case was checked in tests only, not against an address pam_systemd set.
-- **The nightly update on the VM.** It ran in Ubuntu 24.04 containers with the real packages, a scripted AI
-  model and a throwaway keyring: the update, a night with nothing newer, a held package lock, a changed
-  package, a killed job, an app that was stopped, and the timer at a near time. Not seen: a run on the VM
-  itself, its own keyring across a run, and xrdp staying up (a stand-in service did).
-- **PowerShell on the VM.** Its play ran from `deploy.yml` over SSH against an Ubuntu 24.04 container with systemd,
-  where the `gaming-pc` tests then passed and a service holding an outdated library was left running. It has not
-  run on the VM.
-- **The default Yarn on the VM.** Its tasks ran from `deploy.yml` over SSH against an Ubuntu 24.04 container with the
-  VM's own Volta. They have not run on the VM.
-- `deploy.yml` end to end on a real guest. Its tasks were checked by syntax and by reading; `verify.yml`
-  and `pve-prepare.yml` were run against stand-ins.
-- Idle memory and CPU of the guest, and the stop and start timing of the k8s-main resize.
+- **A nightly update that installs a release on the VM itself.** The first run there, on Dec 16, 2026, found no
+  newer stable release and reported success; the keyring stayed unlocked and xrdp kept running. Not seen on the
+  VM: a release being installed, the restart after it, and the keyring and xrdp across that. Those ran only in
+  Ubuntu 24.04 containers with the real packages, a scripted AI model, a throwaway keyring and a stand-in service.
+- **What `deploy` gained after that run:** the step that unlocks an admin password
+  [cloud-init locked](#resizing-rebuilding-removing), and the message that names a [devtools](#devtools)
+  checkout it left unpulled.
+- Idle memory and CPU of the guest.

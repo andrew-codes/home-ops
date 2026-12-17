@@ -42,7 +42,7 @@ cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
    [Restoring guests from the old backups](#restoring-guests-from-the-old-backups).
 8. **Run `nx run pve:deploy-observability`** once k8s-main is up, so the host's logs, NVMe
    health, trim and metrics reach the cluster - see
-   [Observability](#10-observability-tasksobservabilityyml). `nx run pve:deploy-metrics`
+   [Observability](#10-observability-tasksobservabilityyml-taskslogsyml). `nx run pve:deploy-metrics`
    runs the metric server step alone - see [Metrics](#11-metrics-metricsyml).
 
 ## What the automation does
@@ -57,7 +57,7 @@ exactly how. Settings that are not secret and do not change per run are in
 The order is: version check, repositories, time zone, SSH access, ISO storage, PBS
 storage, backup job, GPU, NUT, the network, and SSH hardening last. The GPU step also runs alone, with its
 own pre-check and post-reboot verification: see
-[7. NVIDIA RTX 5080 GPU passthrough](#7-nvidia-rtx-5080-gpu-passthrough).
+[7. NVIDIA RTX 5080 GPU passthrough](#7-nvidia-rtx-5080-gpu-passthrough-tasksgpu-passthroughyml).
 
 ### 0. Proxmox version check ([`tasks/version.yml`](src/deploy/tasks/version.yml))
 
@@ -447,7 +447,7 @@ username/password pair configured on the TrueNAS box by [`apps/truenas`](../true
 plus a UPS name that identifies the device to `upsmon`'s `MONITOR` line. Confirm both
 against the TrueNAS UPS service settings before the first run, and populate `nut/monitor-username` /
 `nut/monitor-password` in 1Password to match - see
-[Secrets that do not exist yet](#secrets-that-do-not-exist-yet). The TrueNAS NUT server must also
+[Secrets](#secrets). The TrueNAS NUT server must also
 have this host's IP allow-listed as a permitted client, the same as
 [gaming-pc's equivalent step](../gaming-pc/README.md#nut-ups-monitoring).
 
@@ -630,7 +630,7 @@ is restored onto pve-next after the host is set up, so VictoriaMetrics is not th
 when `deploy` runs.
 
 - It reuses [`tasks/metrics-server.yml`](src/deploy/tasks/metrics-server.yml), the same
-  tasks the [observability](#10-observability-tasksobservabilityyml) bundle runs: an
+  tasks the [observability](#10-observability-tasksobservabilityyml-taskslogsyml) bundle runs: an
   InfluxDB metric server `victoriametrics` over HTTP to `k8s/ip` port `30080` (the
   `vmsingle` NodePort), reconciled only on drift. The tasks were moved out of
   `observability.yml` unchanged.
@@ -901,13 +901,13 @@ supervised actions with console access available as a fallback per
 | `test`                       | Python unit tests (`python3 -m unittest`): the NVMe health and trim scripts, `gpu-inspect.py`, the playbook filters, `pve-host-network.py`, and the task files run against stand-in commands and a fake sysfs (needs `ansible-playbook`); then the `pve` alert rules with `vmalert-tool` in docker. No host contact. |
 | `lint`                       | `ansible-playbook --syntax-check` against all nine playbooks - no host contact, safe to run anytime.                                                                                                                                                                                                                 |
 | `deploy`                     | Runs the full playbook against pve-next over SSH, as root with the password from 1Password. Not from an agent session - see [AGENTS.md](AGENTS.md).                                                                                                                                                                  |
-| `deploy-gpu`                 | Runs only the [GPU passthrough](#7-nvidia-rtx-5080-gpu-passthrough) preparation (read-only pre-check, then changes only what differs, never reboots), as root with the password from 1Password. Not from an agent session.                                                                                           |
+| `deploy-gpu`                 | Runs only the [GPU passthrough](#7-nvidia-rtx-5080-gpu-passthrough-tasksgpu-passthroughyml) preparation (read-only pre-check, then changes only what differs, never reboots), as root with the password from 1Password. Not from an agent session.                                                                   |
 | `verify-gpu`                 | After the reboot `deploy-gpu` asks for: read-only `PASS`/`FAIL` checks that the IOMMU, kernel parameters, `vfio-pci` binding, group isolation and reset method are live. Not from an agent session.                                                                                                                  |
 | `probe-storage`              | Read-only: lists every physical port of pve-next with its link, speed, address and bridge, so the spare port can be chosen. Not from an agent session - it logs in to the host.                                                                                                                                      |
 | `deploy-storage`             | Adds the [storage bridge](#12-storage-bridge-tasksstorage-bridgeyml) over `PVE_STORAGE_NIC` (no default). Reports only unless `PVE_STORAGE_BRIDGE=apply`; needs no cable. Not from an agent session.                                                                                                                 |
 | `verify-storage`             | Read-only `PASS`/`FAIL` checks of the storage bridge; the link check needs `STORAGE_LINKS_CABLED=confirmed`. Not from an agent session.                                                                                                                                                                              |
 | `deploy-metrics`             | Points pve-next's metric server at VictoriaMetrics on k8s-main, as the admin user `andrew` with your SSH key. Run it after k8s-main is up.                                                                                                                                                                           |
-| `deploy-observability`       | Runs only the [observability](#10-observability-tasksobservabilityyml) tasks against pve-next, as the admin user `andrew` with your SSH key. Run it after k8s-main is up. Not from an agent session.                                                                                                                 |
+| `deploy-observability`       | Runs only the [observability](#10-observability-tasksobservabilityyml-taskslogsyml) tasks against pve-next, as the admin user `andrew` with your SSH key. Run it after k8s-main is up. Not from an agent session.                                                                                                    |
 | `deploy-guest-observability` | Runs only the log forwarding against the [Proxmox guests](#proxmox-guests) this repo manages. Not from an agent session.                                                                                                                                                                                             |
 
 `deploy` is deliberately excluded from `yarn deploy/all` in the root `package.json`,
