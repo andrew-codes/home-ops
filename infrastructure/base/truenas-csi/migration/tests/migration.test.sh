@@ -102,7 +102,7 @@ t "doc_access_mode" eq "$(doc_access_mode "$doc")" ReadWriteMany
 t "pvc_doc ignores a ConfigMap" eq "$(pvc_doc "$WORK/multi.yaml" mqtt-config)" ""
 
 # The table matches the repo.
-for u in "${VOLUME_ORDER[@]}"; do
+for u in "${VOLUME_ORDER[@]}" "${MADE_ON_ISCSI[@]}"; do
   load_volume "$u" || {
     t "unit $u loads" false
     continue
@@ -124,7 +124,7 @@ t "its PVC is bound by volumeName with an empty class" eq "$(pvc_doc "$REPO_ROOT
 
 # The Velero units carry the label in the repo (labels land with each move, so
 # only check the ones whose manifest already says truenas-iscsi).
-for u in "${VOLUME_ORDER[@]}"; do
+for u in "${VOLUME_ORDER[@]}" "${MADE_ON_ISCSI[@]}"; do
   load_volume "$u"
   [ "$V_VELERO" = yes ] || continue
   for p in $V_VELERO_PVCS; do
@@ -384,7 +384,30 @@ awk '/<<EOF/{f=1;next} /^EOF$/{f=0} f' "$WORK/pc12.out" >"$WORK/pc12.yaml"
 t "the canary is a scratch PVC on truenas-iscsi and a pod on the node" eq "$(yq -r 'select(.kind == "PersistentVolumeClaim") | .spec.storageClassName' "$WORK/pc12.yaml")|$(yq -r 'select(.kind == "Pod") | .spec.nodeName' "$WORK/pc12.yaml")" "truenas-iscsi|k8s-main"
 t "the canary runs as a non-root user with an fsGroup" eq "$(yq -r 'select(.kind == "Pod") | .spec.securityContext.runAsUser | tostring' "$WORK/pc12.yaml")" 1000
 
-t "the cutover units are every iSCSI unit and not the NFS one" bash -c ". '$MIG/volumes.sh'; n=0; for u in \"\${VOLUME_ORDER[@]}\"; do [ \"\$u\" = \"\$STAYS_ON_NFS\" ] || n=\$((n+1)); done; [ \$n = \$(( \${#VOLUME_ORDER[@]} - 1 )) ]"
+# `verify` checks every attachment of the driver, so `recycle all` has to reach every truenas-iscsi volume that git
+# makes: each PVC of a manifest, and by its file each one that a Helm chart or a StatefulSet makes.
+for f in $(git -C "$REPO_ROOT" grep -l 'storageClassName: truenas-iscsi' -- 'deployments/*.yaml'); do
+  pvcs="$(yq -r 'select(.kind == "PersistentVolumeClaim" and .spec.storageClassName == "truenas-iscsi") | .metadata.name' "$REPO_ROOT/$f")"
+  echo "${pvcs:-$f}"
+done | sort >"$WORK/in-git"
+STORAGE_LINKS_CABLED=confirmed pc recycle all --dry-run --yes >"$WORK/pc13.out" 2>&1
+sed -n 's/^INFO: unit \([^ ]*\)$/\1/p' "$WORK/pc13.out" | while read -r u; do
+  load_volume "$u"
+  if [ -n "$V_MANIFEST" ]; then tr ' ' '\n' <<<"$V_PVCS"; else echo "$V_GITCHECK"; fi
+done | sort >"$WORK/recycled"
+t "recycle all goes to its end" grep -q '^PASS: recycled ' "$WORK/pc13.out"
+t "recycle all reaches every truenas-iscsi volume in git, each one once" diff "$WORK/in-git" "$WORK/recycled"
+
+# A volume that was made on iSCSI has nothing to move from. A phase that starts anyway stops the app, so this is
+# not a dry run: the stub logs what the script would do to the cluster.
+for u in "${MADE_ON_ISCSI[@]}"; do
+  for cmd in "migrate-volume.sh $u" "migrate-volume.sh $u quiesce" "migrate-volume.sh $u rollback" "preflight.sh $u"; do
+    : >"$STUB_LOG"
+    # shellcheck disable=SC2086
+    ASSUME_YES=1 KUBECTL="$WORK/portal-kubectl" MIGRATE_STATE_DIR="$WORK/mstate" timeout 15 "$MIG"/$cmd >"$WORK/made.out" 2>&1
+    t "$cmd: refused, and it changes nothing" eq "$?|$(grep -c 'FAIL: unknown unit' "$WORK/made.out")|$(grep -cE '(^| )(scale|patch|delete|annotate|apply|create) ' "$STUB_LOG")" "1|1|0"
+  done
+done
 if command -v shellcheck >/dev/null 2>&1; then
   t "portal-cutover.sh passes shellcheck" shellcheck -x -P "$MIG" "$MIG/portal-cutover.sh"
 fi

@@ -258,7 +258,7 @@ chmod +x "$WORK/bin/"*
 
 # The rows of every unit, so a round of one app also does what it does to the others.
 : >"$WORK/rows"
-for u in "${VOLUME_ORDER[@]}"; do
+for u in "${VOLUME_ORDER[@]}" "${MADE_ON_ISCSI[@]}"; do
   load_volume "$u"
   for w in $V_SCALE; do
     grep -q " ${w#*/} " "$WORK/rows" && continue
@@ -330,7 +330,7 @@ not_on_old_volume() { # of the loaded unit
 
 # --- nothing starts an app that a script has stopped ------------------------------------------------------
 
-for u in "${VOLUME_ORDER[@]}"; do
+for u in "${VOLUME_ORDER[@]}" "${MADE_ON_ISCSI[@]}"; do
   load_volume "$u"
   down="$(for w in $V_STOP_FIRST $V_SCALE; do echo "${w#*/}"; done | sort | tr '\n' ' ')"
 
@@ -344,6 +344,8 @@ for u in "${VOLUME_ORDER[@]}"; do
       fail_case "$u: recycle (exit $rc)" "$(undone)" "still off: $(flux_off)" "still down: $(apps_down)" "$(tail -5 "$WORK/out")"
     fi
   fi
+
+  [[ " ${MADE_ON_ISCSI[*]} " != *" $u "* ]] || continue # migrate-volume.sh refuses it: migration.test.sh
 
   new_cluster
   rc=0

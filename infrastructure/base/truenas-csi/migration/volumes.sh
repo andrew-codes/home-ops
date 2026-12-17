@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034,SC2015,SC2155
-# The volume table: what each migration unit is made of. Sourced, never run.
+# The volume table: what each unit is made of. Sourced, never run.
 #
 # A unit is one PVC, or the PVCs that one workload mounts together
 # (couch-colors). load_volume NAME sets these variables:
@@ -43,6 +43,13 @@ VOLUME_ORDER=(
   zwave
   home-assistant-config
   home-assistant-postgres
+)
+
+# Units whose volume was made on truenas-iscsi, so there is no old volume to copy from or to go back to.
+# portal-cutover.sh recycles them with the rest. migrate-volume.sh and preflight.sh must refuse them: the move
+# would stop the app first, and then find nothing to copy.
+MADE_ON_ISCSI=(
+  control4-licenses-data
 )
 
 load_volume() {
@@ -171,6 +178,13 @@ load_volume() {
       V_STS="home-assistant-postgres"
       V_VERIFY="full"
       V_GITCHECK="deployments/base/home-assistant-db/statefulset.yaml"
+      ;;
+    control4-licenses-data)
+      V_PVCS="control4-licenses-data"
+      V_MANIFEST="deployments/production/control4-licenses/volumes.yaml"
+      V_KUSTOMIZATION="control4-licenses"
+      V_SCALE="deployment/control4-licenses"
+      V_VELERO="yes"
       ;;
     *) return 1 ;;
   esac
