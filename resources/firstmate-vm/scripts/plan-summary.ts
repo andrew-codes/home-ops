@@ -1,6 +1,5 @@
 import { logger } from "@ha/logger"
 import type { TerraformPlan } from "@ha/terraform"
-import { nodeName, vmId } from "./vm"
 
 /** Logs one line per resource change: the address and its actions. */
 const logPlan = (plan: TerraformPlan): void => {
@@ -84,7 +83,7 @@ const droppedPlanReason = (plan: TerraformPlan): string | undefined => {
   return [
     "These cloud-init values differ on the VM, and Terraform cannot change them without restarting it:",
     ...changes.map((change) => `  - ${change}`),
-    `If the VM is right, correct the 1Password field. If 1Password is right, change the VM by hand, see "Resizing, rebuilding, removing" in resources/firstmate-vm/README.md. If \`qm pending ${vmId}\` on ${nodeName} already lists the new value, press Reboot on the VM in Proxmox. Then run provision again.`,
+    `If the VM is right, correct the 1Password field. If 1Password is right, change the VM by hand, see "Resizing, rebuilding, removing" in resources/firstmate-vm/README.md. Then run provision again.`,
   ].join("\n")
 }
 
