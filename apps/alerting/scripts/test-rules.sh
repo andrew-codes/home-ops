@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the vmalert-tool unit tests for the incident related rules in
+# Runs the vmalert-tool unit tests for the rules in
 # deployments/base/alerting/vmrules.yaml, and the door lock and license service rules in
 # deployments/production/alerting. The rules live in VMRule objects, which
 # vmalert-tool cannot read, so the rule groups are extracted into a plain rules
@@ -26,7 +26,8 @@ docker run --rm -i "$yq_image" '{"groups": .spec.groups}' <"$door_lock_vmrule" >
 docker run --rm -i "$yq_image" '{"groups": .spec.groups}' <"$license_service_vmrule" >"$work/license-service-rules.yaml"
 cp "$root/tests/base-rules.test.yaml" "$root/tests/door-lock-rules.test.yaml" \
   "$root/tests/license-service-rules.test.yaml" "$work/"
+node "$root/tests/restart-orders.cjs" >"$work/restart-orders.test.yaml"
 
 docker run --rm -v "$work:/work:ro" -w /work "$image" \
   unittest --disableAlertgroupLabel --files=/work/base-rules.test.yaml --files=/work/door-lock-rules.test.yaml \
-  --files=/work/license-service-rules.test.yaml
+  --files=/work/license-service-rules.test.yaml --files=/work/restart-orders.test.yaml

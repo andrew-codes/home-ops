@@ -1,4 +1,4 @@
-# vmalert-tool unit tests for the incident related rules in
+# vmalert-tool unit tests for the rules in
 # deployments/base/alerting/vmrules.yaml. scripts/test-rules.sh merges the rule
 # groups into base-rules.yaml next to this file's copy and runs
 # `vmalert-tool unittest`.
@@ -210,4 +210,75 @@ tests:
             exp_annotations:
               summary: "incident-ack-sync is down"
               description: "Scrape target incident-ack-sync.default.svc.cluster.local:9100 (job incident-ack-sync) has reported up=0 for 5 minutes. Its metrics are not being collected and the service may be down."
+              dashboard_url: https://grafana.smith-simms.family/dashboards?query=VictoriaMetrics
+
+  # Intent of the three restart tests: "One planned vmagent rollout does not fire
+  # the alert, three real restarts in 30 minutes do". The first process runs for
+  # 40 minutes in each, because the first reading of a new series counts as a start.
+  # The readings have the shape of a production rolling update: for two scrapes the
+  # old and the new vmagent both write their start time to the one series that
+  # localhost:8429 gives them.
+  - name: one vmagent rollout with overlapping pods stays quiet
+    interval: 10s
+    input_series:
+      - series: 'process_start_time_seconds{cluster="home-ops",job="vmagent",instance="localhost:8429"}'
+        values: "946557302x241"
+      - series: 'process_start_time_seconds{cluster="home-ops",job="vmagent",instance="localhost:8429"}'
+        values: "_x240 946687198x180"
+    alert_rule_test:
+      - eval_time: 41m
+        alertname: ProcessRestartingTooOften
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: ProcessRestartingTooOften
+        exp_alerts: []
+
+  # Starts at 40, 48 and 56 minutes.
+  - name: three restarts in half an hour fire
+    interval: 10s
+    input_series:
+      - series: 'process_start_time_seconds{cluster="home-ops",job="vmagent",instance="localhost:8429"}'
+        values: "946557302x239 946687198x47 946687678x47 946688158x120"
+    alert_rule_test:
+      - eval_time: 55m
+        alertname: ProcessRestartingTooOften
+        exp_alerts: []
+      - eval_time: 57m
+        alertname: ProcessRestartingTooOften
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              cluster: home-ops
+              job: vmagent
+              instance: localhost:8429
+            exp_annotations:
+              summary: "vmagent keeps restarting"
+              description: "vmagent (localhost:8429) restarted 3 times in the last 30 minutes. It is crash-looping or being killed."
+              dashboard_url: https://grafana.smith-simms.family/dashboards?query=VictoriaMetrics
+      - eval_time: 71m
+        alertname: ProcessRestartingTooOften
+        exp_alerts: []
+
+  # No reading for 20 minutes, then starts at 60, 68 and 76 minutes. The last
+  # reading before the outage is more than 30 minutes older than the third start.
+  - name: three restarts after an outage fire
+    interval: 10s
+    input_series:
+      - series: 'process_start_time_seconds{cluster="home-ops",job="vmagent",instance="localhost:8429"}'
+        values: "946557302x239 _x120 946688398x47 946688878x47 946689358x60"
+    alert_rule_test:
+      - eval_time: 75m
+        alertname: ProcessRestartingTooOften
+        exp_alerts: []
+      - eval_time: 77m
+        alertname: ProcessRestartingTooOften
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              cluster: home-ops
+              job: vmagent
+              instance: localhost:8429
+            exp_annotations:
+              summary: "vmagent keeps restarting"
+              description: "vmagent (localhost:8429) restarted 3 times in the last 30 minutes. It is crash-looping or being killed."
               dashboard_url: https://grafana.smith-simms.family/dashboards?query=VictoriaMetrics

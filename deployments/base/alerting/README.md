@@ -436,7 +436,9 @@ Until the secret has both fields, the receiver cannot open work items and the `i
 - `amtool` against `vmalertmanager.yaml`: the config loads, each kind of alert reaches the right receivers
   (a critical alert and `TargetDown` both reach Jira and Home Assistant, a warning only Home Assistant), and the
   work item's summary, priority, labels and description render for a sample alert;
-- `vmalert-tool` tests of `TargetDown`, `IncidentAckSyncFailing`, `DoorLockUnavailable` and `LicenseServiceUnreachable`.
+- `vmalert-tool` tests of `TargetDown`, `IncidentAckSyncFailing`, `DoorLockUnavailable`, `LicenseServiceUnreachable` and
+  `ProcessRestartingTooOften` (a planned rollout counts as one restart, in whatever order the readings of the old and
+  new pods arrive, and three restarts in 30 minutes fire).
 
 ### Limits
 
