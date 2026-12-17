@@ -26,8 +26,10 @@ RUN echo 'APT::Update::Error-Mode "any";' >/etc/apt/apt.conf.d/error-mode
 FROM_SNAPSHOT = FROM_LIVE_ARCHIVE + f"""RUN sed -i 's|^URIs: .*|URIs: {SNAPSHOT}|' /etc/apt/sources.list.d/ubuntu.sources \\
     && echo 'Acquire::https::Verify-Peer "false";' >/etc/apt/apt.conf.d/snapshot
 """
-# A build takes a minute or two. The limit is above the eight minutes after which apt itself gives up
-# on a server that never answers, because apt's error names that server.
+# The limit cannot tell a stalled build from a slow one. On a slow day the snapshot server took seven
+# minutes for an image and the live archive about one, so a slow build that is stopped loses little.
+# The limit is above the eight minutes after which apt itself gives up on a server that never answers,
+# because apt's error names that server.
 BUILD_LIMIT_SECONDS = 600
 
 
