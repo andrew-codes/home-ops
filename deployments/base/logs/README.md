@@ -112,15 +112,16 @@ resumes from the checkpoints instead of reading again.
 vmagent scrapes VictoriaLogs and `vlagent` (jobs `victoria-logs` and `vlagent`), so the `TargetDown` rule
 covers a log pipeline that stops.
 
-Two critical alerts (the `vlagent` group in `deployments/base/alerting/vmrules.yaml`) cover logs that are lost while
-both are up, which `TargetDown` cannot see. Each names the node, not the pod, so a vlagent restart stays one incident:
+Two critical alerts (the `vlagent` group in `deployments/base/alerting/vmrules.yaml`) cover logs that are lost, which
+`TargetDown` (a stopped scrape target) does not say. The first happens while both are up. The second depends on
+the cause, so `TargetDown` may or may not fire for it. Each names the node, not the pod, so a vlagent restart stays one incident:
 
 - `VLAgentDroppingData`: VictoriaLogs answered 400 or 404 and vlagent skipped the block. A version mismatch between
   vlagent and VictoriaLogs (pinned in separate files) or a wrong remote write URL causes it. The log of the
   vlagent pod on the named node (a pod of the `vlagent-vlagent` DaemonSet) has the reason. VictoriaLogs is up in
   this case.
 - `VLAgentQueueDroppingData`: the disk queue is full, so the oldest queued logs are dropped. It can fire while VictoriaLogs is down
-  (`TargetDown` fires too) or up but refusing writes. The queue holds 2GB
+  or up but refusing writes, and it can fire before `TargetDown` does. The queue holds 2GB
   after compression, roughly 7.5GB of raw logs. At 99 to 120MB a day that lasts 17 to 20 days, and about 11 days at
   the rate of the longest outage seen. A 126 minute VictoriaLogs outage filled under 1% of it.
 
