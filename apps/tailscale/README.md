@@ -8,10 +8,10 @@ with `CT 20170 already exists on node pve-next`. It cannot modify the existing c
 the existing one in place (below). Save an unused auth key in `tailscale/auth-key` first: [windows-dev](../../resources/windows-dev/README.md#tailscale)
 joins with the same field, and a one-off key works once.
 
-The auth key is never on a command line, in a log or in a file that stays behind. Ansible reads it from a file only you can
-read. That file is removed when the run ends, and when you stop the run with Ctrl-C. Only a `kill -9` or a power cut leaves it,
-in `ansible-secrets-*` in your temporary folder. On the new container, `tailscale up` reads the key from its standard input. If
-the join fails, provision stops with Tailscale's reason.
+The auth key is never on a command line, in a log or in a file, so a run that you stop or that is killed leaves no copy of it.
+Ansible gets it in the environment variable `TAILSCALE_AUTH_KEY`. Only your account and an administrator can read it there, until
+the run and its ssh connection end. On the new container, `tailscale up` reads the key from its standard input. If the join fails,
+provision stops with Tailscale's reason.
 
 The new container accepts every public key in `proxmox/ssh-key/public` and `dev/ssh-key/public` (one key per line, checked before Terraform runs, see [`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md)). The keys are set when the container is created; a key added later reaches the live exit node only by adding it to `/root/.ssh/authorized_keys` in place.
 

@@ -24,14 +24,14 @@ const configurationApi = {
   },
 } as unknown as ConfigurationApi<Configuration>
 
-// A stand-in ansible-playbook for the real runPlaybook: one file per call with its
-// arguments, and a copy of each variables file they name.
+// A stand-in ansible-playbook for the real runPlaybook. Each call records its
+// arguments, the key in its environment and the files that exist beside it.
 const ANSIBLE_PLAYBOOK = `#!/bin/sh
 call="$RECORD/$(ls "$RECORD" | grep -c argv)"
 printf '%s\\n' "$@" > "$call.argv"
-for arg in "$@"; do
-  case "$arg" in @*) cat "\${arg#@}" > "$call.vars" ;; esac
-done
+printf '%s' "$TAILSCALE_AUTH_KEY" > "$call.key"
+ls -A "$TMPDIR" > "$call.files"
+exit "$EXIT_CODE"
 `
 
 describe("deploy", () => {
@@ -61,24 +61,41 @@ describe("deploy", () => {
       process.env.TMPDIR = environment.TMPDIR
     }
     delete process.env.RECORD
+    delete process.env.EXIT_CODE
+    delete process.env.TAILSCALE_AUTH_KEY
     fs.rmSync(directory, { recursive: true, force: true })
   })
 
   const record = (name: string) =>
     fs.readFileSync(path.join(directory, "record", name), "utf8")
 
-  // The goal this holds: provisioning never puts the auth key on a command line or
-  // leaves it in a file.
-  it("gives Ansible the tailscale/auth-key value in a private file and never as an argument", async () => {
-    await deploy(configurationApi)
+  // The goal this holds: provisioning never puts the auth key on a command line or in
+  // a file. Ansible is the only program that gets it, whether the join works or not.
+  it.each([
+    { exitCode: "0", keys: [KEY, ""] },
+    { exitCode: "3", keys: [KEY] },
+  ])(
+    "gives the tailscale/auth-key value to the join's Ansible run only, in its environment (exit code $exitCode)",
+    async ({ exitCode, keys }) => {
+      process.env.EXIT_CODE = exitCode
 
-    expect(JSON.parse(record("0.vars"))).toEqual({ authKey: KEY })
-    const commandLines = fs
-      .readdirSync(path.join(directory, "record"))
-      .filter((name) => name.endsWith(".argv"))
-      .map(record)
-    expect(commandLines[0]).toMatch(/src\/deployment\/index\.yml$/m)
-    expect(commandLines.join("\n")).not.toContain(KEY)
-    expect(fs.readdirSync(path.join(directory, "tmp"))).toEqual([])
-  })
+      const failed = await deploy(configurationApi).then(
+        () => false,
+        () => true,
+      )
+
+      expect(failed).toBe(exitCode !== "0")
+      const recorded = (kind: string) =>
+        fs
+          .readdirSync(path.join(directory, "record"))
+          .filter((name) => name.endsWith(kind))
+          .sort()
+          .map(record)
+      expect(record("0.argv")).toMatch(/src\/deployment\/index\.yml$/m)
+      expect(recorded(".key")).toEqual(keys)
+      expect(recorded(".argv").join("\n")).not.toContain(KEY)
+      expect(recorded(".files").join("")).toBe("")
+      expect(process.env.TAILSCALE_AUTH_KEY).toBeUndefined()
+    },
+  )
 })

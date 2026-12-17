@@ -6,6 +6,8 @@
   gather_facts: yes
   connection: ssh
   remote_user: root
+  vars:
+    authKey: "{{ lookup('env', 'TAILSCALE_AUTH_KEY') }}" # set by scripts/deploy.ts
 
   tasks:
     - name: Gather service facts
@@ -73,7 +75,7 @@
     # with a field that holds nothing but whitespace.
     - name: Require the Tailscale auth key
       ansible.builtin.assert:
-        that: authKey | default('') | trim | length > 0
+        that: authKey | trim | length > 0
         fail_msg: The 1Password field tailscale/auth-key is empty. Save an unused auth key there.
         quiet: true
 

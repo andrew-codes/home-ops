@@ -6,9 +6,8 @@ import path from "path"
 import deployObservability from "./deploy-observability"
 
 /**
- * Sets up Tailscale on the exit node and joins it to the tailnet. The auth key goes
- * to the play only through runPlaybook's private `secretVars` file, never on a command
- * line; src/deployment/index.yml says how it reaches Tailscale from there.
+ * Sets up Tailscale on the exit node and joins it to the tailnet.
+ * src/deployment/index.yml says how the auth key reaches Tailscale from there.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -21,16 +20,19 @@ const run = async (
   ).split(",")
 
   const deploymentPath = path.join(__dirname, "..", "src", "deployment")
-  await runPlaybook(
-    path.join(deploymentPath, "index.yml"),
-    [ip],
-    {
+  // An environment variable, which the play reads with lookup('env', ...): the
+  // command line is visible in the process list, and a file stays behind when the run
+  // is killed. It is set for this call only, because shelljs writes the whole
+  // environment to a temporary file whenever it runs a command synchronously.
+  process.env.TAILSCALE_AUTH_KEY = authKey
+  try {
+    await runPlaybook(path.join(deploymentPath, "index.yml"), [ip], {
       hostname: "tailscale",
       subnetRoutes: subnetRoutes.join(","),
-    },
-    undefined,
-    { authKey },
-  )
+    })
+  } finally {
+    delete process.env.TAILSCALE_AUTH_KEY
+  }
 
   await deployObservability(configurationApi)
 }

@@ -58,9 +58,10 @@ class JoinTests(unittest.TestCase):
             stand_in = root / "bin" / "tailscale"
             stand_in.write_text(STAND_IN)
             stand_in.chmod(0o755)
-            # Outside `machine`: runPlaybook's own file, which its tests cover.
-            variables = root / "secret-vars.json"
-            variables.write_text(json.dumps({} if key is None else {"authKey": key}))
+            # How scripts/deploy.ts hands over the key.
+            environment = {k: v for k, v in os.environ.items() if k != "TAILSCALE_AUTH_KEY"}
+            if key is not None:
+                environment["TAILSCALE_AUTH_KEY"] = key
             record = root / "record.jsonl"
             record.touch()
             result = subprocess.run(
@@ -70,9 +71,9 @@ class JoinTests(unittest.TestCase):
                      "hostname": "tailscale", "subnetRoutes": "10.0.0.0/8,192.168.1.0/24",
                      "ansible_connection": "local", "ansible_become": False,
                      "ansible_python_interpreter": sys.executable}),
-                 "--extra-vars", f"@{variables}", str(PLAY)],
+                 str(PLAY)],
                 capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                env=dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}",
+                env=dict(environment, PATH=f"{root / 'bin'}:{os.environ['PATH']}",
                          TMPDIR=str(machine), ANSIBLE_HOME=str(machine / "home"),
                          ANSIBLE_LOCAL_TEMP=str(machine / "local"),
                          ANSIBLE_REMOTE_TMP=str(machine / "remote"), ANSIBLE_GATHER_SUBSET="!all",
