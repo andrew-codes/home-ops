@@ -1,6 +1,8 @@
 import { onePasswordConfiguration } from "@ha/configuration-1password"
 import { logger } from "@ha/logger"
 import { throwIfError } from "@ha/shell-utils"
+import { randomUUID } from "node:crypto"
+import { rmSync } from "node:fs"
 import path from "path"
 import sh from "shelljs"
 
@@ -125,9 +127,18 @@ const apply = async (
 }
 
 /**
- * Plans without applying: initialises, writes `terraform.plan` and returns the plan as
+ * The name of this run's own plan file, beside provision.tf. With one name for every run, a
+ * second `plan` in the same clone could replace a plan between the caller's check of it and
+ * `applyPlan`, which would then apply what nobody checked.
+ */
+const planFile = `terraform.${randomUUID()}.plan`
+
+/**
+ * Plans without applying: initialises, saves the plan and returns it as
  * `terraform show -json` prints it, so the caller can refuse a plan that destroys
- * anything before `applyPlan` runs it. Nothing is changed.
+ * anything before `applyPlan` runs it. Nothing is changed. The saved plan holds the
+ * variables, passwords too, so it goes when the process ends. A signal skips that, and
+ * the project's `clean/provision` then removes it.
  */
 const plan = async (
   vars?: Record<string, any> | undefined,
@@ -135,25 +146,27 @@ const plan = async (
   dataDir?: string | undefined,
 ): Promise<TerraformPlan> => {
   logger.info("Planning terraform")
+  const savedPlan = path.resolve(cwd ?? process.cwd(), planFile)
+  process.once("exit", () => rmSync(savedPlan, { force: true }))
   await run(
-    `terraform init --upgrade && terraform plan --out=terraform.plan`,
+    `terraform init --upgrade && terraform plan --out=${planFile}`,
     vars,
     cwd,
     dataDir,
   )
   return JSON.parse(
-    await run(`terraform show -json terraform.plan`, vars, cwd, dataDir),
+    await run(`terraform show -json ${planFile}`, vars, cwd, dataDir),
   ) as TerraformPlan
 }
 
-/** Applies the `terraform.plan` that `plan` wrote, and nothing newer. */
+/** Applies the plan that `plan` saved in this run, whatever another run planned since. */
 const applyPlan = async (
   vars?: Record<string, any> | undefined,
   cwd?: string | undefined,
   dataDir?: string | undefined,
 ): Promise<void> => {
   logger.info("Applying the saved terraform plan")
-  await run(`terraform apply "terraform.plan"`, vars, cwd, dataDir)
+  await run(`terraform apply ${planFile}`, vars, cwd, dataDir)
 }
 
 /**

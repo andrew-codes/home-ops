@@ -1,3 +1,12 @@
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
 import sh from "shelljs"
 
 jest.mock("@ha/logger", () => ({ logger: { info: jest.fn() } }))
@@ -157,5 +166,122 @@ describe("terraform backend", () => {
       "not a Backblaze bucket name",
     )
     expect(exec).not.toHaveBeenCalled()
+  })
+})
+
+// `provision` checks a plan and applies it later, and `plan` may run from another terminal of the
+// same clone in between. What was checked is what must be applied.
+describe("the saved plan", () => {
+  let folder: string
+  let onExit: Array<() => void>
+  let applied: string[]
+
+  // A stand-in terraform that keeps a plan where the real one does: in the file it is told.
+  const terraform = (
+    command: string,
+    { cwd, env }: { cwd: string; env: Record<string, string> },
+  ): string => {
+    const file = (argument: RegExp): string | undefined => {
+      const name = command.match(argument)?.[1]
+      return name && path.join(cwd, name)
+    }
+    const out = file(/--out=(\S+)/)
+    const shown = file(/terraform show -json (\S+)/)
+    const toApply = file(/terraform apply "?([^\s"]+)/)
+    if (out) writeFileSync(out, JSON.stringify({ plannedBy: env.TF_VAR_run }))
+    if (toApply) {
+      const { plannedBy } = JSON.parse(readFileSync(toApply, "utf8"))
+      applied.push(`${env.TF_VAR_run} applied the plan of ${plannedBy}`)
+    }
+    return shown ? readFileSync(shown, "utf8") : ""
+  }
+
+  beforeEach(() => {
+    folder = mkdtempSync(path.join(tmpdir(), "terraform-plan-"))
+    applied = []
+    onExit = []
+    jest.spyOn(process, "once").mockImplementation(((
+      event: string,
+      handler: () => void,
+    ) => {
+      if (event === "exit") onExit.push(handler)
+      return process
+    }) as typeof process.once)
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+    rmSync(folder, { recursive: true, force: true })
+  })
+
+  /** Every order in which `first` commands of one run and `second` of another can happen. */
+  const orders = (first: number, second: number): string[][] => [
+    ...(first + second === 0 ? [[]] : []),
+    ...(first ? orders(first - 1, second).map((o) => ["first", ...o]) : []),
+    ...(second ? orders(first, second - 1).map((o) => ["second", ...o]) : []),
+  ]
+
+  it("is the one each run checked, in all 20 orders of two runs in one clone", async () => {
+    // Each run starts Terraform three times: to plan, to show the plan and to apply it.
+    const all = orders(3, 3)
+    expect(all).toHaveLength(20)
+    for (const order of all) {
+      applied = []
+      const checked: string[] = []
+      const waiting: Record<string, (() => void) | undefined> = {}
+      exec.mockImplementation(
+        (command: string, options: Parameters<typeof terraform>[1]) =>
+          new Promise((resolve) => {
+            waiting[options.env.TF_VAR_run] = () =>
+              resolve(terraform(command, options))
+          }),
+      )
+      const runs = ["first", "second"].map(async (run) => {
+        const { plan, applyPlan } = load()
+        const { plannedBy } = (await plan({ run }, folder)) as {
+          plannedBy?: string
+        }
+        checked.push(`${run} checked the plan of ${plannedBy}`)
+        await applyPlan({ run }, folder)
+      })
+      for (const run of order) {
+        while (!waiting[run]) await new Promise(setImmediate)
+        const proceed = waiting[run]
+        waiting[run] = undefined
+        proceed()
+      }
+      await Promise.all(runs)
+
+      expect({
+        order,
+        checked: checked.sort(),
+        applied: applied.sort(),
+      }).toEqual({
+        order,
+        checked: [
+          "first checked the plan of first",
+          "second checked the plan of second",
+        ],
+        applied: [
+          "first applied the plan of first",
+          "second applied the plan of second",
+        ],
+      })
+    }
+  })
+
+  // It holds the variables, and so the Proxmox password.
+  it("goes when its run ends, and the plan of another run stays", async () => {
+    exec.mockImplementation(terraform)
+    await load().plan({ run: "first" }, folder)
+    const [firstPlan] = readdirSync(folder)
+    const [endFirstRun] = onExit
+    await load().plan({ run: "second" }, folder)
+    expect(readdirSync(folder)).toHaveLength(2)
+
+    endFirstRun()
+
+    expect(readdirSync(folder)).toHaveLength(1)
+    expect(readdirSync(folder)).not.toContain(firstPlan)
   })
 })

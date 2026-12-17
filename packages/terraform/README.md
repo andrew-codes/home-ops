@@ -36,6 +36,9 @@ Things that are easy to get wrong:
 - `AWS_REQUEST_CHECKSUM_CALCULATION=when_required` is set for Terraform: without it every write to Backblaze fails with 501.
   `skip_s3_checksum` in the backend block alone is not enough.
 - Backblaze gives no state locking. Only one person provisions at a time.
+- Each `plan` saves its plan in a file of its own, beside `provision.tf`, and `applyPlan` applies only the one its run
+  saved. A `plan` from another terminal cannot replace a plan that was checked and not yet applied. The file holds
+  passwords, so it goes when the run ends; after a run you stopped, `clean/provision` removes it.
 - Terraform gives no error for an empty or wrong place: it only plans to create. A script that must not write to the host
   for a guest that exists reads the state with `statePull` first and stops: `provision` of resources/k8s, windows-dev
   (also `finish-install`) and firstmate-vm, and `vm-plan` and `vm-apply` of resources/k8s.
