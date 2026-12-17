@@ -339,26 +339,29 @@ save_replicas() {
 restore_unit() {
   [ -n "$ACTIVE_UNIT" ] || return 0
   load_volume "$ACTIVE_UNIT" || return 0
-  local r n
-  resume_flux
+  local r n flux=resumed
+  resume_flux || flux="NOT resumed, see above"
   for r in $V_SCALE $V_STOP_FIRST; do
     n="$(saved_replicas "$r")"
     [ -n "$n" ] && [ "$n" != 0 ] && scale_to "$r" "$n"
   done
   [ -z "$V_PAUSE" ] || kw -n "$NS" patch "$V_PAUSE" --type merge -p '{"spec":{"paused":false}}' >/dev/null
   [ -z "$V_HELMRELEASE" ] || patch_suspend helmrelease "$V_HELMRELEASE" false
-  note "unit $ACTIVE_UNIT put back: replicas restored, Flux resumed"
+  note "unit $ACTIVE_UNIT put back: replicas restored, Flux $flux"
 }
 
-on_exit() {
-  local rc=$?
+on_exit() { # [exit code, for a signal]
+  local rc="${1:-$?}"
   trap - EXIT
   # A second Ctrl-C must not stop this half-way: nothing else resumes `default`, or scales the app up.
-  trap '' HUP INT TERM
+  trap '' HUP INT TERM PIPE
+  # A signal that arrives inside wait_until finds its output sent to /dev/null.
+  exec >&3 2>&4
   if [ -n "$ACTIVE_UNIT" ]; then
-    printf 'FAIL: interrupted or failed inside unit %s. Putting it back.\n' "$ACTIVE_UNIT" >&2
+    note "stopped inside unit $ACTIVE_UNIT: putting it back"
     restore_unit
   fi
+  [ $# = 0 ] || echo "FAIL: interrupted. Run the same command again." >&2
   exit "$rc"
 }
 
@@ -456,14 +459,18 @@ phase_recycle() {
     die "no passing canary on record. Run restart-controller and canary first: they prove a new attachment takes $STORAGE_PORTAL."
   fi
   [ -n "$unit_arg" ] || die "name a unit or all (units: ${CUTOVER_UNITS[*]})"
-  trap on_exit EXIT HUP INT TERM
+  exec 3>&1 4>&2
+  trap on_exit EXIT
+  trap 'on_exit 1' HUP INT TERM
   local units=()
   if [ "$unit_arg" = all ]; then units=("${CUTOVER_UNITS[@]}"); else units=("$unit_arg"); fi
   local u
   for u in "${units[@]}"; do
     note "unit $u"
     recycle_unit "$u" || {
-      echo "FAIL: unit $u. It was put back. Fix the cause and run the same command again." >&2
+      restore_unit
+      ACTIVE_UNIT=""
+      echo "FAIL: unit $u. Fix the cause and run the same command again." >&2
       exit 1
     }
     pass "unit $u is on $STORAGE_PORTAL"

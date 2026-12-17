@@ -138,13 +138,16 @@ suspend_flux() {
 # that kubectl set, so a request that comes later can be gone before its controller reads it. The controller
 # copies RECONCILE_TOKEN to status.lastHandledReconcileAt, which stays.
 resume_flux() {
-  local ks
+  local ks failed=0
   RECONCILE_TOKEN="$(date -u +%s)"
   for ks in $(flux_kustomizations); do
     kw -n "$NS" patch kustomization "$ks" --type merge \
-      -p "{\"metadata\":{\"annotations\":{\"reconcile.fluxcd.io/requestedAt\":\"$RECONCILE_TOKEN\"}},\"spec\":{\"suspend\":false}}" >/dev/null ||
+      -p "{\"metadata\":{\"annotations\":{\"reconcile.fluxcd.io/requestedAt\":\"$RECONCILE_TOKEN\"}},\"spec\":{\"suspend\":false}}" >/dev/null || {
       fail "the Flux Kustomization $ks is still suspended. Resume it: kubectl patch kustomization $ks -n $NS --type merge -p '{\"spec\":{\"suspend\":false}}'"
+      failed=1
+    }
   done
+  return $failed
 }
 
 # pause_held: did the pause survive? A round that was already running when the pause began can still undo it.
@@ -155,6 +158,8 @@ pause_held() {
   for x in $(flux_kustomizations); do
     [ "$(k -n "$NS" get kustomization "$x" -o 'jsonpath={.spec.suspend}' 2>/dev/null)" = true ] || return 1
   done
+  [ -z "$V_HELMRELEASE" ] || [ "$(k -n "$NS" get helmrelease "$V_HELMRELEASE" -o 'jsonpath={.spec.suspend}' 2>/dev/null)" = true ] || return 1
+  [ -z "$V_PAUSE" ] || [ "$(k -n "$NS" get "$V_PAUSE" -o 'jsonpath={.spec.paused}' 2>/dev/null)" = true ] || return 1
   for x in $V_STOP_FIRST $V_SCALE; do
     # A rollback of the database finds no StatefulSet: the swap deleted it.
     case "$(k -n "$NS" get "$x" -o 'jsonpath={.spec.replicas}' 2>/dev/null)" in 0 | "") ;; *) return 1 ;; esac

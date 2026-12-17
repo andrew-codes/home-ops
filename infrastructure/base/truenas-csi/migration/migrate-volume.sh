@@ -105,6 +105,9 @@ scale_to() { # workload replicas
   kw -n "$NS" scale "$1" --replicas="$2" >/dev/null
 }
 
+# A phase that is run again finds the Jobs of this script on the new PVC. They are not the app.
+no_app_pods_using() { ! pods_using "$1" | grep -v '^migrate-' >/dev/null; }
+
 class_of() { pvc_field "$1" '{.spec.storageClassName}'; }
 
 # migrated PVC: is it on the new volume already? A static PV unit is migrated when
@@ -402,11 +405,7 @@ phase_quiesce() {
   done
   local pvc
   for pvc in $V_PVCS; do
-    migrated "$pvc" && {
-      skip "PVC $pvc is already on iSCSI"
-      continue
-    }
-    wait_until 600 "no pod mounts $pvc" no_pods_using "$pvc"
+    wait_until 600 "no pod of the app mounts $pvc" no_app_pods_using "$pvc"
   done
   pause_held || fail "Flux was in the middle of a round and undid the pause: run this phase again"
   stop_if_failed quiesce
@@ -692,6 +691,11 @@ phase_rollback() {
       fail "no state for $pvc: nothing to roll back to"
       continue
     }; fi
+    if [ "$DRY_RUN" != 1 ] && [ "$(pvc_field "$pvc" '{.spec.volumeName}')" = "$OLD_PV" ]; then
+      # Not only to save time: a claimRef without a UID on a PV that is bound makes Kubernetes mark the PVC Lost.
+      skip "PVC $pvc is already bound to its old volume $OLD_PV"
+      continue
+    fi
     if migrated "$pvc" && [ "$COPY_BACK" = 1 ]; then
       REDO=1 run_job "migrate-back-$pvc" "$pvc" back copy.sh "$COPY_TIMEOUT" && pass "data copied back to the old volume" || {
         fail "copy back of $pvc"
@@ -709,8 +713,8 @@ phase_rollback() {
     fi
     # The PV names the PVC, not the other way round: Flux removes a volumeName that kubectl set, the API server
     # refuses that on a bound PVC, and resume would never get a Ready Kustomization.
-    kw patch pv "${OLD_PV:-OLD_PV}" --type json -p '[{"op":"remove","path":"/spec/claimRef"}]' >/dev/null || true
-    kw patch pv "${OLD_PV:-OLD_PV}" --type merge -p "{\"spec\":{\"claimRef\":{\"namespace\":\"$NS\",\"name\":\"$pvc\"}}}" >/dev/null
+    kw patch pv "${OLD_PV:-OLD_PV}" --type json \
+      -p "[{\"op\":\"add\",\"path\":\"/spec/claimRef\",\"value\":{\"namespace\":\"$NS\",\"name\":\"$pvc\"}}]" >/dev/null
     kw_stdin -n "$NS" apply -f - >/dev/null <<YAML
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -724,8 +728,10 @@ spec:
     requests:
       storage: ${OLD_SIZE:-1Gi}
 YAML
-    [ "$DRY_RUN" = 1 ] || kw -n "$NS" wait "pvc/$pvc" --for=jsonpath='{.status.phase}'=Bound --timeout=300s >/dev/null &&
-      [ "$(pvc_field "$pvc" '{.spec.volumeName}')" = "$OLD_PV" ] &&
+    [ "$DRY_RUN" = 1 ] || {
+      kw -n "$NS" wait "pvc/$pvc" --for=jsonpath='{.status.phase}'=Bound --timeout=300s >/dev/null &&
+        [ "$(pvc_field "$pvc" '{.spec.volumeName}')" = "$OLD_PV" ]
+    } &&
       pass "old PVC $pvc is Bound to ${OLD_PV:-OLD_PV} again" || fail "PVC $pvc is not bound to its old volume ${OLD_PV:-OLD_PV}"
   done
   stop_if_failed rollback

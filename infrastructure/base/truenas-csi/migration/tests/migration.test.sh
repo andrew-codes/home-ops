@@ -200,7 +200,8 @@ t "postgres swap orphan-deletes the StatefulSet" grep -q 'delete statefulset hom
 t "postgres swap keeps the old PV object" bash -c "! grep -E 'delete (pv|persistentvolume) ' '$WORK/pgswap.out'"
 
 run homebox-data rollback >"$WORK/rollback.out" 2>&1
-t "rollback clears the claimRef instead of deleting a PV" bash -c "grep -q 'remove.*claimRef' '$WORK/rollback.out' && ! grep -E 'delete (pv|persistentvolume) ' '$WORK/rollback.out'"
+t "the dry run of a rollback goes to its end" eq "$?" 0
+t "rollback gives the old PV to the PVC instead of deleting a PV" bash -c "grep -q 'patch pv .*\"path\":\"/spec/claimRef\".*\"name\":\"homebox-data\"' '$WORK/rollback.out' && ! grep -E 'delete (pv|persistentvolume) ' '$WORK/rollback.out'"
 
 # The Home Assistant config: PV first, then the PVC, and a plain-attribute copy.
 mkdir -p "$WORK/state/home-assistant-config"

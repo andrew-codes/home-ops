@@ -6,7 +6,8 @@
 #   infrastructure/base/truenas-csi/migration/tests/flux-pause.test.sh
 #
 # Runs the real scripts against a kubectl that keeps the state of every unit in files and lets Flux finish a
-# full round after every single call. A round only ever undoes a pause, so no slower Flux can undo more.
+# full round after every single call. That is the fastest Flux. The slowest is a round that was already running
+# when the pause began, and ends with the last pod of the app: it has cases of its own below.
 # Touches no cluster. Needs bash and awk. Prints PASS or FAIL per case, exits 1 on any FAIL.
 set -uo pipefail
 TESTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -40,6 +41,8 @@ n=$((v + 1))
 echo "$n" >calls
 args="$*"
 starting() { [ -f started ] || echo "$n" >started; }
+# A round that was already running applies once, at this call, and the pods of a stopped app stay as long.
+late="${SIM_LATE_ROUND_AT:-0}"
 
 case "$args" in
   *"patch kustomization "* | *"patch helmrelease "*)
@@ -88,7 +91,20 @@ case "$args" in
     p="${p%% *}"
     # A PVC stays until no pod uses it, and the pod of a finished Job counts.
     for f in job/migrate-*-"$p"; do [ ! -f "$f" ] || exit 1; done
-    rm -f "class/$p"
+    rm -f "class/$p" "volume/$p"
+    ;;
+  *"patch pv "*claimRef*)
+    pv="${args#*patch pv }"
+    pv="${pv%% *}"
+    p="${args##*\"name\":\"}"
+    p="${p%%\"*}"
+    # This claimRef has no UID, so a PVC that is bound to the PV no longer matches it.
+    get "volume/$p"
+    if [ "$v" = "$pv" ]; then : >"lost/$p"; else echo "$pv" >"claim/$p"; fi
+    ;;
+  *" wait pvc/"*)
+    p="${args#* wait pvc/}"
+    [ ! -f "lost/${p%% *}" ] || exit 1
     ;;
   *" delete job "*)
     p="${args#* delete job }"
@@ -99,7 +115,13 @@ case "$args" in
     name="$(awk '/^  name:/ { print $2; exit }' <<<"$doc")"
     case "$doc" in
       *"kind: Job"*) : >"job/$name" ;;
-      *"kind: PersistentVolumeClaim"*) awk '/storageClassName:|volumeName:/ { printf "%s ", $2 }' <<<"$doc" >"class/$name" ;;
+      *"kind: PersistentVolumeClaim"*)
+        awk '/storageClassName:|volumeName:/ { printf "%s ", $2 }' <<<"$doc" >"class/$name"
+        if [ ! -f "volume/$name" ]; then
+          get "claim/$name"
+          awk -v pv="${v:-new-$name}" '/volumeName:/ { pv = $2 } END { print pv }' <<<"$doc" >"volume/$name"
+        fi
+        ;;
     esac
     ;;
   *"get sc "*) echo csi.truenas.io ;;
@@ -117,7 +139,11 @@ case "$args" in
   *"get pods "*)
     while read -r _ _ _ w pvcs; do
       get "replicas/$w"
-      [ "$v" = 0 ] || echo "$w-pod|$pvcs,"
+      if [ "$v" != 0 ] || { [ "$n" -le "$late" ] && [ -f "stopped/$w" ]; }; then
+        echo "$w-pod|$pvcs,"
+      elif [ ! -f pods_gone ]; then
+        echo "$n" >pods_gone
+      fi
     done <rows
     ;;
   *"get pod "*phase*) echo Succeeded ;;
@@ -128,8 +154,8 @@ case "$args" in
     ;;
   *"get pvc "*volumeName*)
     p="${args#*get pvc }"
-    get "class/${p%% *}"
-    case "$v" in *home-assistant-config-truenas*) echo home-assistant-config-truenas ;; *) echo "pv-${p%% *}" ;; esac
+    get "volume/${p%% *}"
+    echo "$v"
     ;;
   *"get pvc "*storage*) echo 1Gi ;;
   *"get pvc "*accessModes*) echo ReadWriteMany ;;
@@ -160,9 +186,16 @@ case "$args" in
     echo "$ready"
     ;;
   *"get "*Ready*status*) echo True ;;
-  *"get kustomization "*suspend*)
-    a="${args#*get kustomization }"
-    get "flux/kustomization_${a%% *}"
+  *"get kustomization "*spec.suspend* | *"get helmrelease "*spec.suspend*)
+    a="${args#*get }"
+    a="${a%% -o*}"
+    get "flux/${a// /_}"
+    [ "$v" = on ] || echo true
+    ;;
+  *"get "*spec.paused*)
+    a="${args#*get }"
+    a="${a%% *}"
+    get "flux/operator_${a##*/}"
     [ "$v" = on ] || echo true
     ;;
   *"get "*strategy*) echo Recreate ;;
@@ -183,20 +216,22 @@ start() {
   [ -f started ] || [ ! -f "stopped/$1" ] || echo "call $n ($args): a round started $1" >>undone
   echo 1 >"replicas/$1"
 }
+# resume OBJECT: what a round does to an object that git has and that is paused.
+resume() {
+  get "flux/$1"
+  [ "$v" != off ] || [ -f started ] || echo "call $n ($args): a round resumed $1" >>resumed
+  echo on >"flux/$1"
+}
 get flux/kustomization_default
 parent="$v"
-# A round that began before the parent was suspended, and is still running.
-if [ "$n" -le "${SIM_ROUND_RUNNING_UNTIL:-0}" ]; then parent=on; fi
+[ "$n/${SIM_LATE_ROUND_OF:-}" != "$late/default" ] || parent=on
 while read -r ks hr op w pvcs; do
-  if [ "$parent" = on ]; then
-    get "flux/kustomization_$ks"
-    [ "$v" != off ] || [ -f started ] || echo "call $n ($args): a round resumed $ks" >>resumed
-    echo on >"flux/kustomization_$ks"
-  fi
+  [ "$parent" != on ] || resume "kustomization_$ks"
   get "flux/kustomization_$ks"
+  [ "$n/${SIM_LATE_ROUND_OF:-}" != "$late/$ks" ] || v=on
   if [ "$v" = on ]; then
-    [ "$hr" = - ] || echo on >"flux/helmrelease_$hr"
-    [ "$op" = - ] || echo on >"flux/operator_$op"
+    [ "$hr" = - ] || resume "helmrelease_$hr"
+    [ "$op" = - ] || resume "operator_$op"
     [ "$hr$op" != -- ] || start "$w"
   fi
   if [ "$hr" != - ]; then
@@ -235,7 +270,7 @@ done
 export SIM="$WORK/sim"
 new_cluster() { # every app up with 1 replica, every volume on the old class and the old portal, Flux on
   rm -rf "$SIM" "$WORK/state"
-  mkdir -p "$SIM"/{flux,replicas,stopped,asked,class,job,attached} "$WORK/state/portal-cutover"
+  mkdir -p "$SIM"/{flux,replicas,stopped,asked,class,volume,claim,lost,job,attached} "$WORK/state/portal-cutover"
   echo ok >"$WORK/state/portal-cutover/canary.ok"
   cp "$WORK/rows" "$SIM/rows"
   echo on >"$SIM/flux/kustomization_default"
@@ -247,19 +282,26 @@ new_cluster() { # every app up with 1 replica, every volume on the old class and
     echo 1 >"$SIM/replicas/$w"
     for p in ${pvcs//,/ }; do
       echo "nfs " >"$SIM/class/$p"
+      echo "pv-$p" >"$SIM/volume/$p"
       echo old:3260 >"$SIM/attached/$p"
     done
   done <"$WORK/rows"
 }
 
 # run SCRIPT ARGS... in a process group of its own, as a terminal does, so an interrupt stays inside it.
+# READER=tee pipes the output through tee, which an interrupt stops too.
 run() {
   local script="$1" rc
   shift
+  local cmd=(env "PATH=$WORK/bin:$PATH" "KUBECTL=$WORK/bin/kubectl" "MIGRATE_STATE_DIR=$WORK/state" STORAGE_LINKS_CABLED=confirmed
+    STORAGE_PORTAL=new:3260 OLD_PORTAL=old:3260 "$MIG/$script" "$@" --yes)
   set -m
-  PATH="$WORK/bin:$PATH" KUBECTL="$WORK/bin/kubectl" MIGRATE_STATE_DIR="$WORK/state" STORAGE_LINKS_CABLED=confirmed \
-    STORAGE_PORTAL=new:3260 OLD_PORTAL=old:3260 "$MIG/$script" "$@" --yes >"$WORK/out" 2>&1 </dev/null &
-  wait $!
+  if [ "${READER:-}" = tee ]; then
+    "${cmd[@]}" 2>&1 </dev/null | tee "$WORK/out" >/dev/null &
+  else
+    "${cmd[@]}" >"$WORK/out" 2>&1 </dev/null &
+  fi
+  wait %%
   rc=$?
   set +m
   return $rc
@@ -277,6 +319,14 @@ flux_off() { names flux off; }
 apps_down() { names replicas 0; }
 undone() { cat "$SIM/undone" 2>/dev/null; }
 all_on() { [ -z "$(flux_off)$(apps_down)" ]; }
+not_on_old_volume() { # of the loaded unit
+  local p pv
+  for p in $V_PVCS; do
+    pv=""
+    [ ! -f "$SIM/volume/$p" ] || read -r pv <"$SIM/volume/$p"
+    [ "$pv" = "pv-$p" ] && [ ! -f "$SIM/lost/$p" ] || printf '%s ' "$p"
+  done
+}
 
 # --- nothing starts an app that a script has stopped ------------------------------------------------------
 
@@ -307,13 +357,16 @@ for u in "${VOLUME_ORDER[@]}"; do
   else
     fail_case "$u: quiesce to verify (phase $phase, exit $rc)" "$(undone)" "down: $(apps_down)" "want: $down" "$(tail -5 "$WORK/out")"
   fi
-  run migrate-volume.sh "$u" rollback
-  rc=$?
-  if [ $rc = 0 ] && [ -z "$(undone)" ] && [ "$(apps_down)" = "$down" ]; then
-    pass_case "$u: the app stays down through a rollback"
-  else
-    fail_case "$u: rollback (exit $rc)" "$(undone)" "down: $(apps_down)" "want: $down" "$(tail -5 "$WORK/out")"
-  fi
+  for time in first second; do
+    run migrate-volume.sh "$u" rollback
+    rc=$?
+    if [ $rc = 0 ] && [ -z "$(undone)" ] && [ "$(apps_down)" = "$down" ] && [ -z "$(not_on_old_volume)" ]; then
+      pass_case "$u: after a $time rollback the app is still down, and bound to its old volume"
+    else
+      fail_case "$u: $time rollback (exit $rc)" "$(undone)" "down: $(apps_down)" "want: $down" \
+        "not on the old volume: $(not_on_old_volume)" "$(tail -5 "$WORK/out")"
+    fi
+  done
   run migrate-volume.sh "$u" resume
   rc=$?
   if [ $rc = 0 ] && [ -z "$(flux_off)" ]; then
@@ -338,49 +391,71 @@ fi
 
 # --- however a recycle ends, the app and Flux are on again --------------------------------------------------
 
-# One unit of each shape: plain, HelmRelease, operator, two Kustomizations.
-for case in remodel-gallery-captures/INT grafana/INT victoria-logs-data/INT home-assistant-postgres/INT home-assistant-postgres/HUP; do
-  u="${case%/*}" at=0 left=""
+# One unit of each shape: plain, HelmRelease, operator, two Kustomizations. Then a terminal that closes, and an
+# interrupt that also stops the program that reads the output.
+for case in remodel-gallery-captures/INT grafana/INT victoria-logs-data/INT home-assistant-postgres/INT \
+  home-assistant-postgres/HUP remodel-gallery-captures/INT/tee; do
+  IFS=/ read -r u signal reader <<<"$case"
+  at=0 left="" how=", and says FAIL"
+  [ -z "$reader" ] || how=", with the output piped to $reader"
   while :; do
     at=$((at + 1))
     new_cluster
-    SIM_SIGNAL_AT=$at SIM_SIGNAL="${case#*/}" SIM_ROUND_STARTS=0 run portal-cutover.sh recycle "$u"
+    READER=$reader SIM_SIGNAL_AT=$at SIM_SIGNAL="$signal" SIM_ROUND_STARTS=0 run portal-cutover.sh recycle "$u"
+    rc=$?
     read -r calls <"$SIM/calls"
     [ "$calls" -ge "$at" ] || break
     all_on || left="$left
 signal at call $at: still off: $(flux_off)still down: $(apps_down)"
+    last="$(tail -1 "$WORK/out")"
+    [[ $reader = tee || ($rc = 1 && $last = FAIL:*) ]] || left="$left
+signal at call $at: exit $rc, last line: $last"
   done
   if [ -z "$left" ] && [ "$at" -gt 10 ]; then
-    pass_case "$u: a SIG${case#*/} from any of the $((at - 1)) calls of a recycle on leaves nothing paused"
+    pass_case "$u: a SIG$signal from any of the $((at - 1)) calls of a recycle on leaves nothing paused$how"
   else
-    fail_case "$u: a SIG${case#*/} during a recycle leaves something paused" "$left"
+    fail_case "$u: a SIG$signal during a recycle${reader:+, with the output piped to $reader}" "$left"
   fi
 done
 
 # --- a round that is already running when the pause begins ----------------------------------------------------
 
-# It ends after the app's own Kustomization is suspended, and resumes it. When git does not set the replicas, as
-# for homebox, that round does not start the app, so a script that only waits for the pods does not notice.
-for case in remodel-gallery-captures/1 homebox-data/0; do
-  for script in "migrate-volume.sh ${case%/*} quiesce" "portal-cutover.sh recycle ${case%/*}"; do
+# It ends after the pause, and undoes it: a round of `default` resumes the app's own Kustomization, and a round
+# of that one resumes the HelmRelease or the operator. When git does not set the replicas, as for homebox, the
+# app stays down, so a script that only waits for the pods does not notice.
+for case in remodel-gallery-captures/default/1 homebox-data/default/0 grafana/own/0 victoria-logs-data/own/0; do
+  IFS=/ read -r u round starts <<<"$case"
+  load_volume "$u"
+  [ "$round" = default ] || round="$V_KUSTOMIZATION"
+  for script in "portal-cutover.sh recycle $u" "migrate-volume.sh $u rollback"; do
     new_cluster
+    if [ "${script##* }" = rollback ]; then
+      for phase in quiesce protect swap resume; do run migrate-volume.sh "$u" $phase; done
+      rm -f "$SIM"/{calls,started,pods_gone,resumed} "$SIM"/stopped/*
+    fi
+    rm -rf "$WORK/before"
+    mkdir "$WORK/before"
+    cp -r "$SIM" "$WORK/state" "$WORK/before"
     # shellcheck disable=SC2086
     run $script
-    read -r calls <"$SIM/calls"
+    # A round can end no later than the last pod, so once the script has seen the pods gone nothing new happens.
+    read -r to <"$SIM/calls"
+    [ ! -f "$SIM/pods_gone" ] || read -r to <"$SIM/pods_gone"
     refused=0 missed=""
-    for at in $(seq 1 "$calls"); do
-      new_cluster
+    for at in $(seq 1 $((to + 3))); do
+      rm -rf "$SIM" "$WORK/state"
+      cp -r "$WORK/before/." "$WORK"
       # shellcheck disable=SC2086
-      SIM_ROUND_RUNNING_UNTIL=$at SIM_ROUND_STARTS="${case#*/}" run $script
+      SIM_LATE_ROUND_AT=$at SIM_LATE_ROUND_OF="$round" SIM_ROUND_STARTS="$starts" run $script
       rc=$?
       [ -s "$SIM/resumed" ] || continue
       if [ $rc = 0 ]; then missed="$missed
-round running until call $at: $(cat "$SIM/resumed")"; else refused=$((refused + 1)); fi
+$(head -1 "$SIM/resumed")"; else refused=$((refused + 1)); fi
     done
     if [ -z "$missed" ] && [ $refused -gt 0 ]; then
-      pass_case "$script: refuses to go on when a running round undid the pause ($refused of $calls cases)"
+      pass_case "$script: refuses to go on when a running round of $round undid the pause ($refused of $((to + 3)) cases)"
     else
-      fail_case "$script: says PASS although a running round undid the pause" "$missed"
+      fail_case "$script: says PASS although a running round of $round undid the pause" "$missed"
     fi
   done
 done
