@@ -31,8 +31,8 @@
     SESSIONS: "{{ iscsi_session_sysfs | default('/sys/class/iscsi_session') }}"
   register: iscsi_disks
   until: iscsi_disks.rc == 0
-  retries: "{{ iscsi_detach_retries | default(60) }}"
-  delay: "{{ iscsi_detach_delay | default(5) }}"
+  retries: 60
+  delay: 5
   changed_when: false
 
 # Session mode takes the sessions from the kernel. `-m node --logoutall=all`

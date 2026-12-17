@@ -121,8 +121,9 @@ describe("the deploy of a node with iSCSI volumes attached", () => {
       if (logoutFails) fs.writeFileSync(path.join(node(i), "logout-fails"), "")
     })
 
-    // The detach tasks are the real ones. Every other task only logs its name,
-    // and how many sessions are open, because it would change this computer.
+    // The detach tasks are the real ones, with a shorter wait. Every other task
+    // only logs its name, and how many sessions are open, because it would change
+    // this computer.
     const play = {
       hosts: "all",
       connection: "local",
@@ -132,12 +133,10 @@ describe("the deploy of a node with iSCSI volumes attached", () => {
       vars: {
         ansible_python_interpreter: python,
         iscsi_session_sysfs: `${dir}/{{ inventory_hostname }}/sysfs`,
-        iscsi_detach_retries: 3,
-        iscsi_detach_delay: 0,
       },
       tasks: deployTasks().map(({ detach, ...task }) =>
         detach
-          ? task
+          ? { ...task, ...(task.until ? { retries: 3, delay: 0 } : {}) }
           : {
               name: task.name,
               raw: `cd ${dir}/{{ inventory_hostname }}; echo '${task.name}' with $(ls sysfs | wc -l) >> calls`,
