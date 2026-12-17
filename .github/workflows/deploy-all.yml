@@ -6,6 +6,9 @@ jobs:
   test:
     name: Run all tests
     runs-on: ubuntu-latest
+    # Above the longest normal run and the test image builds' own limits (two images,
+    # each with two 10-minute archive builds), so a hang stops here, not at GitHub's default.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
