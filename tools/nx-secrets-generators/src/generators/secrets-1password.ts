@@ -62,11 +62,12 @@ export async function secrets1passwordGenerator(_tree: Tree, _options: object) {
     const { item, field } = toOnePasswordItemAndField(secretName)
     const labels = await getFieldLabels(item, vault)
 
-    // `op read` fails on a blank field as it does on a missing one. Only the
-    // item's list of fields tells them apart.
+    // `op read` fails on a blank field as it does on a missing one, and on a
+    // name that two sections of the item hold. Only the item's list of fields
+    // tells them apart.
     if (labels?.includes(field)) {
       console.log(
-        `Skipping ${secretName}: already exists in 1Password, with no value to read.`,
+        `Skipping ${secretName}: already exists in 1Password, but op reads no value from it.`,
       )
       continue
     }

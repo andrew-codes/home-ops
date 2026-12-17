@@ -17,9 +17,10 @@ const mockedExecFile = execFile as unknown as jest.Mock
 type Field = { section?: string; label: string; value: string }
 type Vault = Record<string, Array<Field>>
 
-// Answers like op 2.34.0: a blank field reads as missing, `op item get` lists
-// it without a value, and a dot in an assignment splits off a section.
-// Returns the calls that change the vault.
+// Answers like op 2.34.0. A reference without a section finds a field inside one
+// unless the item holds that name more than once. A blank field reads as missing,
+// and `op item get` lists it without a value. A dot in an assignment splits off a
+// section. Returns the calls that change the vault.
 const useVault = (vault: Vault, unreachableItem?: string) => {
   const writes: Array<Array<string>> = []
   const answer = (args: Array<string>): string => {
@@ -29,13 +30,19 @@ const useVault = (vault: Vault, unreachableItem?: string) => {
       if (vaultName !== env["OP_VAULT"]) {
         throw new Error(`"${vaultName}" isn't a vault in this account.`)
       }
-      const value = vault[item]?.find(
-        (f) => !f.section && f.label === label,
-      )?.value
-      if (item === unreachableItem || !value) {
-        throw new Error(`could not read secret 'op://${vaultName}/${item}'`)
+      const named = vault[item]?.filter((f) => f.label === label) ?? []
+      const outside = named.filter((f) => !f.section)
+      const matches = outside.length > 0 ? outside : named
+      if (
+        item === unreachableItem ||
+        matches.length !== 1 ||
+        !matches[0].value
+      ) {
+        throw new Error(
+          `could not read secret 'op://${vaultName}/${item}/${label}'`,
+        )
       }
-      return value
+      return matches[0].value
     }
     const vaultName = args[args.indexOf("--vault") + 1]
     if (action === "get") {
@@ -49,9 +56,11 @@ const useVault = (vault: Vault, unreachableItem?: string) => {
       }
       return JSON.stringify({
         title: target,
-        fields: vault[target].map(({ label, value }) =>
-          value ? { label, value } : { label },
-        ),
+        fields: vault[target].map(({ section, label, value }) => ({
+          ...(section && { section: { label: section } }),
+          label,
+          ...(value && { value }),
+        })),
       })
     }
     writes.push(args)
@@ -131,6 +140,26 @@ describe("secrets-1password generator", () => {
     ])
   })
 
+  test("Adds nothing beside a field inside a named section, whether it has a value, is blank or is there twice.", async () => {
+    const vault: Vault = {
+      k8s: [
+        { section: "Network", label: "ip", value: "192.0.2.10" },
+        { section: "Network", label: "pod-network-cidr", value: "" },
+      ],
+      tsauthkey: [
+        { section: "Old", label: "credential", value: "a" },
+        { section: "New", label: "credential", value: "b" },
+      ],
+    }
+    const before = structuredClone(vault)
+    useVault(vault)
+
+    await secrets1passwordGenerator(tree, {})
+
+    expect(vault["k8s"]).toEqual(before["k8s"])
+    expect(vault["tsauthkey"]).toEqual(before["tsauthkey"])
+  })
+
   test("Creates item with correct title, vault, and field arguments.", async () => {
     const writes = useVault({})
 
@@ -183,6 +212,11 @@ describe("secrets-1password generator", () => {
       for (const [item, fields] of Object.entries(before)) {
         expect(vault[item]).toEqual(expect.arrayContaining(fields))
       }
+      // A second field of the same name hides the first one from `op read`.
+      for (const fields of Object.values(vault)) {
+        const labels = fields.map(({ label }) => label)
+        expect(labels).toEqual([...new Set(labels)])
+      }
 
       const writes = useVault(vault)
       await secrets1passwordGenerator(tree, {})
@@ -214,6 +248,16 @@ describe("secrets-1password generator", () => {
         },
       ],
       ["it has a value", () => undefined],
+      [
+        "it is blank inside a named section",
+        (vault, item, field) => {
+          vault[item] = vault[item].map((f) =>
+            f.label === field.label
+              ? { ...f, section: "Details", value: "" }
+              : f,
+          )
+        },
+      ],
     ])("For each field in turn, when %s.", async (_state, change) => {
       const complete: Vault = {}
       useVault(complete)
