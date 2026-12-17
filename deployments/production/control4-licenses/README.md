@@ -20,7 +20,7 @@ How to move the service to another host and how to replace the lease key: [Contr
 
 ## Calendar sign-in
 
-Both providers are off. `CALENDAR_PROVIDERS` is not set in `deployment.yaml`, so the service answers no calendar call. Name `google`, `microsoft` or `google,microsoft` in it only after the two checks below hold.
+Both providers are off. `CALENDAR_PROVIDERS` is not set in `deployment.yaml`, so the `/calendar` page loads but the service refuses every sign-in. Name `google`, `microsoft` or `google,microsoft` in it only after the two checks below hold.
 
 | Setting | Where | What it is |
 | ------- | ----- | ---------- |
@@ -30,7 +30,12 @@ Both providers are off. `CALENDAR_PROVIDERS` is not set in `deployment.yaml`, so
 
 Both providers return to `https://drivers.andrew.codes/calendar/return`.
 
-To change the Google secret, update the 1Password field `google-client-secret`, then seal and apply it as described under [Secrets](#secrets). The pod reads the secret only at start, so the restart in that section applies here too.
+To change the Google secret:
+
+1. Update the 1Password field `google-client-secret`.
+2. From an up-to-date checkout on a new branch, run the seal command under [Secrets](#secrets). It rewrites every sealed file, including the lease key and owner password.
+3. Keep only the new `google-client-secret` line in `infrastructure/production/secrets/control4-licenses-sealed.yaml`. Restore everything else the command rewrote (`git checkout -p`, or `git checkout -- <file>` for whole files), commit and merge.
+4. Run `kubectl rollout restart deploy/control4-licenses`: the pod reads the secret only at start, and this change does not touch the pod template.
 
 Before a provider is named in `CALENDAR_PROVIDERS`, two things must hold:
 
