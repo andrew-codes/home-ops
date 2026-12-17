@@ -302,7 +302,7 @@ for the user `windows-dev/username`:
   `%APPDATA%\infinitary`, so a repository elsewhere keeps the signer devtools set up; the block is
   kept last, so a signer devtools writes later lands above it. A rerun changes nothing. The key must
   be registered once on GitHub as a **signing** key; the registration survives a rebuild because the
-  key does. Without the field, the play says so and writes nothing, and then crew commits on the guest fail to sign, because devtools keeps signing on without a key. A key that ssh-keygen cannot read stops the step and leaves the key already on the guest untouched.
+  key does. Without the field, the play says so and writes nothing, and a rebuilt guest then has no key, so its crew commits fail to sign, because devtools keeps signing on without one. A key that ssh-keygen cannot read stops the step and leaves the key already on the guest untouched.
 - **Remote Desktop.** Disconnect, never sign out: signing out stops the work and the 11 PM updater
   until the next sign-in.
 
@@ -412,6 +412,10 @@ from the vault `home-ops`, like every other app. Create the item **`windows-dev`
 The field `crew-signing-key` is optional too: the **private** key the Infinitary crew signs commits with,
 the whole OpenSSH key file (`ssh-keygen -t ed25519 -N ""`, no passphrase). `deploy` restores it, see
 [Infinitary](#infinitary). Never print it. Its public half is the signing key to register on GitHub.
+To save the key that is on a running guest, run `scripts/save-crew-signing-key.sh` from a computer that has
+`op`, `jq` and SSH access to windows-dev. It reads the address and user from the item, shows the key on no
+screen and no command line, stops unless the text is an OpenSSH private key, replaces the field if it
+exists, and ends by printing the saved key's fingerprint to compare with the signing key on GitHub.
 
 Already there and reused: `pve-next/host` and `pve-next/password` (the Proxmox API login is
 `root@pam`, the same account `nx run pve:deploy` uses; the old host's `proxmox/*` entries are
@@ -672,7 +676,7 @@ at the first apply:**
 - The Tailscale step: its tasks and script run against stand-ins for `win_powershell`, the download, the
   signature check, `msiexec`, the firewall cmdlets and `tailscale.exe`, never against Windows or a real tailnet. The signer name
   was read from the published MSI.
-- The crew's commit signing has not run on windows-dev itself (a deploy never runs from an agent session). It ran against a disposable Windows 11 VM with a throwaway key; see [Infinitary](#infinitary).
+- The crew's commit signing step has not run on windows-dev (a deploy never runs from an agent session).
 - The C++ tools step has not run on windows-dev, and no project was compiled there with Unreal Engine.
 - The answer file and `firstlogon.ps1` against a real Windows 11 setup (the PowerShell was
   not parsed: there is no `pwsh` here), including the drive letter of the virtio ISO.

@@ -114,6 +114,6 @@
   ansible.builtin.debug:
     msg: >-
       The crew's commit signing was not set up: the field crew-signing-key of the windows-dev
-      1Password item is empty or missing. Without it crew commits on this guest cannot be signed
-      and fail. Add the private key there (README, section Secrets).
+      1Password item is empty or missing. Crew commits on this guest fail to sign
+      unless signing is already set up there. Add the private key there (README, section Secrets).
   when: crew_signing_key | default('') | length == 0

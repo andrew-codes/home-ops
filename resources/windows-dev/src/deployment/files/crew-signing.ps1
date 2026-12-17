@@ -40,7 +40,11 @@ function Get-PublicKeyOf {
   # The public half of a private key file, in the one-line form the .pub file and the
   # allowed-signers file carry.
   param([string]$SshKeygen, [string]$Path)
-  $line = & $SshKeygen -y -f $Path
+  # Windows PowerShell turns a native command's stderr line into a terminating error under
+  # 'Stop', before the exit code is read, and the message would not name the field.
+  $previous = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try { $line = & $SshKeygen -y -f $Path 2>$null } finally { $ErrorActionPreference = $previous }
   if ($LASTEXITCODE -ne 0 -or -not $line) { throw "ssh-keygen could not read the private key; check the field $CrewKeyField of the 1Password item" }
   ($line -join '').Trim()
 }
