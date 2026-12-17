@@ -108,6 +108,7 @@ class DevtoolsTasksTests(unittest.TestCase):
             "uac_setting": {"changed": uac},
             "hyperv_feature": {"changed": hyperv},
             "wsl_install": {"changed": wsl},
+            "cpp_tools": {"result": {"restart": False}},
             "reboot_pending": {"result": pending},
         }
         return self.render("{{ " + reboot["when"] + " }}", variables)
