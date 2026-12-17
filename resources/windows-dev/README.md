@@ -219,6 +219,9 @@ Microsoft Store package (Raycast) and Dia's own installer. See devtools'
   [Microsoft's license terms](https://visualstudio.microsoft.com/license-terms/vs2022-ga-diagnosticbuildtools/) for the Build Tools.
 - **Install.** The installer runs only when a tool is missing or has the wrong version, and only when its
   Authenticode signature is valid and Microsoft's. When every tool is there, `deploy` downloads and changes nothing.
+  A first install took about 10 minutes on a test VM.
+- **Update.** If complete Build Tools are there but a tool is missing or too old, the installer updates them
+  first and then adds what is missing. Otherwise `deploy` never updates them.
 - **Restart.** The installer never restarts Windows. If it asks for a restart, the play's single reboot covers it.
 - **Check.** After that reboot, `deploy` reads the tools again and fails with the name of each one that is missing,
   or when Visual Studio still waits for a restart.
@@ -609,7 +612,8 @@ or device was found`.** The key press missed the prompt (or the VM was created b
   the SSH session. `deploy` now repairs the sources, retries and falls back to the official
   installer. If it still fails, the task output shows winget's own messages; run
   `winget source update` in the guest (from an RDP session) and run `deploy` again.
-- **`deploy` fails at "Install the C++ tools for Unreal Engine".** The message has the installer's exit code,
+- **`deploy` fails at "Install the C++ tools for Unreal Engine".** Ansible's first line only says
+  `Unknown error`. The step's message is in the `error` output below it. It has the installer's exit code,
   what it means, the tools that are still missing and the installer's own errors. Its full logs are the
   `dd_*.log` files in the folder the message names. Fix the cause and run `deploy` again: it
   continues with what is missing. If the Visual Studio Installer is open in the guest, close it first.

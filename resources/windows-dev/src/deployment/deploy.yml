@@ -349,6 +349,9 @@
       register: cpp_tools
       async: 7200
       poll: 30
+      vars:
+        # Seconds. Ansible's default of 5 is too short for the task to start on a busy guest.
+        ansible_win_async_startup_timeout: 60
 
     - name: Check whether Windows needs a reboot
       ansible.windows.win_powershell:

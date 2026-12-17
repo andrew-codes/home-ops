@@ -98,6 +98,15 @@ function Get-InstallerErrors {
   "${said}Its logs are the dd_*.log files in $Folder on windows-dev."
 }
 
+function Get-InstallerRuns {
+  # The installer's command lines that bring the missing tools, in order.
+  $tools = Get-BuildTools
+  # The installer refuses to install over Build Tools older than itself, so they are updated first.
+  # It continues an install that did not finish without that.
+  if ($tools.isComplete) { "update --installPath `"$($tools.installationPath)`"" }
+  ($CppToolsComponents | ForEach-Object { "--add $_" }) -join ' '
+}
+
 function Install-CppTools {
   # Runs the installer only when something is missing, so a second deploy changes nothing.
   $state = Get-CppToolsState
@@ -115,22 +124,24 @@ function Install-CppTools {
     if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
       throw "The downloaded Visual Studio Build Tools installer is not validly signed by Microsoft (status $($sig.Status))."
     }
-    # --quiet accepts Microsoft's license terms; --norestart leaves the reboot to the play.
-    $arguments = @('--quiet', '--wait', '--norestart') + ($CppToolsComponents | ForEach-Object { '--add', $_ })
-    $p = Start-Process -FilePath $file -ArgumentList $arguments -Wait -PassThru
+    foreach ($run in Get-InstallerRuns) {
+      # --quiet accepts Microsoft's license terms; --norestart leaves the reboot to the play.
+      $code = (Start-Process -FilePath $file -ArgumentList "$run --quiet --wait --norestart" -Wait -PassThru).ExitCode
+      $state = Get-CppToolsState
+      if ($code -ne 0 -or -not $state.Missing) { break }
+    }
   } finally {
     Remove-Item $file -Force -ErrorAction SilentlyContinue
   }
-  $after = Get-CppToolsState
-  $still = if ($after.Missing) { " Still missing: $($after.Missing -join ', ')." }
+  $still = if ($state.Missing) { " Still missing: $($state.Missing -join ', ')." }
   # 3010 and 1641 are Windows' "success, reboot required".
-  $restart = $after.Restart -or $p.ExitCode -in 1641, 3010
-  if ($p.ExitCode -notin 0, 1641, 3010) {
-    $why = if ($CppToolsExitCodes.ContainsKey($p.ExitCode)) { ": $($CppToolsExitCodes[$p.ExitCode])" }
-    throw "Installing the Visual Studio Build Tools failed (exit code $($p.ExitCode)$why).$still $(Get-InstallerErrors $temp $started)"
+  $restart = $state.Restart -or $code -in 1641, 3010
+  if ($code -notin 0, 1641, 3010) {
+    $why = if ($CppToolsExitCodes.ContainsKey($code)) { ": $($CppToolsExitCodes[$code])" }
+    throw "Installing the Visual Studio Build Tools failed (exit code $code$why).$still $(Get-InstallerErrors $temp $started)"
   }
   # What is missing may only wait for the restart, so the check after it decides then.
-  if ($after.Missing -and -not $restart) {
+  if ($state.Missing -and -not $restart) {
     throw "The Visual Studio Build Tools installer ended without an error.$still $(Get-InstallerErrors $temp $started)"
   }
   $note = if ($restart) { " Visual Studio waits for a restart to finish the install.$still" }

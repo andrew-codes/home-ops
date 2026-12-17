@@ -36,6 +36,8 @@ SIGNER = "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washin
 # there, and whether the .NET Framework SDK is. READY has every tool.
 READY = {"instance": "complete", "compiler": "14.44.35230.0", "sdk": "all", "netfx": True}
 EMPTY = {"instance": "none", "compiler": None, "sdk": "none", "netfx": False}
+# The first release of 17.14 without the two SDKs.
+OLDER = {"instance": "first", "compiler": "14.44.35207.1", "sdk": "none", "netfx": False}
 
 STAND_INS = r"""
 $Root = $env:STUB_ROOT
@@ -49,6 +51,7 @@ $Instances = @{
   complete = '17.14.38010.16', $true, $false
   restart = '17.14.38010.16', $false, $true
   unfinished = '17.14.38010.16', $false, $false
+  first = '17.14.36109.1', $true, $false
   old = '17.12.35707.178', $true, $false
 }
 function Set-Files($Folder, $Names, $There) {
@@ -65,6 +68,7 @@ Set-Item -LiteralPath "function:global:$Root/Microsoft Visual Studio/Installer/v
   if ($args -contains '-all' -or $instances -match '"isComplete": true') { $instances } else { '[]' }
 }
 function Set-Guest($Guest) {
+  [IO.File]::WriteAllText("$Root/guest.json", (ConvertTo-Json $Guest))
   Set-Files $Root 'Microsoft Visual Studio/Installer/vswhere.exe' ($Guest.instance -ne 'none')
   if ($Guest.instance -ne 'none') {
     $version, $complete, $restart = $Instances[$Guest.instance]
@@ -91,8 +95,20 @@ function Invoke-WebRequest { param($Uri, $OutFile, [switch]$UseBasicParsing)
 function Get-AuthenticodeSignature { param($FilePath)
   [pscustomobject]@{ Status = $env:STUB_SIGNATURE; SignerCertificate = [pscustomobject]@{ Subject = $env:STUB_SIGNER } } }
 function Start-Process { param($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru)
-  [IO.File]::AppendAllText("$Root/installs", "$([IO.Path]::GetFileName($FilePath)) $($ArgumentList -join ' ')`n")
+  [IO.File]::AppendAllText("$Root/installs", "$([IO.Path]::GetFileName($FilePath)) $ArgumentList`n")
   $outcome = if ($script:Outcome) { $script:Outcome } else { $env:STUB_OUTCOME | ConvertFrom-Json }
+  # Microsoft's installer, as seen on Windows 11: it brings a complete instance to its own version
+  # only with update, which adds no tool, and refuses to install over an older one.
+  if ($outcome.exit -eq 0) {
+    $guest = [IO.File]::ReadAllText("$Root/guest.json") | ConvertFrom-Json
+    if ($ArgumentList -like "update --installPath ""$Tools"" *") {
+      $guest.instance = 'complete'
+      if ($guest.compiler -like '14.44.*') { $guest.compiler = '14.44.35230.0' }
+      Set-Guest $guest
+      return [pscustomobject]@{ ExitCode = 0 }
+    }
+    if ($guest.instance -in 'first', 'old') { return [pscustomobject]@{ ExitCode = 1 } }
+  }
   Set-Guest $outcome.guest
   if ($outcome.errors) { [IO.File]::WriteAllText((Join-Path ([IO.Path]::GetTempPath()) 'dd_setup_20261216_errors.log'), $outcome.errors) }
   [pscustomobject]@{ ExitCode = [int]$outcome.exit } }
@@ -188,15 +204,17 @@ class CppToolsStepTests(unittest.TestCase):
         return path.read_text().splitlines() if path.exists() else []
 
     def test_a_fresh_guest_gets_every_tool_and_a_second_deploy_changes_nothing(self):
+        self.guest(EMPTY)
         result = self.deploy()
         self.assertEqual(result.returncode, 0, result.output)
         self.assertIn("changed=1", result.stdout)
         self.assertIn("with MSVC 14.44.35230.0, the Windows 11 SDK 10.0.26100 and the .NET Framework 4.8 SDK", result.stdout)
         installs = [
-            "vs_BuildTools.exe --quiet --wait --norestart"
+            "vs_BuildTools.exe"
             " --add Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64"
             " --add Microsoft.VisualStudio.Component.Windows11SDK.26100"
-            " --add Microsoft.Net.Component.4.8.SDK"]
+            " --add Microsoft.Net.Component.4.8.SDK"
+            " --quiet --wait --norestart"]
         self.assertEqual(self.lines("installs"), installs)
         again = self.deploy()
         self.assertEqual(again.returncode, 0, again.output)
@@ -240,11 +258,11 @@ class CppToolsStepTests(unittest.TestCase):
                 self.assertEqual(self.lines("installs"), [])
 
 
-# No Build Tools at all, or one of four kinds of instance with one of these compilers; none, part
+# No Build Tools at all, or one of five kinds of instance with one of these compilers; none, part
 # or all of the Windows SDK; with and without the .NET Framework SDK.
-INSTANCES = ("complete", "restart", "unfinished", "old")
+INSTANCES = ("complete", "restart", "unfinished", "first", "old")
 # Unreal Engine 5.9 refuses 14.44.0 to 14.44.35210 and 14.51; 14.44.35207 shipped in 17.14.0.
-COMPILERS = {None: False, "14.44.35207.0": False, "14.44.35210.0": False, "14.44.35211.0": True, "14.44.35230.0": True, "14.51.36014.0": False}
+COMPILERS = {None: False, "14.44.35207.1": False, "14.44.35210.0": False, "14.44.35211.0": True, "14.44.35230.0": True, "14.51.36014.0": False}
 GUESTS = [
     {"instance": instance, "compiler": compiler, "sdk": sdk, "netfx": netfx}
     for instance, compiler in [("none", None), *itertools.product(INSTANCES, COMPILERS)]
@@ -256,18 +274,19 @@ FAILED = (1, 740, 1001, 1003, 1602, 1603, 1618, 5003, 5004, 5005, 5007, 8001, 80
 
 
 def has_every_tool(guest):
-    return guest["instance"] in ("complete", "restart") and COMPILERS[guest["compiler"]] and guest["sdk"] == "all" and guest["netfx"]
+    return guest["instance"] in ("complete", "restart", "first") and COMPILERS[guest["compiler"]] and guest["sdk"] == "all" and guest["netfx"]
 
 
 @unittest.skipUnless(PWSH, "pwsh is not installed")
 class CppToolsRuleTests(unittest.TestCase):
-    """Two rules, over the 150 guests in GUESTS: one Build Tools instance or none, one compiler folder,
+    """Two rules, over the 186 guests in GUESTS: one Build Tools instance or none, one compiler folder,
     and a .NET Framework SDK that is whole or absent.
 
-    The user's ask: the installer starts exactly when a tool is missing or has the wrong version,
-    checked with each guest before the deployment. The deployment only says the tools are installed
-    when every one is there, checked with each guest after each success code, and after each failure
-    code with all tools and with none. Install-CppTools and Confirm-CppTools run as written.
+    The user's ask: the installer starts exactly when a tool is missing or has the wrong version, and
+    then brings every tool, checked with each guest before the deployment. The deployment only says
+    the tools are installed when every one is there, checked with each guest after each success code,
+    and after each failure code with all tools and with none, from a guest without Build Tools and
+    from one with older ones. Install-CppTools and Confirm-CppTools run as written.
     """
 
     def run_cases(self, cases):
@@ -284,7 +303,7 @@ class CppToolsRuleTests(unittest.TestCase):
               $done = $null
               $said = try {{ $done = Install-CppTools; $done.Message }} catch {{ $_.Exception.Message }}
               $confirmed = try {{ $null = Confirm-CppTools; $true }} catch {{ $false }}
-              @{{ said = "$said"; failed = -not $done; changed = $done.Changed; restart = $done.Restart; ran = [IO.File]::Exists("$Root/installs"); confirmed = $confirmed }}
+              @{{ said = "$said"; failed = -not $done; changed = $done.Changed; restart = $done.Restart; runs = @([IO.File]::Exists("$Root/installs") ? [IO.File]::ReadAllLines("$Root/installs") : @()).Count; confirmed = $confirmed }}
             }}
             ConvertTo-Json @($results)
             """)
@@ -293,22 +312,28 @@ class CppToolsRuleTests(unittest.TestCase):
         self.assertEqual(len(results), len(cases))
         return zip(cases, results)
 
-    def test_the_installer_runs_exactly_when_a_tool_is_missing_or_wrong(self):
-        self.assertEqual(len(GUESTS), 150)
+    def test_the_installer_runs_exactly_when_a_tool_is_missing_or_wrong_and_brings_it(self):
+        self.assertEqual(len(GUESTS), 186)
         for case, result in self.run_cases([{"before": guest, "exit": 0, "guest": READY} for guest in GUESTS]):
             with self.subTest(**case["before"]):
                 self.assertFalse(result["failed"], result["said"])
-                self.assertEqual(result["ran"], not has_every_tool(case["before"]))
-                self.assertEqual(result["changed"], result["ran"])
+                ran = result["runs"] > 0
+                self.assertEqual(ran, not has_every_tool(case["before"]))
+                self.assertEqual(result["changed"], ran)
+                # Tools that only wait for the restart are not called installed before it.
+                self.assertEqual(result["confirmed"], ran or case["before"]["instance"] != "restart")
 
     def test_the_tools_are_only_called_installed_when_every_one_is_there(self):
         ends = [(code, guest) for code in DONE for guest in GUESTS] + [(code, guest) for code in FAILED for guest in (READY, EMPTY)]
-        self.assertEqual(len(ends), 482)
-        cases = [{"before": EMPTY, "exit": code, "guest": guest} for code, guest in ends]
+        cases = [{"before": before, "exit": code, "guest": guest} for before in (EMPTY, OLDER) for code, guest in ends]
+        self.assertEqual(len(cases), 1180)
         for case, result in self.run_cases(cases):
             code, guest = case["exit"], case["guest"]
-            with self.subTest(exit=code, **guest):
+            with self.subTest(before=case["before"]["instance"], exit=code, **guest):
                 waits = code != 0 or guest["instance"] == "restart"
+                if code != 0:
+                    # The message names this code, so nothing may run after it.
+                    self.assertEqual(result["runs"], 1)
                 if code in FAILED:
                     self.assertTrue(result["failed"])
                     self.assertIn(f"exit code {code}", result["said"])
@@ -318,7 +343,7 @@ class CppToolsRuleTests(unittest.TestCase):
                     self.assertIn("waits for a restart", result["said"])
                 else:
                     self.assertEqual(result["failed"], not has_every_tool(guest))
-                self.assertEqual(result["confirmed"], has_every_tool(guest) and guest["instance"] == "complete")
+                self.assertEqual(result["confirmed"], has_every_tool(guest) and guest["instance"] != "restart")
 
 
 if __name__ == "__main__":
