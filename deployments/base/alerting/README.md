@@ -44,6 +44,9 @@ exporter never blocks `metrics`, `grafana` or `alerting`) feed the Kubernetes da
 
 vmagent finds both through their Services (the jobs in `deployments/base/metrics/helm-release.yaml`).
 It also adds a `cluster="home-ops"` label to everything it scrapes, because the dashboards filter on it.
+vmagent's own counters carry a `pod` label, because a rolling update runs two vmagents for a few seconds and
+both scrape themselves as `localhost:8429`. Aggregate a rule on those counters with `without (pod)`, so a
+rollout does not change the labels of its alert.
 The kubelet and cAdvisor jobs (`kubernetes-nodes`, `kubernetes-nodes-cadvisor`) also set a `node` label
 from the Kubernetes node name, which the Nodes dashboard filters on for container and PVC volume series
 (`kubelet_volume_stats_*`). The kubelet reports those for PVC-backed volumes, NFS included, so the
@@ -436,9 +439,14 @@ Until the secret has both fields, the receiver cannot open work items and the `i
 - `amtool` against `vmalertmanager.yaml`: the config loads, each kind of alert reaches the right receivers
   (a critical alert and `TargetDown` both reach Jira and Home Assistant, a warning only Home Assistant), and the
   work item's summary, priority, labels and description render for a sample alert;
-- `vmalert-tool` tests of `TargetDown`, `IncidentAckSyncFailing`, `DoorLockUnavailable`, `LicenseServiceUnreachable` and
+- `vmalert-tool` tests of `TargetDown`, `IncidentAckSyncFailing`, `DoorLockUnavailable`, `LicenseServiceUnreachable`,
   `ProcessRestartingTooOften` (a planned rollout counts as one restart, in whatever order the readings of the old and
-  new pods arrive, and three restarts in 30 minutes fire).
+  new pods arrive, and three restarts in 30 minutes fire),
+  `VMAgentDroppingData` and `VMAgentQueueDroppingData` (a rollout does not fire them for data dropped long before, and
+  data dropped around it fires one alert, whichever pod dropped it), `VMAgentRemoteWriteRetries` and
+  `VMAgentScrapeErrorsHigh` (a rollout does not restart their 15 minute timer);
+- two vmagents at once on the scrape job vmagent has for itself, as in a rolling update: none of their counters goes
+  down within a series, and the series that tell when vmagent started stay shared.
 
 ### Limits
 

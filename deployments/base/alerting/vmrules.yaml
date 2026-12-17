@@ -135,10 +135,13 @@ spec:
             summary: "{{ $labels.job }} keeps restarting"
             description: "{{ $labels.job }} ({{ $labels.instance }}) restarted {{ $value }} times in the last 30 minutes. It is crash-looping or being killed."
             dashboard_url: https://grafana.smith-simms.family/dashboards?query=VictoriaMetrics
+    # vmagent's counters carry the pod that wrote them. These rules leave it out of
+    # the alert's labels, so an alert that outlives a rollout stays one alert: it
+    # keeps its `for` timer and its incident.
     - name: vmagent
       rules:
         - alert: VMAgentDroppingData
-          expr: sum(increase(vmagent_remotewrite_packets_dropped_total[5m])) without (url) > 0
+          expr: sum(increase(vmagent_remotewrite_packets_dropped_total[5m])) without (url, pod) > 0
           labels:
             severity: critical
           annotations:
@@ -146,7 +149,7 @@ spec:
             description: "vmagent ({{ $labels.instance }}) dropped {{ $value }} blocks of samples in the last 5 minutes before they reached VictoriaMetrics. Those metrics are lost; VictoriaMetrics is rejecting or not accepting writes."
             dashboard_url: https://grafana.smith-simms.family/dashboards?query=vmagent
         - alert: VMAgentQueueDroppingData
-          expr: sum(increase(vm_persistentqueue_bytes_dropped_total[5m])) without (path) > 0
+          expr: sum(increase(vm_persistentqueue_bytes_dropped_total[5m])) without (path, pod) > 0
           labels:
             severity: critical
           annotations:
@@ -154,7 +157,7 @@ spec:
             description: "vmagent ({{ $labels.instance }}) dropped {{ $value | humanize1024 }}B of queued samples in the last 5 minutes because its disk queue is full. Those metrics are lost; VictoriaMetrics has been unreachable or too slow for a long time."
             dashboard_url: https://grafana.smith-simms.family/dashboards?query=vmagent
         - alert: VMAgentRemoteWriteRetries
-          expr: sum(rate(vmagent_remotewrite_retries_count_total[5m])) without (url) > 0
+          expr: sum(rate(vmagent_remotewrite_retries_count_total[5m])) without (url, pod) > 0
           for: 15m
           labels:
             severity: warning
@@ -164,8 +167,8 @@ spec:
             dashboard_url: https://grafana.smith-simms.family/dashboards?query=vmagent
         - alert: VMAgentScrapeErrorsHigh
           expr: >-
-            sum(increase(vm_promscrape_scrapes_failed_total[10m])) without (job, instance)
-            / sum(increase(vm_promscrape_scrapes_total[10m])) without (job, instance) > 0.25
+            sum(increase(vm_promscrape_scrapes_failed_total[10m])) without (job, instance, pod)
+            / sum(increase(vm_promscrape_scrapes_total[10m])) without (job, instance, pod) > 0.25
           for: 15m
           labels:
             severity: warning

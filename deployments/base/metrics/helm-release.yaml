@@ -60,10 +60,22 @@ spec:
             - source_labels: [__name__]
               regex: "unpoller_(device_wan_(receive_bytes_total|transmit_bytes_total|speed_bps)|speedtest_(download_mbps|upload_mbps|timestamp_seconds))"
               action: keep
+        # During a rolling update the old and the new pod both scrape themselves as
+        # localhost:8429. In one series, every switch from the new pod's low count
+        # back to the old pod's high one counts as an increase, so the counters
+        # carry the pod's name. Everything else keeps one series for all pods:
+        # ProcessRestartingTooOften counts start times across pods, and the vmagent
+        # dashboard matches vm_app_start_timestamp with `up`. The chart sets
+        # POD_NAME in the container.
         - job_name: "vmagent"
           static_configs:
             - targets:
                 - "localhost:8429"
+          metric_relabel_configs:
+            - source_labels: [__name__]
+              regex: ".+_(total|sum|count|bucket)"
+              target_label: "pod"
+              replacement: "%{POD_NAME}"
         - job_name: "victoria-metrics"
           static_configs:
             - targets:
