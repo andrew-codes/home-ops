@@ -64,7 +64,7 @@ fi
 # --- unit ------------------------------------------------------------------
 
 if [ -n "$unit" ]; then
-  load_volume "$unit" || die "unknown unit: $unit (known: ${VOLUME_ORDER[*]})"
+  in_list "$unit" "${VOLUME_ORDER[*]}" && load_volume "$unit" || die "unknown unit: $unit (known: ${VOLUME_ORDER[*]})"
   note "unit $unit: PVCs $V_PVCS"
   for pvc in $V_PVCS; do
     echo "--- $pvc"

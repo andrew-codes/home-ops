@@ -27,7 +27,14 @@ fail_case() {
 . "$MIG/volumes.sh"
 
 mkdir -p "$WORK/bin"
-printf '#!/bin/sh\nexit 0\n' >"$WORK/bin/sleep"
+# No test waits. The driver attaches a volume some time after its attachment is there, and only then writes the
+# portal, the new one. So a script that does not wait for that finds an attachment without a portal.
+cat >"$WORK/bin/sleep" <<'STUB'
+#!/bin/sh
+for f in "$SIM"/attached/*; do
+  [ ! -f "$f" ] || [ -s "$f" ] || echo new:3260 >"$f"
+done
+STUB
 cat >"$WORK/bin/kubectl" <<'STUB'
 #!/usr/bin/env bash
 # One file per object in $SIM. rows: kustomization helmrelease operator-resource workload pvcs (- for none).
@@ -129,9 +136,11 @@ case "$args" in
     for f in attached/*; do
       [ -f "$f" ] || continue
       get "$f"
-      echo "va-${f#*/}|pv-${f#*/}|k8s-main|csi.truenas.io|$v|true"
+      echo "va-${f#*/}|pv-${f#*/}|k8s-main|csi.truenas.io|$v|$([ -n "$v" ] && echo true || echo false)"
     done
     ;;
+  # It waits for the pods, and a pod only runs once its volumes are attached.
+  *" rollout status "*) sleep 1 ;;
   *"get pods "*"app=home-assistant"*)
     get replicas/home-assistant
     [ "$v" = 0 ] || echo pod/home-assistant
@@ -242,10 +251,10 @@ while read -r ks hr op w pvcs; do
     get "flux/operator_$op"
     [ "$v" != on ] || start "$w"
   fi
-  # A volume is attached while its workload runs, and a new attachment uses the new portal.
+  # A volume has an attachment while its workload runs. A new one has no portal yet: see sleep.
   get "replicas/$w"
   for f in ${pvcs//,/ }; do
-    if [ "$v" = 0 ]; then rm -f "attached/$f"; elif [ ! -f "attached/$f" ]; then echo new:3260 >"attached/$f"; fi
+    if [ "$v" = 0 ]; then rm -f "attached/$f"; elif [ ! -f "attached/$f" ]; then : >"attached/$f"; fi
   done
 done <rows
 
@@ -258,7 +267,7 @@ chmod +x "$WORK/bin/"*
 
 # The rows of every unit, so a round of one app also does what it does to the others.
 : >"$WORK/rows"
-for u in "${VOLUME_ORDER[@]}"; do
+for u in "${VOLUME_ORDER[@]}" "${MADE_ON_ISCSI[@]}"; do
   load_volume "$u"
   for w in $V_SCALE; do
     grep -q " ${w#*/} " "$WORK/rows" && continue
@@ -330,7 +339,7 @@ not_on_old_volume() { # of the loaded unit
 
 # --- nothing starts an app that a script has stopped ------------------------------------------------------
 
-for u in "${VOLUME_ORDER[@]}"; do
+for u in "${VOLUME_ORDER[@]}" "${MADE_ON_ISCSI[@]}"; do
   load_volume "$u"
   down="$(for w in $V_STOP_FIRST $V_SCALE; do echo "${w#*/}"; done | sort | tr '\n' ' ')"
 
@@ -344,6 +353,8 @@ for u in "${VOLUME_ORDER[@]}"; do
       fail_case "$u: recycle (exit $rc)" "$(undone)" "still off: $(flux_off)" "still down: $(apps_down)" "$(tail -5 "$WORK/out")"
     fi
   fi
+
+  [[ " ${MADE_ON_ISCSI[*]} " != *" $u "* ]] || continue # migrate-volume.sh refuses it: migration.test.sh
 
   new_cluster
   rc=0

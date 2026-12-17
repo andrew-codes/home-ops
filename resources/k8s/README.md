@@ -353,8 +353,7 @@ A volume is empty when its PV was not there before Flux connected. A zvol is gon
 
 1. Pause the app, so nothing starts it or makes its PVC before the data is back.
    [`volumes.sh`](../../infrastructure/base/truenas-csi/migration/volumes.sh) has the workload and the Flux Kustomization of
-   each PVC. For `control4-licenses-data`, which is newer, both are called `control4-licenses`. Suspend `default` too: it is
-   the parent, and it undoes the suspend of the others.
+   each PVC. Suspend `default` too: it is the parent, and it undoes the suspend of the others.
 
    ```sh
    kubectl patch kustomization default <kustomization> -n default --type merge -p '{"spec":{"suspend":true}}'

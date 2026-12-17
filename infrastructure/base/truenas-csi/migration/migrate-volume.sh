@@ -55,7 +55,7 @@ for a in "$@"; do
   esac
 done
 [ -n "$unit" ] || die "usage: migrate-volume.sh <unit> [phase]  (units: ${VOLUME_ORDER[*]})"
-load_volume "$unit" || die "unknown unit: $unit (units: ${VOLUME_ORDER[*]})"
+in_list "$unit" "${VOLUME_ORDER[*]}" && load_volume "$unit" || die "unknown unit: $unit (units: ${VOLUME_ORDER[*]})"
 need_cmd "$KUBECTL"
 UDIR="$STATE_DIR/$unit"
 [ "$DRY_RUN" = 1 ] || mkdir -p "$UDIR"

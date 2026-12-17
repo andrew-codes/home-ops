@@ -43,6 +43,8 @@ One PR per unit. Merge and run them in this order, each one only after the previ
 | 14  | `home-assistant-config`            | `home-assistant-config` 150Gi, a static NFS PV on TrueNAS (see below) | no (ZFS snapshots and replication) |
 | 15  | `home-assistant-postgres`          | `data-home-assistant-postgres-0` 20Gi (local PV)                      | no (`pg_dump`)                     |
 
+`control4-licenses-data` has no row: its volume was made on `truenas-iscsi`, after the move. It is in the `MADE_ON_ISCSI` list of [`volumes.sh`](volumes.sh), so `portal-cutover.sh` recycles it and `migrate-volume.sh` refuses it. When you add another app with a `truenas-iscsi` volume, give it a unit there and add it to that list. Otherwise `recycle all` leaves its volume on the old portal, and `verify` fails.
+
 Sizes follow the request today, except the three the captain right-sized. Keep `golinks-data` at 60Gi and `victoria-metrics-data` at 200Gi until `measure.sh` shows the real use. A block volume can grow online but never shrink.
 
 ## Before the first move

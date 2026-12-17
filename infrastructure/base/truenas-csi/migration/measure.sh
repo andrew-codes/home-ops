@@ -7,7 +7,7 @@
 # one short pod per PVC (a busybox `du`, the PVC mounted READ-ONLY), prints the
 # result and saves it for preflight.sh and migrate-volume.sh.
 #
-#   measure.sh                 # every unit in volumes.sh
+#   measure.sh                 # every unit that moves (VOLUME_ORDER in volumes.sh)
 #   measure.sh mqtt-data zwave # only these units
 #   measure.sh --dry-run       # print what it would run
 #
