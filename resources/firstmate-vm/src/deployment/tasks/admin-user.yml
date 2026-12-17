@@ -62,9 +62,13 @@
   check_mode: false
   no_log: true
 
+# cloud-init locks the password again whenever it repeats its first-boot steps (README,
+# Resizing, rebuilding, removing). The module compares the hashes without the "!" that marks
+# the lock, so without password_lock it reports no change and leaves the password locked.
 - name: Set the admin password hash
   ansible.builtin.user:
     name: "{{ admin_username }}"
     password: "{{ admin_password_hash.stdout }}"
+    password_lock: false
     update_password: always
   no_log: true

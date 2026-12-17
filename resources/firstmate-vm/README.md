@@ -125,6 +125,7 @@ The admin has passwordless `sudo`, so the password is for the desktop login (and
   0700 directory, removed afterwards). On the guest a `no_log` task hashes it with
   `openssl passwd -6 -salt <fixed> -stdin`, from stdin, and `ansible.builtin.user` stores the hash. The
   salt is fixed per VM, so a second run changes nothing and a new password in 1Password changes the hash.
+  `deploy` also unlocks the password when cloud-init has [locked it again](#resizing-rebuilding-removing).
 - Scripts read values with `requireConfig`, which names the key and never the value. The tests assert
   that the password cannot reach Terraform, the snippet, Ansible variables or an error message.
 
@@ -394,7 +395,8 @@ the keyring stays locked. `systemctl --user status firstmate-keyring.service` sa
 2. Run `provision`, then `deploy`.
 3. In the Proxmox web page, select `firstmate` and press **Reboot**. Terraform writes the new `args` line but
    never restarts the VM, and a restart from inside the VM does not pick the line up.
-4. Run `verify`.
+4. Run `verify`. If it fails at "the admin user has a password set", that Reboot also
+   [locked the admin password](#resizing-rebuilding-removing): run `deploy` again.
 
 **What this trusts.**
 
@@ -707,16 +709,18 @@ puts a credential on disk and defeats the keyring).
   1. On `pve-next`, run `qm set 30100 --nameserver <server>` or
      `qm set 30100 --ipconfig0 ip=<address>/8,gw=<gateway>`.
   2. Change the 1Password field, then press **Reboot** on the VM in Proxmox.
-  3. Unlock the admin password, as the next point says.
+  3. Run `nx run firstmate-vm:deploy`, which unlocks the admin password, as the next point says.
 
   These are cloud-init values, as is the admin username, and the provider refuses to change one without a restart.
   If one differs, `provision` sends nothing to Proxmox, not even the other changes of that run. It still ends without
   an error, except for a changed address: it then waits 5 minutes for SSH on the new address and fails. By then it has
   written a changed username to the VM's cloud-init file, which cloud-init reads at the next **Reboot** in Proxmox.
-- **After a change of the address, gateway, nameserver or key list (`firstmate-vm/public`):** cloud-init repeats its
-  first-boot steps at the next **Reboot** in Proxmox. It locks the admin password, which the desktop and RDP need, and
-  makes new SSH host keys. Your SSH key still works: run `sudo usermod -U <admin>` on the VM. `deploy` does not
-  unlock the password.
+- **After a change of the address, gateway, nameserver, key list (`firstmate-vm/public`) or
+  [cloud-init template](src/provision/templates/cloud-init-user.yaml.j2):** cloud-init repeats its first-boot steps at
+  the next **Reboot** in Proxmox. It locks the admin password, which the desktop and RDP need, and makes new SSH host
+  keys. Any change of the template counts, even with the same keys and username, once `provision` has written the file
+  to the host. Your SSH key still works: run `nx run firstmate-vm:deploy` **after** the Reboot to unlock the password.
+  A `deploy` before the Reboot does not help, because the Reboot locks the password again.
 - **Rebuild:** `prevent_destroy` stops a plan that would destroy or replace the VM. Remove it by hand
   in `provision.tf`, deliberately, and restore it afterwards.
 - **Another VM's state in this project's Terraform state:** `provision` and `plan` refuse to run. The state is the
