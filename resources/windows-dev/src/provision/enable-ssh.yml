@@ -59,7 +59,8 @@
         that: guest_ping.rc == 0
         fail_msg: >-
           The QEMU guest agent of VM {{ vm_id }} did not answer within
-          {{ guest_agent_retries | int * guest_agent_delay | int }} seconds. Check that the VM is running and
+          {{ guest_agent_retries | int * guest_agent_delay | int }} seconds. Check that the VM is running, that
+          somebody pressed Reboot on it in Proxmox after finish-install (the agent is off until then) and
           that the virtio guest tools are installed (the first-logon scripts may still be running),
           then run this again. {{ guest_ping.stderr | default('') }}
         quiet: true

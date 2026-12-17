@@ -128,7 +128,7 @@ resource "proxmox_vm_qemu" "windows_dev" {
   # The guest agent only answers once Windows is installed and the virtio guest
   # tools are in (the autounattend first-logon script installs them). While the
   # install media is attached the agent stays off, so this apply does not wait
-  # for an address that cannot arrive; the apply that detaches the media turns it on.
+  # for an address that cannot arrive; the reboot that detaches the media turns it on.
   agent = var.installMedia ? 0 : 1
 
   # Windows 11 wants UEFI and a TPM 2.0. Both are real devices here (OVMF and a
