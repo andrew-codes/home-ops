@@ -4,8 +4,8 @@
 # half. Read by tasks/storage-network.yml, tasks/iscsi-exposure.yml and
 # storage-verify.yml.
 
-# The second 10G port of the NAS. The health metrics name it enp3s0f0np0 (it had
-# no carrier before its cable went in); enp3s0f1np1 is the port that carries truenas/ip. The play
+# The second 10G port of the NAS. The health metrics name it enp3s0f0np0;
+# enp3s0f1np1 is the port that carries truenas/ip. The play
 # fails when this interface is missing, holds another address or is the one
 # that carries the management address, so a wrong name cannot move anything.
 truenas_storage_nic: enp3s0f0np0

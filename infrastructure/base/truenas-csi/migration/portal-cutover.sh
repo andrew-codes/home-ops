@@ -60,7 +60,7 @@ unit_arg=""
 for a in "$@"; do
   case "$a" in
     -h | --help)
-      sed -n '2,/^set -uo pipefail/{/^set -uo pipefail/!p}' "${BASH_SOURCE[0]}"
+      sed -n '2,/^set -uo pipefail/{/^set -uo pipefail/!p;}' "${BASH_SOURCE[0]}"
       exit 0
       ;;
     --dry-run) DRY_RUN=1 ;;
