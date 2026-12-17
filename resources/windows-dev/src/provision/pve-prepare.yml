@@ -17,7 +17,8 @@
 #   5. writes the volume ids to windows-dev.auto.tfvars.json for Terraform.
 # With install_media false (after Windows is installed) it removes the autounattend
 # ISO and the files it was built from, so the account password is no longer on the
-# host. Run it after Terraform has detached the ISOs.
+# host. Run it after Terraform has taken the ISOs out of the VM's settings. The running
+# VM keeps the deleted ISO open until somebody reboots it in Proxmox.
 - name: Prepare pve-next for the windows-dev VM
   hosts: all
   become: true

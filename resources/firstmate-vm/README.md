@@ -700,7 +700,23 @@ puts a credential on disk and defeats the keyring).
 ## Resizing, rebuilding, removing
 
 - **Memory or CPU:** change `scripts/vm.ts`, then `plan` and `provision`, then press **Reboot** on the VM
-  in Proxmox. Terraform never restarts it, so the change stays pending until then.
+  in Proxmox. Terraform never restarts it, so the change stays pending until then. A restart from inside the VM
+  does not apply it. On `pve-next`, `qm pending 30100` lists what waits, and `qm set 30100 --revert <setting>`
+  drops it. The balloon floor changes at once. If your change did neither, read the next point.
+- **Address, gateway or nameserver:** `provision` cannot make this change on the running VM, so make it by hand:
+  1. On `pve-next`, run `qm set 30100 --nameserver <server>` or
+     `qm set 30100 --ipconfig0 ip=<address>/8,gw=<gateway>`.
+  2. Change the 1Password field, then press **Reboot** on the VM in Proxmox.
+  3. Unlock the admin password, as the next point says.
+
+  These are cloud-init values, as is the admin username, and the provider refuses to change one without a restart.
+  If one differs, `provision` sends nothing to Proxmox, not even the other changes of that run. It still ends without
+  an error, except for a changed address: it then waits 5 minutes for SSH on the new address and fails. By then it has
+  written a changed username to the VM's cloud-init file, which cloud-init reads at the next **Reboot** in Proxmox.
+- **After a change of the address, gateway, nameserver or key list (`firstmate-vm/public`):** cloud-init repeats its
+  first-boot steps at the next **Reboot** in Proxmox. It locks the admin password, which the desktop and RDP need, and
+  makes new SSH host keys. Your SSH key still works: run `sudo usermod -U <admin>` on the VM. `deploy` does not
+  unlock the password.
 - **Rebuild:** `prevent_destroy` stops a plan that would destroy or replace the VM. Remove it by hand
   in `provision.tf`, deliberately, and restore it afterwards.
 - **Another VM's state in this project's Terraform state:** `provision` and `plan` refuse to run. Run

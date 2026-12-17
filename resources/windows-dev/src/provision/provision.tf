@@ -98,9 +98,9 @@ variable "unattendIso" {
   description = "Volume id of the autounattend ISO pve-prepare.yml builds."
 }
 
-# false once Windows is installed: the three ISOs are detached so the VM stops
-# offering to boot the installer and the password-bearing unattend ISO is no
-# longer attached to anything.
+# false once Windows is installed: the three ISOs are detached at the next reboot in
+# Proxmox, so the VM stops offering to boot the installer and the password-bearing
+# unattend ISO is no longer attached to anything.
 variable "installMedia" {
   type    = bool
   default = true
@@ -116,12 +116,19 @@ resource "proxmox_vm_qemu" "windows_dev" {
   description            = "Windows 11 development VM with the RTX 5080 passed through. Managed by Terraform (resources/windows-dev)."
   tags                   = "windows"
 
+  # A setting that needs a restart stays pending until somebody reboots the VM in Proxmox:
+  # the provider would otherwise restart it, and with it everything running inside. The
+  # severity is a warning because finish-install deletes the autounattend ISO, which holds
+  # the Windows password, only after an apply that succeeded.
+  automatic_reboot          = false
+  automatic_reboot_severity = "warning"
+
   qemu_os = "win11"
 
   # The guest agent only answers once Windows is installed and the virtio guest
   # tools are in (the autounattend first-logon script installs them). While the
   # install media is attached the agent stays off, so this apply does not wait
-  # for an address that cannot arrive; the apply that detaches the media turns it on.
+  # for an address that cannot arrive; the reboot that detaches the media turns it on.
   agent = var.installMedia ? 0 : 1
 
   # Windows 11 wants UEFI and a TPM 2.0. Both are real devices here (OVMF and a

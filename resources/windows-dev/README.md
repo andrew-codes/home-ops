@@ -53,11 +53,27 @@ The split follows what each tool can do:
 | ISOs              | Windows 11 on `sata0`, virtio-win on `sata1`, autounattend on `sata2`                                      | q35 is AHCI based, with room for all three. Windows setup reads SATA CD drives with its built-in driver.                                            |
 | Boot order        | `scsi0`, then `sata0`                                                                                      | The empty disk is skipped on the first start, so the installer boots (after the key press, see below); afterwards the installed disk wins.          |
 | GPU               | `hostpci0` graphics function and `hostpci1` audio function, both `pcie=1`, `x-vga` off                     | The emulated display stays, so the Proxmox console works during the install.                                                                        |
-| Guest agent       | off while the install media is attached, on after `finish-install`                                         | The provider waits for an address from the agent, which cannot exist before Windows is in.                                                          |
+| Guest agent       | off while the install media is attached, on after `finish-install` and a reboot in Proxmox                 | The provider waits for an address from the agent, which cannot exist before Windows is in.                                                          |
 | Guard             | `prevent_destroy`                                                                                          | A plan that would destroy 400 GiB of work stops instead.                                                                                            |
 
 The VM id is `30000` ([`scripts/vm.ts`](scripts/vm.ts)), outside the ranges the containers
 (`2<ip>`) and k8s-main (`1<ip>`) use.
+
+## Changing a setting of the VM
+
+**Neither `provision` nor `finish-install` restarts the running VM.** `provision.tf` sets `automatic_reboot = false`,
+because the provider would otherwise restart the VM to apply a setting, and unsaved work would be lost.
+
+1. Change [`provision.tf`](src/provision/provision.tf), then run `OP_VAULT=home-ops nx run windows-dev:finish-install`.
+   Do not use `provision` on an installed VM. It builds the autounattend ISO again and adds the install media to the VM's
+   settings. If you ran it, `finish-install` takes both back.
+2. A setting that needs a restart, such as the memory, the cores or an ISO, stays pending. The run succeeds and the VM
+   keeps its old value. On `pve-next`, `qm pending 30000` lists what waits.
+3. Save open work, then press **Reboot** on the VM in Proxmox, or run `qm reboot 30000` on `pve-next`. A restart from
+   inside Windows does not apply a pending setting. If the guest is hung and the reboot times out, run
+   `qm stop 30000`, then `qm start 30000`.
+
+To drop a pending setting, run `qm set 30000 --revert <setting>` on `pve-next` and put the old value back in `provision.tf`.
 
 ## Resizing memory
 
@@ -81,32 +97,23 @@ Why 32 GiB: `pve-next` is short of memory and the firstmate VM needs it. The gue
 average, but it once peaked at 48 GiB (install day), so check the guest before shrinking it again.
 
 The running VM was resized from 48 GiB to 32 GiB on 2026-12-14, so nothing is left to do for the current
-setting. A new value takes effect after a full stop and start (a guest reboot is not enough). For another
-size, resize the VM by hand, in the order below, and change [`provision.tf`](src/provision/provision.tf)
-last. Do not run `provision` or `finish-install` while the file and the VM differ. The provider's
-`automatic_reboot` is on by default, so they restart the running VM to apply the file's values, and
-unsaved work is lost.
+setting. For another size:
 
 1. **Pre-flight.** In the guest, check what it really uses now and over the last days, and that nothing
    running needs more than the new size (Task Manager, Performance, Memory; or over SSH
    `Get-CimInstance Win32_OperatingSystem | % { [math]::Round(($_.TotalVisibleMemorySize - $_.FreePhysicalMemory)/1MB,1) }`
    for GiB in use). Save open work, and stop Hyper-V guests and WSL (`wsl --shutdown`). On `pve-next`:
-   `qm config 30000 | grep -E '^(memory|balloon|hostpci)'` (expect `memory: 32768`, `balloon: 24576`, two
-   `hostpci` lines) and `free -g`. Note the two memory values for step 7. If the new size is larger, check
+   `qm config 30000 --current | grep -E '^(memory|balloon|hostpci)'` (expect `memory: 32768`, `balloon: 24576`, two
+   `hostpci` lines) and `free -g`. Note the two memory values for step 4. If the new size is larger, check
    that the host has the difference free.
-2. **Stop.** `qm shutdown 30000 --timeout 180` (a clean Windows shutdown). Confirm with `qm status 30000`
-   (`status: stopped`). Use `qm stop 30000` only if the shutdown timed out and the guest is hung.
-3. **Resize.** `qm set 30000 --memory <memory> --balloon <balloon>`, with the new values in MiB.
-4. **Start.** `qm start 30000`. The OVMF start with the card attached is slow; wait for the guest agent
-   (`qm agent 30000 ping`).
-5. **Verify.** `qm config 30000 | grep -E '^(memory|balloon)'` shows the new values; `free -g` on the host
-   shows the difference; in the guest `Get-CimInstance Win32_ComputerSystem | % TotalPhysicalMemory` is
-   about the new size, `Get-PnpDevice -Class Display` lists the NVIDIA card, and Remote Desktop and `ssh`
-   work.
-6. **Record it.** Set `memory` and `balloon` in `provision.tf` to the same values, so a later
-   `terraform plan` shows no change for memory.
-7. **Roll back.** Stop as in step 2, run the `qm set` of step 3 with the values from step 1, and start as
-   in step 4. If `provision.tf` has the new values by then, put the old ones back in it afterwards.
+2. **Resize.** Set `memory` and `balloon` in `provision.tf`, in MiB, and follow
+   [Changing a setting of the VM](#changing-a-setting-of-the-vm). The OVMF start with the card attached is slow, so
+   wait for the guest agent after the **Reboot** (`qm agent 30000 ping`).
+3. **Verify.** `qm config 30000 --current | grep -E '^(memory|balloon)'` shows the new values (without `--current`
+   it also shows pending ones as if they applied); `free -g` on the host shows the difference; in the guest
+   `Get-CimInstance Win32_ComputerSystem | % TotalPhysicalMemory` is about the new size,
+   `Get-PnpDevice -Class Display` lists the NVIDIA card, and Remote Desktop and `ssh` work.
+4. **Roll back.** Do step 2 again with the values from step 1.
 
 ## The unattended install
 
@@ -419,11 +426,14 @@ run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 3. `OP_VAULT=home-ops nx run windows-dev:provision` creates the VM and starts the install.
 4. Watch the install in the Proxmox console. It restarts a few times and ends on the desktop.
    Wait until the first-logon scripts are done (`C:\Windows\Temp\windows-dev-enable-ssh.log` ends
-   with `DONE`, and the guest tools are installed) before `finish-install`: it stops the VM to
-   detach the ISOs, which kills a script that is still running.
-5. `OP_VAULT=home-ops nx run windows-dev:finish-install` detaches the ISOs, turns the guest
-   agent on and deletes the autounattend ISO.
-6. Reserve an address for the VM, put it in `windows-dev/ip`, and run
+   with `DONE`, and the guest tools are installed) before you go on: the scripts run from the
+   ISOs, and the reboot in step 6 kills a script that is still running.
+5. `OP_VAULT=home-ops nx run windows-dev:finish-install` takes the ISOs out of the VM's settings,
+   turns the guest agent on there and deletes the autounattend ISO.
+6. Press **Reboot** on the VM in Proxmox. `finish-install` does not restart the VM. Until this reboot the
+   ISOs stay attached, Windows can still read the deleted autounattend ISO with the account password,
+   and the guest agent does not answer.
+7. Reserve an address for the VM, put it in `windows-dev/ip`, and run
    `OP_VAULT=home-ops nx run windows-dev:deploy`.
 
 `deploy` makes sure SSH is up itself. It first probes a login with the `windows-dev/public` key
@@ -484,7 +494,7 @@ Over SSH, idempotently, with at most one reboot:
 | `test`              | Python unit tests (the card discovery, and the prepare playbook against stand-in `pvesh`, `xorriso` and `apt-get` and a fake sysfs), then Jest for the scripts. No host contact. |
 | `lint`              | `ansible-playbook --syntax-check` of every playbook and `terraform fmt -check`. No host contact.                                                                                 |
 | `provision`         | Steps 1 and 2 above. Creates the VM.                                                                                                                                             |
-| `finish-install`    | `provision` with the install media detached; removes the autounattend ISO.                                                                                                       |
+| `finish-install`    | `provision` with the install media detached; removes the autounattend ISO. Restarts nothing, see [Changing a setting of the VM](#changing-a-setting-of-the-vm).                  |
 | `enable-ssh`        | Repairs an installed VM that has no SSH server, see [No SSH](#if-it-goes-wrong). Runs on `pve-next` through the guest agent. `deploy` runs it by itself when SSH does not work.  |
 | `deploy`            | Step 3 above.                                                                                                                                                                    |
 | `deploy-infinitary` | Only the [Infinitary](#infinitary) steps of `deploy`, on a guest `deploy` has set up.                                                                                            |
@@ -567,8 +577,9 @@ removed as described under [If it goes wrong](#if-it-goes-wrong).
 - **No SSH: `deploy` fails while it enables SSH, or after it.** `deploy` already runs the
   `enable-ssh` step itself when the login probe fails, so a plain `deploy` repairs a guest whose
   first-logon script did not finish. If it still stops, the message says which wait ran out:
-  the guest agent did not answer within 5 minutes (check the VM is running and the virtio guest
-  tools are installed: `qm guest cmd 30000 ping` on `pve-next`), the setup script left no result
+  the guest agent did not answer within 5 minutes (check that the VM is running, that somebody pressed
+  **Reboot** on it in Proxmox after `finish-install`, because the agent is off until then, and that the virtio
+  guest tools are installed: `qm guest cmd 30000 ping` on `pve-next`), the setup script left no result
   within 15 minutes, or port 22 did not open within 2 minutes (for both, read
   `C:\Windows\Temp\windows-dev-enable-ssh.log` and `windows-dev-firstlogon.log` in the guest).
   Fix the cause and run `deploy` again. If the log says sshd listens but the port
