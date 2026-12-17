@@ -27,6 +27,8 @@ trap 'rm -rf "$WORK"' EXIT
 
 BRANCH="inf/change-control4-owner-password"
 SEALED="infrastructure/production/secrets/control4-licenses-sealed.yaml"
+DEPLOYMENT="deployments/production/control4-licenses/deployment.yaml"
+ANNOTATION="checksum/owner-password"
 OLD_PASSWORD="FIXTURE-OLD-OWNER-PASSWORD"
 pass=0
 fail=0
@@ -103,8 +105,28 @@ lease_line() { git -C "$WORK/repo" show "$1:$SEALED" | grep -E '^    lease-priva
 other_lines() {
   git -C "$WORK/repo" show "$1:$SEALED" | grep -v -E '^    (owner-password|lease-private-key): '
 }
-only_sealed_changed() {
-  [ "$(git -C "$WORK/repo" show --name-only --format= HEAD)" = "$SEALED" ]
+only_sealed_and_deployment_changed() {
+  [ "$(git -C "$WORK/repo" show --name-only --format= HEAD | sort | tr '\n' ' ')" = "$(printf '%s\n' "$DEPLOYMENT" "$SEALED" | sort | tr '\n' ' ')" ]
+}
+# The sha256 of the owner-password ciphertext in a given file, computed by the
+# shell, not by the helper under test.
+owner_digest_of() {
+  sed -n 's/^    owner-password: //p' "$1" | tr -d '\n' | sha256sum | cut -d' ' -f1
+}
+annotation_in() {
+  awk -v key="$ANNOTATION:" '$1 == key { gsub(/"/, "", $2); print $2 }' "$1"
+}
+base_annotation_matches_base_ciphertext() {
+  [ "$(annotation_in "$WORK/repo/$DEPLOYMENT")" = "$(owner_digest_of "$WORK/base-sealed.yaml")" ]
+}
+committed_annotation_matches_new_ciphertext() {
+  git -C "$WORK/repo" show "HEAD:$SEALED" >"$WORK/committed-sealed.yaml"
+  git -C "$WORK/repo" show "HEAD:$DEPLOYMENT" >"$WORK/committed-deployment.yaml"
+  [ "$(annotation_in "$WORK/committed-deployment.yaml")" = "$(owner_digest_of "$WORK/committed-sealed.yaml")" ] \
+    && [ "$(annotation_in "$WORK/committed-deployment.yaml")" != "$(owner_digest_of "$WORK/base-sealed.yaml")" ]
+}
+deployment_changed_by_one_line() {
+  [ "$(git -C "$WORK/repo" show --numstat --format= HEAD -- "$DEPLOYMENT" | awk '{print $1 "+" $2}')" = "1+1" ]
 }
 conventional_subject() {
   git -C "$WORK/repo" log -1 --format=%s | grep -qE '^chore\(control4-licenses\): '
@@ -131,13 +153,20 @@ cp -al "$REPO_ROOT/.yarn" "$WORK/repo/.yarn" 2>/dev/null || cp -a "$REPO_ROOT/.y
 cp "$REPO_ROOT/scripts/bin/rotate-control4-owner-password.sh" \
   "$REPO_ROOT/scripts/bin/rotate-control4-owner-password.mjs" "$WORK/repo/scripts/bin/"
 # The install is this machine's, not the repository's: its platform's packages
-# are untracked here, so the scratch clone commits them to start clean.
-git -C "$WORK/repo" add -A .yarn .pnp.cjs .pnp.loader.mjs scripts/bin
+# are untracked here, so the scratch clone commits them to start clean. The
+# deployment is copied from the working copy, which has the annotation this
+# version adds.
+mkdir -p "$WORK/repo/$(dirname "$DEPLOYMENT")"
+cp "$REPO_ROOT/$DEPLOYMENT" "$WORK/repo/$DEPLOYMENT"
+git -C "$WORK/repo" add -A .yarn .pnp.cjs .pnp.loader.mjs scripts/bin "$DEPLOYMENT"
 git -C "$WORK/repo" commit -q -m "test: install and scripts under test"
 git clone -q --bare "$WORK/repo" "$WORK/origin.git"
 git -C "$WORK/repo" remote set-url origin "$WORK/origin.git"
 git -C "$WORK/repo" fetch -q origin
 check "scratch clone starts clean" test -z "$(git -C "$WORK/repo" status --porcelain)"
+
+cp "$WORK/repo/$SEALED" "$WORK/base-sealed.yaml"
+check "the base annotation matches the base ciphertext" base_annotation_matches_base_ciphertext
 
 RUN=(env ROTATE_REMOTE=origin ROTATE_BRANCH="$BRANCH" bash scripts/bin/rotate-control4-owner-password.sh)
 
@@ -178,7 +207,7 @@ check "the new password is in no script output" absent_in "$NEW_PASSWORD" "$WORK
 check "the old password is in no script output" absent_in "$OLD_PASSWORD" "$WORK/run.out"
 
 # 5. One commit, touching only the Control4 sealed file, pushed to the branch.
-check "the commit changes only the Control4 sealed file" only_sealed_changed
+check "the commit changes only the Control4 sealed file and the deployment" only_sealed_and_deployment_changed
 check "the commit's subject is a conventional one" conventional_subject
 check "the push moved the remote branch to the commit" pushed_to_branch
 check "the sealed file holds no plaintext of the new password" \
@@ -188,6 +217,8 @@ check "the sealed file holds no plaintext of the new password" \
 check "the owner-password ciphertext changed" changed_owner
 check "the lease-private-key ciphertext is unchanged" same_lease
 check "the rest of the sealed file is unchanged" same_other_lines
+check "the annotation holds the digest of the new ciphertext" committed_annotation_matches_new_ciphertext
+check "the deployment changes only the annotation line" deployment_changed_by_one_line
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

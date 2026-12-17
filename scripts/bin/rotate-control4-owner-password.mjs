@@ -10,7 +10,7 @@
 //                            owner-password. The generator re-encrypts all values on
 //                            each run, so this keeps the other ciphertexts unchanged.
 
-import { randomInt } from "node:crypto"
+import { createHash, randomInt } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { stdin, stdout, argv, exit, stderr } from "node:process"
 
@@ -92,6 +92,33 @@ const readStdin = () =>
     stdin.on("error", reject)
   })
 
+// SHA-256 of one sealed value, as hex. The value is ciphertext, so the digest
+// reveals nothing about the password, and it changes whenever the value does.
+export const sealedDigest = (text, changedKey) => {
+  const entry = encryptedLines(text).entries.get(changedKey)
+  if (!entry) {
+    throw new Error(`The sealed file has no key ${changedKey}.`)
+  }
+  const value = ENCRYPTED_LINE.exec(entry.line)[3]
+  return createHash("sha256").update(value).digest("hex")
+}
+
+// Sets the value of one annotation line, `<indent><key>: "<value>"`, in a
+// Kubernetes manifest. The line must exist already, so a renamed annotation fails
+// here instead of silently adding a second one.
+export const setAnnotation = (text, key, value) => {
+  const line = new RegExp(`^(\\s+)${escapeRegExp(key)}: .*$`, "gm")
+  const matches = text.match(line) ?? []
+  if (matches.length !== 1) {
+    throw new Error(
+      `The manifest has ${matches.length} lines for ${key}; expected exactly one.`,
+    )
+  }
+  return text.replace(line, (_, indent) => `${indent}${key}: "${value}"`)
+}
+
+const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
 const main = async () => {
   const [mode, ...args] = argv.slice(2)
   if (mode === "item" && args.length === 1) {
@@ -110,8 +137,18 @@ const main = async () => {
     stdout.write(result)
     return
   }
+  if (mode === "digest" && args.length === 2) {
+    const [sealedPath, changedKey] = args
+    stdout.write(sealedDigest(readFileSync(sealedPath, "utf8"), changedKey))
+    return
+  }
+  if (mode === "annotate" && args.length === 3) {
+    const [manifestPath, key, value] = args
+    stdout.write(setAnnotation(readFileSync(manifestPath, "utf8"), key, value))
+    return
+  }
   stderr.write(
-    "usage: rotate-control4-owner-password.mjs item <field> | splice <base> <sealed> <key>\n",
+    "usage: rotate-control4-owner-password.mjs item <field> | splice <base> <sealed> <key> | digest <sealed> <key> | annotate <manifest> <key> <value>\n",
   )
   exit(2)
 }

@@ -18,6 +18,11 @@ spec:
     metadata:
       labels:
         app: control4-licenses
+      annotations:
+        # The digest of the sealed owner password. scripts/bin/rotate-control4-owner-password.sh
+        # sets it in the same commit as the sealed file. A new digest changes the pod
+        # template, so Flux restarts the pod when the password changes.
+        checksum/owner-password: "d2e5460f2bda8fc2ffcc00190f2f1b373a52c46df44668a0ba5e28b112a99652"
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false

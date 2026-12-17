@@ -6,6 +6,8 @@ import { test } from "node:test"
 import {
   newPassword,
   replaceFieldValue,
+  sealedDigest,
+  setAnnotation,
   spliceSealedValue,
 } from "../bin/rotate-control4-owner-password.mjs"
 
@@ -97,5 +99,49 @@ test("spliceSealedValue refuses when the two files hold different keys", () => {
   const generated = base.replace("    lease-private-key: BASE-LEASE\n", "")
   assert.throws(() => spliceSealedValue(base, generated, "owner-password"), {
     message: "The sealed files do not hold the same keys.",
+  })
+})
+
+test("sealedDigest is the sha256 of the one sealed value, as hex", () => {
+  const text = sealedFile("OWNER-CIPHERTEXT", "LEASE-CIPHERTEXT")
+  // sha256 of the bytes OWNER-CIPHERTEXT, from `printf '%s' OWNER-CIPHERTEXT | sha256sum`.
+  assert.equal(
+    sealedDigest(text, "owner-password"),
+    "d62afd99657accb4d4e0163833511bd0e9d2de70832393c24dedd0ba499ca440",
+  )
+})
+
+test("sealedDigest refuses a key the file does not hold", () => {
+  assert.throws(() => sealedDigest(sealedFile("A", "B"), "missing"), {
+    message: "The sealed file has no key missing.",
+  })
+})
+
+const manifest = `spec:
+  template:
+    metadata:
+      labels:
+        app: control4-licenses
+      annotations:
+        checksum/owner-password: "OLD"
+    spec: {}
+`
+
+test("setAnnotation replaces the value and keeps the indent and every other line", () => {
+  assert.equal(
+    setAnnotation(manifest, "checksum/owner-password", "NEW"),
+    manifest.replace('"OLD"', '"NEW"'),
+  )
+})
+
+test("setAnnotation refuses when the annotation is missing or repeated", () => {
+  assert.throws(() => setAnnotation(manifest, "checksum/other", "X"), {
+    message:
+      "The manifest has 0 lines for checksum/other; expected exactly one.",
+  })
+  const repeated = manifest + manifest.split("\n")[6] + "\n"
+  assert.throws(() => setAnnotation(repeated, "checksum/owner-password", "X"), {
+    message:
+      "The manifest has 2 lines for checksum/owner-password; expected exactly one.",
   })
 })

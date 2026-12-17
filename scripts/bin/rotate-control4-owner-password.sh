@@ -16,7 +16,9 @@
 #   4. Restores every file the generator changed except the Control4 sealed file,
 #      and puts back the old ciphertext of every other value in that file. Only
 #      the new owner-password ciphertext is kept.
-#   5. Commits that one file and pushes it to $BRANCH.
+#   5. Sets the pod template's digest of the new ciphertext in the deployment,
+#      so the merge restarts the pod, then commits the two files and pushes them
+#      to $BRANCH.
 #
 # The password is never printed, passed as an argument or written to a file.
 # op's own output goes to /dev/null. If the command fails after step 2, the
@@ -34,6 +36,8 @@ set -euo pipefail
 ITEM="control4-licenses"
 FIELD="owner-password"
 SEALED="infrastructure/production/secrets/control4-licenses-sealed.yaml"
+DEPLOYMENT="deployments/production/control4-licenses/deployment.yaml"
+ANNOTATION="checksum/owner-password"
 REMOTE="${ROTATE_REMOTE:-origin}"
 BRANCH="${ROTATE_BRANCH:?set ROTATE_BRANCH to the branch to push the sealed file to}"
 VAULT="${OP_VAULT:-home-ops}"
@@ -58,9 +62,9 @@ fail() {
 cleanup() {
   local status=$?
   if [ "$status" -ne 0 ] && [ "$written" -eq 1 ] && [ "$committed" -eq 0 ]; then
-    # Only after the 1Password write, when the generator may have run: the tree
-    # was clean at the start, so what differs under infrastructure/ is its output.
-    (cd "$REPO" && git checkout -- infrastructure/ 2>/dev/null) || true
+    # Only after the 1Password write, when the generator or the annotation step may
+    # have run: the tree was clean at the start, so what differs there is ours.
+    (cd "$REPO" && git checkout -- infrastructure/ "$DEPLOYMENT" 2>/dev/null) || true
   fi
   rm -rf "$WORK"
 }
@@ -108,11 +112,21 @@ node "$HELPER" splice "$WORK/base-sealed.yaml" "$SEALED" "$FIELD" > "$WORK/splic
   || fail "could not splice the sealed file."
 cp "$WORK/spliced.yaml" "$SEALED"
 
-changed="$(git status --porcelain | awk '{print $2}')"
-[ "$changed" = "$SEALED" ] || fail "unexpected changes after sealing: $changed"
+# The digest of the new ciphertext goes into the pod template. A changed pod
+# template makes Flux recreate the pod, which then reads the new password. The
+# generator never touches the deployment, so this is the only edit there.
+digest="$(node "$HELPER" digest "$SEALED" "$FIELD")" || fail "could not digest the sealed owner password."
+node "$HELPER" annotate "$DEPLOYMENT" "$ANNOTATION" "$digest" > "$WORK/deployment.yaml" \
+  || fail "could not set $ANNOTATION in $DEPLOYMENT."
+cp "$WORK/deployment.yaml" "$DEPLOYMENT"
 
-# Step 5: one commit, pushed as a fast-forward of the branch tip.
-git add -- "$SEALED"
+changed="$(git status --porcelain | awk '{print $2}' | sort | tr '\n' ' ')"
+[ "$changed" = "$(printf '%s\n' "$DEPLOYMENT" "$SEALED" | sort | tr '\n' ' ')" ] \
+  || fail "unexpected changes after sealing: $changed"
+
+# Step 5: one commit, pushed as a fast-forward of the branch tip. Flux applies
+# it, and the changed digest restarts the pod.
+git add -- "$SEALED" "$DEPLOYMENT"
 git commit --quiet -m "chore(control4-licenses): seal a new owner page password"
 committed=1
 git push --quiet "$REMOTE" "HEAD:refs/heads/$BRANCH" \
