@@ -1,6 +1,8 @@
 import { onePasswordConfiguration } from "@ha/configuration-1password"
 import { logger } from "@ha/logger"
 import { throwIfError } from "@ha/shell-utils"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
 import path from "path"
 import sh from "shelljs"
 
@@ -110,50 +112,67 @@ const run = async (
   )
 }
 
+/**
+ * A new file for one saved plan. With one name for every plan, a second `plan` could replace
+ * a plan between the caller's check of it and `applyPlan`, which would then apply what nobody
+ * checked. A saved plan holds the variables and the state, passwords too, and Terraform
+ * creates it with the caller's umask: the folder around it, which only its owner can open, is
+ * what keeps others out. It goes when the process ends, but a signal skips that.
+ */
+const newPlanFile = (): string => {
+  const folder = mkdtempSync(path.join(tmpdir(), "terraform-plan-"))
+  process.once("exit", () => rmSync(folder, { recursive: true, force: true }))
+  return path.join(folder, "plan")
+}
+
 const apply = async (
   vars?: Record<string, any> | undefined,
   cwd?: string | undefined,
   dataDir?: string | undefined,
 ): Promise<void> => {
   logger.info("Applying terraform")
+  const file = newPlanFile()
   await run(
-    `terraform init --upgrade && terraform plan --out=terraform.plan && terraform apply "terraform.plan"`,
+    `terraform init --upgrade && terraform plan --out="${file}" && terraform apply "${file}"`,
     vars,
     cwd,
     dataDir,
-  )
+  ).finally(() => rmSync(file, { force: true }))
 }
 
 /**
- * Plans without applying: initialises, writes `terraform.plan` and returns the plan as
- * `terraform show -json` prints it, so the caller can refuse a plan that destroys
- * anything before `applyPlan` runs it. Nothing is changed.
+ * Plans without applying: initialises, saves the plan and returns it as
+ * `terraform show -json` prints it, with the file it is in, so the caller can refuse a plan
+ * that destroys anything before it hands the plan to `applyPlan`. Nothing is changed.
  */
 const plan = async (
   vars?: Record<string, any> | undefined,
   cwd?: string | undefined,
   dataDir?: string | undefined,
-): Promise<TerraformPlan> => {
+): Promise<SavedPlan> => {
   logger.info("Planning terraform")
+  const file = newPlanFile()
   await run(
-    `terraform init --upgrade && terraform plan --out=terraform.plan`,
+    `terraform init --upgrade && terraform plan --out="${file}"`,
     vars,
     cwd,
     dataDir,
   )
-  return JSON.parse(
-    await run(`terraform show -json terraform.plan`, vars, cwd, dataDir),
-  ) as TerraformPlan
+  const shown = await run(`terraform show -json "${file}"`, vars, cwd, dataDir)
+  return { ...(JSON.parse(shown) as TerraformPlan), file }
 }
 
-/** Applies the `terraform.plan` that `plan` wrote, and nothing newer. */
+/** Applies the plan that `plan` returned, whatever was planned since. */
 const applyPlan = async (
+  { file }: Pick<SavedPlan, "file">,
   vars?: Record<string, any> | undefined,
   cwd?: string | undefined,
   dataDir?: string | undefined,
 ): Promise<void> => {
   logger.info("Applying the saved terraform plan")
-  await run(`terraform apply "terraform.plan"`, vars, cwd, dataDir)
+  await run(`terraform apply "${file}"`, vars, cwd, dataDir).finally(() =>
+    rmSync(file, { force: true }),
+  )
 }
 
 /**
@@ -180,6 +199,9 @@ type TerraformPlan = {
     }
   }>
 }
+
+/** A plan and the file it is saved in, which only `applyPlan` needs. */
+type SavedPlan = TerraformPlan & { file: string }
 
 export { apply, applyPlan, plan, statePull }
 export type { TerraformPlan }

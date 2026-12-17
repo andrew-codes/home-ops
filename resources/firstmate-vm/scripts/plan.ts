@@ -3,7 +3,7 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import * as terraform from "@ha/terraform"
 import path from "path"
-import { logPlan } from "./plan-summary"
+import { droppedPlanReason, logPlan } from "./plan-summary"
 import { assertOwnState } from "./state"
 import { loadProvisionSettings, terraformVars } from "./settings"
 
@@ -27,6 +27,13 @@ const run = async (
     terraformDataDir,
   )
   logPlan(result)
+  const dropped = droppedPlanReason(result)
+  if (dropped) {
+    logger.warn(
+      `Nothing was changed, and \`nx run firstmate-vm:provision\` would stop and send nothing to Proxmox. ${dropped}`,
+    )
+    return
+  }
   logger.info(
     "Nothing was changed. `nx run firstmate-vm:provision` prepares the host and applies this plan.",
   )

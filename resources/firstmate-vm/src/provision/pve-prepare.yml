@@ -6,7 +6,8 @@
 # and never starts, stops, resizes or reboots anything. It only reads the
 # Ubuntu template and every other guest.
 #
-# Checks (any failure stops the run before Terraform):
+# Checks (any failure stops the run before Terraform applies its plan, which scripts/provision.ts
+# made and checked before this play):
 #   1. the guest id is free, or is already a VM named vm_name that the shared
 #      Terraform state holds (a re-run);
 #   2. the Ubuntu 24.04 template exists and is a template (it is built by

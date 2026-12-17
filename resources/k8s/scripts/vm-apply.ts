@@ -35,7 +35,7 @@ const run = async (
     logger.info("Nothing to apply.")
     return
   }
-  await terraform.applyPlan(terraformVars, provisionDir, dataDir)
+  await terraform.applyPlan(plan, terraformVars, provisionDir, dataDir)
   logger.info(
     "The VM has its storage NIC. Next: nx run resource-k8s:storage-network",
   )

@@ -1,3 +1,13 @@
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
 import sh from "shelljs"
 
 jest.mock("@ha/logger", () => ({ logger: { info: jest.fn() } }))
@@ -40,7 +50,18 @@ const fillItem = () => {
   item["terraform-state/application-key"] = "K004secret"
 }
 
+// Jest's `process` never ends, so each test ends it: what a run does then is kept here.
+let onExit: Array<() => void> = []
+
 beforeEach(() => {
+  onExit = []
+  jest.spyOn(process, "once").mockImplementation(((
+    event: string,
+    handler: () => void,
+  ) => {
+    if (event === "exit") onExit.push(handler)
+    return process
+  }) as typeof process.once)
   for (const key of Object.keys(item)) delete item[key]
   fillItem()
   reads = 0
@@ -49,13 +70,18 @@ beforeEach(() => {
   exec.mockImplementation(() => "{}")
 })
 
+afterEach(() => {
+  jest.restoreAllMocks()
+  onExit.forEach((handler) => handler())
+})
+
 describe("terraform backend", () => {
   it("inits against the bucket without prompting, then plans and applies", async () => {
     await load().apply({ vmId: 1 }, "/work", "/data")
 
     const [command, options] = exec.mock.calls[0]
-    expect(command).toBe(
-      'terraform init --upgrade && terraform plan --out=terraform.plan && terraform apply "terraform.plan"',
+    expect(command).toMatch(
+      /^terraform init --upgrade && terraform plan --out="(.+)" && terraform apply "\1"$/,
     )
     expect(options.cwd).toBe("/work")
     expect(options.env).toMatchObject({
@@ -75,7 +101,8 @@ describe("terraform backend", () => {
     ["plan", (t: ReturnType<typeof load>) => t.plan(undefined, "/w", "/d")],
     [
       "applyPlan",
-      (t: ReturnType<typeof load>) => t.applyPlan(undefined, "/w", "/d"),
+      (t: ReturnType<typeof load>) =>
+        t.applyPlan({ file: "/no-such-folder/plan" }, undefined, "/w", "/d"),
     ],
     ["statePull", (t: ReturnType<typeof load>) => t.statePull("/w", "/d")],
   ])(
@@ -157,5 +184,173 @@ describe("terraform backend", () => {
       "not a Backblaze bucket name",
     )
     expect(exec).not.toHaveBeenCalled()
+  })
+})
+
+// `provision` checks a plan and applies it later, and another plan may be made in between, from
+// another terminal or by the same process. What was checked is what must be applied.
+describe("the saved plan", () => {
+  let saved: Array<{ file: string; othersMayOpen: boolean }>
+  let applied: string[]
+
+  // A stand-in terraform that keeps a plan where the real one does: in the file it is told.
+  const terraform = (
+    command: string,
+    { cwd, env }: { cwd: string; env: Record<string, string> },
+  ): string => {
+    const file = (argument: RegExp): string | undefined => {
+      const name = command.match(argument)?.[1]
+      return name && path.resolve(cwd, name)
+    }
+    const out = file(/--out="?([^\s"]+)/)
+    const shown = file(/terraform show -json "?([^\s"]+)/)
+    const toApply = file(/terraform apply "?([^\s"]+)/)
+    if (out) {
+      writeFileSync(out, JSON.stringify({ plannedBy: env.TF_VAR_run }))
+      const { mode } = statSync(path.dirname(out))
+      saved.push({ file: out, othersMayOpen: (mode & 0o077) !== 0 })
+    }
+    if (toApply) {
+      const { plannedBy } = JSON.parse(readFileSync(toApply, "utf8"))
+      applied.push(`${env.TF_VAR_run} applied the plan of ${plannedBy}`)
+    }
+    return shown ? readFileSync(shown, "utf8") : ""
+  }
+
+  let cwd: string
+
+  beforeEach(() => {
+    cwd = mkdtempSync(path.join(tmpdir(), "terraform-test-"))
+    saved = []
+    applied = []
+  })
+
+  afterEach(() => {
+    rmSync(cwd, { recursive: true, force: true })
+  })
+
+  /** Every order in which `first` commands of one run and `second` of another can happen. */
+  const orders = (first: number, second: number): string[][] => [
+    ...(first + second === 0 ? [[]] : []),
+    ...(first ? orders(first - 1, second).map((o) => ["first", ...o]) : []),
+    ...(second ? orders(first, second - 1).map((o) => ["second", ...o]) : []),
+  ]
+
+  /** The next command a run starts: `started` gives what lets Terraform carry it out. */
+  const nextCommand = () => {
+    let start!: (carryOut: () => void) => void
+    const started = new Promise<() => void>((resolve) => (start = resolve))
+    return { start, started }
+  }
+
+  it.each([
+    ["two terminals", () => [load(), load()]],
+    ["one process", () => Array(2).fill(load())],
+  ])(
+    "is the one each run checked, in all 20 orders of two runs in %s",
+    async (_where, packages) => {
+      // Each run starts Terraform three times: to plan, to show the plan and to apply it.
+      const all = orders(3, 3)
+      expect(all).toHaveLength(20)
+      for (const order of all) {
+        applied = []
+        const checked: string[] = []
+        const next: Record<string, ReturnType<typeof nextCommand>> = {
+          first: nextCommand(),
+          second: nextCommand(),
+        }
+        exec.mockImplementation(
+          (command: string, options: Parameters<typeof terraform>[1]) =>
+            new Promise((resolve) => {
+              next[options.env.TF_VAR_run].start(() =>
+                resolve(terraform(command, options)),
+              )
+            }),
+        )
+        const [first, second] = packages()
+        const start = async (
+          run: string,
+          { plan, applyPlan }: typeof first,
+        ) => {
+          const result = await plan({ run }, cwd)
+          const { plannedBy } = result as { plannedBy?: string }
+          checked.push(`${run} checked the plan of ${plannedBy}`)
+          await applyPlan(result, { run }, cwd)
+        }
+        const runs: Record<string, Promise<void>> = {
+          first: start("first", first),
+          second: start("second", second),
+        }
+        for (const run of order) {
+          const carryOut = await Promise.race([
+            next[run].started,
+            runs[run].then(() => {
+              throw new Error(`The ${run} run ended before its next command`)
+            }),
+          ])
+          next[run] = nextCommand()
+          carryOut()
+        }
+        await Promise.race([
+          Promise.all(Object.values(runs)),
+          ...Object.entries(next).map(async ([run, { started }]) => {
+            await started
+            throw new Error(`The ${run} run started a fourth command`)
+          }),
+        ])
+
+        expect({
+          order,
+          checked: checked.sort(),
+          applied: applied.sort(),
+        }).toEqual({
+          order,
+          checked: [
+            "first checked the plan of first",
+            "second checked the plan of second",
+          ],
+          applied: [
+            "first applied the plan of first",
+            "second applied the plan of second",
+          ],
+        })
+      }
+    },
+  )
+
+  // It holds the variables and the state, and so passwords.
+  describe("can be opened by its owner only, and goes", () => {
+    beforeEach(() => exec.mockImplementation(terraform))
+
+    it("when it is applied", async () => {
+      const { apply, applyPlan, plan } = load()
+      await applyPlan(await plan({ run: "first" }, cwd), { run: "first" }, cwd)
+      await apply({ run: "second" }, cwd)
+
+      expect(applied).toEqual([
+        "first applied the plan of first",
+        "second applied the plan of second",
+      ])
+      expect(saved.map(({ othersMayOpen }) => othersMayOpen)).toEqual([
+        false,
+        false,
+      ])
+      expect(saved.filter(({ file }) => existsSync(file))).toEqual([])
+    })
+
+    it("when a run that applies nothing ends, and the plan of another run stays", async () => {
+      await load().plan({ run: "first" }, cwd)
+      const [endFirstRun] = onExit
+      await load().plan({ run: "second" }, cwd)
+      const [first, second] = saved.map(({ file }) => file)
+      expect([first, second].map(existsSync)).toEqual([true, true])
+
+      endFirstRun()
+
+      expect([path.dirname(first), second].map(existsSync)).toEqual([
+        false,
+        true,
+      ])
+    })
   })
 })

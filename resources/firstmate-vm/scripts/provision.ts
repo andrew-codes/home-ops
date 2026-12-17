@@ -5,7 +5,11 @@ import { logger } from "@ha/logger"
 import * as terraform from "@ha/terraform"
 import { ansibleKeyList } from "@ha/ssh-public-keys"
 import path from "path"
-import { destructiveAddresses, logPlan } from "./plan-summary"
+import {
+  destructiveAddresses,
+  droppedPlanReason,
+  logPlan,
+} from "./plan-summary"
 import { loadProvisionSettings, terraformVars } from "./settings"
 import { requireConfig } from "./config"
 import { keyringPasswordBase64 } from "./keyring"
@@ -31,17 +35,20 @@ const terraformDataDir = path.join(__dirname, "..", ".terraform")
 /**
  * Creates the firstmate VM, in this order:
  *
- *  1. pve-prepare.yml on pve-next: refuses to go on when the VM exists and the
+ *  1. Terraform plan: printed; refused if it deletes anything, or changes a
+ *     cloud-init value of the VM, because the provider would then drop the
+ *     whole update. It comes first, so that a refused run has written nothing
+ *     to the host either. It defines this one VM, and `assertOwnState` refuses
+ *     a state that tracks anything else.
+ *  2. pve-prepare.yml on pve-next: refuses to go on when the VM exists and the
  *     shared state does not hold it, and unless the running guests
  *     plus this VM fit in the host's memory, the thin pool has room, the guest
  *     id is free (or already this VM) and the Ubuntu template exists; then
  *     writes the cloud-init snippet and the root-only file that holds the
  *     keyring password. The template is only read, and no other guest is
  *     touched.
- *  2. Terraform: plan (printed; refused if it deletes anything), then apply
- *     of that saved plan. It defines this one VM, and
- *     `assertOwnState` refuses a state that tracks anything else.
- *  3. provision.yml: waits for the guest agent and for SSH.
+ *  3. Terraform apply of that saved plan.
+ *  4. provision.yml: waits for the guest agent and for SSH.
  *
  * The admin password is not read here, so it cannot reach Terraform, its state
  * or the snippet. `nx run firstmate-vm:deploy` sets it. The keyring password
@@ -58,6 +65,22 @@ const run = async (
   const keyringPassword = keyringPasswordBase64(
     await requireConfig(configurationApi, "firstmate-vm/keyring-password"),
   )
+
+  const vars = terraformVars(settings)
+  const result = await terraform.plan(vars, provisionDir, terraformDataDir)
+  logPlan(result)
+  const destructive = destructiveAddresses(result)
+  if (destructive.length > 0) {
+    throw new Error(
+      `The plan would delete or replace ${destructive.join(", ")}. Nothing was applied. Remove prevent_destroy by hand only if you mean to rebuild.`,
+    )
+  }
+  const dropped = droppedPlanReason(result)
+  if (dropped) {
+    throw new Error(
+      `Nothing was sent to Proxmox, not even the other changes of this run. ${dropped}`,
+    )
+  }
 
   await runPlaybook(
     path.join(provisionDir, "pve-prepare.yml"),
@@ -87,16 +110,7 @@ const run = async (
     },
   )
 
-  const vars = terraformVars(settings)
-  const result = await terraform.plan(vars, provisionDir, terraformDataDir)
-  logPlan(result)
-  const destructive = destructiveAddresses(result)
-  if (destructive.length > 0) {
-    throw new Error(
-      `The plan would delete or replace ${destructive.join(", ")}. Nothing was applied. Remove prevent_destroy by hand only if you mean to rebuild.`,
-    )
-  }
-  await terraform.applyPlan(vars, provisionDir, terraformDataDir)
+  await terraform.applyPlan(result, vars, provisionDir, terraformDataDir)
 
   await runPlaybook(
     path.join(provisionDir, "provision.yml"),

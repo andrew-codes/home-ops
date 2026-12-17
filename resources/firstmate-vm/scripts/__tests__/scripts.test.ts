@@ -118,14 +118,45 @@ afterAll(() => {
 
 // What `terraform state pull` printed for a key with no state, on Terraform 1.15.3.
 const emptyKeyState = JSON.stringify({
-    version: 4,
-    terraform_version: "1.15.3",
-    serial: 0,
-    lineage: "",
-    outputs: {},
-    resources: [],
-    check_results: null,
-  })
+  version: 4,
+  terraform_version: "1.15.3",
+  serial: 0,
+  lineage: "",
+  outputs: {},
+  resources: [],
+  check_results: null,
+})
+
+// `terraform show -json` of provider 3.0.2-rc10 for a running VM on a throwaway Proxmox VE 9 host,
+// after its nameserver and memory values changed. Only the VM's plain settings are kept, without
+// the nested blocks (disks, network, CPU) and without the comment of the SSH key.
+const nameserverAndMemoryPlan = JSON.parse(
+  fsSync.readFileSync(
+    path.join(__dirname, "fixtures", "nameserver-and-memory-plan.json"),
+    "utf8",
+  ),
+)
+
+/** That VM's plan with other changes: `planned` on what Terraform wants, `byHand` on what the VM has. */
+const updatePlan = (
+  planned: Record<string, unknown>,
+  byHand: Record<string, unknown> = {},
+) => {
+  const [{ address, change }] = nameserverAndMemoryPlan.resource_changes
+  const { nameserver, memory } = change.before
+  return {
+    resource_changes: [
+      {
+        address,
+        change: {
+          actions: ["update"],
+          before: { ...change.before, ...byHand },
+          after: { ...change.after, nameserver, memory, ...planned },
+        },
+      },
+    ],
+  }
+}
 
 const calls: string[] = []
 
@@ -143,7 +174,9 @@ beforeEach(() => {
       calls.push("apply")
     })
   // What `terraform state pull` prints when the key holds no state.
-  ;(terraform.statePull as jest.Mock).mockReset().mockResolvedValue(emptyKeyState)
+  ;(terraform.statePull as jest.Mock)
+    .mockReset()
+    .mockResolvedValue(emptyKeyState)
   ;(terraform.plan as jest.Mock).mockReset().mockImplementation(async () => {
     calls.push("plan")
     return { resource_changes: [] }
@@ -151,14 +184,15 @@ beforeEach(() => {
 })
 
 describe("provision", () => {
-  it("prepares the host, plans, applies, then waits for the guest", async () => {
+  // A refused plan must leave the host as it was, so nothing runs before the plan.
+  it("plans, prepares the host, applies, then waits for the guest", async () => {
     await provision(configurationApi().api)
 
-    expect(calls).toEqual(["playbook", "plan", "apply", "playbook"])
+    expect(calls).toEqual(["plan", "playbook", "apply", "playbook"])
   })
 
   it.each([["delete"], ["replace"]])(
-    "refuses a plan that would %s the VM, applies nothing and does not wait for the guest",
+    "refuses a plan that would %s the VM, applies nothing and leaves the host alone",
     async (kind) => {
       const actions = kind === "delete" ? ["delete"] : ["delete", "create"]
       ;(terraform.plan as jest.Mock).mockResolvedValue({
@@ -175,9 +209,143 @@ describe("provision", () => {
       )
 
       expect(terraform.applyPlan).not.toHaveBeenCalled()
-      expect(runPlaybook).toHaveBeenCalledTimes(1)
+      expect(runPlaybook).not.toHaveBeenCalled()
     },
   )
+
+  // When a cloud-init value differs on the VM, the provider drops the whole update and the apply
+  // still succeeds. provision must stop instead, name the value and send nothing.
+  describe("cloud-init values", () => {
+    const listed = (message: string) => message.match(/^ {2}- .*$/gm) ?? []
+    const nothingWasSent = () => {
+      expect(runPlaybook).not.toHaveBeenCalled()
+      expect(terraform.applyPlan).not.toHaveBeenCalled()
+    }
+
+    it("stops on the plan a changed nameserver and memory gave on a real host, and names the nameserver", async () => {
+      ;(terraform.plan as jest.Mock).mockResolvedValue(nameserverAndMemoryPlan)
+
+      const error = await provision(configurationApi().api).catch((e) => e)
+
+      expect(error.message).toMatch(/^Nothing was sent to Proxmox/)
+      expect(listed(error.message)).toEqual([
+        "  - nameserver (proxmox/nameserver): the VM has 1.1.1.1, provision would set 9.9.9.9",
+      ])
+      nothingWasSent()
+    })
+
+    // Every combination of the four values provision sets, each beside a change that the
+    // provider does send (memory, the key list), so neither hides the other.
+    it("stops and names exactly the values that differ, and applies when none does, in all 64 combinations", async () => {
+      const different: Array<
+        [string, Record<string, string | number>, string]
+      > = [
+        [
+          "address",
+          { ip: "10.99.0.51/8" },
+          "  - address (firstmate-vm/ip): the VM has 10.99.0.50/8, provision would set 10.99.0.51/8",
+        ],
+        [
+          "gateway",
+          { gw: "10.99.0.2" },
+          "  - gateway (unifi/ip): the VM has 10.99.0.1, provision would set 10.99.0.2",
+        ],
+        [
+          "nameserver",
+          { nameserver: "9.9.9.9" },
+          "  - nameserver (proxmox/nameserver): the VM has 1.1.1.1, provision would set 9.9.9.9",
+        ],
+        [
+          "username",
+          { ciuser: "other" },
+          "  - admin username (firstmate-vm/username): the VM has dev, provision would set other",
+        ],
+        ["memory", { memory: 2048 }, ""],
+        ["key list", { sshkeys: `${KEY}\n${SECOND_KEY}` }, ""],
+      ]
+      for (let bits = 0; bits < 64; bits++) {
+        const chosen = different.filter((_, i) => bits & (1 << i))
+        const { ip, gw, ...settings } = Object.assign(
+          { ip: "10.99.0.50/8", gw: "10.99.0.1" },
+          ...chosen.map(([, change]) => change),
+        )
+        ;(runPlaybook as jest.Mock).mockClear()
+        ;(terraform.applyPlan as jest.Mock).mockClear()
+        const planned = updatePlan({
+          ipconfig0: `ip=${ip},gw=${gw}`,
+          ...settings,
+        })
+        ;(terraform.plan as jest.Mock).mockResolvedValue(planned)
+
+        const error = await provision(configurationApi().api).then(
+          () => undefined,
+          (e) => e,
+        )
+
+        const expected = chosen.map(([, , line]) => line).filter(Boolean)
+        const combination = chosen.map(([name]) => name).join(", ") || "nothing"
+        expect({
+          combination,
+          ended: error ? "with an error" : "without an error",
+          named: listed(error?.message ?? "").sort(),
+          applied: (terraform.applyPlan as jest.Mock).mock.calls.map(
+            ([applied]) => applied,
+          ),
+          plays: (runPlaybook as jest.Mock).mock.calls.length,
+        }).toEqual({
+          combination,
+          ended: expected.length === 0 ? "without an error" : "with an error",
+          named: expected.sort(),
+          applied: expected.length === 0 ? [planned] : [],
+          plays: expected.length === 0 ? 2 : 0,
+        })
+      }
+    })
+
+    it.each([
+      [
+        "a search domain",
+        { searchdomain: "lab.example" },
+        "  - search domain (never set by this project): the VM has lab.example, provision would set none",
+      ],
+      [
+        "an IPv6 address",
+        { ipconfig0: "ip=10.99.0.50/8,gw=10.99.0.1,ip6=auto" },
+        "  - ipconfig0 ip6: the VM has auto, provision would set none",
+      ],
+      [
+        "a second address",
+        { ipconfig1: "ip=192.0.2.9/24" },
+        "  - ipconfig1 ip: the VM has 192.0.2.9/24, provision would set none",
+      ],
+    ])(
+      "stops and names %s that somebody set on the VM by hand",
+      async (_name, byHand, line) => {
+        ;(terraform.plan as jest.Mock).mockResolvedValue(updatePlan({}, byHand))
+
+        const error = await provision(configurationApi().api).catch((e) => e)
+
+        expect(listed(error.message)).toEqual([line])
+        nothingWasSent()
+      },
+    )
+
+    it("creates a VM that does not exist yet", async () => {
+      const [{ address, change }] = updatePlan({}).resource_changes
+      ;(terraform.plan as jest.Mock).mockResolvedValue({
+        resource_changes: [
+          {
+            address,
+            change: { actions: ["create"], before: null, after: change.after },
+          },
+        ],
+      })
+
+      await provision(configurationApi().api)
+
+      expect(terraform.applyPlan).toHaveBeenCalledTimes(1)
+    })
+  })
 
   it("runs the prepare playbook on pve-next with the VM's size and the admin account", async () => {
     await provision(configurationApi().api)
@@ -218,14 +386,14 @@ describe("provision", () => {
       ssh_public_keys: unsafe(KEY, SECOND_KEY),
       keyring_password_base64: KEYRING_BASE64,
     })
-    const [vars] = (terraform.applyPlan as jest.Mock).mock.calls[0]
+    const [, vars] = (terraform.applyPlan as jest.Mock).mock.calls[0]
     expect(vars.sshKey).toBe(`${KEY}\n${SECOND_KEY}`)
   })
 
   it("defines one VM with 32 cores, a 48 GiB ceiling and a 24 GiB balloon floor", async () => {
     await provision(configurationApi().api)
 
-    const [vars, cwd] = (terraform.applyPlan as jest.Mock).mock.calls[0]
+    const [, vars, cwd] = (terraform.applyPlan as jest.Mock).mock.calls[0]
     expect(vars).toEqual({
       pmApiUrl: "https://pve-next.local:8006/api2/json",
       pmUsername: "root@pam",
@@ -291,7 +459,10 @@ describe("provision", () => {
 
   it.each([
     ["no keyring password", { "firstmate-vm/keyring-password": null }],
-    ["a keyring password of two lines", { "firstmate-vm/keyring-password": "one\ntwo" }],
+    [
+      "a keyring password of two lines",
+      { "firstmate-vm/keyring-password": "one\ntwo" },
+    ],
     ["an empty username", { "firstmate-vm/username": " " }],
     ["a reserved username", { "firstmate-vm/username": "root" }],
     ["a username with a space", { "firstmate-vm/username": "dev user" }],
@@ -422,6 +593,22 @@ describe("plan", () => {
       expect.stringContaining("proxmox_vm_qemu.firstmate create"),
     )
     expect(terraform.applyPlan).not.toHaveBeenCalled()
+  })
+
+  // plan must not promise an apply that provision refuses.
+  it("names a cloud-init value that differs on the VM, and does not say that provision applies the plan", async () => {
+    ;(terraform.plan as jest.Mock).mockResolvedValue(nameserverAndMemoryPlan)
+
+    await plan(configurationApi().api)
+
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "nameserver (proxmox/nameserver): the VM has 1.1.1.1, provision would set 9.9.9.9",
+      ),
+    )
+    expect(logger.info).not.toHaveBeenCalledWith(
+      expect.stringContaining("applies this plan"),
+    )
   })
 
   it("only plans: no host preparation, no apply, no admin password", async () => {

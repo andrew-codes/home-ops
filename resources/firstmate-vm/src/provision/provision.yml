@@ -14,9 +14,10 @@
   remote_user: andrew
 
   tasks:
-    # Terraform only warns when it could not apply a change to a running VM, and it gives up
-    # on the whole change when cloud-init's settings differ too. qm config shows pending
-    # values, so this holds before and after the reboot that brings them into effect.
+    # Terraform's apply succeeds even when the provider dropped the change, and its warning is
+    # not printed. provision.ts refuses a changed cloud-init value before it applies; this finds
+    # a change dropped for another reason, when the args line is missing because of it. qm config
+    # shows pending values, so this holds before and after the reboot that brings them into effect.
     - name: Read the VM's settings
       ansible.builtin.command: qm config {{ vm_id }}
       register: vm_settings
@@ -27,8 +28,8 @@
         that: "('args: -smbios type=11,path=' ~ keyring_credential_file) in vm_settings.stdout_lines"
         fail_msg: >-
           The VM's settings do not name {{ keyring_credential_file }}, so it will not be handed its keyring
-          password. Read Terraform's warnings above: a change it could not apply to the running VM was
-          dropped.
+          password. Terraform's apply ended without an error, but this change did not reach Proxmox. Compare
+          `qm config {{ vm_id }}` on the host with src/provision/provision.tf.
         quiet: true
 
     - name: Wait for the guest agent to answer

@@ -19,4 +19,73 @@ const destructiveAddresses = (plan: TerraformPlan): string[] =>
     .filter(({ change }) => change.actions.includes("delete"))
     .map(({ address }) => address)
 
-export { destructiveAddresses, logPlan }
+type Settings = Record<string, unknown> | null | undefined
+
+/** What the error calls a cloud-init value, with the 1Password field it comes from. */
+const valueNames: Record<string, string> = {
+  ciuser: "admin username (firstmate-vm/username)",
+  nameserver: "nameserver (proxmox/nameserver)",
+  searchdomain: "search domain (never set by this project)",
+  "ipconfig0 ip": "address (firstmate-vm/ip)",
+  "ipconfig0 gw": "gateway (unifi/ip)",
+}
+
+/**
+ * The cloud-init values of a VM by name. `ipconfig0` reads `ip=<address>,gw=<gateway>`
+ * and comes from two 1Password fields, so each part is a value of its own.
+ *
+ * These are the settings the provider (Telmate 3.0.2-rc10, `cloudinit.NeedsReboot`)
+ * refuses to change without a restart. `sshkeys` is not one of them: it sends that one.
+ * Three others it refuses cannot come up here: a new `cicustom` plans a replacement, and
+ * provision.tf sets neither `cipassword` nor `ciupgrade`.
+ */
+const cloudInitValues = (settings: Settings): Map<string, string> => {
+  const values = new Map<string, string>()
+  for (const [setting, value] of Object.entries(settings ?? {})) {
+    if (typeof value !== "string" || value === "") continue
+    if (/^(ciuser|nameserver|searchdomain)$/.test(setting)) {
+      values.set(setting, value)
+    } else if (/^ipconfig\d+$/.test(setting)) {
+      for (const part of value.split(",")) {
+        const [name, ...rest] = part.split("=")
+        values.set(`${setting} ${name}`, rest.join("="))
+      }
+    }
+  }
+  return values
+}
+
+/** One line per cloud-init value the plan would change on the VM that exists. */
+const cloudInitChanges = (plan: TerraformPlan): string[] =>
+  (plan.resource_changes ?? [])
+    .filter(({ change }) => change.actions.includes("update"))
+    .flatMap(({ change }) => {
+      const current = cloudInitValues(change.before)
+      const planned = cloudInitValues(change.after)
+      return [...new Set([...current.keys(), ...planned.keys()])]
+        .filter((name) => current.get(name) !== planned.get(name))
+        .map(
+          (name) =>
+            `${valueNames[name] ?? name}: the VM has ${current.get(name) ?? "none"}, provision would set ${planned.get(name) ?? "none"}`,
+        )
+    })
+
+/**
+ * The cloud-init values that differ, because of which applying the plan would send nothing
+ * to Proxmox, and what to do about it, or `undefined` when none differs. provision.tf turns
+ * `automatic_reboot` off, so the provider drops an update that changes one of them, with
+ * every other change in it. The apply still succeeds, with a warning that packages/terraform
+ * does not print, so the plan is the only place to see it. The provider can drop an update
+ * for other reasons too, which this does not look for.
+ */
+const droppedPlanReason = (plan: TerraformPlan): string | undefined => {
+  const changes = cloudInitChanges(plan)
+  if (changes.length === 0) return undefined
+  return [
+    "These cloud-init values differ on the VM, and Terraform cannot change them without restarting it:",
+    ...changes.map((change) => `  - ${change}`),
+    `If the VM is right, correct the 1Password field. If 1Password is right, change the VM by hand, see "Resizing, rebuilding, removing" in resources/firstmate-vm/README.md. Then run provision again.`,
+  ].join("\n")
+}
+
+export { destructiveAddresses, droppedPlanReason, logPlan }
