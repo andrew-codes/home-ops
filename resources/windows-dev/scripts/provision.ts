@@ -136,7 +136,7 @@ const run = async (
   await applyVm()
   await prepare()
   logger.info(
-    "The autounattend ISO is gone from pve-next. The running VM was not restarted, so a change that needs a restart is still pending. Right after the install that is the detach of the install media, which Windows can read until then, and the guest agent. Save open work and press Reboot on the VM in Proxmox, then run `nx run windows-dev:deploy` if this was the install.",
+    "The autounattend ISO is gone from pve-next. The running VM was not restarted, so any change that needs a restart is still pending. Save open work and press Reboot on the VM in Proxmox to apply it. After an install, do this before `nx run windows-dev:deploy`: until then Windows can still read the install media, and the guest agent is off.",
   )
 }
 
