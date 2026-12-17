@@ -628,13 +628,10 @@ describe("verify-iscsi.yml", () => {
 })
 
 describe("the iscsi-lock-cleaner DaemonSet", () => {
-  // Intent: a lock 60 seconds old or younger is never removed, and an older one is.
+  // Intent (HOO-239): a lock 60 seconds old or younger is never removed, and an
+  // older one is. The age comes from ctime, which linking sets and mtime does not.
   const manifest = readYaml<{
-    spec: {
-      template: {
-        spec: { containers: { command: string[] }[] }
-      }
-    }
+    spec: { template: { spec: { containers: { command: string[] }[] } } }
   }>(
     path.join(
       repo,
@@ -646,43 +643,78 @@ describe("the iscsi-lock-cleaner DaemonSet", () => {
   )
   const script = manifest.spec.template.spec.containers[0].command[2]
 
-  // ctime cannot be set back, so the test waits instead and shortens the age.
-  const runFor = (lock: string, ageSeconds: string, ms: number): string => {
-    const run = spawnSync("sh", ["-c", script], {
-      env: {
-        PATH: process.env.PATH,
-        LOCK_FILE: lock,
-        MAX_AGE_SECONDS: ageSeconds,
-        SCAN_INTERVAL_SECONDS: "1",
-      },
-      timeout: ms,
-      encoding: "utf8",
-    })
-    return run.stdout
+  // Takes the lock as open-iscsi does: a file made long ago, hard-linked to
+  // lock.write. The link sets the ctime of lock.write to now and leaves its mtime
+  // an hour back, so a script reading mtime sees an old lock.
+  const takeLock = (dir: string): { lock: string; ctime: number } => {
+    const base = path.join(dir, "lock")
+    const lock = path.join(dir, "lock.write")
+    fs.writeFileSync(base, "")
+    const anHourAgo = new Date(Date.now() - 3600 * 1000)
+    fs.utimesSync(base, anHourAgo, anHourAgo)
+    fs.linkSync(base, lock)
+    return { lock, ctime: Math.floor(fs.statSync(lock).ctimeMs / 1000) }
   }
 
-  it("leaves a lock younger than the age alone", () => {
-    const lock = path.join(scratch(), "lock.write")
-    fs.writeFileSync(lock, "")
-    const out = runFor(lock, "60", 3500)
-    expect(fs.existsSync(lock)).toBe(true)
-    expect(out).toBe("")
-  })
-
-  it("removes a lock older than the age and says so", () => {
-    const lock = path.join(scratch(), "lock.write")
-    fs.writeFileSync(lock, "")
-    const out = runFor(lock, "1", 4500)
-    expect(fs.existsSync(lock)).toBe(false)
-    expect(out).toMatch(
-      new RegExp(
-        `^removed ${lock}, taken \\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ and never released\\n`,
-      ),
+  // Stand-ins on PATH, as the other tests here do for systemctl and iscsiadm:
+  // date answers the clock as ctime plus the age under test, and sleep records
+  // that the loop reached it and then ends the script.
+  const run = (lock: string, now: number | null) => {
+    const bin = scratch()
+    const slept = path.join(bin, "slept")
+    fs.writeFileSync(
+      path.join(bin, "date"),
+      `#!/bin/sh\nif [ "$1" = "+%s" ]; then echo ${now}; exit 0; fi\nPATH=${process.env.PATH} exec date "$@"\n`,
+      { mode: 0o755 },
     )
-  })
+    fs.writeFileSync(
+      path.join(bin, "sleep"),
+      `#!/bin/sh\necho "$@" > ${slept}\nkill $PPID\n`,
+      { mode: 0o755 },
+    )
+    const result = spawnSync("sh", ["-c", script], {
+      env: { PATH: `${bin}:${process.env.PATH}`, LOCK_FILE: lock },
+      encoding: "utf8",
+      timeout: 10000,
+    })
+    return {
+      stdout: result.stdout,
+      stderr: result.stderr,
+      sleptFor: fs.existsSync(slept)
+        ? fs.readFileSync(slept, "utf8").trim()
+        : null,
+    }
+  }
+
+  it.each(Array.from({ length: 61 }, (_, age) => age))(
+    "keeps a lock %i seconds old",
+    (age) => {
+      const { lock, ctime } = takeLock(scratch())
+      const out = run(lock, ctime + age)
+      expect(out.stderr).toBe("")
+      expect(out.sleptFor).toBe("10")
+      expect(out.stdout).toBe("")
+      expect(fs.existsSync(lock)).toBe(true)
+    },
+  )
+
+  it.each(Array.from({ length: 60 }, (_, i) => i + 61))(
+    "removes a lock %i seconds old and says when it was taken",
+    (age) => {
+      const { lock, ctime } = takeLock(scratch())
+      const out = run(lock, ctime + age)
+      const taken = new Date(ctime * 1000).toISOString().replace(".000Z", "Z")
+      expect(out.stderr).toBe("")
+      expect(out.sleptFor).toBe("10")
+      expect(out.stdout).toBe(
+        `removed ${lock}, taken ${taken} and never released\n`,
+      )
+      expect(fs.existsSync(lock)).toBe(false)
+    },
+  )
 
   it("does nothing when there is no lock", () => {
-    const lock = path.join(scratch(), "lock.write")
-    expect(runFor(lock, "1", 2500)).toBe("")
+    const out = run(path.join(scratch(), "lock.write"), 1_800_000_000)
+    expect(out).toEqual({ stdout: "", stderr: "", sleptFor: "10" })
   })
 })

@@ -46,22 +46,7 @@ The playbook in [`apps/truenas`](../../../apps/truenas/README.md#kubernetes-volu
 5. **Reachability.** The driver pods need `wss://10.5.90.74:443`, and the node needs TCP 3260. The node and TrueNAS are on different subnets, so both cross the router. Check both from the node before the Kustomizations are on.
 6. **Replication of `fast/k8s` (playbook).** The play creates `tank/replicas/fast-k8s` and a recursive replication task from `fast/k8s` to it, using the snapshots the driver creates (naming schema `auto-%Y-%m-%d_%H-%M`), daily at 03:00, with the destination keeping what the source keeps (`retention_policy` `SOURCE`, change it in `vars/replication.yml`). A task that already exists with the same source, target and schema is adopted, not duplicated. See [Backup caveat](#backup-caveat) for what this does and does not cover.
 
-### A stale iSCSI lock
-
-A pod can stay in `ContainerCreating` after the node restarts, with no volume, and stay so until a person acts. open-iscsi takes its lock by linking `/run/lock/iscsi/lock` to `lock.write` and frees it by deleting `lock.write`. The lock records no owner. The driver ends `iscsiadm` with SIGKILL when it runs past its limit, for example while the node's disk stalls during the first seconds of attaching 15 volumes. The killed `iscsiadm` never frees the lock, and every call that lists, creates, updates or deletes a node record, or logs in, then blocks until the next reboot. Listing sessions, logging out and rescanning still work. In a lab with the real driver, a stall of 15 seconds during the attach left 0 of 15 volumes attached.
-
-The `iscsi-lock-cleaner` DaemonSet removes `lock.write` once it is more than 60 seconds old, checking every 10 seconds. A normal hold lasts milliseconds and the driver's longest limit is 30 seconds. Its age comes from the file's ctime, because linking does not change mtime. With the cleaner running, the same stall ended with all 15 volumes attached after 72 to 84 seconds and nobody touching the node. A holder that is alive but frozen for over a minute could see a second call write records at once, which is why the limit is 60 seconds and not lower.
-
-Signs of the problem:
-
-- A pod event `failed to create the iSCSI node record` or `failed to connect to iSCSI target`, and `failed to list iSCSI sessions` or `lock discovery DB` in the `csi-node` logs.
-- The cleaner's log line after it acted: `removed /run/lock/iscsi/lock.write, taken <UTC time> and never released`. Read it with `kubectl logs -n truenas-csi -l app.kubernetes.io/name=iscsi-lock-cleaner`.
-
-Manual fix, when the cleaner is not running: delete `/run/lock/iscsi/lock.write` on the node. Kubelet retries the volumes by itself.
-
-The test in [`iscsi.test.ts`](../../../resources/k8s/src/deployment/playbooks/__tests__/iscsi.test.ts) runs the manifest's own script and checks that a younger lock stays and an older one goes.
-
-## NFS volumes (`truenas-nfs`)
+### NFS volumes (`truenas-nfs`)
 
 For the `truenas-nfs` class (protocol `nfs`, `datasetPath: nfs`, one dataset and share per PVC under `fast/nfs`) the playbook does all of this: the NFS service with NFSv4 on and start at boot, the datasets `fast/nfs` and `tank/replicas/fast-nfs`, and the recursive replication of `fast/nfs` to `tank/replicas/fast-nfs` (same schema, schedule and retention as `fast/k8s`). The driver creates a per-volume snapshot task from the class `snapshot.*` parameters (`schedule`, `retention`, `retentionUnit`, `naming`, `recursive`) when `snapshot.schedule` is set, and removes it with the volume (confirmed in the driver source for iSCSI and NFS). The `truenas-nfs` class sets them like `truenas-iscsi` does. A volume whose class lacks `snapshot.schedule` is neither snapshotted nor replicated. The driver creates each volume's share, limited to the node by the class. The Home Assistant config is a fixed dataset, `fast/nfs/home-assistant-config`, with an NFS share for the node and an SMB share for the captain's TrueNAS user, also from the playbook; see the [apps/truenas README](../../../apps/truenas/README.md#kubernetes-volumes).
 
@@ -161,6 +146,21 @@ This list comes from the manifests in `deployments/`, which are the source for c
 | `victoria-metrics-data`, `victoria-logs-data`, `grafana`                                                                                               | ReadWriteOnce (Grafana is set in its chart values).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 Not in this table: the Home Assistant PostgreSQL volume uses `truenas-iscsi` (`deployments/base/home-assistant-db/statefulset.yaml`). The old local PV stays in `pv.yaml` as the rollback copy. The `piper-data-pvc` and `whisper-data-pvc` claims in `deployments/production/alexa` still name the `nfs` class, but `alexa` is not deployed. The Home Assistant backups mount is a static NFS mount of a share on `tank` and is not a Kubernetes volume. It stays as it is.
+
+## A stale iSCSI lock
+
+A pod can stay in `ContainerCreating` after the node restarts, with no volume, and stay so until a person acts. open-iscsi takes its lock by linking `/run/lock/iscsi/lock` to `lock.write` and frees it by deleting `lock.write`. The lock records no owner. The driver ends `iscsiadm` with SIGKILL when it runs past its limit, for example while the node's disk stalls during the first seconds of attaching 15 volumes. The killed `iscsiadm` never frees the lock, and every call that lists, creates, updates or deletes a node record, or logs in, then blocks until the next reboot. Listing sessions, logging out and rescanning still work. In a lab with the real driver, a stall of 15 seconds during the attach left 0 of 15 volumes attached.
+
+The `iscsi-lock-cleaner` DaemonSet removes `lock.write` once it is more than 60 seconds old, checking every 10 seconds. A normal hold lasts milliseconds and the driver's longest limit is 30 seconds. Its age comes from the file's ctime, because linking does not change mtime. With the cleaner running, the same stall ended with all 15 volumes attached after 72 to 84 seconds and nobody touching the node. A holder that is alive but frozen for over a minute could see a second call write records at once, which is why the limit is 60 seconds and not lower.
+
+Signs of the problem:
+
+- A pod event `failed to create the iSCSI node record` or `failed to connect to iSCSI target`, and `failed to list iSCSI sessions` or `lock discovery DB` in the `csi-node` logs.
+- The cleaner's log line after it acted: `removed /run/lock/iscsi/lock.write, taken <UTC time> and never released`. Read it with `kubectl logs -n truenas-csi -l app.kubernetes.io/name=iscsi-lock-cleaner`.
+
+Manual fix, when the cleaner is not running: delete `/run/lock/iscsi/lock.write` on the node. Kubelet retries the volumes by itself.
+
+The test in [`iscsi.test.ts`](../../../resources/k8s/src/deployment/playbooks/__tests__/iscsi.test.ts) runs the manifest's own script and checks, for every age from 0 to 120 seconds, that a lock of 60 seconds or less stays and an older one goes.
 
 ## NFS volumes (`truenas-nfs`)
 
