@@ -94,8 +94,8 @@
       fail:
         msg: >-
           Guest {{ vm_id }} already exists, and the Terraform state in the shared state bucket (key
-          windows-dev/terraform.tfstate) does not hold it. Nothing was changed. Check the terraform-state
-          item in 1Password and that the state was copied there (see packages/terraform/README.md).
+          windows-dev/terraform.tfstate) does not hold it. Nothing was changed. Check that the bucket named by the
+          terraform-state item in 1Password holds the key above, and see the recovery steps in packages/terraform/README.md.
       when: vm_config.rc == 0 and not (vm_in_state | bool)
 
     # 1. The card and its mappings.
