@@ -7,7 +7,9 @@ import { parse } from "yaml"
 // A deploy on a node with volumes attached and an address from DHCP hung in
 // shutdown until it was power cycled. The rule that prevents it, checked here for
 // every state of up to two disks: the deploy logs out only when no iSCSI disk is
-// in use, and it deletes kubelet's data and reboots only when no session is left.
+// in use, and "Remove kubelet data" and the reboot run only when no session is
+// left. `kubeadm reset` empties kubelet's directory before that, after it has
+// unmounted the volumes there.
 
 const deployment = path.join(__dirname, "..", "..")
 const REBOOT = "Reboot all the kubernetes nodes"
