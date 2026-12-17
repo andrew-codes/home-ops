@@ -101,9 +101,9 @@ function Get-InstallerErrors {
 function Get-InstallerRuns {
   # The installer's command lines that bring the missing tools, in order.
   $tools = Get-BuildTools
-  # The installer refuses to install over Build Tools older than itself, so they are updated first.
-  # It continues an install that did not finish without that.
-  if ($tools.isComplete) { "update --installPath `"$($tools.installationPath)`"" }
+  # The installer refuses to install over Build Tools older than itself, finished or not, so they
+  # are updated first.
+  if ($tools) { "update --installPath `"$($tools.installationPath)`"" }
   ($CppToolsComponents | ForEach-Object { "--add $_" }) -join ' '
 }
 

@@ -220,11 +220,11 @@ Microsoft Store package (Raycast) and Dia's own installer. See devtools'
 - **Install.** The installer runs only when a tool is missing or has the wrong version, and only when its
   Authenticode signature is valid and Microsoft's. When every tool is there, `deploy` downloads and changes nothing.
   A first install took about 10 minutes on a test VM.
-- **Update.** If complete Build Tools are there but a tool is missing or too old, the installer updates them
-  first and then adds what is missing. Otherwise `deploy` never updates them.
+- **Update.** If Build Tools are there but a tool is missing or too old, or their install did not finish, the
+  installer updates them first and then adds what is still missing. Otherwise `deploy` never updates them.
 - **Restart.** The installer never restarts Windows. If it asks for a restart, the play's single reboot covers it.
 - **Check.** After that reboot, `deploy` reads the tools again and fails with the name of each one that is missing,
-  or when Visual Studio still waits for a restart.
+  or when Visual Studio still waits for a restart. In both cases, run `deploy` again.
 - **Compiler version.** Read it from `cl.exe`, as Unreal does. The folder it is in keeps the name
   `14.44.35207`, a version Unreal refuses, when the compiler inside is a later one.
 

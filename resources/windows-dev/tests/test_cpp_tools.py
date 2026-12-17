@@ -52,6 +52,7 @@ $Instances = @{
   restart = '17.14.38010.16', $false, $true
   unfinished = '17.14.38010.16', $false, $false
   first = '17.14.36109.1', $true, $false
+  firstUnfinished = '17.14.36109.1', $false, $false
   old = '17.12.35707.178', $true, $false
 }
 function Set-Files($Folder, $Names, $There) {
@@ -97,8 +98,8 @@ function Get-AuthenticodeSignature { param($FilePath)
 function Start-Process { param($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru)
   [IO.File]::AppendAllText("$Root/installs", "$([IO.Path]::GetFileName($FilePath)) $ArgumentList`n")
   $outcome = if ($script:Outcome) { $script:Outcome } else { $env:STUB_OUTCOME | ConvertFrom-Json }
-  # Microsoft's installer, as seen on Windows 11: it brings a complete instance to its own version
-  # only with update, which adds no tool, and refuses to install over an older one.
+  # Microsoft's installer, as seen on Windows 11: only update brings an instance to its own version,
+  # finished or not, and adds no tool to it. It refuses to install over an older one.
   if ($outcome.exit -eq 0) {
     $guest = [IO.File]::ReadAllText("$Root/guest.json") | ConvertFrom-Json
     if ($ArgumentList -like "update --installPath ""$Tools"" *") {
@@ -107,7 +108,7 @@ function Start-Process { param($FilePath, $ArgumentList, [switch]$Wait, [switch]
       Set-Guest $guest
       return [pscustomobject]@{ ExitCode = 0 }
     }
-    if ($guest.instance -in 'first', 'old') { return [pscustomobject]@{ ExitCode = 1 } }
+    if ($guest.instance -in 'first', 'firstUnfinished', 'old') { return [pscustomobject]@{ ExitCode = 1 } }
   }
   Set-Guest $outcome.guest
   if ($outcome.errors) { [IO.File]::WriteAllText((Join-Path ([IO.Path]::GetTempPath()) 'dd_setup_20261216_errors.log'), $outcome.errors) }
@@ -258,9 +259,9 @@ class CppToolsStepTests(unittest.TestCase):
                 self.assertEqual(self.lines("installs"), [])
 
 
-# No Build Tools at all, or one of five kinds of instance with one of these compilers; none, part
+# No Build Tools at all, or one of six kinds of instance with one of these compilers; none, part
 # or all of the Windows SDK; with and without the .NET Framework SDK.
-INSTANCES = ("complete", "restart", "unfinished", "first", "old")
+INSTANCES = ("complete", "restart", "unfinished", "first", "firstUnfinished", "old")
 # Unreal Engine 5.9 refuses 14.44.0 to 14.44.35210 and 14.51; 14.44.35207 shipped in 17.14.0.
 COMPILERS = {None: False, "14.44.35207.1": False, "14.44.35210.0": False, "14.44.35211.0": True, "14.44.35230.0": True, "14.51.36014.0": False}
 GUESTS = [
@@ -279,7 +280,7 @@ def has_every_tool(guest):
 
 @unittest.skipUnless(PWSH, "pwsh is not installed")
 class CppToolsRuleTests(unittest.TestCase):
-    """Two rules, over the 186 guests in GUESTS: one Build Tools instance or none, one compiler folder,
+    """Two rules, over the 222 guests in GUESTS: one Build Tools instance or none, one compiler folder,
     and a .NET Framework SDK that is whole or absent.
 
     The user's ask: the installer starts exactly when a tool is missing or has the wrong version, and
@@ -313,7 +314,7 @@ class CppToolsRuleTests(unittest.TestCase):
         return zip(cases, results)
 
     def test_the_installer_runs_exactly_when_a_tool_is_missing_or_wrong_and_brings_it(self):
-        self.assertEqual(len(GUESTS), 186)
+        self.assertEqual(len(GUESTS), 222)
         for case, result in self.run_cases([{"before": guest, "exit": 0, "guest": READY} for guest in GUESTS]):
             with self.subTest(**case["before"]):
                 self.assertFalse(result["failed"], result["said"])
@@ -326,7 +327,7 @@ class CppToolsRuleTests(unittest.TestCase):
     def test_the_tools_are_only_called_installed_when_every_one_is_there(self):
         ends = [(code, guest) for code in DONE for guest in GUESTS] + [(code, guest) for code in FAILED for guest in (READY, EMPTY)]
         cases = [{"before": before, "exit": code, "guest": guest} for before in (EMPTY, OLDER) for code, guest in ends]
-        self.assertEqual(len(cases), 1180)
+        self.assertEqual(len(cases), 1396)
         for case, result in self.run_cases(cases):
             code, guest = case["exit"], case["guest"]
             with self.subTest(before=case["before"]["instance"], exit=code, **guest):
