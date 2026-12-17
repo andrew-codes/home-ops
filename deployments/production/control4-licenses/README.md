@@ -26,11 +26,13 @@ The pod reads it only when it starts: `kubectl rollout restart deploy/control4-l
 
 ### Replacing the owner password
 
-`scripts/bin/rotate-control4-owner-password.sh` writes a new random password into the item's `owner-password` field and seals it. The password never reaches a command line, the output or a file. Run it from a checkout of this repository on a branch created from the latest `main`:
+`scripts/bin/rotate-control4-owner-password.sh` writes a new random password into the item's `owner-password` field, seals it, and commits the sealed file with the pod's digest annotation. The password never reaches a command line, the output or a file. Run it from a checkout of this repository on a branch created from the latest `main`:
 
 1. Create the branch from `main` and push it.
-2. Run `ROTATE_BRANCH=<branch> scripts/bin/rotate-control4-owner-password.sh` with the branch checked out at its tip and a clean working tree. It pushes one commit that changes `control4-licenses-sealed.yaml` and sets the `checksum/owner-password` annotation in `deployment.yaml` to the digest of the new ciphertext.
+2. Run `git fetch origin && git checkout --detach origin/<branch> && ROTATE_BRANCH=<branch> scripts/bin/rotate-control4-owner-password.sh`. It refuses `main`, a tree with tracked changes and untracked files under `infrastructure/`. It pushes one commit that changes `control4-licenses-sealed.yaml` and the `checksum/owner-password` annotation in `deployment.yaml`.
 3. Open a pull request from the branch and merge it. Flux applies the sealed secret and the changed annotation. The changed pod template makes the Deployment recreate the pod, which reads the new password on start. No manual restart is needed.
-4. Check that the pod is Ready and started after the secret was updated, and that `/v1/keys` is unchanged. Existing dealer links are not affected by the password: they are stored as hashes of random tokens, not derived from it.
+4. Check that the pod is Ready and started after the sealed secret was updated, and that `/v1/keys` is unchanged. Dealer links are not affected: they are stored as hashes of random tokens, not derived from the owner password.
 
-The vault holds the new password as soon as step 2 writes it. If the command fails after that, the sealed file still holds the old password, so run the command again. The helper tests and the end-to-end test are `scripts/tests/rotate-control4-owner-password.test.sh`.
+If the command fails before its commit, the tree is restored and the vault holds the new password, so run the command again. If it fails at the push, do not run it again: push the commit it made with `git push origin HEAD:refs/heads/<branch>`.
+
+The end-to-end test is `scripts/tests/rotate-control4-owner-password.test.sh`. It needs kubeseal and skips without it.
