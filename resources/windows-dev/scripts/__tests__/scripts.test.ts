@@ -124,6 +124,7 @@ const calls: string[] = []
 
 beforeEach(() => {
   calls.length = 0
+  delete process.env.TAILSCALE_AUTH_KEY
   ;(runPlaybook as jest.Mock).mockReset().mockImplementation(async () => {
     calls.push("playbook")
   })
@@ -413,40 +414,77 @@ describe("deploy", () => {
     expect(playbook).toMatch(/src\/deployment\/infinitary\.yml$/)
   })
 
-  // Intent: the user's ask: windows-dev is deployed with Tailscale connected, the
-  // auth key never on a command line.
-  it.each(["deploy", "deploy-tailscale"])(
-    "%s hands the Tailscale auth key to the play only through the private variables file",
-    async (target) => {
-      await deploy(
-        configurationApi({
-          "tailscale/auth-key": `${TAILSCALE_KEY}\n`,
-        }),
+  // Intent: the user's ask: windows-dev is deployed with Tailscale connected, the auth key
+  // never on a command line. A killed deploy leaves no copy of the key either, so it is in
+  // no file: not in the private variables file, and gone from the environment afterwards.
+  it.each(
+    ["deploy", "deploy-tailscale"].flatMap((target) => [
+      { target, ending: "works", failure: undefined },
+      { target, ending: "fails", failure: new Error("the play failed") },
+    ]),
+  )(
+    "$target hands the Tailscale auth key over only in the environment, and clears it when the play $ending",
+    async ({ target, failure }) => {
+      let given: string | undefined
+      ;(runPlaybook as jest.Mock).mockImplementationOnce(async () => {
+        given = process.env.TAILSCALE_AUTH_KEY
+        if (failure) throw failure
+      })
+
+      const error = await deploy(
+        configurationApi({ "tailscale/auth-key": `${TAILSCALE_KEY}\n` }),
         undefined,
         targetOptions(target),
-      )
+      ).catch((e) => e)
 
-      const [, , vars, , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
-      expect(secretVars).toEqual({
-        windows_password: PASSWORD,
-        tailscale_auth_key: TAILSCALE_KEY,
-      })
-      expect(JSON.stringify(vars)).not.toContain(TAILSCALE_KEY)
+      expect(error).toBe(failure)
+      expect(given).toBe(TAILSCALE_KEY)
+      expect(
+        JSON.stringify((runPlaybook as jest.Mock).mock.calls),
+      ).not.toContain(TAILSCALE_KEY)
+      expect(process.env).not.toHaveProperty("TAILSCALE_AUTH_KEY")
     },
   )
 
   it.each([
-    ["missing", null],
-    ["empty", "  \n"],
+    { target: "deploy", field: "missing", value: null },
+    { target: "deploy", field: "empty", value: "  \n" },
+    { target: "deploy-infinitary", field: "set", value: TAILSCALE_KEY },
   ])(
-    "deploys without an auth key when the field is %s, for a joined guest",
-    async (_name, value) => {
-      await deploy(configurationApi({ "tailscale/auth-key": value }))
+    "$target gives the play no auth key when the field is $field, and never the caller's own",
+    async ({ target, value }) => {
+      process.env.TAILSCALE_AUTH_KEY = "tskey-auth-kFromTheShell-abcdef"
+      let given: string | undefined
+      ;(runPlaybook as jest.Mock).mockImplementationOnce(async () => {
+        given = process.env.TAILSCALE_AUTH_KEY
+      })
 
+      await deploy(
+        configurationApi({ "tailscale/auth-key": value }),
+        undefined,
+        targetOptions(target),
+      )
+
+      expect(given).toBe("")
       const [, , , , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
       expect(secretVars).toEqual({ windows_password: PASSWORD })
     },
   )
+
+  it("keeps the Tailscale auth key from the repair play on pve-next", async () => {
+    ;(canLogin as jest.Mock).mockResolvedValueOnce(false)
+    const given: Record<string, string | undefined> = {}
+    ;(runPlaybook as jest.Mock).mockImplementation(async (playbook: string) => {
+      given[path.basename(playbook)] = process.env.TAILSCALE_AUTH_KEY
+    })
+
+    await deploy(configurationApi({ "tailscale/auth-key": TAILSCALE_KEY }))
+
+    expect(given).toEqual({
+      "enable-ssh.yml": undefined,
+      "deploy.yml": TAILSCALE_KEY,
+    })
+  })
 
   // Intent: the user's choice to restore the crew's commit-signing key from 1Password,
   // so a rebuilt windows-dev signs again; the key is a secret like the password.

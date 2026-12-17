@@ -3,8 +3,10 @@
 # mode. Imported by deploy.yml and by tailscale.yml. Nothing else is switched on: no
 # Tailscale SSH, no advertised routes, no exit node.
 #
-# The auth key arrives in tailscale_auth_key from a private file (scripts/deploy.ts)
-# and is only needed while the node is not signed in to a tailnet.
+# The auth key arrives in the environment variable TAILSCALE_AUTH_KEY, which
+# scripts/deploy.ts sets, and is only needed while the node is not signed in to a tailnet.
+# Ansible sends it to the guest over the ssh connection: for a Windows guest it never
+# writes a task's values to a temporary file on this side first.
 - name: Install Tailscale and join the tailnet
   ansible.windows.win_powershell:
     script: |
@@ -21,7 +23,7 @@
         $Ansible.Result = @{ ok = $false; message = $_.Exception.Message }
       }
     parameters:
-      AuthKey: "{{ tailscale_auth_key | default('') }}"
+      AuthKey: "{{ lookup('ansible.builtin.env', 'TAILSCALE_AUTH_KEY') }}"
       Hostname: windows-dev
   # no_log hides a failure too, so the script hands its error to the next task.
   register: tailscale_connect

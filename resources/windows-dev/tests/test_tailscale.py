@@ -8,7 +8,8 @@ a stand-in tailscale.exe that answers `status --json` from a list and records ev
 
 The captain's ask these hold: windows-dev's deploy connects it to the tailnet as windows-dev,
 unattended, a rerun on a joined guest is safe, and the auth key is never on a command line or in
-the output. Skipped without `ansible-playbook` and `pwsh`.
+the output. Nothing cleans up after a killed deploy, so no file on the computer that runs it may
+hold the key at any moment either. Skipped without `ansible-playbook` and `pwsh`.
 """
 
 import json
@@ -21,6 +22,7 @@ import tempfile
 import textwrap
 import unittest
 
+from test_background_steps import sent_manifest
 from test_deploy import ANSIBLE, PWSH
 from test_infinitary import plays_of
 
@@ -118,6 +120,20 @@ function Start-Process { param($FilePath, $ArgumentList, [switch]$Wait, [switch]
 SIGNER = "CN=Tailscale Inc., O=Tailscale Inc., L=Toronto, S=Ontario, C=CA, SERIALNUMBER=1131559-5"
 
 
+# Stands for ssh: keeps what Ansible sends to Windows, its own arguments and the files that hold the
+# key meanwhile, as text or the way it is sent, then reports a lost connection, which ends the run.
+SSH = f"""#!{sys.executable}
+import json, os, pathlib, sys
+sent = sys.stdin.buffer.read()
+forms = [os.environ["TAILSCALE_AUTH_KEY"].encode(), *[part for part in sent.split(bytes(4))[1:] if part]]
+files = [str(p) for p in pathlib.Path(os.environ["MACHINE"]).rglob("*")
+         if p.is_file() and any(form in p.read_bytes() for form in forms)]
+with open(os.environ["RECORD"], "a") as out:
+    out.write(json.dumps({{"argv": sys.argv, "sent": sent.decode(), "files": files}}) + "\\n")
+sys.exit(255)
+"""
+
+
 def node(state, name="windows-dev", expiry=None, has_key=False):
     self_node = {"DNSName": f"{name}.example.ts.net."}
     if expiry:
@@ -146,7 +162,7 @@ class TailscaleStepTests(unittest.TestCase):
                 - ansible.builtin.import_tasks: {DEPLOYMENT / "tasks" / "tailscale.yml"}
             """))
         self.env = dict(
-            os.environ,
+            {k: v for k, v in os.environ.items() if k != "TAILSCALE_AUTH_KEY"},
             ANSIBLE_COLLECTIONS_PATH=f"{self.root / 'collections'}",
             ANSIBLE_PYTHON_INTERPRETER=sys.executable,
             ANSIBLE_LOCAL_TEMP=str(self.root / "ansible-tmp"),
@@ -166,9 +182,11 @@ class TailscaleStepTests(unittest.TestCase):
 
     def run_play(self, statuses, key=SECRET, **env):
         (self.root / "statuses.json").write_text(json.dumps(statuses))
-        extra = {"tailscale_auth_key": key} if key is not None else {}
+        # How scripts/deploy.ts hands over the key.
+        if key is not None:
+            env["TAILSCALE_AUTH_KEY"] = key
         result = subprocess.run(
-            [ANSIBLE, "-v", "--inventory", "localhost,", "--extra-vars", json.dumps(extra), str(self.root / "play.yml")],
+            [ANSIBLE, "-v", "--inventory", "localhost,", str(self.root / "play.yml")],
             capture_output=True, text=True, env=dict(self.env, **env), stdin=subprocess.DEVNULL, timeout=240)
         result.output = result.stdout + result.stderr
         return result
@@ -422,9 +440,34 @@ class TailscaleRuleTests(unittest.TestCase):
 @unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
 class TailscalePlaybookTests(unittest.TestCase):
     def test_every_task_that_handles_the_auth_key_hides_its_log(self):
-        holders = [t for t in plays_of(DEPLOYMENT / "tasks" / "tailscale.yml") if "tailscale_auth_key" in json.dumps(t)]
+        holders = [t for t in plays_of(DEPLOYMENT / "tasks" / "tailscale.yml") if "TAILSCALE_AUTH_KEY" in json.dumps(t)]
         self.assertEqual([t["name"] for t in holders], ["Install Tailscale and join the tailnet"])
         self.assertIs(holders[0]["no_log"], True)
+
+    def test_the_key_goes_to_the_guest_without_being_in_a_file_on_the_way(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Everything ansible writes on the computer that runs the deploy.
+            machine, record, ssh = root / "machine", root / "record.jsonl", root / "ssh"
+            machine.mkdir()
+            ssh.write_text(SSH)
+            ssh.chmod(0o755)
+            variables = {"ansible_connection": "ssh", "ansible_shell_type": "powershell", "ansible_ssh_executable": str(ssh)}
+            result = subprocess.run(
+                [ANSIBLE, "-vvv", "--inventory", "windows-dev.invalid,", "--extra-vars", json.dumps(variables),
+                 "--start-at-task", self.STEPS[0], str(DEPLOYMENT / "tailscale.yml")],
+                capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120,
+                env=dict(os.environ, TAILSCALE_AUTH_KEY=SECRET, MACHINE=str(machine), RECORD=str(record),
+                         TMPDIR=str(machine), ANSIBLE_HOME=str(machine / "home"), ANSIBLE_LOCAL_TEMP=str(machine / "local")))
+            output = result.stdout + result.stderr
+            self.assertTrue(record.exists(), output)
+            calls = [json.loads(line) for line in record.read_text().splitlines()]
+            left = [p.name for p in machine.rglob("*") if p.is_file() and SECRET.encode() in p.read_bytes()]
+        (step,) = [c for c in calls if c["sent"]]
+        self.assertIn(SECRET, json.dumps(sent_manifest(step["sent"])))
+        self.assertEqual([f for c in calls for f in c["files"]] + left, [])
+        self.assertNotIn(SECRET, json.dumps([c["argv"] for c in calls]))
+        self.assertNotIn(SECRET, output)
 
     def listed(self, playbook):
         out = subprocess.run(

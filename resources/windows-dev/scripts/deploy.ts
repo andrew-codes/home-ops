@@ -27,10 +27,10 @@ import { canLogin, waitForPort } from "./ssh-probe"
  * With `only: "infinitary"` or `only: "tailscale"` (the `deploy-infinitary` and
  * `deploy-tailscale` targets) only those steps run.
  *
- * The Tailscale auth key (shared with apps/tailscale), when 1Password has one, goes the
- * same private way as the password; a guest already on the tailnet needs none. So does the
- * crew's commit-signing key (`windows-dev/crew-signing-key`), which the Infinitary steps
- * restore on the guest.
+ * The crew's commit-signing key (`windows-dev/crew-signing-key`), which the Infinitary
+ * steps restore on the guest, goes the same private way as the password. The Tailscale
+ * auth key (shared with apps/tailscale) goes in the environment instead, so that a killed
+ * deploy leaves no file with it; a guest already on the tailnet needs none.
  */
 const sshWaitMs = 120_000
 
@@ -82,25 +82,32 @@ const run = async (
         )
         identity = await select(login)
       }
-      await runPlaybook(
-        path.join(__dirname, "..", "src", "deployment", playbook),
-        [ip],
-        {
-          ansible_user: username,
-          ansible_connection: "ssh",
-          ...identity.ansibleVars,
-          // Must match the DefaultShell the first-logon script sets.
-          ansible_shell_type: "powershell",
-          ansible_port: 22,
-          windows_timezone: "Eastern Standard Time",
-        },
-        undefined,
-        {
-          windows_password: password,
-          ...(tailscaleAuthKey ? { tailscale_auth_key: tailscaleAuthKey } : {}),
-          ...(crewSigningKey ? { crew_signing_key: crewSigningKey } : {}),
-        },
-      )
+      // Set for this call only, because shelljs writes the whole environment to a
+      // temporary file whenever it runs a command synchronously. Without a key in
+      // 1Password it is empty, so the play never uses one from the caller's shell.
+      process.env.TAILSCALE_AUTH_KEY = tailscaleAuthKey
+      try {
+        await runPlaybook(
+          path.join(__dirname, "..", "src", "deployment", playbook),
+          [ip],
+          {
+            ansible_user: username,
+            ansible_connection: "ssh",
+            ...identity.ansibleVars,
+            // Must match the DefaultShell the first-logon script sets.
+            ansible_shell_type: "powershell",
+            ansible_port: 22,
+            windows_timezone: "Eastern Standard Time",
+          },
+          undefined,
+          {
+            windows_password: password,
+            ...(crewSigningKey ? { crew_signing_key: crewSigningKey } : {}),
+          },
+        )
+      } finally {
+        delete process.env.TAILSCALE_AUTH_KEY
+      }
     },
     { destination: `${username}@${ip}` },
   )
