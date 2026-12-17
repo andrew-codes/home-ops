@@ -12,7 +12,7 @@ Runs `ghcr.io/andrew-codes/control4-license-service`, which [`andrew-codes/contr
 
 The image is pinned to a commit. To update it, change the tag in `deployment.yaml`.
 
-To go back to an earlier image, set the tag to that commit and merge. The migrations so far only add tables, so an earlier image runs on the newer data. Before changing the tag, take an on-demand backup from the `velero-offsite` schedule (see [Offsite backup](../../../infrastructure/base/velero/README.md)), and restore only if the data itself is damaged.
+To go back to an earlier image, set the tag to that commit and merge. The migrations so far only add tables, so an earlier image runs on the newer data. An image built before control4-drivers commit `c22a1b7` saves pending calendar sign-ins on `/data`, where the nightly backup copies them. Go back that far only while `CALENDAR_PROVIDERS` is not set. Before changing the tag, take an on-demand backup from the `velero-offsite` schedule (see [Offsite backup](../../../infrastructure/base/velero/README.md)), and restore only if the data itself is damaged.
 
 The DNS record for `drivers.andrew.codes` is a proxied CNAME to the tunnel, made by hand in Cloudflare. `c4.smith-simms.family` must never get a public record: it is a Pi-hole record (`apps/pihole`, `yarn nx dns-records pihole`). The service takes the owner page's forms only from `OWNER_URL` in `deployment.yaml`, so change that together with the host in `infrastructure/production/gateway/ingresses.yaml` and the redirect in `helm-release.yaml` beside it.
 
@@ -20,13 +20,13 @@ How to move the service to another host and how to replace the lease key: [Contr
 
 ## Calendar sign-in
 
-Both providers are off. `CALENDAR_PROVIDERS` is not set in `deployment.yaml`, so the `/calendar` page loads but the service refuses every sign-in. Name `google`, `microsoft` or `google,microsoft` in it only after the two checks below hold.
+Both providers are off. `CALENDAR_PROVIDERS` is not set in `deployment.yaml`, so the `/calendar` page loads but the service refuses every sign-in. Name `google`, `microsoft` or `google,microsoft` in it only after the check below holds.
 
-| Setting | Where | What it is |
-| ------- | ----- | ---------- |
-| `GOOGLE_CLIENT_ID` | `deployment.yaml` | The public ID of the Google app (project `calendar-sign-in`). |
+| Setting                | Where                                        | What it is                                                                                                                      |
+| ---------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `GOOGLE_CLIENT_ID`     | `deployment.yaml`                            | The public ID of the Google app (project `calendar-sign-in`).                                                                   |
 | `GOOGLE_CLIENT_SECRET` | Sealed key `google-client-secret` (optional) | Google renews sign-ins with it. Without it the service refuses Google sign-ins; the license service and Microsoft keep running. |
-| `MICROSOFT_CLIENT_ID` | `deployment.yaml` | The public ID of the Microsoft app. Microsoft needs no secret. |
+| `MICROSOFT_CLIENT_ID`  | `deployment.yaml`                            | The public ID of the Microsoft app. Microsoft needs no secret.                                                                  |
 
 Both providers return to `https://drivers.andrew.codes/calendar/return`.
 
@@ -37,10 +37,9 @@ To change the Google secret:
 3. Keep only the new `google-client-secret` line in `infrastructure/production/secrets/control4-licenses-sealed.yaml`. Restore everything else the command rewrote (`git checkout -p`, or `git checkout -- <file>` for whole files), commit and merge.
 4. Run `kubectl rollout restart deploy/control4-licenses`: the pod reads the secret only at start, and this change does not touch the pod template.
 
-Before a provider is named in `CALENDAR_PROVIDERS`, two things must hold:
+Before a provider is named in `CALENDAR_PROVIDERS`, plain HTTP must not serve the calendar sign-in. The Cloudflare redirect rule "Calendar HTTP to HTTPS" on the `andrew.codes` zone sends `http://drivers.andrew.codes/calendar` and `/calendar/*` to HTTPS with a 301. It is made by hand in Cloudflare, outside this repo, and covers only those paths. Do not turn on a zone-wide setting for it.
 
-- Plain HTTP must not serve the calendar sign-in. The Cloudflare redirect rule "Calendar HTTP to HTTPS" on the `andrew.codes` zone sends `http://drivers.andrew.codes/calendar` and `/calendar/*` to HTTPS with a 301. It is made by hand in Cloudflare, outside this repo, and covers only those paths. Do not turn on a zone-wide setting for it.
-- Pending sign-in results must stay out of the nightly license-volume backup. The service keeps them on `/data` for about ten minutes, and the nightly Velero backup covers that volume. The license service's repository has a change that moves them out of the backed-up volume; this stays a condition until that change is merged and deployed.
+The service holds a sign-in in progress in memory and never writes it to `/data`, so the nightly backup of the volume holds none. A restart of the pod ends the sign-ins in progress, and the controller then asks for a new code.
 
 ## Secrets
 
