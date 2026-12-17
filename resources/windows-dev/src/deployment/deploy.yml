@@ -14,6 +14,8 @@
   gather_facts: false
 
   vars:
+    # Seconds every background (async) step has to start. Ansible's default of 5 is too short on a busy guest.
+    ansible_win_async_startup_timeout: 60
     # The devtools repo (https://github.com/andrew-codes/devtools) is the developer
     # workbench. Repos live in ~/developer/repos, the path its own README clones to.
     windows_devtools_url: https://github.com/andrew-codes/devtools.git
@@ -349,9 +351,6 @@
       register: cpp_tools
       async: 7200
       poll: 30
-      vars:
-        # Seconds. Ansible's default of 5 is too short for the task to start on a busy guest.
-        ansible_win_async_startup_timeout: 60
 
     - name: Check whether Windows needs a reboot
       ansible.windows.win_powershell:

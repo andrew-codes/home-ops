@@ -6,6 +6,10 @@
   hosts: all
   gather_facts: false
 
+  vars:
+    # As in deploy.yml: seconds the background (async) install has to start.
+    ansible_win_async_startup_timeout: 60
+
   tasks:
     - name: Wait for the guest to answer over SSH
       ansible.builtin.wait_for_connection:
