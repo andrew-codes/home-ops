@@ -148,8 +148,10 @@ spec:
             summary: vmagent is losing metrics
             description: "vmagent ({{ $labels.instance }}) dropped {{ $value }} blocks of samples in the last 5 minutes before they reached VictoriaMetrics. Those metrics are lost; VictoriaMetrics is rejecting or not accepting writes."
             dashboard_url: https://grafana.smith-simms.family/dashboards?query=vmagent
+        # vlagent exports the same metric for the queue of pod logs, so the job is
+        # named here. VLAgentQueueDroppingData reads that one.
         - alert: VMAgentQueueDroppingData
-          expr: sum(increase(vm_persistentqueue_bytes_dropped_total[5m])) without (path, pod) > 0
+          expr: sum(increase(vm_persistentqueue_bytes_dropped_total{job="vmagent"}[5m])) without (path, pod) > 0
           labels:
             severity: critical
           annotations:
@@ -176,6 +178,28 @@ spec:
             summary: Many scrapes are failing
             description: "{{ $value | humanizePercentage }} of vmagent scrapes failed over the last 10 minutes. Several targets may be down; see which ones in the TargetDown alerts or the vmagent dashboard."
             dashboard_url: https://grafana.smith-simms.family/dashboards?query=vmagent
+    # vlagent sends the pod logs to VictoriaLogs (deployments/base/logs). Its
+    # instance is the pod's address, which changes with every restart, so these rules
+    # leave it out of the alert's labels: an alert that outlives a restart stays one
+    # alert and one incident. The node says which vlagent it is.
+    - name: vlagent
+      rules:
+        # VictoriaLogs answered 400 or 404, so vlagent skipped the block. Both are up
+        # then, and TargetDown stays quiet.
+        - alert: VLAgentDroppingData
+          expr: sum(increase(vlagent_remotewrite_packets_dropped_total{job="vlagent"}[5m])) without (url, instance) > 0
+          labels:
+            severity: critical
+          annotations:
+            summary: "vlagent is losing pod logs on node {{ $labels.node }}"
+            description: "vlagent on node {{ $labels.node }} dropped {{ $value }} blocks of pod logs in the last 5 minutes because VictoriaLogs rejected them. Those logs are lost. The log of the vlagent pod on that node (kubectl logs) has the reason; check that vlagent and VictoriaLogs run the same version and that the remoteWrite URL is right."
+        - alert: VLAgentQueueDroppingData
+          expr: sum(increase(vm_persistentqueue_bytes_dropped_total{job="vlagent"}[5m])) without (path, name, instance) > 0
+          labels:
+            severity: critical
+          annotations:
+            summary: "vlagent is losing queued pod logs on node {{ $labels.node }}"
+            description: "vlagent on node {{ $labels.node }} dropped {{ $value | humanize1024 }}B of queued pod logs in the last 5 minutes because its disk queue is full. The oldest queued logs are lost; VictoriaLogs has been unreachable, read-only or too slow for a long time."
     - name: alerting-pipeline
       rules:
         - alert: VMAlertRuleErrors
