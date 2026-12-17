@@ -1,0 +1,32 @@
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 247B done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
+#2 DONE 1.3s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 2B done
+#3 DONE 0.0s
+
+#4 [1/3] FROM docker.io/library/ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
+#4 resolve docker.io/library/ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18 done
+#4 sha256:973cd1c1109b3f09e66de7df94ff94586a69c1363c6fa3ceee2dc99f975cdd55 0B / 29.80MB 0.2s
+#4 sha256:973cd1c1109b3f09e66de7df94ff94586a69c1363c6fa3ceee2dc99f975cdd55 5.24MB / 29.80MB 0.8s
+#4 sha256:973cd1c1109b3f09e66de7df94ff94586a69c1363c6fa3ceee2dc99f975cdd55 11.53MB / 29.80MB 0.9s
+#4 sha256:973cd1c1109b3f09e66de7df94ff94586a69c1363c6fa3ceee2dc99f975cdd55 18.87MB / 29.80MB 1.1s
+#4 sha256:973cd1c1109b3f09e66de7df94ff94586a69c1363c6fa3ceee2dc99f975cdd55 26.21MB / 29.80MB 1.2s
+#4 sha256:973cd1c1109b3f09e66de7df94ff94586a69c1363c6fa3ceee2dc99f975cdd55 29.80MB / 29.80MB 1.3s done
+#4 extracting sha256:973cd1c1109b3f09e66de7df94ff94586a69c1363c6fa3ceee2dc99f975cdd55
+#4 extracting sha256:973cd1c1109b3f09e66de7df94ff94586a69c1363c6fa3ceee2dc99f975cdd55 0.5s done
+#4 DONE 1.8s
+
+#5 [2/3] RUN echo 'APT::Update::Error-Mode "any";' >/etc/apt/apt.conf.d/error-mode
+#5 DONE 0.3s
+
+#6 [3/3] RUN apt-get update && apt-get install -y jq
+#6 0.257 Get:1 http://security.ubuntu.com/ubuntu noble-security InRelease [126 kB]
+#6 0.409 Get:2 http://archive.ubuntu.com/ubuntu noble InRelease [256 kB]
+#6 0.689 Get:3 http://security.ubuntu.com/ubuntu noble-security/universe amd64 Packages [1639 kB]
