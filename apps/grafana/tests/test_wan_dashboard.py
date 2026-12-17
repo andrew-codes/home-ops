@@ -125,7 +125,18 @@ class Store:
             {"Content-Encoding": "snappy", "Content-Type": "application/x-protobuf"}), timeout=30)
         urllib.request.urlopen(f"{self.url}/internal/force_flush", timeout=30)
         urllib.request.urlopen(f"{self.url}/internal/force_merge", timeout=30)
-        time.sleep(2)
+
+    def wait_for(self, expr, when, holds):
+        """The merge runs in the background: wait until the store returns what the test needs."""
+        deadline = time.monotonic() + 60
+        while True:
+            result = self._get("/api/v1/query", query=expr, time=when)
+            values = [float(v) for series in result for _, v in series["values"]]
+            if holds(values):
+                return
+            if time.monotonic() > deadline:
+                raise AssertionError(f"The store did not return the changed readings of {expr}: {values}")
+            time.sleep(0.5)
 
     def _get(self, path, **parameters):
         url = f"{self.url}{path}?{urllib.parse.urlencode(parameters)}"
@@ -350,8 +361,8 @@ class OutageOnRefresh(unittest.TestCase):
         ran = start + 5 * SCRAPE
         back = start + 90 * SCRAPE
 
-        # A 6:44 PM test: its milliseconds make the store read it 0.0002 high after an end
-        # marker is merged beside it, as it does once the collector has been down.
+        # Once an end marker is merged beside it, this store reads a test time 0.0002 high
+        # when its milliseconds leave a remainder of 2 divided by 4, which 726 does.
         ran_ms = ran * 1000 + 726
 
         def write(times):
@@ -368,6 +379,8 @@ class OutageOnRefresh(unittest.TestCase):
 
         write(range(start, start + 15 * SCRAPE, SCRAPE))
         self.store.end([(SENT, WAN), (RECEIVED, WAN), (LINK, WAN), (DOWNLOAD, TEST), (TESTED, TEST)], start + 15 * SCRAPE)
+        self.store.wait_for(TESTED + "[1h]", start + 15 * SCRAPE,
+                            lambda values: ran_ms + 0.0002 in values)
         # The dashboard refreshes while the readings are missing.
         self.assertEqual(list(drawn(back - 5 * SCRAPE).values()), [815.5])
         write(range(back, back + 10 * SCRAPE, SCRAPE))
