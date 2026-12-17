@@ -4,6 +4,9 @@
 # re-run. It logs in as the admin user that `nx run pve:deploy` created (same as
 # resources/k8s pve-prepare.yml), and never starts, stops or reboots anything.
 #
+# Before any write it stops if guest vm_id exists and the Terraform state does not hold it
+# (vm_in_state), because Terraform would then plan to create a VM that is already there.
+#
 # With install_media true (the default) it:
 #   1. finds the Windows 11 and virtio-win ISOs on nas-iso (it does not copy or
 #      change them) and stops, naming the candidates, if it cannot pick one of each;

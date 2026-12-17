@@ -1,11 +1,6 @@
 import * as terraform from "@ha/terraform"
 import { VM_ADDRESS } from "./plan-check"
 
-/**
- * Terraform plans to create the VM that is already running when its state is missing or
- * old, so `vm-plan` and `vm-apply` stop here and say what the state holds. It is read
- * through Terraform, so it is whatever backend the project is configured with.
- */
 type Tracked = { address: string; id: string | undefined }
 
 /** What a `terraform state pull` print says the state tracks. */
@@ -30,6 +25,11 @@ const holdsVm = (raw: string, guestId: string): boolean =>
     ({ address, id }) => address === VM_ADDRESS && id === guestId,
   )
 
+/**
+ * Terraform plans to create the VM that is already running when its state is missing or
+ * old, so `vm-plan` and `vm-apply` stop here and say what the state holds. It is read
+ * through Terraform, so it is whatever backend the project is configured with.
+ */
 const assertVmState = async (
   provisionDir: string,
   dataDir: string,

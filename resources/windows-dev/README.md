@@ -505,7 +505,7 @@ Over SSH, idempotently, with at most one reboot:
 
 | Target              | What it does                                                                                                                                                                     |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `test`              | Python unit tests (the card discovery, and the prepare playbook against stand-in `pvesh`, `xorriso` and `apt-get` and a fake sysfs), then Jest for the scripts. No host contact. |
+| `test`              | Python unit tests (the card discovery, and the prepare playbook against stand-in `pvesh`, `qm`, `xorriso` and `apt-get` and a fake sysfs), then Jest for the scripts. No host contact. |
 | `lint`              | `ansible-playbook --syntax-check` of every playbook and `terraform fmt -check`. No host contact.                                                                                 |
 | `provision`         | Steps 1 and 2 above. Creates the VM.                                                                                                                                             |
 | `finish-install`    | `provision` with the install media detached; removes the autounattend ISO. Restarts nothing, see [Changing a setting of the VM](#changing-a-setting-of-the-vm).                  |

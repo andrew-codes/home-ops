@@ -18,7 +18,7 @@ project's `provision.tf` names its own key:
 
 Every clone uses the same files. Deleting a clone, running the tests or running `clean/provision` cannot remove them.
 `apply`, `plan`, `applyPlan` and `statePull` read the bucket from the 1Password item `terraform-state` (vault from
-`OP_VAULT`), run `terraform init --upgrade -input=false -backend-config="bucket=..."` and give Terraform the key as `AWS_*`
+`OP_VAULT`), run `terraform init --upgrade` and give Terraform the key as `AWS_*`
 variables:
 
 | Field             | Holds                                                             |
@@ -69,7 +69,7 @@ bash ~/developer/repos/home-automation/packages/terraform/copy-states.sh
 
 It must print `same` three times. Then run the three read-only plans, `OP_VAULT=home-ops yarn nx run firstmate-vm:plan`,
 `yarn nx run resource-k8s:vm-plan` and `yarn nx run windows-dev:plan`. None may say create, delete or replace
-(firstmate-vm's plan shows the changes of its own pending work). Delete the old folder only after all three pass.
+Delete the old folder only after all three pass.
 
 Until the copy is done, do not run `provision`, `finish-install`, `plan`, `vm-plan` or `vm-apply` of these projects: with
 the key still empty, `plan` says create for a VM that exists, and the `provision` scripts of resources/k8s and windows-dev

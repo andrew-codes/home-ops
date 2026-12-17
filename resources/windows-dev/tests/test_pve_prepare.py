@@ -1,6 +1,6 @@
 """Runs src/provision/pve-prepare.yml with ansible-playbook against stand-in Proxmox commands.
 
-`pvesh`, `xorriso` and `apt-get` are stand-ins on PATH that record every call. The
+`pvesh`, `qm`, `xorriso` and `apt-get` are stand-ins on PATH that record every call. The
 GPU is a fake sysfs tree. The playbook runs on localhost, so the tests check which
 commands it issues, that a second run changes nothing, that nothing it must not do
 happens (no change to an existing mapping, no reboot) and that the Windows password

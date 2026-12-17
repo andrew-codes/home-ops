@@ -109,6 +109,17 @@ const emptyKeyState = JSON.stringify({
   check_results: null,
 })
 
+// The state a copied windows-dev key holds.
+const vmState = JSON.stringify({
+  resources: [
+    {
+      type: "proxmox_vm_qemu",
+      name: "windows_dev",
+      instances: [{ attributes: { id: "pve-next/qemu/30000" } }],
+    },
+  ],
+})
+
 const calls: string[] = []
 
 beforeEach(() => {
@@ -277,7 +288,18 @@ describe("provision", () => {
     expect(secretVars.windows_product_key).toBe("")
   })
 
+  // HOO-217: the finish-install apply runs before the prepare play, so it stops itself.
+  it("finish-install stops before Terraform or the play when the state does not hold the VM", async () => {
+    await expect(
+      provision(configurationApi(), undefined, { installMedia: "false" }),
+    ).rejects.toThrow("does not hold the windows-dev VM")
+
+    expect(terraform.apply).not.toHaveBeenCalled()
+    expect(runPlaybook).not.toHaveBeenCalled()
+  })
+
   it("detaches the install media before it removes the autounattend ISO", async () => {
+    ;(terraform.statePull as jest.Mock).mockResolvedValue(vmState)
     await provision(configurationApi(), undefined, { installMedia: "false" })
 
     expect(calls).toEqual(["terraform", "playbook"])
@@ -301,6 +323,7 @@ describe("provision", () => {
   ])(
     "finish-install still detaches and deletes the media when windows-dev/public is %s",
     async (_name, value) => {
+      ;(terraform.statePull as jest.Mock).mockResolvedValue(vmState)
       await provision(
         configurationApi({ "windows-dev/public": value }),
         undefined,
@@ -324,6 +347,7 @@ describe("provision", () => {
   })
 
   it("treats a boolean false option like the string", async () => {
+    ;(terraform.statePull as jest.Mock).mockResolvedValue(vmState)
     await provision(configurationApi(), undefined, { installMedia: false })
 
     expect(calls).toEqual(["terraform", "playbook"])

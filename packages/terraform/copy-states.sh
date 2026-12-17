@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Copies the Terraform states of the cluster VM, windows-dev and firstmate-vm from the old
 # firstmate clone into the shared bucket, and proves each copy by reading it back from the
-# bucket. It never changes the old clone and never deletes anything: it only reads the three
-# old state files.
+# bucket. It never changes the old clone: it only reads the three old state files. In the
+# clone it runs from it moves leftover local states aside and removes Terraform's .terraform
+# caches, nothing else.
 #
 #   bash packages/terraform/copy-states.sh [old-clone-folder]
 #
@@ -54,11 +55,12 @@ AWS_SECRET_ACCESS_KEY="$(op read "$item/application-key")"
 AWS_ENDPOINT_URL_S3="$(op read "$item/s3-url")"
 bucket="$(op read "$item/bucket")"
 AWS_REGION="$(printf %s "$AWS_ENDPOINT_URL_S3" | cut -d. -f2)"
-[ -n "$bucket" ] && [ -n "$AWS_REGION" ] || fail "the terraform-state item has no bucket or no https:// endpoint. Nothing was changed."
+case "$AWS_ENDPOINT_URL_S3" in https://*|http://*) ;; *) fail "terraform-state/s3-url must start with https://. Nothing was changed." ;; esac
+[ -n "$bucket" ] && [ -n "$AWS_REGION" ] || fail "the terraform-state item has no bucket or no endpoint region. Nothing was changed."
 
 # Leftover local states of this clone (the retired container's, for one) would make init ask
-# whether to copy them over the shared state. They are moved aside, not deleted, and so is
-# nothing in the old folder.
+# whether to copy them over the shared state. They are moved aside, not deleted. Nothing in
+# the old folder is touched.
 stale="$root/.stale-terraform-states/$(date +%Y%m%d-%H%M%S)"
 for dir in "${all_projects[@]}"; do
   for f in "$root/$dir"/src/provision/terraform.tfstate*; do

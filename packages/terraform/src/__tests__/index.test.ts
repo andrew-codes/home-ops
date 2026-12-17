@@ -150,7 +150,7 @@ describe("terraform backend", () => {
     expect(exec).not.toHaveBeenCalled()
   })
 
-  it("refuses a bucket name that would end the quoted flag", async () => {
+  it("refuses a bucket name that is not a Backblaze bucket name", async () => {
     item["terraform-state/bucket"] = 'x" && rm -rf / #'
 
     await expect(load().statePull("/w", "/d")).rejects.toThrow(
