@@ -4,10 +4,9 @@ A Windows 11 development VM on `pve-next` with the RTX 5080 passed through: 16 c
 (CPU type `host`), 32 GiB of memory, a 400 GiB SSD-emulated system disk. Windows installs
 itself from the Windows 11 and virtio-win ISOs that are already on the `nas-iso` storage.
 
-**The VM exists and is running** on `pve-next` (VM 30000). Terraform's memory setting is 32 GiB, but
-the running VM was built with 48 GiB and keeps it until it is stopped, resized and started, see
-[Resizing memory](#resizing-memory). The parts that were never checked on the real host are listed in
-[Not verified](#not-verified).
+**The VM exists and is running** on `pve-next` (VM 30000). It was built with 48 GiB of memory, was resized
+on 2026-12-14 and has 32 GiB now, see [Resizing memory](#resizing-memory). The parts that were never
+checked on the real host are listed in [Not verified](#not-verified).
 
 ## How it is built
 
@@ -67,38 +66,43 @@ real.** The 24 GiB minimum cannot take effect on this VM:
   `balloon` argument sets it).
 - Passing the RTX 5080 through (VFIO) pins all of the guest's memory so the card can DMA into it. QEMU then
   disables discarding guest RAM (`ram_block_discard_disable` in its VFIO code), and the balloon device
-  skips every request while that is on (`virtio_balloon_inhibited` in `hw/virtio/virtio-balloon.c`). The
-  host measured the VM's resident memory at a constant 48.4 GiB while the guest used 21 GiB on average,
-  which is what pinning looks like.
+  skips every request while that is on (`virtio_balloon_inhibited` in `hw/virtio/virtio-balloon.c`).
+  Before the resize, the host measured the VM's resident memory at a constant 48.4 GiB while the guest
+  used 21 GiB on average, which is what pinning looks like.
 - So the guest always holds the full 32 GiB, whatever `balloon` says. It is kept only so the
   configuration matches what was asked for; no machinery was added around it. If it ever gets in the way,
   delete the line.
 
 Why 32 GiB: `pve-next` is short of memory and the firstmate VM needs it. The guest used about 21 GiB on
-average, but it once peaked at 48 GiB (install day), so check the guest before shrinking it.
+average, but it once peaked at 48 GiB (install day), so check the guest before shrinking it again.
 
-The running VM was built with 48 GiB. Terraform changing `memory` on a running VM only writes a pending
-value; it takes effect after a full stop and start (a guest reboot is not enough). Nothing is applied by
-this repository's change, so do this by hand, in this order:
+The running VM was resized from 48 GiB to 32 GiB on 2026-12-14, so nothing is left to do for the current
+setting. A new value takes effect after a full stop and start (a guest reboot is not enough). For another
+size, resize the VM by hand, in the order below, and change [`provision.tf`](src/provision/provision.tf)
+last. Do not run `provision` or `finish-install` while the file and the VM differ. The provider's
+`automatic_reboot` is on by default, so they restart the running VM to apply the file's values, and
+unsaved work is lost.
 
 1. **Pre-flight.** In the guest, check what it really uses now and over the last days, and that nothing
-   running needs more than 32 GiB (Task Manager, Performance, Memory; or over SSH
+   running needs more than the new size (Task Manager, Performance, Memory; or over SSH
    `Get-CimInstance Win32_OperatingSystem | % { [math]::Round(($_.TotalVisibleMemorySize - $_.FreePhysicalMemory)/1MB,1) }`
    for GiB in use). Save open work, and stop Hyper-V guests and WSL (`wsl --shutdown`). On `pve-next`:
-   `qm config 30000 | grep -E '^(memory|balloon|hostpci)'` (expect `memory: 49152`, no `balloon`, two
-   `hostpci` lines) and `free -g`.
+   `qm config 30000 | grep -E '^(memory|balloon|hostpci)'` (expect `memory: 32768`, `balloon: 24576`, two
+   `hostpci` lines) and `free -g`. Note the two memory values for step 7. If the new size is larger, check
+   that the host has the difference free.
 2. **Stop.** `qm shutdown 30000 --timeout 180` (a clean Windows shutdown). Confirm with `qm status 30000`
    (`status: stopped`). Use `qm stop 30000` only if the shutdown timed out and the guest is hung.
-3. **Resize.** `qm set 30000 --memory 32768 --balloon 24576`. This is the same value Terraform now holds,
-   so a later `terraform plan` shows no change for memory.
+3. **Resize.** `qm set 30000 --memory <memory> --balloon <balloon>`, with the new values in MiB.
 4. **Start.** `qm start 30000`. The OVMF start with the card attached is slow; wait for the guest agent
    (`qm agent 30000 ping`).
-5. **Verify.** `qm config 30000 | grep -E '^(memory|balloon)'` shows `memory: 32768` and `balloon: 24576`;
-   `free -g` on the host shows about 16 GiB more available; in the guest `Get-CimInstance
-Win32_ComputerSystem | % TotalPhysicalMemory` is about 32 GiB, `Get-PnpDevice -Class Display` lists
-   the NVIDIA card, and Remote Desktop and `ssh` work.
-6. **Roll back.** Stop as in step 2, then `qm set 30000 --memory 49152 --delete balloon`, start as in
-   step 4. (Check the host has 16 GiB free before this; it is the reason for the change.)
+5. **Verify.** `qm config 30000 | grep -E '^(memory|balloon)'` shows the new values; `free -g` on the host
+   shows the difference; in the guest `Get-CimInstance Win32_ComputerSystem | % TotalPhysicalMemory` is
+   about the new size, `Get-PnpDevice -Class Display` lists the NVIDIA card, and Remote Desktop and `ssh`
+   work.
+6. **Record it.** Set `memory` and `balloon` in `provision.tf` to the same values, so a later
+   `terraform plan` shows no change for memory.
+7. **Roll back.** Stop as in step 2, run the `qm set` of step 3 with the values from step 1, and start as
+   in step 4. If `provision.tf` has the new values by then, put the old ones back in it afterwards.
 
 ## The unattended install
 
