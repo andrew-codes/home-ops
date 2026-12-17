@@ -53,7 +53,7 @@ const terraformDataDir = path.join(__dirname, "..", ".terraform")
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
-  const { holdsVm } = await assertOwnState(provisionDir)
+  const { holdsVm } = await assertOwnState(provisionDir, terraformDataDir)
   const settings = await loadProvisionSettings(configurationApi)
   const keyringPassword = keyringPasswordBase64(
     await requireConfig(configurationApi, "firstmate-vm/keyring-password"),

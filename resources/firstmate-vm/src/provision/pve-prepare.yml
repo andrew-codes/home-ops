@@ -88,14 +88,16 @@
         msg: Guest {{ vm_id }} exists and is not named {{ vm_name }}. Nothing was changed. Pick another id in resources/firstmate-vm/scripts/vm.ts.
       when: "vm_config.rc == 0 and (vm_config.stdout | regex_search('(?m)^name:\\s*' ~ vm_name ~ '\\s*$')) is none"
 
-    # The state is a file in one clone. Without it Terraform plans a new VM and fails only
-    # after this play has written to the host, with a hint (force_create) that stops the VM.
+    # Terraform gives no error for an empty or wrong place for the state: it only plans a new
+    # VM and fails after this play has written to the host, with a hint (force_create) that
+    # stops the VM.
     - name: Refuse to run without the state of a VM that exists
       ansible.builtin.fail:
         msg: >-
-          Guest {{ vm_id }} is already the {{ vm_name }} VM, and this clone's Terraform state
-          (resources/firstmate-vm/src/provision/terraform.tfstate) does not hold it. Nothing was changed. Run
-          provision from the clone that has that file. Do not set force_create: it stops the VM.
+          Guest {{ vm_id }} is already the {{ vm_name }} VM, and the Terraform state in the shared
+          state bucket (key firstmate-vm/terraform.tfstate) does not hold it. Nothing was changed. Check the
+          terraform-state item in 1Password and that the state was copied there (see the README, Terraform
+          state). Do not set force_create: it stops the VM.
       when: vm_config.rc == 0 and not (vm_in_state | bool)
 
     - name: Look for the template

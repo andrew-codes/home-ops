@@ -14,7 +14,7 @@ import reset from "../reset"
 import { vmSettings } from "../vm"
 
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
-jest.mock("@ha/terraform", () => ({ apply: jest.fn() }))
+jest.mock("@ha/terraform", () => ({ apply: jest.fn(), statePull: jest.fn() }))
 jest.mock("@ha/logger", () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }))
@@ -65,6 +65,8 @@ const createApi = (overrides: Record<string, string | undefined> = {}) => {
 }
 
 beforeEach(() => {
+  // What `terraform state pull` prints when the key holds no state.
+  ;(terraform.statePull as jest.Mock).mockResolvedValue("")
   ;(fs.readFile as jest.Mock).mockResolvedValue("kubeconfig")
   ;(fs.mkdir as jest.Mock).mockResolvedValue(undefined)
   ;(fs.access as jest.Mock).mockResolvedValue(undefined)
@@ -150,6 +152,24 @@ describe("k8s scripts read configuration values as strings", () => {
         {},
       ),
     ).rejects.toThrow("dev/ssh-key/public, line 2")
+    expect(runPlaybook).not.toHaveBeenCalled()
+    expect(terraform.apply).not.toHaveBeenCalled()
+  })
+})
+
+// Intent: HOO-217, the old-container check reads the shared state through Terraform, so it
+// works with the bucket and not with a file in the clone.
+describe("provision with the state of the old LXC container", () => {
+  it("stops before any write, without a state file in the clone", async () => {
+    ;(terraform.statePull as jest.Mock).mockResolvedValue(
+      JSON.stringify({
+        resources: [{ mode: "managed", type: "proxmox_lxc", name: "k8s-main-node" }],
+      }),
+    )
+
+    await expect(provision(createApi(), {}, {})).rejects.toThrow(
+      "still tracks an LXC container",
+    )
     expect(runPlaybook).not.toHaveBeenCalled()
     expect(terraform.apply).not.toHaveBeenCalled()
   })

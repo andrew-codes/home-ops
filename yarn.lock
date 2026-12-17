@@ -3040,6 +3040,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@ha/terraform@workspace:packages/terraform"
   dependencies:
+    "@ha/configuration-1password": "workspace:^0.0.1"
     "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/logger": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"

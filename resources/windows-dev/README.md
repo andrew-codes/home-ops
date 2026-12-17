@@ -15,7 +15,7 @@ The `nx` commands on this page read 1Password. If the terminal loads an
 ## How it is built
 
 It follows `resources/k8s`: Ansible prepares the host, Terraform (Telmate `proxmox`
-provider, same pinned version, local state) defines the VM, Ansible sets up the guest.
+provider, same pinned version, state in the shared bucket) defines the VM, Ansible sets up the guest.
 
 | Step | Tool      | File                                                     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | ---- | --------- | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -513,7 +513,8 @@ Over SSH, idempotently, with at most one reboot:
 | `deploy`            | Step 3 above.                                                                                                                                                                    |
 | `deploy-infinitary` | Only the [Infinitary](#infinitary) steps of `deploy`, on a guest `deploy` has set up.                                                                                            |
 | `deploy-tailscale`  | Only the [Tailscale](#tailscale) step of `deploy`, on a guest whose SSH works. No reboot, so work on the guest carries on.                                                       |
-| `clean/provision`   | Removes the local Terraform state and working files.                                                                                                                             |
+| `plan`              | Read-only: plans the finished VM against the shared state and prints each change. Anything but no change means the state does not hold this VM.                                  |
+| `clean/provision`   | Removes the clone's Terraform working files and any leftover local state.                                                                                                        |
 
 `deploy` is excluded from `yarn deploy/all` (see the `--exclude` flag in the root
 [`package.json`](../../package.json) and [Deploy exclusions](../../README.md#deploy-exclusions)):
@@ -521,10 +522,11 @@ it configures one VM that may not exist, which would fail the whole fan-out.
 
 ### State
 
-Terraform state is local and gitignored (`src/provision/terraform.tfstate`), as for
-`resources/k8s`. Losing it does not lose the VM, but Terraform would then try to create it
-again, which fails on the guest id: import it with
-`terraform -chdir=src/provision import proxmox_vm_qemu.windows_dev pve-next/qemu/30000`.
+The Terraform state is in the shared Backblaze B2 bucket, key `windows-dev/terraform.tfstate`, the same place as for
+[`resources/k8s`](../k8s/README.md#terraform-state). It is not in the clone. Losing a clone does not lose it. If the
+bucket's key is empty, Terraform would plan to create the VM, which fails on the guest id. Do not import it to rebuild the
+state: an import of a cloned VM plans a replacement. Copy the old state with `terraform state push` instead.
+Run `nx run windows-dev:plan` to check the state against the running VM: it must not say create, delete or replace.
 
 ## Host readiness plan
 

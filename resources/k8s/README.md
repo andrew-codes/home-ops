@@ -41,16 +41,23 @@ This is how the running VM was created. The VM (guest ID `120144`) runs on `pve-
 
 ## Terraform state
 
-There is no remote backend, and nothing backs the state up or restores it. The VM's state is the git-ignored
-`src/provision/terraform.tfstate` of the clone that ran `provision`, and no other clone has it. To run `vm-plan` or
-`vm-apply` from another clone, copy that file there first. Both read the state with `terraform state pull` and stop
-before planning unless it holds `pve-next/qemu/120144`, saying what it holds instead.
+The state is not in the clone. Every Terraform project in this repository keeps its state in one private Backblaze B2
+bucket, through Terraform's `s3` backend, under its own key (this one: `k8s/terraform.tfstate`). The bucket, its S3
+endpoint and an application key limited to it are the fields `bucket`, `s3-url`, `key-id` and `application-key` of the
+1Password item `terraform-state`; `@ha/terraform` reads them and passes them to Terraform. Every clone then uses the same
+state, and deleting a clone, running the tests or running `clean/provision` cannot remove it. The bucket keeps every
+version of a state file, so a bad write can be rolled back in the Backblaze web page. See
+[Where the states live](../../packages/terraform/README.md).
+
+`vm-plan` and `vm-apply` read the state with `terraform state pull` and stop before planning unless it holds
+`pve-next/qemu/120144`, saying what it holds instead. Terraform gives no error for an empty or wrong place, it only plans a
+create, so that check is the guard. `provision` also stops when the state still tracks an LXC container.
 
 Do not import the VM to rebuild a lost state: an import plans a replacement, because the state then lacks `clone_id`.
 `prevent_destroy` makes that plan fail.
 
-`nx run resource-k8s:clean/provision` deletes the state. Run it only to drop a state that no longer describes a guest you
-want to keep.
+`nx run resource-k8s:clean/provision` deletes the clone's working files and any leftover local `terraform.tfstate`. It does
+not touch the bucket.
 
 ## iSCSI initiator
 
@@ -127,7 +134,7 @@ The node reaches the NAS for iSCSI over its own network: VLAN 20, `192.168.20.0/
 
 - `vm-plan` plans, prints the change and checks it ([`scripts/plan-check.ts`](scripts/plan-check.ts)). It passes when the plan adds the one NIC (id 1, `vmbr1`, the fixed MAC) to the VM in place, and prints `Nothing to change` once the VM has it. It fails on a destroy or replace of the VM, any other attribute that changes, a changed first NIC, or any other resource, and prints each. It changes nothing.
 - `vm-apply` plans again, runs the same check and applies that exact saved plan. It does not run the pve-prepare, provision or deploy playbooks.
-- The [Terraform state](#terraform-state) of the VM has to be in the clone that runs them.
+- The [Terraform state](#terraform-state) of the VM has to be in the shared state bucket.
 
 **The address.** [`tasks/storage-network.yml`](src/deployment/tasks/storage-network.yml) writes `/etc/netplan/60-storage.yaml`: the NIC is matched by its MAC (`storage_nic_mac`, which `provision.tf` reads for `local.storage_mac`), so the kernel's name for it does not matter. It carries `192.168.20.2/29` only: no gateway, no DNS, no routes, `optional: true` so boot does not wait for it. The file is checked with `netplan generate`, put back when that fails, and applied with `networkctl reload`, which configures the new link without restarting the first NIC (`netplan apply` would). A fresh deploy gets the same tasks from `prepare.yml`. MTU stays 1500: UniFi, `vmbr1` and the NAS port change together or not at all.
 
@@ -203,8 +210,8 @@ If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-op
 
 5. On pve-next: `pct shutdown 20144` then `pct set 20144 --onboot 0`. The VM takes the same address, so the container
    must not start again by accident. Skip this step in a rebuild, because the container is gone.
-6. `nx run resource-k8s:clean/provision` to drop any Terraform state from the container days (provision refuses to run
-   while the state tracks an LXC, since applying it would destroy the container).
+6. Check that the shared Terraform state holds no container (provision refuses to run while the state tracks an LXC, since
+   applying it would destroy the container).
 7. `OP_VAULT=home-ops nx run resource-k8s:provision --restore`. It takes the pve-prepare, Terraform and deploy steps
    above, and restores etcd and the PKI before `kubeadm init`. Without `--restore` you get an empty cluster.
 8. Restore the postgres directory onto the VM before the pod starts it empty: `rsync -a <source>/ root@<k8s/ip>:/mnt/data/home-assistant-postgres/`,

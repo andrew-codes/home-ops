@@ -1,20 +1,19 @@
-import fs from "fs/promises"
-import path from "path"
+import * as terraform from "@ha/terraform"
 import { vmId, vmName } from "./vm"
 
 /**
  * The project's Terraform state may track the firstmate VM and nothing else.
  * Anything more (another VM, an LXC from copied code, a leftover from another
  * project) would be planned and could be destroyed by the next apply, so stop
- * before Terraform runs. `nx run firstmate-vm:clean/provision` removes a state
- * that does not belong here.
+ * before Terraform runs. The state is read through Terraform, so it is what the
+ * shared bucket holds under this project's key; it is not a file in this clone.
  */
 const assertOwnState = async (
   provisionDir: string,
+  dataDir: string,
 ): Promise<{ holdsVm: boolean }> => {
-  const raw = await fs
-    .readFile(path.join(provisionDir, "terraform.tfstate"), "utf8")
-    .catch(() => "")
+  // Terraform prints nothing, and exits 0, when the key holds no state at all.
+  const raw = await terraform.statePull(provisionDir, dataDir)
   if (!raw.trim()) return { holdsVm: false }
 
   let state: any
@@ -22,7 +21,7 @@ const assertOwnState = async (
     state = JSON.parse(raw)
   } catch {
     throw new Error(
-      "src/provision/terraform.tfstate is not valid JSON. Run `nx run firstmate-vm:clean/provision` only if the VM does not exist yet.",
+      "`terraform state pull` did not print JSON for the firstmate-vm state. Nothing was changed.",
     )
   }
 
@@ -39,7 +38,7 @@ const assertOwnState = async (
       )
     if (!own) {
       throw new Error(
-        `src/provision/terraform.tfstate tracks ${resource.type}.${resource.name}, which is not the ${vmName} VM (${vmId}). Run \`nx run firstmate-vm:clean/provision\` so Terraform does not touch it.`,
+        `The firstmate-vm state tracks ${resource.type}.${resource.name}, which is not the ${vmName} VM (${vmId}). Nothing was changed. Do not apply this state: ask who wrote it to the firstmate-vm key of the Terraform state bucket.`,
       )
     }
     holdsVm = holdsVm || instances.length > 0

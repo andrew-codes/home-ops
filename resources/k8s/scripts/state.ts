@@ -12,7 +12,7 @@ const assertVmState = async (
   guestId: string,
 ): Promise<void> => {
   const raw = await terraform.statePull(provisionDir, dataDir)
-  // Terraform prints nothing, and exits 0, when there is no state at all.
+  // A key with no state prints nothing, or a state with no resources.
   const state = (raw.trim() ? JSON.parse(raw) : {}) as {
     resources?: Array<{
       type: string
@@ -36,7 +36,7 @@ const assertVmState = async (
     tracked.map(({ address, id }) => `${address} (${id})`).join(", ") ||
     "nothing"
   throw new Error(
-    `The Terraform state does not hold the running VM ${guestId}: it holds ${holds}. Run this from the clone that ran provision, or copy its src/provision/terraform.tfstate here. Do not run provision or clean/provision to get past this. Nothing was changed.`,
+    `The Terraform state does not hold the running VM ${guestId}: it holds ${holds}. It reads the state from the shared Terraform state bucket (key k8s), so a clone is not the cause. Do not run provision or clean/provision to get past this. Nothing was changed.`,
   )
 }
 

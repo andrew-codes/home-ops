@@ -6,17 +6,8 @@ import * as terraform from "@ha/terraform"
 import path from "path"
 import { ansibleKeyList, parseSshPublicKeys } from "@ha/ssh-public-keys"
 import { readOptional, requireConfig } from "./config"
-import {
-  apiUsername,
-  diskStorage,
-  gpuAudioMappingId,
-  gpuMappingId,
-  nodeName,
-  vmId,
-} from "./vm"
-
-const provisionDir = path.join(__dirname, "..", "src", "provision")
-const terraformDataDir = path.join(__dirname, "..", ".terraform")
+import { gpuAudioMappingId, gpuMappingId, nodeName, vmId } from "./vm"
+import { provisionDir, terraformDataDir, terraformVars } from "./terraform-vars"
 
 /**
  * Creates the windows-dev VM, or with `installMedia: "false"` (the
@@ -94,17 +85,7 @@ const run = async (
 
   const applyVm = async (): Promise<void> => {
     await terraform.apply(
-      {
-        pmApiUrl: `https://${pveHost}:8006/api2/json`,
-        pmUsername: apiUsername,
-        pmPassword,
-        targetNode: nodeName,
-        vmId,
-        diskStorage,
-        gpuMappingId,
-        gpuAudioMappingId,
-        installMedia,
-      },
+      terraformVars(pveHost, pmPassword, installMedia),
       provisionDir,
       terraformDataDir,
     )

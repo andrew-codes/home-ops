@@ -8,11 +8,12 @@ import os from "os"
 import path from "path"
 import deploy from "../deploy"
 import enableSsh from "../enable-ssh"
+import plan from "../plan"
 import provision from "../provision"
 import { canLogin, waitForPort } from "../ssh-probe"
 
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
-jest.mock("@ha/terraform", () => ({ apply: jest.fn() }))
+jest.mock("@ha/terraform", () => ({ apply: jest.fn(), plan: jest.fn() }))
 jest.mock("../ssh-probe", () => ({
   canLogin: jest.fn(),
   waitForPort: jest.fn(),
@@ -104,6 +105,33 @@ beforeEach(() => {
   ;(waitForPort as jest.Mock).mockReset().mockResolvedValue(undefined)
   ;(terraform.apply as jest.Mock).mockReset().mockImplementation(async () => {
     calls.push("terraform")
+  })
+})
+
+// Intent: HOO-217, a read-only plan of windows-dev, so a state copied to the shared bucket
+// can be checked against the running VM before anything is applied.
+describe("plan", () => {
+  it("plans the finished VM and changes nothing", async () => {
+    ;(terraform.plan as jest.Mock).mockResolvedValue({ resource_changes: [] })
+
+    await plan(configurationApi())
+
+    expect(terraform.plan).toHaveBeenCalledTimes(1)
+    const [vars, cwd] = (terraform.plan as jest.Mock).mock.calls[0]
+    expect(vars).toMatchObject({ vmId: "30000", installMedia: false })
+    expect(cwd).toMatch(/src\/provision$/)
+    expect(terraform.apply).not.toHaveBeenCalled()
+    expect(runPlaybook).not.toHaveBeenCalled()
+  })
+
+  it("never reads the Windows credentials", async () => {
+    ;(terraform.plan as jest.Mock).mockResolvedValue({ resource_changes: [] })
+    const api = configurationApi()
+
+    await plan(api)
+
+    const read = (api.get as jest.Mock).mock.calls.map(([name]) => name)
+    expect(read).toEqual(["pve-next/host", "pve-next/password"])
   })
 })
 

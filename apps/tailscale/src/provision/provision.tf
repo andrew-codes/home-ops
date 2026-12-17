@@ -5,6 +5,20 @@ terraform {
       version = "3.0.2-rc10"
     }
   }
+
+  # The state lives in one private Backblaze B2 bucket shared by every clone and every
+  # project, each under its own key. The bucket and the credentials are not here: the
+  # scripts pass them to init and through AWS_* variables (packages/terraform).
+  # The skip_* settings are for Backblaze, which is not AWS.
+  backend "s3" {
+    key                         = "tailscale/terraform.tfstate"
+    use_path_style              = true
+    skip_credentials_validation = true
+    skip_requesting_account_id  = true
+    skip_metadata_api_check     = true
+    skip_region_validation      = true
+    skip_s3_checksum            = true
+  }
 }
 
 provider "proxmox" {
