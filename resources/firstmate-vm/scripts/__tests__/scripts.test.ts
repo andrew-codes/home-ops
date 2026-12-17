@@ -184,7 +184,7 @@ beforeEach(() => {
 })
 
 describe("provision", () => {
-  // HOO-276: a refused plan must leave the host as it was, so nothing runs before the plan.
+  // A refused plan must leave the host as it was, so nothing runs before the plan.
   it("plans, prepares the host, applies, then waits for the guest", async () => {
     await provision(configurationApi().api)
 
@@ -213,8 +213,8 @@ describe("provision", () => {
     },
   )
 
-  // HOO-276: when a cloud-init value differs on the VM, the provider drops the whole update and
-  // the apply still succeeds. provision must stop instead, name the value and send nothing.
+  // When a cloud-init value differs on the VM, the provider drops the whole update and the apply
+  // still succeeds. provision must stop instead, name the value and send nothing.
   describe("cloud-init values", () => {
     const listed = (message: string) => message.match(/^ {2}- .*$/gm) ?? []
     const nothingWasSent = () => {
@@ -237,7 +237,9 @@ describe("provision", () => {
     // Every combination of the four values provision sets, each beside a change that the
     // provider does send (memory, the key list), so neither hides the other.
     it("stops and names exactly the values that differ, and applies when none does, in all 64 combinations", async () => {
-      const different: Array<[string, Record<string, string>, string]> = [
+      const different: Array<
+        [string, Record<string, string | number>, string]
+      > = [
         [
           "address",
           { ip: "10.99.0.51/8" },
@@ -584,7 +586,7 @@ describe("plan", () => {
     expect(terraform.applyPlan).not.toHaveBeenCalled()
   })
 
-  // HOO-276: plan must not promise an apply that provision refuses.
+  // plan must not promise an apply that provision refuses.
   it("names a cloud-init value that differs on the VM, and does not say that provision applies the plan", async () => {
     ;(terraform.plan as jest.Mock).mockResolvedValue(nameserverAndMemoryPlan)
 
