@@ -367,8 +367,9 @@ on_exit() { # [exit code, for a signal]
 
 # A PV counts as in use by the node while the kubelet lists it in volumesInUse.
 node_released() { ! k get node "$NODE" -o 'jsonpath={.status.volumesInUse}' 2>/dev/null | grep -q "$1"; }
-volume_attached() { attachments | awk -F'|' -v pv="$1" '$2 == pv { found = 1 } END { exit !found }'; }
-no_attachment_for() { ! volume_attached "$1"; }
+# An attachment is there before the driver has attached the volume, and it has no portal until then.
+volume_attached() { attachments | awk -F'|' -v pv="$1" '$2 == pv && $5 == "true" { found = 1 } END { exit !found }'; }
+no_attachment_for() { ! attachments | awk -F'|' -v pv="$1" '$2 == pv { found = 1 } END { exit !found }'; }
 
 recycle_unit() {
   local unit="$1"
