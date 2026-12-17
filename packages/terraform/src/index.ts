@@ -1,8 +1,8 @@
 import { onePasswordConfiguration } from "@ha/configuration-1password"
 import { logger } from "@ha/logger"
 import { throwIfError } from "@ha/shell-utils"
-import { randomUUID } from "node:crypto"
-import { rmSync } from "node:fs"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
 import path from "path"
 import sh from "shelljs"
 
@@ -112,61 +112,67 @@ const run = async (
   )
 }
 
+/**
+ * A new file for one saved plan. With one name for every plan, a second `plan` could replace
+ * a plan between the caller's check of it and `applyPlan`, which would then apply what nobody
+ * checked. A saved plan holds the variables and the state, passwords too, and Terraform
+ * creates it with the caller's umask: the folder around it, which only its owner can open, is
+ * what keeps others out. It goes when the process ends, but a signal skips that.
+ */
+const newPlanFile = (): string => {
+  const folder = mkdtempSync(path.join(tmpdir(), "terraform-plan-"))
+  process.once("exit", () => rmSync(folder, { recursive: true, force: true }))
+  return path.join(folder, "plan")
+}
+
 const apply = async (
   vars?: Record<string, any> | undefined,
   cwd?: string | undefined,
   dataDir?: string | undefined,
 ): Promise<void> => {
   logger.info("Applying terraform")
+  const file = newPlanFile()
   await run(
-    `terraform init --upgrade && terraform plan --out=terraform.plan && terraform apply "terraform.plan"`,
+    `terraform init --upgrade && terraform plan --out="${file}" && terraform apply "${file}"`,
     vars,
     cwd,
     dataDir,
-  )
+  ).finally(() => rmSync(file, { force: true }))
 }
 
 /**
- * The name of this run's own plan file, beside provision.tf. With one name for every run, a
- * second `plan` in the same clone could replace a plan between the caller's check of it and
- * `applyPlan`, which would then apply what nobody checked.
- */
-const planFile = `terraform.${randomUUID()}.plan`
-
-/**
  * Plans without applying: initialises, saves the plan and returns it as
- * `terraform show -json` prints it, so the caller can refuse a plan that destroys
- * anything before `applyPlan` runs it. Nothing is changed. The saved plan holds the
- * variables, passwords too, so it goes when the process ends. A signal skips that, and
- * the project's `clean/provision` then removes it.
+ * `terraform show -json` prints it, with the file it is in, so the caller can refuse a plan
+ * that destroys anything before it hands the plan to `applyPlan`. Nothing is changed.
  */
 const plan = async (
   vars?: Record<string, any> | undefined,
   cwd?: string | undefined,
   dataDir?: string | undefined,
-): Promise<TerraformPlan> => {
+): Promise<SavedPlan> => {
   logger.info("Planning terraform")
-  const savedPlan = path.resolve(cwd ?? process.cwd(), planFile)
-  process.once("exit", () => rmSync(savedPlan, { force: true }))
+  const file = newPlanFile()
   await run(
-    `terraform init --upgrade && terraform plan --out=${planFile}`,
+    `terraform init --upgrade && terraform plan --out="${file}"`,
     vars,
     cwd,
     dataDir,
   )
-  return JSON.parse(
-    await run(`terraform show -json ${planFile}`, vars, cwd, dataDir),
-  ) as TerraformPlan
+  const shown = await run(`terraform show -json "${file}"`, vars, cwd, dataDir)
+  return { ...(JSON.parse(shown) as TerraformPlan), file }
 }
 
-/** Applies the plan that `plan` saved in this run, whatever another run planned since. */
+/** Applies the plan that `plan` returned, whatever was planned since. */
 const applyPlan = async (
+  { file }: Pick<SavedPlan, "file">,
   vars?: Record<string, any> | undefined,
   cwd?: string | undefined,
   dataDir?: string | undefined,
 ): Promise<void> => {
   logger.info("Applying the saved terraform plan")
-  await run(`terraform apply ${planFile}`, vars, cwd, dataDir)
+  await run(`terraform apply "${file}"`, vars, cwd, dataDir).finally(() =>
+    rmSync(file, { force: true }),
+  )
 }
 
 /**
@@ -193,6 +199,9 @@ type TerraformPlan = {
     }
   }>
 }
+
+/** A plan and the file it is saved in, which only `applyPlan` needs. */
+type SavedPlan = TerraformPlan & { file: string }
 
 export { apply, applyPlan, plan, statePull }
 export type { TerraformPlan }

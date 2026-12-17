@@ -271,9 +271,11 @@ describe("provision", () => {
         )
         ;(runPlaybook as jest.Mock).mockClear()
         ;(terraform.applyPlan as jest.Mock).mockClear()
-        ;(terraform.plan as jest.Mock).mockResolvedValue(
-          updatePlan({ ipconfig0: `ip=${ip},gw=${gw}`, ...settings }),
-        )
+        const planned = updatePlan({
+          ipconfig0: `ip=${ip},gw=${gw}`,
+          ...settings,
+        })
+        ;(terraform.plan as jest.Mock).mockResolvedValue(planned)
 
         const error = await provision(configurationApi().api).then(
           () => undefined,
@@ -286,13 +288,15 @@ describe("provision", () => {
           combination,
           ended: error ? "with an error" : "without an error",
           named: listed(error?.message ?? "").sort(),
-          applied: (terraform.applyPlan as jest.Mock).mock.calls.length,
+          applied: (terraform.applyPlan as jest.Mock).mock.calls.map(
+            ([applied]) => applied,
+          ),
           plays: (runPlaybook as jest.Mock).mock.calls.length,
         }).toEqual({
           combination,
           ended: expected.length === 0 ? "without an error" : "with an error",
           named: expected.sort(),
-          applied: expected.length === 0 ? 1 : 0,
+          applied: expected.length === 0 ? [planned] : [],
           plays: expected.length === 0 ? 2 : 0,
         })
       }
@@ -382,14 +386,14 @@ describe("provision", () => {
       ssh_public_keys: unsafe(KEY, SECOND_KEY),
       keyring_password_base64: KEYRING_BASE64,
     })
-    const [vars] = (terraform.applyPlan as jest.Mock).mock.calls[0]
+    const [, vars] = (terraform.applyPlan as jest.Mock).mock.calls[0]
     expect(vars.sshKey).toBe(`${KEY}\n${SECOND_KEY}`)
   })
 
   it("defines one VM with 32 cores, a 48 GiB ceiling and a 24 GiB balloon floor", async () => {
     await provision(configurationApi().api)
 
-    const [vars, cwd] = (terraform.applyPlan as jest.Mock).mock.calls[0]
+    const [, vars, cwd] = (terraform.applyPlan as jest.Mock).mock.calls[0]
     expect(vars).toEqual({
       pmApiUrl: "https://pve-next.local:8006/api2/json",
       pmUsername: "root@pam",

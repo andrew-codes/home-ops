@@ -110,7 +110,7 @@ const run = async (
     },
   )
 
-  await terraform.applyPlan(vars, provisionDir, terraformDataDir)
+  await terraform.applyPlan(result, vars, provisionDir, terraformDataDir)
 
   await runPlaybook(
     path.join(provisionDir, "provision.yml"),

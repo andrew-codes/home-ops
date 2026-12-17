@@ -39,7 +39,6 @@ cookies.txt
 .devcontainer/.devpod-internal/
 
 terraform.plan
-terraform.*.plan
 *.auto.tfvars.json
 .nx
 
