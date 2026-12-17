@@ -338,6 +338,7 @@ describe("provision", () => {
   // stays readable in Windows until the person who ran finish-install does.
   it("finish-install ends by asking for a Reboot in Proxmox", async () => {
     ;(logger.info as jest.Mock).mockClear()
+    ;(terraform.statePull as jest.Mock).mockResolvedValue(vmState)
 
     await provision(configurationApi(), undefined, { installMedia: "false" })
 
