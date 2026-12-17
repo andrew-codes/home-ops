@@ -25,22 +25,24 @@ const configurationApi = {
 } as unknown as ConfigurationApi<Configuration>
 
 // A stand-in ansible-playbook for the real runPlaybook. Each call records its
-// arguments, the key in its environment and the files that exist beside it.
+// arguments, the key in its environment and what the variables files it is given hold.
 const ANSIBLE_PLAYBOOK = `#!/bin/sh
 call="$RECORD/$(ls "$RECORD" | grep -c argv)"
 printf '%s\\n' "$@" > "$call.argv"
 printf '%s' "$TAILSCALE_AUTH_KEY" > "$call.key"
-ls -A "$TMPDIR" > "$call.files"
+for arg in "$@"; do
+  case "$arg" in @*) cat "\${arg#@}" ;; esac
+done > "$call.files"
 exit "$EXIT_CODE"
 `
 
 describe("deploy", () => {
   let directory: string
-  const environment = { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR }
+  const searchPath = process.env.PATH
 
   beforeEach(() => {
     directory = fs.mkdtempSync(path.join(os.tmpdir(), "tailscale-deploy-"))
-    for (const name of ["bin", "record", "tmp"]) {
+    for (const name of ["bin", "record"]) {
       fs.mkdirSync(path.join(directory, name))
     }
     fs.writeFileSync(
@@ -48,18 +50,12 @@ describe("deploy", () => {
       ANSIBLE_PLAYBOOK,
       { mode: 0o755 },
     )
-    process.env.PATH = `${path.join(directory, "bin")}:${environment.PATH}`
-    process.env.TMPDIR = path.join(directory, "tmp")
+    process.env.PATH = `${path.join(directory, "bin")}:${searchPath}`
     process.env.RECORD = path.join(directory, "record")
   })
 
   afterEach(() => {
-    process.env.PATH = environment.PATH
-    if (environment.TMPDIR === undefined) {
-      delete process.env.TMPDIR
-    } else {
-      process.env.TMPDIR = environment.TMPDIR
-    }
+    process.env.PATH = searchPath
     delete process.env.RECORD
     delete process.env.EXIT_CODE
     delete process.env.TAILSCALE_AUTH_KEY
