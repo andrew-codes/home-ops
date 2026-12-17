@@ -76,6 +76,8 @@ git fetch --quiet origin "$BRANCH" || fail "could not fetch origin $BRANCH."
   || fail "HEAD is not the tip of origin/$BRANCH. Run: git fetch origin && git checkout --detach origin/$BRANCH"
 command -v kubeseal >/dev/null || fail "kubeseal is not installed."
 command -v yarn >/dev/null || fail "yarn is not installed."
+yarn nx g @ha/secrets:seal --help >/dev/null 2>&1 \
+  || fail "the seal generator does not run. Run yarn install, then run the command again."
 
 # The vault must be read with the desktop app's sign-in, not the service account
 # token, which cannot see this vault.
@@ -93,6 +95,14 @@ new="$(openssl rand -hex 20)"
       | .fields |= map(if .label == "owner-password" then .value = $v else . end)' \
   | op item edit "$ITEM" --vault "$VAULT" >/dev/null \
   || fail "could not write $FIELD in the $ITEM item of $VAULT."
+
+# Read the field back and compare hashes, so the value is never printed. Only
+# after this does the vault count as written.
+expected="$(printf '%s' "$new" | shasum -a 256)"
+stored="$(op item get "$ITEM" --vault "$VAULT" --format json \
+  | jq -j '.fields[] | select(.label == "owner-password") | .value' | shasum -a 256)" \
+  || fail "could not read $FIELD back from the $ITEM item."
+[ "$stored" = "$expected" ] || fail "the vault does not hold the new password. Check the $ITEM item before running the command again."
 written=1
 
 # Step 3: the nx generator seals every secret from the vault.

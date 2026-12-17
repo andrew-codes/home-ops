@@ -90,6 +90,7 @@ case "$1" in
     case "$2" in
       get) cat "$VAULT_DIR/item.json" ;;
       edit)
+        if [ -e "$VAULT_DIR/ignore-edit" ]; then cat >/dev/null; echo "edited"; exit 0; fi
         cat >"$VAULT_DIR/item.json.tmp" && mv "$VAULT_DIR/item.json.tmp" "$VAULT_DIR/item.json"
         echo "edited"
         ;;
@@ -234,6 +235,23 @@ notip_status=$?
 check "HEAD off the branch tip is refused" test "$notip_status" -ne 0
 check "a refused run writes nothing to the vault after an off-tip HEAD" test "$(item_hash)" = "$before"
 git -C "$WORK/repo" reset -q --hard "origin/$BRANCH"
+
+# 2b. A generator that does not run is refused before the vault write, and so is
+#     a vault that does not keep the new value.
+mkdir -p "$WORK/badbin"
+printf '#!/bin/sh\nexit 1\n' >"$WORK/badbin/yarn"
+chmod +x "$WORK/badbin/yarn"
+(cd "$WORK/repo" && env PATH="$WORK/badbin:$PATH" "${RUN[@]}") >"$WORK/badinstall.out" 2>&1
+badinstall_status=$?
+check "a generator that does not run is refused" test "$badinstall_status" -ne 0
+check "a generator that does not run writes nothing to the vault" test "$(item_hash)" = "$before"
+
+touch "$VAULT_DIR/ignore-edit"
+(cd "$WORK/repo" && "${RUN[@]}") >"$WORK/ignored.out" 2>&1
+ignored_status=$?
+rm -f "$VAULT_DIR/ignore-edit"
+check "a vault that keeps the old value is refused" test "$ignored_status" -ne 0
+check "a refused vault write leaves the item as it was" test "$(item_hash)" = "$before"
 
 # 3. A failed commit is refused, leaves the tree as it was, and a rerun succeeds.
 hooks="$WORK/hooks"
