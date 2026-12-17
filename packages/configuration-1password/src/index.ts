@@ -131,6 +131,9 @@ const sealedSecretNames = [
   // cluster.
   "control4-licenses/lease-private-key",
   "control4-licenses/owner-password",
+  // The Google client secret of the calendar sign-in (control4-drivers' contract).
+  // Google renews calendar sign-ins with it. Microsoft needs none.
+  "control4-licenses/google-client-secret",
   // The password of the view-only UniFi user `unpoller`, which the UnPoller
   // collector signs in to the gateway with (deployments/base/exporters).
   "unpoller/password",

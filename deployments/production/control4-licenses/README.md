@@ -7,7 +7,7 @@ Runs `ghcr.io/andrew-codes/control4-license-service`, which [`andrew-codes/contr
 | Public port | 8080, reached only through the Cloudflare tunnel (`infrastructure/production/cloudflared/config.yaml`)                          |
 | Owner page  | 8081, on the tailnet only, at `https://c4.smith-simms.family` through the [gateway](../../../README.md#access-model)            |
 | Data        | PVC `control4-licenses-data` on `truenas-iscsi`, in the [nightly offsite backup](../../../infrastructure/base/velero/README.md) |
-| Secrets     | `control4-licenses` (lease key and owner password)                                                                              |
+| Secrets     | `control4-licenses` (lease key, owner password and the Google client secret of the calendar sign-in)                            |
 | Alert       | `LicenseServiceUnreachable`, after an hour without an answer at the public address                                              |
 
 The image is pinned to a commit. To update it, change the tag in `deployment.yaml`.
@@ -17,6 +17,30 @@ To go back to an earlier image, set the tag to that commit and merge. The migrat
 The DNS record for `drivers.andrew.codes` is a proxied CNAME to the tunnel, made by hand in Cloudflare. `c4.smith-simms.family` must never get a public record: it is a Pi-hole record (`apps/pihole`, `yarn nx dns-records pihole`). The service takes the owner page's forms only from `OWNER_URL` in `deployment.yaml`, so change that together with the host in `infrastructure/production/gateway/ingresses.yaml` and the redirect in `helm-release.yaml` beside it.
 
 How to move the service to another host and how to replace the lease key: [Control4 license service](https://smithsimms.atlassian.net/wiki/spaces/HA/pages/319979575) in Confluence.
+
+## Calendar sign-in
+
+Both providers are off. `CALENDAR_PROVIDERS` is not set in `deployment.yaml`, so the `/calendar` page loads but the service refuses every sign-in. Name `google`, `microsoft` or `google,microsoft` in it only after the two checks below hold.
+
+| Setting | Where | What it is |
+| ------- | ----- | ---------- |
+| `GOOGLE_CLIENT_ID` | `deployment.yaml` | The public ID of the Google app (project `calendar-sign-in`). |
+| `GOOGLE_CLIENT_SECRET` | Sealed key `google-client-secret` (optional) | Google renews sign-ins with it. Without it the service refuses Google sign-ins; the license service and Microsoft keep running. |
+| `MICROSOFT_CLIENT_ID` | `deployment.yaml` | The public ID of the Microsoft app. Microsoft needs no secret. |
+
+Both providers return to `https://drivers.andrew.codes/calendar/return`.
+
+To change the Google secret:
+
+1. Update the 1Password field `google-client-secret`.
+2. From an up-to-date checkout on a new branch, run the seal command under [Secrets](#secrets). It rewrites every sealed file, including the lease key and owner password.
+3. Keep only the new `google-client-secret` line in `infrastructure/production/secrets/control4-licenses-sealed.yaml`. Restore everything else the command rewrote (`git checkout -p`, or `git checkout -- <file>` for whole files), commit and merge.
+4. Run `kubectl rollout restart deploy/control4-licenses`: the pod reads the secret only at start, and this change does not touch the pod template.
+
+Before a provider is named in `CALENDAR_PROVIDERS`, two things must hold:
+
+- Plain HTTP must not serve the calendar sign-in. The Cloudflare redirect rule "Calendar HTTP to HTTPS" on the `andrew.codes` zone sends `http://drivers.andrew.codes/calendar` and `/calendar/*` to HTTPS with a 301. It is made by hand in Cloudflare, outside this repo, and covers only those paths. Do not turn on a zone-wide setting for it.
+- Pending sign-in results must stay out of the nightly license-volume backup. The service keeps them on `/data` for about ten minutes, and the nightly Velero backup covers that volume. The license service's repository has a change that moves them out of the backed-up volume; this stays a condition until that change is merged and deployed.
 
 ## Secrets
 
