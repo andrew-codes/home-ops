@@ -293,4 +293,72 @@ describe("runPlaybook with Ansible", () => {
       rmSync(directory, { recursive: true, force: true })
     }
   }, 120_000)
+
+  // apps/pve logs in with ansible_password among its secrets, a connection variable
+  // Ansible reads before any task runs.
+  test("a password given as ansible_password reaches the ssh login exactly", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "run-playbook-ssh-login-"))
+    const bin = join(directory, "bin")
+    mkdirSync(bin)
+    const record = join(directory, "password")
+    const playbook = join(directory, "play.yml")
+    writeFileSync(
+      playbook,
+      `- hosts: all
+  gather_facts: false
+  tasks:
+    - ansible.builtin.ping:
+`,
+    )
+    // Stand-ins for the two ways Ansible hands ssh a password: through ssh's askpass
+    // helper (ansible-core 2.19 and later), or `sshpass -d<fd>` reading it from a
+    // descriptor (earlier versions). Each records the password, then fails as ssh does.
+    writeFileSync(
+      join(bin, "ssh"),
+      `#!/bin/sh
+[ -n "$SSH_ASKPASS" ] && "$SSH_ASKPASS" "nobody@127.0.0.1's password: " > "$STANDIN_RECORD"
+exit 255
+`,
+      { mode: 0o755 },
+    )
+    writeFileSync(
+      join(bin, "sshpass"),
+      `#!/bin/sh
+case "$1" in -d*) fd="\${1#-d}" ;; *) exit 0 ;; esac
+IFS= read -r password < "/dev/fd/$fd"
+printf '%s' "$password" > "$STANDIN_RECORD"
+exit 255
+`,
+      { mode: 0o755 },
+    )
+    const password = `p'a"s$(id){{ 7*7 }}{% raw %}\\`
+    const settings = {
+      PATH: `${bin}:${process.env.PATH}`,
+      STANDIN_RECORD: record,
+      ANSIBLE_LOCAL_TEMP: join(directory, "local-tmp"),
+    }
+    const previous = Object.fromEntries(
+      Object.keys(settings).map((name) => [name, process.env[name]]),
+    )
+    Object.assign(process.env, settings)
+    try {
+      await expect(
+        runPlaybook(
+          playbook,
+          ["127.0.0.1"],
+          { ansible_connection: "ssh", ansible_user: "nobody" },
+          undefined,
+          { ansible_password: password },
+        ),
+      ).rejects.toThrow()
+
+      expect(readFileSync(record, "utf8")).toEqual(password)
+    } finally {
+      for (const [name, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+      rmSync(directory, { recursive: true, force: true })
+    }
+  }, 120_000)
 })
