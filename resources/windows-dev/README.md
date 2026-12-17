@@ -378,8 +378,13 @@ windows-dev on the tailnet as `windows-dev`
 [`apps/tailscale`](../../apps/tailscale/README.md) reads the same field to join a new exit node, so keep
 the field after the join. A key only matters while windows-dev is signed out of the tailnet. If the key is
 then missing, expired, already used or revoked, the step stops and says so: save a new key in the field
-and run it again. The key reaches the guest through `runPlaybook`'s private variables file and a temporary
-key file that is removed, never a command line.
+and run it again.
+
+The key is never on a command line or in a log. The computer that runs the deploy never writes it to a
+file, so a deploy that you stop or that is killed leaves no copy of it there. Ansible gets it in the
+environment variable `TAILSCALE_AUTH_KEY`. Only your account and an administrator can read it there,
+until the run and its ssh connection end. On windows-dev the step writes it to a temporary file for
+Tailscale to read, and removes that file when the join ends.
 
 Generate the key in the Tailscale admin console under Settings, Keys. For windows-dev it needs these
 settings ([Tailscale's documentation](https://tailscale.com/docs/features/access-control/auth-keys)):
@@ -687,7 +692,8 @@ at the first apply:**
   parse of their PowerShell and the task order test, never against a Windows guest.
 - The Tailscale step: its tasks and script run against stand-ins for `win_powershell`, the download, the
   signature check, `msiexec`, the firewall cmdlets and `tailscale.exe`, never against Windows or a real tailnet. The signer name
-  was read from the published MSI.
+  was read from the published MSI. It is unknown whether windows-dev removes its temporary key file when the deploy is killed
+  during the join.
 - The crew's commit signing step has not run on windows-dev (a deploy never runs from an agent session).
 - The C++ tools step has not run on windows-dev, and no project was compiled there with Unreal Engine.
 - The answer file and `firstlogon.ps1` against a real Windows 11 setup (the PowerShell was

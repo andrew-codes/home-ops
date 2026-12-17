@@ -32,6 +32,16 @@ def background_steps(tasks, folder):
             yield from background_steps(plays_of(file), file.parent)
 
 
+def sent_manifest(sent):
+    """The actions Ansible sent to Windows for one step, read from what went over the connection."""
+    # Ansible's own wrapper, four NUL characters, then the actions Windows is to take.
+    _, manifest = sent.split("\0\0\0\0")
+    # Plain JSON up to Ansible 2.21, gzipped and base64-encoded from 2.22.
+    if not manifest.lstrip().startswith("{"):
+        manifest = gzip.decompress(base64.b64decode(manifest))
+    return json.loads(manifest)
+
+
 @unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
 class BackgroundStepTests(unittest.TestCase):
     def start_limit(self, playbook, step):
@@ -51,12 +61,8 @@ class BackgroundStepTests(unittest.TestCase):
                  "--start-at-task", step, str(playbook)],
                 capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
             self.assertTrue(sent.exists(), result.stdout + result.stderr)
-            # Ansible's own wrapper, four NUL characters, then the actions Windows is to take.
-            _, manifest = sent.read_text().split("\0\0\0\0")
-        # Plain JSON up to Ansible 2.21, gzipped and base64-encoded from 2.22.
-        if not manifest.lstrip().startswith("{"):
-            manifest = gzip.decompress(base64.b64decode(manifest))
-        (start,) = [a for a in json.loads(manifest)["actions"] if a["name"] == "async_wrapper.ps1"]
+            manifest = sent_manifest(sent.read_text())
+        (start,) = [a for a in manifest["actions"] if a["name"] == "async_wrapper.ps1"]
         return start["params"]["StartupTimeout"]
 
     def test_every_background_step_gets_60_seconds_to_start(self):
