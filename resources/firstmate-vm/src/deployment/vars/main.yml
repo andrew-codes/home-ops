@@ -94,7 +94,8 @@ devtools_tools:
   - gh
   - lazygit
   - kubectl
-  - gcx
+  # By its path: the launcher below answers to the plain name, with or without gcx behind it.
+  - "{{ gcx_program }}"
   - terraform
   - go
   - volta
@@ -110,13 +111,25 @@ devtools_tools:
   - google-chrome-stable
   - docker
   - zsh
-# PATH of the admin user's login shell, for checking that a command resolves there.
-devtools_path: "{{ admin_home }}/.nix-profile/bin:/etc/profiles/per-user/{{ admin_username }}/bin:{{ admin_home }}/.volta/bin:{{ admin_home }}/go/bin:{{ admin_home }}/.local/bin:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin"
+# PATH of the admin user's login shell, for checking that a command resolves there. The order of
+# its first folders is devtools' (home.sessionPath in its home.nix), which the gcx launcher needs.
+devtools_path: "{{ admin_home }}/.nix-profile/bin:/etc/profiles/per-user/{{ admin_username }}/bin:{{ admin_home }}/.local/bin:{{ admin_home }}/.volta/bin:{{ admin_home }}/go/bin:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin"
 
 # The kubectl exec plugin that reads the firstmate cluster token from the GNOME keyring
 # (src/deployment/files/kubectl-keyring-credential), and the kubeconfig that names it.
 kubectl_keyring_helper: /usr/local/bin/kubectl-keyring-credential
 kubeconfig_file: "{{ admin_home }}/.kube/config"
+
+# gcx after a restart (tasks/gcx.yml): devtools' program, the launcher that stands before it on the
+# PATH, the Secret Service attributes of the token in the Default keyring, and the one server that
+# token is for.
+gcx_program: "{{ admin_home }}/go/bin/gcx"
+gcx_launcher: "{{ admin_home }}/.local/bin/gcx"
+# The file under templates/ that is installed there.
+gcx_launcher_source: gcx.j2
+gcx_token_attributes: service grafana cluster home-ops user firstmate
+grafana_url: https://grafana.smith-simms.family
+
 # Where Nix lands (setup/linux.sh installs it); `verify` checks for it.
 nix_binary: /nix/var/nix/profiles/default/bin/nix
 

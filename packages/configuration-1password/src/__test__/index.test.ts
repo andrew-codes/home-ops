@@ -129,6 +129,7 @@ describe("the firstmate VM's items", () => {
       "truenas",
       "keyring-password",
       "phone-unlock-key",
+      "grafana-token",
     ].map((field) => `firstmate-vm/${field}`)
 
     for (const name of names) {

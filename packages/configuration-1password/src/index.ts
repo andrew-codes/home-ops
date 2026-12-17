@@ -239,6 +239,10 @@ const secretNames = [
   // The public key of the operator's phone, which may only run unlock-keyring on the VM.
   // Optional: absent until the phone's button is made.
   "firstmate-vm/phone-unlock-key",
+  // A token of the read-only Grafana service account, for gcx on the VM. Optional: only `deploy`
+  // reads it, handed to the play through its private secret file, and the play keeps it in the
+  // VM's Default keyring. Never passed to Terraform or a command line (resources/firstmate-vm).
+  "firstmate-vm/grafana-token",
   // The private Backblaze B2 bucket that holds every Terraform state, and a B2 application
   // key limited to it (packages/terraform). The item is terraform-state: bucket, its S3
   // endpoint such as https://s3.us-west-004.backblazeb2.com, key-id and application-key.

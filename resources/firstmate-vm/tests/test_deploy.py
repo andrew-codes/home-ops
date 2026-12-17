@@ -62,6 +62,7 @@ class DeployTaskTests(unittest.TestCase):
             "Install the kubectl keyring credential helper",
             "Install the keyring unlock program",
             "Enable the service that opens the keyring at boot",
+            "Keep the Grafana token in the Default keyring",
             "Download the Infinitary package",
             "Install the Infinitary package",
             "Log the admin user into XFCE at every boot",
@@ -99,9 +100,7 @@ class DeployTaskTests(unittest.TestCase):
         self.assertIn("{{ kubectl_keyring_helper }}", helper)
         variables = (APP / "src" / "deployment" / "vars" / "main.yml").read_text()
         self.assertRegex(variables, r"(?m)^kubectl_keyring_helper: /usr/local/bin/kubectl-keyring-credential$")
-        self.assertRegex(variables, r"(?m)^  - gcx$")
-        left = (tasks / "devtools.yml").read_text().split("What is left for you in the guest", 1)[1]
-        self.assertIn("gcx login", left)
+        self.assertIn('  - "{{ gcx_program }}"\n', variables)
 
     def test_the_password_is_hashed_before_it_is_set_and_never_logged(self):
         text = (APP / "src" / "deployment" / "tasks" / "admin-user.yml").read_text()

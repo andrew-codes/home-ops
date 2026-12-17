@@ -43,6 +43,9 @@
     - name: Open the keyring after a restart
       ansible.builtin.import_tasks: tasks/keyring-unlock.yml
 
+    - name: gcx with its token from the Default keyring
+      ansible.builtin.import_tasks: tasks/gcx.yml
+
     - name: Infinitary
       ansible.builtin.import_tasks: tasks/infinitary.yml
 

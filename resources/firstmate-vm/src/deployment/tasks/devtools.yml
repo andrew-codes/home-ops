@@ -104,7 +104,7 @@
         msg:
           - "Fill in the empty secret names devtools stubbed in ~/.env."
           - "Run `twg login`."
-          - "Run `gcx login` (README, section Cluster access and Grafana)."
+          - "If gcx has no Grafana token yet: create one, fill in firstmate-vm/grafana-token and run deploy again (README, section Cluster access and Grafana)."
           - "Create ~/.gitconfig.local with the signing key and your author email."
           - "Sign in to Infinitary and your AI accounts."
 

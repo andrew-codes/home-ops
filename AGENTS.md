@@ -21,7 +21,7 @@ Found in Jira `HO` project.
 
 `gcx` (Grafana CLI) is installed and already logged in to the production Grafana with a read-only token.
 Use it to troubleshoot: query logs (VictoriaLogs), metrics (VictoriaMetrics) and alert state.
-Never ask for, print or handle the token. gcx keeps it in the OS keychain (on firstmate-vm, the GNOME keyring that also holds the kubectl token; a locked keyring makes gcx wait for an unlock prompt with no deadline, so run it under `timeout 20`).
+Never ask for, print or handle the token. gcx keeps it in the OS keychain. On firstmate-vm the deploy keeps it in the Default keyring beside the kubectl token, and `~/.local/bin/gcx` hands it to gcx; when that keyring is locked, gcx fails at once and says why (resources/firstmate-vm/README.md, "Cluster access and Grafana"). Still run gcx under `timeout 20`: elsewhere a locked keychain makes it wait for an unlock prompt with no deadline.
 
 ```sh
 gcx datasources list                                        # datasource UIDs

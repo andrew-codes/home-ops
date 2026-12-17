@@ -16,6 +16,10 @@ Only `scripts/deploy.ts` reads `firstmate-vm/password`. It reaches the guest thr
 
 `scripts/deploy.ts` reads `firstmate-vm/truenas-username` and `firstmate-vm/truenas` (both optional) and hands them over only in `runPlaybook`'s `secretVars`. `tasks/home-assistant-config.yml` writes them to a root-only credentials file with `no_log: true`; never put them in `/etc/fstab`, a command line, Terraform or the snippet, and never unmount or remount a mounted share from deploy. `tests/test_home_assistant_mount.py` and `tests/test_deploy.py` fail if any of that changes.
 
+# The Grafana Token Goes Only To The Keyring And Its Own Grafana
+
+`scripts/deploy.ts` reads `firstmate-vm/grafana-token` (optional) and hands it over only in `secretVars`; `tasks/gcx.yml` pipes it into the Default keyring with `no_log: true`. The launcher `templates/gcx.j2` gives it to gcx only for its own Grafana: keep its pass-through for `login`, `signup`, `--context`, `--config` and the caller's own `GRAFANA_*`, `GCX_CONTEXT` or `GCX_CONFIG`, and never let it unlock a keyring. `tests/test_gcx.py` (Docker) fails if any of that changes.
+
 # The Memory Budget Is Checked Against The Live Host
 
 `src/provision/pve-prepare.yml` adds up the configured maximum of every running guest and refuses to go on when this VM does not fit. Do not raise `memoryMiB` in `scripts/vm.ts` without redoing the sums in the README, and change `pve-prepare.yml`'s defaults and the test that compares them in the same commit. Do not touch k8s-main, windows-dev or their Terraform state from this project.
