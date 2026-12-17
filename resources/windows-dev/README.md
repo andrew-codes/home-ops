@@ -293,6 +293,16 @@ for the user `windows-dev/username`:
   its user is signed in. The password is the LSA secret `DefaultPassword`, not a registry value
   (`ansible.windows.win_auto_logon`, `no_log`). A change takes effect at the next boot. Anyone who
   can open the VM's console in Proxmox gets that user's desktop.
+- **Crew commit signing.** The crew signs its commits with its own key, apart from the user's
+  personal one. [`crew-signing.ps1`](src/deployment/files/crew-signing.ps1) restores the private key
+  from the `crew-signing-key` field of the `windows-dev` item (see [Secrets](#secrets)) to
+  `~\.ssh\infinitary_crew_signing_ed25519`, derives its `.pub` with Git for Windows' `ssh-keygen`,
+  and writes `~\.config\infinitary\crew-signing.gitconfig` and `crew-allowed-signers`. The last
+  lines of `~\.gitconfig.local` load that config only for repositories under
+  `%APPDATA%\infinitary`, so a repository elsewhere keeps the signer devtools set up; the block is
+  kept last, so a signer devtools writes later lands above it. A rerun changes nothing. The key must
+  be registered once on GitHub as a **signing** key; the registration survives a rebuild because the
+  key does. Without the field, the play says so and writes nothing.
 - **Remote Desktop.** Disconnect, never sign out: signing out stops the work and the 11 PM updater
   until the next sign-in.
 
@@ -398,6 +408,10 @@ from the vault `home-ops`, like every other app. Create the item **`windows-dev`
 | `ip`          | The VM's address (a DHCP reservation for its MAC). Used by `deploy`.                                                                                                                                                                                                                                                                                                                                                                                |
 | `public`      | The operator's SSH **public** keys, one per line. Never read the private field. Authorized in the guest, and the keys `deploy` offers (`IdentitiesOnly`, one identity per key through a private agent socket that signs via your own agent; your other agent keys and certificates are not offered; a key file your ssh configuration names for the guest may still be tried after the selected key, but never counts when `deploy` picks its key). |
 | `product-key` | Optional. Without it Windows installs unactivated.                                                                                                                                                                                                                                                                                                                                                                                                  |
+
+The field `crew-signing-key` is optional too: the **private** key the Infinitary crew signs commits with,
+the whole OpenSSH key file (`ssh-keygen -t ed25519 -N ""`, no passphrase). `deploy` restores it, see
+[Infinitary](#infinitary). Never print it. Its public half is the signing key to register on GitHub.
 
 Already there and reused: `pve-next/host` and `pve-next/password` (the Proxmox API login is
 `root@pam`, the same account `nx run pve:deploy` uses; the old host's `proxmox/*` entries are

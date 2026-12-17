@@ -179,6 +179,8 @@ class TaskTests(unittest.TestCase):
         "Report the installed Infinitary",
         "Update Infinitary every night at 11 PM Eastern",
         "Sign the deploy user in at every boot",
+        "Set up the crew's commit signing",
+        "Say that the crew's commit signing was skipped",
     ]
 
     def listed(self, playbook):
@@ -226,6 +228,12 @@ class TaskTests(unittest.TestCase):
             tasks = [t for p in loaded for t in p.get("tasks", [p])]
             holders += [t for t in tasks if "windows_password" in json.dumps(t)]
         self.assertEqual([t["name"] for t in holders], ["Sign the deploy user in at every boot"])
+        self.assertIs(holders[0]["no_log"], True)
+
+    # The key is the user's own words: restored from 1Password, never in a log.
+    def test_the_crew_key_is_handled_only_by_a_task_that_hides_its_log(self):
+        holders = [t for t in self.tasks() if "crew_signing_key" in json.dumps(t) and "ansible.builtin.debug" not in t]
+        self.assertEqual([t["name"] for t in holders], ["Set up the crew's commit signing"])
         self.assertIs(holders[0]["no_log"], True)
 
 

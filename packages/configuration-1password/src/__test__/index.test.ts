@@ -158,3 +158,19 @@ describe("windows-dev's Tailscale auth key", () => {
     )
   })
 })
+
+describe("windows-dev's crew signing key", () => {
+  // Intent, the user's choice: restore the key from 1Password, so the GitHub
+  // registration survives a rebuild.
+  test("is the crew-signing-key field of the windows-dev item.", async () => {
+    const { onePasswordConfiguration, toOnePasswordReference } = await import(
+      ".."
+    )
+    const name = "windows-dev/crew-signing-key"
+
+    expect(onePasswordConfiguration.getNames()).toContain(name)
+    expect(toOnePasswordReference(name, "home-ops")).toEqual(
+      "op://home-ops/windows-dev/crew-signing-key",
+    )
+  })
+})

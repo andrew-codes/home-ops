@@ -73,3 +73,29 @@
     password: "{{ windows_password }}"
     state: present
   no_log: true
+
+# The crew signs its commits with its own key, restored from 1Password, so the key the captain
+# registered on GitHub survives a rebuild. The key arrives in crew_signing_key from a private
+# file (scripts/deploy.ts). Without it nothing is written: a missing key file would make every
+# crew commit fail, where unsigned-by-crew commits fall back to the user's own settings.
+# Git's own ssh-keygen signs, since the Windows one on the PATH asks an agent on the OpenSSH pipe.
+- name: Set up the crew's commit signing
+  ansible.windows.win_powershell:
+    script: |
+      param($PrivateKey)
+      $ErrorActionPreference = 'Stop'
+      {{ lookup('ansible.builtin.file', '../files/crew-signing.ps1') }}
+      $keygen = Join-Path $env:ProgramFiles 'Git\usr\bin\ssh-keygen.exe'
+      if (-not (Test-Path -LiteralPath $keygen)) { throw "Git for Windows' ssh-keygen is missing at $keygen" }
+      $Ansible.Changed = [bool](Install-CrewSigning -PrivateKey $PrivateKey -UserHome $env:USERPROFILE -AppData $env:APPDATA -SshKeygen $keygen)
+    parameters:
+      PrivateKey: "{{ crew_signing_key }}"
+  when: crew_signing_key | default('') | length > 0
+  no_log: true
+
+- name: Say that the crew's commit signing was skipped
+  ansible.builtin.debug:
+    msg: >-
+      The crew's commit signing was not set up: the field crew-signing-key of the windows-dev
+      1Password item is empty or missing. Add the private key there (README, section Secrets).
+  when: crew_signing_key | default('') | length == 0

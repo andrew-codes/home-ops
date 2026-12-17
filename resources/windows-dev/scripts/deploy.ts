@@ -28,7 +28,9 @@ import { canLogin, waitForPort } from "./ssh-probe"
  * `deploy-tailscale` targets) only those steps run.
  *
  * The Tailscale auth key (shared with apps/tailscale), when 1Password has one, goes the
- * same private way as the password; a guest already on the tailnet needs none.
+ * same private way as the password; a guest already on the tailnet needs none. So does the
+ * crew's commit-signing key (`windows-dev/crew-signing-key`), which the Infinitary steps
+ * restore on the guest.
  */
 const sshWaitMs = 120_000
 
@@ -51,6 +53,13 @@ const run = async (
     only === "infinitary"
       ? ""
       : await readOptional(configurationApi, "tailscale/auth-key")
+
+  // The crew's commit-signing key, only for the steps that set it up. Optional: without it
+  // the play says so and writes nothing.
+  const crewSigningKey =
+    only === "tailscale"
+      ? ""
+      : await readOptional(configurationApi, "windows-dev/crew-signing-key")
 
   await withSshPublicKeyIdentities(
     sshPublicKeys,
@@ -89,6 +98,7 @@ const run = async (
         {
           windows_password: password,
           ...(tailscaleAuthKey ? { tailscale_auth_key: tailscaleAuthKey } : {}),
+          ...(crewSigningKey ? { crew_signing_key: crewSigningKey } : {}),
         },
       )
     },
