@@ -35,7 +35,7 @@ To change the Google secret, update the 1Password field `google-client-secret`, 
 Before a provider is named in `CALENDAR_PROVIDERS`, two things must hold:
 
 - Plain HTTP must not serve the calendar sign-in. Today `http://drivers.andrew.codes/calendar` answers without redirecting to HTTPS. Turn on Cloudflare's "Always Use HTTPS" for the zone, or add an equivalent redirect rule. That setting is made by hand in Cloudflare, outside this repo.
-- Pending sign-in results must stay out of the nightly license-volume backup. The service keeps them on `/data` for about ten minutes, and the nightly Velero backup covers that volume. Nothing in this repo keeps them out yet.
+- Pending sign-in results must stay out of the nightly license-volume backup. The service keeps them on `/data` for about ten minutes, and the nightly Velero backup covers that volume. COD-34 (control4-drivers) moves them out of the backed-up volume; this stays a condition until COD-34 is merged and deployed.
 
 ## Secrets
 
