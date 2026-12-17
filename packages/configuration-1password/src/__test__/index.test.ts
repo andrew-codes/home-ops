@@ -131,15 +131,20 @@ describe("the firstmate VM's items", () => {
 })
 
 describe("windows-dev's Tailscale auth key", () => {
-  test("is the tailscale-auth-key field of the windows-dev item.", async () => {
+  // Intent, the user's words: "Use the tailscale item with field auth-key. I don't
+  // want another duplicated secret for it."
+  test("is the auth-key field of the tailscale item, with no second copy.", async () => {
     const { onePasswordConfiguration, toOnePasswordReference } = await import(
       ".."
     )
-    const name = "windows-dev/tailscale-auth-key"
+    const name = "tailscale/auth-key"
 
     expect(onePasswordConfiguration.getNames()).toContain(name)
+    expect(onePasswordConfiguration.getNames()).not.toContain(
+      "windows-dev/tailscale-auth-key",
+    )
     expect(toOnePasswordReference(name, "home-ops")).toEqual(
-      "op://home-ops/windows-dev/tailscale-auth-key",
+      "op://home-ops/tailscale/auth-key",
     )
   })
 })

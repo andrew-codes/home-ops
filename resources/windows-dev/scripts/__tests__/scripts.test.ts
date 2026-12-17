@@ -288,7 +288,7 @@ describe("deploy", () => {
     async (target) => {
       await deploy(
         configurationApi({
-          "windows-dev/tailscale-auth-key": `${TAILSCALE_KEY}\n`,
+          "tailscale/auth-key": `${TAILSCALE_KEY}\n`,
         }),
         undefined,
         targetOptions(target),
@@ -309,9 +309,7 @@ describe("deploy", () => {
   ])(
     "deploys without an auth key when the field is %s, for a joined guest",
     async (_name, value) => {
-      await deploy(
-        configurationApi({ "windows-dev/tailscale-auth-key": value }),
-      )
+      await deploy(configurationApi({ "tailscale/auth-key": value }))
 
       const [, , , , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
       expect(secretVars).toEqual({ windows_password: PASSWORD })
@@ -334,12 +332,12 @@ describe("deploy", () => {
 
   it("does not read the auth key for deploy-infinitary", async () => {
     const api = configurationApi({
-      "windows-dev/tailscale-auth-key": TAILSCALE_KEY,
+      "tailscale/auth-key": TAILSCALE_KEY,
     })
 
     await deploy(api, undefined, targetOptions("deploy-infinitary"))
 
-    expect(api.get).not.toHaveBeenCalledWith("windows-dev/tailscale-auth-key")
+    expect(api.get).not.toHaveBeenCalledWith("tailscale/auth-key")
   })
 
   it("offers only the windows-dev/public key, matched in the SSH agent by its public half", async () => {

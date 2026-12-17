@@ -306,7 +306,7 @@ class TailscaleStepTests(unittest.TestCase):
             with self.subTest(key=key):
                 result = self.run_play([node("NeedsLogin")], key=key)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("windows-dev/tailscale-auth-key", result.output)
+                self.assertIn("the 1Password field tailscale/auth-key is empty", result.output)
                 self.assertNotIn(SECRET, result.output)
                 self.assertEqual(self.calls(), [])
 
@@ -348,7 +348,7 @@ def signed_out(case):
 
 @unittest.skipUnless(PWSH, "pwsh is not installed")
 class TailscaleRuleTests(unittest.TestCase):
-    """Two rules, each over every state x node key or none x auth key or none x `up` succeeding or not.
+    """Three rules, each over every state x node key or none x auth key or none x `up` succeeding or not.
 
     The captain's ask: a rerun is safe on a joined guest, and the key is never on a command line
     or in the output. Connect-Tailnet runs as written with tailscale.exe calls recorded.
@@ -402,8 +402,14 @@ class TailscaleRuleTests(unittest.TestCase):
             with self.subTest(**case):
                 used = any(a.startswith("--auth-key=") for call in result["calls"] for a in call)
                 self.assertEqual(used, signed_out(case) and bool(case["key"]))
-                if not signed_out(case):
-                    self.assertNotIn("tailscale-auth-key", result["said"])
+
+    # Intent: the deploy stops with a plain message when the key is missing, expired or
+    # already used, and needs none when windows-dev is already connected.
+    def test_only_a_guest_that_could_not_join_is_told_to_save_a_new_key(self):
+        for case, result in zip(self.cases, self.results):
+            with self.subTest(**case):
+                could_not_join = signed_out(case) and (not case["key"] or case["up"] != 0)
+                self.assertEqual("1Password field tailscale/auth-key" in result["said"], could_not_join)
 
     def test_the_key_is_never_an_argument_in_a_message_or_left_on_disk(self):
         for case, result in zip(self.cases, self.results):

@@ -5,7 +5,8 @@ node, so its traffic and its DNS go phone -> tunnel -> this LXC. Provisioning is
 the LXC, then Ansible for Tailscale and its sysctls). Provision only creates a new container: its hostname carries a fresh
 uuid on every run and no Terraform state of the existing container is kept, so running it against the live exit node fails
 with `CT 20170 already exists on node pve-next`. It cannot modify the existing container. Use it for a new exit node, and change
-the existing one in place (below).
+the existing one in place (below). Save an unused auth key in `tailscale/auth-key` first: [windows-dev](../../resources/windows-dev/README.md#tailscale)
+joins with the same field, and a one-off key works once.
 
 The new container accepts every public key in `proxmox/ssh-key/public` and `dev/ssh-key/public` (one key per line, checked before Terraform runs, see [`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md)). The keys are set when the container is created; a key added later reaches the live exit node only by adding it to `/root/.ssh/authorized_keys` in place.
 
