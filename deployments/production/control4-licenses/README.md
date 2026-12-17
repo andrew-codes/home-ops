@@ -33,6 +33,6 @@ The pod reads it only when it starts: `kubectl rollout restart deploy/control4-l
 3. Open a pull request from the branch and merge it. Flux applies the sealed secret and the changed annotation. The changed pod template makes the Deployment recreate the pod, which reads the new password on start. No manual restart is needed.
 4. Check that the pod is Ready and started after the sealed secret was updated, and that `/v1/keys` is unchanged. Dealer links are not affected: they are stored as hashes of random tokens, not derived from the owner password.
 
-If the command fails before its commit, the tree is restored and the vault holds the new password, so run the command again. If it fails at the push, do not run it again: push the commit it made with `git push origin HEAD:refs/heads/<branch>`.
+If the command fails, follow its message. A refusal before the vault write changes nothing. Once the vault holds the new password, the tree is restored, and running the command again is safe. If it fails at the push, do not run it again: push the commit it made with `git push origin HEAD:refs/heads/<branch>`.
 
 The end-to-end test is `scripts/tests/rotate-control4-owner-password.test.sh`. It needs kubeseal and skips without it.
