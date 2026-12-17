@@ -1,0 +1,51 @@
+---
+# Logs the node out of its iSCSI volumes after `kubeadm reset` has stopped the
+# pods. Shutdown stops the network and then still reads every attached disk, and
+# that read waits iscsi_replacement_timeout (vars/iscsi.yml), so a reboot with a
+# volume attached hangs for an hour.
+
+# kubeadm unmounts the volumes on the host first, and only warns when it cannot
+# remove a container, which has a mount of its own. Until the last mount is gone,
+# writes may still be on their way to the disk, and a logout would lose them. The
+# kernel answers an exclusive open with EBUSY until then, whichever mount
+# namespace the mount is in. It checks that before it asks the disk, so any other
+# error means that nothing uses the disk.
+- name: Wait until nothing uses the iSCSI disks
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import errno, glob, os, sys
+        busy = []
+        for path in sorted(glob.glob(os.environ["SESSIONS"] + "/session*/device/target*/*:*/block/*")):
+            disk = "/dev/" + os.path.basename(path)
+            try:
+                os.close(os.open(disk, os.O_RDONLY | os.O_EXCL))
+            except OSError as error:
+                if error.errno == errno.EBUSY:
+                    busy.append(disk)
+        if busy:
+            sys.exit("Still in use, so not detached: " + ", ".join(busy))
+  environment:
+    SESSIONS: "{{ iscsi_session_sysfs | default('/sys/class/iscsi_session') }}"
+  register: iscsi_disks
+  until: iscsi_disks.rc == 0
+  retries: "{{ iscsi_detach_retries | default(60) }}"
+  delay: "{{ iscsi_detach_delay | default(5) }}"
+  changed_when: false
+
+# Session mode takes the sessions from the kernel. `-m node --logoutall=all`
+# reads the node record of each one: that waits for open-iscsi's lock, which an
+# iscsiadm that was killed leaves behind, and it skips a session without a record.
+# The records stay, because deleting one needs the lock as well. Nothing here puts
+# a time limit on iscsiadm, because killing it is what leaves that lock.
+- name: Log out of the iSCSI sessions
+  ansible.builtin.shell: |
+    set -- "$SESSIONS"/session*
+    [ -e "$1" ] || exit 0
+    iscsiadm -m session --logout
+  environment:
+    SESSIONS: "{{ iscsi_session_sysfs | default('/sys/class/iscsi_session') }}"
+  register: iscsi_logout
+  changed_when: iscsi_logout.stdout | length > 0

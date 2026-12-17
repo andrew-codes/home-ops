@@ -17,7 +17,8 @@ Two distinct, separately invokable nx targets exist. Do not conflate them:
 
 - `nx run resource-k8s:deploy` (`scripts/deploy.ts` -> `src/deployment/deploy.yml`) - the
   **fresh** path. Resets any prior kubeadm/CNI/kubelet state first (imports
-  `playbooks/reset-k8s.yml`), then provisions/inits a clean cluster. Safe to (re-)run
+  `playbooks/reset-k8s.yml`), then provisions/inits a clean cluster. The reset also logs the node
+  out of its iSCSI volumes; their data stays on TrueNAS. Safe to (re-)run
   against a brand-new node or one being intentionally rebuilt. `nx run resource-k8s:provision`
   runs this after Terraform-provisioning the VM.
 - `nx run resource-k8s:deploy/upgrade` (`scripts/deploy-upgrade.ts` ->

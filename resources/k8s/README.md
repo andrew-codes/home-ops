@@ -29,7 +29,8 @@ The `nx` commands on this page read 1Password. If the terminal loads an `OP_SERV
 2. Terraform (`src/provision/provision.tf`): clones the template into the VM.
 3. `src/provision/provision.yml`: waits for SSH.
 
-4. `nx run resource-k8s:deploy` (`scripts/deploy.ts`): `reset-k8s` (skipped on a fresh VM with no kubeadm), `prepare` (packages, containerd, kubeadm, iSCSI,
+4. `nx run resource-k8s:deploy` (`scripts/deploy.ts`): `reset-k8s` (`kubeadm reset`, skipped on a fresh VM with no kubeadm, and
+   [detaching the iSCSI volumes](#deploy-on-a-node-that-has-volumes)), `prepare` (packages, containerd, kubeadm, iSCSI,
    multipath), `restore-state` (only with `--restore`), `setup-k8s` (kubeadm init,
    Flannel). It then saves the kubeconfig to `k8s/config`.
 
@@ -74,6 +75,21 @@ once, logs nothing out and leaves the VM's own disks alone. The reasoning and th
 - The IQN is `iscsi_initiator_name` in `src/deployment/vars/iscsi.yml`. The StorageClass allows only that name
   (`iscsi.initiators` in `infrastructure/base/truenas-csi/helm-release.yaml`), so the two must stay equal; a unit test
   checks it. A rebuilt VM gets the same name back.
+
+### Deploy on a node that has volumes
+
+`nx run resource-k8s:deploy` and `nx run resource-k8s:reset` work on a node whose pods have iSCSI volumes. After
+`kubeadm reset` has stopped the pods, `src/deployment/tasks/iscsi-detach.yml` waits until nothing uses the iSCSI disks.
+Then it logs the node out of all of them. The zvols on TrueNAS and their data stay. Without the logout, the node hangs for
+an hour when it reboots (`iscsi_replacement_timeout`): it stops the network and then still reads the disks.
+
+If a disk is still in use after 5 minutes, the run stops with `Still in use, so not detached: /dev/sdb`. The cluster is
+gone by then, but every volume is still attached and the node does not reboot. Find the processes that still have the disk
+mounted, stop them, and run the deploy again:
+
+```sh
+ssh root@<k8s/ip> 'grep -l " /dev/sdb " /proc/[0-9]*/mountinfo'
+```
 
 ## Kernel limits
 
@@ -275,14 +291,8 @@ stopped changing on 2026-12-11, when the volumes moved to TrueNAS.
 
    If a line is missing, [add that volume](#if-the-snapshot-does-not-have-everything) before you go on.
 
-3. Get an empty cluster. If `ssh root@<k8s/ip> iscsiadm -m session` lists a session, the node still has volumes attached,
-   and the deploy hangs when it reboots the node. Detach them first:
-
-   ```sh
-   ssh root@<k8s/ip> 'kubeadm reset --force && iscsiadm -m node --logoutall=all'
-   ```
-
-   Then run `OP_VAULT=home-ops nx run resource-k8s:deploy`, without `--restore`.
+3. Get an empty cluster: run `OP_VAULT=home-ops nx run resource-k8s:deploy`, without `--restore`. The node may still have
+   volumes attached. The deploy [detaches them](#deploy-on-a-node-that-has-volumes) first.
 
 4. Put the keys and the PVs into the empty cluster:
 

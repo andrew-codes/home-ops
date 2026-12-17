@@ -19,6 +19,11 @@
       command: kubeadm reset --force
       when: kubeadm_binary.stat.exists
 
+    # Before kubelet's data is deleted below: a volume that is still mounted
+    # stops the play here.
+    - name: Detach the iSCSI volumes
+      ansible.builtin.import_tasks: ../tasks/iscsi-detach.yml
+
     - name: Restart kubelet
       service:
         name: kubelet
