@@ -414,7 +414,7 @@ fi
 
 # --- the portal in the HelmRelease -----------------------------------------------
 
-t "the driver stays on the management portal until the flip" eq "$(yq -r '.spec.values.truenas.iscsiPortal' "$hr")" 10.5.90.74:3260
+t "the driver uses the storage network portal" eq "$(yq -r '.spec.values.truenas.iscsiPortal' "$hr")" "$NEW"
 t "the API URL stays on the management address" eq "$(yq -r '.spec.values.truenas.url' "$hr")" wss://10.5.90.74
 
 t "every script passes bash -n" bash -c "for f in '$MIG'/*.sh '$TESTS'/*.sh '$MIG'/../nfs-canary.sh; do bash -n \"\$f\" || exit 1; done"
