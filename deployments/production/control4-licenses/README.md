@@ -23,3 +23,14 @@ How to move the service to another host and how to replace the lease key: [Contr
 `control4-licenses` is sealed from the 1Password item `control4-licenses`, as every other secret (`yarn nx g @ha/secrets:seal production`). The item's spare lease key stays out of the cluster.
 
 The pod reads it only when it starts: `kubectl rollout restart deploy/control4-licenses`. It exits at once, naming the entry, when the lease key or the owner password is blank.
+
+### Replacing the owner password
+
+`scripts/bin/rotate-control4-owner-password.sh` writes a new random password into the item's `owner-password` field and seals it. The password never reaches a command line, the output or a file. Run it from a checkout of this repository on a branch created from the latest `main`:
+
+1. Create the branch from `main` and push it.
+2. Run `ROTATE_BRANCH=<branch> scripts/bin/rotate-control4-owner-password.sh` with the branch checked out at its tip and a clean working tree. It pushes one commit that changes only `control4-licenses-sealed.yaml`.
+3. Open a pull request from the branch and merge it. Flux applies the sealed secret.
+4. `kubectl rollout restart deploy/control4-licenses`, then check the pod is Ready. The owner page keeps the old password until the pod restarts.
+
+The vault holds the new password as soon as step 2 writes it. If the command fails after that, the sealed file still holds the old password, so run the command again. The helper tests and the end-to-end test are `scripts/tests/rotate-control4-owner-password.test.sh`.
