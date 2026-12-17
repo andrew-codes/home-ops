@@ -241,7 +241,7 @@ describe("provision", () => {
     })
   })
 
-  it("hands the Windows password and product key to the playbook only through the secret file", async () => {
+  it("hands the Windows password and product key to the playbook only as secret variables", async () => {
     await provision(configurationApi())
 
     const [, , vars, privateKey, secretVars] = (runPlaybook as jest.Mock).mock

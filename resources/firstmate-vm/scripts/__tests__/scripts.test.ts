@@ -795,7 +795,7 @@ describe("deploy", () => {
     )
   })
 
-  it("hands the admin password to the playbook only through the secret file", async () => {
+  it("hands the admin password to the playbook only as a secret variable", async () => {
     await deploy(configurationApi().api)
 
     const [, , vars, privateKey, secretVars] = (runPlaybook as jest.Mock).mock
@@ -806,7 +806,7 @@ describe("deploy", () => {
   })
 
   // The goal this holds: the auth key reaches the play without being on a command line or
-  // in a file. runPlaybook puts its arguments on one or in the other.
+  // in a file. runPlaybook puts its vars on the command line, so the key stays out of its arguments.
   it.each([
     { ending: "works", failure: undefined },
     { ending: "fails", failure: new Error("the play failed") },
@@ -853,7 +853,7 @@ describe("deploy", () => {
     },
   )
 
-  it("hands the TrueNAS login to the playbook only through the secret file", async () => {
+  it("hands the TrueNAS login to the playbook only as secret variables", async () => {
     await deploy(
       configurationApi({
         "firstmate-vm/truenas-username": SMB_USERNAME,
@@ -986,7 +986,7 @@ describe("deploy", () => {
 })
 
 describe("verify", () => {
-  it("runs the verify playbook without reading the password or using a secret file", async () => {
+  it("runs the verify playbook without reading the password", async () => {
     const { api, get } = configurationApi()
     await verify(api)
 

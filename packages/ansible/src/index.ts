@@ -12,8 +12,10 @@ const defaultVars: Record<string, any> = {
 /**
  * The environment variable that hands the secret variables, as JSON, to
  * ansible-playbook. Only ansible-playbook and the programs it starts hold it, and
- * only while they run. No file on the deploying computer holds the values, so a
- * run ended by kill -9 or a power cut leaves none behind.
+ * only while they run, so runPlaybook writes no file with the values, and a run
+ * ended by kill -9 or a power cut leaves none of its own. Ansible itself still
+ * writes a task's values to its temporary files while the task runs, unless the
+ * task is pipelined (ansible_pipelining), and copy and template tasks always do.
  */
 const secretVarsVariable = "HA_ANSIBLE_SECRET_VARS"
 
@@ -75,8 +77,8 @@ const buildPlaybookCommand = (
 
 /**
  * Runs a playbook. `secretVars` (passwords, keys) never appear on the command
- * line, so `ps` and the shell history do not show them, and never in a file:
- * they travel in the environment of ansible-playbook alone.
+ * line, so `ps` and the shell history do not show them, and runPlaybook writes
+ * them to no file: they travel in the environment of ansible-playbook alone.
  */
 const runPlaybook = async (
   playbookPath: string,

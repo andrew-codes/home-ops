@@ -18,7 +18,7 @@ import { canLogin, waitForPort } from "./ssh-probe"
  * is matched by the public half). The transport lives here, not in
  * the playbook. The Windows password goes to the play only for autologon,
  * through runPlaybook's `secretVars`, which ansible-playbook gets in its environment
- * and in no file; nothing here elevates.
+ * rather than from a file; nothing here elevates.
  *
  * Before the play, a read-only login probe checks that SSH works. When it does
  * not (no server yet, a first logon that did not finish, a missing key), the

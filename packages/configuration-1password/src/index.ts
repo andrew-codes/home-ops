@@ -179,7 +179,7 @@ const secretNames = [
   // the SSH user. Optional: absent until the account is created.
   "firstmate-vm/truenas-username",
   // That account's SMB password. Optional: only read by `deploy` (resources/firstmate-vm),
-  // handed to the play through its private secret file, never to Terraform, the
+  // handed to the play through ansible-playbook's environment, never to Terraform, the
   // cloud-init snippet or a command line. Once the guest holds its credentials file,
   // deploy runs without it.
   "firstmate-vm/truenas",
