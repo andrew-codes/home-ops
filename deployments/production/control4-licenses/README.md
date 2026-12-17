@@ -30,12 +30,12 @@ Both providers are off. `CALENDAR_PROVIDERS` is not set in `deployment.yaml`, so
 
 Both providers return to `https://drivers.andrew.codes/calendar/return`.
 
-To change the Google secret, update the 1Password field `google-client-secret`, seal it with the command below, and commit the sealed file. The pod reads the secret only at start, so run `kubectl rollout restart deploy/control4-licenses` after the change is applied.
+To change the Google secret, update the 1Password field `google-client-secret`, then seal and apply it as described under [Secrets](#secrets). The pod reads the secret only at start, so the restart in that section applies here too.
 
 Before a provider is named in `CALENDAR_PROVIDERS`, two things must hold:
 
-- Plain HTTP must not serve the calendar sign-in. Today `http://drivers.andrew.codes/calendar` answers without redirecting to HTTPS. Turn on Cloudflare's "Always Use HTTPS" for the zone, or add an equivalent redirect rule. That setting is made by hand in Cloudflare, outside this repo.
-- Pending sign-in results must stay out of the nightly license-volume backup. The service keeps them on `/data` for about ten minutes, and the nightly Velero backup covers that volume. COD-34 (control4-drivers) moves them out of the backed-up volume; this stays a condition until COD-34 is merged and deployed.
+- Plain HTTP must not serve the calendar sign-in. The Cloudflare redirect rule "Calendar HTTP to HTTPS" on the `andrew.codes` zone sends `http://drivers.andrew.codes/calendar` and `/calendar/*` to HTTPS with a 301. It is made by hand in Cloudflare, outside this repo, and covers only those paths. Do not turn on a zone-wide setting for it.
+- Pending sign-in results must stay out of the nightly license-volume backup. The service keeps them on `/data` for about ten minutes, and the nightly Velero backup covers that volume. The license service's repository has a change that moves them out of the backed-up volume; this stays a condition until that change is merged and deployed.
 
 ## Secrets
 
