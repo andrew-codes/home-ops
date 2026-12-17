@@ -116,9 +116,11 @@ Two critical alerts (the `vlagent` group in `deployments/base/alerting/vmrules.y
 both are up, which `TargetDown` cannot see. Each names the node, not the pod, so a vlagent restart stays one incident:
 
 - `VLAgentDroppingData`: VictoriaLogs answered 400 or 404 and vlagent skipped the block. A version mismatch between
-  vlagent and VictoriaLogs (pinned in separate files) or a wrong remote write URL causes it. The `vlagent-vlagent`
-  pod's log has the reason.
-- `VLAgentQueueDroppingData`: the disk queue is full, so the oldest queued logs are dropped. The queue holds 2GB
+  vlagent and VictoriaLogs (pinned in separate files) or a wrong remote write URL causes it. The log of the
+  vlagent pod on the named node (a pod of the `vlagent-vlagent` DaemonSet) has the reason. VictoriaLogs is up in
+  this case.
+- `VLAgentQueueDroppingData`: the disk queue is full, so the oldest queued logs are dropped. It can fire while VictoriaLogs is down
+  (`TargetDown` fires too) or up but refusing writes. The queue holds 2GB
   after compression, roughly 7.5GB of raw logs. At 99 to 120MB a day that lasts 17 to 20 days, and about 11 days at
   the rate of the longest outage seen. A 126 minute VictoriaLogs outage filled under 1% of it.
 

@@ -192,7 +192,7 @@ spec:
             severity: critical
           annotations:
             summary: "vlagent is losing pod logs on node {{ $labels.node }}"
-            description: "vlagent on node {{ $labels.node }} dropped {{ $value }} blocks of pod logs in the last 5 minutes because VictoriaLogs rejected them. Those logs are lost. The vlagent-vlagent pod's own log (kubectl logs) has the reason; check that vlagent and VictoriaLogs run the same version and that the remoteWrite URL is right."
+            description: "vlagent on node {{ $labels.node }} dropped {{ $value }} blocks of pod logs in the last 5 minutes because VictoriaLogs rejected them. Those logs are lost. The log of the vlagent pod on that node (kubectl logs) has the reason; check that vlagent and VictoriaLogs run the same version and that the remoteWrite URL is right."
         - alert: VLAgentQueueDroppingData
           expr: sum(increase(vm_persistentqueue_bytes_dropped_total{job="vlagent"}[5m])) without (path, name, instance) > 0
           labels:

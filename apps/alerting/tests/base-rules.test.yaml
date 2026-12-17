@@ -454,27 +454,38 @@ tests:
           - exp_labels: *losing_logs
             exp_annotations:
               summary: "vlagent is losing pod logs on node k8s-main"
-              description: "vlagent on node k8s-main dropped 3 blocks of pod logs in the last 5 minutes because VictoriaLogs rejected them. Those logs are lost. The vlagent-vlagent pod's own log (kubectl logs) has the reason; check that vlagent and VictoriaLogs run the same version and that the remoteWrite URL is right."
+              description: "vlagent on node k8s-main dropped 3 blocks of pod logs in the last 5 minutes because VictoriaLogs rejected them. Those logs are lost. The log of the vlagent pod on that node (kubectl logs) has the reason; check that vlagent and VictoriaLogs run the same version and that the remoteWrite URL is right."
       - eval_time: 11m
         alertname: VLAgentDroppingData
         exp_alerts:
           - exp_labels: *losing_logs
             exp_annotations:
               summary: "vlagent is losing pod logs on node k8s-main"
-              description: "vlagent on node k8s-main dropped 7 blocks of pod logs in the last 5 minutes because VictoriaLogs rejected them. Those logs are lost. The vlagent-vlagent pod's own log (kubectl logs) has the reason; check that vlagent and VictoriaLogs run the same version and that the remoteWrite URL is right."
+              description: "vlagent on node k8s-main dropped 7 blocks of pod logs in the last 5 minutes because VictoriaLogs rejected them. Those logs are lost. The log of the vlagent pod on that node (kubectl logs) has the reason; check that vlagent and VictoriaLogs run the same version and that the remoteWrite URL is right."
       - eval_time: 17m
         alertname: VLAgentDroppingData
         exp_alerts: []
 
-  # vmagent's own full queue is the other alert's business.
+  # Intent: each queue alert reads only its own agent's job; the counter is shared.
   - name: metrics dropped from vmagent's full queue do not fire the pod log alerts
     interval: 10s
     input_series:
       - series: 'vm_persistentqueue_bytes_dropped_total{cluster="home-ops",job="vmagent",instance="localhost:8429",name="1:secret-url",path="/tmpData/persistent-queue/1_6EF5AA819049808F",pod="vmagent-a"}'
         values: "0x53 3145728x60"
+      # Jobs that also export the shared queue counter, or lack a job label, are
+      # neither agent's business.
+      - series: 'vm_persistentqueue_bytes_dropped_total{cluster="home-ops",job="victoria-logs",instance="10.244.0.20:9428",name="1:secret-url",path="/data/q"}'
+        values: "0x53 3145728x60"
+      - series: 'vm_persistentqueue_bytes_dropped_total{cluster="home-ops",instance="10.244.0.21:9999",name="1:secret-url",path="/data/q"}'
+        values: "0x53 3145728x60"
+      - series: 'vlagent_remotewrite_packets_dropped_total{cluster="home-ops",job="victoria-logs",instance="10.244.0.20:9428",url="1:secret-url"}'
+        values: "0x53 3x60"
     alert_rule_test:
       - eval_time: 10m
         alertname: VLAgentQueueDroppingData
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: VLAgentDroppingData
         exp_alerts: []
       - eval_time: 10m
         alertname: VMAgentQueueDroppingData
