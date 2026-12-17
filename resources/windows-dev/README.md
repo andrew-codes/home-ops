@@ -680,6 +680,6 @@ Windows or `pve-next`. These have never run on windows-dev or its host:
   throwaway Windows 11 VM only.
 - **The Tailscale join with the key in `TAILSCALE_AUTH_KEY`.** No recorded `deploy` has joined windows-dev that way.
   It is unknown whether windows-dev removes its temporary key file when the deploy is killed during the join.
-- **The automatic sign-in at boot.** `deploy` sets it up, but the VM has not restarted since.
+- **The automatic sign-in at boot.** `deploy` sets it up, but nobody has recorded a restart of the VM since then.
 - **A nightly Infinitary update that installs a release.** The first run, on Dec 16, 2026, found no newer stable
   release.

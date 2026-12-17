@@ -760,8 +760,8 @@ the token from the Default keyring.
 
 ## Not verified
 
-The VM is running, and a full `deploy` and `verify` ran on it on Dec 16, 2026. The local tests cover the
-scripts (jest), the host preparation and the verify play against stand-in commands (Python),
+The VM is running. A full `deploy` ran on it on Dec 16 and Dec 17, 2026, and `verify` on Dec 16. The local tests
+cover the scripts (jest), the host preparation and the verify play against stand-in commands (Python),
 `ansible-playbook --syntax-check` and `terraform validate`. These have not run on the real host or guest, or
 nobody has recorded seeing them there:
 
@@ -792,16 +792,17 @@ nobody has recorded seeing them there:
   Ubuntu 24.04 container (unlocked, locked as after a restart with a display present, missing), and `kubectl
 auth whoami` runs the README's own kubeconfig against a stand-in API server that accepts only the stored
   token (`tests/test_keyring_credential.py`). On the VM, `kubectl` reads the real cluster with the token from
-  its keyring. After the restart on Dec 17, 2026 it stopped at once and said that the keyring is locked. Not
-  seen there: the helper's message for a missing token.
+  its keyring, and it stopped at once with the locked message when the keyring was locked. Not seen there: the
+  helper's message for a missing token.
 - **gcx after a restart.** The launcher and the deploy step ran with gcx 1.8.0 in an Ubuntu 24.04 container,
   with a throwaway Login and Default keyring, a display that a prompt could open on and two stand-in Grafana
   servers (`tests/test_gcx.py`). Not seen: the deploy storing the real token on the guest, or `gcx` reading
   the real Grafana after a restart of `firstmate-vm`.
-- **The keyring opening by itself.** The service, the unlock program, the phone key's limits and the host file
-  were run in containers and a throwaway VM with an invented password. Not seen: the real Proxmox host passing
-  the credential to this VM, the provider leaving `args` on the real host, the Default keyring opening on
-  `firstmate-vm`, or the Shortcuts steps on an iPhone.
+- **The phone button, and a keyring password that no longer matches.** On Dec 17, 2026, after `provision`,
+  `deploy` and a **Reboot** in Proxmox, the Default keyring opened at boot with nobody signed in, and `kubectl`
+  read the cluster. The phone key's limits and a password that no longer matches ran only in containers and a
+  throwaway VM. Not seen: the Shortcuts steps on an iPhone, and a later `provision` that leaves the `args` line in
+  place on the real host.
 - **Restart.** On Dec 15, 2026 the VM was restarted with the autologin drop-in, linger and the service in
   place. Seen on that boot: LightDM logged the admin user in at boot (a seat0 session with
   `Service=lightdm-autologin` and `Display=:0`), LightDM's X server kept `:0` and Infinitary's Xvfb was on `:1`,
@@ -816,7 +817,7 @@ start-at-boot` over SSH finding the user manager (it needs `XDG_RUNTIME_DIR`, wh
   newer stable release and reported success; the keyring stayed unlocked and xrdp kept running. Not seen on the
   VM: a release being installed, the restart after it, and the keyring and xrdp across that. Those ran only in
   Ubuntu 24.04 containers with the real packages, a scripted AI model, a throwaway keyring and a stand-in service.
-- **What `deploy` gained after that run:** the step that unlocks an admin password
-  [cloud-init locked](#resizing-rebuilding-removing), and the message that names a [devtools](#devtools)
-  checkout it left unpulled.
+- **Two cases of `deploy`:** unlocking an admin password that cloud-init
+  [locked](#resizing-rebuilding-removing), because the password was not locked when `deploy` last ran, and the
+  message that names a [devtools](#devtools) checkout it left unpulled.
 - Idle memory and CPU of the guest.
