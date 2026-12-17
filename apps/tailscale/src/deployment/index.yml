@@ -69,6 +69,8 @@
         net.ipv6.conf.all.forwarding: "1"
 
     # `up` without a key prints a login link and waits for it, which no_log would hide.
+    # `op read` already fails on a blank field, so a run from 1Password gets here only
+    # with a field that holds nothing but whitespace.
     - name: Require the Tailscale auth key
       ansible.builtin.assert:
         that: authKey | default('') | trim | length > 0
