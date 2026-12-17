@@ -46,15 +46,16 @@ const target = (id: number, authNetworks: string[]) => ({
   auth_networks: authNetworks,
 })
 
-// Runs one tasks file against a stand-in midclt that serves the given NAS state
-// and logs every call that is not a query. Needs ansible-playbook.
-const runPlay = (
-  tasks: "isos-nfs" | "iscsi-exposure",
-  nas: Nas,
-  vars: Record<string, unknown>,
-): Result => {
+const tmpDir = () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "truenas-exposure-"))
   tmpDirs.push(dir)
+  return dir
+}
+
+// A stand-in midclt that serves the given NAS state and logs every call that is
+// not a query.
+const standInNas = (nas: Nas) => {
+  const dir = tmpDir()
   const bin = path.join(dir, "bin")
   fs.mkdirSync(bin)
   const log = path.join(dir, "calls.log")
@@ -101,41 +102,118 @@ esac
 `,
     { mode: 0o755 },
   )
-  const playbook = path.join(dir, "play.yml")
-  fs.writeFileSync(
-    playbook,
-    `---
-- hosts: localhost
+  return {
+    bin,
+    writes: () =>
+      fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n") : [],
+  }
+}
+
+const play = (hosts: string, setup: string, tasks: string) => `---
+- hosts: ${hosts}
   gather_facts: no
   connection: local
   vars_files:
     - ${path.join(deploy, "vars", "exposure.yml")}
     - ${path.join(deploy, "vars", "storage-network.yml")}
-  tasks:
-    - ansible.builtin.import_tasks: ${path.join(deploy, "tasks", `${tasks}.yml`)}
-`,
-  )
+${setup}    - ansible.builtin.import_tasks: ${path.join(deploy, "tasks", `${tasks}.yml`)}
+`
+
+const ansibleEnv = (dir: string) => ({
+  ...process.env,
+  ANSIBLE_NOCOLOR: "1",
+  ANSIBLE_HOME: path.join(dir, "ansible-home"),
+  ANSIBLE_LOCAL_TEMP: path.join(dir, "tmp"),
+})
+
+// Runs one tasks file against a stand-in NAS. Needs ansible-playbook.
+const runPlay = (
+  tasks: "isos-nfs" | "iscsi-exposure",
+  nas: Nas,
+  vars: Record<string, unknown>,
+): Result => {
+  const dir = tmpDir()
+  const { bin, writes } = standInNas(nas)
+  const playbook = path.join(dir, "play.yml")
+  fs.writeFileSync(playbook, play("localhost", "  tasks:\n", tasks))
   const result = spawnSync(
     "ansible-playbook",
     [playbook, "--extra-vars", JSON.stringify(vars)],
     {
       encoding: "utf8",
-      env: {
-        ...process.env,
-        PATH: `${bin}:${process.env.PATH}`,
-        ANSIBLE_NOCOLOR: "1",
-        ANSIBLE_HOME: path.join(dir, "ansible-home"),
-        ANSIBLE_LOCAL_TEMP: path.join(dir, "tmp"),
-      },
+      env: { ...ansibleEnv(dir), PATH: `${bin}:${process.env.PATH}` },
     },
   )
   return {
     status: result.status,
     output: `${result.stdout}${result.stderr}`,
-    writes: fs.existsSync(log)
-      ? fs.readFileSync(log, "utf8").trim().split("\n")
-      : [],
+    writes: writes(),
   }
+}
+
+// Runs the iSCSI tasks once per case in a single play, one inventory host and
+// stand-in NAS each, because a process per case would take minutes.
+const runIscsiCases = (
+  cases: Record<string, { nas: Nas; vars: Record<string, unknown> }>,
+): Record<string, Omit<Result, "output">> => {
+  const dir = tmpDir()
+  const nases = Object.entries(cases).map(([name, { nas, vars }], index) => {
+    const host = `case${index}`
+    const varsFile = path.join(dir, `${host}.json`)
+    fs.writeFileSync(varsFile, JSON.stringify(vars))
+    return { name, host, varsFile, ...standInNas(nas) }
+  })
+  const inventory = path.join(dir, "inventory.json")
+  fs.writeFileSync(
+    inventory,
+    JSON.stringify({
+      all: {
+        hosts: Object.fromEntries(
+          nases.map(({ host, varsFile, bin }) => [
+            host,
+            { case_vars: varsFile, case_bin: bin },
+          ]),
+        ),
+      },
+    }),
+  )
+  const playbook = path.join(dir, "play.yml")
+  // include_vars, because an inventory variable does not override vars_files.
+  fs.writeFileSync(
+    playbook,
+    play(
+      "all",
+      `  environment:
+    PATH: "{{ case_bin }}:${process.env.PATH}"
+  tasks:
+    - ansible.builtin.include_vars: "{{ case_vars }}"
+`,
+      "iscsi-exposure",
+    ),
+  )
+  const { stdout, stderr } = spawnSync(
+    "ansible-playbook",
+    [playbook, "--inventory", inventory],
+    {
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+      env: {
+        ...ansibleEnv(dir),
+        ANSIBLE_FORKS: String(os.availableParallelism()),
+        ANSIBLE_PIPELINING: "1",
+        ANSIBLE_PYTHON_INTERPRETER: "auto_silent",
+      },
+    },
+  )
+  return Object.fromEntries(
+    nases.map(({ name, host, writes }) => {
+      const recap = stdout.match(
+        new RegExp(`^${host} .*unreachable=0 +failed=([01]) `, "m"),
+      )
+      if (!recap) throw new Error(`No result for ${name}: ${stderr}`)
+      return [name, { status: Number(recap[1]), writes: writes() }]
+    }),
+  )
 }
 
 const base: Nas = {
@@ -145,10 +223,11 @@ const base: Nas = {
   addresses: [NAS, "fe80::1"],
 }
 
-const iscsiVars = {
+const iscsiHosts = {
   observability_host: NODE,
   truenas_iscsi_portal_ip: NAS,
 }
+const iscsiVars = { ...iscsiHosts, truenas_iscsi_path: "mgmt" }
 
 describe("isos NFS export", () => {
   const vars = { truenas_isos_nfs_hosts: [PROXMOX] }
@@ -471,6 +550,226 @@ describe("iSCSI exposure on the storage path", () => {
       expect(checked.writes).toHaveLength(2)
     })
   })
+
+  describe("with no path named, on a cluster that uses the storage path", () => {
+    const done: Nas = {
+      ...ready,
+      addresses: [NAS, STORAGE_NAS],
+      portals: [portal(STORAGE_NAS)],
+      targets: [target(4, [`${STORAGE_NODE}/32`])],
+      sessions: [{ initiator_addr: STORAGE_NODE }],
+    }
+    const withNewVolume = { ...done, targets: [...done.targets, target(6, [])] }
+    const apply = {
+      ...iscsiHosts,
+      truenas_links_cabled: true,
+      truenas_iscsi_exposure_apply: true,
+    }
+
+    it("has nothing to change, report or pause", () => {
+      const applied = runPlay("iscsi-exposure", done, apply)
+      const reported = runPlay("iscsi-exposure", done, iscsiHosts)
+
+      expect(applied.status).toBe(0)
+      expect(applied.writes).toEqual([])
+      expect(reported.status).toBe(0)
+      expect(reported.output).toContain("Nothing held.")
+      expect(reported.output).not.toContain("PAUSED")
+    })
+
+    it("limits the target of a new volume to the storage address and nothing else", () => {
+      const reported = runPlay("iscsi-exposure", withNewVolume, iscsiHosts)
+      const applied = runPlay("iscsi-exposure", withNewVolume, apply)
+
+      expect(reported.writes).toEqual([])
+      expect(reported.output).toContain("1 CSI target(s) not limited")
+      expect(reported.output).toContain(
+        "HELD: set TRUENAS_ISCSI_EXPOSURE=apply to put them on path storage",
+      )
+      expect(applied.status).toBe(0)
+      expect(applied.writes).toEqual([
+        `iscsi.target.update 6 {"auth_networks": ["${STORAGE_NODE}/32"]}`,
+      ])
+    })
+
+    it("refuses after a rollback, while the sessions use the old address", () => {
+      const result = runPlay(
+        "iscsi-exposure",
+        {
+          ...done,
+          portals: [portal(NAS)],
+          targets: [target(4, [`${NODE}/32`])],
+          sessions: [{ initiator_addr: NODE }],
+        },
+        apply,
+      )
+
+      expect(result.status).not.toBe(0)
+      expect(result.writes).toEqual([])
+      expect(result.output).toContain("1 session(s) still log in")
+    })
+  })
+
+  describe("going back to the old path", () => {
+    const onStorage: Nas = {
+      ...ready,
+      addresses: [NAS, STORAGE_NAS],
+      portals: [portal(STORAGE_NAS)],
+      targets: [target(4, [`${STORAGE_NODE}/32`])],
+      sessions: [{ initiator_addr: STORAGE_NODE }, { initiator_addr: NODE }],
+    }
+    const apply = { ...iscsiVars, truenas_iscsi_exposure_apply: true }
+    const backOnMgmt = [
+      `iscsi.target.update 4 {"auth_networks": ["${NODE}/32"]}`,
+      `iscsi.portal.update 1 {"listen": [{"ip": "${NAS}"}]}`,
+    ]
+
+    it("refuses while a session still logs in from the storage address", () => {
+      const result = runPlay("iscsi-exposure", onStorage, apply)
+
+      expect(result.status).not.toBe(0)
+      expect(result.writes).toEqual([])
+      expect(result.output).toContain("1 session(s) log in from the storage")
+      expect(result.output).toContain("TRUENAS_ISCSI_PATH=both")
+    })
+
+    it("leaves only the old address once no session uses the storage one", () => {
+      const result = runPlay(
+        "iscsi-exposure",
+        { ...onStorage, sessions: [{ initiator_addr: NODE }] },
+        apply,
+      )
+
+      expect(result.status).toBe(0)
+      expect(result.writes).toEqual(backOnMgmt)
+    })
+
+    it("takes a check of the storage portal, not of the old one, for sessions that do not say where they come from", () => {
+      const unknown = { ...onStorage, sessions: [{ target: "iqn.x:csi-1" }] }
+
+      const oldPortalChecked = runPlay("iscsi-exposure", unknown, {
+        ...apply,
+        truenas_iscsi_sessions_checked: true,
+      })
+      const storagePortalChecked = runPlay("iscsi-exposure", unknown, {
+        ...apply,
+        truenas_iscsi_storage_sessions_checked: true,
+      })
+
+      expect(oldPortalChecked.status).not.toBe(0)
+      expect(oldPortalChecked.writes).toEqual([])
+      expect(oldPortalChecked.output).toContain("do not report their address")
+      expect(storagePortalChecked.status).toBe(0)
+      expect(storagePortalChecked.writes).toEqual(backOnMgmt)
+    })
+
+    it("applies with the storage link down, whatever sessions the NAS still lists", () => {
+      const result = runPlay(
+        "iscsi-exposure",
+        {
+          ...onStorage,
+          storageNic: { addresses: [STORAGE_NAS], link: "LINK_STATE_DOWN" },
+        },
+        apply,
+      )
+
+      expect(result.status).toBe(0)
+      expect(result.writes).toEqual(backOnMgmt)
+    })
+  })
+
+  // The need behind the refusals: no deploy may cut the cluster off its volumes,
+  // and a rollback still has to work. So an apply run is refused exactly when it
+  // would close an address a live session uses, or needs a link that is down.
+  it("applies a path exactly when no live session loses its address", () => {
+    const keeps = {
+      mgmt: [NODE],
+      both: [NODE, STORAGE_NODE],
+      storage: [STORAGE_NODE],
+    }
+    // Whether a session hides its address, and the confirmations that speak of
+    // such a session. They mean nothing when every session reports one.
+    const hidden = [
+      { unreported: false, oldChecked: false, storageChecked: false },
+      { unreported: true, oldChecked: false, storageChecked: false },
+      { unreported: true, oldChecked: true, storageChecked: false },
+      { unreported: true, oldChecked: false, storageChecked: true },
+      { unreported: true, oldChecked: true, storageChecked: true },
+    ]
+    const cases = ([undefined, "mgmt", "both", "storage"] as const).flatMap(
+      (named) =>
+        [true, false].flatMap((linkUp) =>
+          [[], [NODE], [STORAGE_NODE], [NODE, STORAGE_NODE]].flatMap((from) =>
+            hidden.map((unknown) => ({ named, linkUp, from, ...unknown })),
+          ),
+        ),
+    )
+
+    const results = runIscsiCases(
+      Object.fromEntries(
+        cases.map((c) => [
+          JSON.stringify(c),
+          {
+            // Open to any address, so an applied path shows in full as writes.
+            nas: {
+              ...ready,
+              addresses: [NAS, STORAGE_NAS],
+              storageNic: {
+                addresses: [STORAGE_NAS],
+                link: c.linkUp ? "LINK_STATE_UP" : "LINK_STATE_DOWN",
+              },
+              portals: [portal("0.0.0.0")],
+              targets: [target(4, [])],
+              sessions: [
+                ...c.from.map((address) => ({ initiator_addr: address })),
+                ...(c.unreported ? [{ target: "iqn.x:csi-1" }] : []),
+              ],
+            },
+            vars: {
+              ...iscsiHosts,
+              ...(c.named ? { truenas_iscsi_path: c.named } : {}),
+              truenas_links_cabled: true,
+              truenas_iscsi_exposure_apply: true,
+              truenas_iscsi_sessions_checked: c.oldChecked,
+              truenas_iscsi_storage_sessions_checked: c.storageChecked,
+            },
+          },
+        ]),
+      ),
+    )
+
+    const expected = Object.fromEntries(
+      cases.map((c) => {
+        const kept = keeps[c.named ?? "storage"]
+        // No session can be live on a storage link that is down.
+        const live = c.linkUp ? [NODE, STORAGE_NODE] : [NODE]
+        const closed = live.filter((node) => !kept.includes(node))
+        const refused =
+          kept.some((node) => !live.includes(node)) ||
+          closed.some((node) => c.from.includes(node)) ||
+          (c.unreported && closed.includes(NODE) && !c.oldChecked) ||
+          (c.unreported && closed.includes(STORAGE_NODE) && !c.storageChecked)
+        const networks = kept.map((node) => `"${node}/32"`).join(", ")
+        const listen = kept
+          .map((node) => `{"ip": "${node === NODE ? NAS : STORAGE_NAS}"}`)
+          .join(", ")
+        return [
+          JSON.stringify(c),
+          refused
+            ? { status: 1, writes: [] }
+            : {
+                status: 0,
+                writes: [
+                  `iscsi.target.update 4 {"auth_networks": [${networks}]}`,
+                  `iscsi.portal.update 1 {"listen": [${listen}]}`,
+                ],
+              },
+        ]
+      }),
+    )
+    expect(Object.keys(results)).toHaveLength(160)
+    expect(results).toEqual(expected)
+  }, 300_000)
 
   it("rejects an unknown path", () => {
     const result = runPlay("iscsi-exposure", base, {

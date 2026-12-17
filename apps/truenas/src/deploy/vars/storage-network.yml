@@ -15,15 +15,17 @@ truenas_storage_prefix: 29
 truenas_storage_node_address: 192.168.20.2
 
 # Which network the iSCSI targets are reachable on:
-#   mgmt    the NAS address (truenas/ip) only. The software default, and the
-#           state before the cutover.
+#   mgmt    the NAS address (truenas/ip) only. The state before the
+#           cutover, kept for a rollback.
 #   both    the NAS address and the storage address, for the cutover: every
 #           target accepts the node on either address.
 #   storage the storage address only. The old path is gone: the state the
 #           cluster uses now.
-# scripts/deploy.ts sets it from TRUENAS_ISCSI_PATH (default mgmt). `both` and
-# `storage` need the cable in (see truenas_links_cabled).
-truenas_iscsi_path: mgmt
+# scripts/deploy.ts sets it from TRUENAS_ISCSI_PATH. The default has to be the
+# path the cluster uses: an apply run that names no path moves the portal and
+# every target to it. `both` and `storage` need the cable in (see
+# truenas_links_cabled).
+truenas_iscsi_path: storage
 
 # The address of the NIC is only changed when this is true. scripts/deploy.ts
 # sets it from TRUENAS_STORAGE_NETWORK=apply. It needs no cable.
@@ -39,3 +41,8 @@ truenas_links_cabled: false
 # node shows no session to the old portal address and the NAS cannot tell by
 # itself (see tasks/iscsi-exposure.yml).
 truenas_iscsi_sessions_checked: false
+
+# The same for the way back to `mgmt`: set TRUENAS_STORAGE_PATH_CHECKED=yes only
+# when the node shows no session to the storage address. It is not the variable
+# above, because that one is true of a cluster that runs on the storage path.
+truenas_iscsi_storage_sessions_checked: false

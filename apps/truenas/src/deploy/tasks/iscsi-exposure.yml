@@ -1,8 +1,7 @@
 ---
 # Reduces who can reach the iSCSI targets without changing any login:
 #   - the portal listens on the addresses of truenas_iscsi_path instead of
-#     0.0.0.0 (the NAS address, and during the cutover also the storage
-#     address, see vars/storage-network.yml);
+#     0.0.0.0 (see vars/storage-network.yml for the addresses of each path);
 #   - every CSI target accepts logins from the Kubernetes node addresses of that
 #     path only (iscsi.target auth_networks), in addition to the initiator IQN
 #     allow-list the driver sets.
@@ -15,10 +14,12 @@
 # one the sessions already use), the portal last.
 #
 # The `both` and `storage` paths put the storage address into use, so they wait
-# for the cable (truenas_links_cabled) and a NIC with link up. Without that they
-# are reported as PAUSED and, when applying, refused before anything is written.
+# for the cable (truenas_links_cabled) and a NIC with link up. Without that a
+# difference is reported as PAUSED and, when applying, the path is refused before
+# anything is written.
 # The `storage` path also refuses while a session still comes from the old node
-# address, because removing the old address from the portal would cut it.
+# address, because removing the old address from the portal would cut it. `mgmt`
+# refuses the same way while a session comes from the storage node address.
 - name: Read the iSCSI portals, targets, interfaces and sessions
   ansible.builtin.command: "midclt call {{ item }}"
   loop:
@@ -71,19 +72,23 @@
     truenas_iscsi_old_sessions: >-
       {{ truenas_iscsi_sessions | selectattr('initiator_addr', 'defined')
          | selectattr('initiator_addr', 'in', truenas_iscsi_allowed_networks | map('regex_replace', '/32$', '') | list) | list }}
+    truenas_iscsi_storage_sessions: >-
+      {{ truenas_iscsi_sessions | selectattr('initiator_addr', 'defined')
+         | selectattr('initiator_addr', 'equalto', truenas_storage_node_address) | list }}
     truenas_iscsi_sessions_unknown: >-
       {{ truenas_iscsi_sessions | rejectattr('initiator_addr', 'defined') | list }}
 
 - name: The storage path is waiting for the cable
   ansible.builtin.debug:
     msg: >-
-      PAUSED: path '{{ truenas_iscsi_path }}' puts {{ truenas_storage_address }} into use, and
+      PAUSED: path '{{ truenas_iscsi_path }}' uses {{ truenas_storage_address }}, and
       {{ 'STORAGE_LINKS_CABLED is not confirmed' if not (truenas_links_cabled | bool)
          else truenas_storage_nic ~ ' has no link' }}.
-      Plug the cables in, set STORAGE_LINKS_CABLED=confirmed, and check the link with
+      With the cables in, set STORAGE_LINKS_CABLED=confirmed, and check the link with
       `nx run truenas:storage-verify`.
   when:
     - truenas_iscsi_path != 'mgmt'
+    - truenas_iscsi_targets_open | length + truenas_iscsi_portals_open | length > 0
     - not (truenas_links_cabled | bool) or not (truenas_iscsi_storage_link_up | bool)
 
 - name: Refuse to apply the storage path without the cable
@@ -103,12 +108,29 @@
       Refused: {{ truenas_iscsi_old_sessions | length }} session(s) still log in from the old node
       address ({{ truenas_iscsi_allowed_networks | join(', ') }}){{ '' if truenas_iscsi_sessions_unknown | length == 0
       else ' and ' ~ (truenas_iscsi_sessions_unknown | length) ~ ' session(s) do not report their address, so the NAS cannot tell. Check `iscsiadm -m session -P1` on the node and set TRUENAS_OLD_PATH_CHECKED=yes if none uses the old portal' }}.
-      Recycle those workloads first (infrastructure/base/truenas-csi/migration/portal-cutover.sh).
-      Nothing was changed.
+      Recycle those workloads first (infrastructure/base/truenas-csi/migration/portal-cutover.sh), or
+      name the path they use with TRUENAS_ISCSI_PATH. Nothing was changed.
   when:
     - truenas_iscsi_exposure_apply | bool
     - truenas_iscsi_path == 'storage'
     - truenas_iscsi_old_sessions | length > 0 or (truenas_iscsi_sessions_unknown | length > 0 and not (truenas_iscsi_sessions_checked | bool))
+
+# Not while the storage link is down: no session can be live then, `both` is
+# refused, and this is the only way back for the volumes. The NAS can still list
+# the dead sessions for a while.
+- name: Refuse to drop the storage path while a session still uses it
+  ansible.builtin.fail:
+    msg: >-
+      Refused: {{ truenas_iscsi_storage_sessions | length }} session(s) log in from the storage node
+      address ({{ truenas_storage_node_address }}){{ '' if truenas_iscsi_sessions_unknown | length == 0
+      else ' and ' ~ (truenas_iscsi_sessions_unknown | length) ~ ' session(s) do not report their address, so the NAS cannot tell. Check `iscsiadm -m session -P1` on the node and set TRUENAS_STORAGE_PATH_CHECKED=yes if none uses the storage portal' }}.
+      Path 'mgmt' would cut them off. Apply TRUENAS_ISCSI_PATH=both first and move those workloads back
+      (Rollback in infrastructure/base/truenas-csi/README.md). Nothing was changed.
+  when:
+    - truenas_iscsi_exposure_apply | bool
+    - truenas_iscsi_path == 'mgmt'
+    - truenas_iscsi_storage_link_up | bool
+    - truenas_iscsi_storage_sessions | length > 0 or (truenas_iscsi_sessions_unknown | length > 0 and not (truenas_iscsi_storage_sessions_checked | bool))
 
 - name: Limit the CSI targets to the Kubernetes node addresses
   ansible.builtin.command:
@@ -141,4 +163,4 @@
     msg:
       - "{{ truenas_iscsi_targets_open | length }} CSI target(s) not limited to {{ truenas_iscsi_desired_networks | join(', ') }}{{ ' (limited now)' if truenas_iscsi_exposure_apply | bool else '' }}"
       - "{{ truenas_iscsi_portals_open | length }} portal(s) not bound to {{ truenas_iscsi_desired_portal_ips | join(', ') }}{{ ' (bound now)' if truenas_iscsi_exposure_apply | bool else '' }}"
-      - "{{ 'HELD: set TRUENAS_ISCSI_EXPOSURE=apply to change them, after the captain agrees.' if (truenas_iscsi_targets_open | length + truenas_iscsi_portals_open | length > 0) and not (truenas_iscsi_exposure_apply | bool) else 'Nothing held.' }}"
+      - "{{ 'HELD: set TRUENAS_ISCSI_EXPOSURE=apply to put them on path ' ~ truenas_iscsi_path ~ ', after the captain agrees.' if (truenas_iscsi_targets_open | length + truenas_iscsi_portals_open | length > 0) and not (truenas_iscsi_exposure_apply | bool) else 'Nothing held.' }}"
