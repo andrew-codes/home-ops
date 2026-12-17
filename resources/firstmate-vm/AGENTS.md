@@ -8,6 +8,10 @@ This project defines the `firstmate` development VM on `pve-next` (Ubuntu 24.04,
 
 Only `scripts/deploy.ts` reads `firstmate-vm/password`. It reaches the guest through `runPlaybook`'s `secretVars` file, is hashed on the guest from stdin, and only the hash is stored. Keep `no_log: true` on every task that touches it, keep it out of `scripts/settings.ts`, out of Terraform variables and out of `templates/cloud-init-user.yaml.j2` (that snippet is world-readable on `pve-next`). `scripts/__tests__/scripts.test.ts` and `tests/test_deploy.py` fail if any of that changes.
 
+# The Keyring Password Is Not The Admin Password
+
+`firstmate-vm/keyring-password` is the Default keyring's own password. Unlike `firstmate-vm/password`, it does reach the Proxmox host: only `scripts/provision.ts` reads it, hands it to `pve-prepare.yml` in `secretVars`, and that writes a root-only file the VM's `args` names. Keep it out of `scripts/settings.ts`, Terraform variables, the snippet and command lines, and keep `no_log: true`. Never run `unlock-keyring` against the real keyring ([README](README.md#the-keyring-opens-by-itself)).
+
 # The TrueNAS Login For The Home Assistant Share Stays Out Of Terraform, The Snippet And Command Lines
 
 `scripts/deploy.ts` reads `firstmate-vm/truenas-username` and `firstmate-vm/truenas` (both optional) and hands them over only in `runPlaybook`'s `secretVars`. `tasks/home-assistant-config.yml` writes them to a root-only credentials file with `no_log: true`; never put them in `/etc/fstab`, a command line, Terraform or the snippet, and never unmount or remount a mounted share from deploy. `tests/test_home_assistant_mount.py` and `tests/test_deploy.py` fail if any of that changes.

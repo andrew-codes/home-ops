@@ -28,6 +28,10 @@ const API_PASSWORD = "root-api-password"
 const TAILSCALE_KEY = "tskey-auth-kTestNotReal-abcdef"
 const SMB_PASSWORD = "nas pa$$word,with=odd#chars"
 const SMB_USERNAME = "firstmate-nas"
+const KEYRING_PASSWORD = "keyring {{ pa$$word }}"
+const KEYRING_BASE64 = "a2V5cmluZyB7eyBwYSQkd29yZCB9fQ=="
+const PHONE_KEY =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOeV31jB7LaKEQLOUK25oAzoFy6aOpsX9R+W+1UQrE6D"
 // Disposable keys made with ssh-keygen; the private halves were discarded.
 const KEY =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto operator"
@@ -45,6 +49,7 @@ const values: Record<string, string> = {
   "firstmate-vm/username": "dev",
   "firstmate-vm/password": PASSWORD,
   "firstmate-vm/public": `${KEY}\n`,
+  "firstmate-vm/keyring-password": KEYRING_PASSWORD,
   "truenas/ip": "192.0.2.50",
   "k8s/ip": "192.0.2.20",
   "unifi/ip": "10.0.0.1",
@@ -57,7 +62,11 @@ const configurationApi = (overrides: Record<string, string | null> = {}) => {
   const get = jest.fn(async (name: string) => {
     const value = all[name]
     if (value === null || value === undefined) {
-      throw new Error(`item ${name} not found`)
+      // The words `op read` has for a field the item does not hold.
+      const [item, field] = name.split("/")
+      throw new Error(
+        `item ${name} not found: 'home-ops/${item}' does not have a field '${field}'`,
+      )
     }
     return value
   })
@@ -164,6 +173,7 @@ describe("provision", () => {
       pve_node: "pve-next",
       vm_id: "30100",
       vm_name: "firstmate",
+      vm_in_state: false,
       template_id: "9000",
       snippet_storage: "local",
       snippet_name: "firstmate-user.yaml",
@@ -174,8 +184,12 @@ describe("provision", () => {
       host_reserve_mib: 8192,
       pool_reserve_gib: 150,
       admin_username: "dev",
+      keyring_credential_file: "/var/lib/firstmate-vm/keyring.smbios",
     })
-    expect(secretVars).toEqual({ ssh_public_keys: unsafe(KEY) })
+    expect(secretVars).toEqual({
+      ssh_public_keys: unsafe(KEY),
+      keyring_password_base64: KEYRING_BASE64,
+    })
   })
 
   it("passes every key of the list to cloud-init, the prepare playbook and the Terraform snippet", async () => {
@@ -185,6 +199,7 @@ describe("provision", () => {
     const [, , , , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
     expect(secretVars).toEqual({
       ssh_public_keys: unsafe(KEY, SECOND_KEY),
+      keyring_password_base64: KEYRING_BASE64,
     })
     const [vars] = (terraform.applyPlan as jest.Mock).mock.calls[0]
     expect(vars.sshKey).toBe(`${KEY}\n${SECOND_KEY}`)
@@ -215,6 +230,7 @@ describe("provision", () => {
       diskStorage: "local-lvm",
       snippetStorage: "local",
       startupOrder: 5,
+      keyringCredentialFile: "/var/lib/firstmate-vm/keyring.smbios",
     })
     expect(cwd).toMatch(/src\/provision$/)
   })
@@ -238,7 +254,27 @@ describe("provision", () => {
     }
   })
 
+  it("hands the keyring password to the prepare playbook alone, so it cannot reach Terraform or a command line", async () => {
+    await provision(configurationApi().api)
+
+    const [prepare, wait] = (runPlaybook as jest.Mock).mock.calls
+    const elsewhere = JSON.stringify([
+      prepare.slice(0, 4),
+      wait,
+      (terraform.applyPlan as jest.Mock).mock.calls,
+      (terraform.plan as jest.Mock).mock.calls,
+      (logger.info as jest.Mock).mock.calls,
+    ])
+    expect(elsewhere).not.toContain(KEYRING_PASSWORD)
+    expect(elsewhere).not.toContain(KEYRING_BASE64)
+    expect(wait[2]).toMatchObject({
+      keyring_credential_file: "/var/lib/firstmate-vm/keyring.smbios",
+    })
+  })
+
   it.each([
+    ["no keyring password", { "firstmate-vm/keyring-password": null }],
+    ["a keyring password of two lines", { "firstmate-vm/keyring-password": "one\ntwo" }],
     ["an empty username", { "firstmate-vm/username": " " }],
     ["a reserved username", { "firstmate-vm/username": "root" }],
     ["a username with a space", { "firstmate-vm/username": "dev user" }],
@@ -273,6 +309,28 @@ describe("provision", () => {
 
     afterEach(async () => {
       await fs.rm(stateFile, { force: true })
+    })
+
+    // HOO-194: provision must stop before writing to the host when the VM exists and
+    // this clone's state does not hold it, so the play has to know which it is.
+    it.each([
+      ["holds the firstmate VM", [{ attributes: { vmid: 30100, name: "firstmate" } }], true],
+      ["lists the resource with no VM", [], false],
+    ])("tells the prepare playbook when the state %s", async (_name, instances, held) => {
+      await fs.writeFile(
+        stateFile,
+        JSON.stringify({
+          resources: [
+            { mode: "managed", type: "proxmox_vm_qemu", name: "firstmate", instances },
+          ],
+        }),
+      )
+
+      await provision(configurationApi().api)
+
+      expect((runPlaybook as jest.Mock).mock.calls[0][2]).toMatchObject({
+        vm_in_state: held,
+      })
     })
 
     it("refuses a state that tracks something other than the firstmate VM", async () => {
@@ -347,10 +405,90 @@ describe("plan", () => {
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/password")
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/truenas")
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/truenas-username")
+    expect(get).not.toHaveBeenCalledWith("firstmate-vm/keyring-password")
   })
 })
 
 describe("deploy", () => {
+  it("hands the phone's key to the playbook as type and key data, without what else the field held", async () => {
+    const { api, get } = configurationApi({
+      "firstmate-vm/phone-unlock-key": `  ${PHONE_KEY} Shortcuts on {{ iPhone }}\n`,
+    })
+    await deploy(api)
+
+    const [, , vars, , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
+    expect(secretVars).toEqual({
+      ...keysVars,
+      admin_password: PASSWORD,
+      phone_unlock_key: PHONE_KEY,
+    })
+    expect(vars).not.toHaveProperty("phone_unlock_key")
+    expect(get).not.toHaveBeenCalledWith("firstmate-vm/keyring-password")
+  })
+
+  it("deploys without a phone key, and says the guest loses one it had", async () => {
+    await deploy(configurationApi().api)
+
+    expect((runPlaybook as jest.Mock).mock.calls[0][4]).not.toHaveProperty(
+      "phone_unlock_key",
+    )
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.stringContaining("firstmate-vm/phone-unlock-key is empty"),
+    )
+  })
+
+  // Intent: the plan, "An empty field removes it": an unreadable one is not known to be empty.
+  it.each([
+    ["deploy", deploy],
+    ["verify", verify],
+  ])(
+    "%s runs no playbook when the phone key cannot be read, so the guest keeps the key it has",
+    async (_name, script) => {
+      const { api, get } = configurationApi()
+      const read = get.getMockImplementation()!
+      get.mockImplementation(async (name: string) => {
+        if (name === "firstmate-vm/phone-unlock-key") {
+          throw new Error("could not read secret: connection reset by peer")
+        }
+        return read(name)
+      })
+
+      await expect(script(api)).rejects.toThrow(
+        /firstmate-vm\/phone-unlock-key" could not be read.*could not read secret: connection reset by peer/,
+      )
+      expect(runPlaybook).not.toHaveBeenCalled()
+    },
+  )
+
+  // The configuration package puts the cause after its own first line.
+  it("names the cause 1Password gave for an unreadable phone key", async () => {
+    const { api, get } = configurationApi()
+    const read = get.getMockImplementation()!
+    get.mockImplementation(async (name: string) => {
+      if (name === "firstmate-vm/phone-unlock-key") {
+        throw new Error(
+          `Configuration value not found, ${name}. Provider errors:\n[provider 0] OP_VAULT environment variable is not set.`,
+        )
+      }
+      return read(name)
+    })
+
+    await expect(deploy(api)).rejects.toThrow(
+      /OP_VAULT environment variable is not set\./,
+    )
+  })
+
+  it.each([
+    ["that is not a key", "hello"],
+    ["that also logs the operator in", KEY],
+    ["holding two keys", `${PHONE_KEY}\n${SECOND_KEY}`],
+  ])("runs no playbook with a phone key %s", async (_name, field) => {
+    await expect(
+      deploy(configurationApi({ "firstmate-vm/phone-unlock-key": field }).api),
+    ).rejects.toThrow(/firstmate-vm\/phone-unlock-key/)
+    expect(runPlaybook).not.toHaveBeenCalled()
+  })
+
   it("runs the deploy playbook on the guest as the admin user, over ssh", async () => {
     await deploy(configurationApi().api)
 
@@ -603,6 +741,20 @@ describe("verify", () => {
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/password")
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/truenas")
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/truenas-username")
+    expect(get).not.toHaveBeenCalledWith("firstmate-vm/keyring-password")
+  })
+
+  it("tells the playbook which phone key to look for", async () => {
+    await verify(
+      configurationApi({
+        "firstmate-vm/phone-unlock-key": `${PHONE_KEY} iPhone`,
+      }).api,
+    )
+
+    expect((runPlaybook as jest.Mock).mock.calls[0][4]).toEqual({
+      ...keysVars,
+      phone_unlock_key: PHONE_KEY,
+    })
   })
 })
 

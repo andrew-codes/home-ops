@@ -3,8 +3,9 @@ import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import path from "path"
-import { optionalConfig, requireConfig } from "./config"
+import { optionalConfig, removableConfig, requireConfig } from "./config"
 import { devtoolsGate, withGuest } from "./guest"
+import { phoneUnlockKey } from "./keyring"
 import { assertIpv4 } from "./vm"
 
 /**
@@ -19,7 +20,8 @@ import { assertIpv4 } from "./vm"
  * path and the play keeps it in a root-only file on the guest, so it is only needed
  * the first time. The Tailscale auth key goes in the environment instead;
  * src/deployment/tasks/tailscale.yml says how it reaches Tailscale from there. The
- * other values are not secrets.
+ * other values are not secrets. The public key in `firstmate-vm/phone-unlock-key` may only run
+ * unlock-keyring; the keyring password is never read here.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -62,6 +64,18 @@ const run = async (
     )
   }
 
+  // Optional: until the phone's button exists there is no key, and an emptied field takes
+  // the phone's access away again. A field that cannot be read stops the deploy instead.
+  const phoneKeyField = await removableConfig(
+    configurationApi,
+    "firstmate-vm/phone-unlock-key",
+  )
+  if (!phoneKeyField) {
+    logger.info(
+      "firstmate-vm/phone-unlock-key is empty or not set, so the guest gets no phone key and loses one it had.",
+    )
+  }
+
   await withGuest(configurationApi, async (guest) => {
     // An environment variable, which the play reads with lookup('env', ...): the
     // command line is visible in the process list, and a file stays behind when the run
@@ -70,6 +84,8 @@ const run = async (
     // a key in 1Password it is empty, so the play never uses one from the caller's shell.
     process.env.TAILSCALE_AUTH_KEY = tailscaleAuthKey ?? ""
     try {
+      const phoneKey =
+        phoneKeyField && phoneUnlockKey(phoneKeyField, guest.operatorKeys)
       await runPlaybook(
         path.join(__dirname, "..", "src", "deployment", "deploy.yml"),
         [guest.ip],
@@ -82,6 +98,7 @@ const run = async (
         {
           ...guest.secretVars,
           admin_password: password,
+          ...(phoneKey ? { phone_unlock_key: phoneKey } : {}),
           ...(truenasUsername && truenasPassword
             ? {
                 truenas_smb_username: truenasUsername,

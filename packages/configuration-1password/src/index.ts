@@ -226,6 +226,13 @@ const secretNames = [
   // while the node is not connected yet, never by verify, and never passed to
   // Terraform or a command line (resources/firstmate-vm).
   "firstmate-vm/tailscale-auth-key",
+  // The password of the VM's Default keyring, used nowhere else. Only `provision` reads it, to
+  // write a root-only file on the Proxmox host that the VM reads at its start. Never passed to
+  // Terraform, the cloud-init snippet or a command line (resources/firstmate-vm).
+  "firstmate-vm/keyring-password",
+  // The public key of the operator's phone, which may only run unlock-keyring on the VM.
+  // Optional: absent until the phone's button is made.
+  "firstmate-vm/phone-unlock-key",
   "nut/monitor-username",
   "nut/monitor-password",
   "unifi/password",

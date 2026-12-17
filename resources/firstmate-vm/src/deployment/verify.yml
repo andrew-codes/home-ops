@@ -16,7 +16,6 @@
 
   vars:
     # Overridable so the tests can point the play at stand-ins.
-    authorized_keys_file: "{{ admin_home }}/.ssh/authorized_keys"
     devtools_profile_file: "{{ admin_home }}/.config/devtools/profile"
     sudoers_file: /etc/sudoers.d/90-firstmate-admin
     xsession_dir: /etc/X11/Xsession.d
@@ -144,6 +143,7 @@
         command -v dbus-send >/dev/null && echo dbus_send=yes || echo dbus_send=no
         command -v seahorse >/dev/null && echo seahorse=yes || echo seahorse=no
         command -v arping >/dev/null && echo arping=yes || echo arping=no
+        [ "$(dpkg-query --show --showformat='${Status}' python3-gi 2>/dev/null)" = "install ok installed" ] && echo python3_gi=yes || echo python3_gi=no
         [ "$(dpkg-query --show --showformat='${Status}' iputils-arping 2>/dev/null)" = "install ok installed" ] && echo iputils_arping=yes || echo iputils_arping=no
         command -v ssh >/dev/null && echo ssh=yes || echo ssh=no
         echo cores=$(nproc)
@@ -458,6 +458,65 @@
         machine_facts: >-
           {{ dict(machine.stdout_lines | default([]) | map('split', '=') | list) }}
 
+    # Opening the Default keyring after a restart (tasks/keyring-unlock.yml).
+    - name: Look at the keyring unlock program
+      ansible.builtin.stat:
+        path: "{{ keyring_unlock_program }}"
+      register: keyring_program_stat
+      check_mode: false
+
+    - name: Read the keyring unlock program and its service
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - "{{ keyring_unlock_program }}"
+        - "{{ keyring_unlock_user_unit }}"
+      register: keyring_files
+      failed_when: false
+      check_mode: false
+
+    - name: Look for the link that enables the keyring service
+      ansible.builtin.stat:
+        path: "{{ keyring_unlock_user_unit_link }}"
+        follow: false
+      register: keyring_unit_link_stat
+      become: false
+      check_mode: false
+
+    - name: Ask the admin's user manager how the keyring service went at this start
+      ansible.builtin.command: >-
+        systemctl --user show {{ keyring_unlock_service }}
+        --property=Result --property=ExecMainStartTimestampMonotonic
+      register: keyring_service_result
+      become: false
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # With nothing on standard input the program can only report: it opens nothing. The
+    # redirect matters: over SSH the task has a terminal, where the program would prompt and
+    # wait, and Ansible passes no input at all for an empty `stdin:`.
+    - name: Ask whether the Default keyring is open
+      ansible.builtin.shell: '"{{ keyring_unlock_program }}" < /dev/null'
+      register: keyring_state
+      become: false
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Work out the authorized_keys lines of the phone's key
+      ansible.builtin.set_fact:
+        phone_key_lines: >-
+          {{ (authorized_keys.content | default('') | b64decode).splitlines() | map('trim')
+             | select('match', keyring_phone_key_options | regex_escape ~ ' ') | list }}
+        # Lines that let the phone's key do more; without a phone key there is none to look for.
+        phone_key_open_lines: >-
+          {{ ((authorized_keys.content | default('') | b64decode).splitlines() | map('trim')
+              | select('search', phone_unlock_key.split(' ') | last | regex_escape)
+              | reject('match', keyring_phone_key_options | regex_escape ~ ' ')
+              | reject('match', '#') | list)
+             if phone_unlock_key is defined else [] }}
+
     - name: Work out whether the kubeconfig holds a credential
       ansible.builtin.set_fact:
         kubeconfig_present: "{{ kubeconfig.content is defined }}"
@@ -647,6 +706,32 @@
             ok: "{{ (machine_facts.cores | default('0')) == (expected_cores | string) }}"
           - name: "the system disk is about {{ expected_disk_gib }} GiB (found {{ machine_facts.disk_gib | default('?') }})"
             ok: "{{ (machine_facts.disk_gib | default('0') | int) >= ((expected_disk_gib | int) * 9 // 10) }}"
+          - name: "{{ keyring_unlock_program }} is installed, current and runnable, with python3-gi"
+            ok: >-
+              {{ keyring_program_stat.stat.exists and
+                 keyring_program_stat.stat.pw_name == system_file_owner and
+                 keyring_program_stat.stat.mode == '0755' and
+                 (keyring_files.results[0].content | default('') | b64decode | trim) ==
+                 (lookup('ansible.builtin.file', keyring_unlock_source) | trim) and
+                 (machine_facts.python3_gi | default('no')) == 'yes' }}
+          - name: "{{ keyring_unlock_service }} is installed, current and enabled"
+            ok: >-
+              {{ (keyring_files.results[1].content | default('') | b64decode | trim) ==
+                 (lookup('ansible.builtin.file', keyring_unlock_service) | trim) and
+                 keyring_unit_link_stat.stat.islnk | default(false) and
+                 keyring_unit_link_stat.stat.lnk_source == keyring_unlock_user_unit }}
+          - name: "the phone's key may only run {{ keyring_unlock_program }} (firstmate-vm/phone-unlock-key; no line when it is empty)"
+            ok: >-
+              {{ phone_key_open_lines | length == 0 and
+                 phone_key_lines ==
+                 ([keyring_phone_key_options ~ ' ' ~ phone_unlock_key ~ ' phone-unlock'] if phone_unlock_key is defined else []) }}
+          - name: "{{ keyring_unlock_service }} opened the keyring at this start (else reboot the VM in Proxmox; journalctl --user -u {{ keyring_unlock_service }} says why)"
+            ok: >-
+              {{ 'Result=success' in (keyring_service_result.stdout_lines | default([])) and
+                 (keyring_service_result.stdout_lines | default([])
+                  | select('match', 'ExecMainStartTimestampMonotonic=[1-9]') | list | length) == 1 }}
+          - name: the Default keyring is open
+            ok: "{{ keyring_state.rc | default(1) == 0 }}"
           - name: secret-tool (libsecret-tools) is installed
             ok: "{{ (keyring_tool_facts['secret-tool'] | default('no')) == 'yes' }}"
           - name: "the kubectl keyring helper {{ kubectl_keyring_helper | basename }} is installed"

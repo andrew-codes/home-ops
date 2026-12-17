@@ -1,7 +1,8 @@
 ---
 # Waits for the new firstmate VM: its guest agent answers (asked on pve-next with
 # `qm agent`, which needs the agent running inside the guest) and its SSH port
-# accepts connections from this machine. Changes nothing. Logs in to pve-next as
+# accepts connections from this machine, after checking that the VM's settings name the
+# keyring password file. Changes nothing. Logs in to pve-next as
 # the admin user `nx run pve:deploy` created, like pve-prepare.yml.
 - name: Wait for the firstmate VM to boot and become reachable
   hosts: all
@@ -13,6 +14,23 @@
   remote_user: andrew
 
   tasks:
+    # Terraform only warns when it could not apply a change to a running VM, and it gives up
+    # on the whole change when cloud-init's settings differ too. qm config shows pending
+    # values, so this holds before and after the reboot that brings them into effect.
+    - name: Read the VM's settings
+      ansible.builtin.command: qm config {{ vm_id }}
+      register: vm_settings
+      changed_when: false
+
+    - name: Require the keyring password file in the VM's settings
+      ansible.builtin.assert:
+        that: "('args: -smbios type=11,path=' ~ keyring_credential_file) in vm_settings.stdout_lines"
+        fail_msg: >-
+          The VM's settings do not name {{ keyring_credential_file }}, so it will not be handed its keyring
+          password. Read Terraform's warnings above: a change it could not apply to the running VM was
+          dropped.
+        quiet: true
+
     - name: Wait for the guest agent to answer
       ansible.builtin.command: qm agent {{ vm_id }} ping
       register: agent_ping

@@ -153,3 +153,17 @@ ha_config_credentials_file: /etc/firstmate-vm/home-assistant-config.smb
 ha_config_fstab_file: /etc/fstab
 ha_config_systemd_dir: /etc/systemd/system
 ha_config_mount_options: _netdev,nofail,x-systemd.automount,x-systemd.mount-timeout=30
+
+# Opening the Default keyring after a restart (tasks/keyring-unlock.yml): the program, the
+# user service that runs it at boot with the password the Proxmox host passes, and what an
+# authorized_keys line allows the phone's key. The program's path is also written in the unit.
+keyring_unlock_program: /usr/local/bin/unlock-keyring
+# The file under files/ that is installed there.
+keyring_unlock_source: unlock-keyring
+keyring_unlock_service: firstmate-keyring.service
+keyring_unlock_user_unit: "{{ admin_home }}/.config/systemd/user/{{ keyring_unlock_service }}"
+keyring_unlock_user_unit_link: "{{ admin_home }}/.config/systemd/user/default.target.wants/{{ keyring_unlock_service }}"
+keyring_phone_key_options: restrict,command="{{ keyring_unlock_program }}"
+authorized_keys_file: "{{ admin_home }}/.ssh/authorized_keys"
+# The admin's primary group, which useradd names after the account.
+admin_group: "{{ admin_username }}"

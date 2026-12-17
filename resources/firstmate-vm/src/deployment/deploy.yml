@@ -40,6 +40,9 @@
     - name: kubectl keyring credential helper
       ansible.builtin.import_tasks: tasks/kubectl-keyring.yml
 
+    - name: Open the keyring after a restart
+      ansible.builtin.import_tasks: tasks/keyring-unlock.yml
+
     - name: Infinitary
       ansible.builtin.import_tasks: tasks/infinitary.yml
 

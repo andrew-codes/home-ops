@@ -60,6 +60,8 @@ class DeployTaskTests(unittest.TestCase):
             "Start and unlock the GNOME keyring at the xrdp login (session)",
             "Tell xrdp what keyboard the RDP client has",
             "Install the kubectl keyring credential helper",
+            "Install the keyring unlock program",
+            "Enable the service that opens the keyring at boot",
             "Download the Infinitary package",
             "Install the Infinitary package",
             "Log the admin user into XFCE at every boot",
@@ -581,8 +583,9 @@ class ConsistencyTests(unittest.TestCase):
             APP / "scripts" / "provision.ts",
         ):
             text = path.read_text().lower()
-            for word in ("truenas", "smb", "cifs"):
-                self.assertNotIn(word, text, f"{word} in {path.name}")
+            # SMBIOS, which carries the keyring password to the VM, is not the SMB share.
+            for word in ("truenas", "smb(?!ios)", "cifs"):
+                self.assertNotRegex(text, word, path.name)
 
     def test_every_task_that_touches_the_nas_login_hides_its_output_and_runs_no_command_with_it(self):
         text = (APP / "src" / "deployment" / "tasks" / "home-assistant-config.yml").read_text()
@@ -594,6 +597,21 @@ class ConsistencyTests(unittest.TestCase):
             self.assertIn("no_log: true", block, title)
             module = re.search(r"(?m)^  ansible\.builtin\.(\w+):", block).group(1)
             self.assertIn(module, ("assert", "set_fact", "copy"), f"{title} runs {module}, which can put the login on a command line")
+
+    def test_the_keyring_password_file_is_the_one_the_prepare_play_writes_by_default(self):
+        prepare = (APP / "src" / "provision" / "pve-prepare.yml").read_text()
+        self.assertIn(f"keyring_credential_file: {vm_constant('keyringCredentialFile')}", prepare)
+
+    def test_the_keyring_service_runs_the_program_deploy_installs(self):
+        variables = (APP / "src" / "deployment" / "vars" / "main.yml").read_text()
+        program = re.search(r"(?m)^keyring_unlock_program: (\S+)$", variables).group(1)
+        unit = (APP / "src" / "deployment" / "files" / "firstmate-keyring.service").read_text()
+        self.assertIn(f"| {program}'", unit)
+
+    def test_terraform_never_restarts_the_vm_by_itself(self):
+        # Intent: the brief, "Terraform neither clears args nor restarts the VM by itself".
+        text = (APP / "src" / "provision" / "provision.tf").read_text()
+        self.assertRegex(text, r"(?m)^  automatic_reboot\s+= false$")
 
     def test_terraform_keeps_the_vm_from_being_destroyed(self):
         text = (APP / "src" / "provision" / "provision.tf").read_text()

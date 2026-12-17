@@ -7,12 +7,15 @@ import { ansibleKeyList } from "@ha/ssh-public-keys"
 import path from "path"
 import { destructiveAddresses, logPlan } from "./plan-summary"
 import { loadProvisionSettings, terraformVars } from "./settings"
+import { requireConfig } from "./config"
+import { keyringPasswordBase64 } from "./keyring"
 import { assertOwnState } from "./state"
 import {
   balloonMiB,
   diskGiB,
   diskStorage,
   hostReserveMiB,
+  keyringCredentialFile,
   memoryMiB,
   nodeName,
   poolReserveGiB,
@@ -28,25 +31,33 @@ const terraformDataDir = path.join(__dirname, "..", ".terraform")
 /**
  * Creates the firstmate VM, in this order:
  *
- *  1. pve-prepare.yml on pve-next: refuses to go on unless the running guests
+ *  1. pve-prepare.yml on pve-next: refuses to go on when the VM exists and this
+ *     clone's state does not hold it, and unless the running guests
  *     plus this VM fit in the host's memory, the thin pool has room, the guest
  *     id is free (or already this VM) and the Ubuntu template exists; then
- *     writes the cloud-init snippet. The template is only read, and no other
- *     guest is touched.
+ *     writes the cloud-init snippet and the root-only file that holds the
+ *     keyring password. The template is only read, and no other guest is
+ *     touched.
  *  2. Terraform: plan (printed; refused if it deletes anything), then apply
  *     of that saved plan. It defines this one VM, and
  *     `assertOwnState` refuses a state that tracks anything else.
  *  3. provision.yml: waits for the guest agent and for SSH.
  *
  * The admin password is not read here, so it cannot reach Terraform, its state
- * or the snippet. `nx run firstmate-vm:deploy` sets it. The Proxmox API
+ * or the snippet. `nx run firstmate-vm:deploy` sets it. The keyring password
+ * goes to the prepare playbook alone, through its private vars file. A VM that
+ * is already running is not restarted: it reads the password after a Reboot in
+ * Proxmox. The Proxmox API
  * password reaches Terraform as a TF_VAR variable, as for resources/k8s.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
-  await assertOwnState(provisionDir)
+  const { holdsVm } = await assertOwnState(provisionDir)
   const settings = await loadProvisionSettings(configurationApi)
+  const keyringPassword = keyringPasswordBase64(
+    await requireConfig(configurationApi, "firstmate-vm/keyring-password"),
+  )
 
   await runPlaybook(
     path.join(provisionDir, "pve-prepare.yml"),
@@ -55,11 +66,13 @@ const run = async (
       pve_node: nodeName,
       vm_id: vmId,
       vm_name: vmName,
+      vm_in_state: holdsVm,
       template_id: settings.templateId,
       snippet_storage: snippetStorage,
       snippet_name: snippetName,
       disk_storage: diskStorage,
       memory_mib: memoryMiB,
+      keyring_credential_file: keyringCredentialFile,
       balloon_mib: balloonMiB,
       disk_gib: diskGiB,
       host_reserve_mib: hostReserveMiB,
@@ -68,7 +81,10 @@ const run = async (
     },
     undefined,
     // A private vars file, so a comment holding a quote cannot break the command line.
-    { ssh_public_keys: ansibleKeyList(settings.sshPublicKeys) },
+    {
+      ssh_public_keys: ansibleKeyList(settings.sshPublicKeys),
+      keyring_password_base64: keyringPassword,
+    },
   )
 
   const vars = terraformVars(settings)
@@ -88,11 +104,12 @@ const run = async (
     {
       vm_id: vmId,
       guest_ip: settings.ip,
+      keyring_credential_file: keyringCredentialFile,
     },
   )
 
   logger.info(
-    "firstmate is created and answering on SSH. Next: `nx run firstmate-vm:deploy`, then `nx run firstmate-vm:verify`.",
+    "firstmate is answering on SSH. Next: `nx run firstmate-vm:deploy`; if this run changed the settings of a running VM, press Reboot on it in Proxmox; then `nx run firstmate-vm:verify`.",
   )
 }
 

@@ -1,0 +1,18 @@
+# Managed by the firstmate-vm deploy (src/deployment/tasks/keyring-unlock.yml). Do not edit by hand.
+[Unit]
+Description=Open the keyring with the password the Proxmox host holds
+Wants=dbus.socket
+After=dbus.socket
+# Infinitary reads the keyring when it starts. This is ordering only, so it starts either way.
+Before=com.getinfinitary.infinitary.run.service
+
+[Service]
+Type=oneshot
+# A oneshot has no start timeout of its own, and a call that hangs would hold Infinitary back.
+TimeoutStartSec=60
+# The host passes the password as a system credential, which only root can read. With none
+# passed, unlock-keyring gets an empty line and the unit fails, leaving the keyring locked.
+ExecStart=/bin/sh -c 'sudo -n systemd-creds --system cat firstmate.keyring | /usr/local/bin/unlock-keyring'
+
+[Install]
+WantedBy=default.target
