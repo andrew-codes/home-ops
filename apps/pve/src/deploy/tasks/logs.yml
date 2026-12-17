@@ -100,3 +100,9 @@
     name: rsyslog
     enabled: yes
     state: started
+
+- name: Let rsyslog receive the journal in LXC containers
+  ansible.builtin.import_tasks: rsyslog-apparmor.yml
+  when:
+    - ansible_facts['virtualization_type'] | default('') == 'lxc'
+    - (ansible_facts['apparmor'] | default({})).get('status') == 'enabled'

@@ -4,7 +4,7 @@
 # guest's journal and syslog land in VictoriaLogs with the same hostname,
 # app_name and level fields. Guests only forward logs: they have no metric
 # server of their own, and nothing here changes their network, packages other
-# than rsyslog, or services other than rsyslog. See
+# than rsyslog, or services other than rsyslog and its syslog socket. See
 # scripts/deploy-guest-observability.ts for which guests it targets.
 - name: Send Proxmox guest logs to the cluster
   hosts: all

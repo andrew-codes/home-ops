@@ -1,0 +1,39 @@
+# Lets rsyslogd in an LXC container receive the container's journal.
+#
+# journald hands every line to rsyslog through /run/systemd/journal/syslog. The
+# kernel that Proxmox VE 9 runs checks that hand-over against rsyslogd's
+# AppArmor profile, and the profile in Ubuntu 24.04 does not allow it. journald
+# is refused, so the container sends the lines of its boot and then nothing,
+# while rsyslog.service stays active and connected. The refusals are only in the
+# Proxmox host's kernel log (apparmor="DENIED" ... profile="rsyslogd").
+# Ubuntu has the rule from 25.10 on: https://bugs.launchpad.net/bugs/2123821
+#
+# The rule goes into the local override, which a package upgrade leaves alone
+# and which the container loads again at every boot.
+- name: Look for rsyslogd's AppArmor profile (Ubuntu ships one, Debian does not)
+  ansible.builtin.stat:
+    path: "{{ rsyslog_apparmor_dir | default('/etc/apparmor.d') }}/usr.sbin.rsyslogd"
+  register: rsyslog_apparmor_profile
+
+- name: Allow rsyslogd to receive the container's journal
+  ansible.builtin.lineinfile:
+    path: "{{ rsyslog_apparmor_dir | default('/etc/apparmor.d') }}/local/usr.sbin.rsyslogd"
+    line: "/run/systemd/journal/dev-log r,"
+    create: yes
+    mode: "0644"
+  when: rsyslog_apparmor_profile.stat.exists
+  register: rsyslog_apparmor_rule
+
+- name: Load the changed AppArmor profile
+  ansible.builtin.command: "apparmor_parser --replace {{ rsyslog_apparmor_profile.stat.path }}"
+  when: rsyslog_apparmor_rule is changed
+
+# The socket, not rsyslogd, carries the old profile: systemd holds it open, so
+# journald stays refused after a profile reload and a restart of rsyslog.
+# Restarting the socket unit makes a new one and restarts rsyslog with it
+# (rsyslog.service requires syslog.socket). The container keeps running.
+- name: Replace the syslog socket so that the rule applies without a container restart
+  ansible.builtin.systemd:
+    name: syslog.socket
+    state: restarted
+  when: rsyslog_apparmor_rule is changed
