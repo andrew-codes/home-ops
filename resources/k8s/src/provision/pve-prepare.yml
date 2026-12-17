@@ -41,7 +41,7 @@
         msg: >-
           Guest {{ vm_id }} already exists, and the Terraform state in the shared state bucket (key
           k8s/terraform.tfstate) does not hold it. Nothing was changed. Check the terraform-state item in
-          1Password and that the state was copied there (see packages/terraform/README.md).
+          1Password, the bucket and key it names, and the recovery steps in packages/terraform/README.md.
       when: vm_config.rc == 0 and not (vm_in_state | bool)
 
     - name: Read the content types of the snippet storage

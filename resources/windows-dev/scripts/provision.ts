@@ -125,7 +125,7 @@ const run = async (
   // this, Terraform would try to create the VM that already exists.
   if (!vmInState) {
     throw new Error(
-      "The Terraform state in the shared state bucket (key windows-dev/terraform.tfstate) does not hold the windows-dev VM, and finish-install only runs on a VM that exists. Nothing was changed. Check the terraform-state item in 1Password and that the state was copied there (see packages/terraform/README.md).",
+      "The Terraform state in the shared state bucket (key windows-dev/terraform.tfstate) does not hold the windows-dev VM, and finish-install only runs on a VM that exists. Nothing was changed. Check the terraform-state item in 1Password, the bucket and key it names, and the recovery steps in packages/terraform/README.md.",
     )
   }
   await applyVm()
