@@ -392,6 +392,104 @@ tests:
               description: "vmagent (localhost:8429) dropped 5MiB of queued samples in the last 5 minutes because its disk queue is full. Those metrics are lost; VictoriaMetrics has been unreachable or too slow for a long time."
               dashboard_url: https://grafana.smith-simms.family/dashboards?query=vmagent
 
+  # Intent of the two lost logs tests: "A critical alert for dropped log data says
+  # that logs are lost and names vlagent, and the vmagent queue alert only reads
+  # vmagent's own queue". vlagent restarts at 10 minutes and gets a new address, and
+  # both processes drop data. The labels never change, so it is one incident.
+  - name: pod logs dropped from vlagent's full queue fire one alert that names vlagent
+    interval: 10s
+    input_series:
+      - series: 'vm_persistentqueue_bytes_dropped_total{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.10:9429",name="1:secret-url",path="/var/lib/vlagent-data/vlagent-remotewrite-data/persistent-queue/1_72BA058900520CDE"}'
+        values: "0x53 3145728x6"
+      - series: 'vm_persistentqueue_bytes_dropped_total{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.11:9429",name="1:secret-url",path="/var/lib/vlagent-data/vlagent-remotewrite-data/persistent-queue/1_72BA058900520CDE"}'
+        values: "_x61 0x1 4194304x60"
+      - series: 'vm_persistentqueue_bytes_dropped_total{cluster="home-ops",job="vmagent",instance="localhost:8429",name="1:secret-url",path="/tmpData/persistent-queue/1_6EF5AA819049808F",pod="vmagent-a"}'
+        values: "0x120"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: VLAgentQueueDroppingData
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: VLAgentQueueDroppingData
+        exp_alerts:
+          - exp_labels: &losing_logs
+              severity: critical
+              cluster: home-ops
+              job: vlagent
+              node: k8s-main
+            exp_annotations:
+              summary: "vlagent is losing queued pod logs on node k8s-main"
+              description: "vlagent on node k8s-main dropped 3MiB of queued pod logs in the last 5 minutes because its disk queue is full. The oldest queued logs are lost; VictoriaLogs has been unreachable, read-only or too slow for a long time."
+      - eval_time: 11m
+        alertname: VLAgentQueueDroppingData
+        exp_alerts:
+          - exp_labels: *losing_logs
+            exp_annotations:
+              summary: "vlagent is losing queued pod logs on node k8s-main"
+              description: "vlagent on node k8s-main dropped 7MiB of queued pod logs in the last 5 minutes because its disk queue is full. The oldest queued logs are lost; VictoriaLogs has been unreachable, read-only or too slow for a long time."
+      - eval_time: 17m
+        alertname: VLAgentQueueDroppingData
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: VMAgentQueueDroppingData
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: VMAgentQueueDroppingData
+        exp_alerts: []
+
+  - name: pod logs that VictoriaLogs rejects fire one alert that names vlagent
+    interval: 10s
+    input_series:
+      - series: 'vlagent_remotewrite_packets_dropped_total{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.10:9429",url="1:secret-url"}'
+        values: "0x53 3x6"
+      - series: 'vlagent_remotewrite_packets_dropped_total{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.11:9429",url="1:secret-url"}'
+        values: "_x61 0x1 4x60"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: VLAgentDroppingData
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: VLAgentDroppingData
+        exp_alerts:
+          - exp_labels: *losing_logs
+            exp_annotations:
+              summary: "vlagent is losing pod logs on node k8s-main"
+              description: "vlagent on node k8s-main dropped 3 blocks of pod logs in the last 5 minutes because VictoriaLogs rejected them. Those logs are lost. The vlagent-vlagent pod's own log (kubectl logs) has the reason; check that vlagent and VictoriaLogs run the same version and that the remoteWrite URL is right."
+      - eval_time: 11m
+        alertname: VLAgentDroppingData
+        exp_alerts:
+          - exp_labels: *losing_logs
+            exp_annotations:
+              summary: "vlagent is losing pod logs on node k8s-main"
+              description: "vlagent on node k8s-main dropped 7 blocks of pod logs in the last 5 minutes because VictoriaLogs rejected them. Those logs are lost. The vlagent-vlagent pod's own log (kubectl logs) has the reason; check that vlagent and VictoriaLogs run the same version and that the remoteWrite URL is right."
+      - eval_time: 17m
+        alertname: VLAgentDroppingData
+        exp_alerts: []
+
+  # vmagent's own full queue is the other alert's business.
+  - name: metrics dropped from vmagent's full queue do not fire the pod log alerts
+    interval: 10s
+    input_series:
+      - series: 'vm_persistentqueue_bytes_dropped_total{cluster="home-ops",job="vmagent",instance="localhost:8429",name="1:secret-url",path="/tmpData/persistent-queue/1_6EF5AA819049808F",pod="vmagent-a"}'
+        values: "0x53 3145728x60"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: VLAgentQueueDroppingData
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: VMAgentQueueDroppingData
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              cluster: home-ops
+              job: vmagent
+              instance: localhost:8429
+              name: "1:secret-url"
+            exp_annotations:
+              summary: "vmagent is losing queued metrics"
+              description: "vmagent (localhost:8429) dropped 3MiB of queued samples in the last 5 minutes because its disk queue is full. Those metrics are lost; VictoriaMetrics has been unreachable or too slow for a long time."
+              dashboard_url: https://grafana.smith-simms.family/dashboards?query=vmagent
+
   # Intent of the next two tests: a rollout does not restart the 15 minute timer of
   # an alert on vmagent's counters. Every 10 seconds from 5 minutes on, vmagent
   # retries a write (100m retries/s is 0.1). The rollout is at 12 minutes.
