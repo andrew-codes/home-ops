@@ -94,6 +94,8 @@ spec:
                   key: owner-password
             # The calendar sign-in. The client IDs are public. The Google secret is
             # the one value the service keeps: Google renews sign-ins with it.
+            # Optional, so a missing key does not stop the license service or
+            # Microsoft. The service refuses Google sign-ins without it.
             # Both providers stay off until CALENDAR_PROVIDERS names them.
             - name: GOOGLE_CLIENT_ID
               value: 665437623096-cmr9hjfhbhlqpeuo30n7jt6gqmpvetd7.apps.googleusercontent.com
@@ -102,6 +104,7 @@ spec:
                 secretKeyRef:
                   name: control4-licenses
                   key: google-client-secret
+                  optional: true
             - name: MICROSOFT_CLIENT_ID
               value: 1a90b08d-558a-4a0f-b44f-6998233df6aa
           ports:

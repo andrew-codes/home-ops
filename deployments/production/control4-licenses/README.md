@@ -18,6 +18,25 @@ The DNS record for `drivers.andrew.codes` is a proxied CNAME to the tunnel, made
 
 How to move the service to another host and how to replace the lease key: [Control4 license service](https://smithsimms.atlassian.net/wiki/spaces/HA/pages/319979575) in Confluence.
 
+## Calendar sign-in
+
+Both providers are off. `CALENDAR_PROVIDERS` is not set in `deployment.yaml`, so the service answers no calendar call. Name `google`, `microsoft` or `google,microsoft` in it only after the two checks below hold.
+
+| Setting | Where | What it is |
+| ------- | ----- | ---------- |
+| `GOOGLE_CLIENT_ID` | `deployment.yaml` | The public ID of the Google app (project `calendar-sign-in`). |
+| `GOOGLE_CLIENT_SECRET` | Sealed key `google-client-secret` (optional) | Google renews sign-ins with it. Without it the service refuses Google sign-ins; the license service and Microsoft keep running. |
+| `MICROSOFT_CLIENT_ID` | `deployment.yaml` | The public ID of the Microsoft app. Microsoft needs no secret. |
+
+Both providers return to `https://drivers.andrew.codes/calendar/return`.
+
+To change the Google secret, update the 1Password field `google-client-secret`, seal it with the command below, and commit the sealed file. The pod reads the secret only at start, so run `kubectl rollout restart deploy/control4-licenses` after the change is applied.
+
+Before a provider is named in `CALENDAR_PROVIDERS`, two things must hold:
+
+- Plain HTTP must not serve the calendar sign-in. Today `http://drivers.andrew.codes/calendar` answers without redirecting to HTTPS. Turn on Cloudflare's "Always Use HTTPS" for the zone, or add an equivalent redirect rule. That setting is made by hand in Cloudflare, outside this repo.
+- Pending sign-in results must stay out of the nightly license-volume backup. The service keeps them on `/data` for about ten minutes, and the nightly Velero backup covers that volume. Nothing in this repo keeps them out yet.
+
 ## Secrets
 
 `control4-licenses` is sealed from the 1Password item `control4-licenses`, as every other secret. The item's spare lease key stays out of the cluster. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
