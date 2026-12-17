@@ -240,8 +240,8 @@ class CppToolsStepTests(unittest.TestCase):
                 self.assertEqual(self.lines("installs"), [])
 
 
-# Every guest: no Build Tools at all, or one of four kinds of instance with one of these
-# compilers; none, part or all of the Windows SDK; with and without the .NET Framework SDK.
+# No Build Tools at all, or one of four kinds of instance with one of these compilers; none, part
+# or all of the Windows SDK; with and without the .NET Framework SDK.
 INSTANCES = ("complete", "restart", "unfinished", "old")
 # Unreal Engine 5.9 refuses 14.44.0 to 14.44.35210 and 14.51; 14.44.35207 shipped in 17.14.0.
 COMPILERS = {None: False, "14.44.35207.0": False, "14.44.35210.0": False, "14.44.35211.0": True, "14.44.35230.0": True, "14.51.36014.0": False}
@@ -261,12 +261,13 @@ def has_every_tool(guest):
 
 @unittest.skipUnless(PWSH, "pwsh is not installed")
 class CppToolsRuleTests(unittest.TestCase):
-    """Two rules, over every guest the deployment can find, and every guest the installer can leave x
-    each way it can end: every success code, and every failure code on a guest with all or no tools.
+    """Two rules, over the 150 guests in GUESTS: one Build Tools instance or none, one compiler folder,
+    and a .NET Framework SDK that is whole or absent.
 
     The user's ask: the installer starts exactly when a tool is missing or has the wrong version,
-    and the deployment only says the tools are installed when every one is there. Install-CppTools
-    and Confirm-CppTools run as written.
+    checked with each guest before the deployment. The deployment only says the tools are installed
+    when every one is there, checked with each guest after each success code, and after each failure
+    code with all tools and with none. Install-CppTools and Confirm-CppTools run as written.
     """
 
     def run_cases(self, cases):

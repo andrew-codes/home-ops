@@ -654,9 +654,7 @@ at the first apply:**
 - The Tailscale step: its tasks and script run against stand-ins for `win_powershell`, the download, the
   signature check, `msiexec`, the firewall cmdlets and `tailscale.exe`, never against Windows or a real tailnet. The signer name
   was read from the published MSI.
-- The C++ tools: the two tasks run under `pwsh` against stand-ins for `vswhere`, the registry, the download, the
-  signature check and the installer, never against Windows. What was read from Microsoft: the installer and its
-  signature, the component names in its 17.14 catalog, and the version in the `cl.exe` it ships.
+- The C++ tools step has not run on windows-dev, and no project was compiled there with Unreal Engine.
 - The answer file and `firstlogon.ps1` against a real Windows 11 setup (the PowerShell was
   not parsed: there is no `pwsh` here), including the drive letter of the virtio ISO.
 - That the `local-lvm` storage exists on `pve-next` and `nas-iso` lists both ISOs with names
