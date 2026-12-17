@@ -27,9 +27,11 @@
     },
     "test": {
       "executor": "nx:run-commands",
+      "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
         "commands": [
           "python3 -I -m unittest discover -s tests -p 'test_*.py'",
+          "jest",
           "scripts/test-rules.sh"
         ],
         "parallel": false,
@@ -40,6 +42,7 @@
       "executor": "nx:run-commands",
       "options": {
         "commands": [
+          "ansible-playbook --syntax-check --inventory localhost, src/deployment/index.yml",
           "ansible-playbook --syntax-check --inventory localhost, src/observability/index.yml"
         ],
         "parallel": false,

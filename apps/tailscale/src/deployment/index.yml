@@ -68,5 +68,42 @@
         net.ipv4.ip_forward: "1"
         net.ipv6.conf.all.forwarding: "1"
 
+    # `up` without a key prints a login link and waits for it, which no_log would hide.
+    - name: Require the Tailscale auth key
+      ansible.builtin.assert:
+        that: authKey | default('') | trim | length > 0
+        fail_msg: The 1Password field tailscale/auth-key is empty. Save an unused auth key there.
+        quiet: true
+
+    # The key reaches tailscale on its standard input, so it is on no command line.
+    # Pipelining keeps it out of files: without it Ansible writes a task's values to
+    # temporary files on both machines, and an interrupted run leaves them there.
+    # no_log keeps it out of the output and this host's journal, which goes to
+    # VictoriaLogs. It hides a failure too, so the next task reports it.
     - name: Start tailscale
-      shell: tailscale up --auth-key="{{ authKey }}" --hostname="{{ hostname }}" --accept-dns=false --advertise-routes="{{ subnetRoutes }}" --advertise-exit-node
+      ansible.builtin.command:
+        argv:
+          - tailscale
+          - up
+          - --auth-key=file:/dev/stdin
+          - --hostname={{ hostname }}
+          - --accept-dns=false
+          - --advertise-routes={{ subnetRoutes }}
+          - --advertise-exit-node
+        stdin: "{{ authKey }}"
+      vars:
+        ansible_pipelining: true
+      register: tailscale_up
+      failed_when: false
+      no_log: true
+
+    # Tailscale can quote a key it refuses.
+    - name: Report how tailscale started
+      ansible.builtin.assert:
+        that: tailscale_up.rc == 0
+        fail_msg: >-
+          tailscale up failed (exit code {{ tailscale_up.rc }}):
+          {{ tailscale_up.stderr | default(tailscale_up.msg, true) | replace(authKey | trim, '***') }}.
+          If Tailscale refused the auth key (expired, used or revoked), save a new one in
+          the 1Password field tailscale/auth-key.
+        quiet: true

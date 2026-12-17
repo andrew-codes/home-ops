@@ -8,6 +8,11 @@ with `CT 20170 already exists on node pve-next`. It cannot modify the existing c
 the existing one in place (below). Save an unused auth key in `tailscale/auth-key` first: [windows-dev](../../resources/windows-dev/README.md#tailscale)
 joins with the same field, and a one-off key works once.
 
+The auth key is never on a command line, in a log or in a file that stays behind. Ansible reads it from a file only you can
+read. That file is removed when the run ends, and when you stop the run with Ctrl-C. Only a `kill -9` or a power cut leaves it,
+in `ansible-secrets-*` in your temporary folder. On the new container, `tailscale up` reads the key from its standard input. If
+the join fails, provision stops with Tailscale's reason.
+
 The new container accepts every public key in `proxmox/ssh-key/public` and `dev/ssh-key/public` (one key per line, checked before Terraform runs, see [`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md)). The keys are set when the container is created; a key added later reaches the live exit node only by adding it to `/root/.ssh/authorized_keys` in place.
 
 A freshly provisioned exit node resolves DNS through both Pi-holes: the `nameserver` variable in `src/provision/provision.tf`
@@ -126,8 +131,10 @@ tailscaled green, and the `Peer path` panel should list the tailnet's peers.
 
 ### Tests
 
-`nx test tailscale` runs the unit tests of the metrics script (`tests/test_textfile_metrics.py`, `python3 -m unittest`) and the
-alert rule tests (`scripts/test-rules.sh`, needs Docker). `nx lint tailscale` syntax-checks the observability playbook.
+`nx test tailscale` runs the unit tests of the metrics script (`tests/test_textfile_metrics.py`, `python3 -m unittest`), the
+tests that keep the auth key unseen (`tests/test_join.py` runs the join with a stand-in `tailscale`, needs `ansible-playbook`;
+`scripts/__tests__/deploy.test.ts`) and the alert rule tests (`scripts/test-rules.sh`, needs Docker). `nx lint tailscale`
+syntax-checks the deployment and observability playbooks.
 
 ### Limits
 

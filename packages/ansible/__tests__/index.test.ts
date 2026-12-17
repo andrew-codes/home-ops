@@ -1,6 +1,18 @@
 import { describe, expect, test } from "@jest/globals"
+import { spawn } from "node:child_process"
+import { once } from "node:events"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { readFile, stat } from "node:fs/promises"
-import { dirname } from "node:path"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
 import { buildPlaybookCommand, writeSecretVarsFile } from "../src/index"
 
 describe("buildPlaybookCommand", () => {
@@ -76,4 +88,84 @@ describe("secret variables", () => {
     await cleanup()
     await expect(stat(dirname(path))).rejects.toThrow()
   })
+})
+
+describe("runPlaybook", () => {
+  const secret = "tskey-auth-kTestNotReal-abcdef"
+
+  // A stand-in ansible-playbook that copies the secrets file it was given, then ends
+  // with exit code $ENDING or, for a signal, runs until the test stops it.
+  const ansiblePlaybook = `#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in @*) cat "\${arg#@}" > "$RECORD.part"; mv "$RECORD.part" "$RECORD" ;; esac
+done
+case "$ENDING" in SIG*) exec sleep 60 ;; *) exit "$ENDING" ;; esac
+`
+  // Loads src/index.ts the way the nx invoke executor loads a deploy script.
+  const deployScript = `
+    require("esbuild-register/dist/node").register()
+    require("./src/index.ts")
+      .runPlaybook("play.yml", ["192.0.2.1"], {}, undefined, { authKey: "${secret}" })
+      .then(() => process.exit(0), () => process.exit(1))
+  `
+
+  // The rule this holds: however a run ends, short of SIGKILL or a power cut, no file
+  // with the secrets stays behind. These are all the endings runPlaybook knows.
+  test.each([
+    { ending: "0", exitCode: 0, signal: null },
+    { ending: "3", exitCode: 1, signal: null },
+    { ending: "SIGINT", exitCode: null, signal: "SIGINT" },
+    { ending: "SIGTERM", exitCode: null, signal: "SIGTERM" },
+    { ending: "SIGHUP", exitCode: null, signal: "SIGHUP" },
+  ])(
+    "leaves no secrets file behind when the run ends with $ending",
+    async ({ ending, exitCode, signal }) => {
+      const directory = mkdtempSync(join(tmpdir(), "run-playbook-"))
+      const bin = join(directory, "bin")
+      const temp = join(directory, "tmp")
+      const record = join(directory, "record.json")
+      mkdirSync(bin)
+      mkdirSync(temp)
+      writeFileSync(join(bin, "ansible-playbook"), ansiblePlaybook, {
+        mode: 0o755,
+      })
+      const child = spawn(process.execPath, ["-e", deployScript], {
+        cwd: join(__dirname, ".."),
+        // Its own process group, so the stand-in can be stopped with it.
+        detached: true,
+        stdio: "ignore",
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          TMPDIR: temp,
+          RECORD: record,
+          ENDING: ending,
+        },
+      })
+      const ended = once(child, "exit")
+      try {
+        if (signal) {
+          while (!existsSync(record) && child.exitCode === null) {
+            await new Promise((resolve) => setTimeout(resolve, 50))
+          }
+          expect(readdirSync(temp)).toHaveLength(1)
+          child.kill(signal as NodeJS.Signals)
+        }
+
+        expect(await ended).toEqual([exitCode, signal])
+        expect(JSON.parse(readFileSync(record, "utf8"))).toEqual({
+          authKey: secret,
+        })
+        expect(readdirSync(temp)).toEqual([])
+      } finally {
+        try {
+          process.kill(-child.pid!, "SIGKILL")
+        } catch {
+          // ESRCH: the group is already gone.
+        }
+        rmSync(directory, { recursive: true, force: true })
+      }
+    },
+    30_000,
+  )
 })
