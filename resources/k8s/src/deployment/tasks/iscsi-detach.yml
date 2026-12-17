@@ -1,8 +1,8 @@
 ---
 # Logs the node out of its iSCSI volumes after `kubeadm reset` has stopped the
-# pods. Shutdown stops the network and then still reads every attached disk, and
-# that read waits iscsi_replacement_timeout (vars/iscsi.yml), so a reboot with a
-# volume attached hangs for an hour.
+# pods. A shutdown still reads every attached disk after systemd-networkd has
+# stopped. That drops an address from DHCP but not a static one, so a node on
+# DHCP hung there. Logged out, the reboot does not depend on the network at all.
 
 # kubeadm unmounts the volumes on the host first, and only warns when it cannot
 # remove a container, which has a mount of its own. Until the last mount is gone,

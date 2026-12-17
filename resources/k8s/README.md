@@ -80,8 +80,10 @@ once, logs nothing out and leaves the VM's own disks alone. The reasoning and th
 
 `nx run resource-k8s:deploy` and `nx run resource-k8s:reset` work on a node whose pods have iSCSI volumes. After
 `kubeadm reset` has stopped the pods, `src/deployment/tasks/iscsi-detach.yml` waits until nothing uses the iSCSI disks.
-Then it logs the node out of all of them. The zvols on TrueNAS and their data stay. Without the logout, the node hangs for
-an hour when it reboots (`iscsi_replacement_timeout`): it stops the network and then still reads the disks.
+Then it logs the node out of all of them. The zvols on TrueNAS and their data stay.
+
+A node that gets its address by DHCP can hang in the reboot without this logout: systemd drops that address early in the
+shutdown, and then the node still reads the disks. k8s-main has a static address, which stays.
 
 If a disk is still in use after 5 minutes, the run stops with `Still in use, so not detached: /dev/sdb`. The cluster is
 gone by then, but every volume is still attached and the node does not reboot. Find the processes that still have the disk

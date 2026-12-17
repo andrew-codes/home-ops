@@ -4,10 +4,10 @@ import os from "node:os"
 import path from "node:path"
 import { parse } from "yaml"
 
-// A deploy on a node with volumes attached hung in shutdown until it was power
-// cycled. The rule that prevents it, checked here for every state of up to two
-// disks: the deploy logs out only when no iSCSI disk is in use, and it deletes
-// kubelet's data and reboots only when no session is left.
+// A deploy on a node with volumes attached and an address from DHCP hung in
+// shutdown until it was power cycled. The rule that prevents it, checked here for
+// every state of up to two disks: the deploy logs out only when no iSCSI disk is
+// in use, and it deletes kubelet's data and reboots only when no session is left.
 
 const deployment = path.join(__dirname, "..", "..")
 const REBOOT = "Reboot all the kubernetes nodes"
