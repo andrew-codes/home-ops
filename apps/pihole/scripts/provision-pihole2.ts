@@ -65,7 +65,7 @@ const provisionOnTrueNAS = async (
       container_nic_attach: nic,
     },
     undefined,
-    // A private vars file, so a comment holding a quote cannot break the command line.
+    // Secret variables stay off the command line, so a comment holding a quote cannot break it.
     { container_ssh_keys: ansibleKeyList(sshKeys) },
   )
 }

@@ -802,13 +802,13 @@ values, and `apps/pihole` (Pi-hole 1; Pi-hole 2 is on TrueNAS, not here), `apps/
 
 **Create these (new):**
 
-| Item           | Field      | Value                                                                                                                      |
-| -------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `pve-next`     | `host`     | The DNS name or DHCP address the deploy connects to. Not an address this automation sets.                                  |
-| `pve-next`     | `password` | The root password chosen in the installer. Read at run time, handed to `ansible-playbook` in a private file, never logged. |
-| `pve-next-iso` | `share`    | The SMB share name of the TrueNAS `isos` dataset.                                                                          |
-| `pve-next-iso` | `username` | The TrueNAS SMB account for that share.                                                                                    |
-| `pve-next-iso` | `password` | Its password.                                                                                                              |
+| Item           | Field      | Value                                                                                                                       |
+| -------------- | ---------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `pve-next`     | `host`     | The DNS name or DHCP address the deploy connects to. Not an address this automation sets.                                   |
+| `pve-next`     | `password` | The root password chosen in the installer. Read at run time, handed to `ansible-playbook` in its environment, never logged. |
+| `pve-next-iso` | `share`    | The SMB share name of the TrueNAS `isos` dataset.                                                                           |
+| `pve-next-iso` | `username` | The TrueNAS SMB account for that share.                                                                                     |
+| `pve-next-iso` | `password` | Its password.                                                                                                               |
 
 **Reused as they are (check, do not change):**
 
@@ -832,9 +832,9 @@ missing - it does not silently skip a step.
 ### Keeping secrets out of logs
 
 - The root password is read in [`scripts/deploy.ts`](scripts/deploy.ts) and passed to
-  `runPlaybook` as `secretVars`, which writes them to a file only the current user can read
-  (`--extra-vars @file`), in a private temporary directory removed when the run ends. They
-  are not on the `ansible-playbook` command line, so `ps` and shell history never show them.
+  `runPlaybook` as `secretVars`, which hands them to `ansible-playbook` in its environment,
+  not in a file. They are not on the `ansible-playbook` command line, so `ps` and shell
+  history never show them.
 - Every task that carries a password (`pvesm add` and `set` with the ISO and PBS passwords,
   the NUT config) has `no_log: true`. A test fails if one is added without it.
 - `withOperatorIdentity` hands each play the SSH variables (`ansible_ssh_common_args` and the Ansible

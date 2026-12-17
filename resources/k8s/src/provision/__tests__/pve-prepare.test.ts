@@ -88,8 +88,8 @@ const run = (
     template_id: "9000",
     vm_id: "120144",
     vm_in_state: false,
-    // Keys reach Ansible as unsafe text, as runPlaybook's private vars file sends them:
-    // the third comment must not be evaluated.
+    // Keys reach Ansible as text it never templates, as runPlaybook's secret variables
+    // do: the third comment must not be evaluated.
     ssh_public_keys: KEYS.map((key) => ({ __ansible_unsafe: key })),
     template_image_url: `file://${image}`,
     template_image_path: path.join(dir, "downloaded.img"),

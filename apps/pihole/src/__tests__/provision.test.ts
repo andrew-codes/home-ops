@@ -89,7 +89,7 @@ describe("pihole:provision-pihole2", () => {
       container_gateway: "10.0.0.1",
       container_nic_attach: "br0",
     })
-    // The keys travel in the private vars file as literal text, never on the command
+    // The keys travel as secret variables, as literal text, never on the command
     // line. The home-assistant field repeats the proxmox key: kept once, first comment.
     expect(vars).not.toHaveProperty("container_ssh_keys")
     expect(secretVars).toEqual({

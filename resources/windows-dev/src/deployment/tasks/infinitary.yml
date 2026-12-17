@@ -76,9 +76,10 @@
   no_log: true
 
 # The crew signs its commits with its own key, restored from 1Password, so the key registered
-# on GitHub survives a rebuild. The key arrives in crew_signing_key from a private file
-# (scripts/deploy.ts). devtools keeps commit signing on everywhere and sets no key, so without
-# the key every crew commit on the guest fails to sign: the skip notice below says so. Git's own
+# on GitHub survives a rebuild. The key arrives in crew_signing_key from scripts/deploy.ts,
+# through ansible-playbook's environment, so no file on the deploying computer holds it.
+# devtools keeps commit signing on everywhere and sets no key, so without the key every
+# crew commit on the guest fails to sign: the skip notice below says so. Git's own
 # ssh-keygen signs, since the Windows one on the PATH asks an agent on the OpenSSH pipe.
 - name: Set up the crew's commit signing
   ansible.windows.win_powershell:

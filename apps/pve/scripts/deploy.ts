@@ -9,7 +9,7 @@ import { withOperatorIdentity } from "./operator-identity"
 
 /**
  * Sets up pve-next. The root password is read from 1Password here and reaches
- * ansible-playbook through a private file (see runPlaybook's secretVars), so it is
+ * ansible-playbook in its environment (see runPlaybook's secretVars), so it is
  * never on a command line or in a log. Settings that are not secret and do not
  * change per run live in src/deploy/vars/pve-next.yml.
  */
@@ -58,8 +58,8 @@ const run = async (
         },
         undefined,
         {
-          // In the private vars file with the passwords, so a comment holding a quote
-          // or a colon cannot break the command line.
+          // A secret variable with the passwords, off the command line, so a comment
+          // holding a quote or a colon cannot break it.
           ssh_public_keys: ansibleKeyList(sshPublicKeys),
           ansible_password: rootPassword,
           nas_iso_password: isoPassword,

@@ -13,8 +13,8 @@ import { assertIpv4 } from "./vm"
  * (key and password hash), Tailscale, the desktop, Infinitary and the personal-profile
  * devtools (skip it with `--devtools=false`). Every task is safe to re-run.
  *
- * The password goes to the playbook through a private file (`runPlaybook`'s
- * `secretVars`, mode 0600, removed afterwards), never on a command line. The play
+ * The password goes to the playbook through `runPlaybook`'s `secretVars`, in
+ * ansible-playbook's environment, never on a command line or in a file. The play
  * hashes it on the guest from stdin. The TrueNAS login for the Home Assistant config
  * share (`firstmate-vm/truenas-username` and `firstmate-vm/truenas`) takes the same
  * path and the play keeps it in a root-only file on the guest, so it is only needed

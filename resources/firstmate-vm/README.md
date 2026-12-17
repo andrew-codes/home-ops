@@ -124,8 +124,8 @@ The admin has passwordless `sudo`, so the password is for the desktop login (and
 
 - The snippet on `pve-next` is world-readable, so it holds the user, the public keys and passwordless
   sudo with a **locked** password, and nothing else. Only `provision` reads the other values.
-- `deploy` hands the password to Ansible through `runPlaybook`'s private `secretVars` file (mode 0600 in a
-  0700 directory, removed afterwards). On the guest a `no_log` task hashes it with
+- `deploy` hands the password to Ansible through `runPlaybook`'s `secretVars`, which ansible-playbook gets in
+  its environment, not in a file. On the guest a `no_log` task hashes it with
   `openssl passwd -6 -salt <fixed> -stdin`, from stdin, and `ansible.builtin.user` stores the hash. The
   salt is fixed per VM, so a second run changes nothing and a new password in 1Password changes the hash.
   `deploy` also unlocks the password when cloud-init has [locked it again](#resizing-rebuilding-removing).
@@ -150,8 +150,9 @@ SMB share (the live `/config` of Home Assistant, not the stale copy on the Synol
 - **The login is in a root-only file**, `/etc/firstmate-vm/home-assistant-config.smb` (mode 0600, in a 0700
   folder), which the fstab line names, so the password is never in fstab, on a command line or in a log. `deploy`
   reads `firstmate-vm/truenas-username` and `firstmate-vm/truenas` and hands them to Ansible only through
-  `runPlaybook`'s private `secretVars` file; a `no_log` task writes the file when both arrive. With neither in
-  1Password and no file on the guest the play stops and names both fields; with a file already there it keeps it.
+  `runPlaybook`'s `secretVars`, the same way as the password; a `no_log` task writes the file when both
+  arrive. With neither in 1Password and no file on the guest the play stops and names both fields; with a file
+  already there it keeps it.
   Change the password in 1Password and run `deploy` again to rewrite the file.
 - **A mounted share is never unmounted or remounted** by `deploy`. A changed option applies at the next boot (or
   when you unmount the share yourself).

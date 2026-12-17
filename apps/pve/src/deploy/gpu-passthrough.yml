@@ -2,7 +2,7 @@
 # Runs only the GPU passthrough preparation on pve-next (tasks/gpu-passthrough.yml), so
 # the network, storage and backup steps of index.yml are not touched. Same login as
 # index.yml: root with the password scripts/deploy-gpu.ts reads from 1Password and hands
-# to ansible-playbook in a private file, never on the command line.
+# to ansible-playbook in its environment, never on the command line.
 #
 # Read-only pre-check first; changes only where a file differs; never reboots. Run the
 # verification (gpu-verify.yml, `nx run pve:verify-gpu`) after the reboot it asks for.

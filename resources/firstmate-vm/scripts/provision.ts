@@ -52,7 +52,7 @@ const terraformDataDir = path.join(__dirname, "..", ".terraform")
  *
  * The admin password is not read here, so it cannot reach Terraform, its state
  * or the snippet. `nx run firstmate-vm:deploy` sets it. The keyring password
- * goes to the prepare playbook alone, through its private vars file. A VM that
+ * goes to the prepare playbook alone, as one of runPlaybook's secret variables. A VM that
  * is already running is not restarted: it reads the password after a Reboot in
  * Proxmox. The Proxmox API
  * password reaches Terraform as a TF_VAR variable, as for resources/k8s.
@@ -103,7 +103,7 @@ const run = async (
       admin_username: settings.adminUsername,
     },
     undefined,
-    // A private vars file, so a comment holding a quote cannot break the command line.
+    // Secret variables stay off the command line, so a comment holding a quote cannot break it.
     {
       ssh_public_keys: ansibleKeyList(settings.sshPublicKeys),
       keyring_password_base64: keyringPassword,

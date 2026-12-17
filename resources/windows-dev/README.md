@@ -38,7 +38,8 @@ The split follows what each tool can do:
   function (`rtx5080-gpu`, `rtx5080-audio`) and **never changes an existing one**.
 - **The Windows password never reaches Terraform.** It goes into the autounattend ISO, and
   `deploy` keeps it on the guest as the autologon secret (see [Infinitary](#infinitary)), both times
-  through a private file (`runPlaybook`'s `secretVars`). The Proxmox API password reaches
+  through `runPlaybook`'s `secretVars`, which ansible-playbook gets in its environment, not in a
+  file. The Proxmox API password reaches
   Terraform as a `TF_VAR` variable, as for `resources/k8s`.
 
 ## The VM

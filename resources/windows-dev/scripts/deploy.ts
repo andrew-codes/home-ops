@@ -17,7 +17,8 @@ import { canLogin, waitForPort } from "./ssh-probe"
  * keys `windows-dev/public` (its private half stays in the SSH agent, 1Password's, and
  * is matched by the public half). The transport lives here, not in
  * the playbook. The Windows password goes to the play only for autologon,
- * through runPlaybook's private `secretVars` file; nothing here elevates.
+ * through runPlaybook's `secretVars`, which ansible-playbook gets in its environment
+ * and in no file; nothing here elevates.
  *
  * Before the play, a read-only login probe checks that SSH works. When it does
  * not (no server yet, a first logon that did not finish, a missing key), the
@@ -28,9 +29,9 @@ import { canLogin, waitForPort } from "./ssh-probe"
  * `deploy-tailscale` targets) only those steps run.
  *
  * The crew's commit-signing key (`windows-dev/crew-signing-key`), which the Infinitary
- * steps restore on the guest, goes the same private way as the password. The Tailscale
- * auth key (shared with apps/tailscale) goes in the environment instead, so that a killed
- * deploy leaves no file with it; a guest already on the tailnet needs none.
+ * steps restore on the guest, goes the same way as the password. The Tailscale auth key
+ * (shared with apps/tailscale) goes in the environment too, in its own variable; a guest
+ * already on the tailnet needs none. So a killed deploy leaves no file with any of them.
  */
 const sshWaitMs = 120_000
 

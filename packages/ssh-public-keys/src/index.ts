@@ -268,6 +268,8 @@ const encodeSshPublicKeysForPowerShell = (
  * The key list as Ansible variable data. Extra vars are templated when read, so
  * a comment such as "{{ x }}" would be evaluated on the controller; the
  * __ansible_unsafe wrapper makes Ansible keep each line as literal text.
+ * runPlaybook's secretVars are never templated, so it hands each line over as
+ * the plain text inside the wrapper.
  */
 const ansibleKeyList = (
   keys: ReadonlyArray<string>,
