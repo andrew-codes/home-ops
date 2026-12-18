@@ -32,6 +32,7 @@ const API_PASSWORD = "root-api-password"
 const TAILSCALE_KEY = "tskey-auth-kTestNotReal-abcdef"
 const SMB_PASSWORD = "nas pa$$word,with=odd#chars"
 const SMB_USERNAME = "firstmate-nas"
+const GRAFANA_TOKEN = "glsa_madeUpForThisTest_00000000"
 const KEYRING_PASSWORD = "keyring {{ pa$$word }}"
 const KEYRING_BASE64 = "a2V5cmluZyB7eyBwYSQkd29yZCB9fQ=="
 const PHONE_KEY =
@@ -428,6 +429,7 @@ describe("provision", () => {
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/truenas")
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/truenas-username")
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/tailscale-auth-key")
+    expect(get).not.toHaveBeenCalledWith("firstmate-vm/grafana-token")
     const everything = JSON.stringify([
       (runPlaybook as jest.Mock).mock.calls,
       (terraform.applyPlan as jest.Mock).mock.calls,
@@ -622,6 +624,7 @@ describe("plan", () => {
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/truenas")
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/truenas-username")
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/keyring-password")
+    expect(get).not.toHaveBeenCalledWith("firstmate-vm/grafana-token")
   })
 })
 
@@ -641,6 +644,45 @@ describe("deploy", () => {
     expect(vars).not.toHaveProperty("phone_unlock_key")
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/keyring-password")
   })
+
+  // Intent, the task's words: "the scripted deployment puts its read-only Grafana token in the
+  // Default keyring", and "never see, print or log the token".
+  it("hands the Grafana token to the playbook only through the secret file", async () => {
+    await deploy(
+      configurationApi({ "firstmate-vm/grafana-token": `${GRAFANA_TOKEN}\n` })
+        .api,
+    )
+
+    const [, , vars, , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
+    expect(secretVars).toEqual({
+      ...keysVars,
+      admin_password: PASSWORD,
+      grafana_token: GRAFANA_TOKEN,
+    })
+    expect(JSON.stringify(vars)).not.toContain(GRAFANA_TOKEN)
+    for (const log of [logger.info, logger.warn, logger.error]) {
+      expect(JSON.stringify((log as jest.Mock).mock.calls)).not.toContain(
+        GRAFANA_TOKEN,
+      )
+    }
+  })
+
+  it.each([
+    ["missing", null],
+    ["blank", "  \n"],
+  ])(
+    "deploys without a Grafana token when the field is %s, and names the field",
+    async (_name, field) => {
+      await deploy(configurationApi({ "firstmate-vm/grafana-token": field }).api)
+
+      expect((runPlaybook as jest.Mock).mock.calls[0][4]).not.toHaveProperty(
+        "grafana_token",
+      )
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.stringContaining("firstmate-vm/grafana-token is empty"),
+      )
+    },
+  )
 
   it("deploys without a phone key, and says the guest loses one it had", async () => {
     await deploy(configurationApi().api)
@@ -958,6 +1000,7 @@ describe("verify", () => {
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/truenas")
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/truenas-username")
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/keyring-password")
+    expect(get).not.toHaveBeenCalledWith("firstmate-vm/grafana-token")
   })
 
   it("tells the playbook which phone key to look for", async () => {

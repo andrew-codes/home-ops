@@ -1,0 +1,60 @@
+# gcx (Grafana CLI, installed by devtools) reading Grafana after a restart with nobody at the
+# console: the token in the Default keyring, and a launcher that hands it to gcx
+# (templates/gcx.j2 says why gcx does not find it there itself). Kept in its own file so the
+# tests can run exactly these tasks against a throwaway keyring (tests/test_gcx.py).
+#
+# grafana_token comes from firstmate-vm/grafana-token through scripts/deploy.ts. It is absent when
+# the field is empty, which leaves the keyring as it is.
+- name: Make the folder of the admin user's own commands
+  become: false
+  ansible.builtin.file:
+    path: "{{ gcx_launcher | dirname }}"
+    state: directory
+    mode: "0755"
+
+- name: Install the gcx launcher
+  become: false
+  ansible.builtin.template:
+    src: "{{ gcx_launcher_source }}"
+    dest: "{{ gcx_launcher }}"
+    mode: "0755"
+
+- name: Store the Grafana token
+  when: grafana_token is defined
+  block:
+    # With nothing on standard input the program only reports and opens nothing. `secret-tool store`
+    # would ask for a password on the desktop when the keyring is locked or does not exist yet.
+    - name: Ask whether the Default keyring is open before storing
+      become: false
+      ansible.builtin.shell: '"{{ keyring_unlock_program }}" < /dev/null'
+      register: gcx_keyring
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Keep the Grafana token in the Default keyring
+      become: false
+      ansible.builtin.shell:
+        cmd: |
+          set -u -o pipefail
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
+          token=$(cat)
+          kept=$(timeout 10 secret-tool search {{ gcx_token_attributes }} 2>/dev/null | sed -n 's/^secret = //p')
+          [ "$kept" = "$token" ] && exit 0
+          printf %s "$token" |
+            timeout 10 secret-tool store --label="Grafana home-ops firstmate" {{ gcx_token_attributes }} &&
+            echo stored
+        executable: /bin/bash
+        stdin: "{{ grafana_token }}"
+        stdin_add_newline: false
+      register: gcx_token_kept
+      changed_when: gcx_token_kept.stdout | default('') == 'stored'
+      no_log: true
+      when: gcx_keyring.rc == 0
+
+    - name: Say that the Grafana token was not stored
+      ansible.builtin.debug:
+        msg: >-
+          The Grafana token was NOT stored: the Default keyring is locked or does not exist yet
+          (README, section The keyring opens by itself). Open it and run deploy again.
+      when: gcx_keyring.rc != 0

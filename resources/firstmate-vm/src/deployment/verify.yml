@@ -312,14 +312,35 @@
 
     - name: Check that the keyring kubectl tools and gcx resolve for the admin user
       ansible.builtin.shell: |
-        for tool in secret-tool {{ kubectl_keyring_helper | basename }} gcx; do
+        for tool in secret-tool {{ kubectl_keyring_helper | basename }} {{ gcx_program }}; do
           command -v "$tool" >/dev/null 2>&1 && echo "$tool=yes" || echo "$tool=no"
         done
+        echo "plain-gcx=$(command -v gcx)"
       args:
         executable: /bin/bash
       environment:
         PATH: "{{ devtools_path }}"
       register: keyring_tools
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Read the gcx launcher
+      ansible.builtin.slurp:
+        src: "{{ gcx_launcher }}"
+      register: gcx_launcher_file
+      become: false
+      failed_when: false
+      check_mode: false
+
+    # As the admin user, whose keyring holds the token. The launcher says on standard error when it
+    # found none, and gcx can still get an answer then, with its own login from an open Login keyring.
+    - name: Ask Grafana for its organisation as the admin user
+      ansible.builtin.command: /usr/bin/timeout 30 gcx api /api/org
+      environment:
+        PATH: "{{ devtools_path }}"
+      register: gcx_answer
+      become: false
       changed_when: false
       failed_when: false
       check_mode: false
@@ -737,7 +758,14 @@
           - name: "the kubectl keyring helper {{ kubectl_keyring_helper | basename }} is installed"
             ok: "{{ (keyring_tool_facts[kubectl_keyring_helper | basename] | default('no')) == 'yes' }}"
           - name: gcx is installed
-            ok: "{{ (keyring_tool_facts['gcx'] | default('no')) == 'yes' }}"
+            ok: "{{ (keyring_tool_facts[gcx_program] | default('no')) == 'yes' }}"
+          - name: "the gcx launcher {{ gcx_launcher }} is installed, current and what plain gcx starts"
+            ok: >-
+              {{ (gcx_launcher_file.content | default('') | b64decode | trim) ==
+                 (lookup('ansible.builtin.template', gcx_launcher_source) | trim) and
+                 (keyring_tool_facts['plain-gcx'] | default('')) == gcx_launcher }}
+          - name: "gcx reads Grafana with the token from the Default keyring (no token yet: fill in firstmate-vm/grafana-token and deploy; `gcx api /api/org` in the guest says why)"
+            ok: "{{ gcx_answer.rc | default(1) == 0 and 'no Grafana token' not in (gcx_answer.stderr | default('')) }}"
           - name: "{{ kubeconfig_file }} gives every user only the keyring exec helper (no token, key or password)"
             ok: "{{ not kubeconfig_has_secret }}"
           - name: "devtools personal profile is applied"

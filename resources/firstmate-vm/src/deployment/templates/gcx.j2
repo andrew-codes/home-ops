@@ -1,0 +1,40 @@
+#!/bin/bash
+# Installed by the firstmate-vm deploy (tasks/gcx.yml), ahead of devtools' gcx on the PATH.
+# gcx looks for its token in the Login keyring whenever there is one, and after a restart nobody
+# has typed the account password that opens it. So plain `gcx` gets the token from the Default
+# keyring, which opens by itself at boot, in its environment and for this one run.
+set -u
+gcx={{ gcx_program }}
+
+for word in "$@"; do
+  case $word in
+    # These write gcx's own login, and with it the token of whoever runs them. Looked for among
+    # all the words, because gcx takes flags before the command.
+    login | signup) exec "$gcx" "$@" ;;
+  esac
+done
+
+# With a display gcx asks to open the Login keyring its config points to, with a token or without,
+# and waits for an answer with no deadline. Without one it answers at once.
+unset DISPLAY WAYLAND_DISPLAY
+
+# The token is for one server only. Somebody who names a server, credential, context or config of
+# their own gets gcx without it.
+for word in "$@"; do
+  case $word in
+    --context | --context=* | --config | --config=*) exec "$gcx" "$@" ;;
+  esac
+done
+if env | grep -qE '^(GRAFANA_[A-Z0-9_]*|GCX_CONTEXT|GCX_CONFIG)=.'; then
+  exec "$gcx" "$@"
+fi
+
+# `search` reports a locked item without its secret. `lookup` would ask to unlock it and wait.
+token=$(DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus" timeout 10 \
+  secret-tool search {{ gcx_token_attributes }} 2>/dev/null | sed -n 's/^secret = //p')
+if [ -n "$token" ]; then
+  export GRAFANA_TOKEN=$token GRAFANA_SERVER={{ grafana_url }} GRAFANA_ORG_ID=1
+else
+  echo "gcx: no Grafana token in an open Default keyring, so gcx runs with its own login, if it has one. See resources/firstmate-vm/README.md, section Cluster access and Grafana." >&2
+fi
+exec "$gcx" "$@"

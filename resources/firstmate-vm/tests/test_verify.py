@@ -1,7 +1,7 @@
 """Runs src/deployment/verify.yml on localhost against stand-in system commands.
 
 The stand-ins (`systemctl`, `id`, `passwd`, `visudo`, `sshd`, `ss`, `dpkg-query`,
-`infinitary`, `infinitary-axi`, `sudo`, `unlock-keyring`, `tailscale`, `Xvfb`, `nproc`, `df`, `run-parts`, `dbus-launch`, `dbus-send`, `seahorse`, `pwsh`, `yarn`) answer from a table, so the tests check the
+`infinitary`, `infinitary-axi`, `sudo`, `unlock-keyring`, `tailscale`, `Xvfb`, `nproc`, `df`, `run-parts`, `dbus-launch`, `dbus-send`, `seahorse`, `pwsh`, `yarn`, `gcx`) answer from a table, so the tests check the
 playbook's own logic: which results PASS, which FAIL, that devtools shows as a
 named FAIL until its profile is recorded, and that the play fails when any check fails. Needs
 `ansible-playbook` (skipped without it). Run with `python3 -m unittest discover -s tests`
@@ -39,19 +39,21 @@ answer = answer or {{"rc": 127}}
 if name == "unlock-keyring" and os.fstat(0).st_rdev != os.stat(os.devnull).st_rdev:
     answer = {{"rc": 2}}
 sys.stdout.write(answer.get("stdout", ""))
+sys.stderr.write(answer.get("stderr", ""))
 sys.exit(answer.get("rc", 0))
 """
 
 COMMANDS = (
     "systemctl", "id", "passwd", "visudo", "sshd", "ss", "dpkg-query", "infinitary", "Xvfb", "nproc", "df", "tailscale",
     "run-parts", "dbus-launch", "dbus-send", "seahorse", "arping", "ssh", "secret-tool", "kubectl-keyring-credential", "gcx",
-    "loginctl", "findmnt", "systemd-escape", "infinitary-axi", "sudo", "pwsh", "yarn", "unlock-keyring",
+    "devtools-gcx", "loginctl", "findmnt", "systemd-escape", "infinitary-axi", "sudo", "pwsh", "yarn", "unlock-keyring",
 )
 PINNED_INFINITARY = re.search(
     r'(?m)^infinitary_version: "(.+)"$', (APP / "src" / "deployment" / "vars" / "main.yml").read_text()
 ).group(1)
 HOOK_NAME = "19firstmate-private-session-bus"
 HOOK = APP / "src" / "deployment" / "files" / HOOK_NAME
+GCX_LAUNCHER = APP / "src" / "deployment" / "templates" / "gcx.j2"
 SESMAN_INI = "[Globals]\nEnableUserWindowManager=true\n\n[Sessions]\nKillDisconnected=false\n"
 XRDP_PAM = """@include common-auth
 -auth optional pam_gnome_keyring.so
@@ -126,6 +128,8 @@ HEALTHY = {
     "findmnt -n -o FSTYPE --mountpoint": {"stdout": "autofs\ncifs\n"},
     "pwsh --version": {"stdout": "PowerShell 7.7.1\n"},
     "yarn --version": {"stdout": "4.19.0\n"},
+    # What Grafana 13.3.1 answers a Viewer token.
+    "gcx api /api/org": {"stdout": '{"address":{"address1":"","address2":"","city":"","zipCode":"","state":"","country":""},"id":1,"name":"Main Org."}\n'},
     "dpkg-query --show --showformat=${Status} python3-gi": {"stdout": "install ok installed"},
     "systemctl --user show firstmate-keyring.service": {
         "stdout": "Result=success\nExecMainStartTimestampMonotonic=8123456\n"
@@ -225,6 +229,10 @@ class VerifyTests(unittest.TestCase):
         self.unlock.chmod(0o755)
         self.unlock_source = self.root / "unlock-keyring.source"
         self.unlock_source.write_text(self.unlock.read_text())
+        self.launcher = bin_dir / "gcx"
+        self.launcher_source = self.root / "gcx.source"
+        self.launcher_source.write_text(self.launcher.read_text())
+        self.gcx_program = bin_dir / "devtools-gcx"
         units = self.root / "keyring-units"
         (units / "default.target.wants").mkdir(parents=True)
         self.keyring_unit = units / "firstmate-keyring.service"
@@ -288,6 +296,9 @@ class VerifyTests(unittest.TestCase):
                     "infinitary_update_needrestart_file": str(self.update / "infinitary-update-needrestart.conf"),
                     "keyring_unlock_program": str(self.unlock),
                     "keyring_unlock_source": str(self.unlock_source),
+                    "gcx_program": str(self.gcx_program),
+                    "gcx_launcher": str(self.launcher),
+                    "gcx_launcher_source": str(self.launcher_source),
                     "keyring_unlock_user_unit": str(self.keyring_unit),
                     "keyring_unlock_user_unit_link": str(self.keyring_link),
                     **(variables or {}),
@@ -428,9 +439,9 @@ class VerifyTests(unittest.TestCase):
         result = self.run_play()
         self.assertNotIn("tailscale_auth_key", result.stdout + result.stderr)
 
-    def only_failure(self, fragment):
+    def only_failure(self, fragment, variables=None):
         self.profile.write_text("personal\n")
-        result = self.run_play({"devtools_enabled": True})
+        result = self.run_play({"devtools_enabled": True, **(variables or {})})
         failing = self.failing(result)
         self.assertEqual(len(failing), 1, result.stdout)
         self.assertIn(fragment, failing[0])
@@ -569,11 +580,32 @@ class VerifyTests(unittest.TestCase):
         for command, fragment in (
             ("secret-tool", "secret-tool (libsecret-tools) is installed"),
             ("kubectl-keyring-credential", "kubectl keyring helper kubectl-keyring-credential is installed"),
-            ("gcx", "gcx is installed"),
+            ("devtools-gcx", "gcx is installed"),
         ):
             (bin_dir / command).rename(bin_dir / (command + ".away"))
             self.only_failure(fragment)
             (bin_dir / (command + ".away")).rename(bin_dir / command)
+
+    # Intent, the task's goal: "gcx on firstmate-vm reads Grafana after a restart with nobody at the
+    # console", with its token in the Default keyring.
+    def test_reports_gcx_that_cannot_read_grafana(self):
+        self.answers["gcx api /api/org"] = {"rc": 3, "stderr": "Error: Keychain locked\n"}
+        self.only_failure("gcx reads Grafana with the token from the Default keyring")
+
+    def test_reports_gcx_that_reads_grafana_only_with_the_login_keyring_open(self):
+        # The note of templates/gcx.j2, and an answer all the same: after a restart there is none.
+        note = re.search(r'echo "(gcx: no Grafana token.*)" >&2', GCX_LAUNCHER.read_text()).group(1)
+        self.answers["gcx api /api/org"] = {**HEALTHY["gcx api /api/org"], "stderr": note + "\n"}
+        self.only_failure("gcx reads Grafana with the token from the Default keyring")
+
+    def test_reports_a_gcx_launcher_that_is_outdated_or_not_first_on_the_path(self):
+        self.launcher.write_text(STUB + "# an older version\n")
+        self.only_failure("gcx launcher")
+        self.launcher.write_text(STUB)
+        elsewhere = self.root / "local-bin" / "gcx"
+        elsewhere.parent.mkdir()
+        shutil.copy(self.launcher, elsewhere)
+        self.only_failure("gcx launcher", {"gcx_launcher": str(elsewhere)})
 
     def test_a_missing_kubeconfig_is_information_not_a_failure(self):
         self.profile.write_text("personal\n")

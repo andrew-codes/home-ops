@@ -114,11 +114,13 @@ rest is already there for k8s-main and windows-dev (`pve-next/host`, `pve-next/p
 | `truenas`            | That account's SMB password, one line. Concealed field. Optional once the guest holds its credentials file.                                            |
 | `keyring-password`   | The **Default keyring's** own password, one line, used nowhere else. Concealed field. See [The keyring opens by itself](#the-keyring-opens-by-itself). |
 | `phone-unlock-key`   | The public key the iPhone button makes, one line. Optional: empty means no phone key. See [The phone button](#the-phone-button).                       |
+| `grafana-token`      | The read-only Grafana token for `gcx`, one line. Concealed field. Optional. See [Cluster access and Grafana](#cluster-access-and-grafana).             |
 
 The admin has passwordless `sudo`, so the password is for the desktop login (and the Proxmox console) only.
 
 **The account password never reaches the Proxmox host, Terraform, its state, the cloud-init snippet or a command line.**
 `keyring-password` is a different password and does reach the Proxmox host (see [The keyring opens by itself](#the-keyring-opens-by-itself)).
+`grafana-token` takes the password's way to the guest and ends in its Default keyring (see [Cluster access and Grafana](#cluster-access-and-grafana)).
 
 - The snippet on `pve-next` is world-readable, so it holds the user, the public keys and passwordless
   sudo with a **locked** password, and nothing else. Only `provision` reads the other values.
@@ -453,8 +455,8 @@ Once the console is signed in this way it holds the shared bus, so an RDP login 
 reach the keyring (see the table in [Using RDP and the console together](#using-rdp-and-the-console-together)).
 Nobody has tested the unlock over RDP.
 
-While the keyring is locked, programs that want a secret from the Secret Service, `gcx` among them, wait on an
-unlock prompt on the desktop, and `kubectl` fails fast through its helper (see
+While the keyring is locked, programs that want a secret from the Secret Service wait on an unlock prompt on
+the desktop. `kubectl` and `gcx` fail fast instead, through the helper and the launcher (see
 [Cluster access and Grafana](#cluster-access-and-grafana)). Infinitary and the crew otherwise keep working:
 the GitHub sign-in and the Claude login are files, not keyring items.
 
@@ -551,12 +553,14 @@ On Linux the setup is devtools' `setup/linux.sh`:
 
 After the setup the play checks that these commands resolve on the PATH (`devtools_tools` in `vars/main.yml`,
 kept in step with step 8 of `setup/linux.sh` and the Linux packages in devtools' `home.nix`): `rg fd fzf jq
-nvim gh lazygit kubectl gcx terraform go volta node starship tmux herdr claude codex twg treehouse no-mistakes
-google-chrome-stable docker zsh`.
+nvim gh lazygit kubectl ~/go/bin/gcx terraform go volta node starship tmux herdr claude codex twg treehouse
+no-mistakes google-chrome-stable docker zsh`. `gcx` goes by its path because the plain name is the
+[launcher](#cluster-access-and-grafana) `deploy` puts in front of it.
 
 Left for you in the guest either way (the same as on Windows): fill the empty secrets in `~/.env`, run
-`twg login`, run `gcx login` and store the cluster token (see [Cluster access and
-Grafana](#cluster-access-and-grafana)), create `~/.gitconfig.local` with the signing key and your author email.
+`twg login`, store the cluster token (see [Cluster access and Grafana](#cluster-access-and-grafana)), create
+`~/.gitconfig.local` with the signing key and your author email. `gcx` gets its token from 1Password through
+`deploy`.
 
 ## PowerShell
 
@@ -678,25 +682,48 @@ your admin context). Flux recreates it with a new token, the old one stops worki
 `secret-tool store` step again. To cut this VM off without touching the cluster, delete the keyring item
 (Seahorse, or `secret-tool clear service kubernetes cluster home-ops user firstmate`).
 
-**gcx and Grafana.** `deploy` installs `gcx` through devtools (`go install` into `~/go/bin`) and checks it
-resolves. It has no Grafana login until you give it one, once, with a Viewer service account token:
+**gcx and Grafana.** `deploy` installs `gcx` through devtools (`go install` into `~/go/bin`), and in front of
+it a launcher, `~/.local/bin/gcx` ([`templates/gcx.j2`](src/deployment/templates/gcx.j2)), which comes first
+on the PATH. `gcx` looks for its own login in the **Login** keyring whenever there is one, and after a restart
+nobody has typed the account password that opens it. So `deploy` keeps a read-only Grafana token in the
+**Default** keyring, which [opens by itself](#the-keyring-opens-by-itself), as the item
+`service=grafana cluster=home-ops user=firstmate`, and the launcher hands it to `gcx` for one run in
+`GRAFANA_TOKEN`, with `GRAFANA_SERVER=https://grafana.smith-simms.family`.
 
-1. In Grafana (**Administration > Users and access > Service accounts**) add the service account
-   `firstmate` with role **Viewer**, then **Add service account token** named `firstmate-vm`. Copy it.
-2. Unlock the VM's keyring, then from the Mac:
+- The launcher reads the item with `secret-tool search`, which answers at once, locked or not. Without a token
+  it says so on stderr and runs `gcx` with its own login.
+- It runs `gcx` without a display. With one, `gcx` waits with no deadline for an unlock prompt for the Login
+  keyring, even with a token in its environment. Without one, a locked Login keyring fails at once with
+  `Keychain locked`. `--open` cannot start a browser for the same reason.
+- The token goes to this Grafana only. `gcx login` and `gcx signup`, `--context`, `--config`, and a
+  `GRAFANA_*`, `GCX_CONTEXT` or `GCX_CONFIG` you set yourself all get `gcx` as it is, without the token.
+- Plain `gcx` reads this Grafana even after `gcx config use-context` picks another context. Name another
+  context with `--context`.
+- In a folder with a `.gcx.yaml`, `gcx` itself refuses a token from its environment and says so
+  (`environment credentials cannot be combined with an auto-discovered repository destination`). Run it
+  from another folder.
 
-   ```sh
-   ssh -t andrew@firstmate 'export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus; gcx login home-ops --server https://grafana.smith-simms.family && gcx config check'
-   ```
+**Setting it up, and a new token.**
 
-   Pick **Service account token** and paste the token; the prompt hides it. `gcx` stores it in the same
-   Secret Service keyring. With the keyring locked and a display set, `gcx` waits for an unlock prompt
-   with no deadline, so unlock first.
+1. In Grafana (**Administration > Users and access > Service accounts**) open the service account
+   `firstmate` (add it with role **Viewer** if it is missing) and choose **Add service account token**.
+   Copy it.
+2. Save it in `firstmate-vm/grafana-token`.
+3. Run `deploy`, then `verify`. With the Default keyring locked or missing, `deploy` stores nothing and says
+   so: open the keyring and run `deploy` again. An empty field leaves the keyring as it is.
+4. Delete the account's older token in Grafana, if one is left. A token stored earlier with `gcx login`
+   stays in the Login keyring until you remove it there, and `gcx` uses it only when the launcher has no
+   token and that keyring is open.
+
+To cut this VM off without touching Grafana, empty the field and delete the keyring item (Seahorse, or
+`secret-tool clear service grafana cluster home-ops user firstmate`).
 
 `verify` reports `secret-tool`, `kubectl-keyring-credential` and `gcx` as PASS or FAIL, prints an `INFO`
 line when `~/.kube/config` does not exist yet, and FAILs when any user in that file holds anything besides
 the `exec` helper (a `token`, `tokenFile`, `client-key-data`, `client-key`, `password` or `auth-provider`
-puts a credential on disk and defeats the keyring).
+puts a credential on disk and defeats the keyring). It also FAILs when the launcher is missing, differs
+from the template or is not what plain `gcx` starts, and when `gcx api /api/org` does not read Grafana with
+the token from the Default keyring.
 
 ## Resizing, rebuilding, removing
 
@@ -774,7 +801,11 @@ and `terraform validate`. These need the real host or guest and have not run:
   Ubuntu 24.04 container (unlocked, locked as after a restart with a display present, missing), and `kubectl
 auth whoami` runs the README's own kubeconfig against a stand-in API server that accepts only the stored
   token (`tests/test_keyring_credential.py`). It has not run on the guest, against Infinitary's keyring, or
-  against the real cluster, and `gcx login` over SSH is unseen until the walk-through is run.
+  against the real cluster.
+- **gcx after a restart.** The launcher and the deploy step ran with gcx 1.8.0 in an Ubuntu 24.04 container,
+  with a throwaway Login and Default keyring, a display that a prompt could open on and two stand-in Grafana
+  servers (`tests/test_gcx.py`). Not seen: the deploy storing the real token on the guest, or `gcx` reading
+  the real Grafana after a restart of `firstmate-vm`.
 - **The keyring opening by itself.** The service, the unlock program, the phone key's limits and the host file
   were run in containers and a throwaway VM with an invented password. Not seen: the real Proxmox host passing
   the credential to this VM, the provider leaving `args` on the real host, the Default keyring opening on

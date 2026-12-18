@@ -60,6 +60,7 @@ class UnlockKeyringTests(unittest.TestCase):
             "--volume", f"{cls.program}:/usr/local/bin/unlock-keyring:ro",
             "--volume", f"{FILES / 'firstmate-keyring.service'}:/unit/firstmate-keyring.service:ro",
             "--volume", f"{FIXTURES / 'unlock-scenario.py'}:/scenario.py:ro",
+            "--volume", f"{FIXTURES / 'make-keyring.py'}:/make-keyring.py:ro",
             IMAGE, "python3", "/scenario.py", cls.options or phone_key_options(),
         ]
         try:

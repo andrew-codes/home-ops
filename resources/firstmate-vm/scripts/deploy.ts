@@ -21,7 +21,8 @@ import { assertIpv4 } from "./vm"
  * the first time. The Tailscale auth key goes in the environment instead;
  * src/deployment/tasks/tailscale.yml says how it reaches Tailscale from there. The
  * other values are not secrets. The public key in `firstmate-vm/phone-unlock-key` may only run
- * unlock-keyring; the keyring password is never read here.
+ * unlock-keyring; the keyring password is never read here. gcx's read-only Grafana token
+ * (`firstmate-vm/grafana-token`) goes the password's way and ends in the guest's keyring.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -76,6 +77,17 @@ const run = async (
     )
   }
 
+  // Optional: without it the guest's keyring keeps the token it has, if any.
+  const grafanaToken = await optionalConfig(
+    configurationApi,
+    "firstmate-vm/grafana-token",
+  )
+  if (!grafanaToken) {
+    logger.info(
+      "firstmate-vm/grafana-token is empty or not set in 1Password, so no Grafana token is sent; gcx on the guest keeps the one it has, or has none after a restart.",
+    )
+  }
+
   await withGuest(configurationApi, async (guest) => {
     // An environment variable, which the play reads with lookup('env', ...): the
     // command line is visible in the process list, and a file stays behind when the run
@@ -99,6 +111,7 @@ const run = async (
           ...guest.secretVars,
           admin_password: password,
           ...(phoneKey ? { phone_unlock_key: phoneKey } : {}),
+          ...(grafanaToken ? { grafana_token: grafanaToken } : {}),
           ...(truenasUsername && truenasPassword
             ? {
                 truenas_smb_username: truenasUsername,
