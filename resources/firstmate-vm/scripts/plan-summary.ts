@@ -82,20 +82,16 @@ const efiDiskStorage = (settings: Settings): string | undefined => {
  * One line per EFI disk the plan would move to another storage on a VM that is not stopped.
  *
  * The provider (Telmate 3.0.2-rc10, proxmox-api-go's `updateNoCheck`) moves an EFI disk only
- * on a stopped VM. On any other it would have to shut the VM down, which `automatic_reboot`
- * off forbids, so it stops before it sends the update. On a stopped VM it moves the disk and
- * starts the VM, so that change does arrive. The refresh before the plan writes the VM's
- * power state to `vm_state`, or to `power_state` when that one is set: anything but
- * "stopped" counts as running.
+ * on a stopped VM. On a running one it would have to shut the VM down, which
+ * `automatic_reboot` off forbids, so it returns before it writes the VM's settings, after it
+ * can already have resized or moved a data disk. On a stopped VM it moves the disk and starts
+ * the VM. provision.tf sets no power state, so the refresh before the plan writes the VM's
+ * own to `vm_state`: anything but "stopped" counts as running.
  */
 const efiDiskMoves = (plan: TerraformPlan): string[] =>
   (plan.resource_changes ?? [])
     .filter(({ change }) => change.actions.includes("update"))
-    .filter(
-      ({ change }) =>
-        change.before?.vm_state !== "stopped" &&
-        change.before?.power_state !== "stopped",
-    )
+    .filter(({ change }) => change.before?.vm_state !== "stopped")
     .flatMap(({ change }) => {
       const current = efiDiskStorage(change.before)
       const planned = efiDiskStorage(change.after)
@@ -107,12 +103,14 @@ const efiDiskMoves = (plan: TerraformPlan): string[] =>
     })
 
 /**
- * Why applying the plan would send nothing to Proxmox, and what to do about it, or
- * `undefined` when it would arrive. provision.tf turns `automatic_reboot` off, so the
- * provider drops an update that changes a cloud-init value or moves the EFI disk of a
- * running VM, with every other change in it. The apply still succeeds, with a warning that
- * packages/terraform does not print, so the plan is the only place to see it. The provider
- * can drop an update for other reasons too, which this does not look for.
+ * Why provision refuses the plan, and what to do about it, or `undefined` when it does not.
+ * provision.tf turns `automatic_reboot` off, so the provider drops an update that changes a
+ * cloud-init value, with every other change in it. An update that moves the EFI disk of a
+ * running VM loses the VM's settings changes the same way, though the provider can already
+ * have resized or moved a data disk. Either apply still succeeds, with a warning that
+ * packages/terraform does not print, so the plan is the only place to see it, and refusing
+ * it before the apply is what keeps the run from sending anything. The provider can drop an
+ * update for other reasons too, which this does not look for.
  */
 const droppedPlanReason = (plan: TerraformPlan): string | undefined => {
   const lines: string[] = []

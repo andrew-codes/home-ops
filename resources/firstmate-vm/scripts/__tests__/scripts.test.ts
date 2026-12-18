@@ -303,8 +303,8 @@ describe("provision", () => {
 
     // Every combination of the four values provision sets and the EFI disk's storage, each
     // beside a change that the provider does send (memory, the key list), so none hides
-    // another, on a VM in each power state the plan can show.
-    it("stops and names exactly what the provider would drop, and applies when nothing is, in all 512 combinations", async () => {
+    // another, on a VM in each power state the refreshed vm_state can show.
+    it("stops and names exactly what the provider would drop, and applies when nothing is, in all 384 combinations", async () => {
       const different: Array<
         [
           string,
@@ -346,17 +346,14 @@ describe("provision", () => {
         ["memory", { memory: 2048 }, {}, ""],
         ["key list", { sshkeys: `${KEY}\n${SECOND_KEY}` }, {}, ""],
       ]
-      // The refresh writes the power state to vm_state, or to power_state when that one is
-      // set. Only a stopped VM lets the provider move the EFI disk; an unreadable state counts
-      // as running.
-      const powerStates: Array<[string, Record<string, string | null>]> = [
-        ["running", { vm_state: "running", power_state: null }],
-        ["stopped", { vm_state: "stopped", power_state: null }],
-        ["stopped in power_state", { vm_state: null, power_state: "stopped" }],
-        ["unknown", { vm_state: null, power_state: null }],
+      // The VM's power state as the refresh writes it to vm_state, and whether provision must
+      // refuse a moved EFI disk then: only a stopped VM lets the provider move it.
+      const powerStates: Array<[string, string | null, boolean]> = [
+        ["running", "running", true],
+        ["stopped", "stopped", false],
+        ["unknown", null, true],
       ]
-      for (const [power, powerState] of powerStates) {
-        const stopped = Object.values(powerState).includes("stopped")
+      for (const [power, vmState, efiDiskRefused] of powerStates) {
         for (let bits = 0; bits < 2 ** different.length; bits++) {
           const chosen = different.filter((_, i) => bits & (1 << i))
           const { ip, gw, ...settings } = Object.assign(
@@ -368,7 +365,7 @@ describe("provision", () => {
           const planned = updatePlan(
             { ipconfig0: `ip=${ip},gw=${gw}`, ...settings },
             Object.assign(
-              { ...powerState },
+              { vm_state: vmState },
               ...chosen.map(([, , byHand]) => byHand),
             ),
           )
@@ -380,7 +377,7 @@ describe("provision", () => {
           )
 
           const expected = chosen
-            .filter(([name]) => !(name === "EFI disk" && stopped))
+            .filter(([name]) => name !== "EFI disk" || efiDiskRefused)
             .map(([, , , line]) => line)
             .filter(Boolean)
           const combination = `${chosen.map(([name]) => name).join(", ") || "nothing"} on a VM that is ${power}`
@@ -788,7 +785,9 @@ describe("deploy", () => {
   ])(
     "deploys without a Grafana token when the field is %s, and names the field",
     async (_name, field) => {
-      await deploy(configurationApi({ "firstmate-vm/grafana-token": field }).api)
+      await deploy(
+        configurationApi({ "firstmate-vm/grafana-token": field }).api,
+      )
 
       expect((runPlaybook as jest.Mock).mock.calls[0][4]).not.toHaveProperty(
         "grafana_token",

@@ -748,10 +748,11 @@ the token from the Default keyring.
   stops `provision` here too. The error also names a search domain or a second address somebody set on the VM by hand,
   which this project never sets: `qm set 30100 --delete searchdomain` and a **Reboot** take it away.
 - **EFI disk on another storage:** the provider moves the EFI disk back to `local-lvm` only while the VM is stopped.
-  On a running VM it would drop every other change of the run too, so `provision` stops with an error that names
-  both storages and sends nothing. Move it back by hand while the VM runs, then run `provision` again: on `pve-next`,
-  `qm disk move 30100 efidisk0 local-lvm --delete 1`, or **Disk Action**, **Move Storage** on the EFI disk in Proxmox
-  with **Delete source** ticked. A `provision` on a stopped VM moves it back itself and starts the VM.
+  On a running VM it would leave the run's settings changes, such as memory, undone while the apply succeeds, so
+  `provision` stops first with an error that names both storages, and sends nothing. Move it back by hand while the
+  VM runs, then run `provision` again: on `pve-next`, `qm disk move 30100 efidisk0 local-lvm --delete 1`, or
+  **Disk Action**, **Move Storage** on the EFI disk in Proxmox with **Delete source** ticked. A `provision` on a
+  stopped VM moves it back itself and starts the VM.
 - **After a change of the address, gateway, nameserver, key list (`firstmate-vm/public`) or
   [cloud-init template](src/provision/templates/cloud-init-user.yaml.j2):** cloud-init repeats its first-boot steps at
   the next **Reboot** in Proxmox. It locks the admin password, which the desktop and RDP need, and makes new SSH host
