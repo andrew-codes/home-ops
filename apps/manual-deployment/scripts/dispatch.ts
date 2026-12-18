@@ -9,8 +9,9 @@ const repo = "home-ops"
 const eventType = "manual-deploy"
 
 type DispatchOptions = {
-  // Nx passes only camelCase flags through to the module: `--targetProjects`
-  // arrives here, `--target-projects` is dropped. A bare flag arrives as true.
+  // Nx reads `--target-projects` as its own `--target` option and never passes
+  // it on, so the root script passes `--targetProjects`. A bare flag arrives as
+  // true.
   targetProjects?: string | boolean
 }
 
