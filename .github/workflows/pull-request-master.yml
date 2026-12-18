@@ -49,7 +49,7 @@ jobs:
       - name: Install deps
         run: yarn
       - name: Compile affected apps
-        run: yarn nx affected --target=package --parallel --base=HEAD~ --head=HEAD --verbose --exclude=backups
+        run: yarn nx affected --target=package --parallel --base=HEAD~ --head=HEAD --verbose
         env:
           GITHUB_USERNAME: ${{ github.repository_owner }}
           NODE_ENV: production

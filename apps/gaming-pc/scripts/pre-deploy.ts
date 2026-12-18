@@ -23,12 +23,10 @@ import {
  *   the result is verified so the operator learns the prerequisites are
  *   satisfied before running a deploy rather than watching one fail.
  *
- * Running the block over WinRM was considered and rejected. WinRM does happen
- * to be enabled on this particular machine because `apps/backups` targets it,
- * but it is absent on any fresh Windows install, so it could only ever be an
- * opportunistic fast path sitting beside the paste block - a second transport,
- * its own credentials and its own failure modes, for a step taken once per
- * machine. The paste block covers every machine with one mechanism.
+ * Running the block over WinRM was considered and rejected. WinRM is absent
+ * on a fresh Windows install, so it would add a second transport, separate
+ * credentials and another failure mode for a step taken once per machine. The
+ * paste block covers every machine with one mechanism.
  *
  * Output goes to the console rather than `@ha/logger`: this is an operator
  * report containing a block meant to be copied verbatim, and the logger's

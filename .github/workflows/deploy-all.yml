@@ -49,7 +49,7 @@ jobs:
       - name: Install deps
         run: yarn
       - name: Publish all apps
-        run: yarn nx run-many --target=publish --parallel --all --exclude=backups
+        run: yarn nx run-many --target=publish --parallel --all
         env:
           GITHUB_USERNAME: ${{ github.actor }}
           NODE_ENV: production

@@ -69,7 +69,7 @@ jobs:
           GITHUB_USERNAME: ${{ github.actor }}
       - name: Publish affected apps
         if: steps.unpublished.outputs.apps != ''
-        run: yarn nx run-many --target=publish --parallel --projects=${{ steps.unpublished.outputs.apps }} --verbose --exclude=backups
+        run: yarn nx run-many --target=publish --parallel --projects=${{ steps.unpublished.outputs.apps }} --verbose
         env:
           GITHUB_USERNAME: ${{ github.actor }}
           NODE_ENV: production

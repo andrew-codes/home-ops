@@ -7,7 +7,6 @@ corepack enable
 corepack use yarn
 yarn dlx @yarnpkg/sdks vscode
 
-pip3 install "pywinrm>=0.3.0"
 pip3 install "PyYAML"
 ansible-galaxy collection install ansible.windows
 ansible-galaxy collection install community.windows

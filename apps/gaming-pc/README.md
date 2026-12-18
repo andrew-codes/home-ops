@@ -157,14 +157,9 @@ happens to be first on `PATH`, and on a Homebrew Python it is refused outright
 (PEP 668). Homebrew keeps Ansible and its interpreter self-contained, which is
 also where Ansible already lives on the Mac this repo is driven from.
 
-`pywinrm` is not required _for deploying this app_. The Mac authenticates with the
-private key whose public half is a line of `dev/ssh-key/public`, so that key must be
-loaded in the SSH agent or be the default identity.
-
-Note that WinRM is not gone from the gaming PC. The machine is a backup target,
-and `apps/backups` still reaches the Windows hosts it targets over WinRM on port
-5986 (see `apps/backups/scripts/deploy.ts`), so WinRM must remain enabled there
-and `pywinrm` is still needed to deploy backups.
+The Mac authenticates with the private key whose public half is a line of
+`dev/ssh-key/public`, so that key must be loaded in the SSH agent or be the
+default identity.
 
 ## Running
 
@@ -1115,9 +1110,7 @@ Deploying over WinRM required downloading and running
 which set up a self-signed certificate, an HTTPS listener on port 5986, and a
 firewall rule. The OpenSSH server is already part of Windows, so the
 prerequisite is now four built-in commands and the machine ends up
-with one SSH implementation instead of two. `scripts/powershell/setup_ansible_windows.ps1`
-still performs the WinRM bootstrap, but it now belongs to the `apps/backups`
-flow only.
+with one SSH implementation instead of two.
 
 Running Ansible _on_ the gaming PC was evaluated and rejected: Ansible cannot
 run on Windows as a control node, so every local option needs WSL, which costs a
@@ -1159,15 +1152,10 @@ RFC 5737 address, and `ansible-doc` parameter checks), so the first real
 deploy is also the first _runtime_ execution of those tasks. That was
 accepted because a failure is recoverable rather than a lockout:
 
-- **WinRM is still enabled on the gaming PC**, because `apps/backups` deploys to
-  it over WinRM on port 5986. A deploy that breaks SSH still leaves a
-  working way in.
-- The machine is physically accessible.
+- The machine is physically accessible if a deploy breaks SSH.
 
-**Expiry condition:** if `apps/backups` ever stops using WinRM - and WinRM is
-therefore no longer enabled on the machine - this reasoning no longer holds.
-Before changing the deploy transport further at that point, exercise the
-playbook against a throwaway Windows host first.
+Before changing the deploy transport further, exercise the playbook against a
+throwaway Windows host first.
 
 ## The `publish` target
 
