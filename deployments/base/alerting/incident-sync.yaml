@@ -42,7 +42,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: ack-sync
-          image: node:26.13.1-alpine
+          image: node:26.15.1-alpine
           command: ["node", "/scripts/ack-sync.cjs"]
           ports:
             - name: metrics
