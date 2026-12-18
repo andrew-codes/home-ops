@@ -71,6 +71,11 @@ const run = async (
       // The host is reached with its password, never a key.
       ansible_ssh_common_args:
         "-o PreferredAuthentications=password -o PubkeyAuthentication=no",
+      // Ansible hands the password to ssh through sshpass and a pipe. Its default
+      // since ansible-core 2.19, ssh's askpass helper, puts the password in a
+      // /dev/shm segment for every ssh command, and a deploy ended by kill -9
+      // leaves that segment until the computer restarts.
+      ansible_ssh_password_mechanism: "sshpass",
       pbs_backup_username: backupUsername,
       observability_host: observabilityHost,
       pbs_nut_enabled: nut !== undefined,

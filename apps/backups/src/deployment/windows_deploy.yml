@@ -31,7 +31,8 @@
 
     # The key comes from deploy.ts in ansible-playbook's environment. A module's
     # arguments reach Windows over the connection, so no file on the deploying
-    # computer holds it, as one would with win_copy's src or content.
+    # computer holds it, as one would with win_copy's src or content. The Mac play
+    # uses secret_file instead, a Python module that Windows hosts cannot run.
     - name: Install the NAS SSH key
       ansible.windows.win_powershell:
         script: |

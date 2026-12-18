@@ -1,9 +1,9 @@
-"""Runs the backup user tasks of scripts/deploy.yml against a stand-in proxmox-backup-manager.
+"""Runs the tasks of scripts/deploy.yml that carry a password, on this computer.
 
-The tasks run on localhost with a stand-in Python interpreter that keeps a copy of
-every module Ansible stages in a file on its way to the host. A killed deploy leaves
-such files behind on the deploying computer, so the task that carries the backup
-user's password must stage nothing. Needs `ansible-playbook` (skipped without it).
+The tasks run through packages/ansible's staging connection, which keeps a copy of
+every file Ansible puts on the host. Ansible writes each such file on the deploying
+computer first, and a killed deploy leaves it behind, so a task that carries a
+password must put none that holds it. Needs `ansible-playbook` (skipped without it).
 Run with `python3 -m unittest discover -s tests` from resources/pbs.
 """
 
@@ -18,12 +18,17 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PLAYBOOK = ROOT / "scripts" / "deploy.yml"
+CONNECTION_PLUGINS = ROOT.parent.parent / "packages" / "ansible" / "testing" / "connection_plugins"
 ANSIBLE = shutil.which("ansible")
 ANSIBLE_PLAYBOOK = shutil.which("ansible-playbook")
-TASKS = ["List PBS users", "Create PBS backup user"]
 
-# Plain letters, so it reads the same in every encoding Ansible writes it in.
-PASSWORD = "StandInPbsBackupPassword"
+LIST_USERS = "List PBS users"
+CREATE_USER = "Create PBS backup user"
+UPSMON = "Configure upsmon to monitor the NUT server and shut down on FSD/low battery"
+
+# Plain letters, so they read the same in every encoding Ansible writes them in.
+BACKUP_PASSWORD = "StandInPbsBackupPassword"
+NUT_PASSWORD = "StandInNutMonitorPassword"
 
 STAND_IN_PBM = f"""#!{sys.executable}
 import json, os, sys
@@ -31,17 +36,6 @@ with open(os.environ["PBM_CALLS"], "a") as calls:
     calls.write(json.dumps(sys.argv[1:]) + "\\n")
 if sys.argv[1:3] == ["user", "list"]:
     print("[]")
-"""
-
-# Without pipelining, Ansible writes a module and its arguments to a temporary file,
-# copies it to the host and runs `python <file>` there; this keeps a copy of each such
-# file. A pipelined module comes on standard input and leaves none.
-INTERPRETER = f"""#!{sys.executable}
-import os, shutil, sys
-if len(sys.argv) > 1 and os.path.isfile(sys.argv[1]):
-    staged = os.environ["STAGED_MODULES"]
-    shutil.copy(sys.argv[1], os.path.join(staged, f"{{len(os.listdir(staged)):03d}}-{{os.path.basename(sys.argv[1])}}"))
-os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
 """
 
 
@@ -71,8 +65,12 @@ def plays_of(path):
     return json.loads(out[out.index("=>") + 2 :])["msg"]
 
 
+def without_pipelining(task):
+    return {key: value for key, value in task.items() if key != "vars"}
+
+
 @unittest.skipUnless(ANSIBLE and ANSIBLE_PLAYBOOK, "ansible-playbook is not installed")
-class BackupUserTaskTests(unittest.TestCase):
+class SecretTaskTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
@@ -82,31 +80,52 @@ class BackupUserTaskTests(unittest.TestCase):
         pbm = bin_dir / "proxmox-backup-manager"
         pbm.write_text(STAND_IN_PBM)
         pbm.chmod(0o755)
-        self.interpreter = self.root / "python"
-        self.interpreter.write_text(INTERPRETER)
-        self.interpreter.chmod(0o755)
         self.staged = self.root / "staged"
         self.staged.mkdir()
         self.calls_file = self.root / "calls.jsonl"
-        (play,) = plays_of(PLAYBOOK)
-        self.tasks = {task["name"]: task for task in play["tasks"] if task.get("name") in TASKS}
-        self.assertEqual(sorted(self.tasks), sorted(TASKS))
+        self.nut = self.root / "nut"
+        self.nut.mkdir()
+        (self.play,) = plays_of(PLAYBOOK)
+        self.tasks = {task["name"]: task for task in self.play["tasks"] if "name" in task}
+
+    def upsmon_task(self):
+        """The upsmon task, writing to a folder of this test as the user running it."""
+        task = dict(self.tasks[UPSMON])
+        task["secret_file"] = {
+            **task["secret_file"],
+            "dest": str(self.nut / "upsmon.conf"),
+            "owner": str(os.getuid()),
+            "group": str(os.getgid()),
+        }
+        return task
 
     def run_tasks(self, tasks):
         playbook = self.root / "play.yml"
         # JSON is YAML, so the tasks go back as ansible's loader read them.
         playbook.write_text(
             json.dumps(
-                [{"hosts": "localhost", "connection": "local", "gather_facts": False, "tasks": tasks}]
+                [
+                    {
+                        "hosts": "localhost",
+                        "connection": "staging",
+                        "gather_facts": False,
+                        "vars": self.play["vars"],
+                        "tasks": tasks,
+                    }
+                ]
             )
         )
         variables = self.root / "vars.json"
         variables.write_text(
             json.dumps(
                 {
-                    "ansible_python_interpreter": str(self.interpreter),
+                    "ansible_python_interpreter": sys.executable,
                     "pbs_backup_username": "backup",
-                    "pbs_backup_password": PASSWORD,
+                    "pbs_backup_password": BACKUP_PASSWORD,
+                    "pbs_nut_enabled": True,
+                    "nut_server_host": "192.0.2.30",
+                    "nut_monitor_username": "monuser",
+                    "nut_monitor_password": NUT_PASSWORD,
                 }
             )
         )
@@ -116,7 +135,10 @@ class BackupUserTaskTests(unittest.TestCase):
                 **os.environ,
                 "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}",
                 "PBM_CALLS": str(self.calls_file),
-                "STAGED_MODULES": str(self.staged),
+                "STAGED_FILES": str(self.staged),
+                "ANSIBLE_CONNECTION_PLUGINS": str(CONNECTION_PLUGINS),
+                # The play written here is not beside deploy.yml and its library link.
+                "ANSIBLE_LIBRARY": str(PLAYBOOK.parent / "library"),
                 # Only a task's own ansible_pipelining turns it on.
                 "ANSIBLE_PIPELINING": "False",
                 "ANSIBLE_LOCAL_TEMP": str(self.root / "tmp"),
@@ -133,33 +155,68 @@ class BackupUserTaskTests(unittest.TestCase):
     def calls(self):
         return [json.loads(line) for line in self.calls_file.read_text().splitlines()]
 
-    def staged_with_password(self):
-        return [m.name for m in sorted(self.staged.iterdir()) if PASSWORD in m.read_text(errors="replace")]
+    def staged_with(self, secret):
+        return [f.name for f in sorted(self.staged.iterdir()) if secret in f.read_text(errors="replace")]
 
-    def test_the_password_reaches_proxmox_backup_manager_and_no_staged_module(self):
-        result = self.run_tasks([self.tasks[name] for name in TASKS])
+    def test_the_backup_password_reaches_proxmox_backup_manager_and_no_staged_file(self):
+        result = self.run_tasks([self.tasks[LIST_USERS], self.tasks[CREATE_USER]])
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(
             self.calls(),
             [
                 ["user", "list", "--output-format", "json"],
-                ["user", "create", "backup@pbs", "--password", PASSWORD],
+                ["user", "create", "backup@pbs", "--password", BACKUP_PASSWORD],
             ],
         )
-        # The user list still runs from a staged file, so the copies are kept.
+        # The user list is not pipelined, so an empty folder would mean the staging
+        # connection never ran.
         self.assertNotEqual(list(self.staged.iterdir()), [])
-        self.assertEqual(self.staged_with_password(), [])
-        self.assertNotIn(PASSWORD, result.stdout + result.stderr)
+        self.assertEqual(self.staged_with(BACKUP_PASSWORD), [])
+        self.assertNotIn(BACKUP_PASSWORD, result.stdout + result.stderr)
 
-    def test_without_pipelining_the_password_is_staged(self):
+    def test_without_pipelining_the_backup_password_is_staged(self):
         # Shows the check above would see a staged password.
-        create = {key: value for key, value in self.tasks["Create PBS backup user"].items() if key != "vars"}
-
-        result = self.run_tasks([self.tasks["List PBS users"], create])
+        result = self.run_tasks([self.tasks[LIST_USERS], without_pipelining(self.tasks[CREATE_USER])])
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotEqual(self.staged_with_password(), [])
+        self.assertNotEqual(self.staged_with(BACKUP_PASSWORD), [])
+
+    def test_upsmon_gets_the_monitor_line_and_no_staged_file_holds_its_password(self):
+        upsmon = self.nut / "upsmon.conf"
+        # The service task after it is not pipelined, so the staging connection shows it ran.
+        restart = {"name": "Stand in for the nut-monitor restart", "ansible.builtin.command": "true"}
+
+        result = self.run_tasks([self.upsmon_task(), restart])
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            upsmon.read_text(),
+            f"MONITOR ups@192.0.2.30:3493 1 monuser {NUT_PASSWORD} secondary\n"
+            "MINSUPPLIES 1\n"
+            'SHUTDOWNCMD "/sbin/shutdown -h +0"\n'
+            "POLLFREQ 5\n"
+            "POLLFREQALERT 5\n"
+            "HOSTSYNC 15\n"
+            "DEADTIME 15\n"
+            "RBWARNTIME 43200\n"
+            "NOCOMMWARNTIME 300\n"
+            "FINALDELAY 5\n",
+        )
+        self.assertEqual(upsmon.stat().st_mode & 0o7777, 0o640)
+        self.assertNotEqual(list(self.staged.iterdir()), [])
+        self.assertEqual(self.staged_with(NUT_PASSWORD), [])
+        self.assertNotIn(NUT_PASSWORD, result.stdout + result.stderr)
+
+        again = self.run_tasks([self.upsmon_task()])
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertIn("changed=0", again.stdout)
+
+    def test_without_pipelining_the_monitor_password_is_staged(self):
+        result = self.run_tasks([without_pipelining(self.upsmon_task())])
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotEqual(self.staged_with(NUT_PASSWORD), [])
 
 
 if __name__ == "__main__":

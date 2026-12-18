@@ -93,32 +93,23 @@
         mode: preserve
       become: false
 
-    # Pipelined, with the key on the module's standard input: the key reaches
-    # the Mac over the SSH connection. Without pipelining Ansible writes the
-    # module and its arguments to a temporary file on the deploying computer,
-    # which a killed run leaves there.
+    - name: Ensure the SSH folder exists
+      ansible.builtin.file:
+        path: ~/.ssh
+        state: directory
+        mode: "0700"
+
+    # secret_file (library/), pipelined: the key travels to the Mac inside the
+    # module, over the SSH connection. copy would write it to a temporary file on
+    # each computer while the task runs, which a killed run leaves behind.
     - name: Install the NAS SSH key
-      ansible.builtin.shell: |
-        set -eu
-        umask 077
-        mkdir -p "$HOME/.ssh"
-        new=$(mktemp "$HOME/.ssh/nas_rsa.XXXXXX")
-        cat > "$new"
-        if cmp -s "$new" "$HOME/.ssh/nas_rsa"; then
-          rm -f "$new"
-        else
-          mv -f "$new" "$HOME/.ssh/nas_rsa"
-          echo changed
-        fi
-        chmod 600 "$HOME/.ssh/nas_rsa"
-      args:
-        stdin: "{{ nas_ssh_key }}"
-        stdin_add_newline: false
-      register: nas_key_install
-      changed_when: nas_key_install.stdout == 'changed'
-      no_log: true
+      secret_file:
+        content: "{{ nas_ssh_key }}"
+        dest: ~/.ssh/nas_rsa
+        mode: "0600"
       vars:
         ansible_pipelining: true
+      no_log: true
 
     - name: Copy launchctl definition
       copy:

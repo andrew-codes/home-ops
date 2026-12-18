@@ -331,8 +331,12 @@
         mode: "0640"
       when: pbs_nut_enabled | bool
 
+    # The file holds the monitor password, so secret_file (library/) writes it,
+    # pipelined: the password travels to the host inside the module, over the SSH
+    # connection. copy would write it to a temporary file on each computer while
+    # the task runs, which a killed run leaves behind.
     - name: Configure upsmon to monitor the NUT server and shut down on FSD/low battery
-      ansible.builtin.copy:
+      secret_file:
         dest: /etc/nut/upsmon.conf
         content: |
           MONITOR {{ nut_ups_name }}@{{ nut_server_host }}:{{ nut_server_port }} 1 {{ nut_monitor_username }} {{ nut_monitor_password }} secondary
@@ -348,6 +352,8 @@
         owner: root
         group: nut
         mode: "0640"
+      vars:
+        ansible_pipelining: true
       no_log: true
       register: pbs_upsmon_config
       when: pbs_nut_enabled | bool

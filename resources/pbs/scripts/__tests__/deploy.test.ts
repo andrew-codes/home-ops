@@ -70,7 +70,7 @@ const projectFiles = (directory = path.join(__dirname, "..", "..")): string[] =>
   })
 
 describe("deploy", () => {
-  it("runs the playbook on the PBS host, logging in with its password", async () => {
+  it("runs the playbook on the PBS host, logging in with its password through sshpass", async () => {
     await deploy(configurationApi())
 
     expect(runPlaybook).toHaveBeenCalledTimes(1)
@@ -83,6 +83,7 @@ describe("deploy", () => {
       ansible_user: "root",
       ansible_ssh_common_args:
         "-o PreferredAuthentications=password -o PubkeyAuthentication=no",
+      ansible_ssh_password_mechanism: "sshpass",
       pbs_backup_username: "backup",
       observability_host: "10.2.0.10",
       pbs_nut_enabled: false,
