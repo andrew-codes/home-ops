@@ -24,6 +24,7 @@
       - libglib2.0-bin
       - libsecret-tools
       - libsecret-1-0
+      - libssl-dev
       - openssl
       - pkexec
       - polkitd

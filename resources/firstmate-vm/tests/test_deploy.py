@@ -86,7 +86,7 @@ class DeployTaskTests(unittest.TestCase):
         base = (tasks / "base.yml").read_text()
         for package in ("dbus-bin", "dbus-user-session", "dbus-x11", "libpam-gnome-keyring", "policykit-1-gnome"):
             self.assertRegex(desktop, rf"(?m)^\s+- {package}$", package)
-        for package in ("gnome-keyring", "seahorse", "iputils-arping"):
+        for package in ("gnome-keyring", "seahorse", "iputils-arping", "libssl-dev"):
             self.assertRegex(base, rf"(?m)^\s+- {package}$", package)
 
     def test_the_keyring_helper_and_what_it_needs_are_installed_and_gcx_is_checked(self):
