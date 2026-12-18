@@ -154,14 +154,15 @@ this is the order to do them in.
 
    | 1Password entry                                        | Used for                                              |
    | ------------------------------------------------------ | ----------------------------------------------------- |
-   | `gaming-pc/ip`, `gaming-pc/username`, `gaming-pc/user` | The SSH inventory (`.secrets/hosts.yml`)              |
+   | `gaming-pc/ip`, `gaming-pc/username`, `gaming-pc/user` | The SSH connection and the profile the keys go in     |
    | `gaming-pc/password`, `gaming-pc/andrew-password`      | Elevation (`runas`), auto-login, the `andrew` account |
    | `dev/ssh-key/public`, `home-assistant/ssh-key-public`  | `authorized_keys` on the PC                           |
    | `nut/monitor-username`, `nut/monitor-password`         | The UPS client (WinNUT)                               |
    | `k8s/ip`                                               | Firewall rules that let the cluster scrape metrics    |
 
-   `deploy.ts` writes the derived files into `apps/gaming-pc/.secrets/` (git-ignored)
-   every run. The Mac's private key must be loaded in the SSH agent.
+   `deploy.ts` writes none of them to a file: it hands the passwords and keys to
+   Ansible in `ansible-playbook`'s environment. The Mac's private key must be
+   loaded in the SSH agent.
 
 ## 5. Run the deploy
 

@@ -7,6 +7,7 @@ Ansible-driven configuration for the [Proxmox Backup Server](https://www.proxmox
 1. **The PBS install itself.** Follow the [official Proxmox Backup Server installation docs](https://pbs.proxmox.com/docs/installation.html) to get a host booted into a fresh PBS install, reachable over SSH. Nothing here can do this step; it needs the installer console.
 2. **The datastore.** Create the datastore named `main` by hand, on a local disk that the host mounts itself (`/etc/fstab`). The host is a VM on TrueNAS, so the NAS provides the disk underneath and PBS sees a local file system. This app never creates a datastore. If `main` does not exist, the play stops with a message.
 3. **Populate the 1Password items this app reads from**, before the first deploy - see [Configuration](#configuration).
+4. **Install `sshpass`** on the computer that runs the deploy. Ansible needs it to log in with the password - see [Deploying](#deploying).
 
 **Hostname assumption.** This app sets the hostname to `pbs`. Confirm before running that `pbs` does not collide with anything already on the network.
 
@@ -30,7 +31,7 @@ Ansible-driven configuration for the [Proxmox Backup Server](https://www.proxmox
 
 Not managed: the network, the datastore itself, any mount, and every datastore other than `main`.
 
-Everything is applied by one playbook, [`scripts/deploy.yml`](scripts/deploy.yml), run against the single host in [`scripts/deploy.ts`](scripts/deploy.ts)'s generated inventory.
+Everything is applied by one playbook, [`scripts/deploy.yml`](scripts/deploy.yml), run by [`scripts/deploy.ts`](scripts/deploy.ts) against the single host `pbs/ip` names.
 
 ## Deploying
 
@@ -40,9 +41,11 @@ If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-op
 OP_VAULT=<vault-name> nx run pbs:deploy
 ```
 
-[`scripts/deploy.ts`](scripts/deploy.ts) reads `pbs/ip`, `pbs/username`, `pbs/password`, `pbs/backup-username`, `pbs/backup-password` and `k8s/ip` through the repo's [1Password-backed configuration API](../../packages/configuration-1password), writes them into a gitignored `.secrets/` inventory and vars file next to the playbook, and runs `ansible-playbook` against them.
+[`scripts/deploy.ts`](scripts/deploy.ts) reads `pbs/ip`, `pbs/username`, `pbs/password`, `pbs/backup-username`, `pbs/backup-password` and `k8s/ip` through the repo's [1Password-backed configuration API](../../packages/configuration-1password) and runs `ansible-playbook` with them through `runPlaybook` ([`packages/ansible`](../../packages/ansible)). The passwords, and Andrew's key below, go to `ansible-playbook` in its environment, never on its command line or in a file; the other values go as extra vars. The backup user's password goes to the host in a pipelined task, and the NUT monitor password in `upsmon.conf`, which the `secret_file` module ([`packages/ansible/library`](../../packages/ansible/library)) writes, also pipelined. Ansible writes no temporary copy of either on the deploying computer, which a killed deploy would leave behind.
 
-The generated inventory sets `ansible_ssh_common_args` to `-o PreferredAuthentications=password -o PubkeyAuthentication=no`, so SSH logs in with the password only. Without it, SSH offers every key in the SSH agent first (for example the 1Password agent), and a fresh host disconnects with "Too many authentication failures" before the password is tried. The agent in `SSH_AUTH_SOCK` no longer matters.
+`deploy.ts` sets `ansible_ssh_common_args` to `-o PreferredAuthentications=password -o PubkeyAuthentication=no`, so SSH logs in with the password only. Without it, SSH offers every key in the SSH agent first (for example the 1Password agent), and a fresh host disconnects with "Too many authentication failures" before the password is tried. The agent in `SSH_AUTH_SOCK` no longer matters.
+
+`deploy.ts` also sets `ansible_ssh_password_mechanism: sshpass`, so Ansible hands the login password to `ssh` through `sshpass` and a pipe. Its default since ansible-core 2.19, ssh's askpass helper, keeps the password in a `/dev/shm` segment for each `ssh` command, and a deploy ended by `kill -9` leaves that segment until the computer restarts.
 
 ### Andrew's SSH key is a special case
 
@@ -82,7 +85,7 @@ NUT is opt-in and off by default. The UPS server will be the TrueNAS host, but i
 To enable it, run `PBS_ENABLE_NUT=1 OP_VAULT=<vault-name> nx run pbs:deploy`. [`scripts/deploy.ts`](scripts/deploy.ts) then reads `truenas/ip`, `nut/monitor-username` and `nut/monitor-password`, and the play:
 
 - installs `nut-client` (client only, no local `upsd`) and sets `/etc/nut/nut.conf` to `MODE=netclient`;
-- writes `/etc/nut/upsmon.conf` with a `MONITOR` line for UPS `ups` on the TrueNAS host (`secondary` mode, `shutdown -h +0` on `FSD` or low battery), with `no_log: true` because it holds a password;
+- writes `/etc/nut/upsmon.conf` with a `MONITOR` line for UPS `ups` on the TrueNAS host (`secondary` mode, `shutdown -h +0` on `FSD` or low battery). It holds a password, so the `secret_file` module writes it, pipelined and with `no_log: true`;
 - enables and starts `nut-monitor`, and restarts it only when the config changed.
 
 The UPS name `ups` is an assumption until the TrueNAS side exists. Change `nut_ups_name` in [`scripts/deploy.yml`](scripts/deploy.yml) if the server names it differently.
@@ -91,8 +94,8 @@ Without `PBS_ENABLE_NUT=1`, the play removes any active `MONITOR` line from an e
 
 ## Observability
 
-Sends this host's logs and metrics to the Kubernetes node (`k8s/ip`, written to
-`.secrets/ansible-secrets.yml` as `observability_host`), on the NodePorts the `logs` and
+Sends this host's logs and metrics to the Kubernetes node (`k8s/ip`, which
+`deploy.ts` passes as `observability_host`), on the NodePorts the `logs` and
 `metrics` deployments publish. Every task is tagged `observability`.
 
 - Installs `rsyslog` (PBS logs to journald only) and templates
@@ -237,7 +240,7 @@ The 1Password field name (`public key`, not `public-key`) and vault (`Private`) 
 
 ## Nx targets
 
-| Target   | What it does                                                                                                                                                                           |
-| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `deploy` | Runs [`scripts/deploy.ts`](scripts/deploy.ts), which writes the Ansible inventory/vars from 1Password and runs [`scripts/deploy.yml`](scripts/deploy.yml) against the host.            |
-| `test`   | Runs the health script's unit tests (`python3 -m unittest`) and the `vmalert-tool` tests of the alert rules ([`scripts/test-rules.sh`](scripts/test-rules.sh), needs Docker and `yq`). |
+| Target   | What it does                                                                                                                                                                                                                                                                                                                                |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `deploy` | Runs [`scripts/deploy.ts`](scripts/deploy.ts), which reads its values from 1Password and runs [`scripts/deploy.yml`](scripts/deploy.yml) against the host.                                                                                                                                                                                  |
+| `test`   | Runs the Python unit tests (`python3 -m unittest`: the health script, and the backup user and `upsmon.conf` tasks, checking that Ansible stages no file holding their passwords), the `vmalert-tool` tests of the alert rules ([`scripts/test-rules.sh`](scripts/test-rules.sh), needs Docker and `yq`) and the `deploy.ts` tests (`jest`). |

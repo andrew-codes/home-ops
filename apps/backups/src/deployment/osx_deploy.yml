@@ -1,4 +1,19 @@
 ---
+# deploy.ts hands the key that logs in to the Mac to ssh through the ssh-agent
+# Ansible starts for the run (ANSIBLE_SSH_AGENT=auto, ansible_ssh_private_key).
+# ansible-core 2.19 added both; an older one ignores them, so ssh would not get
+# the key.
+- hosts: all
+  gather_facts: false
+  tasks:
+    - name: Require ansible-core 2.19 or later on the deploying computer
+      ansible.builtin.assert:
+        that: ansible_version.full is version('2.19', '>=')
+        fail_msg: >-
+          This deploy needs ansible-core 2.19 or later, found
+          {{ ansible_version.full }}.
+      run_once: true
+
 - hosts: all
   gather_facts: yes
   become_method: ansible.builtin.sudo
@@ -77,6 +92,24 @@
         remote_src: false
         mode: preserve
       become: false
+
+    - name: Ensure the SSH folder exists
+      ansible.builtin.file:
+        path: ~/.ssh
+        state: directory
+        mode: "0700"
+
+    # secret_file (library/), pipelined: the key travels to the Mac inside the
+    # module, over the SSH connection. copy would write it to a temporary file on
+    # each computer while the task runs, which a killed run leaves behind.
+    - name: Install the NAS SSH key
+      secret_file:
+        content: "{{ nas_ssh_key }}"
+        dest: ~/.ssh/nas_rsa
+        mode: "0600"
+      vars:
+        ansible_pipelining: true
+      no_log: true
 
     - name: Copy launchctl definition
       copy:

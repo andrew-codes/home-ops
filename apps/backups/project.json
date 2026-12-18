@@ -3,19 +3,6 @@
   "sourceRoot": "{projectRoot}/src",
   "projectType": "application",
   "targets": {
-    "init": {
-      "executor": "@ha/nx-executors:invoke",
-      "options": {
-        "cwd": "{projectRoot}",
-        "module": "scripts/init.ts"
-      },
-      "dependsOn": [
-        {
-          "target": "prepare",
-          "projects": "dependencies"
-        }
-      ]
-    },
     "compile": {
       "executor": "@ha/nx-executors:invoke",
       "options": {
@@ -38,10 +25,6 @@
       },
       "dependsOn": [
         {
-          "target": "init",
-          "projects": "self"
-        },
-        {
           "target": "package",
           "projects": "self"
         }
@@ -53,6 +36,13 @@
       "options": {
         "cwd": "{projectRoot}",
         "module": "scripts/post-deploy.ts"
+      }
+    },
+    "test": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "jest",
+        "cwd": "{projectRoot}"
       }
     }
   },

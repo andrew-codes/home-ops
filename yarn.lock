@@ -2245,12 +2245,18 @@ __metadata:
     "@ha/ansible": "workspace:^0.0.1"
     "@ha/configuration-api": "workspace:^0.0.1"
     "@ha/configuration-workspace": "workspace:^0.0.1"
+    "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/logger": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
     "@ha/shell-utils": "workspace:^1.0.0"
+    "@types/jest": "npm:^29.5.14"
+    "@types/node": "npm:^18.19.76"
     handlebars: "npm:4.7.10"
+    jest: "npm:^29.7.0"
     nx: "npm:^24.1.1"
     shelljs: "npm:^0.8.5"
+    ts-jest: "npm:^29.2.5"
+    typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
 
@@ -2510,14 +2516,19 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@ha/gaming-pc@workspace:apps/gaming-pc"
   dependencies:
+    "@ha/ansible": "workspace:^0.0.1"
     "@ha/configuration-api": "workspace:^0.0.1"
     "@ha/configuration-workspace": "workspace:^0.0.1"
+    "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
-    "@ha/shell-utils": "workspace:^1.0.0"
     "@ha/ssh-public-keys": "workspace:^0.0.1"
     "@octokit/core": "npm:^4.2.4"
+    "@types/jest": "npm:^29.5.14"
+    "@types/node": "npm:^18.19.76"
+    jest: "npm:^29.7.0"
     nx: "npm:^24.1.1"
-    shelljs: "npm:^0.8.5"
+    ts-jest: "npm:^29.2.5"
+    typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
 
@@ -2802,12 +2813,17 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@ha/pbs@workspace:resources/pbs"
   dependencies:
+    "@ha/ansible": "workspace:^0.0.1"
     "@ha/configuration-api": "workspace:^0.0.1"
     "@ha/configuration-workspace": "workspace:^0.0.1"
+    "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
-    "@ha/shell-utils": "workspace:^1.0.0"
+    "@types/jest": "npm:^29.5.14"
+    "@types/node": "npm:^18.19.76"
+    jest: "npm:^29.7.0"
     nx: "npm:^24.1.1"
-    shelljs: "npm:^0.8.5"
+    ts-jest: "npm:^29.2.5"
+    typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
 

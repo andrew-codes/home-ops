@@ -280,7 +280,7 @@ const checkWindowsPrerequisites = (
         summary:
           "SSH authenticated, but the DefaultShell registry value is not set.",
         remedy:
-          "Ansible would land in cmd while the generated inventory declares\n" +
+          "Ansible would land in cmd while scripts/deploy.ts declares\n" +
           "`ansible_shell_type: powershell`, and every task would fail. Run the\n" +
           "`New-ItemProperty ... DefaultShell` line of the block below.",
         needsWindowsBlock: true,
