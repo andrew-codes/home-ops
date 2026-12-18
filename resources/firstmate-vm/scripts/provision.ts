@@ -35,11 +35,12 @@ const terraformDataDir = path.join(__dirname, "..", ".terraform")
 /**
  * Creates the firstmate VM, in this order:
  *
- *  1. Terraform plan: printed; refused if it deletes anything, or changes a
- *     cloud-init value of the VM, because the provider would then drop the
- *     whole update. It comes first, so that a refused run has written nothing
- *     to the host either. It defines this one VM, and `assertOwnState` refuses
- *     a state that tracks anything else.
+ *  1. Terraform plan: printed; refused if it deletes anything, changes a
+ *     cloud-init value of the VM or moves the EFI disk of a running VM, because
+ *     the provider would then leave the VM's settings unchanged while the apply
+ *     succeeds. It comes first, so that a refused run has written nothing to the
+ *     host either. It defines this one VM, and `assertOwnState` refuses a state
+ *     that tracks anything else.
  *  2. pve-prepare.yml on pve-next: refuses to go on when the VM exists and the
  *     shared state does not hold it, and unless the running guests
  *     plus this VM fit in the host's memory, the thin pool has room, the guest

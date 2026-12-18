@@ -138,6 +138,21 @@ const nameserverAndMemoryPlan = JSON.parse(
   ),
 )
 
+// The same VM's plan after its EFI disk was moved to the host's other storage, a directory
+// named spare, while it ran, and its memory changed. It keeps the `efidisk` block too.
+const efiDiskAndMemoryPlan = JSON.parse(
+  fsSync.readFileSync(
+    path.join(__dirname, "fixtures", "efi-disk-and-memory-plan.json"),
+    "utf8",
+  ),
+)
+
+/** That plan's `efidisk` block, on `storage`. */
+const efiDisk = (storage: string) => {
+  const [disk] = efiDiskAndMemoryPlan.resource_changes[0].change.after.efidisk
+  return [{ ...disk, storage }]
+}
+
 /** That VM's plan with other changes: `planned` on what Terraform wants, `byHand` on what the VM has. */
 const updatePlan = (
   planned: Record<string, unknown>,
@@ -151,8 +166,18 @@ const updatePlan = (
         address,
         change: {
           actions: ["update"],
-          before: { ...change.before, ...byHand },
-          after: { ...change.after, nameserver, memory, ...planned },
+          before: {
+            ...change.before,
+            efidisk: efiDisk("local-lvm"),
+            ...byHand,
+          },
+          after: {
+            ...change.after,
+            nameserver,
+            memory,
+            efidisk: efiDisk("local-lvm"),
+            ...planned,
+          },
         },
       },
     ],
@@ -214,9 +239,10 @@ describe("provision", () => {
     },
   )
 
-  // When a cloud-init value differs on the VM, the provider drops the whole update and the apply
-  // still succeeds. provision must stop instead, name the value and send nothing.
-  describe("cloud-init values", () => {
+  // When a cloud-init value differs on the VM, or the EFI disk of a running VM is on another
+  // storage, the provider drops the whole update and the apply still succeeds. provision must
+  // stop instead, name what differs and send nothing.
+  describe("changes the provider would drop", () => {
     const listed = (message: string) => message.match(/^ {2}- .*$/gm) ?? []
     const nothingWasSent = () => {
       expect(runPlaybook).not.toHaveBeenCalled()
@@ -235,71 +261,142 @@ describe("provision", () => {
       nothingWasSent()
     })
 
-    // Every combination of the four values provision sets, each beside a change that the
-    // provider does send (memory, the key list), so neither hides the other.
-    it("stops and names exactly the values that differ, and applies when none does, in all 64 combinations", async () => {
+    it("stops on the plan a moved EFI disk and memory gave on a real host, and names the EFI disk", async () => {
+      ;(terraform.plan as jest.Mock).mockResolvedValue(efiDiskAndMemoryPlan)
+
+      const error = await provision(configurationApi().api).catch((e) => e)
+
+      expect(error.message).toMatch(/^Nothing was sent to Proxmox/)
+      expect(listed(error.message)).toEqual([
+        "  - EFI disk: the VM has it on spare, provision would move it to local-lvm",
+      ])
+      expect(error.message).toContain("Move it back by hand.")
+      nothingWasSent()
+    })
+
+    // The provider moves the EFI disk of a stopped VM itself and starts the VM, so that plan
+    // reaches Proxmox and provision must not stop it.
+    it("applies the same plan when the VM is stopped", async () => {
+      const [{ address, change }] = efiDiskAndMemoryPlan.resource_changes
+      const stopped = {
+        resource_changes: [
+          {
+            address,
+            change: {
+              ...change,
+              before: { ...change.before, vm_state: "stopped" },
+            },
+          },
+        ],
+      }
+      ;(terraform.plan as jest.Mock).mockResolvedValue(stopped)
+
+      await provision(configurationApi().api)
+
+      expect(terraform.applyPlan).toHaveBeenCalledWith(
+        stopped,
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+      )
+    })
+
+    // Every combination of the four values provision sets and the EFI disk's storage, each
+    // beside a change that the provider does send (memory, the key list), so none hides
+    // another, on a VM in each power state the refreshed vm_state can show.
+    it("stops and names exactly what the provider would drop, and applies when nothing is, in all 384 combinations", async () => {
       const different: Array<
-        [string, Record<string, string | number>, string]
+        [
+          string,
+          Record<string, string | number>,
+          Record<string, unknown>,
+          string,
+        ]
       > = [
         [
           "address",
           { ip: "10.99.0.51/8" },
+          {},
           "  - address (firstmate-vm/ip): the VM has 10.99.0.50/8, provision would set 10.99.0.51/8",
         ],
         [
           "gateway",
           { gw: "10.99.0.2" },
+          {},
           "  - gateway (unifi/ip): the VM has 10.99.0.1, provision would set 10.99.0.2",
         ],
         [
           "nameserver",
           { nameserver: "9.9.9.9" },
+          {},
           "  - nameserver (proxmox/nameserver): the VM has 1.1.1.1, provision would set 9.9.9.9",
         ],
         [
           "username",
           { ciuser: "other" },
+          {},
           "  - admin username (firstmate-vm/username): the VM has dev, provision would set other",
         ],
-        ["memory", { memory: 2048 }, ""],
-        ["key list", { sshkeys: `${KEY}\n${SECOND_KEY}` }, ""],
+        [
+          "EFI disk",
+          {},
+          { efidisk: efiDisk("spare") },
+          "  - EFI disk: the VM has it on spare, provision would move it to local-lvm",
+        ],
+        ["memory", { memory: 2048 }, {}, ""],
+        ["key list", { sshkeys: `${KEY}\n${SECOND_KEY}` }, {}, ""],
       ]
-      for (let bits = 0; bits < 64; bits++) {
-        const chosen = different.filter((_, i) => bits & (1 << i))
-        const { ip, gw, ...settings } = Object.assign(
-          { ip: "10.99.0.50/8", gw: "10.99.0.1" },
-          ...chosen.map(([, change]) => change),
-        )
-        ;(runPlaybook as jest.Mock).mockClear()
-        ;(terraform.applyPlan as jest.Mock).mockClear()
-        const planned = updatePlan({
-          ipconfig0: `ip=${ip},gw=${gw}`,
-          ...settings,
-        })
-        ;(terraform.plan as jest.Mock).mockResolvedValue(planned)
+      // The VM's power state as the refresh writes it to vm_state, and whether provision must
+      // refuse a moved EFI disk then: only a stopped VM lets the provider move it.
+      const powerStates: Array<[string, string | null, boolean]> = [
+        ["running", "running", true],
+        ["stopped", "stopped", false],
+        ["unknown", null, true],
+      ]
+      for (const [power, vmState, efiDiskRefused] of powerStates) {
+        for (let bits = 0; bits < 2 ** different.length; bits++) {
+          const chosen = different.filter((_, i) => bits & (1 << i))
+          const { ip, gw, ...settings } = Object.assign(
+            { ip: "10.99.0.50/8", gw: "10.99.0.1" },
+            ...chosen.map(([, change]) => change),
+          )
+          ;(runPlaybook as jest.Mock).mockClear()
+          ;(terraform.applyPlan as jest.Mock).mockClear()
+          const planned = updatePlan(
+            { ipconfig0: `ip=${ip},gw=${gw}`, ...settings },
+            Object.assign(
+              { vm_state: vmState },
+              ...chosen.map(([, , byHand]) => byHand),
+            ),
+          )
+          ;(terraform.plan as jest.Mock).mockResolvedValue(planned)
 
-        const error = await provision(configurationApi().api).then(
-          () => undefined,
-          (e) => e,
-        )
+          const error = await provision(configurationApi().api).then(
+            () => undefined,
+            (e) => e,
+          )
 
-        const expected = chosen.map(([, , line]) => line).filter(Boolean)
-        const combination = chosen.map(([name]) => name).join(", ") || "nothing"
-        expect({
-          combination,
-          ended: error ? "with an error" : "without an error",
-          named: listed(error?.message ?? "").sort(),
-          applied: (terraform.applyPlan as jest.Mock).mock.calls.map(
-            ([applied]) => applied,
-          ),
-          plays: (runPlaybook as jest.Mock).mock.calls.length,
-        }).toEqual({
-          combination,
-          ended: expected.length === 0 ? "without an error" : "with an error",
-          named: expected.sort(),
-          applied: expected.length === 0 ? [planned] : [],
-          plays: expected.length === 0 ? 2 : 0,
-        })
+          const expected = chosen
+            .filter(([name]) => name !== "EFI disk" || efiDiskRefused)
+            .map(([, , , line]) => line)
+            .filter(Boolean)
+          const combination = `${chosen.map(([name]) => name).join(", ") || "nothing"} on a VM that is ${power}`
+          expect({
+            combination,
+            ended: error ? "with an error" : "without an error",
+            named: listed(error?.message ?? "").sort(),
+            applied: (terraform.applyPlan as jest.Mock).mock.calls.map(
+              ([applied]) => applied,
+            ),
+            plays: (runPlaybook as jest.Mock).mock.calls.length,
+          }).toEqual({
+            combination,
+            ended: expected.length === 0 ? "without an error" : "with an error",
+            named: expected.sort(),
+            applied: expected.length === 0 ? [planned] : [],
+            plays: expected.length === 0 ? 2 : 0,
+          })
+        }
       }
     })
 
@@ -613,6 +710,21 @@ describe("plan", () => {
     )
   })
 
+  it("names the EFI disk of a running VM on another storage, and does not say that provision applies the plan", async () => {
+    ;(terraform.plan as jest.Mock).mockResolvedValue(efiDiskAndMemoryPlan)
+
+    await plan(configurationApi().api)
+
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "EFI disk: the VM has it on spare, provision would move it to local-lvm",
+      ),
+    )
+    expect(logger.info).not.toHaveBeenCalledWith(
+      expect.stringContaining("applies this plan"),
+    )
+  })
+
   it("only plans: no host preparation, no apply, no admin password", async () => {
     const { api, get } = configurationApi()
     await plan(api)
@@ -673,7 +785,9 @@ describe("deploy", () => {
   ])(
     "deploys without a Grafana token when the field is %s, and names the field",
     async (_name, field) => {
-      await deploy(configurationApi({ "firstmate-vm/grafana-token": field }).api)
+      await deploy(
+        configurationApi({ "firstmate-vm/grafana-token": field }).api,
+      )
 
       expect((runPlaybook as jest.Mock).mock.calls[0][4]).not.toHaveProperty(
         "grafana_token",

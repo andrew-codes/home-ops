@@ -70,21 +70,70 @@ const cloudInitChanges = (plan: TerraformPlan): string[] =>
         )
     })
 
+/** The storage of the EFI disk in a plan's `efidisk` block, a list of at most one. */
+const efiDiskStorage = (settings: Settings): string | undefined => {
+  const block = settings?.efidisk
+  const [disk] = Array.isArray(block) ? block : []
+  const storage = disk?.storage
+  return typeof storage === "string" && storage !== "" ? storage : undefined
+}
+
 /**
- * The cloud-init values that differ, because of which applying the plan would send nothing
- * to Proxmox, and what to do about it, or `undefined` when none differs. provision.tf turns
- * `automatic_reboot` off, so the provider drops an update that changes one of them, with
- * every other change in it. The apply still succeeds, with a warning that packages/terraform
- * does not print, so the plan is the only place to see it. The provider can drop an update
- * for other reasons too, which this does not look for.
+ * One line per EFI disk the plan would move to another storage on a VM that is not stopped.
+ *
+ * The provider (Telmate 3.0.2-rc10, proxmox-api-go's `updateNoCheck`) moves an EFI disk only
+ * on a stopped VM. On a running one it would have to shut the VM down, which
+ * `automatic_reboot` off forbids, so it returns before it writes the VM's settings, after it
+ * can already have resized or moved a data disk. On a stopped VM it moves the disk and starts
+ * the VM. provision.tf sets no power state, so the refresh before the plan writes the VM's
+ * own to `vm_state`: anything but "stopped" counts as running.
+ */
+const efiDiskMoves = (plan: TerraformPlan): string[] =>
+  (plan.resource_changes ?? [])
+    .filter(({ change }) => change.actions.includes("update"))
+    .filter(({ change }) => change.before?.vm_state !== "stopped")
+    .flatMap(({ change }) => {
+      const current = efiDiskStorage(change.before)
+      const planned = efiDiskStorage(change.after)
+      return current && planned && current !== planned
+        ? [
+            `EFI disk: the VM has it on ${current}, provision would move it to ${planned}`,
+          ]
+        : []
+    })
+
+/**
+ * Why provision refuses the plan, and what to do about it, or `undefined` when it does not.
+ * provision.tf turns `automatic_reboot` off, so the provider drops an update that changes a
+ * cloud-init value, with every other change in it. An update that moves the EFI disk of a
+ * running VM loses the VM's settings changes the same way, though the provider can already
+ * have resized or moved a data disk. Either apply still succeeds, with a warning that
+ * packages/terraform does not print, so the plan is the only place to see it, and refusing
+ * it before the apply is what keeps the run from sending anything. The provider can drop an
+ * update for other reasons too, which this does not look for.
  */
 const droppedPlanReason = (plan: TerraformPlan): string | undefined => {
-  const changes = cloudInitChanges(plan)
-  if (changes.length === 0) return undefined
+  const lines: string[] = []
+  const cloudInit = cloudInitChanges(plan)
+  if (cloudInit.length > 0) {
+    lines.push(
+      "These cloud-init values differ on the VM, and Terraform cannot change them without restarting it:",
+      ...cloudInit.map((change) => `  - ${change}`),
+      "If the VM is right, correct the 1Password field. If 1Password is right, change the VM by hand.",
+    )
+  }
+  const efiDisk = efiDiskMoves(plan)
+  if (efiDisk.length > 0) {
+    lines.push(
+      "The VM's EFI disk is on another storage, and Terraform cannot move it while the VM runs:",
+      ...efiDisk.map((move) => `  - ${move}`),
+      "Move it back by hand.",
+    )
+  }
+  if (lines.length === 0) return undefined
   return [
-    "These cloud-init values differ on the VM, and Terraform cannot change them without restarting it:",
-    ...changes.map((change) => `  - ${change}`),
-    `If the VM is right, correct the 1Password field. If 1Password is right, change the VM by hand, see "Resizing, rebuilding, removing" in resources/firstmate-vm/README.md. Then run provision again.`,
+    ...lines,
+    `See "Resizing, rebuilding, removing" in resources/firstmate-vm/README.md. Then run provision again.`,
   ].join("\n")
 }
 
