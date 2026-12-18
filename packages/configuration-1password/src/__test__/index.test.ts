@@ -175,3 +175,24 @@ describe("windows-dev's crew signing key", () => {
     )
   })
 })
+
+describe("the backups deploy's items", () => {
+  test("are the three names apps/backups reads, in the generator's item and field layout.", async () => {
+    const { onePasswordConfiguration, toOnePasswordReference } = await import(
+      ".."
+    )
+    const references = {
+      "backup/config": "op://home-ops/backup/config",
+      "backup/ssh-key/private": "op://home-ops/backup-ssh-key/private",
+      "backup/nas/ssh-key/private": "op://home-ops/backup-nas-ssh-key/private",
+    }
+
+    for (const [name, reference] of Object.entries(references)) {
+      expect(onePasswordConfiguration.getNames()).toContain(name)
+      expect(toOnePasswordReference(name, "home-ops")).toEqual(reference)
+    }
+    expect(onePasswordConfiguration.getNames()).not.toContain(
+      "backup/ssh-key/public",
+    )
+  })
+})

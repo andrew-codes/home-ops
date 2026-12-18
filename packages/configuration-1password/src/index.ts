@@ -255,6 +255,13 @@ const secretNames = [
   "terraform-state/application-key",
   "nut/monitor-username",
   "nut/monitor-password",
+  // The backups deploy (apps/backups). `config` is a JSON list of the computers
+  // to back up. `backup-ssh-key/private` logs in to the Macs through Ansible's
+  // ssh-agent, which loads only a key in OpenSSH format. The computers log in to
+  // the NAS with `backup-nas-ssh-key/private`.
+  "backup/config",
+  "backup/ssh-key/private",
+  "backup/nas/ssh-key/private",
   "unifi/password",
   "unifi/username",
   ...sealedSecretNames,
