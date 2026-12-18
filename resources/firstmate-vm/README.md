@@ -706,6 +706,9 @@ nobody has typed the account password that opens it. So `deploy` keeps a read-on
   (`environment credentials cannot be combined with an auto-discovered repository destination`). Run it
   from another folder.
 
+`deploy` hands the token to Ansible only as a secret variable, and the task that stores it runs with
+pipelining, so a deploy that is killed or loses power leaves no copy on the computer that ran it.
+
 **Setting it up, and a new token.**
 
 1. In Grafana (**Administration > Users and access > Service accounts**) open the service account

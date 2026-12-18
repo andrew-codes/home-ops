@@ -157,8 +157,31 @@ PLAY = pathlib.Path("/play")
 PLAY.mkdir()
 for folder in ("files", "templates"):
     (PLAY / folder).symlink_to(f"/deployment/{folder}")
+# The local connection, keeping a copy of every file Ansible puts on the target. Without pipelining,
+# Ansible writes a task's module and arguments to a temporary file on the computer that runs the
+# deploy and puts it there; over SSH a killed deploy leaves that file behind.
+STAGED = pathlib.Path("/staged")
+STAGED.mkdir()
+os.chown(STAGED, UID, UID)
+(PLAY / "connection_plugins").mkdir()
+(PLAY / "connection_plugins" / "staging.py").write_text(f"""
+DOCUMENTATION = \"\"\"
+name: staging
+short_description: local, keeping a copy of every file put on the target
+extends_documentation_fragment: [connection_pipelining]
+\"\"\"
+import os, shutil
+from ansible.plugins.connection.local import Connection as Local
+
+
+class Connection(Local):
+    def put_file(self, in_path, out_path):
+        copy = os.path.join("{STAGED}", f"{{len(os.listdir('{STAGED}')):03d}}-{{os.path.basename(out_path)}}")
+        shutil.copyfile(in_path, copy)
+        super().put_file(in_path, out_path)
+""")
 (PLAY / "play.yml").write_text(
-    "- hosts: localhost\n  connection: local\n  gather_facts: false\n  vars_files: [/deployment/vars/main.yml]\n"
+    "- hosts: localhost\n  connection: staging\n  gather_facts: false\n  vars_files: [/deployment/vars/main.yml]\n"
     "  tasks:\n    - ansible.builtin.import_tasks: /deployment/tasks/gcx.yml\n")
 outputs = []
 
@@ -313,6 +336,10 @@ report["cases"] = cases
 report["in_deploy_output"] = [number for number, text in enumerate(outputs) if TOKEN in text or NEW_TOKEN in text]
 report["deploys"] = len(outputs)
 report["in_secret_tool_calls"] = TOKEN in pathlib.Path("/tmp/secret-tool.calls").read_text()
+report["staged"] = len(list(STAGED.iterdir()))
+report["staged_with_token"] = [
+    path.name for path in sorted(STAGED.iterdir())
+    if any(token.encode() in path.read_bytes() for token in (TOKEN, NEW_TOKEN))]
 report["files_with_token"] = subprocess.run(
     ["grep", "-rlaE", f"{TOKEN}|{NEW_TOKEN}", str(HOME), "/tmp", "/var", "/play", "/etc", RUNTIME],
     capture_output=True, text=True).stdout.split()
