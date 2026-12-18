@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 
 const deploy = path.join(__dirname, "..")
+const repository = path.join(deploy, "..", "..", "..", "..")
 const fixtures = path.join(__dirname, "fixtures")
 
 const tmpDirs: string[] = []
@@ -21,6 +22,8 @@ type Result = {
   calls: string[]
   // files left in the TMPDIR the play ran with
   leftovers: string[]
+  // contents of every file Ansible copied to the host, when run with staged
+  staged: string[]
 }
 
 type Options = {
@@ -39,6 +42,9 @@ type Options = {
   // make cloudsync.update fail for this task id, as TrueNAS does when it
   // refuses a payload
   failUpdateId?: number
+  // run through the staging connection, which keeps a copy of each file
+  // Ansible copies to the host
+  staged?: boolean
 }
 
 const converged = (): Task[] =>
@@ -58,7 +64,15 @@ const runPlay = (options: Options): Result => {
   const live = path.join(dir, "cloudsync.json")
   fs.writeFileSync(live, JSON.stringify(options.live ?? converged()))
   const vars = path.join(dir, "vars.json")
-  fs.writeFileSync(vars, JSON.stringify(options.vars ?? {}))
+  fs.writeFileSync(
+    vars,
+    JSON.stringify({
+      ...options.vars,
+      ...(options.staged ? { ansible_connection: "staging" } : {}),
+    }),
+  )
+  const staged = path.join(dir, "staged")
+  fs.mkdirSync(staged)
   const fixture = (name: string) => path.join(fixtures, `${name}.json`)
   fs.writeFileSync(
     path.join(bin, "midclt"),
@@ -112,6 +126,14 @@ esac
         ANSIBLE_NOCOLOR: "1",
         ANSIBLE_HOME: path.join(dir, "ansible-home"),
         ANSIBLE_LOCAL_TEMP: path.join(dir, "tmp"),
+        ANSIBLE_CONNECTION_PLUGINS: path.join(
+          repository,
+          "packages",
+          "ansible",
+          "testing",
+          "connection_plugins",
+        ),
+        STAGED_FILES: staged,
       },
     },
   )
@@ -123,6 +145,9 @@ esac
     output: `${result.stdout}${result.stderr}`,
     calls,
     leftovers: fs.readdirSync(tmpdir),
+    staged: fs
+      .readdirSync(staged)
+      .map((name) => fs.readFileSync(path.join(staged, name), "utf8")),
   }
 }
 
@@ -598,7 +623,35 @@ describe("cloud credential from 1Password", () => {
     expect(result.leftovers).toEqual([])
   })
 
-  it("removes the temp file and hides the secrets when midclt fails", () => {
+  // A deploy killed while Ansible stages a file leaves it on the computer that
+  // ran it and on the NAS.
+  it("stages no file that holds the key", () => {
+    const result = runPlay({
+      tasks: "credentials",
+      credentials: "cloudsync_credentials_none",
+      env: b2,
+      staged: true,
+    })
+
+    expect(result.status).toBe(0)
+    expect(payload(writes(result.calls)[0])).toEqual({
+      name: "Backblaze B2",
+      provider: {
+        type: "B2",
+        account: "fake-key-id-0001",
+        key: "fake-app-key-0001-do-not-print",
+      },
+    })
+    // The unpipelined tasks stage their modules, so an empty list would mean
+    // the staging connection never ran.
+    expect(result.staged).not.toEqual([])
+    secrets.forEach((secret) =>
+      result.staged.forEach((file) => expect(file).not.toContain(secret)),
+    )
+    expect(result.leftovers).toEqual([])
+  })
+
+  it("hides the secrets and leaves no file when midclt fails", () => {
     const result = runPlay({
       tasks: "credentials",
       credentials: "cloudsync_credentials_none",
