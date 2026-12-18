@@ -16,7 +16,7 @@
     "clean/node_modules": "rm -rf node_modules **/node_modules",
     "compile": "nx run-many --target=compile --parallel --projects",
     "compile/all": "nx run-many --target=compile --parallel --all",
-    "manual-deploy": "nx run manual-deployment:deploy --skip-nx-cache --target-projects",
+    "manual-deploy": "nx run manual-deployment:dispatch --skip-nx-cache --targetProjects",
     "deploy/all": "nx run-many --target=deploy --parallel --all --exclude=andrew-mbp,backups,dorri-mbp,firstmate-vm,gaming-pc,pve,truenas,windows-dev",
     "initialize-secrets": "nx run-many --target=initialize-secrets --parallel --all",
     "provision": "nx run-many --target=provision --projects",
