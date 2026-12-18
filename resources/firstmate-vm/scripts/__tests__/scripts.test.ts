@@ -798,20 +798,44 @@ describe("deploy", () => {
     },
   )
 
-  // Intent: a successful deploy ends with a warning when no phone key is set.
+  // Intent: only a successful deploy ends with a warning when no phone key is set.
   it.each([
-    ["missing", null],
-    ["blank", "  \n"],
+    { field: "missing", value: null, play: "succeeds" },
+    { field: "blank", value: "  \n", play: "succeeds" },
+    { field: "missing", value: null, play: "fails" },
+    { field: "blank", value: "  \n", play: "fails" },
   ])(
-    "ends with a phone key warning when the field is %s",
-    async (_name, field) => {
+    "waits to report a $field phone key while the play is pending and then $play",
+    async ({ value, play }) => {
+      const started = Promise.withResolvers<void>()
+      const finished = Promise.withResolvers<void>()
+      jest.mocked(runPlaybook).mockImplementationOnce(() => {
+        started.resolve()
+        return finished.promise
+      })
       const warning = jest.mocked(logger.warn)
-      warning.mockClear()
-      await deploy(
-        configurationApi({ "firstmate-vm/phone-unlock-key": field }).api,
+      const deployed = deploy(
+        configurationApi({ "firstmate-vm/phone-unlock-key": value }).api,
       )
+      try {
+        await Promise.race([started.promise, deployed])
+        expect(warning).not.toHaveBeenCalled()
+      } finally {
+        if (play === "fails") {
+          const error = new Error("the play failed")
+          finished.reject(error)
+          await expect(deployed).rejects.toBe(error)
+        } else {
+          finished.resolve()
+          await deployed
+        }
+      }
+      if (play === "fails") {
+        expect(warning).not.toHaveBeenCalled()
+        return
+      }
 
-      expect((runPlaybook as jest.Mock).mock.calls[0][4]).not.toHaveProperty(
+      expect(jest.mocked(runPlaybook).mock.calls[0][4]).not.toHaveProperty(
         "phone_unlock_key",
       )
       expect(warning.mock.calls).toEqual([

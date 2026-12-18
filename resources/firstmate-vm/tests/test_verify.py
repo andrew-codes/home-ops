@@ -898,13 +898,24 @@ class VerifyTests(unittest.TestCase):
         ])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    # Intent: a failed authorized_keys read cannot establish phone key absence.
+    def test_cannot_check_the_phone_key_without_authorized_keys(self):
+        self.keys.unlink()
+        self.profile.write_text("personal\n")
+        result = self.run_play()
+        phone_lines = [line for line in self.lines(result) if "firstmate-vm/phone-unlock-key" in line]
+        self.assertEqual(phone_lines, [
+            "FAIL - could not read authorized_keys to check the phone key (firstmate-vm/phone-unlock-key)"
+        ])
+        self.assertNotEqual(result.returncode, 0)
+
     def test_reports_a_phone_key_line_that_is_missing_wrong_or_left_behind(self):
         cases = {
             "missing": (f"{KEY}\n", PHONE),
             "unrestricted": (f"{KEY}\n{PHONE} phone-unlock\n", PHONE),
             "also unrestricted": (f"{KEY}\n{self.phone_line()}\n{PHONE}\n", PHONE),
             "another key": (f"{KEY}\n{self.phone_line()}\n{self.phone_line('ssh-ed25519 AAAAold')}\n", PHONE),
-            "left behind": (f"{KEY}\n{self.phone_line()}\n", None),
+            "left behind": (f"{KEY}\n \t{self.phone_line()}\n", None),
         }
         for name, (keys, phone) in cases.items():
             with self.subTest(name):
