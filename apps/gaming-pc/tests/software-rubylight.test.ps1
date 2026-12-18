@@ -2,7 +2,11 @@
 #   pwsh -NoProfile -File apps/gaming-pc/tests/software-rubylight.test.ps1
 # software.ps1 acts on the machine when it is dot-sourced, so the functions are
 # lifted out of it with the PowerShell parser and run against fakes. Nothing is
-# downloaded, installed or removed.
+# downloaded, installed or removed. The intent is the owner's: the gaming PC has
+# Rubylight installed and Apollo absent, and the installer only runs when it
+# matches the checksum its own release publishes. The download fake answers the
+# way GitHub's release assets do, as application/octet-stream, because a deploy
+# failed on that ("SHA256SUMS lists no checksum for rubylight-setup-7.8.5.exe").
 
 $ErrorActionPreference = 'Stop'
 
@@ -38,6 +42,7 @@ $script:ApolloWinget = 'Absent'
 $script:Service = $null
 $script:InstallerExit = 0
 $script:Sums = $null
+$script:InstallerHash = $null
 $script:ScExit = 0
 
 function Write-Log { param([string]$Message) }
@@ -46,28 +51,39 @@ function Uninstall-WingetPackage { param($Id, $Name) $script:Calls.Add("winget-u
 function Get-CimInstance { param($ClassName, $Filter, $ErrorAction) $script:Service }
 function Stop-Service { param($Name, [switch]$Force, $ErrorAction) $script:Calls.Add("stop-service $Name") }
 function sc.exe { $script:Calls.Add("sc $($args -join ' ')"); $global:LASTEXITCODE = $script:ScExit }
-function New-Item { param($ItemType, $Path, [switch]$Force) }
-function Remove-Item { param($Path, [switch]$Force, $ErrorAction) }
+# Without -OutFile, Invoke-WebRequest hands back an application/octet-stream
+# answer's Content as a byte array, which is what pwsh 7 does with GitHub's
+# release assets. The installer's bytes stand in for the real 58 MB file, whose
+# hash Get-FileHash reports.
 function Invoke-WebRequest {
     param($Uri, $OutFile, $Headers)
     $script:Calls.Add("download $Uri")
-    if (-not $OutFile) { [pscustomobject]@{ Content = $script:Sums } }
+    $text = if ($Uri -like '*/SHA256SUMS') { $script:Sums } else { 'installer' }
+    $bytes = [Text.Encoding]::UTF8.GetBytes($text)
+    if ($OutFile) { [IO.File]::WriteAllBytes($OutFile, $bytes); return }
+    [pscustomobject]@{ Content = $bytes }
 }
-function Get-FileHash { param($Path, $Algorithm) [pscustomobject]@{ Hash = 'AAAA' } }
+function Get-FileHash { param($Path, $Algorithm) [pscustomobject]@{ Hash = $script:InstallerHash } }
 function Start-Process {
     param($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru)
     $script:Calls.Add("start $ArgumentList")
     [pscustomobject]@{ ExitCode = $script:InstallerExit }
 }
-$env:TEMP = [IO.Path]::GetTempPath()
+$env:TEMP = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
+New-Item -ItemType Directory -Path $env:TEMP | Out-Null
+
+# The SHA256SUMS the v7.8.5 release publishes, byte for byte, and the SHA-256 of
+# its installer as Get-FileHash reports it (upper case).
+$script:ReleaseSums = "5c469af23f743a55da1d4882acc6e6c6f6a59a012ae6437001acfeb86ef7e21d  rubylight-7.8.5-windows-x64.zip`ndce2da71ea4d7f9e707a34e3ab5b407581daeeeaaf6e91cb0902543bb168bca1  rubylight-setup-7.8.5.exe`n"
+$script:ReleaseInstallerHash = 'DCE2DA71EA4D7F9E707A34E3AB5B407581DAEEEAAF6E91CB0902543BB168BCA1'
 
 function Reset-Fakes {
     $script:Calls.Clear()
     $script:InstalledVersion = $null; $script:ApolloWinget = 'Absent'; $script:Service = $null
     $script:InstallerExit = 0; $script:ScExit = 0
-    $script:Sums = "AAAA  rubylight-setup-7.8.5.exe`nBBBB  rubylight-7.8.5-windows-x64.zip`n"
+    $script:Sums = $script:ReleaseSums; $script:InstallerHash = $script:ReleaseInstallerHash
 }
-function Test-Throws { param([scriptblock]$Block) try { & $Block | Out-Null; $false } catch { $true } }
+function Get-Thrown { param([scriptblock]$Block) try { & $Block | Out-Null; '(nothing thrown)' } catch { $_.Exception.Message } }
 function Count-Calls { param([string]$Pattern) @($script:Calls | Where-Object { $_ -like $Pattern }).Count }
 
 # --- Install-Rubylight -----------------------------------------------------
@@ -79,7 +95,7 @@ Reset-Fakes; $script:InstalledVersion = '7.9.0'
 Assert-Equal 'Present' (Install-Rubylight) 'a newer, self-updated version is left alone'
 
 Reset-Fakes
-Assert-Equal 'Installed' (Install-Rubylight) 'a missing install is Installed'
+Assert-Equal 'Installed' (Install-Rubylight) 'a missing install is Installed, its checksum read from the release SHA256SUMS served as bytes'
 Assert-Equal 1 (Count-Calls 'start --quiet') 'the installer runs with --quiet'
 
 Reset-Fakes; $script:InstalledVersion = '7.0.2'
@@ -94,18 +110,19 @@ Reset-Fakes; $script:InstallerExit = 3010
 Assert-Equal 'Installed' (Install-Rubylight) 'exit code 3010 (restart wanted) is success'
 
 Reset-Fakes; $script:InstallerExit = 1
-Assert-Equal $true (Test-Throws { Install-Rubylight }) 'a failing installer throws'
+Assert-Equal 'the installer exited with code 1' (Get-Thrown { Install-Rubylight }) 'a failing installer throws'
 
-Reset-Fakes; $script:Sums = "BBBB  rubylight-setup-7.8.5.exe`n"
-Assert-Equal $true (Test-Throws { Install-Rubylight }) 'a checksum mismatch throws'
+Reset-Fakes; $script:InstallerHash = '5C469AF23F743A55DA1D4882ACC6E6C6F6A59A012AE6437001ACFEB86EF7E21D'
+Assert-Equal 'rubylight-setup-7.8.5.exe has SHA256 5C469AF23F743A55DA1D4882ACC6E6C6F6A59A012AE6437001ACFEB86EF7E21D, expected dce2da71ea4d7f9e707a34e3ab5b407581daeeeaaf6e91cb0902543bb168bca1' (Get-Thrown { Install-Rubylight }) 'an installer that does not match its checksum throws'
 Assert-Equal 0 (Count-Calls 'start*') 'and the installer is never run'
 
-Reset-Fakes; $script:Sums = "AAAA  something-else.exe`n"
-Assert-Equal $true (Test-Throws { Install-Rubylight }) 'a missing checksum line throws'
+Reset-Fakes; $script:Sums = "5c469af23f743a55da1d4882acc6e6c6f6a59a012ae6437001acfeb86ef7e21d  rubylight-7.8.5-windows-x64.zip`n"
+Assert-Equal 'SHA256SUMS lists no checksum for rubylight-setup-7.8.5.exe' (Get-Thrown { Install-Rubylight }) 'a SHA256SUMS with no line for the installer throws'
+Assert-Equal 0 (Count-Calls 'start*') 'and the installer is never run'
 
 # --- Remove-Apollo ---------------------------------------------------------
 Reset-Fakes
-Assert-Equal $true (Test-Throws { Remove-Apollo }) 'Apollo is not removed while Rubylight is missing'
+Assert-Equal 'Rubylight is not installed, so Apollo is left in place' (Get-Thrown { Remove-Apollo }) 'Apollo is not removed while Rubylight is missing'
 Assert-Equal 0 $script:Calls.Count 'and nothing is touched'
 
 Reset-Fakes; $script:InstalledVersion = '7.8.5'
@@ -124,6 +141,8 @@ Reset-Fakes; $script:InstalledVersion = '7.8.5'
 $script:Service = [pscustomobject]@{ PathName = '"C:\Program Files\Apollo\sunshinesvc.exe"'; State = 'Running' }
 Assert-Equal 'Removed' (Remove-Apollo) "Apollo's leftover service is Removed"
 Assert-Equal 'stop-service ApolloService|sc delete ApolloService' (@($script:Calls | Where-Object { $_ -notlike 'winget*' }) -join '|') 'it is stopped, then deleted'
+
+Remove-Item -Path $env:TEMP -Recurse -Force
 
 if ($script:Failures -gt 0) {
     Write-Host "$script:Failures failure(s)"
