@@ -798,16 +798,32 @@ describe("deploy", () => {
     },
   )
 
-  it("deploys without a phone key, and says the guest loses one it had", async () => {
-    await deploy(configurationApi().api)
+  // Intent: a successful deploy ends with a warning when no phone key is set.
+  it.each([
+    ["missing", null],
+    ["blank", "  \n"],
+  ])(
+    "ends with a phone key warning when the field is %s",
+    async (_name, field) => {
+      const warning = jest.mocked(logger.warn)
+      warning.mockClear()
+      await deploy(
+        configurationApi({ "firstmate-vm/phone-unlock-key": field }).api,
+      )
 
-    expect((runPlaybook as jest.Mock).mock.calls[0][4]).not.toHaveProperty(
-      "phone_unlock_key",
-    )
-    expect(logger.info).toHaveBeenCalledWith(
-      expect.stringContaining("firstmate-vm/phone-unlock-key is empty"),
-    )
-  })
+      expect((runPlaybook as jest.Mock).mock.calls[0][4]).not.toHaveProperty(
+        "phone_unlock_key",
+      )
+      expect(warning.mock.calls).toEqual([
+        [
+          "No phone key is set in 1Password (firstmate-vm/phone-unlock-key is empty or missing). Deploy removed any previously deployed phone key from the guest.",
+        ],
+      ])
+      expect(warning.mock.invocationCallOrder[0]).toBeGreaterThan(
+        jest.mocked(logger.info).mock.invocationCallOrder.at(-1)!,
+      )
+    },
+  )
 
   // Intent: the plan, "An empty field removes it": an unreadable one is not known to be empty.
   it.each([

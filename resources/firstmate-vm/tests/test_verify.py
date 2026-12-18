@@ -886,8 +886,17 @@ class VerifyTests(unittest.TestCase):
         keys = f"{KEY}\n{self.phone_line()}\n"
         self.assertEqual(self.phone_failures(keys, {"phone_unlock_key": PHONE}), [])
 
-    def test_no_phone_key_passes_whatever_the_operator_keys_are_called(self):
-        self.assertEqual(self.phone_failures(f"{KEY}\n# the key for the old phone\nssh-ed25519 AAAAother my key\n"), [])
+    # Intent: verify reports an unset phone key on its own passing line.
+    def test_reports_no_phone_key_without_failing(self):
+        self.keys.write_text(f"{KEY}\n# the key for the old phone\n{SECOND_KEY}\n")
+        self.profile.write_text("personal\n")
+        result = self.run_play({"devtools_enabled": True})
+        phone_lines = [line for line in self.lines(result) if "firstmate-vm/phone-unlock-key" in line]
+        self.assertEqual(phone_lines, [
+            "PASS - no phone key is set in 1Password (firstmate-vm/phone-unlock-key), "
+            "and no previously deployed phone key remains on the guest"
+        ])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_reports_a_phone_key_line_that_is_missing_wrong_or_left_behind(self):
         cases = {
@@ -901,7 +910,7 @@ class VerifyTests(unittest.TestCase):
             with self.subTest(name):
                 failing = self.phone_failures(keys, {"phone_unlock_key": phone} if phone else None)
                 self.assertEqual(len(failing), 1, failing)
-                self.assertIn("phone's key may only run", failing[0])
+                self.assertIn("phone's key may only run" if phone else "no phone key is set", failing[0])
 
     def test_reports_a_locked_keyring(self):
         self.answers["unlock-keyring"] = {"stdout": "Still locked: no password arrived.\n", "rc": 1}
