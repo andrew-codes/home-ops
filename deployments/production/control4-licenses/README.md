@@ -10,9 +10,11 @@ Runs `ghcr.io/andrew-codes/control4-license-service`, which [`andrew-codes/contr
 | Secrets     | `control4-licenses` (lease key, owner password and the Google client secret of the calendar sign-in)                            |
 | Alert       | `LicenseServiceUnreachable`, after an hour without an answer at the public address                                              |
 
+The service holds the wrong-code counts of the `/calendar` and `/steam` code boxes in memory, at most 100,000 in an hour. Each count names a caller's network address. The service never writes them to `/data`, so the nightly backup of the volume holds none. A restart of the pod starts the hour's counts over.
+
 The image is pinned to a commit. To update it, change the tag in `deployment.yaml`.
 
-To go back to an earlier image, set the tag to that commit and merge. The migrations so far only add tables, so an earlier image runs on the newer data. An image built before control4-drivers commit `c22a1b7` saves pending calendar sign-ins on `/data`, where the nightly backup copies them. Go back that far only while `CALENDAR_PROVIDERS` is not set. Before changing the tag, take an on-demand backup from the `velero-offsite` schedule (see [Offsite backup](../../../infrastructure/base/velero/README.md)), and restore only if the data itself is damaged.
+To go back to an earlier image, set the tag to that commit and merge. The migrations so far only add tables, so an earlier image runs on the newer data. An image built before control4-drivers commit `e3e0bbc` saves the wrong-code counts on `/data`, where the nightly backup copies them, while `/calendar/privacy` says they go when the clock hour ends. An image built before `c22a1b7` also saves pending calendar sign-ins there, so go back that far only while `CALENDAR_PROVIDERS` is not set. Before changing the tag, take an on-demand backup from the `velero-offsite` schedule (see [Offsite backup](../../../infrastructure/base/velero/README.md)), and restore only if the data itself is damaged.
 
 The DNS record for `drivers.andrew.codes` is a proxied CNAME to the tunnel, made by hand in Cloudflare. `c4.smith-simms.family` must never get a public record: it is a Pi-hole record (`apps/pihole`, `yarn nx dns-records pihole`). The service takes the owner page's forms only from `OWNER_URL` in `deployment.yaml`, so change that together with the host in `infrastructure/production/gateway/ingresses.yaml` and the redirect in `helm-release.yaml` beside it.
 
