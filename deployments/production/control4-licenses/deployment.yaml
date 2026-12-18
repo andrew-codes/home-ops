@@ -43,7 +43,7 @@ spec:
       containers:
         - name: license-service
           # Pinned to the merged commit of control4-drivers that published it.
-          image: ghcr.io/andrew-codes/control4-license-service:e3e0bbcddb593464cf9df1e9522a7f4046b69476
+          image: ghcr.io/andrew-codes/control4-license-service:518bc7a34dac6a33dd0dbdfdb59188b3e42856f0
           imagePullPolicy: IfNotPresent
           # A required secret reference still accepts an empty value, and the
           # service would then make its own key on an empty volume, or start
