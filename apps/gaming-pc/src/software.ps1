@@ -572,7 +572,6 @@ function Install-Rubylight {
     $downloadDir = Join-Path $env:TEMP 'gaming-pc-software'
     New-Item -ItemType Directory -Path $downloadDir -Force | Out-Null
     $installer = Join-Path $downloadDir $name
-    $sumsFile = Join-Path $downloadDir "rubylight-$($script:RubylightVersion)-SHA256SUMS"
 
     try {
         $headers = @{ 'User-Agent' = 'home-ops-gaming-pc' }
@@ -580,10 +579,11 @@ function Install-Rubylight {
 
         # GitHub serves release assets as application/octet-stream, and for that
         # content type Invoke-WebRequest's .Content is a byte array, not text.
-        # Saving the file and reading it back gives its lines whatever content
-        # type the release is served with.
-        Invoke-WebRequest -Uri "$($script:RubylightReleaseUrl)/SHA256SUMS" -OutFile $sumsFile -Headers $headers
-        $line = @(Get-Content -Path $sumsFile | Where-Object { $_ -match "\s\*?$([regex]::Escape($name))\s*$" }) | Select-Object -First 1
+        # RawContentStream holds the body's bytes whatever the content type, so
+        # decoding them gives the file's text either way.
+        $response = Invoke-WebRequest -Uri "$($script:RubylightReleaseUrl)/SHA256SUMS" -Headers $headers
+        $sums = [Text.Encoding]::UTF8.GetString($response.RawContentStream.ToArray())
+        $line = @($sums -split "`r?`n" | Where-Object { $_ -match "\s\*?$([regex]::Escape($name))\s*$" }) | Select-Object -First 1
         if (-not $line) {
             throw "SHA256SUMS lists no checksum for $name"
         }
@@ -602,7 +602,7 @@ function Install-Rubylight {
         }
     }
     finally {
-        Remove-Item $installer, $sumsFile -Force -ErrorAction SilentlyContinue
+        Remove-Item $installer -Force -ErrorAction SilentlyContinue
     }
 
     Write-Log "  Rubylight: installed $($script:RubylightVersion)"

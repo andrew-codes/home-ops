@@ -53,15 +53,15 @@ function Stop-Service { param($Name, [switch]$Force, $ErrorAction) $script:Calls
 function sc.exe { $script:Calls.Add("sc $($args -join ' ')"); $global:LASTEXITCODE = $script:ScExit }
 # Without -OutFile, Invoke-WebRequest hands back an application/octet-stream
 # answer's Content as a byte array, which is what pwsh 7 does with GitHub's
-# release assets. The installer's bytes stand in for the real 58 MB file, whose
-# hash Get-FileHash reports.
+# release assets, and RawContentStream as the same bytes. The installer's bytes
+# stand in for the real 58 MB file, whose hash Get-FileHash reports.
 function Invoke-WebRequest {
     param($Uri, $OutFile, $Headers)
     $script:Calls.Add("download $Uri")
     $text = if ($Uri -like '*/SHA256SUMS') { $script:Sums } else { 'installer' }
     $bytes = [Text.Encoding]::UTF8.GetBytes($text)
     if ($OutFile) { [IO.File]::WriteAllBytes($OutFile, $bytes); return }
-    [pscustomobject]@{ Content = $bytes }
+    [pscustomobject]@{ Content = $bytes; RawContentStream = [IO.MemoryStream]::new($bytes) }
 }
 function Get-FileHash { param($Path, $Algorithm) [pscustomobject]@{ Hash = $script:InstallerHash } }
 function Start-Process {
