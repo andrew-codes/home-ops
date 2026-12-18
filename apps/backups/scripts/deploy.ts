@@ -72,7 +72,7 @@ const run = async (
     : undefined
   if (deployKey !== undefined && !openSshPrivateKey.test(deployKey)) {
     throw new Error(
-      "backup/ssh-key/private must be a key in OpenSSH format (BEGIN OPENSSH PRIVATE KEY), the only format Ansible's ssh-agent loads. `ssh-keygen -p -f <a copy of the key>` rewrites a copy in that format.",
+      'backup/ssh-key/private must be a key in OpenSSH format (BEGIN OPENSSH PRIVATE KEY), the only format Ansible\'s ssh-agent loads. `ssh-keygen -p -f <a copy of the key>` rewrites a copy in that format, and `op read "op://<vault>/<item>/private key?ssh-format=openssh"` reads a 1Password SSH Key item in it.',
     )
   }
 

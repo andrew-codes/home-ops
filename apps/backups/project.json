@@ -23,12 +23,7 @@
         "cwd": "{projectRoot}",
         "module": "scripts/deploy.ts"
       },
-      "dependsOn": [
-        {
-          "target": "package",
-          "projects": "self"
-        }
-      ]
+      "dependsOn": ["package"]
     },
     "post-deploy": {
       "executor": "@ha/nx-executors:invoke",
