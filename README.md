@@ -53,7 +53,7 @@ Rollback: set `sourceRef` back to `kind: GitRepository`, `name: default` on the 
 
 `yarn deploy/all` fans a `deploy` out across every project except the ones named in the `--exclude` flag of the `deploy/all` script in [`package.json`](package.json). That flag is the authoritative list; nothing else in the repo repeats it.
 
-Everything on it configures physical machines rather than a service. Most are per-machine setup projects, each for one laptop or desktop, and `backups` installs the backup client on every personal computer it lists. They are excluded as a class because:
+Everything on it configures machines rather than a cluster service: most set up one laptop, desktop, server or VM, and `backups` installs the backup client on every personal computer it lists. They are excluded as a class because:
 
 - Setting a machine up is a deliberate, one-at-a-time action rather than a fleet deploy. These runs prompt: `darwin-rebuild switch`, `sudo`, `mas` and account creation all want an answer at the terminal.
 - They only succeed on their own hardware with their own environment variables set, and exit non-zero anywhere else - which fails the whole fan-out.
