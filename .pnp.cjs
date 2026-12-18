@@ -31,24 +31,12 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:apps/backups"\
     },\
     {\
-      "name": "@ha/coder",\
-      "reference": "workspace:apps/coder"\
-    },\
-    {\
       "name": "@ha/dorri-mbp",\
       "reference": "workspace:apps/dorri-mbp"\
     },\
     {\
       "name": "@ha/gaming-pc",\
       "reference": "workspace:apps/gaming-pc"\
-    },\
-    {\
-      "name": "@ha/github-action-runners",\
-      "reference": "workspace:apps/github-action-runners"\
-    },\
-    {\
-      "name": "@ha/gpu-scheduler",\
-      "reference": "workspace:apps/gpu-scheduler"\
     },\
     {\
       "name": "@ha/grafana",\
@@ -255,7 +243,6 @@ const RAW_RUNTIME_STATE =
     ["@ha/backups", ["workspace:apps/backups"]],\
     ["@ha/build-ts", ["workspace:packages/build-ts"]],\
     ["@ha/cli-utils", ["workspace:packages/cli-utils"]],\
-    ["@ha/coder", ["workspace:apps/coder"]],\
     ["@ha/configuration-1password", ["workspace:packages/configuration-1password"]],\
     ["@ha/configuration-aggregate", ["workspace:packages/configuration-aggregate"]],\
     ["@ha/configuration-api", ["workspace:packages/configuration-api"]],\
@@ -269,9 +256,7 @@ const RAW_RUNTIME_STATE =
     ["@ha/firstmate-vm", ["workspace:resources/firstmate-vm"]],\
     ["@ha/fluxcd", ["workspace:packages/fluxcd"]],\
     ["@ha/gaming-pc", ["workspace:apps/gaming-pc"]],\
-    ["@ha/github-action-runners", ["workspace:apps/github-action-runners"]],\
     ["@ha/github-secrets", ["workspace:packages/github-secrets"]],\
-    ["@ha/gpu-scheduler", ["workspace:apps/gpu-scheduler"]],\
     ["@ha/grafana", ["workspace:apps/grafana"]],\
     ["@ha/ha-entity-utils", ["workspace:packages/ha-entity-utils"]],\
     ["@ha/home-assistant-app-daemon", ["workspace:apps/home-assistant-app-daemon"]],\
@@ -4122,23 +4107,6 @@ const RAW_RUNTIME_STATE =
         "linkType": "SOFT"\
       }]\
     ]],\
-    ["@ha/coder", [\
-      ["workspace:apps/coder", {\
-        "packageLocation": "./apps/coder/",\
-        "packageDependencies": [\
-          ["@ha/coder", "workspace:apps/coder"],\
-          ["@ha/configuration-api", "workspace:packages/configuration-api"],\
-          ["@ha/configuration-workspace", "workspace:packages/configuration-workspace"],\
-          ["@ha/docker", "workspace:packages/docker"],\
-          ["@ha/jsonnet", "workspace:packages/jsonnet"],\
-          ["@ha/kubectl", "workspace:packages/kubectl"],\
-          ["@ha/nx-executors", "workspace:packages/nx-executors"],\
-          ["@types/shelljs", "npm:0.8.15"],\
-          ["nx", "virtual:85c0f521a8514f30adb5df44e947480f889fddbd4d831b7a7931b9b48ec636974b64721eaf015f6c33825b027d85f89b8520b643715314ce34e26dfb4936c1a3#npm:24.1.1"]\
-        ],\
-        "linkType": "SOFT"\
-      }]\
-    ]],\
     ["@ha/configuration-1password", [\
       ["workspace:packages/configuration-1password", {\
         "packageLocation": "./packages/configuration-1password/",\
@@ -4463,23 +4431,6 @@ const RAW_RUNTIME_STATE =
         "linkType": "SOFT"\
       }]\
     ]],\
-    ["@ha/github-action-runners", [\
-      ["workspace:apps/github-action-runners", {\
-        "packageLocation": "./apps/github-action-runners/",\
-        "packageDependencies": [\
-          ["@ha/configuration-api", "workspace:packages/configuration-api"],\
-          ["@ha/configuration-workspace", "workspace:packages/configuration-workspace"],\
-          ["@ha/docker", "workspace:packages/docker"],\
-          ["@ha/github-action-runners", "workspace:apps/github-action-runners"],\
-          ["@ha/github-secrets", "workspace:packages/github-secrets"],\
-          ["@ha/jsonnet", "workspace:packages/jsonnet"],\
-          ["@ha/kubectl", "workspace:packages/kubectl"],\
-          ["@ha/nx-executors", "workspace:packages/nx-executors"],\
-          ["nx", "virtual:85c0f521a8514f30adb5df44e947480f889fddbd4d831b7a7931b9b48ec636974b64721eaf015f6c33825b027d85f89b8520b643715314ce34e26dfb4936c1a3#npm:24.1.1"]\
-        ],\
-        "linkType": "SOFT"\
-      }]\
-    ]],\
     ["@ha/github-secrets", [\
       ["workspace:packages/github-secrets", {\
         "packageLocation": "./packages/github-secrets/",\
@@ -4501,23 +4452,6 @@ const RAW_RUNTIME_STATE =
           ["shelljs", "npm:0.8.5"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.9"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"]\
-        ],\
-        "linkType": "SOFT"\
-      }]\
-    ]],\
-    ["@ha/gpu-scheduler", [\
-      ["workspace:apps/gpu-scheduler", {\
-        "packageLocation": "./apps/gpu-scheduler/",\
-        "packageDependencies": [\
-          ["@ha/configuration-api", "workspace:packages/configuration-api"],\
-          ["@ha/configuration-workspace", "workspace:packages/configuration-workspace"],\
-          ["@ha/docker", "workspace:packages/docker"],\
-          ["@ha/gpu-scheduler", "workspace:apps/gpu-scheduler"],\
-          ["@ha/jsonnet", "workspace:packages/jsonnet"],\
-          ["@ha/kubectl", "workspace:packages/kubectl"],\
-          ["@ha/nx-executors", "workspace:packages/nx-executors"],\
-          ["nx", "virtual:85c0f521a8514f30adb5df44e947480f889fddbd4d831b7a7931b9b48ec636974b64721eaf015f6c33825b027d85f89b8520b643715314ce34e26dfb4936c1a3#npm:24.1.1"],\
-          ["shelljs", "npm:0.8.5"]\
         ],\
         "linkType": "SOFT"\
       }]\
