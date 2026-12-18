@@ -594,8 +594,8 @@ class ConsistencyTests(unittest.TestCase):
         for block in blocks:
             title = block.splitlines()[0]
             self.assertIn("no_log: true", block, title)
-            module = re.search(r"(?m)^  ansible\.builtin\.(\w+):", block).group(1)
-            self.assertIn(module, ("assert", "set_fact", "copy"), f"{title} runs {module}, which can put the login on a command line")
+            module = re.search(r"(?m)^  (?:ansible\.builtin\.)?(\w+):", block).group(1)
+            self.assertIn(module, ("assert", "set_fact", "secret_file"), f"{title} runs {module}, which can put the login on a command line or in a file")
 
     def test_the_keyring_password_file_is_the_one_the_prepare_play_writes_by_default(self):
         prepare = (APP / "src" / "provision" / "pve-prepare.yml").read_text()

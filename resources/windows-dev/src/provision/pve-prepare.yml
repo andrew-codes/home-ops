@@ -298,13 +298,18 @@
             group: "{{ unattend_group }}"
             mode: "0700"
 
+        # Rendered here and written by secret_file, pipelined, so the Windows password and
+        # product key travel to the host inside the module, through ssh; the template module
+        # would leave them in a temporary file on each computer while the task runs.
         - name: Stage autounattend.xml
-          ansible.builtin.template:
-            src: templates/autounattend.xml.j2
+          secret_file:
+            content: "{{ lookup('ansible.builtin.template', 'templates/autounattend.xml.j2') }}"
             dest: "{{ unattend_staging_dir }}/autounattend.xml"
             owner: "{{ unattend_owner }}"
             group: "{{ unattend_group }}"
             mode: "0600"
+          vars:
+            ansible_pipelining: true
           register: staged_answer_file
           no_log: true
 

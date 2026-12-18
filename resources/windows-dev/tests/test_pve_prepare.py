@@ -226,6 +226,24 @@ class PvePrepareTests(unittest.TestCase):
         # SSH is set up first, in its own command, before the guest tools.
         self.assertLess(answer.index("enable-ssh.ps1"), answer.index("firstlogon.ps1"))
 
+    # A run killed while Ansible stages a file leaves it on the computer that ran it.
+    def test_no_file_ansible_stages_holds_the_password_or_the_product_key(self):
+        staged = self.root / "staged"
+        staged.mkdir()
+        self.env["STAGED_FILES"] = str(staged)
+        self.env["ANSIBLE_CONNECTION_PLUGINS"] = str(APP.parent.parent / "packages" / "ansible" / "testing" / "connection_plugins")
+        key = "PKEYA-BBBBB-CCCCC-DDDDD-EEEEE"
+        self.assertSucceeded(self.run_play({"ansible_connection": "staging", "windows_product_key": key}))
+        answer = (self.staging / "autounattend.xml").read_text()
+        self.assertIn("pa$$ w0rd&lt;&amp;&gt;&#39;&#34;", answer)
+        self.assertIn(f"<Key>{key}</Key>", answer)
+        # The other tasks still stage their modules and the first-logon scripts, so the copies work.
+        self.assertNotEqual(list(staged.iterdir()), [])
+        self.assertEqual(
+            [path.name for path in staged.iterdir()
+             if any(secret in path.read_text(errors="replace") for secret in ("pa$$", "pa$$ w0rd&lt;", key))],
+            [])
+
     def test_without_a_product_key_the_answer_file_uses_the_generic_install_key(self):
         self.assertSucceeded(self.run_play())
         answer = (self.staging / "autounattend.xml").read_text()
