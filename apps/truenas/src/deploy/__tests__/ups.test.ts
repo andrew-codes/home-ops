@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 
 const deploy = path.join(__dirname, "..")
+const repository = path.join(deploy, "..", "..", "..", "..")
 
 const tmpDirs: string[] = []
 
@@ -11,7 +12,21 @@ afterAll(() => {
   tmpDirs.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true }))
 })
 
-type Result = { status: number | null; output: string; calls: string[] }
+type Result = {
+  status: number | null
+  output: string
+  calls: string[]
+  // contents of every file Ansible copied to the host, when run with staged
+  staged: string[]
+}
+
+type Options = {
+  // run through the staging connection, which keeps a copy of each file
+  // Ansible copies to the host
+  staged?: boolean
+  // turn pipelining off for every task: an extra var outranks a task's vars
+  unpipelined?: boolean
+}
 
 type Host = {
   config: Record<string, unknown>
@@ -35,7 +50,7 @@ const wanted = {
 // Runs tasks/ups.yml against a stand-in midclt that prints the given UPS state
 // and logs every call. It rejects any midclt flag the real one does not have.
 // Needs ansible-playbook.
-const runPlay = (host: Host, driver: string): Result => {
+const runPlay = (host: Host, driver: string, options: Options = {}): Result => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "truenas-ups-"))
   tmpDirs.push(dir)
   const bin = path.join(dir, "bin")
@@ -72,9 +87,19 @@ esac
     - ansible.builtin.import_tasks: ${path.join(deploy, "tasks", "ups.yml")}
 `,
   )
+  const staged = path.join(dir, "staged")
+  fs.mkdirSync(staged)
   const result = spawnSync(
     "ansible-playbook",
-    [playbook, "-e", JSON.stringify({ truenas_ups_driver: driver })],
+    [
+      playbook,
+      "-e",
+      JSON.stringify({
+        truenas_ups_driver: driver,
+        ...(options.staged ? { ansible_connection: "staging" } : {}),
+        ...(options.unpipelined ? { ansible_pipelining: false } : {}),
+      }),
+    ],
     {
       encoding: "utf8",
       env: {
@@ -85,6 +110,14 @@ esac
         ANSIBLE_NOCOLOR: "1",
         ANSIBLE_HOME: path.join(dir, "ansible-home"),
         ANSIBLE_LOCAL_TEMP: path.join(dir, "tmp"),
+        ANSIBLE_CONNECTION_PLUGINS: path.join(
+          repository,
+          "packages",
+          "ansible",
+          "testing",
+          "connection_plugins",
+        ),
+        STAGED_FILES: staged,
       },
     },
   )
@@ -95,6 +128,9 @@ esac
     status: result.status,
     output: `${result.stdout}${result.stderr}`,
     calls,
+    staged: fs
+      .readdirSync(staged)
+      .map((name) => fs.readFileSync(path.join(staged, name), "utf8")),
   }
 }
 
@@ -163,5 +199,43 @@ describe("ups tasks", () => {
       'ups.update {"shutdowntimer": 30}',
       "service.control RESTART ups {}",
     ])
+  })
+
+  describe("a new monitor password", () => {
+    const rotated: Host = {
+      config: { ...wanted, monpwd: "0ld-pw" },
+      enable: true,
+      state: "RUNNING",
+    }
+
+    // A deploy killed while Ansible stages a file leaves it on the computer
+    // that ran it and on the NAS.
+    it("stages no file that holds it", () => {
+      const result = runPlay(rotated, wanted.driver, { staged: true })
+
+      expect(result.status).toBe(0)
+      expect(writes(result.calls)).toEqual([
+        `ups.update {"monpwd": "${wanted.monpwd}"}`,
+        "service.control RESTART ups {}",
+      ])
+      // The unpipelined read tasks stage their modules, so an empty list would
+      // mean the staging connection never ran.
+      expect(result.staged).not.toEqual([])
+      result.staged.forEach((file) => expect(file).not.toContain(wanted.monpwd))
+    })
+
+    // Without this, a future Ansible that staged the arguments in another form
+    // would let the test above pass with the update unpipelined.
+    it("is found in a staged file when the update is not pipelined", () => {
+      const result = runPlay(rotated, wanted.driver, {
+        staged: true,
+        unpipelined: true,
+      })
+
+      expect(result.status).toBe(0)
+      expect(
+        result.staged.filter((file) => file.includes(wanted.monpwd)),
+      ).toHaveLength(1)
+    })
   })
 })
