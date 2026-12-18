@@ -1,14 +1,11 @@
 ---
 - hosts: all
   gather_facts: yes
-  vars_files:
-    - ../.secrets/ansible-secrets.yml
 
   # The games drive (src/storage.ps1, src/steam-library.ps1). Change a default
   # here; README.md#games-drive-and-steam-library says what each one does. The
   # wipe and required switches are set per run from the environment instead, by
-  # scripts/deploy.ts, which writes them to the secrets file above (that file
-  # wins over these).
+  # scripts/deploy.ts, which passes them as extra vars (they win over these).
   vars:
     gaming_pc_storage_pool_name: GamesPool
     gaming_pc_storage_virtual_disk_name: Games
@@ -258,7 +255,7 @@
         ansible_become_password: "{{ windows_password }}"
 
     # This machine connects over wired Ethernet only - confirmed the address
-    # in the generated inventory is the wired adapter's, not WiFi's, before
+    # the deploy connects to is the wired adapter's, not WiFi's, before
     # adding this, since disabling the wrong adapter would sever the deploy's
     # own SSH connection mid-run. Matched by MediaType rather than adapter
     # name, which varies by OEM/locale.
@@ -722,7 +719,7 @@
         ansible_become_user: "{{ ansible_user }}"
         ansible_become_password: "{{ windows_password }}"
 
-    # Must stay in step with ansible_shell_type in the generated inventory.
+    # Must stay in step with ansible_shell_type in scripts/deploy.ts.
     - name: Use PowerShell as the default shell for SSH sessions
       ansible.windows.win_regedit:
         path: HKLM:\SOFTWARE\OpenSSH
@@ -833,16 +830,12 @@
         ansible_become_user: "{{ ansible_user }}"
         ansible_become_password: "{{ windows_password }}"
 
-    - name: Read authorized_keys source
-      set_fact:
-        authorized_keys_content: "{{ lookup('file', '../.secrets/authorized_keys') }}"
-
     - name: Ensure authorized_keys contains each required key
       win_lineinfile:
         path: '{{ ssh_profile_path }}\.ssh\authorized_keys'
         line: "{{ item }}"
         create: yes
-      loop: "{{ authorized_keys_content.splitlines() | select('match', '.+') | list }}"
+      loop: "{{ authorized_ssh_keys }}"
       vars:
         ansible_become_user: "{{ ansible_user }}"
         ansible_become_password: "{{ windows_password }}"
@@ -918,7 +911,7 @@
         path: C:\Users\andrew\.ssh\authorized_keys
         line: "{{ item }}"
         create: yes
-      loop: "{{ authorized_keys_content.splitlines() | select('match', '.+') | list }}"
+      loop: "{{ authorized_ssh_keys }}"
       become: yes
       become_method: runas
       vars:

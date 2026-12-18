@@ -30,7 +30,7 @@ Ansible-driven configuration for the [Proxmox Backup Server](https://www.proxmox
 
 Not managed: the network, the datastore itself, any mount, and every datastore other than `main`.
 
-Everything is applied by one playbook, [`scripts/deploy.yml`](scripts/deploy.yml), run against the single host in [`scripts/deploy.ts`](scripts/deploy.ts)'s generated inventory.
+Everything is applied by one playbook, [`scripts/deploy.yml`](scripts/deploy.yml), run by [`scripts/deploy.ts`](scripts/deploy.ts) against the single host `pbs/ip` names.
 
 ## Deploying
 
@@ -40,9 +40,9 @@ If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-op
 OP_VAULT=<vault-name> nx run pbs:deploy
 ```
 
-[`scripts/deploy.ts`](scripts/deploy.ts) reads `pbs/ip`, `pbs/username`, `pbs/password`, `pbs/backup-username`, `pbs/backup-password` and `k8s/ip` through the repo's [1Password-backed configuration API](../../packages/configuration-1password), writes them into a gitignored `.secrets/` inventory and vars file next to the playbook, and runs `ansible-playbook` against them.
+[`scripts/deploy.ts`](scripts/deploy.ts) reads `pbs/ip`, `pbs/username`, `pbs/password`, `pbs/backup-username`, `pbs/backup-password` and `k8s/ip` through the repo's [1Password-backed configuration API](../../packages/configuration-1password) and runs `ansible-playbook` with them through `runPlaybook` ([`packages/ansible`](../../packages/ansible)). The passwords, and Andrew's key below, go to `ansible-playbook` in its environment, never on its command line or in a file; the other values go as extra vars. The backup user's password goes to the host in a pipelined task, so Ansible writes no temporary copy of it on the deploying computer either.
 
-The generated inventory sets `ansible_ssh_common_args` to `-o PreferredAuthentications=password -o PubkeyAuthentication=no`, so SSH logs in with the password only. Without it, SSH offers every key in the SSH agent first (for example the 1Password agent), and a fresh host disconnects with "Too many authentication failures" before the password is tried. The agent in `SSH_AUTH_SOCK` no longer matters.
+`deploy.ts` sets `ansible_ssh_common_args` to `-o PreferredAuthentications=password -o PubkeyAuthentication=no`, so SSH logs in with the password only. Without it, SSH offers every key in the SSH agent first (for example the 1Password agent), and a fresh host disconnects with "Too many authentication failures" before the password is tried. The agent in `SSH_AUTH_SOCK` no longer matters.
 
 ### Andrew's SSH key is a special case
 
@@ -91,8 +91,8 @@ Without `PBS_ENABLE_NUT=1`, the play removes any active `MONITOR` line from an e
 
 ## Observability
 
-Sends this host's logs and metrics to the Kubernetes node (`k8s/ip`, written to
-`.secrets/ansible-secrets.yml` as `observability_host`), on the NodePorts the `logs` and
+Sends this host's logs and metrics to the Kubernetes node (`k8s/ip`, which
+`deploy.ts` passes as `observability_host`), on the NodePorts the `logs` and
 `metrics` deployments publish. Every task is tagged `observability`.
 
 - Installs `rsyslog` (PBS logs to journald only) and templates
@@ -237,7 +237,7 @@ The 1Password field name (`public key`, not `public-key`) and vault (`Private`) 
 
 ## Nx targets
 
-| Target   | What it does                                                                                                                                                                           |
-| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `deploy` | Runs [`scripts/deploy.ts`](scripts/deploy.ts), which writes the Ansible inventory/vars from 1Password and runs [`scripts/deploy.yml`](scripts/deploy.yml) against the host.            |
-| `test`   | Runs the health script's unit tests (`python3 -m unittest`) and the `vmalert-tool` tests of the alert rules ([`scripts/test-rules.sh`](scripts/test-rules.sh), needs Docker and `yq`). |
+| Target   | What it does                                                                                                                                                                                                                                                                                            |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `deploy` | Runs [`scripts/deploy.ts`](scripts/deploy.ts), which reads its values from 1Password and runs [`scripts/deploy.yml`](scripts/deploy.yml) against the host.                                                                                                                                              |
+| `test`   | Runs the Python unit tests (`python3 -m unittest`: the health script, and the backup user tasks against a stand-in `proxmox-backup-manager`), the `vmalert-tool` tests of the alert rules ([`scripts/test-rules.sh`](scripts/test-rules.sh), needs Docker and `yq`) and the `deploy.ts` tests (`jest`). |

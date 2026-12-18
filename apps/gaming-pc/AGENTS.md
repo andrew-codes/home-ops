@@ -11,7 +11,8 @@ without `--check`.
 
 The deploy reaches the machine over the OpenSSH server built into Windows, not
 WinRM. Keep the playbook connection-agnostic: transport settings belong in the
-inventory that `scripts/deploy.ts` generates, never in `scripts/deploy.yml`.
+connection variables `scripts/deploy.ts` passes to the play, never in
+`scripts/deploy.yml`.
 
 WinRM is still enabled on the machine: it is a backup target, and `apps/backups`
 deploys to the Windows hosts it targets over WinRM on port 5986. Only this
@@ -22,13 +23,16 @@ which a live test against a throwaway Windows host becomes required.
 
 Two values must stay in step, or every task fails to connect:
 
-- `ansible_shell_type` in the generated inventory
+- `ansible_shell_type` in `scripts/deploy.ts`
 - the `DefaultShell` registry value the playbook pins to `powershell.exe`
 
 The playbook must not set `ansible_password`. Ansible authenticates with a key,
 and setting that variable makes the SSH connection plugin demand `sshpass`. The
-Windows account password is a plain play variable, `windows_password`, used for
-`become`/`runas` and auto-login.
+Windows account password is a play variable, `windows_password`, used for
+`become`/`runas` and auto-login. It, the other passwords and the authorized
+keys reach the play through `runPlaybook`'s `secretVars`, in
+`ansible-playbook`'s environment: never write them to a file or put them on a
+command line.
 
 # Software and Windows settings
 

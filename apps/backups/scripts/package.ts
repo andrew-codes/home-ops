@@ -41,7 +41,7 @@ const run = async (
       )
       await throwIfError(
         sh.exec(
-          `platypus -y -a "Backup" -B -o "None" -i "${path.join(__dirname, "../src/icon.icns")}" -I "com.user.backup" -V "1.0" -u "Smith-Simms.family" -p "/bin/bash" --bundled-file "${path.join(__dirname, "../src/excludes.txt")}|${path.join(__dirname, "../.secrets/nas_rsa")}" "${userDistPath}/backup.sh" "${userPackagedPath}/Backup.app"`,
+          `platypus -y -a "Backup" -B -o "None" -i "${path.join(__dirname, "../src/icon.icns")}" -I "com.user.backup" -V "1.0" -u "Smith-Simms.family" -p "/bin/bash" --bundled-file "${path.join(__dirname, "../src/excludes.txt")}" "${userDistPath}/backup.sh" "${userPackagedPath}/Backup.app"`,
         ),
       )
     } else if (os.toLowerCase() === "windows") {

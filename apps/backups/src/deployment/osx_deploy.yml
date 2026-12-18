@@ -1,4 +1,19 @@
 ---
+# deploy.ts hands the key that logs in to the Mac to ssh through the ssh-agent
+# Ansible starts for the run (ANSIBLE_SSH_AGENT=auto, ansible_ssh_private_key).
+# ansible-core 2.19 added both; an older one ignores them, so ssh would not get
+# the key.
+- hosts: all
+  gather_facts: false
+  tasks:
+    - name: Require ansible-core 2.19 or later on the deploying computer
+      ansible.builtin.assert:
+        that: ansible_version.full is version('2.19', '>=')
+        fail_msg: >-
+          This deploy needs ansible-core 2.19 or later, found
+          {{ ansible_version.full }}.
+      run_once: true
+
 - hosts: all
   gather_facts: yes
   become_method: ansible.builtin.sudo
@@ -77,6 +92,33 @@
         remote_src: false
         mode: preserve
       become: false
+
+    # Pipelined, with the key on the module's standard input: the key reaches
+    # the Mac over the SSH connection. Without pipelining Ansible writes the
+    # module and its arguments to a temporary file on the deploying computer,
+    # which a killed run leaves there.
+    - name: Install the NAS SSH key
+      ansible.builtin.shell: |
+        set -eu
+        umask 077
+        mkdir -p "$HOME/.ssh"
+        new=$(mktemp "$HOME/.ssh/nas_rsa.XXXXXX")
+        cat > "$new"
+        if cmp -s "$new" "$HOME/.ssh/nas_rsa"; then
+          rm -f "$new"
+        else
+          mv -f "$new" "$HOME/.ssh/nas_rsa"
+          echo changed
+        fi
+        chmod 600 "$HOME/.ssh/nas_rsa"
+      args:
+        stdin: "{{ nas_ssh_key }}"
+        stdin_add_newline: false
+      register: nas_key_install
+      changed_when: nas_key_install.stdout == 'changed'
+      no_log: true
+      vars:
+        ansible_pipelining: true
 
     - name: Copy launchctl definition
       copy:

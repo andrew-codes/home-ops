@@ -1,7 +1,7 @@
 #!/bin/bash
 
 NAME=$(scutil --get ComputerName | sed "s/[ ']/-/g")
-ssh -p 22 -i ./nas_rsa hl@10.5.113.53 "mkdir -p -- '/volume1/backup/$NAME/{{ ansibleUser }}'; touch '/volume1/backup/$NAME/{{ ansibleUser }}/backup.marker'"
+ssh -p 22 -i "$HOME/.ssh/nas_rsa" hl@10.5.113.53 "mkdir -p -- '/volume1/backup/$NAME/{{ ansibleUser }}'; touch '/volume1/backup/$NAME/{{ ansibleUser }}/backup.marker'"
 
 #!/bin/bash
 
@@ -282,7 +282,7 @@ SSH_CMD=""
 SSH_DEST_FOLDER_PREFIX=""
 SSH_SRC_FOLDER_PREFIX=""
 SSH_PORT="22"
-ID_RSA="./nas_rsa"
+ID_RSA="$HOME/.ssh/nas_rsa"
 
 SRC_FOLDER="/Users/{{ ansibleUser }}"
 DEST_FOLDER="hl@10.5.113.53:/volume1/backup/$NAME/{{ ansibleUser }}"

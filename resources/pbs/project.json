@@ -16,7 +16,8 @@
       "options": {
         "commands": [
           "python3 -m unittest discover -s tests",
-          "scripts/test-rules.sh"
+          "scripts/test-rules.sh",
+          "jest"
         ],
         "cwd": "{projectRoot}",
         "parallel": false

@@ -30,7 +30,8 @@
     "test": {
       "executor": "nx:run-commands",
       "options": {
-        "command": "scripts/test.sh",
+        "commands": ["scripts/test.sh", "jest"],
+        "parallel": false,
         "cwd": "{projectRoot}"
       }
     }

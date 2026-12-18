@@ -29,14 +29,23 @@
         ansible_become_user: "{{ ansible_user }}"
         ansible_become_password: "{{ ansible_password }}"
 
-    - name: Copy ssh key
-      win_copy:
-        src: "{{ playbook_dir }}/../../.secrets/nas_rsa"
-        dest: C:\Users\{{ profileName }}\.ssh\nas_rsa
-        mode: 0600
-      vars:
-        ansible_become_user: "{{ ansible_user}}"
-        ansible_become_password: "{{ ansible_password }}"
+    # The key comes from deploy.ts in ansible-playbook's environment. A module's
+    # arguments reach Windows over the connection, so no file on the deploying
+    # computer holds it, as one would with win_copy's src or content.
+    - name: Install the NAS SSH key
+      ansible.windows.win_powershell:
+        script: |
+          param([string]$Path, [string]$Key)
+          $current = if (Test-Path -LiteralPath $Path) { [IO.File]::ReadAllText($Path) } else { $null }
+          if ($current -ceq $Key) {
+            $Ansible.Changed = $false
+          } else {
+            [IO.File]::WriteAllText($Path, $Key, [Text.UTF8Encoding]::new($false))
+          }
+        parameters:
+          Path: C:\Users\{{ profileName }}\.ssh\nas_rsa
+          Key: "{{ nas_ssh_key }}"
+      no_log: true
 
     - name: Copy SSH key to WSL
       win_shell: |
