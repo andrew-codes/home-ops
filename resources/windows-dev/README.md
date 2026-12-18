@@ -256,7 +256,7 @@ It needs **nested virtualization**, which has two parts, both outside the guest:
    started while KVM had nested off needs a full stop and start (not a guest reboot) after the fix.
 2. **The host.** KVM on `pve-next` must have nested on. It is the default of current kernels
    (`kvm_intel` and `kvm_amd` have `nested` on since Linux 4.20 and 5.x), and
-   [`apps/pve`](../pve/README.md) changes nothing about it, so it should already be on. `provision`
+   [`apps/pve`](../../apps/pve/README.md) changes nothing about it, so it should already be on. `provision`
    now checks it, read only, and stops before any change when it is off
    ([`pve-prepare.yml`](src/provision/pve-prepare.yml)). It never changes it.
 
@@ -367,8 +367,9 @@ windows-dev on the tailnet as `windows-dev`
 - **Only Remote Desktop and SSH.** Two Windows Firewall block rules, `windows-dev-tailnet-tcp` and
   `-udp`, cover every port from tailnet addresses except TCP 22 and TCP and UDP 3389, and are in place
   before the join. They override Tailscale's own rule, which allows every listening port. Ping still
-  answers. Home network addresses are not matched, so a device that reaches windows-dev through the
-  subnet router is not limited.
+  answers. Tailscale's own peer API port still answers over the tailnet, because Tailscale serves it inside
+  its own process, where Windows Firewall does not see it. Home network addresses are not matched, so a
+  device that reaches windows-dev through the subnet router is not limited.
 - **Rerun.** A guest that is signed in to the tailnet is not joined again and needs no key; the three
   settings above and the hostname are applied again, and a stopped one is brought up. The step fails
   unless the node ends up `Running` with the tailnet name `windows-dev` (`windows-dev-1` means an old
@@ -438,8 +439,8 @@ If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-op
 run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 1. **Prepare the host** (`nx run pve:deploy-gpu`, then reboot from the console and
-   `nx run pve:verify-gpu`) - see [apps/pve](../pve/README.md#running-the-gpu-preparation)
-   and its [verification steps](../pve/README.md#verify-after-the-reboot). `provision`
+   `nx run pve:verify-gpu`) - see [apps/pve](../../apps/pve/README.md#running-the-gpu-preparation)
+   and its [verification steps](../../apps/pve/README.md#verify-after-the-reboot). `provision`
    refuses to go on until the card is bound to `vfio-pci` in a group of its own.
 2. **Create the `windows-dev` 1Password item.**
 3. `OP_VAULT=home-ops nx run windows-dev:provision` creates the VM and starts the install.
@@ -538,17 +539,15 @@ Run `nx run windows-dev:plan` to check the state against the running VM: it must
 
 ## Host readiness plan
 
-**A plan only. Nothing below has been done.** The repo already has the host side:
+**The host side is done.** When `provision` built the VM on Dec 11, 2026, it found the card bound to `vfio-pci`
+in an IOMMU group of its own, and the VM has used the card since. The steps below are for a rebuilt host or
+another card. The repo has them in
 [`apps/pve/src/deploy/tasks/gpu-passthrough.yml`](../../apps/pve/src/deploy/tasks/gpu-passthrough.yml)
 (never run from an agent session, see [apps/pve/AGENTS.md](../../apps/pve/AGENTS.md)). This
 project adds no host change of its own beyond the PCI mappings and the autounattend ISO,
 which happen only at `provision`.
 
-**Current state of the card and the host: not inspected.** The lane that wrote this had no
-login to `pve-next` (its 1Password vault holds only the cluster's read-only kubeconfig), and
-`pve-next` forwards no kernel IOMMU or vfio lines to VictoriaLogs. So whether the IOMMU is on,
-the card is bound to `vfio-pci`, and the card shares a group with other devices is unknown.
-Check it first, read-only, on the host:
+To check the card and the host, run these read-only commands on the host:
 
 ```bash
 pveversion; uname -r; cat /proc/cmdline
@@ -561,7 +560,7 @@ pvesh get /cluster/mapping/pci                  # existing mappings
 ```
 
 **If the gpu task has not run, what it changes** (the exact list is in
-[apps/pve](../pve/README.md#7-nvidia-rtx-5080-gpu-passthrough)):
+[apps/pve](../../apps/pve/README.md#7-nvidia-rtx-5080-gpu-passthrough-tasksgpu-passthroughyml)):
 
 1. BIOS: VT-d or AMD-Vi on, Above 4G Decoding on, CSM off (and, only if the VM later fails
    with `1:1 IOMMU mapping`, Kernel DMA Protection and Pre-boot DMA Protection off).
@@ -575,7 +574,7 @@ pvesh get /cluster/mapping/pci                  # existing mappings
 `nx run pve:deploy-gpu` runs only that GPU part (read-only pre-check first, no reboot), without the
 network, storage and backup steps of `nx run pve:deploy`; run it with console access. Afterwards,
 reboot from the console and run `nx run pve:verify-gpu`. See
-[apps/pve](../pve/README.md#running-the-gpu-preparation).
+[apps/pve](../../apps/pve/README.md#running-the-gpu-preparation).
 
 **Risks**
 
@@ -587,7 +586,7 @@ reboot from the console and run `nx run pve:verify-gpu`. See
   hands that device to the VM too. `provision` refuses in that case. The fix is another PCIe
   slot; the ACS override is a last resort and a correctness trade.
 - **Blackwell reset bugs.** A VM that will not start after a guest reboot may need a full host
-  power-off, not a reboot ([apps/pve](../pve/README.md#if-a-vm-will-not-start-with-the-card)).
+  power-off, not a reboot ([apps/pve](../../apps/pve/README.md#if-a-vm-will-not-start-with-the-card)).
 - **Boot.** A bad initramfs or command line is fixed from the console by choosing the previous
   kernel entry.
 
@@ -627,9 +626,9 @@ removed as described under [If it goes wrong](#if-it-goes-wrong).
 - **`provision` stops at the nested virtualization check, or `deploy` fails at the Hyper-V
   features or check.** See [Hyper-V and nested virtualization](#hyper-v-and-nested-virtualization).
 - **`provision` stops at the card check.** It lists why: a host driver on the card, another
-  device in its IOMMU group, or no IOMMU. See [apps/pve](../pve/README.md#7-nvidia-rtx-5080-gpu-passthrough).
+  device in its IOMMU group, or no IOMMU. See [apps/pve](../../apps/pve/README.md#7-nvidia-rtx-5080-gpu-passthrough-tasksgpu-passthroughyml).
 - **The VM will not start with the card.** Blackwell passthrough has open upstream reports;
-  see [If a VM will not start with the card](../pve/README.md#if-a-vm-will-not-start-with-the-card).
+  see [If a VM will not start with the card](../../apps/pve/README.md#if-a-vm-will-not-start-with-the-card).
 - **The console stops at `Press any key to boot from CD or DVD` or `BdsDxe: No bootable option
 or device was found`.** The key press missed the prompt (or the VM was created by an older
   `provision`). With the VM still attached to the install media, run `qm reset 30000` on
@@ -666,37 +665,19 @@ or device was found`.** The key press missed the prompt (or the VM was created b
 
 ## Not verified
 
-The VM has since been applied on `pve-next`, but this list was written before that and has not been re-checked. Before the first apply, nothing here had run there. What was run: `terraform validate` against the pinned
-provider (the schema, including the EFI, TPM, SATA CD-ROM and PCI mapping blocks), `terraform
-fmt`, `ansible-playbook --syntax-check`, and `nx run windows-dev:test` (stand-in commands, a fake
-sysfs, and a check that the generated answer file is well-formed XML). **Not run, and to check
-at the first apply:**
+`provision` and `finish-install` built the VM on Dec 11, 2026, and a full `deploy` ended without a failed step
+on Dec 17, 2026. The local tests (`nx run windows-dev:test`) run the scripts against stand-ins, not against
+Windows or `pve-next`. These have never run on windows-dev or its host:
 
-- `terraform plan` and `apply` (the provider needs the live API): the provider is a release
-  candidate, and the `pcis` mapping, `tpm_state` and SATA CD-ROM blocks are validated by
-  schema only.
-- `pvesh create /cluster/mapping/pci` argument names, on PVE 9.3.
-- That a start with two separately mapped functions works on the real board, and the IOMMU
-  group the card lands in.
-- The WSL task: its script is run under `pwsh` against stand-ins for `wsl.exe`, the DISM cmdlets, GitHub
-  and `msiexec`, never against Windows. What was read on the guest: the two features are on, the WSL package is
-  absent, and the guest reaches the GitHub API and the x64 MSI. The MSI is signed by Microsoft Corporation.
-  Not run: the install itself. That `msiexec` installs the MSI over SSH, that the signer subject check
-  accepts it, that the uninstall entry is named `Windows Subsystem for Linux`, and that one reboot is
-  enough for `wsl --status` to pass, is to check at the next `deploy`.
-- The Hyper-V tasks of `deploy` and the nested virtualization check of `provision` on the real
-  host: they were checked with stand-in cmdlets and a fake sysfs, not against Windows or `pve-next`.
-  In particular that the features enable with `-NoRestart` over SSH, that the single reboot starts
-  the hypervisor, and that the host's KVM has nested on.
-- The NVIDIA, Remote Desktop and UAC tasks of `deploy`: they were checked with `ansible-playbook --syntax-check`, a
-  parse of their PowerShell and the task order test, never against a Windows guest.
-- The Tailscale step: its tasks and script run against stand-ins for `win_powershell`, the download, the
-  signature check, `msiexec`, the firewall cmdlets and `tailscale.exe`, never against Windows or a real tailnet. The signer name
-  was read from the published MSI. It is unknown whether windows-dev removes its temporary key file when the deploy is killed
-  during the join.
-- The crew's commit signing step has not run on windows-dev (a deploy never runs from an agent session).
-- The C++ tools step has not run on windows-dev, and no project was compiled there with Unreal Engine.
-- The answer file and `firstlogon.ps1` against a real Windows 11 setup (the PowerShell was
-  not parsed: there is no `pwsh` here), including the drive letter of the virtio ISO.
-- That the `local-lvm` storage exists on `pve-next` and `nas-iso` lists both ISOs with names
-  the patterns in `pve-prepare.yml` match.
+- **`provision` and `finish-install` as they are now.** Both last ran on Dec 11, 2026. Added since then: the
+  check that the host offers nested virtualization, the stop when the shared state does not hold the VM, and an
+  apply that leaves the running VM alone.
+- **The first sign-in as it is now.** Windows was installed with an earlier answer file. SSH first and then the
+  guest tools, as two commands of their own, have not run in a Windows setup.
+- **`enable-ssh` as it is now.** An older version ran on windows-dev on Dec 16, 2026. The present one ran on a
+  throwaway Windows 11 VM only.
+- **The Tailscale join with the key in `TAILSCALE_AUTH_KEY`.** No recorded `deploy` has joined windows-dev that way.
+  It is unknown whether windows-dev removes its temporary key file when the deploy is killed during the join.
+- **The automatic sign-in at boot.** `deploy` sets it up, but nobody has recorded a restart of the VM since then.
+- **A nightly Infinitary update that installs a release.** The first run, on Dec 16, 2026, found no newer stable
+  release.
