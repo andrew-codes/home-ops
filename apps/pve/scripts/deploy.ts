@@ -8,10 +8,11 @@ import path from "path"
 import { withOperatorIdentity } from "./operator-identity"
 
 /**
- * Sets up pve-next. The root password is read from 1Password here and reaches
- * ansible-playbook in its environment (see runPlaybook's secretVars), so it is
- * never on a command line or in a log. Settings that are not secret and do not
- * change per run live in src/deploy/vars/pve-next.yml.
+ * Sets up pve-next. The passwords are read from 1Password here and reach
+ * ansible-playbook in its environment (see runPlaybook's secretVars), so they are
+ * never on a command line or in a log. The root password goes only to a run that
+ * no operator key logs in to, the first one (see operator-identity.ts). Settings
+ * that are not secret and do not change per run live in src/deploy/vars/pve-next.yml.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -36,14 +37,15 @@ const run = async (
   await withOperatorIdentity(
     operatorKeys,
     pveNextHost,
-    (sshVars, sshPublicKeys) =>
+    rootPassword,
+    (login, sshPublicKeys) =>
       runPlaybook(
         path.join(deployPath, "index.yml"),
         [pveNextHost],
         {
-          // Key first, password as the fallback: the first run has only the password,
-          // and once the playbook has run, root accepts keys only.
-          ...sshVars,
+          // The operator key once one logs in, the password only before: the first run has
+          // only the password, and once the playbook has run, root accepts keys only.
+          ...login.vars,
           nas_iso_host: truenasHost,
           nas_iso_share: isoShare,
           nas_iso_username: isoUsername,
@@ -60,8 +62,8 @@ const run = async (
         {
           // A secret variable with the passwords, off the command line, so a comment
           // holding a quote or a colon cannot break it.
+          ...login.secretVars,
           ssh_public_keys: ansibleKeyList(sshPublicKeys),
-          ansible_password: rootPassword,
           nas_iso_password: isoPassword,
           pbs_password: pbsPassword,
           nut_monitor_password: nutMonitorPassword,

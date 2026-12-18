@@ -18,13 +18,21 @@
 # name, NAS address and monitor credentials must be verified against the real
 # TrueNAS NUT server (out of scope for this repo) before merge or re-run
 # against the real host. See README.md#nut-ups-monitoring.
+#
+# The file holds the monitor password, so it is rendered here and written by
+# secret_file, pipelined: the password travels to the host inside the module, through
+# ssh, where the template module would leave it in a temporary file on each computer
+# while the task runs.
 - name: Configure upsmon to monitor the TrueNAS NUT server and shut down on FSD/low battery
-  ansible.builtin.template:
-    src: upsmon.conf.j2
-    dest: /etc/nut/upsmon.conf
-    owner: root
-    group: nut
+  secret_file:
+    content: "{{ lookup('ansible.builtin.template', 'upsmon.conf.j2') }}"
+    # Overridable so the tests can write it as an unprivileged user.
+    dest: "{{ nut_config_dir | default('/etc/nut') }}/upsmon.conf"
+    owner: "{{ nut_config_owner | default('root') }}"
+    group: "{{ nut_config_group | default('nut') }}"
     mode: "0640"
+  vars:
+    ansible_pipelining: true
   no_log: true
   register: nut_upsmon_config
 

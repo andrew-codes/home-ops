@@ -11,8 +11,7 @@ import { storageVars } from "./storage-vars"
  * Adds the storage bridge (vmbr1) over the spare port of pve-next and nothing else: the
  * network, storage and backup steps of `deploy` are not run, and vmbr0 is not reloaded.
  * The port is PVE_STORAGE_NIC and has no default. The play reports first and writes only
- * with PVE_STORAGE_BRIDGE=apply; it needs no cable. Logs in as root with the password from
- * 1Password, handed to ansible-playbook in its environment, like `deploy-gpu`. Run
+ * with PVE_STORAGE_BRIDGE=apply; it needs no cable. Logs in as root like `deploy-gpu`. Run
  * `verify-storage` after it.
  */
 const run = async (
@@ -31,17 +30,17 @@ const run = async (
     "deploy",
     "storage-bridge.yml",
   )
-  await withOperatorIdentity(operatorKeys, pveNextHost, (sshVars) =>
+  await withOperatorIdentity(operatorKeys, pveNextHost, rootPassword, (login) =>
     runPlaybook(
       playbook,
       [pveNextHost],
       {
-        // Key first, password as the fallback, like `deploy`.
-        ...sshVars,
+        // The operator key, or the password before one logs in, like `deploy`.
+        ...login.vars,
         ...storageVars(process.env, { needNic: true }),
       },
       undefined,
-      { ansible_password: rootPassword },
+      login.secretVars,
     ),
   )
 }
