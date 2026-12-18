@@ -425,8 +425,10 @@ The backup when the keyring is locked anyway. `deploy` authorizes the key in `fi
 for the admin user as `restrict,command="/usr/local/bin/unlock-keyring"`: whatever a client with that key asks
 for, the server runs `unlock-keyring` and nothing else, with no terminal or forwarding. It still needs the
 keyring's password, sent on standard input. A wrong one costs 3 seconds; attempts on parallel connections are
-not serialized. An empty or absent field removes the key at the next `deploy` (a failed 1Password read stops it instead), and `deploy` refuses a key that another
-line of `authorized_keys` already allows to do more.
+not serialized. If the field is empty or missing, `deploy` removes any previously deployed phone key and ends
+with a warning. `verify` reports on its own line that no phone key is set. It fails that check if a previously
+deployed phone key remains or it cannot read `authorized_keys`. A failed 1Password read still stops both
+commands. `deploy` also refuses a key that another line of `authorized_keys` already allows to do more.
 
 On the iPhone (on the tailnet), in **Shortcuts**:
 

@@ -73,6 +73,6 @@
     - name: Remove the phone's key
       ansible.builtin.lineinfile:
         path: "{{ authorized_keys_file }}"
-        regexp: "^{{ keyring_phone_key_options | regex_escape }} "
+        regexp: '^\s*{{ keyring_phone_key_options | regex_escape }} '
         state: absent
       when: phone_unlock_key is not defined

@@ -8,6 +8,7 @@ removes it. Needs `ansible-playbook` (skipped without it). Run with
 
 import getpass
 import grp
+import itertools
 import json
 import os
 import pathlib
@@ -94,8 +95,15 @@ class KeyringUnlockTaskTests(unittest.TestCase):
         self.deploy(NEW_PHONE)
         self.assertEqual(self.keys.read_text(), f"{OPERATOR}\n{self.restricted(NEW_PHONE)}\n")
 
+    # Intent: an unset field removes every managed phone entry without touching operator keys.
     def test_an_empty_field_removes_the_phone_key_and_leaves_the_others(self):
         self.deploy(PHONE)
+        installed = self.keys.read_text().splitlines()[1]
+        indents = (indent for size in range(3) for indent in itertools.product(" \t", repeat=size))
+        with self.keys.open("a") as keys:
+            for indent in indents:
+                if indent:
+                    keys.write(f"{''.join(indent)}{installed}\n")
         self.deploy()
         self.assertEqual(self.keys.read_text(), f"{OPERATOR}\n")
 

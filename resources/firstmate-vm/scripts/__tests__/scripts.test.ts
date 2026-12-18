@@ -798,16 +798,56 @@ describe("deploy", () => {
     },
   )
 
-  it("deploys without a phone key, and says the guest loses one it had", async () => {
-    await deploy(configurationApi().api)
+  // Intent: only a successful deploy ends with a warning when no phone key is set.
+  it.each([
+    { field: "missing", value: null, play: "succeeds" },
+    { field: "blank", value: "  \n", play: "succeeds" },
+    { field: "missing", value: null, play: "fails" },
+    { field: "blank", value: "  \n", play: "fails" },
+  ])(
+    "waits to report a $field phone key while the play is pending and then $play",
+    async ({ value, play }) => {
+      const started = Promise.withResolvers<void>()
+      const finished = Promise.withResolvers<void>()
+      jest.mocked(runPlaybook).mockImplementationOnce(() => {
+        started.resolve()
+        return finished.promise
+      })
+      const warning = jest.mocked(logger.warn)
+      const deployed = deploy(
+        configurationApi({ "firstmate-vm/phone-unlock-key": value }).api,
+      )
+      try {
+        await Promise.race([started.promise, deployed])
+        expect(warning).not.toHaveBeenCalled()
+      } finally {
+        if (play === "fails") {
+          const error = new Error("the play failed")
+          finished.reject(error)
+          await expect(deployed).rejects.toBe(error)
+        } else {
+          finished.resolve()
+          await deployed
+        }
+      }
+      if (play === "fails") {
+        expect(warning).not.toHaveBeenCalled()
+        return
+      }
 
-    expect((runPlaybook as jest.Mock).mock.calls[0][4]).not.toHaveProperty(
-      "phone_unlock_key",
-    )
-    expect(logger.info).toHaveBeenCalledWith(
-      expect.stringContaining("firstmate-vm/phone-unlock-key is empty"),
-    )
-  })
+      expect(jest.mocked(runPlaybook).mock.calls[0][4]).not.toHaveProperty(
+        "phone_unlock_key",
+      )
+      expect(warning.mock.calls).toEqual([
+        [
+          "No phone key is set in 1Password (firstmate-vm/phone-unlock-key is empty or missing). Deploy removed any previously deployed phone key from the guest.",
+        ],
+      ])
+      expect(warning.mock.invocationCallOrder[0]).toBeGreaterThan(
+        jest.mocked(logger.info).mock.invocationCallOrder.at(-1)!,
+      )
+    },
+  )
 
   // Intent: the plan, "An empty field removes it": an unreadable one is not known to be empty.
   it.each([
@@ -992,12 +1032,16 @@ describe("deploy", () => {
     )
   })
 
+  // Keep the phone key set here so only the share login can warn.
   it("deploys without a TrueNAS login, for a guest that already holds its credentials file", async () => {
-    await deploy(configurationApi().api)
+    await deploy(
+      configurationApi({ "firstmate-vm/phone-unlock-key": PHONE_KEY }).api,
+    )
 
     expect((runPlaybook as jest.Mock).mock.calls[0][4]).toEqual({
       ...keysVars,
       admin_password: PASSWORD,
+      phone_unlock_key: PHONE_KEY,
     })
     expect(logger.warn).not.toHaveBeenCalled()
   })
@@ -1008,11 +1052,15 @@ describe("deploy", () => {
   ])(
     "sends neither half of a login that is only half there, and names %s, without a value",
     async (missing, half) => {
-      await deploy(configurationApi(half).api)
+      await deploy(
+        configurationApi({ "firstmate-vm/phone-unlock-key": PHONE_KEY, ...half })
+          .api,
+      )
 
       expect((runPlaybook as jest.Mock).mock.calls[0][4]).toEqual({
         ...keysVars,
         admin_password: PASSWORD,
+        phone_unlock_key: PHONE_KEY,
       })
       expect(logger.warn).toHaveBeenCalledTimes(1)
       const [message] = (logger.warn as jest.Mock).mock.calls[0]

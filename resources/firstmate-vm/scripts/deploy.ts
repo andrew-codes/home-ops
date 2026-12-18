@@ -73,11 +73,6 @@ const run = async (
     configurationApi,
     "firstmate-vm/phone-unlock-key",
   )
-  if (!phoneKeyField) {
-    logger.info(
-      "firstmate-vm/phone-unlock-key is empty or not set, so the guest gets no phone key and loses one it had.",
-    )
-  }
 
   // Optional: without it the guest's keyring keeps the token it has, if any.
   const grafanaToken = await optionalConfig(
@@ -130,6 +125,11 @@ const run = async (
   logger.info(
     "Deploy finished. Run `nx run firstmate-vm:verify` for PASS/FAIL, then see the README for what is left to do by hand (secrets in ~/.env, twg login, Infinitary sign-in).",
   )
+  if (!phoneKeyField) {
+    logger.warn(
+      "No phone key is set in 1Password (firstmate-vm/phone-unlock-key is empty or missing). Deploy removed any previously deployed phone key from the guest.",
+    )
+  }
 }
 
 export default run

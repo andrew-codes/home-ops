@@ -741,9 +741,14 @@
                  (lookup('ansible.builtin.file', keyring_unlock_service) | trim) and
                  keyring_unit_link_stat.stat.islnk | default(false) and
                  keyring_unit_link_stat.stat.lnk_source == keyring_unlock_user_unit }}
-          - name: "the phone's key may only run {{ keyring_unlock_program }} (firstmate-vm/phone-unlock-key; no line when it is empty)"
+          - name: >-
+              {{ "could not read authorized_keys to check the phone key (firstmate-vm/phone-unlock-key)"
+                 if authorized_keys.content is not defined else
+                 "the phone's key may only run " ~ keyring_unlock_program ~ " (firstmate-vm/phone-unlock-key)"
+                 if phone_unlock_key is defined else
+                 "no phone key is set in 1Password (firstmate-vm/phone-unlock-key), and no previously deployed phone key remains on the guest" }}
             ok: >-
-              {{ phone_key_open_lines | length == 0 and
+              {{ authorized_keys.content is defined and phone_key_open_lines | length == 0 and
                  phone_key_lines ==
                  ([keyring_phone_key_options ~ ' ' ~ phone_unlock_key ~ ' phone-unlock'] if phone_unlock_key is defined else []) }}
           - name: "{{ keyring_unlock_service }} opened the keyring at this start (else reboot the VM in Proxmox; journalctl --user -u {{ keyring_unlock_service }} says why)"
