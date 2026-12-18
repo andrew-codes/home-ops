@@ -34,7 +34,7 @@ Both providers are off. `CALENDAR_PROVIDERS` is not set in `deployment.yaml`, so
 
 Both providers return to `https://drivers.andrew.codes/calendar/return`.
 
-The Microsoft app's delegated permissions are set on its registration in Microsoft Entra (API permissions), not in this repository: `Calendars.ReadWrite`, `Calendars.Read.Shared`, `User.Read` and `offline_access`. Add or remove one there by hand, then check the list again, since the sign-in asks Microsoft for the scopes its registration grants.
+The Microsoft app's delegated permissions are set on its registration in Microsoft Entra (API permissions), not in this repository: `Calendars.ReadWrite`, `Calendars.Read.Shared`, `User.Read` and `offline_access`. Add or remove one there by hand, then check the list again. The service sets the scopes it asks for itself (`MICROSOFT_SCOPES` in [control4-drivers](https://github.com/andrew-codes/control4-drivers) `packages/license-service/src/calendar.ts`); the list should hold every one of them, because an administrator's organization-wide consent covers only listed permissions.
 
 To change the Google secret:
 
