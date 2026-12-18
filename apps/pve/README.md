@@ -6,10 +6,13 @@ This app configures `pve-next` only. The old host's 1Password entries (`proxmox/
 `proxmox2/ip`, `pve-nas-iso/*`) are still read by other apps, and are not changed here -
 see [Secrets](#secrets).
 
-**This automation has never been run against the real host.** The decisions are unit
-tested, the tasks are run against stand-in commands and in a Debian trixie container,
-and the playbooks are syntax-checked, but no task has run on a Proxmox VE host - see
-[Status: not yet applied](#status-not-yet-applied) below.
+**Most of this automation has run on the real host, but not all of it, and no run since
+Dec 11 is recorded.** The first `deploy` sequence ran on `pve-next` on Dec 7, and the
+standalone playbooks ran on later days. The host journal records invocations, not an
+Ansible recap, so a run record is not proof of every result. The decisions are also unit
+tested, the tasks are run against stand-in commands and in a Debian trixie container, and
+the playbooks are syntax-checked. [Status: what has run](#status-what-has-run) below
+separates recorded runs, observed results and missing records.
 
 ## Start-to-finish guide
 
@@ -356,8 +359,9 @@ The play works in three phases:
    time and do it from the console.
 
 The `softdep` lines and the exact blacklist set are common practice, not something
-Proxmox documents, and the whole task is **not run on a host with the card** - see
-[Status](#status-not-yet-applied).
+Proxmox documents, and the whole task
+has a recorded real-host run on Dec 11 that failed GRUB validation, and no recorded all-pass
+run - see [Status](#status-what-has-run).
 
 #### Verify after the reboot
 
@@ -439,8 +443,8 @@ on its own low-battery detection.
   the rendered config actually changed.
 - **The UPS name (`ups`) is an assumption, not a confirmed value** - it is the
   TrueNAS default, but has not been verified against the TrueNAS NUT server's real
-  UPS service configuration. Confirm it (and the monitor account) before the first real
-  run - see [NUT monitor account](#nut-monitor-account-and-ups-name).
+  UPS service configuration. The recorded Dec 7 NUT run predates the switch to TrueNAS, so
+  confirm it (and the monitor account) before the next `deploy` - see [NUT monitor account](#nut-monitor-account-and-ups-name).
 
 #### NUT monitor account and UPS name
 
@@ -511,8 +515,10 @@ DHCP. The task sets the DNS servers to `1.1.1.1` and `8.8.8.8` (search domain
 - When `/etc/dhcp/dhclient.conf` exists, the task adds `supersede domain-name-servers
 1.1.1.1, 8.8.8.8;`, so a lease renewal does not put the DHCP server's DNS back.
 
-Not run on a Proxmox VE host: whether PVE 9 uses `dhclient` for `inet dhcp`, how
-`ifupdown2` orders `post-up` against the lease, and the certificate refresh. A lease that
+The Dec 7 run reached `ifreload` and the DHCP and DNS refresh helper on the real host. No
+record shows the result after a changed DHCP lease or on a rerun of the network task, so
+whether PVE 9 uses `dhclient` for `inet dhcp`, how `ifupdown2` orders `post-up` against the
+lease, and the certificate refresh are unconfirmed. A lease that
 changes the address while the host is up is not noticed until the next `ifreload` or
 boot, so give the host a DHCP reservation.
 
@@ -883,28 +889,51 @@ with the operator key, without handing the root password to Ansible at all. `dep
 and `deploy-observability` connect as `andrew` with your SSH key
 (`ssh andrew@<pve-next/host>`). `deploy` is the name of the nx target, not a login.
 
-### Status: not yet applied
+### Status: what has run
 
-Nothing here has run on a Proxmox VE host, and the host itself was not reachable while this
-was written. What was run:
+Sources are the `pve-next` host journal in VictoriaLogs, Grafana, and the pull requests and
+tickets named below. The journal records invocations, not a final Ansible recap, so
+"recorded" means the commands ran, not that the play finished clean.
 
-| What                                                                                                                                                               | How                                                                                                                                                                                                                                                                                                                                                                |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| The version, storage, backup job and metric server tasks, and the no-secret-in-output check                                                                        | `nx run pve:test`, with stand-in `pveversion`, `pvesh` and `pvesm` commands, on localhost                                                                                                                                                                                                                                                                          |
-| Version, kernel command line, boot loader, PCI id and `/etc/hosts` and DNS decisions                                                                               | `nx run pve:test`, unit tests of the filters and of `pve-host-network.py`                                                                                                                                                                                                                                                                                          |
-| The GPU pre-check and `verify-gpu` checks: the inspect script on a fake sysfs, the group, binding, parameter and reset checks, and the two task files on localhost | `nx run pve:test`, with stand-in `lspci` and `proxmox-boot-tool` commands and a fake sysfs                                                                                                                                                                                                                                                                         |
-| The repositories, ssh, gpu-passthrough and network tasks, twice each (the second run changes nothing)                                                              | By hand, in a Debian 13 container with stand-in `lspci`, `proxmox-boot-tool`, `update-grub` and `ifreload`, a dummy `vmbr0`, and the real Proxmox no-subscription repository. The GPU task ran for GRUB (with and without an IOMMU flag) and for systemd-boot, including a card that shares an IOMMU group (it stops before any change) and the post-reboot no-op. |
-| Syntax of all six playbooks                                                                                                                                        | `nx run pve:lint`                                                                                                                                                                                                                                                                                                                                                  |
+**Recorded runs on the real host**
 
-**Not run, and still to check on the host:** a login with the root password through
-`sshpass`; the key login as the admin user `andrew` with sudo that `deploy-observability` and
-`deploy-metrics` use; `apt update` against the real `pve-no-subscription` repository on PVE's own
-sources; `pveum`/`pvesh` calls for notifications and the backup job on PVE 9.3 (the
-argument names follow the 9.3 documentation); the network task's `ifreload` and `post-up`
-behaviour with DHCP; the GPU binding and the VM start with the real RTX 5080; mail leaving
-the host. Applying it for the first time, and the reboot that follows, are manually
-supervised actions with console access available as a fallback per
-[Network rollback](#network-rollback-if-this-goes-wrong).
+| What                                                                                                                                                                       | Record                                                                                                                                                                                                                                                                                                                    |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `deploy`, original 10 stages: version, repositories, time zone, admin SSH and sudo, ISO storage, PBS storage, backup and notification config, GPU prep, NUT and networking | Dec 7, one sequence, in the original play's order, from `pveversion` to the management-network refresh. Root password login, admin key and sudo setup, `nas-iso` and `pbs-nas` storage calls, backup and notification reads, VFIO configuration, `nut-monitor`, `ifreload` and the DHCP and DNS refresh helper all appear |
+| `deploy-observability`, `deploy-metrics`                                                                                                                                   | Dec 7 and Dec 10: forwarding markers, then the metrics-only `/health` and metric-server calls                                                                                                                                                                                                                             |
+| `deploy-gpu`                                                                                                                                                               | A real Dec 11 run that failed GRUB validation (PR #1231), and a later Ansible `update-grub` invocation in the journal                                                                                                                                                                                                     |
+| `verify-gpu`                                                                                                                                                               | An earlier run with 9 of 10 checks passing, idle-D3 missing (PR #1230). The Dec 11 windows-dev VM build and its original guard confirmed real `vfio-pci` binding and IOMMU isolation, not a later all-pass recap                                                                                                          |
+| Network task for `vmbr1`                                                                                                                                                   | `ifup vmbr1` on Dec 15, then a no-op rerun and a 1 Gbit/s link reading for `nic1` (HOO-90)                                                                                                                                                                                                                                |
+| Guest log deploy                                                                                                                                                           | Dec 17: the guest log deploy and an hour of restored journals (HOO-300, HOO-301). No production guest restart is proven                                                                                                                                                                                                   |
+
+**Observed results** (what the host showed afterwards, not proof that a deploy step passed)
+
+- Scheduled all-guest snapshot backups to `pbs-nas` started at 9 PM on all 11 retained
+  nights, Dec 7 through 17. These logs do not prove that failure mail is delivered.
+- Grafana holds host and NVMe values from Dec 7 and a clean trim on Dec 13.
+
+**No record found**
+
+- The cgroup cleanup for LXC configs and the SSH password hardening, both added on Dec 11.
+  The Dec 7 play predates them, so no run of the full current `deploy` is recorded.
+- The NUT run after the switch to TrueNAS: the new configuration and shutdown behavior.
+- Safety after a changed DHCP lease, or on a future network rerun.
+- A separate probe-storage transcript, or an all-pass `verify-storage` recap.
+- Delivery of failure mail from the host.
+
+**Checked without the host:** the decisions, tasks and syntax.
+
+| What                                                                                              | How                                                                                                                                                                          |
+| ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Version, storage, backup job and metric server tasks, and the no-secret-in-output check           | `nx run pve:test`, with stand-in `pveversion`, `pvesh` and `pvesm` commands, on localhost                                                                                    |
+| Version, kernel command line, boot loader, PCI id and `/etc/hosts` and DNS decisions              | `nx run pve:test`, unit tests of the filters and of `pve-host-network.py`                                                                                                    |
+| GPU pre-check and `verify-gpu` checks                                                             | `nx run pve:test`, with stand-in `lspci` and `proxmox-boot-tool` commands and a fake sysfs                                                                                   |
+| Repositories, ssh, gpu-passthrough and network tasks, twice each (the second run changes nothing) | By hand, in a Debian 13 container with stand-in `lspci`, `proxmox-boot-tool`, `update-grub` and `ifreload`, a dummy `vmbr0`, and the real Proxmox no-subscription repository |
+| Syntax of all six playbooks                                                                       | `nx run pve:lint`                                                                                                                                                            |
+
+The next full `deploy` is still a manually supervised action, with console access available
+as a fallback per [Network rollback](#network-rollback-if-this-goes-wrong). Any reboot it
+requires takes down every guest on `pve-next` and is done from the console.
 
 ## Nx targets
 
