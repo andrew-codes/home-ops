@@ -647,7 +647,7 @@ describe("deploy", () => {
 
   // Intent, the task's words: "the scripted deployment puts its read-only Grafana token in the
   // Default keyring", and "never see, print or log the token".
-  it("hands the Grafana token to the playbook only through the secret file", async () => {
+  it("hands the Grafana token to the playbook only as a secret variable", async () => {
     await deploy(
       configurationApi({ "firstmate-vm/grafana-token": `${GRAFANA_TOKEN}\n` })
         .api,
