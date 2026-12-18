@@ -53,13 +53,13 @@ Rollback: set `sourceRef` back to `kind: GitRepository`, `name: default` on the 
 
 `yarn deploy/all` fans a `deploy` out across every project except the ones named in the `--exclude` flag of the `deploy/all` script in [`package.json`](package.json). That flag is the authoritative list; nothing else in the repo repeats it.
 
-Everything on it is a per-machine setup project - a laptop or desktop whose `deploy` configures one physical machine rather than a service. They are excluded as a class because:
+Everything on it configures physical machines rather than a service. Most are per-machine setup projects, each for one laptop or desktop, and `backups` installs the backup client on every personal computer it lists. They are excluded as a class because:
 
 - Setting a machine up is a deliberate, one-at-a-time action rather than a fleet deploy. These runs prompt: `darwin-rebuild switch`, `sudo`, `mas` and account creation all want an answer at the terminal.
 - They only succeed on their own hardware with their own environment variables set, and exit non-zero anywhere else - which fails the whole fan-out.
 - A machine that is off, asleep, or off the network fails the fan-out too, and personal machines are off far more often than servers are.
 
-Keep the exclusion. JSON cannot carry a comment, which is why the reasoning is recorded here instead of beside the script. Each excluded project's own `README.md` says, under **Nx targets**, why that particular machine is on the list. Adding a fourth machine means extending the `--exclude` flag and writing that note in the new project's README - not editing this section.
+Keep the exclusion. JSON cannot carry a comment, which is why the reasoning is recorded here instead of beside the script. Each excluded project's own `README.md` says, under **Nx targets**, why that particular machine is on the list. Adding another machine means extending the `--exclude` flag and writing that note in the new project's README - not editing this section.
 
 ## Documentation
 
