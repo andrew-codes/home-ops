@@ -17,9 +17,10 @@ import { assertIpv4 } from "./vm"
  * ansible-playbook's environment rather than a file, never on a command line. The
  * play hashes it on the guest from stdin, in pipelined tasks, so Ansible does not
  * write it to its temporary files either. The TrueNAS login for the Home Assistant config
- * share (`firstmate-vm/truenas-username` and `firstmate-vm/truenas`) takes the same
- * path and the play keeps it in a root-only file on the guest, so it is only needed
- * the first time. The Tailscale auth key goes in an environment variable of its own;
+ * share (`firstmate-vm/truenas-username` and `firstmate-vm/truenas`) also goes through
+ * `secretVars`, and a pipelined `secret_file` task writes it to a root-only file on the
+ * guest, so it reaches no temporary file of Ansible's either and is only needed the
+ * first time. The Tailscale auth key goes in an environment variable of its own;
  * src/deployment/tasks/tailscale.yml says how it reaches Tailscale from there. The
  * other values are not secrets. The public key in `firstmate-vm/phone-unlock-key` may only run
  * unlock-keyring; the keyring password is never read here. gcx's read-only Grafana token

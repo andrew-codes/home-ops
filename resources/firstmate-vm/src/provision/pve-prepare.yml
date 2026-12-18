@@ -204,11 +204,15 @@
     # One SMBIOS type 11 string, which systemd in the guest reads as the system credential
     # firstmate.keyring. The VM's args name this file, so the password is in neither the VM's
     # settings, its disk, its backups nor a process list. No newline after the value.
+    # secret_file, pipelined, takes the value to the host inside the module, through ssh;
+    # copy would leave it in a temporary file on each computer while the task runs.
     - name: Write the keyring password for the VM to read at its next start
-      ansible.builtin.copy:
+      secret_file:
         content: "io.systemd.credential.binary:firstmate.keyring={{ keyring_password_base64 }}"
         dest: "{{ keyring_credential_file }}"
         owner: "{{ keyring_credential_owner }}"
         group: "{{ keyring_credential_group }}"
         mode: "0600"
+      vars:
+        ansible_pipelining: true
       no_log: true

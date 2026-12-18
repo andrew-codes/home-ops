@@ -10,11 +10,11 @@ Only `scripts/deploy.ts` reads `firstmate-vm/password`. It reaches the guest thr
 
 # The Keyring Password Is Not The Admin Password
 
-`firstmate-vm/keyring-password` is the Default keyring's own password. Unlike `firstmate-vm/password`, it does reach the Proxmox host: only `scripts/provision.ts` reads it, hands it to `pve-prepare.yml` in `secretVars`, and that writes a root-only file the VM's `args` names. Keep it out of `scripts/settings.ts`, Terraform variables, the snippet and command lines, and keep `no_log: true`. Never run `unlock-keyring` against the real keyring ([README](README.md#the-keyring-opens-by-itself)).
+`firstmate-vm/keyring-password` is the Default keyring's own password. Unlike `firstmate-vm/password`, it does reach the Proxmox host: only `scripts/provision.ts` reads it, hands it to `pve-prepare.yml` in `secretVars`, and that writes a root-only file the VM's `args` names with the pipelined `secret_file` module (`copy` and `template` leave a copy in Ansible's temporary files, which a killed run keeps). Keep it out of `scripts/settings.ts`, Terraform variables, the snippet and command lines, and keep `no_log: true`. Never run `unlock-keyring` against the real keyring ([README](README.md#the-keyring-opens-by-itself)).
 
 # The TrueNAS Login For The Home Assistant Share Stays Out Of Terraform, The Snippet And Command Lines
 
-`scripts/deploy.ts` reads `firstmate-vm/truenas-username` and `firstmate-vm/truenas` (both optional) and hands them over only in `runPlaybook`'s `secretVars`. `tasks/home-assistant-config.yml` writes them to a root-only credentials file with `no_log: true`; never put them in `/etc/fstab`, a command line, Terraform or the snippet, and never unmount or remount a mounted share from deploy. `tests/test_home_assistant_mount.py` and `tests/test_deploy.py` fail if any of that changes.
+`scripts/deploy.ts` reads `firstmate-vm/truenas-username` and `firstmate-vm/truenas` (both optional) and hands them over only in `runPlaybook`'s `secretVars`. `tasks/home-assistant-config.yml` writes them to a root-only credentials file with `no_log: true` through the pipelined `secret_file` module, never `copy` or `template`; never put them in `/etc/fstab`, a command line, Terraform or the snippet, and never unmount or remount a mounted share from deploy. `tests/test_home_assistant_mount.py` and `tests/test_deploy.py` fail if any of that changes.
 
 # The Grafana Token Goes Only To The Keyring And Its Own Grafana
 

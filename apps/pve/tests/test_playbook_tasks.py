@@ -10,7 +10,8 @@ discover -s tests` from apps/pve.
 The GPU passthrough pre-check and verification run on a fake sysfs tree and stand-in
 `lspci` and `proxmox-boot-tool` (they only read). Not covered, because they write to
 /etc or need systemd and need a real host: the repositories, ssh, network, the changing
-half of gpu-passthrough and nut tasks. Their decisions are
+half of gpu-passthrough and the NUT client's package and nut.conf (its upsmon.conf task
+runs, from --start-at-task). Their decisions are
 tested in test_pve_host.py and test_pve_host_network.py; the tasks themselves are
 syntax-checked by `nx run pve:lint`.
 """
@@ -18,6 +19,7 @@ syntax-checked by `nx run pve:lint`.
 import json
 import os
 import pathlib
+import pwd
 import re
 import shutil
 import socket
@@ -90,6 +92,8 @@ class PlaybookTaskTests(unittest.TestCase):
             STUB_CALLS=str(self.calls_file),
             STUB_ANSWERS=str(self.answers_file),
             ANSIBLE_FILTER_PLUGINS=str(DEPLOY / "filter_plugins"),
+            # The wrapper play is not beside the deploy play and its library link.
+            ANSIBLE_LIBRARY=str(DEPLOY / "library"),
             ANSIBLE_LOCAL_TEMP=str(self.root / "tmp"),
             ANSIBLE_HOME=str(self.root / "home"),
             ANSIBLE_NOCOLOR="1",
@@ -109,16 +113,19 @@ class PlaybookTaskTests(unittest.TestCase):
         """Calls that change something (create, set, add), not reads."""
         return [c for c in self.calls() if c[1] in ("create", "set", "add")]
 
-    def run_tasks(self, task_file, variables=None, inventory=None):
-        """Run a task file on localhost, or on the hosts of `inventory` (INI lines).
+    def run_tasks(self, task_file, variables=None, inventory=None, start_at=None):
+        """Run a task file on localhost, or on the hosts of `inventory` (INI lines), from
+        the task named `start_at` when given.
 
         A host from `inventory` runs its tasks locally (ansible_connection=local) but
         keeps its own name and variables, like pve-next does in the real play.
         """
         playbook = self.root / "play.yml"
-        # As in src/deploy, the files the tasks ship sit in a `files` directory next to the playbook.
-        if not (self.root / "files").exists():
-            (self.root / "files").symlink_to(DEPLOY / "files")
+        # As in src/deploy, the files and templates the tasks ship sit in `files` and
+        # `templates` directories next to the playbook.
+        for shipped in ("files", "templates"):
+            if not (self.root / shipped).exists():
+                (self.root / shipped).symlink_to(DEPLOY / shipped)
         inventory_args = ["-i", "localhost,"]
         if inventory:
             inventory_file = self.root / "inventory.ini"
@@ -140,7 +147,8 @@ class PlaybookTaskTests(unittest.TestCase):
         if self.calls_file.exists():
             self.calls_file.unlink()
         return subprocess.run(
-            [ANSIBLE, *inventory_args, "-e", f"@{extra}", str(playbook)],
+            [ANSIBLE, *inventory_args, "-e", f"@{extra}",
+             *(["--start-at-task", start_at] if start_at else []), str(playbook)],
             env=self.env,
             capture_output=True,
             text=True,
@@ -451,6 +459,75 @@ class PlaybookTaskTests(unittest.TestCase):
         )
         self.assertNotEqual(wrong.returncode, 0)
         self.assertIn(f"192.0.2.1:{port}", wrong.stdout + wrong.stderr)
+
+    # nut-client.yml
+
+    UPSMON = "Configure upsmon to monitor the TrueNAS NUT server and shut down on FSD/low battery"
+
+    def nut_vars(self, password=SECRET):
+        (self.root / "nut").mkdir(exist_ok=True)
+        self.answer("systemctl show", "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n")
+        return {
+            "nut_config_dir": str(self.root / "nut"),
+            "nut_config_owner": pwd.getpwuid(os.getuid()).pw_name,
+            "nut_config_group": str(os.getgid()),
+            "nut_ups_name": "ups",
+            "nut_server_host": "192.0.2.30",
+            "nut_server_port": 3493,
+            "nut_monitor_username": "monuser",
+            "nut_monitor_password": password,
+        }
+
+    def restarts(self):
+        return [c for c in self.calls() if c[:2] == ["systemctl", "restart"]]
+
+    def test_upsmon_gets_the_monitor_line_only_its_group_can_read_and_restarts_only_on_a_change(self):
+        variables = self.nut_vars()
+        upsmon = self.root / "nut" / "upsmon.conf"
+        result = self.run_tasks("nut-client.yml", variables, start_at=self.UPSMON)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            upsmon.read_text(),
+            f"MONITOR ups@192.0.2.30:3493 1 monuser {SECRET} secondary\n"
+            "MINSUPPLIES 1\n"
+            'SHUTDOWNCMD "/sbin/shutdown -h +0"\n'
+            "POLLFREQ 5\n"
+            "POLLFREQALERT 5\n"
+            "HOSTSYNC 15\n"
+            "DEADTIME 15\n"
+            "RBWARNTIME 43200\n"
+            "NOCOMMWARNTIME 300\n"
+            "FINALDELAY 5\n")
+        self.assertEqual(upsmon.stat().st_mode & 0o7777, 0o640)
+        self.assertEqual(upsmon.stat().st_gid, os.getgid())
+        self.assertEqual(self.restarts(), [["systemctl", "restart", "nut-monitor"]])
+        self.assertNotIn(SECRET, result.stdout + result.stderr)
+
+        again = self.run_tasks("nut-client.yml", variables, start_at=self.UPSMON)
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertEqual(self.restarts(), [])
+        self.assertIn("changed=0", again.stdout)
+
+        changed = self.run_tasks("nut-client.yml", self.nut_vars("an0ther-pass"), start_at=self.UPSMON)
+        self.assertEqual(changed.returncode, 0, changed.stdout + changed.stderr)
+        self.assertIn(" monuser an0ther-pass secondary", upsmon.read_text())
+        self.assertEqual(self.restarts(), [["systemctl", "restart", "nut-monitor"]])
+
+    # A deploy killed while Ansible stages a file leaves it on the computer that ran it.
+    def test_no_file_ansible_stages_holds_the_nut_monitor_password(self):
+        staged = self.root / "staged"
+        staged.mkdir()
+        self.env["STAGED_FILES"] = str(staged)
+        self.env["ANSIBLE_CONNECTION_PLUGINS"] = str(APP.parent.parent / "packages" / "ansible" / "testing" / "connection_plugins")
+        result = self.run_tasks("nut-client.yml", {**self.nut_vars(), "ansible_connection": "staging"}, start_at=self.UPSMON)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f" monuser {SECRET} secondary", (self.root / "nut" / "upsmon.conf").read_text())
+        # The service task is not pipelined, so an empty folder would mean the staging
+        # connection never ran.
+        self.assertNotEqual(list(staged.iterdir()), [])
+        # A staged module escapes the quote in the password, so search for the part before it.
+        before_quote = SECRET.split("'")[0]
+        self.assertEqual([path.name for path in staged.iterdir() if before_quote in path.read_text(errors="replace")], [])
 
     # rsyslog-apparmor.yml
 

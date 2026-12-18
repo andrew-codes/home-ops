@@ -12,8 +12,8 @@ import { withOperatorIdentity } from "./operator-identity"
  * configuration. It reports the host first (read-only), stops if the card shares an
  * IOMMU group with other devices, changes only what differs, and never reboots: when a
  * reboot is needed it says so, and it takes down every guest on pve-next. Logs in as
- * root with the password from 1Password, handed to ansible-playbook in its environment
- * (see runPlaybook's secretVars), like `deploy`. Run `verify-gpu` after the reboot.
+ * root like `deploy`: with the operator key, or with the password from 1Password when no
+ * key logs in yet (see operator-identity.ts). Run `verify-gpu` after the reboot.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -31,17 +31,15 @@ const run = async (
     "deploy",
     "gpu-passthrough.yml",
   )
-  await withOperatorIdentity(operatorKeys, pveNextHost, (sshVars) =>
+  await withOperatorIdentity(operatorKeys, pveNextHost, rootPassword, (login) =>
     runPlaybook(
       playbook,
       [pveNextHost],
-      {
-        // Key first, password as the fallback: the first run has only the password,
-        // and once the playbook has run, root accepts keys only.
-        ...sshVars,
-      },
+      // The operator key once one logs in, the password only before: the first run has
+      // only the password, and once the playbook has run, root accepts keys only.
+      login.vars,
       undefined,
-      { ansible_password: rootPassword },
+      login.secretVars,
     ),
   )
 }

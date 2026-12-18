@@ -15,7 +15,9 @@ const defaultVars: Record<string, any> = {
  * only while they run, so runPlaybook writes no file with the values, and a run
  * ended by kill -9 or a power cut leaves none of its own. Ansible itself still
  * writes a task's values to its temporary files while the task runs, unless the
- * task is pipelined (ansible_pipelining), and copy and template tasks always do.
+ * task is pipelined (ansible_pipelining), and copy and template tasks always do:
+ * write a secret file with this package's secret_file module (library/), pipelined,
+ * which a playbook finds through a `library` link beside it.
  */
 const secretVarsVariable = "HA_ANSIBLE_SECRET_VARS"
 

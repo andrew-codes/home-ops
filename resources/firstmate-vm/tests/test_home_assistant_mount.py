@@ -5,8 +5,9 @@ what the deploy promises: the TrueNAS login arrives in play variables
 and ends up only in a root-only credentials file, never on a command line, in /etc/fstab or in the
 play output; a play with no login and no credentials file stops and names the two 1Password fields;
 a credentials file that is already there is kept; /etc/fstab gets one automount line; and a share
-that is mounted is never unmounted or remounted. The apt task needs root, so the play starts after
-it. Skipped without `ansible-playbook`. Run with `python3 -m unittest discover -s tests` from
+that is mounted is never unmounted or remounted. The staging connection (packages/ansible/testing)
+shows that no file Ansible stages on the computer that runs the deploy holds the password. The apt
+task needs root, so the play starts after it. Skipped without `ansible-playbook`. Run with `python3 -m unittest discover -s tests` from
 resources/firstmate-vm.
 """
 
@@ -23,6 +24,7 @@ import tempfile
 import unittest
 
 APP = pathlib.Path(__file__).resolve().parent.parent
+ANSIBLE_PACKAGE = APP.parent.parent / "packages" / "ansible"
 TASKS = APP / "src" / "deployment" / "tasks" / "home-assistant-config.yml"
 MAIN_VARS = APP / "src" / "deployment" / "vars" / "main.yml"
 ANSIBLE = shutil.which("ansible-playbook")
@@ -76,13 +78,17 @@ class HomeAssistantMountTests(unittest.TestCase):
             ANSIBLE_LOCAL_TEMP=str(self.root / "ansible-tmp"),
             ANSIBLE_HOME=str(self.root / "ansible-home"),
             ANSIBLE_NOCOLOR="1",
+            # The wrapper play is not beside the deploy play and its library link.
+            ANSIBLE_LIBRARY=str(ANSIBLE_PACKAGE / "library"),
+            ANSIBLE_CONNECTION_PLUGINS=str(ANSIBLE_PACKAGE / "testing" / "connection_plugins"),
             STUB_RECORD=str(self.record),
             STUB_UNIT=UNIT,
         )
         self.me = getpass.getuser()
 
-    def run_play(self, login=(USERNAME, PASSWORD), verbosity=()):
+    def run_play(self, login=(USERNAME, PASSWORD), verbosity=(), connection="local"):
         extra = {
+            "ansible_connection": connection,
             "ansible_python_interpreter": sys.executable,
             "admin_username": self.me,
             "truenas_ip": "192.0.2.10",
@@ -129,9 +135,21 @@ class HomeAssistantMountTests(unittest.TestCase):
         self.assertNotIn(PASSWORD, self.fstab.read_text())
         self.assertNotIn(USERNAME, "\n".join(self.calls()) + self.fstab.read_text())
 
+    # A deploy killed while Ansible stages a file leaves it on the computer that ran it.
+    def test_no_file_ansible_stages_holds_the_password(self):
+        staged = self.root / "staged"
+        staged.mkdir()
+        self.env["STAGED_FILES"] = str(staged)
+        result = self.run_play(connection="staging")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.creds.read_text(), f"username={USERNAME}\npassword={PASSWORD}\n")
+        # The other tasks still stage their modules, so the copies work.
+        self.assertNotEqual(list(staged.iterdir()), [])
+        self.assertEqual([path.name for path in staged.iterdir() if PASSWORD in path.read_text(errors="replace")], [])
+
     def test_the_password_stays_hidden_when_the_write_fails(self):
         self.creds.parent.mkdir(mode=0o700)
-        self.creds.mkdir()  # a folder where the file belongs, so the copy fails
+        self.creds.mkdir()  # a folder where the file belongs, so the write fails
         result = self.run_play()
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn(PASSWORD, result.stdout + result.stderr)

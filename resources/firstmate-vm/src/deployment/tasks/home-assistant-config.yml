@@ -9,8 +9,11 @@
 # scripts/deploy.ts, through ansible-playbook's environment, never on a command line.
 # A deploy that has them writes them to a root-only credentials
 # file the fstab line names, so the password is never in /etc/fstab, on a command line
-# or in a log, and a deploy without them keeps the file. A share that is already mounted
-# is never unmounted or remounted here: changed mount options apply at the next boot.
+# or in a log, and a deploy without them keeps the file. The secret_file module writes
+# it, pipelined: the login travels to the guest inside the module, through ssh, where
+# copy would leave it in a temporary file on each computer while the task runs. A share
+# that is already mounted is never unmounted or remounted here: changed mount options
+# apply at the next boot.
 - name: Install the SMB client
   ansible.builtin.apt:
     name: cifs-utils
@@ -58,7 +61,7 @@
     mode: "0700"
 
 - name: Write the credentials file where only root can read it
-  ansible.builtin.copy:
+  secret_file:
     content: |
       username={{ truenas_smb_username }}
       password={{ truenas_smb_password }}
@@ -66,6 +69,8 @@
     owner: "{{ system_file_owner }}"
     group: "{{ system_file_group }}"
     mode: "0600"
+  vars:
+    ansible_pipelining: true
   when: ha_config_login_arrived | bool
   no_log: true
 

@@ -28,17 +28,17 @@ const run = async (
     "deploy",
     "storage-probe.yml",
   )
-  await withOperatorIdentity(operatorKeys, pveNextHost, (sshVars) =>
+  await withOperatorIdentity(operatorKeys, pveNextHost, rootPassword, (login) =>
     runPlaybook(
       playbook,
       [pveNextHost],
       {
-        // Key first, password as the fallback, like `deploy`.
-        ...sshVars,
+        // The operator key, or the password before one logs in, like `deploy`.
+        ...login.vars,
         ...storageVars(process.env, { needNic: false }),
       },
       undefined,
-      { ansible_password: rootPassword },
+      login.secretVars,
     ),
   )
 }

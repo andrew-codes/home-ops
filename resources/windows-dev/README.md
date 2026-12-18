@@ -146,7 +146,10 @@ labelled `AUTOUNATTEND`; Windows setup finds the answer file on any attached dri
 
 The answer file holds the account password. It is staged in a root-only directory on
 `pve-next`, the ISO is mode `0600`, every task that handles either has `no_log`, and
-[`finish-install`](#nx-targets) deletes both once Windows is in.
+[`finish-install`](#nx-targets) deletes both once Windows is in. The `secret_file` module
+writes the answer file, pipelined: it travels to `pve-next` inside the module, through SSH,
+so Ansible keeps no copy of the password or product key in its temporary files on either
+computer, which a killed `provision` would leave behind (the `template` module would).
 
 - **The boot prompt.** The Windows ISO's UEFI boot image (`efisys.bin`) shows "Press any key to
   boot from CD or DVD..." and gives up after a few seconds. On the empty disk nothing else is

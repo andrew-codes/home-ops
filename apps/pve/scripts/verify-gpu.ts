@@ -11,8 +11,8 @@ import { withOperatorIdentity } from "./operator-identity"
  * after the reboot `deploy-gpu` asks for, as often as you like. Prints PASS or FAIL for
  * the kernel command line, the IOMMU groups, the vfio-pci binding of each NVIDIA
  * function, the IOMMU group isolation and the reset_method, and fails when any check
- * fails. It changes nothing. Logs in as root with the password from 1Password, like
- * `deploy`, so it works whether or not the admin user exists yet.
+ * fails. It changes nothing. Logs in as root like `deploy`, with the operator key or the
+ * password from 1Password, so it works whether or not the admin user exists yet.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -24,17 +24,15 @@ const run = async (
   const operatorKeys = await configurationApi.get("proxmox-ssh-key/public")
 
   const playbook = path.join(__dirname, "..", "src", "deploy", "gpu-verify.yml")
-  await withOperatorIdentity(operatorKeys, pveNextHost, (sshVars) =>
+  await withOperatorIdentity(operatorKeys, pveNextHost, rootPassword, (login) =>
     runPlaybook(
       playbook,
       [pveNextHost],
-      {
-        // Key first, password as the fallback: the first run has only the password,
-        // and once the playbook has run, root accepts keys only.
-        ...sshVars,
-      },
+      // The operator key once one logs in, the password only before: the first run has
+      // only the password, and once the playbook has run, root accepts keys only.
+      login.vars,
       undefined,
-      { ansible_password: rootPassword },
+      login.secretVars,
     ),
   )
 }

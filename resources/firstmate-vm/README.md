@@ -151,8 +151,10 @@ SMB share (the live `/config` of Home Assistant, not the stale copy on the Synol
 - **The login is in a root-only file**, `/etc/firstmate-vm/home-assistant-config.smb` (mode 0600, in a 0700
   folder), which the fstab line names, so the password is never in fstab, on a command line or in a log. `deploy`
   reads `firstmate-vm/truenas-username` and `firstmate-vm/truenas` and hands them to Ansible only through
-  `runPlaybook`'s `secretVars`, the same way as the password; a `no_log` task writes the file when both
-  arrive. With neither in 1Password and no file on the guest the play stops and names both fields; with a file
+  `runPlaybook`'s `secretVars`, the same way as the password. A `no_log` task writes the file when both
+  arrive, with the `secret_file` module and pipelining, so the login travels to the guest inside the module,
+  through SSH, and Ansible writes it to no temporary file on either computer, which a killed deploy would leave
+  behind (the `copy` module would). With neither in 1Password and no file on the guest the play stops and names both fields; with a file
   already there it keeps it.
   Change the password in 1Password and run `deploy` again to rewrite the file.
 - **A mounted share is never unmounted or remounted** by `deploy`. A changed option applies at the next boot (or
@@ -383,7 +385,9 @@ Infinitary, `gcx` and the `kubectl` helper keep their items. The keyring keeps i
 Proxmox host hands that password to the VM at every start:
 
 1. `provision` reads `firstmate-vm/keyring-password` and writes it, base64 in a systemd credential string, to
-   `/var/lib/firstmate-vm/keyring.smbios` on `pve-next` (owner root, mode 0600, in a 0700 folder).
+   `/var/lib/firstmate-vm/keyring.smbios` on `pve-next` (owner root, mode 0600, in a 0700 folder). The
+   `secret_file` module writes it, pipelined, so Ansible keeps no copy in its temporary files on either
+   computer, which a killed `provision` would leave behind.
 2. The VM's settings name that file, never the password: `args: -smbios type=11,path=...`. systemd in the
    guest reads it into the system credential `firstmate.keyring`, which only root can read.
 3. The admin's user service [`firstmate-keyring.service`](src/deployment/files/firstmate-keyring.service)

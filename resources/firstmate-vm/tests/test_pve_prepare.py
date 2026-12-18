@@ -273,6 +273,25 @@ class PvePrepareTests(unittest.TestCase):
             self.assertNotIn(secret, self.snippet().read_text())
             self.assertNotIn(secret, self.calls_file.read_text())
 
+    # A run killed while Ansible stages a file leaves it on the computer that ran it.
+    def test_no_file_ansible_stages_holds_the_keyring_password(self):
+        staged = self.root / "staged"
+        staged.mkdir()
+        self.env["STAGED_FILES"] = str(staged)
+        self.env["ANSIBLE_CONNECTION_PLUGINS"] = str(APP.parent.parent / "packages" / "ansible" / "testing" / "connection_plugins")
+        result = self.run_play({"ansible_connection": "staging"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            self.credential().read_bytes(),
+            b"io.systemd.credential.binary:firstmate.keyring=aW52ZW50ZWQge3sga2V5cmluZyB9fSBwYSQkd29yZCDDvA==",
+        )
+        # The other tasks still stage their modules, so the copies work.
+        self.assertNotEqual(list(staged.iterdir()), [])
+        self.assertEqual(
+            [path.name for path in staged.iterdir()
+             if any(secret.encode() in path.read_bytes() for secret in (KEYRING_PASSWORD, KEYRING_BASE64))],
+            [])
+
     def test_closes_a_keyring_password_file_that_others_could_read(self):
         self.credential().parent.mkdir(mode=0o755)
         self.credential().write_text("old")

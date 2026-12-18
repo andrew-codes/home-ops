@@ -48,8 +48,9 @@ cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 ## What the automation does
 
 [`src/deploy/index.yml`](src/deploy/index.yml) is one Ansible playbook, wired into
-`nx run pve:deploy`. It connects as `root` with the root password, which
-[`scripts/deploy.ts`](scripts/deploy.ts) reads from 1Password at run time. Every task
+`nx run pve:deploy`. It connects as `root`, with an operator key once root accepts one and
+with the root password before that, on the first run; [`scripts/deploy.ts`](scripts/deploy.ts)
+reads both from 1Password at run time. Every task
 checks current state before changing it and is safe to re-run - see each section for
 exactly how. Settings that are not secret and do not change per run are in
 [`src/deploy/vars/pve-next.yml`](src/deploy/vars/pve-next.yml).
@@ -295,8 +296,9 @@ OP_VAULT=home-ops nx run pve:deploy-gpu     # pre-check, then change only what d
 OP_VAULT=home-ops nx run pve:verify-gpu     # after the reboot: PASS or FAIL per check, read-only
 ```
 
-Both log in as `root` with the password from 1Password, like `deploy`, so they work before
-the admin user exists. `nx run pve:deploy` still runs the same tasks (tag `gpu`), so
+Both log in as `root` like `deploy`, with the password from 1Password while no operator key
+logs in to root, so they work before the admin user exists. `nx run pve:deploy` still runs
+the same tasks (tag `gpu`), so
 `ansible-playbook --tags gpu` against `src/deploy/index.yml` is the same step.
 `deploy-gpu` is safe to re-run: on a host that is already correct and rebooted it changes
 nothing and says "No reboot needed".
@@ -831,16 +833,23 @@ missing - it does not silently skip a step.
 
 ### Keeping secrets out of logs
 
-- The root password is read in [`scripts/deploy.ts`](scripts/deploy.ts) and passed to
+- The passwords are read in [`scripts/deploy.ts`](scripts/deploy.ts) and passed to
   `runPlaybook` as `secretVars`, which hands them to `ansible-playbook` in its environment
   rather than in a file. They are not on the `ansible-playbook` command line, so `ps` and
   shell history never show them. The `pvesm` tasks that pass the ISO and PBS passwords run
-  with pipelining, so Ansible does not write those to its temporary files either.
+  with pipelining, and the NUT config is written by the `secret_file` module with pipelining,
+  so Ansible does not write those passwords to its temporary files either, which a killed
+  deploy would leave behind.
+- The root password goes to Ansible only while no operator key logs in to root, on the first
+  run. Ansible then hands it to `ssh` through `sshpass` and a pipe
+  (`ansible_ssh_password_mechanism: sshpass`): its default since ansible-core 2.19, ssh's
+  askpass helper, keeps the password in a `/dev/shm` segment for each `ssh` command, and a
+  deploy ended by `kill -9` leaves that segment until the computer restarts.
 - Every task that carries a password (`pvesm add` and `set` with the ISO and PBS passwords,
   the NUT config) has `no_log: true`. A test fails if one is added without it.
 - `withOperatorIdentity` hands each play the SSH variables (`ansible_ssh_common_args` and the Ansible
   settings that keep commands and transfers on one connection) for the one operator key that logs in
-  to root on its own fresh connection, with the password as the fallback while no key works yet, so a
+  to root on its own fresh connection, or the password while no key works yet, so a
   long key list cannot use up the server's `MaxAuthTries` first. Your other agent keys and
   certificates are not offered to root; a key file your ssh configuration names for the host may still
   be tried after the selected key, but it never counts when the deploy picks its key.
@@ -851,8 +860,8 @@ If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-op
 run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 ```bash
-OP_VAULT=home-ops nx run pve:deploy            # set up pve-next, as root with the password
-OP_VAULT=home-ops nx run pve:deploy-gpu        # only the GPU passthrough preparation, as root with the password
+OP_VAULT=home-ops nx run pve:deploy            # set up pve-next, as root
+OP_VAULT=home-ops nx run pve:deploy-gpu        # only the GPU passthrough preparation, as root
 OP_VAULT=home-ops nx run pve:verify-gpu        # after the reboot it asks for: read-only PASS or FAIL checks
 OP_VAULT=home-ops nx run pve:deploy-metrics    # once k8s-main is restored and running
 ```
@@ -865,11 +874,13 @@ OP_VAULT=home-ops nx run pve:deploy-metrics    # once k8s-main is restored and r
 > iterating on the playbook.
 <!-- prettier-ignore-end -->
 
-`deploy`, `deploy-gpu` and `verify-gpu` need `sshpass` on the machine that runs them, for the
-one password login. `deploy-gpu` and `verify-gpu` leave the network, storage and backup
+`deploy`, `deploy-gpu`, `verify-gpu` and the storage targets need `sshpass` on the machine that
+runs them while no operator key logs in to root, for the password login. `deploy-gpu` and
+`verify-gpu` leave the network, storage and backup
 configuration alone; see [Running the GPU preparation](#running-the-gpu-preparation). `deploy` is
-re-runnable: after the first run the admin user `andrew` exists, and a re-run still connects as root
-with the password. `deploy-metrics` and `deploy-observability` connect as `andrew` with your SSH key
+re-runnable: after the first run the admin user `andrew` exists, and a re-run connects as root
+with the operator key, without handing the root password to Ansible at all. `deploy-metrics`
+and `deploy-observability` connect as `andrew` with your SSH key
 (`ssh andrew@<pve-next/host>`). `deploy` is the name of the nx target, not a login.
 
 ### Status: not yet applied
@@ -901,8 +912,8 @@ supervised actions with console access available as a fallback per
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `test`                       | Python unit tests (`python3 -m unittest`): the NVMe health and trim scripts, `gpu-inspect.py`, the playbook filters, `pve-host-network.py`, and the task files run against stand-in commands and a fake sysfs (needs `ansible-playbook`); then the `pve` alert rules with `vmalert-tool` in docker. No host contact. |
 | `lint`                       | `ansible-playbook --syntax-check` against all nine playbooks - no host contact, safe to run anytime.                                                                                                                                                                                                                 |
-| `deploy`                     | Runs the full playbook against pve-next over SSH, as root with the password from 1Password. Not from an agent session - see [AGENTS.md](AGENTS.md).                                                                                                                                                                  |
-| `deploy-gpu`                 | Runs only the [GPU passthrough](#7-nvidia-rtx-5080-gpu-passthrough-tasksgpu-passthroughyml) preparation (read-only pre-check, then changes only what differs, never reboots), as root with the password from 1Password. Not from an agent session.                                                                   |
+| `deploy`                     | Runs the full playbook against pve-next over SSH, as root, with the password from 1Password only before an operator key logs in. Not from an agent session - see [AGENTS.md](AGENTS.md).                                                                                                                             |
+| `deploy-gpu`                 | Runs only the [GPU passthrough](#7-nvidia-rtx-5080-gpu-passthrough-tasksgpu-passthroughyml) preparation (read-only pre-check, then changes only what differs, never reboots), as root like `deploy`. Not from an agent session.                                                                                      |
 | `verify-gpu`                 | After the reboot `deploy-gpu` asks for: read-only `PASS`/`FAIL` checks that the IOMMU, kernel parameters, `vfio-pci` binding, group isolation and reset method are live. Not from an agent session.                                                                                                                  |
 | `probe-storage`              | Read-only: lists every physical port of pve-next with its link, speed, address and bridge, so the spare port can be chosen. Not from an agent session - it logs in to the host.                                                                                                                                      |
 | `deploy-storage`             | Adds the [storage bridge](#12-storage-bridge-tasksstorage-bridgeyml) over `PVE_STORAGE_NIC` (no default). Reports only unless `PVE_STORAGE_BRIDGE=apply`; needs no cable. Not from an agent session.                                                                                                                 |
