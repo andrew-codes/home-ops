@@ -1008,12 +1008,16 @@ describe("deploy", () => {
     )
   })
 
+  // Keep the phone key set here so only the share login can warn.
   it("deploys without a TrueNAS login, for a guest that already holds its credentials file", async () => {
-    await deploy(configurationApi().api)
+    await deploy(
+      configurationApi({ "firstmate-vm/phone-unlock-key": PHONE_KEY }).api,
+    )
 
     expect((runPlaybook as jest.Mock).mock.calls[0][4]).toEqual({
       ...keysVars,
       admin_password: PASSWORD,
+      phone_unlock_key: PHONE_KEY,
     })
     expect(logger.warn).not.toHaveBeenCalled()
   })
@@ -1024,11 +1028,15 @@ describe("deploy", () => {
   ])(
     "sends neither half of a login that is only half there, and names %s, without a value",
     async (missing, half) => {
-      await deploy(configurationApi(half).api)
+      await deploy(
+        configurationApi({ "firstmate-vm/phone-unlock-key": PHONE_KEY, ...half })
+          .api,
+      )
 
       expect((runPlaybook as jest.Mock).mock.calls[0][4]).toEqual({
         ...keysVars,
         admin_password: PASSWORD,
+        phone_unlock_key: PHONE_KEY,
       })
       expect(logger.warn).toHaveBeenCalledTimes(1)
       const [message] = (logger.warn as jest.Mock).mock.calls[0]
