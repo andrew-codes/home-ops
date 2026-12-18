@@ -34,6 +34,8 @@ Both providers are off. `CALENDAR_PROVIDERS` is not set in `deployment.yaml`, so
 
 Both providers return to `https://drivers.andrew.codes/calendar/return`.
 
+The Microsoft app's delegated permissions are set on its registration in Microsoft Entra (API permissions), not in this repository: `Calendars.ReadWrite`, `Calendars.Read.Shared`, `User.Read` and `offline_access`. Add or remove one there by hand, then check the list again, since the sign-in asks Microsoft for the scopes its registration grants.
+
 To change the Google secret:
 
 1. Update the 1Password field `google-client-secret`.
