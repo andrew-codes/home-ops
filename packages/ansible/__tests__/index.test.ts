@@ -10,10 +10,13 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
-import { readFile, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
-import { buildPlaybookCommand, writeSecretVarsFile } from "../src/index"
+import { join } from "node:path"
+import sh from "shelljs"
+import { buildPlaybookCommand, runPlaybook } from "../src/index"
+
+const extraVarsOf = (command: string): Record<string, unknown> =>
+  JSON.parse(command.match(/--extra-vars '(.*?)' /)![1])
 
 describe("buildPlaybookCommand", () => {
   test("pins the python interpreter when no vars are given", () => {
@@ -53,79 +56,117 @@ describe("buildPlaybookCommand", () => {
   })
 })
 
-describe("secret variables", () => {
-  test("loads them from a file, so the values stay off the command line", () => {
-    const command = buildPlaybookCommand(
-      "play.yml",
-      ["a"],
-      { ssh_public_key: "ssh-ed25519 AAAA" },
-      undefined,
-      "/tmp/ansible-secrets-x/secret-vars.json",
+describe("secret variable names", () => {
+  test("each becomes an extra var that reads its value from the environment", () => {
+    const vars = extraVarsOf(
+      buildPlaybookCommand("play.yml", ["a"], { user: "dev" }, undefined, [
+        "windows_password",
+      ]),
     )
 
-    expect(command).toContain(
-      `--extra-vars '@/tmp/ansible-secrets-x/secret-vars.json'`,
-    )
-    expect(command).not.toContain("ansible_password")
-  })
-
-  test("adds no secrets argument when there is no secrets file", () => {
-    expect(buildPlaybookCommand("play.yml", ["a"])).not.toContain("@")
-  })
-
-  test("writes the file readable by its owner only and removes it afterwards", async () => {
-    const secret = `pa'ss"word $(touch /tmp/pwned)`
-    const { path, cleanup } = await writeSecretVarsFile({
-      ansible_password: secret,
+    expect(vars).toEqual({
+      ansible_python_interpreter: "/usr/bin/python3",
+      user: "dev",
+      windows_password: `{{ (lookup("ansible.builtin.env", "HA_ANSIBLE_SECRET_VARS") | from_json)["windows_password"] }}`,
     })
-
-    expect(JSON.parse(await readFile(path, "utf8"))).toEqual({
-      ansible_password: secret,
-    })
-    expect((await stat(path)).mode & 0o777).toBe(0o600)
-    expect((await stat(dirname(path))).mode & 0o777).toBe(0o700)
-
-    await cleanup()
-    await expect(stat(dirname(path))).rejects.toThrow()
   })
+
+  test.each([`a"b`, "x }}{{ y", "1st", "crew-key", "a'b", ""])(
+    "refuses %p, which is not an Ansible variable name",
+    (name) => {
+      expect(() =>
+        buildPlaybookCommand("play.yml", ["a"], {}, undefined, [name]),
+      ).toThrow("is not a valid Ansible variable name")
+    },
+  )
 })
 
-describe("runPlaybook", () => {
-  const secret = "tskey-auth-kTestNotReal-abcdef"
+describe("runPlaybook with a stand-in ansible-playbook", () => {
+  const password =
+    "pa'ss\"word $(touch /tmp/pwned) {{ 7*7 }} tskey-NotReal-1a2b"
+  const key = "ssh-ed25519 AAAAStandInNotReal c{{ lookup('pipe', 'id') }}"
 
-  // A stand-in ansible-playbook that copies the secrets file it was given, then ends
-  // with exit code $ENDING or, for a signal, runs until the test stops it.
+  // Writes what it was given to $RECORD, with the files in $TMPDIR and $HOME that hold
+  // $NEEDLE while it runs, then ends with exit code $ENDING or, for a signal, runs
+  // until the test stops it.
   const ansiblePlaybook = `#!/bin/sh
-for arg in "$@"; do
-  case "$arg" in @*) cat "\${arg#@}" > "$RECORD.part"; mv "$RECORD.part" "$RECORD" ;; esac
-done
+{
+  printf '%s\\n' "$*"
+  printf '%s\\n' "$HA_ANSIBLE_SECRET_VARS"
+  grep -rlF -e "$NEEDLE" "$TMPDIR" "$HOME" 2>/dev/null || true
+} > "$RECORD.part"
+mv "$RECORD.part" "$RECORD"
 case "$ENDING" in SIG*) exec sleep 60 ;; *) exit "$ENDING" ;; esac
 `
   // Loads src/index.ts the way the nx invoke executor loads a deploy script.
   const deployScript = `
     require("esbuild-register/dist/node").register()
     require("./src/index.ts")
-      .runPlaybook("play.yml", ["192.0.2.1"], {}, undefined, { authKey: "${secret}" })
+      .runPlaybook("play.yml", ["192.0.2.1"], { user: "dev" }, undefined, {
+        windows_password: ${JSON.stringify(password)},
+        keys: [{ __ansible_unsafe: ${JSON.stringify(key)} }],
+        product_key: undefined,
+      })
       .then(() => process.exit(0), () => process.exit(1))
   `
 
-  // The rule this holds: however a run ends, short of SIGKILL or a power cut, no file
-  // with the secrets stays behind. These are all the endings runPlaybook knows.
+  test("sets no secrets variable when there are no secrets", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "run-playbook-"))
+    const bin = join(directory, "bin")
+    const record = join(directory, "record.txt")
+    mkdirSync(bin)
+    writeFileSync(join(bin, "ansible-playbook"), ansiblePlaybook, {
+      mode: 0o755,
+    })
+    const settings = {
+      PATH: `${bin}:${process.env.PATH}`,
+      TMPDIR: directory,
+      HOME: directory,
+      RECORD: record,
+      NEEDLE: "not used",
+      ENDING: "0",
+    }
+    const previous = Object.fromEntries(
+      Object.keys(settings).map((name) => [name, process.env[name]]),
+    )
+    Object.assign(process.env, settings)
+    try {
+      await runPlaybook("play.yml", ["192.0.2.1"])
+
+      const [commandLine, environment] = readFileSync(record, "utf8").split(
+        "\n",
+      )
+      expect(commandLine).toContain("play.yml")
+      expect(environment).toBe("")
+    } finally {
+      for (const [name, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+      rmSync(directory, { recursive: true, force: true })
+    }
+  }, 30_000)
+
+  // The rule this holds: however a run ends, SIGKILL included, no file holds the
+  // secrets, before or after the end, and no command line carries them.
   test.each([
     { ending: "0", exitCode: 0, signal: null },
     { ending: "3", exitCode: 1, signal: null },
     { ending: "SIGINT", exitCode: null, signal: "SIGINT" },
     { ending: "SIGTERM", exitCode: null, signal: "SIGTERM" },
     { ending: "SIGHUP", exitCode: null, signal: "SIGHUP" },
+    { ending: "SIGKILL", exitCode: null, signal: "SIGKILL" },
   ])(
-    "leaves no secrets file behind when the run ends with $ending",
+    "hands over the secrets in the environment only, when the run ends with $ending",
     async ({ ending, exitCode, signal }) => {
       const directory = mkdtempSync(join(tmpdir(), "run-playbook-"))
       const bin = join(directory, "bin")
       const temp = join(directory, "tmp")
-      const record = join(directory, "record.json")
+      const home = join(directory, "home")
+      const record = join(directory, "record.txt")
       mkdirSync(bin)
       mkdirSync(temp)
+      mkdirSync(home)
       writeFileSync(join(bin, "ansible-playbook"), ansiblePlaybook, {
         mode: 0o755,
       })
@@ -138,7 +179,9 @@ case "$ENDING" in SIG*) exec sleep 60 ;; *) exit "$ENDING" ;; esac
           ...process.env,
           PATH: `${bin}:${process.env.PATH}`,
           TMPDIR: temp,
+          HOME: home,
           RECORD: record,
+          NEEDLE: "tskey-NotReal-1a2b",
           ENDING: ending,
         },
       })
@@ -148,15 +191,25 @@ case "$ENDING" in SIG*) exec sleep 60 ;; *) exit "$ENDING" ;; esac
           while (!existsSync(record) && child.exitCode === null) {
             await new Promise((resolve) => setTimeout(resolve, 50))
           }
-          expect(readdirSync(temp)).toHaveLength(1)
           child.kill(signal as NodeJS.Signals)
         }
 
         expect(await ended).toEqual([exitCode, signal])
-        expect(JSON.parse(readFileSync(record, "utf8"))).toEqual({
-          authKey: secret,
+        const [commandLine, environment, ...filesWithSecret] = readFileSync(
+          record,
+          "utf8",
+        )
+          .trimEnd()
+          .split("\n")
+        expect(commandLine).not.toContain("tskey-NotReal")
+        expect(commandLine).not.toContain("AAAAStandInNotReal")
+        expect(JSON.parse(environment)).toEqual({
+          windows_password: password,
+          keys: [key],
         })
+        expect(filesWithSecret).toEqual([])
         expect(readdirSync(temp)).toEqual([])
+        expect(readdirSync(home)).toEqual([])
       } finally {
         try {
           process.kill(-child.pid!, "SIGKILL")
@@ -168,4 +221,144 @@ case "$ENDING" in SIG*) exec sleep 60 ;; *) exit "$ENDING" ;; esac
     },
     30_000,
   )
+})
+
+describe("runPlaybook with Ansible", () => {
+  test("each secret reaches the play exactly as given, never read as a template", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "run-playbook-ansible-"))
+    const out = join(directory, "received.json")
+    const playbook = join(directory, "play.yml")
+    writeFileSync(
+      playbook,
+      `- hosts: all
+  gather_facts: false
+  tasks:
+    - ansible.builtin.copy:
+        dest: "{{ out }}"
+        content: >-
+          {{ {"password": password, "signing_key": signing_key,
+              "keys": keys, "keys_type": keys | type_debug,
+              "product_key": product_key | default("not given")} | to_json }}
+`,
+    )
+    const signingKey = [
+      "-----BEGIN OPENSSH PRIVATE KEY-----",
+      "b3BlbnNzaC1rZXktdjEAAAAAStandInNotReal",
+      "-----END OPENSSH PRIVATE KEY-----",
+      "",
+    ].join("\n")
+    const password = `p'a"s$(id){{ 7*7 }}{% raw %}\\`
+    const comment = "ssh-ed25519 AAAAStandIn c{{ lookup('pipe', 'id') }}"
+    // Ansible's own temporary folders, in this test's folder.
+    const settings = {
+      ANSIBLE_LOCAL_TEMP: join(directory, "local-tmp"),
+      ANSIBLE_REMOTE_TEMP: join(directory, "remote-tmp"),
+      ANSIBLE_LOCALHOST_WARNING: "False",
+    }
+    const previous = Object.fromEntries(
+      Object.keys(settings).map((name) => [name, process.env[name]]),
+    )
+    Object.assign(process.env, settings)
+    try {
+      await runPlaybook(
+        playbook,
+        ["localhost"],
+        {
+          ansible_connection: "local",
+          ansible_python_interpreter: sh.which("python3")!.toString(),
+          out,
+        },
+        undefined,
+        {
+          password,
+          signing_key: signingKey,
+          keys: [{ __ansible_unsafe: comment }, "ssh-ed25519 AAAAPlain"],
+          product_key: undefined,
+        },
+      )
+
+      expect(JSON.parse(readFileSync(out, "utf8"))).toEqual({
+        password,
+        signing_key: signingKey,
+        keys: [comment, "ssh-ed25519 AAAAPlain"],
+        keys_type: "list",
+        product_key: "not given",
+      })
+      expect(process.env.HA_ANSIBLE_SECRET_VARS).toBeUndefined()
+    } finally {
+      for (const [name, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+      rmSync(directory, { recursive: true, force: true })
+    }
+  }, 120_000)
+
+  // apps/pve logs in with ansible_password among its secrets, a connection variable
+  // Ansible reads before any task runs.
+  test("a password given as ansible_password reaches the ssh login exactly", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "run-playbook-ssh-login-"))
+    const bin = join(directory, "bin")
+    mkdirSync(bin)
+    const record = join(directory, "password")
+    const playbook = join(directory, "play.yml")
+    writeFileSync(
+      playbook,
+      `- hosts: all
+  gather_facts: false
+  tasks:
+    - ansible.builtin.ping:
+`,
+    )
+    // Stand-ins for the two ways Ansible hands ssh a password: through ssh's askpass
+    // helper (ansible-core 2.19 and later), or `sshpass -d<fd>` reading it from a
+    // descriptor (earlier versions). Each records the password, then fails as ssh does.
+    writeFileSync(
+      join(bin, "ssh"),
+      `#!/bin/sh
+[ -n "$SSH_ASKPASS" ] && "$SSH_ASKPASS" "nobody@127.0.0.1's password: " > "$STANDIN_RECORD"
+exit 255
+`,
+      { mode: 0o755 },
+    )
+    writeFileSync(
+      join(bin, "sshpass"),
+      `#!/bin/sh
+case "$1" in -d*) fd="\${1#-d}" ;; *) exit 0 ;; esac
+IFS= read -r password < "/dev/fd/$fd"
+printf '%s' "$password" > "$STANDIN_RECORD"
+exit 255
+`,
+      { mode: 0o755 },
+    )
+    const password = `p'a"s$(id){{ 7*7 }}{% raw %}\\`
+    const settings = {
+      PATH: `${bin}:${process.env.PATH}`,
+      STANDIN_RECORD: record,
+      ANSIBLE_LOCAL_TEMP: join(directory, "local-tmp"),
+    }
+    const previous = Object.fromEntries(
+      Object.keys(settings).map((name) => [name, process.env[name]]),
+    )
+    Object.assign(process.env, settings)
+    try {
+      await expect(
+        runPlaybook(
+          playbook,
+          ["127.0.0.1"],
+          { ansible_connection: "ssh", ansible_user: "nobody" },
+          undefined,
+          { ansible_password: password },
+        ),
+      ).rejects.toThrow()
+
+      expect(readFileSync(record, "utf8")).toEqual(password)
+    } finally {
+      for (const [name, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+      rmSync(directory, { recursive: true, force: true })
+    }
+  }, 120_000)
 })

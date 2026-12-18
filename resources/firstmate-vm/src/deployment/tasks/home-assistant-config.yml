@@ -5,8 +5,9 @@
 # so a NAS that answers before SMB is up is retried on the next access instead of the
 # automount giving up after five quick failures.
 #
-# The login arrives in truenas_smb_username and truenas_smb_password from a private
-# file (scripts/deploy.ts). A deploy that has them writes them to a root-only credentials
+# The login arrives in truenas_smb_username and truenas_smb_password from
+# scripts/deploy.ts, through ansible-playbook's environment, never on a command line.
+# A deploy that has them writes them to a root-only credentials
 # file the fstab line names, so the password is never in /etc/fstab, on a command line
 # or in a log, and a deploy without them keeps the file. A share that is already mounted
 # is never unmounted or remounted here: changed mount options apply at the next boot.

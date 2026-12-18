@@ -123,6 +123,11 @@ class GcxTests(unittest.TestCase):
         self.assertFalse(self.report["in_secret_tool_calls"])
         self.assertEqual(self.report["files_with_token"], [])
 
+    def test_no_deploy_stages_the_token_in_a_file_on_the_computer_that_runs_it(self):
+        # The other gcx tasks still put their modules as files, so the copies work.
+        self.assertGreater(self.report["staged"], 0)
+        self.assertEqual(self.report["staged_with_token"], [])
+
     def test_the_token_goes_to_its_own_grafana_and_nowhere_else_whatever_the_caller_brings(self):
         # Bounded check of the rule from the task's "read-only Grafana token" and "never leak": every
         # combination of the caller's token, server, context or config, command and display.

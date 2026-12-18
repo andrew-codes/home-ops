@@ -6,7 +6,7 @@ This project defines the `firstmate` development VM on `pve-next` (Ubuntu 24.04,
 
 # The Admin Password Stays Out Of Terraform, The Snippet And Command Lines
 
-Only `scripts/deploy.ts` reads `firstmate-vm/password`. It reaches the guest through `runPlaybook`'s `secretVars` file, is hashed on the guest from stdin, and only the hash is stored. Keep `no_log: true` on every task that touches it, keep it out of `scripts/settings.ts`, out of Terraform variables and out of `templates/cloud-init-user.yaml.j2` (that snippet is world-readable on `pve-next`). `scripts/__tests__/scripts.test.ts` and `tests/test_deploy.py` fail if any of that changes.
+Only `scripts/deploy.ts` reads `firstmate-vm/password`. It reaches the guest through `runPlaybook`'s `secretVars` (in ansible-playbook's environment rather than a file), is hashed on the guest from stdin, and only the hash is stored. Keep `no_log: true` and `ansible_pipelining: true` on every task that touches it or its hash (without pipelining Ansible writes them to temporary files that a killed run leaves behind), keep it out of `scripts/settings.ts`, out of Terraform variables and out of `templates/cloud-init-user.yaml.j2` (that snippet is world-readable on `pve-next`). `scripts/__tests__/scripts.test.ts`, `tests/test_deploy.py` and `tests/test_admin_password.py` fail if any of that changes.
 
 # The Keyring Password Is Not The Admin Password
 
@@ -18,7 +18,7 @@ Only `scripts/deploy.ts` reads `firstmate-vm/password`. It reaches the guest thr
 
 # The Grafana Token Goes Only To The Keyring And Its Own Grafana
 
-`scripts/deploy.ts` reads `firstmate-vm/grafana-token` (optional) and hands it over only in `secretVars`; `tasks/gcx.yml` pipes it into the Default keyring with `no_log: true`. The launcher `templates/gcx.j2` gives it to gcx only for its own Grafana: keep its pass-through for `login`, `signup`, `--context`, `--config` and the caller's own `GRAFANA_*`, `GCX_CONTEXT` or `GCX_CONFIG`, and never let it unlock a keyring. `tests/test_gcx.py` (Docker) fails if any of that changes.
+`scripts/deploy.ts` reads `firstmate-vm/grafana-token` (optional) and hands it over only in `secretVars`; `tasks/gcx.yml` pipes it into the Default keyring with `no_log: true` and `ansible_pipelining: true`, so no temporary file on the computer that runs the deploy holds it. The launcher `templates/gcx.j2` gives it to gcx only for its own Grafana: keep its pass-through for `login`, `signup`, `--context`, `--config` and the caller's own `GRAFANA_*`, `GCX_CONTEXT` or `GCX_CONFIG`, and never let it unlock a keyring. `tests/test_gcx.py` (Docker) fails if any of that changes.
 
 # The Memory Budget Is Checked Against The Live Host
 

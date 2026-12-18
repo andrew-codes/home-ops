@@ -241,7 +241,7 @@ describe("provision", () => {
     })
   })
 
-  it("hands the Windows password and product key to the playbook only through the secret file", async () => {
+  it("hands the Windows password and product key to the playbook only as secret variables", async () => {
     await provision(configurationApi())
 
     const [, , vars, privateKey, secretVars] = (runPlaybook as jest.Mock).mock
@@ -394,7 +394,7 @@ describe("deploy", () => {
   })
 
   // Intent: HOO-33's plan: autologon keeps the password out of logs and command lines.
-  it("hands the Windows password to the play only through the private variables file", async () => {
+  it("hands the Windows password to the play only as a secret variable", async () => {
     await deploy(configurationApi())
 
     const [, , vars, , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
@@ -416,7 +416,7 @@ describe("deploy", () => {
 
   // Intent: the user's ask: windows-dev is deployed with Tailscale connected, the auth key
   // never on a command line. A killed deploy leaves no copy of the key either, so it is in
-  // no file: not in the private variables file, and gone from the environment afterwards.
+  // no file: not among runPlaybook's secret variables, and gone from the environment afterwards.
   it.each(
     ["deploy", "deploy-tailscale"].flatMap((target) => [
       { target, ending: "works", failure: undefined },
@@ -489,7 +489,7 @@ describe("deploy", () => {
   // Intent: the user's choice to restore the crew's commit-signing key from 1Password,
   // so a rebuilt windows-dev signs again; the key is a secret like the password.
   it.each(["deploy", "deploy-infinitary"])(
-    "%s hands the crew signing key to the play only through the private variables file",
+    "%s hands the crew signing key to the play only as a secret variable",
     async (target) => {
       await deploy(
         configurationApi({ "windows-dev/crew-signing-key": CREW_KEY }),
@@ -599,7 +599,7 @@ describe("deploy", () => {
       expect.any(Number),
       expect.stringContaining("windows-dev-enable-ssh.log"),
     )
-    // Everything but runPlaybook's private variables file, which holds it for autologon.
+    // Everything but runPlaybook's secret variables, which carry it for autologon.
     const onCommandLines = (runPlaybook as jest.Mock).mock.calls.map((call) =>
       call.slice(0, 4),
     )

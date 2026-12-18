@@ -51,7 +51,7 @@ const run = async (
       vm_in_state: holdsVm(state, guestId),
     },
     undefined,
-    // A private vars file, so a comment holding a quote cannot break the command line.
+    // Secret variables stay off the command line, so a comment holding a quote cannot break it.
     { ssh_public_keys: ansibleKeyList(sshPublicKeys) },
   )
 

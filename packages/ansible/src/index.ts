@@ -1,9 +1,5 @@
 import { logger } from "@ha/logger"
 import { throwIfError } from "@ha/shell-utils"
-import { rmSync } from "node:fs"
-import { mkdtemp, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 import sh from "shelljs"
 
 // Pinned so Ansible does not warn on every run that a later-installed Python
@@ -13,67 +9,77 @@ const defaultVars: Record<string, any> = {
   ansible_python_interpreter: "/usr/bin/python3",
 }
 
+/**
+ * The environment variable that hands the secret variables, as JSON, to
+ * ansible-playbook. Only ansible-playbook and the programs it starts hold it, and
+ * only while they run, so runPlaybook writes no file with the values, and a run
+ * ended by kill -9 or a power cut leaves none of its own. Ansible itself still
+ * writes a task's values to its temporary files while the task runs, unless the
+ * task is pipelined (ansible_pipelining), and copy and template tasks always do.
+ */
+const secretVarsVariable = "HA_ANSIBLE_SECRET_VARS"
+
+// Ansible's rule for a variable name. A secret's name is also written into a
+// template, so the rule keeps quotes and braces out of it.
+const variableName = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+/**
+ * Extra vars that read each secret from `secretVarsVariable` when a task uses
+ * it. Ansible treats what a lookup returns as data, never as a template, so a
+ * value holding `{{` arrives as written.
+ */
+const secretVarReferences = (
+  names: ReadonlyArray<string>,
+): Record<string, string> =>
+  Object.fromEntries(
+    names.map((name) => {
+      if (!variableName.test(name)) {
+        throw new Error(
+          `The secret variable name "${name}" is not a valid Ansible variable name.`,
+        )
+      }
+      return [
+        name,
+        `{{ (lookup("ansible.builtin.env", "${secretVarsVariable}") | from_json)["${name}"] }}`,
+      ]
+    }),
+  )
+
+const isUnsafeText = (value: unknown): value is { __ansible_unsafe: string } =>
+  typeof value === "object" &&
+  value !== null &&
+  !Array.isArray(value) &&
+  Object.keys(value).length === 1 &&
+  typeof (value as { __ansible_unsafe?: unknown }).__ansible_unsafe === "string"
+
+/**
+ * The secret variables as JSON, with each `{ __ansible_unsafe: text }` (see
+ * @ha/ssh-public-keys) as its plain text: Ansible's from_json refuses that form,
+ * and the lookup already keeps every value from being read as a template.
+ * JSON leaves out a value that is undefined, so an optional secret left
+ * undefined stays undefined in the play.
+ */
+const secretVarsJson = (secretVars: Record<string, any>): string =>
+  JSON.stringify(secretVars, (_key, value) =>
+    isUnsafeText(value) ? value.__ansible_unsafe : value,
+  )
+
 const buildPlaybookCommand = (
   playbookPath: string,
   hosts: Array<string>,
   vars?: Record<string, any> | undefined,
   privateKeyPath?: string | undefined,
-  secretVarsPath?: string | undefined,
+  secretVarNames?: ReadonlyArray<string> | undefined,
 ): string =>
   `ansible-playbook --inventory "${hosts.join(
     ",",
-  )}," --extra-vars '${JSON.stringify({ ...defaultVars, ...vars })}' ${secretVarsPath ? `--extra-vars '@${secretVarsPath}'` : ""} ${privateKeyPath ? `--private-key ${privateKeyPath}` : ""} ${playbookPath};`
-
-const interruptSignals = ["SIGINT", "SIGTERM", "SIGHUP"] as const
+  )}," --extra-vars '${JSON.stringify({ ...defaultVars, ...vars, ...secretVarReferences(secretVarNames ?? []) })}' ${privateKeyPath ? `--private-key ${privateKeyPath}` : ""} ${playbookPath};`
 
 /**
- * Runs `action` when a signal ends the process (Ctrl-C, a stopped task, a closed
- * terminal), which skips every `finally`. Returns the function that stops watching.
+ * Runs a playbook. `secretVars` (passwords, keys) never appear on the command
+ * line, so `ps` and the shell history do not show them, and runPlaybook writes
+ * them to no file: they travel in the environment of ansible-playbook alone.
  */
-const onInterrupt = (action: () => void): (() => void) => {
-  const handlers = interruptSignals.map((signal) => {
-    const handler = () => {
-      action()
-      stopWatching()
-      // Listening replaced Node's default of ending on the signal. With another
-      // listener the process already had its own way to end.
-      if (process.listenerCount(signal) === 0) {
-        process.kill(process.pid, signal)
-      }
-    }
-    return { signal, handler }
-  })
-  const stopWatching = () =>
-    handlers.forEach(({ signal, handler }) => process.off(signal, handler))
-  handlers.forEach(({ signal, handler }) => process.on(signal, handler))
-  return stopWatching
-}
-
-/**
- * Writes variables that must never appear on a command line (passwords) to a
- * file only the current user can read, so `ansible-playbook` loads them with
- * `--extra-vars @file`. `ps` and the shell history then show the path, not the
- * values. The file lives in its own directory, which `cleanup` removes, and so does
- * a signal that ends the run before `cleanup`.
- */
-const writeSecretVarsFile = async (
-  secretVars: Record<string, any>,
-): Promise<{ path: string; cleanup: () => Promise<void> }> => {
-  // mkdtemp creates the directory with mode 0700.
-  const directory = await mkdtemp(join(tmpdir(), "ansible-secrets-"))
-  const remove = () => rmSync(directory, { recursive: true, force: true })
-  const stopWatching = onInterrupt(remove)
-  const path = join(directory, "secret-vars.json")
-  await writeFile(path, JSON.stringify(secretVars), { mode: 0o600 })
-  return {
-    path,
-    cleanup: async () => {
-      remove()
-      stopWatching()
-    },
-  }
-}
-
 const runPlaybook = async (
   playbookPath: string,
   hosts: Array<string>,
@@ -85,29 +91,29 @@ const runPlaybook = async (
   sh.env["OBJC_DISABLE_INITIALIZE_FORK_SAFETY"] = "YES"
 
   logger.info(`Running playbook ${playbookPath} on hosts ${hosts.join(",")}`)
-  const secrets =
-    secretVars && Object.keys(secretVars).length > 0
-      ? await writeSecretVarsFile(secretVars)
-      : undefined
-  try {
-    await throwIfError(
-      sh.exec(
-        buildPlaybookCommand(
-          playbookPath,
-          hosts,
-          vars,
-          privateKeyPath,
-          secrets?.path,
-        ),
-        {
-          async: true,
-          silent: false,
-        },
+  const secrets = secretVarsJson(secretVars ?? {})
+  const secretNames = Object.keys(JSON.parse(secrets))
+  await throwIfError(
+    sh.exec(
+      buildPlaybookCommand(
+        playbookPath,
+        hosts,
+        vars,
+        privateKeyPath,
+        secretNames,
       ),
-    )
-  } finally {
-    await secrets?.cleanup()
-  }
+      {
+        async: true,
+        silent: false,
+        // For this command only, never on process.env: shelljs writes the whole
+        // environment of any command it runs synchronously to a temporary file.
+        env:
+          secretNames.length > 0
+            ? { ...process.env, [secretVarsVariable]: secrets }
+            : process.env,
+      },
+    ),
+  )
 }
 
-export { buildPlaybookCommand, runPlaybook, writeSecretVarsFile }
+export { buildPlaybookCommand, runPlaybook }

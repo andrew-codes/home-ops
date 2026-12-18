@@ -123,10 +123,12 @@ The admin has passwordless `sudo`, so the password is for the desktop login (and
 
 - The snippet on `pve-next` is world-readable, so it holds the user, the public keys and passwordless
   sudo with a **locked** password, and nothing else. Only `provision` reads the other values.
-- `deploy` hands the password to Ansible through `runPlaybook`'s private `secretVars` file (mode 0600 in a
-  0700 directory, removed afterwards). On the guest a `no_log` task hashes it with
+- `deploy` hands the password to Ansible through `runPlaybook`'s `secretVars`, which ansible-playbook gets in
+  its environment rather than from a file. On the guest a `no_log` task hashes it with
   `openssl passwd -6 -salt <fixed> -stdin`, from stdin, and `ansible.builtin.user` stores the hash. The
   salt is fixed per VM, so a second run changes nothing and a new password in 1Password changes the hash.
+  Both tasks run with pipelining, so Ansible does not write the password or the hash to its temporary
+  files either, which a killed deploy would leave behind.
   `deploy` also unlocks the password when cloud-init has [locked it again](#resizing-rebuilding-removing).
 - Scripts read values with `requireConfig`, which names the key and never the value. The tests assert
   that the password cannot reach Terraform, the snippet, Ansible variables or an error message.
@@ -149,8 +151,9 @@ SMB share (the live `/config` of Home Assistant, not the stale copy on the Synol
 - **The login is in a root-only file**, `/etc/firstmate-vm/home-assistant-config.smb` (mode 0600, in a 0700
   folder), which the fstab line names, so the password is never in fstab, on a command line or in a log. `deploy`
   reads `firstmate-vm/truenas-username` and `firstmate-vm/truenas` and hands them to Ansible only through
-  `runPlaybook`'s private `secretVars` file; a `no_log` task writes the file when both arrive. With neither in
-  1Password and no file on the guest the play stops and names both fields; with a file already there it keeps it.
+  `runPlaybook`'s `secretVars`, the same way as the password; a `no_log` task writes the file when both
+  arrive. With neither in 1Password and no file on the guest the play stops and names both fields; with a file
+  already there it keeps it.
   Change the password in 1Password and run `deploy` again to rewrite the file.
 - **A mounted share is never unmounted or remounted** by `deploy`. A changed option applies at the next boot (or
   when you unmount the share yourself).
@@ -701,6 +704,9 @@ nobody has typed the account password that opens it. So `deploy` keeps a read-on
 - In a folder with a `.gcx.yaml`, `gcx` itself refuses a token from its environment and says so
   (`environment credentials cannot be combined with an auto-discovered repository destination`). Run it
   from another folder.
+
+`deploy` hands the token to Ansible only as a secret variable, and the task that stores it runs with
+pipelining, so a deploy that is killed or loses power leaves no copy on the computer that ran it.
 
 **Setting it up, and a new token.**
 

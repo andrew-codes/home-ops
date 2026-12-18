@@ -49,6 +49,8 @@
         stdin_add_newline: false
       register: gcx_token_kept
       changed_when: gcx_token_kept.stdout | default('') == 'stored'
+      vars:
+        ansible_pipelining: true
       no_log: true
       when: gcx_keyring.rc == 0
 

@@ -22,7 +22,7 @@ type Guest = {
   guestVars: Record<string, any>
   /** The keys of firstmate-vm/public, each `<type> <base64> [comment]`. */
   operatorKeys: string[]
-  /** The operator keys as Ansible data, for runPlaybook's private vars file. */
+  /** The operator keys as Ansible data, for runPlaybook's secret variables. */
   secretVars: Record<string, any>
 }
 

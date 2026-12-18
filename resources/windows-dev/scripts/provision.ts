@@ -25,8 +25,8 @@ import { provisionDir, terraformDataDir, terraformVars } from "./terraform-vars"
  * agent on first, and only then does the playbook delete the autounattend ISO, so
  * the Windows password does not stay on the host.
  *
- * The Windows password and product key go to the playbook through a private
- * file (runPlaybook's secretVars), never on a command line. They do not reach
+ * The Windows password and product key go to the playbook through runPlaybook's
+ * secretVars, in ansible-playbook's environment, never on a command line. They do not reach
  * Terraform at all. The Proxmox API password reaches it as a TF_VAR environment
  * variable, as for resources/k8s.
  */

@@ -573,7 +573,7 @@ class ConsistencyTests(unittest.TestCase):
         self.assertNotRegex(text, r'variable "admin[A-Za-z]*Password"')
 
     def test_the_nas_login_stays_out_of_terraform_the_snippet_and_the_settings(self):
-        # The Home Assistant share's login goes only through deploy's secret file.
+        # The Home Assistant share's login goes only through deploy's secret variables.
         for path in (
             APP / "src" / "provision" / "provision.tf",
             APP / "src" / "provision" / "provision.yml",

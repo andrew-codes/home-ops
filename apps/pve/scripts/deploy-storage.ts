@@ -12,7 +12,7 @@ import { storageVars } from "./storage-vars"
  * network, storage and backup steps of `deploy` are not run, and vmbr0 is not reloaded.
  * The port is PVE_STORAGE_NIC and has no default. The play reports first and writes only
  * with PVE_STORAGE_BRIDGE=apply; it needs no cable. Logs in as root with the password from
- * 1Password, handed to ansible-playbook in a private file, like `deploy-gpu`. Run
+ * 1Password, handed to ansible-playbook in its environment, like `deploy-gpu`. Run
  * `verify-storage` after it.
  */
 const run = async (
