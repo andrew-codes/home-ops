@@ -577,7 +577,12 @@ function Install-Rubylight {
         $headers = @{ 'User-Agent' = 'home-ops-gaming-pc' }
         Invoke-WebRequest -Uri "$($script:RubylightReleaseUrl)/$name" -OutFile $installer -Headers $headers
 
-        $sums = (Invoke-WebRequest -Uri "$($script:RubylightReleaseUrl)/SHA256SUMS" -Headers $headers).Content
+        # GitHub serves release assets as application/octet-stream, and for that
+        # content type Invoke-WebRequest's .Content is a byte array, not text.
+        # RawContentStream holds the body's bytes whatever the content type, so
+        # decoding them gives the file's text either way.
+        $response = Invoke-WebRequest -Uri "$($script:RubylightReleaseUrl)/SHA256SUMS" -Headers $headers
+        $sums = [Text.Encoding]::UTF8.GetString($response.RawContentStream.ToArray())
         $line = @($sums -split "`r?`n" | Where-Object { $_ -match "\s\*?$([regex]::Escape($name))\s*$" }) | Select-Object -First 1
         if (-not $line) {
             throw "SHA256SUMS lists no checksum for $name"
