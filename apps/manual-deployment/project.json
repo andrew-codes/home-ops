@@ -4,11 +4,12 @@
   "sourceRoot": "apps/manual-deployment/src",
   "projectType": "application",
   "targets": {
-    "deploy": {
+    "dispatch": {
       "executor": "@ha/nx-executors:invoke",
+      "dependsOn": ["^prepare"],
       "options": {
         "cwd": "apps/manual-deployment",
-        "module": "scripts/deploy.ts"
+        "module": "scripts/dispatch.ts"
       }
     },
     "test": {

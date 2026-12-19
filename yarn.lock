@@ -2294,21 +2294,6 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@ha/coder@workspace:apps/coder":
-  version: 0.0.0-use.local
-  resolution: "@ha/coder@workspace:apps/coder"
-  dependencies:
-    "@ha/configuration-api": "workspace:^0.0.1"
-    "@ha/configuration-workspace": "workspace:^0.0.1"
-    "@ha/docker": "workspace:^0.0.1"
-    "@ha/jsonnet": "workspace:^0.0.1"
-    "@ha/kubectl": "workspace:^1.0.0"
-    "@ha/nx-executors": "workspace:^0.1.0"
-    "@types/shelljs": "npm:^0.8.15"
-    nx: "npm:^24.1.1"
-  languageName: unknown
-  linkType: soft
-
 "@ha/configuration-1password@workspace:^0.0.1, @ha/configuration-1password@workspace:packages/configuration-1password":
   version: 0.0.0-use.local
   resolution: "@ha/configuration-1password@workspace:packages/configuration-1password"
@@ -2532,21 +2517,6 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@ha/github-action-runners@workspace:apps/github-action-runners":
-  version: 0.0.0-use.local
-  resolution: "@ha/github-action-runners@workspace:apps/github-action-runners"
-  dependencies:
-    "@ha/configuration-api": "workspace:^0.0.1"
-    "@ha/configuration-workspace": "workspace:^0.0.1"
-    "@ha/docker": "workspace:^0.0.1"
-    "@ha/github-secrets": "workspace:^0.0.1"
-    "@ha/jsonnet": "workspace:^0.0.1"
-    "@ha/kubectl": "workspace:^1.0.0"
-    "@ha/nx-executors": "workspace:^0.1.0"
-    nx: "npm:^24.1.1"
-  languageName: unknown
-  linkType: soft
-
 "@ha/github-secrets@workspace:^0.0.1, @ha/github-secrets@workspace:packages/github-secrets":
   version: 0.0.0-use.local
   resolution: "@ha/github-secrets@workspace:packages/github-secrets"
@@ -2569,21 +2539,6 @@ __metadata:
     typescript: "npm:^5.7.3"
   bin:
     seal-github-secret: dist/seal.js
-  languageName: unknown
-  linkType: soft
-
-"@ha/gpu-scheduler@workspace:apps/gpu-scheduler":
-  version: 0.0.0-use.local
-  resolution: "@ha/gpu-scheduler@workspace:apps/gpu-scheduler"
-  dependencies:
-    "@ha/configuration-api": "workspace:^0.0.1"
-    "@ha/configuration-workspace": "workspace:^0.0.1"
-    "@ha/docker": "workspace:^0.0.1"
-    "@ha/jsonnet": "workspace:^0.0.1"
-    "@ha/kubectl": "workspace:^1.0.0"
-    "@ha/nx-executors": "workspace:^0.1.0"
-    nx: "npm:^24.1.1"
-    shelljs: "npm:^0.8.5"
   languageName: unknown
   linkType: soft
 
@@ -2729,7 +2684,6 @@ __metadata:
     "@types/node": "npm:^18.19.76"
     jest: "npm:^29.7.0"
     jest-when: "npm:^3.7.0"
-    lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.2.5"
     typescript: "npm:^5.7.3"
