@@ -822,7 +822,7 @@
     {
       "type": "stat",
       "title": "DERP route removals per minute",
-      "description": "DERP route removals tailscaled logged, averaged over five minutes. A phone moving between Wi-Fi and cellular does this repeatedly. The alert is more than 10 a minute for 10 minutes.",
+      "description": "DERP route removals tailscaled logged, averaged over five minutes. tailscaled logs at most one such line every 5 seconds after an initial burst of 5, so this tops out near 13 a minute and reads near 12 whenever a phone is active whenever a phone is active, even on a healthy direct path. It is context, not a health signal, and has no alert.",
       "id": 11,
       "datasource": {
         "type": "prometheus",
@@ -858,16 +858,8 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "blue",
                 "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 3
-              },
-              {
-                "color": "red",
-                "value": 10
               }
             ]
           },
@@ -1306,7 +1298,7 @@
     {
       "type": "timeseries",
       "title": "DERP route removals per minute",
-      "description": "DERP route removals tailscaled logged, averaged over five minutes.",
+      "description": "DERP route removals tailscaled logged, averaged over five minutes. tailscaled logs at most one such line every 5 seconds after an initial burst of 5, so this tops out near 13 a minute and reads near 12 whenever a phone is active whenever a phone is active, even on a healthy direct path. It is context, not a health signal, and has no alert.",
       "id": 18,
       "datasource": {
         "type": "prometheus",
