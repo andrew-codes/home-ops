@@ -23,7 +23,8 @@ from concurrent.futures import ThreadPoolExecutor
 TESTS = pathlib.Path(__file__).resolve().parent
 APP = TESTS.parent
 
-# Seconds one unit runs, read from a CI run's "classes with a fixture" and "slowest tests" lists. A unit not listed weighs 1.
+# Seconds one unit runs, read from a CI run's "classes with a fixture" and "slowest tests" lists.
+# A unit not listed weighs DEFAULT_WEIGHT for each test it holds.
 # A stale entry only unbalances the parts; every unit still runs in exactly one.
 WEIGHTS = {}
 DEFAULT_WEIGHT = 1
@@ -84,7 +85,7 @@ def run_units(units):
     a unit with a fixture is timed as a whole. Every other test runs in one invocation.
     Returns (exit code, output, [(seconds, unit)] for the fixture units).
     """
-    fixtures = [(unit, ids) for unit, ids in units if unit.count(".") == 1 and ids != [unit]]
+    fixtures = [(unit, ids) for unit, ids in units if ids != [unit]]
     others = [i for unit, ids in units if (unit, ids) not in fixtures for i in ids]
     invocations = ([("the tests without a fixture", others)] if others else []) + fixtures
     code, output, timed = 0, "", []

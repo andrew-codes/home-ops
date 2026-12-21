@@ -54,9 +54,9 @@ check "deploy-all runs its tests through tests.yml" "./.github/workflows/tests.y
 # `needs` alone still lets a job run after a failed test when it has an `if` like always(), so
 # publishing must have no condition of its own: the default is success().
 check "main publishes only after its tests job succeeded" "test none" \
-  '[(.jobs.publish.needs | if type == "array" then join(" ") else . end), (.jobs.publish.if // "none")] | join(" ")' main_json
+  '[(.jobs.publish.needs | if type == "array" then join(" ") else . end), (.jobs.publish | if has("if") then "if" else "none" end)] | join(" ")' main_json
 check "deploy-all publishes only after its tests job succeeded" "test none" \
-  '[(.jobs.deploy.needs | if type == "array" then join(" ") else . end), (.jobs.deploy.if // "none")] | join(" ")' all_json
+  '[(.jobs.deploy.needs | if type == "array" then join(" ") else . end), (.jobs.deploy | if has("if") then "if" else "none" end)] | join(" ")' all_json
 
 # A job-level `if` would skip what Dependabot must run. The only ones are always() on the last
 # jobs, which keeps them running, and failing, after a test job failed or was skipped.
@@ -72,6 +72,12 @@ check "the last job in tests.yml waits for every other job" "firstmate_vm other 
   '[.jobs.verify.needs[]] | sort | join(" ")' tests_json
 check "the test jobs run on hosted runners" "0" \
   '[.jobs | to_entries[] | select(.value."runs-on" != "ubuntu-latest")] | length' tests_json
+
+# The gate's failure must reach the job: no condition or continue-on-error on its step or job.
+check "Verify PR - Tests cannot be skipped or forgiven" "none none none" \
+  '[(.jobs.run_tests.steps[0] | if has("if") then "if" else "none" end),
+    (.jobs.run_tests.steps[0] | if has("continue-on-error") then "coe" else "none" end),
+    (.jobs.run_tests | if has("continue-on-error") then "coe" else "none" end)] | join(" ")'
 
 # A step-level `if` on a test step, or on the package step, would skip it for Dependabot.
 check "the test steps stay enabled for every actor" "3" \

@@ -67,6 +67,11 @@ def standard_discovery_ids(directory):
     return sorted(ids(unittest.TestLoader().discover(str(directory), top_level_dir=str(directory))))
 
 
+def standard_discovery_ids_with(fresh):
+    """Stock discovery of the real tests and the fresh file together."""
+    return standard_discovery_ids(TESTS) + standard_discovery_ids(fresh)
+
+
 class CiPartsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -97,14 +102,12 @@ class CiPartsTests(unittest.TestCase):
         # Its image is built once per process that runs it, up to ten minutes each.
         found = ci_parts.discover(pathlib.Path(self.fresh.name))
         found += [(i, u) for i, u in ci_parts.discover() if u in REAL_FIXTURE_CLASSES]
-        for cls, size in [("test_fresh.WithImage", 3), ("test_gcx.GcxTests", 9), ("test_unlock_keyring.UnlockKeyringTests", 9)]:
+        every = ci_parts.assign(found, 16)
+        for cls in ["test_fresh.WithImage", *REAL_FIXTURE_CLASSES]:
             with self.subTest(cls=cls):
-                holders = [b for b, units in enumerate(ci_parts.assign(found, 16))
-                           if any(i.startswith(cls + ".") for _, ids in units for i in ids)]
-                self.assertEqual(len(holders), 1)
-                together = [ids for units in ci_parts.assign(found, 16) for unit, ids in units if unit == cls]
-                self.assertEqual([len(ids) for ids in together], [size])
-
+                expected = sorted(i for i in standard_discovery_ids_with(self.fresh.name) if i.startswith(cls + "."))
+                together = [ids for units in every for unit, ids in units if unit == cls]
+                self.assertEqual(together, [expected])
 
 if __name__ == "__main__":
     unittest.main()
