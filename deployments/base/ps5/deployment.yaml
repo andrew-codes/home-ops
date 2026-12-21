@@ -35,13 +35,16 @@ spec:
             - name: DEBUG
               value: "@ha:ps5:*"
             # A token only starts a sign-in, and Sony expires it after about two
-            # months. This value wins over psn_accounts in config.json, account
-            # by account in list order. Text that is not JSON stops the bridge.
+            # months. This list is laid over psn_accounts in config.json by
+            # position, so both must keep the accounts in the same order.
+            # Optional, so that console control starts without the secret. Text
+            # that is not JSON stops the bridge, so the seal generator refuses it.
             - name: PSN_ACCOUNTS
               valueFrom:
                 secretKeyRef:
                   name: psn-accounts
                   key: accounts
+                  optional: true
             # The bridge renews its sign-in every hour and saves it here, so a
             # restart does not need a token that is still valid. The default
             # directory is inside the container and does not outlive it.
