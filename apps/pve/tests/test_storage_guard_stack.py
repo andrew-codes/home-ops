@@ -33,6 +33,9 @@ VMRULE = ROOT.parent.parent / "deployments" / "production" / "alerting" / "pve-v
 VM_IMAGE = "victoriametrics/victoria-metrics:v1.156.0"
 VMALERT_IMAGE = "victoriametrics/vmalert:v1.156.0"
 YQ_IMAGE = "mikefarah/yq:4.54.3"
+# Keep in step with apps/alerting/scripts/test-alertmanager.sh.
+ALERTMANAGER_IMAGE = "prom/alertmanager:v0.34.1"
+ALERTMANAGER = ROOT.parent.parent / "deployments" / "base" / "alerting" / "vmalertmanager.yaml"
 
 
 def free_port():
@@ -41,6 +44,14 @@ def free_port():
         return sock.getsockname()[1]
 
 
+def docker_works():
+    try:
+        return subprocess.run(["docker", "info"], capture_output=True, timeout=20).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+@unittest.skipUnless(docker_works(), "docker is not available")
 class StorageGuardStackTest(unittest.TestCase):
     # Containers sit on their own docker network, never the host's: the metrics store is
     # published on loopback only, vmalert reaches it by name, and the receiver (a plain
@@ -57,16 +68,20 @@ class StorageGuardStackTest(unittest.TestCase):
                                    stdin=source, capture_output=True, text=True, check=True).stdout
         (work / "rules.yaml").write_text(rules)
         cls.suffix = uuid.uuid4().hex[:8]
+        with open(ALERTMANAGER) as source:
+            config = subprocess.run(["docker", "run", "--rm", "-i", YQ_IMAGE, ".spec.configRawYaml"],
+                                    stdin=source, capture_output=True, text=True, check=True).stdout
+        (work / "alertmanager.template.yaml").write_text(config)
         cls.network = "sg-test-net-" + cls.suffix
         subprocess.run(["docker", "network", "create", cls.network], capture_output=True, text=True, check=True)
         cls.addClassCleanup(subprocess.run, ["docker", "network", "rm", cls.network], capture_output=True)
-        cls.alerts = []
-        alerts = cls.alerts
+        cls.notifications = []
+        notifications = cls.notifications
 
         class Receiver(http.server.BaseHTTPRequestHandler):
             def do_POST(handler):
                 body = handler.rfile.read(int(handler.headers["Content-Length"]))
-                alerts.extend(json.loads(body))
+                notifications.append(json.loads(body))
                 handler.send_response(200)
                 handler.end_headers()
                 handler.wfile.write(b"{}")
@@ -75,12 +90,25 @@ class StorageGuardStackTest(unittest.TestCase):
                 pass
         gateway = subprocess.run(["docker", "network", "inspect", "-f", "{{(index .IPAM.Config 0).Gateway}}", cls.network],
                                  capture_output=True, text=True, check=True).stdout.strip()
-        cls.receiver = http.server.HTTPServer((gateway, 0), Receiver)
+        try:
+            cls.receiver = http.server.HTTPServer((gateway, 0), Receiver)
+        except OSError as error:
+            # Docker Desktop's gateway address is not an address of this machine.
+            raise unittest.SkipTest("the docker network gateway cannot be bound here: %s" % error)
         cls.receiver_host = gateway
         cls.receiver_port = cls.receiver.server_address[1]
         threading.Thread(target=cls.receiver.serve_forever, daemon=True).start()
         cls.addClassCleanup(cls.receiver.server_close)
         cls.addClassCleanup(cls.receiver.shutdown)
+        # The real routes and grouping, with every receiver replaced by a webhook to this process.
+        receivers = ", ".join('{"name": "%s", "webhook_configs": [{"url": "http://%s:%d/"}]}' % (name, gateway, cls.receiver_port)
+                              for name in ("home-assistant", "healthchecks", "jira-incidents"))
+        with open(work / "alertmanager.template.yaml") as source:
+            rendered = subprocess.run(["docker", "run", "--rm", "-i", YQ_IMAGE, "del(.global) | .receivers = [%s]" % receivers],
+                                      stdin=source, capture_output=True, text=True, check=True).stdout
+        (work / "alertmanager.yaml").write_text(rendered)
+        cls.start("am", ALERTMANAGER_IMAGE, ["--config.file=/work/alertmanager.yaml", "--storage.path=/tmp/am"],
+                  mounts=["%s:/work:ro" % cls.work.name])
         cls.vm_port = free_port()
         cls.start("vm", VM_IMAGE, ["-storageDataPath=/data", "-retentionPeriod=1d", "-search.latencyOffset=0s"],
                   publish="127.0.0.1:%d:8428" % cls.vm_port)
@@ -151,14 +179,18 @@ class StorageGuardStackTest(unittest.TestCase):
         self.start("vmalert", VMALERT_IMAGE,
                    ["-rule=/work/rules.yaml", "-datasource.url=http://sg-test-vm-%s:8428" % self.suffix,
                     "-remoteWrite.url=http://sg-test-vm-%s:8428" % self.suffix,
-                    "-notifier.url=http://%s:%d" % (self.receiver_host, self.receiver_port), "-evaluationInterval=5s"],
+                    "-notifier.url=http://sg-test-am-%s:9093" % self.suffix, "-evaluationInterval=5s"],
                    mounts=["%s:/work:ro" % self.work.name])
-        self.wait_for(lambda: len({a["labels"].get("repair") for a in self.alerts
-                                   if a["labels"]["alertname"] == "PVEStoragePortRepaired"}) == 2,
-                      "two PVEStoragePortRepaired alerts at the receiver")
-        repairs = {a["labels"]["repair"] for a in self.alerts if a["labels"]["alertname"] == "PVEStoragePortRepaired"}
-        self.assertEqual(len(repairs), 2)
-        self.assertFalse([a for a in self.alerts if a["labels"]["alertname"] == "PVEStorageGuardSilent"])
+        def pushes():
+            return [[a["labels"] for a in n["alerts"]] for n in self.notifications]
+        # Alertmanager waits 30 seconds before its first notification for a group.
+        self.wait_for(lambda: sum(len(p) for p in pushes() if p and p[0]["alertname"] == "PVEStoragePortRepaired") >= 2,
+                      "the repair alerts at the receiver", seconds=120)
+        repair_pushes = [p for p in pushes() if p and p[0]["alertname"] == "PVEStoragePortRepaired"]
+        # Each repair is its own notification, not one list of both.
+        self.assertEqual([len(p) for p in repair_pushes], [1, 1])
+        self.assertEqual(len({p[0]["repair"] for p in repair_pushes}), 2)
+        self.assertFalse([p for p in pushes() if any(l["alertname"] == "PVEStorageGuardSilent" for l in p)])
         self.wait_for(lambda: self.query("pve:storage_guard_reported"), "the reported marker written by vmalert")
 
 

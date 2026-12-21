@@ -855,5 +855,54 @@ class HostChangesTest(GuardTest):
         self.assertEqual(guard.state["halted"]["reason"], "identity_mismatch")
 
 
+    def test_a_config_read_error_during_a_resumed_repair_does_not_remove_the_chip(self):
+        self.drop()
+        self.host.fail_commands = {"master"}
+        self.cycle()
+        self.host.fail_commands = set()
+        self.host.writes.clear()
+        os.unlink(str(self.host.chip_dir / "config"))
+        self.cycle()
+        self.assertEqual(self.host.destructive(), [])
+
+    def test_a_message_that_only_mentions_the_loss_is_not_a_loss(self):
+        self.learned()
+        self.host.log("igc 0000:04:00.0 nic1: reset after PCIe link lost earlier")
+        self.cycle()
+        self.assertEqual(self.saved()["repairs"], 0)
+
+    def test_a_repair_is_not_finished_when_the_port_changes_after_the_last_write(self):
+        self.drop()
+        original = self.host.run
+
+        def change_address_after_up(argv, timeout=10):
+            result = original(argv, timeout)
+            if argv == UP:
+                (self.host.chip_dir / "net" / "nic1" / "address").write_text("de:ad:be:ef:00:01\n")
+            return result
+        self.host.run = change_address_after_up
+        guard = self.cycle()
+        self.assertEqual(guard.state["repairs_ok"], 0)
+        self.assertIsNotNone(self.saved()["fault"])
+
+    def test_power_writes_stop_when_the_chip_changes_between_two_writes(self):
+        self.learned()
+        self.host.boot = "boot-2"
+        for name in ("l1_aspm", "l1_2_aspm"):
+            (self.host.chip_dir / "link" / name).write_text("1\n")
+        original = self.host.write
+        changed = []
+
+        def change_address_on_first_write(path, value):
+            if not changed:
+                changed.append(path)
+                (self.host.chip_dir / "net" / "nic1" / "address").write_text("de:ad:be:ef:00:01\n")
+            return original(path, value)
+        self.host.write = change_address_on_first_write
+        guard = self.cycle()
+        self.assertEqual(guard.state["halted"]["reason"], "identity_mismatch")
+        self.assertEqual(len([w for w in self.host.writes if "/link/" in w[0] or "/power/" in w[0]]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

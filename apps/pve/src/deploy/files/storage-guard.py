@@ -132,6 +132,7 @@ class Guard:
         self.state_dir = state_dir
         self.state_file = os.path.join(state_dir, "state.json")
         self.state = self.load()
+        self.cycle_started = host.monotonic()
         self.state_name = "ok"
         self.reason = ""
 
@@ -326,6 +327,8 @@ class Guard:
             if entry["value"] != entry["wanted"]:
                 if deadline is not None and self.host.monotonic() >= deadline:
                     break
+                if not self.exact(identity, ("match",)):
+                    break
                 self.host.write(self.device_dir(entry["device"]) + "/" + entry["file"], entry["wanted"])
         after = self.power_report(identity)
         for entry in after["entries"]:
@@ -365,7 +368,7 @@ class Guard:
         threshold = max(self.state["journal_floor_us"], self.state["last_repair_start_us"])
         # The kernel writes "<driver> <address>: <message>", and netdev_err adds the interface
         # name ("igc <address> nic1: <message>"): only a line this chip emitted counts.
-        mine = re.compile(r"^\S+ " + re.escape(bdf) + r"( \S+)?: .*" + re.escape(LOG_MARK))
+        mine = re.compile(r"^\S+ " + re.escape(bdf) + r"( \S+)?: " + re.escape(LOG_MARK))
         lost = False
         for line in text.splitlines():
             try:
@@ -431,7 +434,7 @@ class Guard:
         on fresh evidence (the log line or all ones of this run), never on an old fault alone.
         """
         bdf = identity["bdf"]
-        if self.chip_present(identity) and (evidence or self.lost_on_bus(bdf) is not False):
+        if self.chip_present(identity) and (evidence or self.lost_on_bus(bdf) is True):
             if self.expired(deadline) or not self.exact(identity, ("match", "gone")):
                 return False
             if not self.host.write(self.device_dir(bdf) + "/remove", "1"):
@@ -439,6 +442,10 @@ class Guard:
             self.host.sleep(1)
         if self.chip_back(identity):
             return True
+        if self.chip_present(identity):
+            # Present, not shown to be lost by this run, and not answering: nothing here may write to it.
+            self.say("the chip is on the bus but its state cannot be told: not touching it")
+            return False
         if self.expired(deadline) or not self.exact(identity, ("match", "gone", "partial")):
             return False
         self.say("rescanning the PCI bus below the parent port")
@@ -504,8 +511,9 @@ class Guard:
         """(driver, bridge and administrative up are back, carrier and speed are up). Only the first decides whether the repair is finished."""
         self.wait(WAIT_LINK, deadline, lambda: self.link()["carrier"] == 1 and self.link()["speed"] > 0)
         link = self.link()
-        structural = (self.driver_of(identity["bdf"]) == identity["driver"] and self.master_of(self.nic) == self.bridge
-                      and self.admin_up())
+        # The endpoint is read again after the last write: a swapped device is not a repair.
+        structural = (self.confirm(identity)[0] == "match" and self.driver_of(identity["bdf"]) == identity["driver"]
+                      and self.master_of(self.nic) == self.bridge and self.admin_up())
         healthy = link["carrier"] == 1 and link["speed"] > 0
         self.say("after the repair: driver %s, bridge %s, up %s, carrier %d, %d Mbit/s: %s" % (
             self.driver_of(identity["bdf"]), self.master_of(self.nic), self.admin_up(), link["carrier"], link["speed"],
@@ -518,8 +526,8 @@ class Guard:
 
     def recover(self, identity: dict, why: str, evidence: bool) -> None:
         """One attempt, counted and saved before its first write so an interruption cannot hide it."""
-        started = self.host.monotonic()
-        deadline = started + REPAIR_BUDGET
+        # The budget runs from the start of the cycle that saw the loss, journal and config reads included.
+        deadline = self.cycle_started + REPAIR_BUDGET
         now = self.host.now()
         if self.state["fault"] is None:
             self.state["fault"] = {"reason": why, "since": int(now)}
@@ -550,6 +558,7 @@ class Guard:
     # One cycle -----------------------------------------------------------------------------
 
     def cycle(self) -> None:
+        self.cycle_started = self.host.monotonic()
         identity = self.state["identity"]
         if identity is None:
             identity, why = self.learn()

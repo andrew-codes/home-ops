@@ -21,7 +21,7 @@ chmod 755 "$work"
 # The rules live in a VMRule, which vmalert-tool cannot read, so the rule groups
 # are extracted into a plain rules file first.
 docker run --rm -i "$yq_image" '{"groups": .spec.groups}' <"$vmrule" >"$work/rules.yaml"
-cp "$root/tests/pve-rules.test.yaml" "$work/"
+cp "$root/tests/pve-rules.test.yaml" "$root/tests/pve-rules-long.test.yaml" "$work/"
 
 docker run --rm -v "$work:/work:ro" -w /work "$image" \
-  unittest --disableAlertgroupLabel --files=/work/pve-rules.test.yaml
+  unittest --disableAlertgroupLabel --files=/work/pve-rules.test.yaml --files=/work/pve-rules-long.test.yaml

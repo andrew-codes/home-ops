@@ -44,7 +44,7 @@
 
 - name: Say that the deploy failed
   ansible.builtin.debug:
-    msg: "The deploy FAILED before it finished. This is the state it found, not the state it wanted."
+    msg: "The deploy FAILED before it finished. {{ storage_guard_failure_note | default('') }} This is the state it found, not the state it wanted."
   when: not (storage_guard_report_assert | default(true) | bool)
 
 - name: Print whether the guard runs and power saving is off
