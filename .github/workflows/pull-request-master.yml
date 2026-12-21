@@ -10,6 +10,20 @@ jobs:
     uses: ./.github/workflows/tests.yml
     secrets: inherit
 
+  run_tests:
+    # A called workflow's jobs are named "tests / <job>", so the check people know by this name
+    # is this job. always() keeps it running, and failing, when a test job failed or was skipped.
+    name: Verify PR - Tests
+    if: always()
+    needs:
+      - tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail unless every test job succeeded
+        run: '[ "$TESTS" = success ]'
+        env:
+          TESTS: ${{ needs.tests.result }}
+
   build:
     name: Verify PR - Package
     runs-on: ubuntu-latest

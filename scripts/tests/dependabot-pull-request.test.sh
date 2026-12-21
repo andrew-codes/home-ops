@@ -51,19 +51,24 @@ check "main runs its tests through tests.yml" "./.github/workflows/tests.yml" \
   '.jobs.test.uses // "missing"' main_json
 check "deploy-all runs its tests through tests.yml" "./.github/workflows/tests.yml" \
   '.jobs.test.uses // "missing"' all_json
-check "main publishes only after its tests job" "test" \
-  '.jobs.publish.needs | if type == "array" then join(" ") else . end' main_json
-check "deploy-all publishes only after its tests job" "test" \
-  '.jobs.deploy.needs | if type == "array" then join(" ") else . end' all_json
+# `needs` alone still lets a job run after a failed test when it has an `if` like always(), so
+# publishing must have no condition of its own: the default is success().
+check "main publishes only after its tests job succeeded" "test none" \
+  '[(.jobs.publish.needs | if type == "array" then join(" ") else . end), (.jobs.publish.if // "none")] | join(" ")' main_json
+check "deploy-all publishes only after its tests job succeeded" "test none" \
+  '[(.jobs.deploy.needs | if type == "array" then join(" ") else . end), (.jobs.deploy.if // "none")] | join(" ")' all_json
 
-# A job-level `if` would skip what Dependabot must run. The only one is the last job's always(),
-# which keeps it running, and failing, after a test job failed or was skipped.
-check "no job in the pull request workflow is skipped for any actor" "0" '[.jobs[] | select(has("if"))] | length'
-check "the only job in tests.yml with an if is Verify PR - Tests, and its if is always()" "verify always()" \
+# A job-level `if` would skip what Dependabot must run. The only ones are always() on the last
+# jobs, which keeps them running, and failing, after a test job failed or was skipped.
+check "the pull request workflow's only job with an if is Verify PR - Tests, and its if is always()" "run_tests always()" \
+  '[.jobs | to_entries[] | select(.value | has("if")) | "\(.key) \(.value.if)"] | join(",")'
+check "Verify PR - Tests is the pull request job of that name and waits for the tests" "run_tests tests" \
+  '[.jobs | to_entries[] | select(.value.name == "Verify PR - Tests") | "\(.key) \(.value.needs | if type == "array" then join(" ") else . end)"] | join(",")'
+check "Verify PR - Tests fails unless the tests job succeeded" "success" \
+  '.jobs.run_tests.steps[0] | select(.run == "[ \"$TESTS\" = success ]") | .env.TESTS | select(. == "${{ needs.tests.result }}") | "success"'
+check "the only job in tests.yml with an if is the last one, and its if is always()" "verify always()" \
   '[.jobs | to_entries[] | select(.value | has("if")) | "\(.key) \(.value.if)"] | join(",")' tests_json
-check "Verify PR - Tests is the job of that name" "verify" \
-  '[.jobs | to_entries[] | select(.value.name == "Verify PR - Tests") | .key] | join(",")' tests_json
-check "Verify PR - Tests waits for every other job" "firstmate_vm other pve_windows_dev" \
+check "the last job in tests.yml waits for every other job" "firstmate_vm other pve_windows_dev" \
   '[.jobs.verify.needs[]] | sort | join(" ")' tests_json
 check "the test jobs run on hosted runners" "0" \
   '[.jobs | to_entries[] | select(.value."runs-on" != "ubuntu-latest")] | length' tests_json

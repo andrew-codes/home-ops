@@ -2,7 +2,7 @@ name: "Run all tests"
 
 # The tests, split over parallel jobs. The Python tests of firstmate-vm are most of the work, so
 # they run in four parts (resources/firstmate-vm/tests/ci_parts.py). Every test runs in exactly one
-# job; Verify PR - Tests fails unless every job succeeded, and callers wait for it.
+# job; the last job fails unless every job succeeded, and publishing waits for the call.
 on:
   workflow_call:
     inputs:
@@ -22,6 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         part: [1, 2, 3, 4]
+    # The Python tests use neither Node nor Yarn, so these jobs skip installing them.
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,19 +30,6 @@ jobs:
           ref: ${{ inputs.ref }}
       - name: Use the Docker Hub cache
         uses: ./.github/actions/docker-hub-cache
-      - name: Extract node version from package.json
-        id: node_version
-        run: |
-          version="$(jq -r '.engines.node | gsub(">="; "")' package.json)"
-          echo "value=$version" >> "$GITHUB_OUTPUT"
-      - name: Use Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "${{ steps.node_version.outputs.value }}"
-      - name: Use Yarn
-        run: corepack enable
-      - name: Install deps
-        run: yarn
       - name: Run firstmate-vm Python tests
         run: python3 tests/ci_parts.py --part $((${{ matrix.part }} - 1)) --parts ${{ strategy.job-total }} --processes 4
         working-directory: resources/firstmate-vm
@@ -102,9 +90,12 @@ jobs:
       - name: Install deps
         run: yarn
       - name: Run all other tests
+        # Both commands run even when the first fails, so every failure shows in one run.
         run: |
-          yarn nx run-many --target=test --parallel --all --exclude=firstmate-vm,pve,windows-dev
-          yarn nx run firstmate-vm:test/not-python
+          status=0
+          yarn nx run-many --target=test --parallel --all --exclude=firstmate-vm,pve,windows-dev || status=1
+          yarn nx run firstmate-vm:test/not-python || status=1
+          exit "$status"
       - name: Coverage
         # Dependabot's runs get no Actions secrets, so they have no Codecov token, and
         # Codecov rate limits uploads without one. Its runs skip the upload and so have
@@ -115,7 +106,7 @@ jobs:
           CODECOV_TOKEN: ${{ secrets.CODE_COV_TOKEN }}
 
   verify:
-    name: Verify PR - Tests
+    name: All test jobs succeeded
     # always() keeps this job running when a test job failed or was skipped; its own result is
     # what callers wait for.
     if: always()

@@ -16,13 +16,14 @@ import pathlib
 import re
 import subprocess
 import sys
-import tempfile
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 TESTS = pathlib.Path(__file__).resolve().parent
 APP = TESTS.parent
 
-# Seconds one unit runs, read from a CI run's "Slowest test durations". A unit not listed weighs 1.
+# Seconds one unit runs, read from a CI run's "classes with a fixture" and "slowest tests" lists. A unit not listed weighs 1.
 # A stale entry only unbalances the parts; every unit still runs in exactly one.
 WEIGHTS = {}
 DEFAULT_WEIGHT = 1
@@ -36,10 +37,10 @@ def flatten(suite):
             yield item
 
 
-def discover():
+def discover(tests=TESTS):
     """Every test discovery finds, as (id, unit key) pairs. An import failure is an error."""
-    sys.path.insert(0, str(TESTS))
-    suite = unittest.TestLoader().discover(str(TESTS), top_level_dir=str(TESTS))
+    sys.path.insert(0, str(tests))
+    suite = unittest.TestLoader().discover(str(tests), top_level_dir=str(tests))
     found = []
     for test in flatten(suite):
         test_id = test.id()
@@ -53,40 +54,60 @@ def discover():
 
 
 def assign(found, buckets):
-    """Maps each bucket to the test ids it runs; every id lands in exactly one bucket."""
+    """Maps each bucket to its units, as (unit key, test ids); every id lands in exactly one."""
     units = {}
     for test_id, unit in found:
         units.setdefault(unit, []).append(test_id)
+    weights = {u: WEIGHTS.get(u, DEFAULT_WEIGHT * len(ids)) for u, ids in units.items()}
     load = [0] * buckets
     result = [[] for _ in range(buckets)]
-    for unit in sorted(units, key=lambda u: (-WEIGHTS.get(u, DEFAULT_WEIGHT * len(units[u])), u)):
-        weight = WEIGHTS.get(unit, DEFAULT_WEIGHT * len(units[unit]))
+    for unit in sorted(units, key=lambda u: (-weights[u], u)):
         bucket = min(range(buckets), key=lambda b: (load[b], b))
-        load[bucket] += weight
-        result[bucket].extend(sorted(units[unit]))
+        load[bucket] += weights[unit]
+        result[bucket].append((unit, sorted(units[unit])))
     return result
 
 
 def part_processes(found, part, parts, processes):
-    return [ids for b, ids in enumerate(assign(found, parts * processes)) if b % parts == part and ids]
+    """The units of each of the part's processes."""
+    return [units for b, units in enumerate(assign(found, parts * processes)) if b % parts == part and units]
 
 
-def run_process(ids, log):
-    # Not discover: it would run everything. -m unittest takes test ids and runs them in order.
-    command = [sys.executable, "-m", "unittest", "--durations", "0", *ids]
-    return subprocess.Popen(command, cwd=TESTS, stdout=log, stderr=subprocess.STDOUT, text=True)
+def part_ids(found, part, parts, processes):
+    return [i for units in part_processes(found, part, parts, processes) for _, ids in units for i in ids]
+
+
+def run_units(units):
+    """Runs a process's units one after another, each class with a fixture on its own.
+
+    unittest's per-test durations leave out setUpClass, where a class builds its Docker image, so
+    a unit with a fixture is timed as a whole. Every other test runs in one invocation.
+    Returns (exit code, output, [(seconds, unit)] for the fixture units).
+    """
+    fixtures = [(unit, ids) for unit, ids in units if unit.count(".") == 1 and ids != [unit]]
+    others = [i for unit, ids in units if (unit, ids) not in fixtures for i in ids]
+    invocations = ([("the tests without a fixture", others)] if others else []) + fixtures
+    code, output, timed = 0, "", []
+    for name, ids in invocations:
+        started = time.monotonic()
+        # Not discover: it would run everything. -m unittest takes test ids and runs them in order.
+        done = subprocess.run([sys.executable, "-m", "unittest", "--durations", "0", *ids], cwd=TESTS,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        code = code or done.returncode
+        output += f"--- {name}\n{done.stdout}\n"
+        if (name, ids) in fixtures:
+            timed.append((time.monotonic() - started, name))
+    return code, output, timed
 
 
 def summarize(outputs):
     ran = skipped = 0
     slowest = []
     for text in outputs:
-        match = re.search(r"^Ran (\d+) tests? in", text, re.M)
-        ran += int(match.group(1)) if match else 0
-        match = re.search(r"skipped=(\d+)", text)
-        skipped += int(match.group(1)) if match else 0
-        section = text.split("Slowest test durations", 1)[-1] if "Slowest test durations" in text else ""
-        slowest += re.findall(r"^([\d.]+)s (.+)$", section, re.M)
+        ran += sum(int(n) for n in re.findall(r"^Ran (\d+) tests? in", text, re.M))
+        skipped += sum(int(n) for n in re.findall(r"skipped=(\d+)", text))
+        for section in text.split("Slowest test durations")[1:]:
+            slowest += re.findall(r"^([\d.]+)s (.+)$", section.split("\n\n")[0], re.M)
     return ran, skipped, sorted(((float(s), n) for s, n in slowest), reverse=True)
 
 
@@ -103,30 +124,30 @@ def main():
     found = discover()
     groups = part_processes(found, args.part, args.parts, args.processes)
     if args.list:
-        for index, ids in enumerate(groups):
+        for index, units in enumerate(groups):
+            ids = [i for _, unit_ids in units for i in unit_ids]
             print(f"part {args.part} process {index}: {len(ids)} tests")
             for test_id in ids:
                 print(f"  {test_id}")
         return 0
-    print(f"part {args.part + 1} of {args.parts}: {sum(map(len, groups))} of {len(found)} tests in {len(groups)} processes", flush=True)
-    with tempfile.TemporaryDirectory() as work:
-        logs = [open(pathlib.Path(work) / f"{i}.log", "w+") for i in range(len(groups))]
-        running = [run_process(ids, log) for ids, log in zip(groups, logs)]
-        codes = [process.wait() for process in running]
-        outputs = []
-        for index, log in enumerate(logs):
-            log.seek(0)
-            text = log.read()
-            outputs.append(text)
-            print(f"::group::part {args.part + 1} process {index + 1} (exit {codes[index]})")
-            print(text)
-            print("::endgroup::", flush=True)
-    ran, skipped, slowest = summarize(outputs)
-    print(f"part {args.part + 1} of {args.parts}: ran {ran} tests, skipped {skipped}")
-    print(f"slowest tests in part {args.part + 1}:")
+    label = f"part {args.part + 1} of {args.parts}"
+    count = sum(len(ids) for units in groups for _, ids in units)
+    print(f"{label}: {count} of {len(found)} tests in {len(groups)} processes", flush=True)
+    with ThreadPoolExecutor(max_workers=max(len(groups), 1)) as pool:
+        results = list(pool.map(run_units, groups))
+    for index, (code, output, _) in enumerate(results):
+        print(f"::group::{label} process {index + 1} (exit {code})")
+        print(output)
+        print("::endgroup::", flush=True)
+    ran, skipped, slowest = summarize([output for _, output, _ in results])
+    print(f"{label}: ran {ran} tests, skipped {skipped}")
+    print(f"slowest tests in {label}, setUpClass not counted:")
     for seconds, name in slowest[: args.slowest]:
         print(f"  {seconds:8.2f}s {name}")
-    return 1 if any(codes) else 0
+    print(f"classes with a fixture in {label}, fixture and tests together:")
+    for seconds, name in sorted((t for _, _, timed in results for t in timed), reverse=True):
+        print(f"  {seconds:8.2f}s {name}")
+    return 1 if any(code for code, _, _ in results) else 0
 
 
 if __name__ == "__main__":

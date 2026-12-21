@@ -59,8 +59,7 @@
       "options": {
         "commands": [
           "python3 -m unittest discover -s tests",
-          "jest",
-          "bash scripts/test-rules.sh"
+          "bash scripts/test-not-python.sh"
         ],
         "parallel": false,
         "cwd": "{projectRoot}"
@@ -70,8 +69,7 @@
       "executor": "nx:run-commands",
       "options": {
         "commands": [
-          "jest",
-          "bash scripts/test-rules.sh"
+          "bash scripts/test-not-python.sh"
         ],
         "parallel": false,
         "cwd": "{projectRoot}"
