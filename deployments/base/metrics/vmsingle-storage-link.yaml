@@ -1,0 +1,33 @@
+---
+# A second, small VMSingle for the storage link alert (deployments/base/alerting,
+# storage-link-vmrule.yaml). The main VMSingle keeps its data on a disk behind the
+# storage link, so when that link drops it stops answering and every rule that
+# reads it goes silent with it. This one keeps one day on the node's own disk
+# (emptyDir), never on truenas-iscsi, and holds only the storage port's traffic
+# counters (the remoteWrite in helm-release.yaml). It is fed by vmagent and read by
+# the storage-link vmalert, nothing else.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMSingle
+metadata:
+  name: storage-link
+spec:
+  retentionPeriod: "1d"
+  image:
+    repository: victoriametrics/victoria-metrics
+    tag: v1.156.0
+  # Naming the volume "data" makes the operator use it instead of creating its own
+  # PVC. An emptyDir is lost with the pod; the store refills within a minute and
+  # the alert only needs the last few minutes.
+  storageDataPath: /victoria-metrics-data
+  volumes:
+    - name: data
+      emptyDir:
+        sizeLimit: 1Gi
+  ingestOnlyMode: true
+  disableSelfServiceScrape: true
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      memory: 256Mi

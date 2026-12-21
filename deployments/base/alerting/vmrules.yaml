@@ -39,7 +39,7 @@ spec:
         # only a warning. Critical alerts open one by their severity (see the
         # routes in vmalertmanager.yaml).
         - alert: TargetDown
-          expr: up{job!~"kubernetes-nodes|kubernetes-apiservers|gaming-pc|pihole-host|exitnode-host"} == 0
+          expr: up{job!~"kubernetes-nodes|kubernetes-apiservers|gaming-pc|pihole-host|exitnode-host|victoria-metrics-storage-link|vmalert-storage-link"} == 0
           for: 5m
           labels:
             severity: warning
@@ -225,6 +225,21 @@ spec:
             description: "vlagent on node {{ $labels.node }} has been retrying writes to VictoriaLogs for 15 minutes ({{ $value | humanize }} failed writes/s). The pod logs wait in vlagent, whose disk queue drops the oldest ones when it is full. The log of the vlagent pod on that node (kubectl logs) says why the writes fail: VictoriaLogs refuses them, for example because its disk is full, or vlagent cannot reach it."
     - name: alerting-pipeline
       rules:
+        # The storage link alert (storage-link-vmrule.yaml) runs on its own store and
+        # rule engine, which the main vmalert cannot see into. When either is down
+        # the critical alert cannot fire, so this says so. It reads the scrape
+        # status that vmagent writes to the main store. If the storage link itself
+        # is what dropped, this rule cannot be evaluated either, but then the critical
+        # alert is the one that matters and it does not depend on the main store.
+        # Left out of TargetDown, which would say the same thing less clearly.
+        - alert: StorageLinkAlertingDown
+          expr: up{job=~"victoria-metrics-storage-link|vmalert-storage-link"} == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The storage link alert cannot fire: {{ $labels.job }} is down"
+            description: 'The {{ if eq $labels.job "vmalert-storage-link" }}rule engine{{ else }}small metrics store{{ end }} behind the critical StorageLinkDown alert ({{ $labels.instance }}, job {{ $labels.job }}) has not answered scrapes for 5 minutes. Until it is back, a lost storage link raises no alert. Check the pods of the VMSingle and VMAlert named storage-link.'
         - alert: VMAlertRuleErrors
           expr: increase(vmalert_execution_errors_total[5m]) > 0
           for: 10m

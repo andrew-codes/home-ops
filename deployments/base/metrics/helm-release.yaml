@@ -31,6 +31,19 @@ spec:
         # At the cap vmagent drops the oldest metrics. Without one the queue grows
         # until the node runs out of disk space and the kubelet evicts pods.
         maxDiskUsagePerURL: 50GB
+      # The second, small VMSingle on the node's own disk
+      # (vmsingle-storage-link.yaml). It gets only the storage port's traffic
+      # counters, which the storage-link vmalert reads while the main VMSingle, on
+      # a disk behind the storage link, is unreachable. The chart turns this list
+      # into a config file for -remoteWrite.urlRelabelConfig of this url alone. Each
+      # remoteWrite has its own queue, so a stuck main VMSingle never holds this one
+      # back. enp6s19 is the storage NIC of k8s-main; change it here and in
+      # deployments/base/alerting/storage-link-vmrule.yaml together.
+      - url: "http://vmsingle-storage-link.default.svc.cluster.local:8428/api/v1/write"
+        urlRelabelConfig:
+          - source_labels: ["job", "device", "__name__"]
+            regex: "node-exporter;enp6s19;node_network_(receive|transmit)_(packets|bytes)_total"
+            action: "keep"
     rbac:
       # The chart stopped granting nodes/proxy by default (chart v0.31.0), but the
       # kubelet and cAdvisor jobs below scrape through the API server node proxy.
@@ -91,6 +104,17 @@ spec:
           static_configs:
             - targets:
                 - "vmalert-vmalert.default.svc.cluster.local:8080"
+        # The storage link alert's own store and rule engine
+        # (deployments/base/alerting/vmalert-storage-link.yaml). Their series go to the
+        # main store, which the main vmalert reads: StorageLinkAlertingDown watches them.
+        - job_name: "victoria-metrics-storage-link"
+          static_configs:
+            - targets:
+                - "vmsingle-storage-link.default.svc.cluster.local:8428"
+        - job_name: "vmalert-storage-link"
+          static_configs:
+            - targets:
+                - "vmalert-storage-link.default.svc.cluster.local:8080"
         - job_name: "alertmanager"
           static_configs:
             - targets:

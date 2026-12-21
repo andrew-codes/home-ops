@@ -10,6 +10,14 @@ spec:
   replicaCount: 1
   evaluationInterval: 30s
   selectAllByDefault: true
+  # Every VMRule except the ones labelled for the storage-link vmalert
+  # (vmalert-storage-link.yaml), which read the second store instead. Without this
+  # the storage link rule would also run here, against the store that goes dark with
+  # the link, and fire twice.
+  ruleSelector:
+    matchExpressions:
+      - key: home-ops/rule-engine
+        operator: DoesNotExist
   disableSelfServiceScrape: true
   datasource:
     url: http://vmsingle-vmsingle.default.svc.cluster.local:8428

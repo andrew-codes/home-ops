@@ -1,0 +1,38 @@
+---
+# The second rule engine, for the storage link alert only. It reads and writes
+# only the second VMSingle (deployments/base/metrics/vmsingle-storage-link.yaml,
+# on the node's own disk), so it keeps evaluating when the storage link is down and
+# the main VMSingle, which sits on a disk behind that link, does not answer. It
+# loads only the VMRules labelled for it and sends to the same Alertmanager as vmalert.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMAlert
+metadata:
+  name: storage-link
+spec:
+  replicaCount: 1
+  evaluationInterval: 15s
+  # Not selectAllByDefault: only the VMRules that carry the label below.
+  selectAllByDefault: false
+  ruleSelector:
+    matchLabels:
+      home-ops/rule-engine: storage-link
+  disableSelfServiceScrape: true
+  datasource:
+    url: http://vmsingle-storage-link.default.svc.cluster.local:8428
+  remoteWrite:
+    url: http://vmsingle-storage-link.default.svc.cluster.local:8428
+  remoteRead:
+    url: http://vmsingle-storage-link.default.svc.cluster.local:8428
+  notifier:
+    url: http://vmalertmanager-vmalertmanager.default.svc.cluster.local:9093
+  extraArgs:
+    # Same alert source link as vmalert. The storage port's counters are also in the
+    # main store, which is what Grafana's datasource reads.
+    external.url: https://grafana.smith-simms.family
+    external.alert.source: 'explore?schemaVersion=1&panes={"p":{"datasource":"victoriametrics","queries":[{"refId":"A","expr":{{ .Expr|jsonEscape|queryEscape }}}],"range":{"from":"{{ (.ActiveAt.Add (parseDurationTime "-1h")).UnixMilli }}","to":"now"}}}&orgId=1'
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
