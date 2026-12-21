@@ -77,9 +77,10 @@ def units(suite):
 def load(name, folder=TESTS):
     """The tests a unit's name stands for, loaded as discover loaded them for the whole run."""
     loader = unittest.TestLoader()
-    if not os.path.isfile(os.path.join(folder, *name.split(".")) + ".py"):
+    path = os.path.join(folder, *name.split("."))
+    if not (os.path.isfile(f"{path}.py") or os.path.isfile(os.path.join(path, "__init__.py"))):
         return loader.loadTestsFromName(name)
-    # A whole module. Loading it by name stops at a SkipTest or an error raised as it is imported,
+    # A whole module or package. Loading it by name stops at a SkipTest or an error raised as it is imported,
     # where discover reports a skipped or a failing test; these are the tests discover makes for them.
     try:
         module = importlib.import_module(name)
@@ -127,11 +128,22 @@ class Unit:
         return not self.passed() or bool(self.output.strip())
 
 
+def kill_group(group, signum):
+    try:
+        os.killpg(group, signum)
+    except ProcessLookupError:
+        pass
+
+
 class Runner:
     def __init__(self, jobs):
         self.jobs = jobs
+        # Units whose process group may still hold processes. Each one's process stays unreaped until
+        # it leaves this set, so that its id, which is its group's, cannot go to another process.
         self.running = set()
-        self.lock = threading.Lock()
+        # Reentrant, since stop() takes it in a signal handler that can interrupt its holder.
+        self.lock = threading.RLock()
+        self.ended = threading.Condition(self.lock)
         self.stopping = False
 
     def run_unit(self, name, result_path):
@@ -145,9 +157,16 @@ class Runner:
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
                 start_new_session=True)
             self.running.add(process)
-        output, _ = process.communicate()
+        output = process.stdout.read()
+        process.stdout.close()
+        # Ended, but left unreaped until its group is gone (see self.running).
+        os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
         with self.lock:
+            # Whatever the unit left running in its group ends with it, piped or not.
+            kill_group(process.pid, signal.SIGKILL)
+            process.wait()
             self.running.discard(process)
+            self.ended.notify_all()
         try:
             with open(result_path) as file:
                 result = json.load(file)
@@ -156,32 +175,19 @@ class Runner:
             result = None
         return Unit(name, process.returncode, output, time.monotonic() - started, result)
 
-    def signal_running(self, signum):
-        with self.lock:
-            running = list(self.running)
-        for process in running:
-            try:
-                os.killpg(process.pid, signum)
-            except ProcessLookupError:
-                pass
-
     def stop(self, signum, _frame):
         with self.lock:
             self.stopping = True
-        self.signal_running(signum)
+            for process in self.running:
+                kill_group(process.pid, signum)
         sys.exit(128 + signum)
 
     def kill_stragglers(self):
         """Kills each unit still running STOP_SECONDS after the stop, such as a test that ignores the signal."""
-        deadline = time.monotonic() + STOP_SECONDS
-        with self.lock:
-            running = list(self.running)
-        for process in running:
-            try:
-                process.wait(max(0.0, deadline - time.monotonic()))
-            except subprocess.TimeoutExpired:
-                pass
-        self.signal_running(signal.SIGKILL)
+        with self.ended:
+            self.ended.wait_for(lambda: not self.running, STOP_SECONDS)
+            for process in self.running:
+                kill_group(process.pid, signal.SIGKILL)
 
     def run(self, names):
         done = []
