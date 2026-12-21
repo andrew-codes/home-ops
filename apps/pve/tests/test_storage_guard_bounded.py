@@ -56,7 +56,7 @@ class StorageGuardBoundedTest(unittest.TestCase):
             for position, event in enumerate(events):
                 host.writes.clear()
                 host.kernel_log = ""
-                if event == "degraded":
+                if event == "degraded" and (host.port / host.bdf).exists():
                     (host.port / host.bdf / "net" / "nic1" / "carrier").write_text("0\n")
                     (host.port / host.bdf / "net" / "nic1" / "speed").write_text("100\n")
                 elif event == "fall" and (host.port / host.bdf).exists():
