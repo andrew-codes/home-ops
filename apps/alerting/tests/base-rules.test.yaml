@@ -468,15 +468,31 @@ tests:
 
   # Intent of the next two tests: "Warn after about 15 minutes when VictoriaLogs is
   # up but refuses vlagent's writes". The readings are those of a vlagent v1.54.0
-  # whose VictoriaLogs v1.54.0 was read-only and answered 429. VictoriaLogs refuses
-  # from 2m20s to 22m50s. vlagent restarts at 10 minutes and gets a new address.
+  # whose VictoriaLogs v1.54.0 was read-only and answered 429. Here it refuses from
+  # 2m to 22m. At 10m vlagent restarts with a new address and has no reading yet.
   - name: writes that VictoriaLogs keeps refusing fire one warning after 15 minutes
     interval: 10s
     input_series:
       - series: 'vlagent_remotewrite_retries_count_total{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.10:9429",url="1:secret-url"}'
-        values: "0x13 4 8x1 10x3 12x5 14x5 16x5 17 18x4 19 20x5 21 22x4 23 24"
+        values: >-
+          _ 0x12 4 8x1 10x2 11 12x5 14x5 16x5 18x5 19 20x4 21 22x5 23 24 stale
       - series: 'vlagent_remotewrite_retries_count_total{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.11:9429",url="1:secret-url"}'
-        values: "_x60 4 8x1 10x2 12x6 14x5 16x5 18x5 19 20x4 21 22x5 24x5 26x5 27 28x5 30x5 31 32x5 34x46"
+        values: >-
+          _x61 4 6 8 10x3 12x5 14x5 16x5 18x6 20x5 22x5 24x5 25 26x4 27 28x5 30x5 31 32x4 33 34x31
+      - series: 'vm_persistentqueue_bytes_pending{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.10:9429",name="1:secret-url",path="/var/lib/vlagent-data/vlagent-remotewrite-data/persistent-queue/1_72BA058900520CDE"}'
+        values: >-
+          _ 0x12 1557 3879 6457 9020 11576 14161 16727 19303 21879 24199 27023 29584 32162 34482 37046
+          39613 42175 44744 47313 49885 52457 55025 57590 60143 62695 65253 67807 70108 72674 75242 77819
+          80403 82963 85535 88106 90684 93259 95827 98397 100953 103517 106084 108640 110948 113762 116319
+          stale
+      - series: 'vm_persistentqueue_bytes_pending{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.11:9429",name="1:secret-url",path="/var/lib/vlagent-data/vlagent-remotewrite-data/persistent-queue/1_72BA058900520CDE"}'
+        values: >-
+          _x61 119894 122199 125002 127313 129869 132421 134965 137524 140080 142641 145195 147756 150317
+          152870 155425 157722 160534 162829 165647 167947 170752 173049 175861 178160 180980 183289
+          185840 188400 190967 193525 196087 198641 201209 203774 206331 208889 211459 214026 216596
+          219167 221722 224281 226840 229408 231714 234524 237080 239636 242213 244519 247332 249648
+          252467 254777 257603 260166 262475 265284 267586 270402 272697 275507 277812 280378 283202
+          285503 288311 290612 293437 295757 298315 300886 303450 306024 308580 0x32
     alert_rule_test:
       - eval_time: 17m
         alertname: VLAgentRemoteWriteRetries
@@ -491,33 +507,46 @@ tests:
               node: k8s-main
             exp_annotations: &retrying_logs_text
               summary: "vlagent on node k8s-main cannot write to VictoriaLogs reliably"
-              description: "vlagent on node k8s-main has been retrying writes to VictoriaLogs for 15 minutes (33.33m retries/s). The pod logs wait in its disk queue, which drops the oldest ones when it is full. If VictoriaLogs is up, it is refusing the writes, for example because its disk is full. The log of the vlagent pod on that node (kubectl logs) has the reason."
+              description: "vlagent on node k8s-main has been retrying writes to VictoriaLogs for 15 minutes (33.33m retries/s). The pod logs wait in its disk queue, which drops the oldest ones when it is full. The log of the vlagent pod on that node (kubectl logs) says why the writes fail: VictoriaLogs refuses them, for example because its disk is full, or vlagent cannot reach it."
       - eval_time: 22m
         alertname: VLAgentRemoteWriteRetries
         exp_alerts:
           - exp_labels: *retrying_logs
             exp_annotations: *retrying_logs_text
-      - eval_time: 29m
+      - eval_time: 24m
         alertname: VLAgentRemoteWriteRetries
         exp_alerts: []
 
-  # The same vlagent, when VictoriaLogs refused for 6 minutes, from 8 minutes on.
-  - name: a short refusal by VictoriaLogs stays quiet
+  # VictoriaLogs refuses from 2m to 14m, and the queue is empty again before 15m.
+  # The retry rate alone stays above zero until 19m, past the 15 minutes.
+  - name: a refusal that recovers after 12 minutes stays quiet
     interval: 10s
     input_series:
       - series: 'vlagent_remotewrite_retries_count_total{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.11:9429",url="1:secret-url"}'
-        values: "34x46 40 42x1 44x2 46x5 47 48x5 50x5 52x5 54x5 55 56x90"
+        values: >-
+          0x13 6 8x1 10x2 12x6 14x5 16x5 18x5 20x6 22x5 24x5 26x5 27 28x4 29 30x5 32x5 34x55
+      - series: 'vm_persistentqueue_bytes_pending{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.11:9429",name="1:secret-url",path="/var/lib/vlagent-data/vlagent-remotewrite-data/persistent-queue/1_72BA058900520CDE"}'
+        values: >-
+          0x13 2062 4639 7204 9771 12074 14900 17212 20035 22353 24926 27754 30062 32891 35196 37775 40339
+          42905 45471 48039 50351 53180 55757 58055 60870 63426 65729 68283 71094 73401 75984 78550 81370
+          83685 85990 88816 91123 93945 96529 99092 101394 103950 106527 109090 111908 114197 116755
+          119301 121856 124406 126961 129253 132060 134613 136915 139729 142285 144590 147142 149952
+          152514 154816 157631 160188 162494 165064 167618 170168 172722 175274 177570 180383 182935
+          185491 188056 190608 0x55
     alert_rule_test:
-      - eval_time: 15m
+      - eval_time: 14m
+        alertname: VLAgentRemoteWriteRetries
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: VLAgentRemoteWriteRetries
+        exp_alerts: []
+      - eval_time: 18m
         alertname: VLAgentRemoteWriteRetries
         exp_alerts: []
       - eval_time: 19m
         alertname: VLAgentRemoteWriteRetries
         exp_alerts: []
-      - eval_time: 23m
-        alertname: VLAgentRemoteWriteRetries
-        exp_alerts: []
-      - eval_time: 27m
+      - eval_time: 20m
         alertname: VLAgentRemoteWriteRetries
         exp_alerts: []
 

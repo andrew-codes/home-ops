@@ -26,9 +26,10 @@ spec:
       - url: "http://vmsingle-vmsingle.default.svc.cluster.local:8428/api/v1/write"
         # Caps the queue on the node's disk that holds metrics while VictoriaMetrics
         # is down or refuses writes. It grew by about 13 GB a day in the outage of
-        # December 21, 2026, so this holds more than 3 days. vmagent then drops the
-        # oldest metrics. Without a cap the queue grows until the node runs out of
-        # disk space and the kubelet evicts pods.
+        # December 21, 2026, so there is room for more than 3 days while the pod
+        # stays: the queue is on the pod's emptyDir, and a new pod starts empty.
+        # At the cap vmagent drops the oldest metrics. Without one the queue grows
+        # until the node runs out of disk space and the kubelet evicts pods.
         maxDiskUsagePerURL: 50GB
     rbac:
       # The chart stopped granting nodes/proxy by default (chart v0.31.0), but the

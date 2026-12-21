@@ -200,18 +200,22 @@ spec:
           annotations:
             summary: "vlagent is losing queued pod logs on node {{ $labels.node }}"
             description: "vlagent on node {{ $labels.node }} dropped {{ $value | humanize1024 }}B of queued pod logs in the last 5 minutes because its disk queue is full. The oldest queued logs are lost; VictoriaLogs has been unreachable, read-only or too slow for a long time."
-        # Early warning for the queue above. VictoriaLogs answered with an error other
-        # than 400 or 404 (429 when it is read-only) or not at all, so vlagent keeps
-        # the block and tries again at least once a minute. While VictoriaLogs is up,
-        # no other alert says so before the queue is full.
+        # Early warning for the queue above. vlagent keeps a block and tries it again
+        # when it cannot reach VictoriaLogs, or when the answer is an error other than
+        # 400 or 404 (429 when VictoriaLogs is read-only). The retry rate stays above
+        # zero for 5 minutes after the last retry, so the empty queue is what ends a
+        # refusal that recovered in time. last_over_time keeps the last reading while
+        # vlagent restarts.
         - alert: VLAgentRemoteWriteRetries
-          expr: sum(rate(vlagent_remotewrite_retries_count_total{job="vlagent"}[5m])) without (url, instance) > 0
+          expr: |
+            sum(rate(vlagent_remotewrite_retries_count_total{job="vlagent"}[5m])) without (url, instance) > 0
+              and on (node) last_over_time(vm_persistentqueue_bytes_pending{job="vlagent"}[2m]) > 0
           for: 15m
           labels:
             severity: warning
           annotations:
             summary: "vlagent on node {{ $labels.node }} cannot write to VictoriaLogs reliably"
-            description: "vlagent on node {{ $labels.node }} has been retrying writes to VictoriaLogs for 15 minutes ({{ $value | humanize }} retries/s). The pod logs wait in its disk queue, which drops the oldest ones when it is full. If VictoriaLogs is up, it is refusing the writes, for example because its disk is full. The log of the vlagent pod on that node (kubectl logs) has the reason."
+            description: "vlagent on node {{ $labels.node }} has been retrying writes to VictoriaLogs for 15 minutes ({{ $value | humanize }} retries/s). The pod logs wait in its disk queue, which drops the oldest ones when it is full. The log of the vlagent pod on that node (kubectl logs) says why the writes fail: VictoriaLogs refuses them, for example because its disk is full, or vlagent cannot reach it."
     - name: alerting-pipeline
       rules:
         - alert: VMAlertRuleErrors
