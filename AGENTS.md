@@ -24,9 +24,13 @@ Use it to troubleshoot: query logs (VictoriaLogs), metrics (VictoriaMetrics) and
 Never ask for, print or handle the token. gcx keeps it in the OS keychain. On firstmate-vm the deploy keeps it in the Default keyring beside the kubectl token, and `~/.local/bin/gcx` hands it to gcx; when that keyring is locked, gcx fails at once and says why (resources/firstmate-vm/README.md, "Cluster access and Grafana"). Still run gcx under `timeout 20`: elsewhere a locked keychain makes it wait for an unlock prompt with no deadline.
 
 ```sh
-gcx datasources list                                        # datasource UIDs
+gcx datasources list                                        # datasource UIDs; the victoriametrics UID is generated, so look it up
 gcx metrics query 'up == 0' --since 1h                      # PromQL; default datasource is VictoriaMetrics
-gcx alert rules list --state firing                         # alert state
+gcx metrics query 'ALERTS{alertstate="firing"}'             # alerts firing now
+# vmalert's rules are data source-managed: `gcx alert rules` and `gcx alert groups` list only Grafana-managed
+# rules, which this cluster does not use, so they print null. Read the rules through the victoriametrics UID
+# (state, health, lastError per rule). Filter with --jq: gcx writes a large response to /tmp and prints only a reference.
+gcx api /api/prometheus/<victoriametrics-uid>/api/v1/rules --jq '.data.groups[].rules[] | {name,state,health,lastError}'
 # Logs: gcx logs query is Loki-only, so call VictoriaLogs (LogsQL) through Grafana's datasource proxy.
 # Use the victorialogs UID from `gcx datasources list`.
 gcx api /api/datasources/proxy/uid/<victorialogs-uid>/select/logsql/query \
