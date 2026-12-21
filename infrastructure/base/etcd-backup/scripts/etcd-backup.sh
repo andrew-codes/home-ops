@@ -52,8 +52,12 @@ case "$id" in
   *) echo "expected one snapshot of this run, found: $id" >&2; exit 1 ;;
 esac
 
+# Dumped to a file first: in a pipe, only cmp's status would count, and a dump
+# that wrote matching bytes and then failed would pass.
 for f in etcd-snapshot.db pki.tar.gz; do
-  restic dump --host k8s-main "$id" "/$f" | cmp - "$f"
+  restic dump --host k8s-main "$id" "/$f" >"readback-$f"
+  cmp "readback-$f" "$f"
+  rm "readback-$f"
   echo "read back $f: identical"
 done
 

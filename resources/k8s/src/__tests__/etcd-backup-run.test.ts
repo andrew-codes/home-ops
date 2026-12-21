@@ -95,7 +95,7 @@ beforeEach(() => {
   writeFileSync(path.join(dir, "work/etcd-snapshot.db"), "etcd snapshot bytes")
   writeFileSync(path.join(dir, "host/pki/ca.key"), "ca key bytes")
   // The shim appends one byte to what `restic dump` returns for the file named
-  // in CORRUPT_DUMP, and fails `restic snapshots` when FAIL_LIST is set.
+  // in CORRUPT_DUMP, exits any `restic dump` with DUMP_EXIT after writing the right bytes, and fails `restic snapshots` when FAIL_LIST is set.
   writeFileSync(
     path.join(dir, "shim/restic"),
     [
@@ -103,6 +103,7 @@ beforeEach(() => {
       'if [ "$1" = dump ] && [ -n "${CORRUPT_DUMP:-}" ] && [ "$5" = "$CORRUPT_DUMP" ]; then',
       '  /usr/bin/restic "$@"; printf x; exit 0',
       "fi",
+      'if [ "$1" = dump ] && [ -n "${DUMP_EXIT:-}" ]; then /usr/bin/restic "$@"; exit "$DUMP_EXIT"; fi',
       'if [ "$1" = snapshots ] && [ -n "${FAIL_LIST:-}" ]; then exit 1; fi',
       'exec /usr/bin/restic "$@"',
       "",
@@ -137,7 +138,7 @@ describe("the etcd-backup upload script", () => {
     "fails and leaves no copy a restore can select when the read-back of %s differs",
     (file) => {
       const run = runScript({ CORRUPT_DUMP: file })
-      expect(run.status).not.toBe(0)
+      expect(run.status).toBe(1) // cmp's status; a Docker launch failure is 125 to 127
 
       expect(snapshots().map((s) => s.tags.join(","))).toEqual(["etcd-pending"])
       expect(
@@ -151,6 +152,12 @@ describe("the etcd-backup upload script", () => {
     },
   )
 
+  it("fails and promotes nothing when a dump writes the right bytes but exits non-zero", () => {
+    const run = runScript({ DUMP_EXIT: "3" })
+    expect(run.status).toBe(3)
+    expect(snapshots().map((s) => s.tags.join(","))).toEqual(["etcd-pending"])
+  })
+
   it("promotes nothing when the snapshot listing fails, and leaves older pending copies pending", () => {
     expect(
       inContainer(
@@ -159,7 +166,7 @@ describe("the etcd-backup upload script", () => {
     ).toBe(0)
 
     const run = runScript({ FAIL_LIST: "1" })
-    expect(run.status).not.toBe(0)
+    expect(run.status).toBe(1) // the script's own stop, not a Docker launch failure
     expect(snapshots().map((s) => s.tags.join(","))).toEqual(["etcd-pending"])
   })
 

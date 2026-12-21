@@ -76,3 +76,20 @@ describe("the production etcd-backup render", () => {
     expect(Object.keys(map.data)).toEqual(["etcd-backup.sh"])
   })
 })
+
+describe("the production alerting overlay", () => {
+  it("renders both etcd backup alerts", () => {
+    const result = spawnSync(
+      "kubectl",
+      ["kustomize", path.join(root, "deployments/production/alerting")],
+      { encoding: "utf8" },
+    )
+    if (result.status !== 0) throw new Error(result.stderr)
+    const alerts = parseAllDocuments(result.stdout)
+      .map((d) => d.toJS() as any)
+      .filter((d) => d.kind === "VMRule" && d.metadata.name === "etcd-backup")
+      .flatMap((d) => d.spec.groups.flatMap((g: any) => g.rules))
+      .map((r: any) => r.alert)
+    expect(alerts.sort()).toEqual(["EtcdBackupMissing", "EtcdBackupStale"])
+  })
+})

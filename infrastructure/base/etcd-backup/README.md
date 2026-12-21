@@ -42,23 +42,33 @@ Run it from the repository root. It runs in a subshell that stops at the first f
   set -eu
   umask 077
   cd resources/k8s/._secrets/<env>
-  export AWS_ACCESS_KEY_ID="$(op read 'op://home-ops/velero/key-id')"
-  export AWS_SECRET_ACCESS_KEY="$(op read 'op://home-ops/velero/application-key')"
-  export AWS_DEFAULT_REGION="$(op read 'op://home-ops/velero/region')"
-  export RESTIC_PASSWORD="$(op read 'op://home-ops/velero-repo-credentials/repository-password')"
-  export RESTIC_REPOSITORY="s3:$(op read 'op://home-ops/velero/s3-url')/$(op read 'op://home-ops/velero/bucket')/etcd"
+  # Plain assignments, so a failed read stops the subshell (an export would hide it).
+  AWS_ACCESS_KEY_ID=$(op read 'op://home-ops/velero/key-id')
+  AWS_SECRET_ACCESS_KEY=$(op read 'op://home-ops/velero/application-key')
+  AWS_DEFAULT_REGION=$(op read 'op://home-ops/velero/region')
+  RESTIC_PASSWORD=$(op read 'op://home-ops/velero-repo-credentials/repository-password')
+  s3_url=$(op read 'op://home-ops/velero/s3-url')
+  bucket=$(op read 'op://home-ops/velero/bucket')
+  RESTIC_REPOSITORY="s3:$s3_url/$bucket/etcd"
+  export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION RESTIC_PASSWORD RESTIC_REPOSITORY
   new=$(mktemp -d ./backup-new.XXXXXX)
   restic restore latest --tag etcd --target "$new" --verify
   test -s "$new/etcd-snapshot.db"
   test -s "$new/pki.tar.gz"
   tar -tzf "$new/pki.tar.gz" > /dev/null
-  rm -rf backup.previous
-  if [ -d backup ]; then mv backup backup.previous; fi
-  mv "$new" backup || { if [ -d backup.previous ]; then mv backup.previous backup; fi; exit 1; }
+  if [ -d backup ]; then
+    test ! -e backup.swap
+    mv backup backup.swap
+    mv "$new" backup || { mv backup.swap backup; exit 1; }
+    rm -rf backup.previous
+    mv backup.swap backup.previous
+  else
+    mv "$new" backup
+  fi
 )
 ```
 
-If the command fails, the new folder `backup-new.*` stays for you to look at and then delete, and `backup` is unchanged. After it works, `backup/etcd-snapshot.db` and `backup/pki.tar.gz` are the files `provision --restore` reads; `backup.previous` holds the pair you had before. Delete `backup.previous` once you no longer need it. The files hold private keys: never print, commit or share them.
+If the command fails, the new folder `backup-new.*` stays for you to look at and then delete, and `backup` is unchanged. After it works, `backup/etcd-snapshot.db` and `backup/pki.tar.gz` are the files `provision --restore` reads; `backup.previous` holds the pair you had before. If the command was interrupted, `backup.swap` or `backup.previous` can hold the only copy you had: keep it until a later run finishes. Delete `backup.previous` once you no longer need it. The files hold private keys: never print, commit or share them.
 
 ## Check
 
