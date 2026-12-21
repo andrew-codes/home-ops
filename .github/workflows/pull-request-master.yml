@@ -34,8 +34,9 @@ jobs:
       - name: Run all tests
         run: yarn run test/all
       - name: Coverage
-        # Dependabot's runs get no Actions secrets, so there is no Codecov token, and
-        # Codecov rate limits uploads that carry none.
+        # Dependabot's runs get no Actions secrets, so they have no Codecov token, and
+        # Codecov rate limits uploads without one. Its runs skip the upload and so have
+        # no Codecov statuses; the tests above still run and fail the job.
         if: always() && github.actor != 'dependabot[bot]'
         run: yarn run test/coverage/all
         env:
