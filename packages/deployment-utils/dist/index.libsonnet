@@ -320,18 +320,4 @@ local k = import "github.com/jsonnet-libs/k8s-libsonnet/1.29/main.libsonnet";
         ],
     },
   },
-
-  onePasswordSecrets+: {
-    new(vaultId, k8sName, name)::
-      {
-        apiVersion: "onepassword.com/v1",
-        kind: "OnePasswordItem",
-        metadata: {
-          name: k8sName,
-        },
-        spec: {
-          itemPath: "vaults/" + vaultId + "/items/" + name,
-        },
-      },
-  },
 }

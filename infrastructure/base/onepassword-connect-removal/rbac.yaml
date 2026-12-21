@@ -1,0 +1,63 @@
+# The Job's access: delete the release's leftovers by name, and remove the
+# finalizer from OnePasswordItems. Nothing else, and no Secrets.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: onepassword-connect-removal
+  namespace: default
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: onepassword-connect-removal
+rules:
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterrolebindings, clusterroles]
+    resourceNames: [onepassword-connect-operator]
+    verbs: [get, delete]
+  # list and watch by name only, which is how kubectl delete waits for the CRD to go.
+  - apiGroups: [apiextensions.k8s.io]
+    resources: [customresourcedefinitions]
+    resourceNames: [onepassworditems.onepassword.com]
+    verbs: [get, list, watch, delete]
+  - apiGroups: [onepassword.com]
+    resources: [onepassworditems]
+    verbs: [get, list, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: onepassword-connect-removal
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: onepassword-connect-removal
+subjects:
+  - kind: ServiceAccount
+    name: onepassword-connect-removal
+    namespace: default
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: onepassword-connect-removal
+  namespace: default
+rules:
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    resourceNames: [onepassword-connect-operator]
+    verbs: [get, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: onepassword-connect-removal
+  namespace: default
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: onepassword-connect-removal
+subjects:
+  - kind: ServiceAccount
+    name: onepassword-connect-removal
+    namespace: default

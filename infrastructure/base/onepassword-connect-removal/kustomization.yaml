@@ -1,0 +1,11 @@
+resources:
+  - rbac.yaml
+  - job.yaml
+# The name suffix changes with the script, which changes the Job's pod template.
+# A Job's template cannot be changed in place, so the Flux Kustomization sets
+# force: Flux then recreates the Job and the new script runs.
+configMapGenerator:
+  - name: onepassword-connect-removal
+    namespace: default
+    files:
+      - remove.sh
