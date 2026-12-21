@@ -6,8 +6,12 @@
   "targets": {
     "test": {
       "executor": "nx:run-commands",
+      "inputs": [
+        "{projectRoot}/**/*",
+        "{workspaceRoot}/.github/workflows/**/*"
+      ],
       "options": {
-        "command": "./tests/cloudflare-access-azure-idp.test.sh && ./tests/remodel-gallery-publish-video.test.sh && ./tests/remodel-gallery-hide-eadir.test.sh && ./tests/unpublished-apps.test.sh && ./tests/with-stream-token.test.sh && ./tests/rotate-control4-owner-password.test.sh",
+        "command": "./tests/cloudflare-access-azure-idp.test.sh && ./tests/remodel-gallery-publish-video.test.sh && ./tests/remodel-gallery-hide-eadir.test.sh && ./tests/unpublished-apps.test.sh && ./tests/with-stream-token.test.sh && ./tests/rotate-control4-owner-password.test.sh && ./tests/dependabot-pull-request.test.sh",
         "cwd": "{projectRoot}"
       }
     }
