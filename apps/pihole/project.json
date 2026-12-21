@@ -43,7 +43,7 @@
       "executor": "nx:run-commands",
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
-        "command": "jest && scripts/test-rules.sh",
+        "command": "jest && scripts/test-rules.sh && scripts/test-scrape.sh",
         "cwd": "{projectRoot}"
       }
     },

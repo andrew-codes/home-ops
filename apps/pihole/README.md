@@ -280,4 +280,5 @@ Pi-hole web password, which the exporter holds only in its pod environment.
 ### Tests
 
 `nx test pihole` runs Jest for the DNS records, the deploy play (`src/__tests__/deployment.test.ts` runs the real `src/deployment/index.yml` against stand-in `pihole`, `pihole-FTL`, `systemctl`, `sqlite3` and installer commands: the installer is not run and `setupVars.conf` is not written on a host that has Pi-hole, `pihole-FTL` is left running when a step fails, a fresh Debian 13 host needs the skip variable; needs `ansible-playbook`) and, through `scripts/test-rules.sh`, the `vmalert-tool` tests for the alert
-rules in `tests/pihole-rules.test.yaml` (needs Docker). `nx lint pihole` checks every playbook's syntax.
+rules in `tests/pihole-rules.test.yaml`, and, through `scripts/test-scrape.sh`, the `pihole-dns` job in vmagent with each
+Pi-hole's address set, unset and empty, which must probe only a set address (both need Docker). `nx lint pihole` checks every playbook's syntax.

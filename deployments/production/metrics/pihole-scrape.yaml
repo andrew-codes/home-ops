@@ -110,10 +110,12 @@
         labels:
           pihole: "pihole-2"
     relabel_configs:
-      # Without the secrets the address is just ":53". Probing that would fail
-      # and page as a Pi-hole outage, so it is dropped instead.
+      # Without the secrets vmagent leaves the placeholder as written
+      # ("%{PIHOLE_1_IP}:53") or the address is empty (":53"). Probing either
+      # would fail and page as a Pi-hole outage, so a target whose address is not
+      # an IPv4 address is dropped.
       - source_labels: ["__address__"]
-        regex: "[^:]+:53"
+        regex: "[0-9.]+:53"
         action: "keep"
       - source_labels: ["__address__"]
         target_label: "__param_target"
