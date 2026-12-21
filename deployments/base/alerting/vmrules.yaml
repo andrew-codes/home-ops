@@ -206,14 +206,16 @@ spec:
         # writes, not the queue: that stays empty while vlagent holds the block that it
         # retries, and it can take long to drain after a refusal. It does not count the
         # retries either: vlagent counts one after its wait, so once more after a
-        # recovery. During a refusal two failures are at most 126 seconds apart (a wait
-        # of 66 and a timeout of 60), so 150s leaves no gap, and the failures of a
-        # 12 minute refusal are out of the window before the 15 minutes are over.
+        # recovery. Each window is longer than the time between two failures, or the 15
+        # minutes would start over. A refusal repeats within 126 seconds (a wait of 66
+        # and a timeout of 60). When vlagent loses the connection it tries twice before
+        # it counts one error, so errors can be 186 seconds apart. The refusals keep the
+        # shorter window: those of 12 minutes are out of it before the 15 are over.
         - alert: VLAgentRemoteWriteRetries
           expr: |
             sum(
               rate(vlagent_remotewrite_requests_total{job="vlagent", status_code!~"2XX|400|404"}[150s])
-                or rate(vlagent_remotewrite_errors_total{job="vlagent"}[150s])
+                or rate(vlagent_remotewrite_errors_total{job="vlagent"}[210s])
             ) without (url, instance, status_code) > 0
           for: 15m
           labels:

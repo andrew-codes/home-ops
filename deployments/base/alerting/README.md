@@ -456,8 +456,8 @@ Until the secret has both fields, the receiver cannot open work items and the `i
 - `vmalert-tool` tests of `VLAgentDroppingData` and `VLAgentQueueDroppingData` (each names vlagent and its node, a
   vlagent restart and its new address keep it one alert, and vmagent's full queue fires only `VMAgentQueueDroppingData`);
 - `vmalert-tool` tests of `VLAgentRemoteWriteRetries` (it fires after 15 minutes of failed writes, also on a node that
-  logs almost nothing and while other writes succeed, a vlagent restart does not restart the timer, and a refusal of
-  12 minutes stays quiet, also while the queue drains for minutes after it);
+  logs almost nothing, while other writes succeed and when the connection hangs, a vlagent restart does not restart the
+  timer, and a refusal of 12 minutes stays quiet, also while the queue drains for minutes after it);
 - two vmagents at once on the scrape job vmagent has for itself, as in a rolling update: none of their counters goes
   down within a series, and the series that tell when vmagent started stay shared.
 

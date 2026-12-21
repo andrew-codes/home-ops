@@ -613,6 +613,29 @@ tests:
         alertname: VLAgentRemoteWriteRetries
         exp_alerts: []
 
+  # From 2m to 28m a stand-in answers nothing: it drops the first connection after 58
+  # seconds and lets the second one time out. vlagent counts one error for the two.
+  - name: a connection that hangs fires too, with 3 minutes between two errors
+    interval: 10s
+    input_series:
+      - series: 'vlagent_remotewrite_errors_total{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.10:9429",url="1:secret-url"}'
+        values: >-
+          0x24 1x10 2x12 3x11 4x11 5x13 6x14 7x17 8x17 9x17 10x18 11x29
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: VLAgentRemoteWriteRetries
+        exp_alerts: []
+      - eval_time: 24m
+        alertname: VLAgentRemoteWriteRetries
+        exp_alerts:
+          - exp_labels: *retrying_logs
+            exp_annotations:
+              summary: "vlagent on node k8s-main cannot write to VictoriaLogs reliably"
+              description: "vlagent on node k8s-main has been retrying writes to VictoriaLogs for 15 minutes (4.762m failed writes/s). The pod logs wait in vlagent, whose disk queue drops the oldest ones when it is full. The log of the vlagent pod on that node (kubectl logs) says why the writes fail: VictoriaLogs refuses them, for example because its disk is full, or vlagent cannot reach it."
+      - eval_time: 34m
+        alertname: VLAgentRemoteWriteRetries
+        exp_alerts: []
+
   # Intent: each queue alert reads only its own agent's job; the counter is shared.
   - name: metrics dropped from vmagent's full queue do not fire the pod log alerts
     interval: 10s

@@ -118,11 +118,12 @@ the node, not the pod, so a vlagent restart stays one alert:
 
 - `VLAgentRemoteWriteRetries` (warning): writes of vlagent have failed for 15 minutes, so its logs wait while it retries
   them. A failed write does not say which side is at fault. Either VictoriaLogs answers with an error, for example 429
-  when it is read-only because its disk is full, or vlagent cannot reach it. The log of the vlagent pod on the named node
-  has the reason. `TargetDown` can fire too when VictoriaLogs is down, and the `PersistentVolume` alerts when its volume
-  fills up. The rule counts failed writes and does not read the disk queue. It fires while some writes still succeed, and
-  when the queue is empty because vlagent holds the block that it retries. It stops about 3 minutes after the last failure.
-  A refusal of 12 minutes stays quiet, even when the queue then needs much longer to drain.
+  when it is read-only because its disk is full, or vlagent cannot reach it. The log of the vlagent pod on the named
+  node has the reason. `TargetDown` can fire too when VictoriaLogs is down, and the `PersistentVolume` alerts when its
+  volume fills up. The rule counts failed writes and does not read the disk queue. It fires while some writes still
+  succeed, and when the queue is empty because vlagent holds the block that it retries. It stops about 3 minutes after
+  the last refused write, or about 4 after the last one that got no answer. A refusal of 12 minutes stays quiet while
+  VictoriaLogs answers, even when the queue then needs much longer to drain.
 - `VLAgentDroppingData` (critical): VictoriaLogs answered 400 or 404 and vlagent skipped the block. A version mismatch between
   vlagent and VictoriaLogs (pinned in separate files) or a wrong remote write URL causes it. The log of the
   vlagent pod on the named node (a pod of the `vlagent-vlagent` DaemonSet) has the reason. VictoriaLogs is up in
