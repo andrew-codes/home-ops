@@ -501,16 +501,16 @@ class ReportTest(GuardTest):
         self.host.clock += 1801
         self.assertFalse([line for line in guard.metrics("pve-test") if "repair_event" in line])
 
-    def test_two_repairs_are_two_event_series(self):
+    def test_two_repairs_inside_one_metrics_outage_are_both_still_pushed(self):
         self.drop()
         first = self.cycle().state["last_repair"]
         self.host.clock += 600
         self.host.fall_off()
         guard = self.cycle()
         events = [line for line in guard.metrics("pve-test") if "repair_event" in line]
-        self.assertEqual(len(events), 1)
-        self.assertIn('repair="%d"' % guard.state["last_repair"], events[0])
-        self.assertNotIn('repair="%d"' % first, events[0])
+        self.assertEqual(len(events), 2)
+        self.assertIn('repair="%d"' % first, events[0])
+        self.assertIn('repair="%d"' % guard.state["last_repair"], events[1])
 
     def test_status_shows_the_firmware_version_without_the_pci_address(self):
         status = self.cycle().status()
@@ -564,6 +564,172 @@ class ReportTest(GuardTest):
         self.learned()
         code, _ = self.main("run", "http://127.0.0.1:9/unreachable")
         self.assertEqual(code, 0)
+
+
+class ReviewRoundTwoTest(GuardTest):
+    """Findings of the second review: each test fails on the bug it names."""
+
+    def test_an_interruption_during_the_third_try_does_not_allow_a_fourth(self):
+        self.drop()
+        self.host.comes_back = "never"
+        self.cycle()
+        self.cycle()
+        original = self.host.write
+
+        def die(path, value):
+            if path.endswith("rescan"):
+                raise KeyboardInterrupt("killed")
+            return original(path, value)
+        self.host.write = die
+        with self.assertRaises(KeyboardInterrupt):
+            self.cycle()
+        self.assertEqual(self.saved()["tries"], 3)
+        self.host.write = original
+        self.host.writes.clear()
+        guard = self.cycle()
+        self.assertEqual(self.host.writes, [])
+        self.assertEqual(guard.state["halted"]["reason"], "tries")
+
+    def test_a_state_file_with_wrong_types_halts_the_guard(self):
+        self.drop()
+        for broken in ({"tries": "0"}, {"fault": {"removed": "no", "restore": False}}, {"events": "x"}, {"identity": {"bdf": 1}}):
+            state = self.saved()
+            state.update(broken)
+            pathlib.Path(self.state_dir, "state.json").write_text(json.dumps(state))
+            guard = self.cycle()
+            self.assertEqual(guard.state["halted"]["reason"], "state", broken)
+            self.assertEqual(self.host.destructive(), [])
+
+    def test_forgetting_the_identity_discards_the_old_chip_s_fault_and_power_record(self):
+        self.drop()
+        self.host.comes_back = "never"
+        self.cycle()
+        self.assertIsNotNone(self.saved()["fault"])
+        fresh = FakeHost(self.root / "newchip")
+        self.main("reset", "--forget-identity")
+        saved = self.saved()
+        self.assertEqual((saved["identity"], saved["fault"], saved["power"], saved["found_power"]), (None, None, None, None))
+        guard = self.cycle(fresh)
+        self.assertEqual(fresh.destructive(), [])
+        self.assertEqual(guard.state_name, "ok")
+
+    def test_reset_of_the_same_chip_keeps_the_restore_phase_of_its_fault(self):
+        self.drop()
+        self.host.fail_commands = {"master"}
+        for _ in range(3):
+            self.cycle()
+        self.assertEqual(self.saved()["halted"]["reason"], "tries")
+        self.host.fail_commands = set()
+        self.main("reset")
+        self.host.writes.clear()
+        guard = self.cycle()
+        self.assertEqual(self.host.destructive(), [])
+        self.assertEqual(guard.state_name, "ok")
+
+    def test_a_network_name_reused_by_another_device_halts_even_when_the_chip_is_gone(self):
+        self.learned()
+        shutil.rmtree(self.host.chip_dir)
+        os.unlink(str(self.host.sys_dir / "bus" / "pci" / "devices" / "0000:04:00.0"))
+        os.unlink(str(self.host.sys_dir / "class" / "net" / "nic1"))
+        other = self.host.other / "0000:05:00.0"
+        (other / "net" / "nic1").mkdir(parents=True)
+        (other / "net" / "nic1" / "device").symlink_to(other)
+        (self.host.sys_dir / "class" / "net" / "nic1").symlink_to(other / "net" / "nic1")
+        self.host.log(LOG_LOST)
+        guard = self.cycle()
+        self.assertEqual(guard.state["halted"]["reason"], "identity_mismatch")
+        self.assertEqual(self.host.writes, [])
+
+    def test_a_logged_loss_with_the_network_port_missing_is_not_acted_on(self):
+        self.learned()
+        shutil.rmtree(self.host.chip_dir / "net")
+        os.unlink(str(self.host.sys_dir / "class" / "net" / "nic1"))
+        self.host.log(LOG_LOST)
+        guard = self.cycle()
+        self.assertEqual(guard.state_name, "unreadable")
+        self.assertEqual(self.host.destructive(), [])
+
+    def test_a_chip_that_is_present_but_not_answering_is_not_given_a_whole_bus_rescan(self):
+        self.drop()
+        original = self.host.write
+
+        def comes_back_mute(path, value):
+            done = original(path, value)
+            if path.endswith("pci_bus/0000:04/rescan"):
+                self.host.fall_off()
+            return done
+        self.host.write = comes_back_mute
+        guard = self.cycle()
+        self.assertEqual([w[0] for w in self.host.destructive()], [CHIP_REMOVE, BUS_RESCAN])
+        self.assertEqual(guard.state["repairs_ok"], 0)
+
+    def test_the_first_record_after_an_empty_journal_is_a_new_fault(self):
+        guard = self.cycle()  # the journal is empty at the first run
+        self.assertEqual(guard.state["journal_cursor"], None)
+        self.host.clock += 5
+        self.host.log(LOG_LOST)
+        self.host.writes.clear()
+        guard = self.cycle()
+        self.assertEqual([w[0] for w in self.host.destructive()], [CHIP_REMOVE, BUS_RESCAN])
+
+    def test_the_first_record_after_a_reset_is_a_new_fault(self):
+        self.learned()
+        self.main("reset")
+        self.host.clock += 5
+        self.host.log(LOG_LOST)
+        self.cycle()
+        self.assertEqual([w[0] for w in self.host.destructive()], [CHIP_REMOVE, BUS_RESCAN])
+
+    def test_a_line_for_a_longer_address_does_not_match_the_chip(self):
+        self.learned()
+        self.host.log("igc 10000:04:00.0: PCIe link lost, device now detached")
+        self.host.log("igc 0000:04:00.01: PCIe link lost, device now detached")
+        self.cycle()
+        self.assertEqual(self.host.destructive(), [])
+
+    def test_a_bridge_step_that_reports_success_but_did_not_happen_keeps_the_repair_pending(self):
+        self.drop()
+        self.host.ip_noop = True
+        guard = self.cycle()
+        self.assertEqual(guard.state["repairs_ok"], 0)
+        self.assertIsNotNone(self.saved()["fault"])
+        self.host.ip_noop = False
+        guard = self.cycle()
+        self.assertEqual((guard.state["repairs_ok"], guard.state_name), (1, "ok"))
+
+    def test_a_slow_command_ends_the_try_at_the_budget_and_gets_only_the_time_left(self):
+        self.drop()
+        self.host.ip_delay = 50
+        started = self.host.clock
+        guard = self.cycle()
+        self.assertEqual(guard.state["repairs_ok"], 0)
+        self.assertIsNotNone(self.saved()["fault"])
+        self.assertLessEqual(self.host.clock - started, 45 + 50)
+        self.assertLessEqual(max(self.host.timeouts), 10)
+        self.assertEqual(self.host.commands.count(UP), 0)
+
+    def test_power_that_cannot_be_read_back_is_unknown_not_off(self):
+        self.cycle()
+        target = self.host.chip_dir / "link" / "l1_aspm"
+        os.chmod(target, 0)
+        if os.access(target, os.R_OK):
+            self.skipTest("running as root, permissions do not apply")
+        status = self.guard().status()
+        self.assertTrue(status["power_saving_unknown"])
+        self.assertFalse(status["power_saving_off"])
+
+    def test_status_does_not_report_power_off_for_an_unconfirmed_chip(self):
+        self.cycle()
+        (self.host.chip_dir / "net" / "nic1" / "address").write_text("de:ad:be:ef:00:01\n")
+        status = self.guard().status()
+        self.assertFalse(status["identity_confirmed"])
+        self.assertFalse(status["power_saving_off"])
+
+    def test_status_says_what_the_chip_does(self):
+        self.cycle()
+        self.assertEqual(self.guard().status()["chip"], "answering")
+        self.host.fall_off()
+        self.assertEqual(self.guard().status()["chip"], "all-ones")
 
 
 if __name__ == "__main__":

@@ -99,9 +99,9 @@ class Host:
         except OSError:
             return None
 
-    def run(self, argv: list[str]) -> tuple[int, str]:
+    def run(self, argv: list[str], timeout: float = COMMAND_TIMEOUT) -> tuple[int, str]:
         try:
-            result = subprocess.run(argv, capture_output=True, text=True, timeout=COMMAND_TIMEOUT)
+            result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
         except (OSError, subprocess.TimeoutExpired) as error:
             return 127, str(error)
         return result.returncode, result.stdout if result.returncode == 0 else result.stderr + result.stdout
@@ -143,21 +143,43 @@ class Guard:
             # A guard that cannot read what it decided before must not act as if it were new:
             # the halt or the fault it forgot may be what stops a repair loop.
             state, damaged = {}, True
-        state.setdefault("identity", None)
-        state.setdefault("halted", None)
-        state.setdefault("fault", None)
-        state.setdefault("tries", 0)
-        state.setdefault("repairs", 0)
-        state.setdefault("repairs_ok", 0)
-        state.setdefault("last_repair", 0)
-        state.setdefault("last_repair_start_us", 0)
-        state.setdefault("last_repair_ok", None)
-        state.setdefault("journal_cursor", None)
-        state.setdefault("power", None)
-        state.setdefault("found_power", None)
+
+        def fill(state: dict) -> dict:
+            state.setdefault("identity", None)
+            state.setdefault("halted", None)
+            state.setdefault("fault", None)
+            state.setdefault("tries", 0)
+            state.setdefault("repairs", 0)
+            state.setdefault("repairs_ok", 0)
+            state.setdefault("last_repair", 0)
+            state.setdefault("last_repair_start_us", 0)
+            state.setdefault("last_repair_ok", None)
+            state.setdefault("journal_cursor", None)
+            state.setdefault("journal_floor_us", 0)
+            state.setdefault("events", [])
+            state.setdefault("power", None)
+            state.setdefault("found_power", None)
+            return state
+
+        state = fill(state)
+        if not damaged and not self.well_formed(state):
+            state, damaged = fill({}), True
         if damaged:
             state["halted"] = {"reason": "state", "detail": "the state file could not be read", "since": int(self.host.now())}
         return state
+
+    @staticmethod
+    def well_formed(state: dict) -> bool:
+        """A saved state with a wrong type could hide a spent try count, so it is treated like a damaged file."""
+        def count(value) -> bool:
+            return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+        fault, identity = state["fault"], state["identity"]
+        return (all(count(state[key]) for key in ("tries", "repairs", "repairs_ok", "last_repair", "last_repair_start_us", "journal_floor_us"))
+                and (fault is None or (isinstance(fault, dict) and isinstance(fault.get("removed"), bool) and isinstance(fault.get("restore"), bool)))
+                and (identity is None or (isinstance(identity, dict) and all(isinstance(identity.get(key), str) for key in ("bdf", "parent", "bus", "vendor", "device", "driver", "mac"))))
+                and (state["halted"] is None or isinstance(state["halted"], dict))
+                and isinstance(state["events"], list) and all(count(event) for event in state["events"])
+                and (state["journal_cursor"] is None or isinstance(state["journal_cursor"], str)))
 
     def save(self) -> None:
         os.makedirs(self.state_dir, exist_ok=True)
@@ -259,6 +281,9 @@ class Guard:
             return "mismatch", "the learned parent port is not a PCI bridge any more"
         if os.path.realpath(self.host.path("class", "pci_bus", bus, "device")) != os.path.realpath(parent_dir):
             return "mismatch", "the learned PCI bus is not below the learned parent port"
+        link = self.nic_dir() + "/device"
+        if os.path.islink(link) and os.path.basename(os.path.realpath(link)) != bdf:
+            return "mismatch", "%s belongs to another PCI device" % self.nic
         if not os.path.isdir(self.device_dir(bdf)):
             return "gone", ""
         if os.path.basename(os.path.dirname(os.path.realpath(self.device_dir(bdf)))) != parent:
@@ -267,8 +292,7 @@ class Guard:
             return "mismatch", "the device at the learned address is another chip"
         if not os.path.isdir(self.nic_dir()):
             return "partial", ""
-        link = self.nic_dir() + "/device"
-        if not os.path.islink(link) or os.path.basename(os.path.realpath(link)) != bdf:
+        if not os.path.islink(link):
             return "mismatch", "%s belongs to another PCI device" % self.nic
         if self.host.read(self.nic_dir() + "/address") != identity["mac"]:
             return "mismatch", "%s has another hardware address" % self.nic
@@ -291,7 +315,9 @@ class Guard:
         for bdf, name, wanted in self.power_items(identity):
             value = self.host.read(self.device_dir(bdf) + "/" + name)
             if value is None:
-                if name == "power/control":
+                # A link file the kernel does not offer is unsupported; one that exists and
+                # cannot be read, or a missing runtime power control, is not known to be off.
+                if name == "power/control" or os.path.lexists(self.device_dir(bdf) + "/" + name):
                     unknown = True
                 continue
             entries.append({"device": bdf, "file": name, "value": value, "wanted": wanted})
@@ -329,23 +355,34 @@ class Guard:
     # Kernel log --------------------------------------------------------------------------
 
     def read_journal(self, bdf: str) -> bool:
-        """Read the kernel records since the cursor once, and say whether one is a fresh loss of this chip."""
-        cursor = self.state["journal_cursor"]
+        """Read the kernel records after the saved position once, and say whether one is a fresh loss of this chip."""
+        cursor, floor = self.state["journal_cursor"], self.state["journal_floor_us"]
         argv = ["journalctl", "-k", "--no-pager", "-o", "json"]
-        argv += ["--after-cursor", cursor] if cursor else ["-n", "1"]
+        if cursor:
+            argv += ["--after-cursor", cursor]
+        elif floor:
+            argv += ["--since", "@%d" % (floor // 1_000_000)]
+        else:
+            argv += ["-n", "1"]
         code, text = self.host.run(argv)
         if code != 0:
             return False
+        baseline = not cursor and not floor
+        threshold = max(floor, self.state["last_repair_start_us"])
+        # Only the exact address counts: "0000:04:00.0" must not match inside another one.
+        mine = re.compile(r"(?<![0-9a-fA-F:.])" + re.escape(bdf) + r"(?![0-9a-fA-F.])")
         lost = False
+        seen = False
         for line in text.splitlines():
             try:
                 record = json.loads(line)
             except ValueError:
                 continue
-            if not isinstance(record, dict) or "__CURSOR" not in record:
+            if not isinstance(record, dict) or not isinstance(record.get("__CURSOR"), str):
                 continue
+            seen = True
             self.state["journal_cursor"] = record["__CURSOR"]
-            if not cursor:
+            if baseline:
                 continue  # the first read only marks where to start
             message = record.get("MESSAGE")
             try:
@@ -353,8 +390,11 @@ class Guard:
             except (TypeError, ValueError):
                 stamp = 0
             # A line from before the last repair began belongs to the fault it repaired.
-            if isinstance(message, str) and LOG_MARK in message and bdf in message and stamp > self.state["last_repair_start_us"]:
+            if isinstance(message, str) and LOG_MARK in message and mine.search(message) and stamp > threshold:
                 lost = True
+        if baseline and not seen:
+            # An empty journal has no record to mark; later records are all new.
+            self.state["journal_floor_us"] = int(self.host.now() * 1_000_000)
         return lost
 
     # Repair ------------------------------------------------------------------------------
@@ -368,24 +408,46 @@ class Guard:
                 return False
             self.host.sleep(0.5)
 
+    def chip_present(self, identity: dict) -> bool:
+        return os.path.isdir(self.device_dir(identity["bdf"]))
+
     def chip_back(self, identity: dict) -> bool:
-        return os.path.isdir(self.device_dir(identity["bdf"])) and self.lost_on_bus(identity["bdf"]) is False
+        return self.chip_present(identity) and self.lost_on_bus(identity["bdf"]) is False
+
+    def expired(self, deadline: float) -> bool:
+        if self.host.monotonic() >= deadline:
+            self.say("the repair time budget of %d seconds is used up" % REPAIR_BUDGET)
+            return True
+        return False
+
+    def run_within(self, argv: list[str], deadline: float) -> tuple[int, str]:
+        return self.host.run(argv, max(1.0, min(COMMAND_TIMEOUT, deadline - self.host.monotonic())))
 
     def pci_steps(self, identity: dict, deadline: float) -> bool:
         """The hand repair of Dec 21: remove the chip, rescan its bus, the whole bus only if it is still missing."""
         bdf = identity["bdf"]
         fault = self.state["fault"]
         if not fault["removed"]:
-            if os.path.isdir(self.device_dir(bdf)):
+            if self.expired(deadline):
+                return False
+            if self.chip_present(identity):
                 if not self.host.write(self.device_dir(bdf) + "/remove", "1"):
                     return False
             fault["removed"] = True
             self.save()
             self.host.sleep(1)
+        if self.expired(deadline):
+            return False
         self.say("rescanning the PCI bus below the parent port")
         if not self.host.write(self.bus_rescan_file(identity["bus"]), "1"):
             return False
         if not self.wait(WAIT_DEVICE, deadline, lambda: self.chip_back(identity)):
+            if self.chip_present(identity):
+                # Present but not answering is not missing: a wider rescan would not help it.
+                self.say("the chip is on the bus but does not answer yet")
+                return False
+            if self.expired(deadline):
+                return False
             self.say("the chip is still missing: rescanning the whole bus")
             if not self.host.write(self.host.path("bus", "pci", "rescan"), "1"):
                 return False
@@ -395,7 +457,7 @@ class Guard:
         return True
 
     def restore_steps(self, identity: dict, deadline: float) -> bool:
-        """With the chip back: driver, power saving, the NIC into the bridge and up."""
+        """With the chip back: driver, power saving, the NIC into the bridge and up, then read it all back."""
         bdf = identity["bdf"]
         if not self.wait(WAIT_DRIVER, deadline, lambda: self.driver_of(bdf) == identity["driver"] and os.path.isdir(self.nic_dir())):
             self.say("the driver did not bind the chip again")
@@ -407,13 +469,20 @@ class Guard:
             return False
         self.power_off(identity)
         if self.master_of(self.nic) != self.bridge:
-            code, text = self.host.run(["ip", "link", "set", self.nic, "master", self.bridge])
+            if self.expired(deadline):
+                return False
+            code, text = self.run_within(["ip", "link", "set", self.nic, "master", self.bridge], deadline)
             if code != 0:
                 self.say("could not put %s back into %s: %s" % (self.nic, self.bridge, text.strip()))
                 return False
-        code, text = self.host.run(["ip", "link", "set", self.nic, "up"])
+        if self.expired(deadline):
+            return False
+        code, text = self.run_within(["ip", "link", "set", self.nic, "up"], deadline)
         if code != 0:
             self.say("could not bring %s up: %s" % (self.nic, text.strip()))
+            return False
+        if self.driver_of(bdf) != identity["driver"] or self.master_of(self.nic) != self.bridge:
+            self.say("%s is not back in %s with its driver: the restore is not finished" % (self.nic, self.bridge))
             return False
         return True
 
@@ -452,6 +521,7 @@ class Guard:
         self.state["repairs"] += 1
         self.state["last_repair"] = int(now)
         self.state["last_repair_start_us"] = int(now * 1_000_000)
+        self.state["events"] = [e for e in self.state["events"] if now - e < EVENT_WINDOW] + [int(now)]
         self.save()
         fault = self.state["fault"]
         self.say("repairing %s (%s), try %d of %d" % (self.nic, why, self.state["tries"], MAX_TRIES))
@@ -467,7 +537,7 @@ class Guard:
             self.state["fault"] = None
             self.state["tries"] = 0
             self.state["repairs_ok"] += 1
-            self.state["last_repair_ok"] = 1 if self.verify(identity, deadline + WAIT_LINK) else 0
+            self.state["last_repair_ok"] = 1 if self.verify(identity, deadline) else 0
             self.state_name = "ok"
             return
         self.state["last_repair_ok"] = 0
@@ -486,6 +556,8 @@ class Guard:
                 self.save()
                 return
             self.state["identity"] = identity
+            # Nothing decided about an earlier chip may authorize a write to this one.
+            self.state["fault"], self.state["power"], self.state["found_power"] = None, None, None
             self.say("learned %s: chip %s below %s, driver %s" % (self.nic, identity["bdf"], identity["parent"], identity["driver"]))
         status, detail = self.confirm(identity)
         if self.state["halted"] is None and status == "mismatch":
@@ -502,7 +574,14 @@ class Guard:
         if fault and fault["restore"] and (logged or lost):
             # The chip dropped again after it had come back: the whole repair starts over.
             fault["restore"], fault["removed"] = False, False
-        if logged or lost or fault:
+        if (logged or lost) and not fault and status == "partial":
+            self.state_name, self.reason = "unreadable", "the chip answers but its network port is missing, so its hardware address cannot be checked"
+        elif logged or lost or fault:
+            if self.state["tries"] >= MAX_TRIES:
+                self.halt("tries", "%d repairs in a row did not bring the port back" % MAX_TRIES)
+                self.state_name, self.reason = "halted", self.state["halted"]["detail"]
+                self.save()
+                return
             self.state_name = "lost"
             self.reason = ("the kernel logged %s" % LOG_MARK if logged else
                            "config space reads all ones" if lost else "an earlier repair is not finished")
@@ -533,9 +612,10 @@ class Guard:
         if self.state["last_repair_ok"] is not None:
             lines.append("storage_guard_last_repair_verified{%s} %d" % (labels, self.state["last_repair_ok"]))
         # One series per repair, pushed for a while after it, so each repair is its own alert
-        # and a short metrics outage still delivers it.
-        if self.state["last_repair"] and self.host.now() - self.state["last_repair"] < EVENT_WINDOW:
-            lines.append('storage_guard_repair_event{%s,repair="%d"} 1' % (labels, self.state["last_repair"]))
+        # and a short metrics outage still delivers every repair made during it.
+        for event in self.state["events"]:
+            if self.host.now() - event < EVENT_WINDOW:
+                lines.append('storage_guard_repair_event{%s,repair="%d"} 1' % (labels, event))
         link = self.link()
         lines.append("storage_guard_link_carrier{%s} %d" % (labels, link["carrier"]))
         lines.append("storage_guard_link_speed_mbps{%s} %d" % (labels, link["speed"]))
@@ -560,17 +640,24 @@ class Guard:
 
     def status(self) -> dict:
         identity = self.state["identity"] or self.learn()[0]
-        report = self.power_report(identity) if identity else {"entries": [], "unknown": True, "on": 0}
+        verified, chip = False, "unknown"
+        if identity:
+            verified = self.confirm(identity)[0] == "match" and self.state["halted"] is None
+            reading = self.lost_on_bus(identity["bdf"]) if os.path.isdir(self.device_dir(identity["bdf"])) else None
+            chip = "missing" if not os.path.isdir(self.device_dir(identity["bdf"])) else "unreadable" if reading is None else "all-ones" if reading else "answering"
+        report = self.power_report(identity) if verified else {"entries": [], "unknown": True, "on": 0}
         return {
             "nic": self.nic,
             "bridge": self.bridge,
             "identity_known": identity is not None,
             "identity": identity,
+            "identity_confirmed": verified,
+            "chip": chip,
             "halted": self.state["halted"],
             "fault": self.state["fault"],
             "failed_tries": self.state["tries"],
             "repairs": self.state["repairs"],
-            "power_saving_off": identity is not None and not report["unknown"] and report["on"] == 0,
+            "power_saving_off": verified and not report["unknown"] and report["on"] == 0,
             "power_saving_unknown": report["unknown"],
             "power": report["entries"],
             "power_found_first": self.state["found_power"],
@@ -636,15 +723,14 @@ def main(argv: list[str]) -> int:
             return 0 if report["on"] == 0 and not report["unknown"] else 1
         elif args.command == "reset":
             guard.state["halted"] = None
-            fault = guard.state["fault"]
-            if fault:
-                # A fault that was being repaired when the guard halted is still real: keep it so the next run repairs it.
-                fault["removed"] = False
-                fault["restore"] = False
             guard.state["tries"] = 0
+            # Records from before the reset are not new faults; later ones are.
             guard.state["journal_cursor"] = None
+            guard.state["journal_floor_us"] = int(guard.host.now() * 1_000_000)
             if args.forget_identity:
-                guard.state["identity"] = None
+                # What was decided about the old chip authorizes nothing for a newly learned one.
+                for key in ("identity", "fault", "power", "found_power"):
+                    guard.state[key] = None
             guard.save()
             print("reset: the guard acts again on the next run")
         else:

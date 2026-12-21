@@ -19,6 +19,14 @@
       `nx run pve:probe-storage`). Nothing changed.
     quiet: true
 
+# Read before anything is installed: a failed first install disarms the timer it started,
+# a failed re-run leaves an installed guard running.
+- name: Check whether the storage guard timer was enabled before this run
+  ansible.builtin.command: systemctl is-enabled storage-guard.timer
+  register: storage_guard_was_enabled
+  changed_when: false
+  failed_when: false
+
 - name: Create the storage guard directory
   ansible.builtin.file:
     path: /usr/local/lib/storage-guard
@@ -71,6 +79,7 @@
     name: storage-guard.service
     state: started
 
+# A failure here must not stop the play before the report: the report prints the real state.
 - name: Report, then turn off, the power saving of the chip and its parent port
   ansible.builtin.command:
     argv:
@@ -83,6 +92,23 @@
       - power
   register: storage_guard_power
   changed_when: "'(will be' in storage_guard_power.stdout"
+  failed_when: false
 
 - name: Report whether the guard runs and power saving is off
-  ansible.builtin.import_tasks: storage-guard-report.yml
+  block:
+    - name: Print the verdict
+      ansible.builtin.import_tasks: storage-guard-report.yml
+  rescue:
+    - name: Disarm the storage guard timer after an unsuccessful first install
+      ansible.builtin.systemd:
+        name: storage-guard.timer
+        enabled: no
+        state: stopped
+      when: storage_guard_was_enabled.stdout | trim != 'enabled'
+
+    - name: Fail the play
+      ansible.builtin.fail:
+        msg: >-
+          The storage guard is not fully in place (see the lines above).
+          {{ 'The timer was disarmed because this was the first install.' if storage_guard_was_enabled.stdout | trim != 'enabled' else 'The timer that was already installed keeps running.' }}
+          `journalctl -u storage-guard` on the host says why; `nx run pve:deploy-storage-guard` is safe to run again.

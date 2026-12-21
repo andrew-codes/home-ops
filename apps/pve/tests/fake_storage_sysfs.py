@@ -47,6 +47,9 @@ class FakeHost(guard_module.Host):
         self.fail_writes = set()  # path suffixes whose write fails
         self.driver_binds = True
         self.journal_fails = False
+        self.timeouts = []
+        self.ip_noop = False
+        self.ip_delay = 0
         self.sys_dir = root / "sys"
         self.tree()
 
@@ -169,18 +172,25 @@ class FakeHost(guard_module.Host):
             return True
         return super().write(path, value)
 
-    def run(self, argv):
+    def run(self, argv, timeout=10):
         self.commands.append(argv)
+        self.timeouts.append(timeout)
         if argv[0] == "journalctl":
             if self.journal_fails:
                 return 1, "Failed to open journal"
             if "--after-cursor" in argv:
                 seen = int(argv[argv.index("--after-cursor") + 1][1:])
                 records = self.journal[seen + 1:]
+            elif "--since" in argv:
+                since = int(argv[argv.index("--since") + 1][1:]) * 1_000_000
+                records = [r for r in self.journal if int(r["__REALTIME_TIMESTAMP"]) >= since]
             else:
                 records = self.journal[-1:]
             return 0, "".join(json.dumps(record) + "\n" for record in records)
         if argv[:3] == ["ip", "link", "set"]:
+            self.clock += self.ip_delay
+            if self.ip_noop:
+                return 0, ""
             if argv[4] in self.fail_commands:
                 return 2, "RTNETLINK answers: Operation not permitted"
             if argv[4] == "master":

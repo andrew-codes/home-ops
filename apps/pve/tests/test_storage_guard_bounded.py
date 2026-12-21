@@ -22,6 +22,7 @@ import itertools
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 from fake_storage_sysfs import LOST, FakeHost, guard_module  # noqa: E402
 
@@ -39,6 +40,12 @@ def chip_is_gone(host):
 
 
 class StorageGuardBoundedTest(unittest.TestCase):
+    def setUp(self):
+        # Thousands of state saves: the disk flush is not what is checked here.
+        patcher = mock.patch.object(guard_module.os, "fsync", lambda fd: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def run_sequence(self, events):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
@@ -69,7 +76,7 @@ class StorageGuardBoundedTest(unittest.TestCase):
                 elif event == "never":
                     host.comes_back = "never"
                 elif event == "reset":
-                    with contextlib.redirect_stdout(io.StringIO()):
+                    with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(guard_module, "Host", lambda root: host):
                         guard_module.main(["--nic", "nic1", "--bridge", "vmbr1", "--state-dir", state_dir,
                                            "--sys-root", str(host.sys_dir), "reset"])
                     halted, failed_in_a_row = False, 0
