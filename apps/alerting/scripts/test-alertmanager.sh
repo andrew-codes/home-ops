@@ -68,6 +68,13 @@ storage_route="$(yq -o=json '.route.routes[] | select(.matchers[]? == "alertname
 [[ "$(yq -r '.group_wait' <<<"$storage_route")" == "0s" ]] || fail "StorageLinkDown route has no group_wait of 0s: $storage_route"
 [[ "$(yq -r '.group_by[0]' <<<"$storage_route")" == "..." ]] || fail "StorageLinkDown route is not its own group: $storage_route"
 [[ "$(yq -r '.receiver' <<<"$storage_route")" == "home-assistant" ]] || fail "StorageLinkDown route does not push: $storage_route"
+# The route has to be the one an alert reaches, not one below the catch-all push
+# route, which would match first and send it back into the shared critical group.
+matched="$(amtool config routes test --tree --config.file=/work/alertmanager.yml severity=critical alertname=StorageLinkDown)"
+grep -qF '{alertname="StorageLinkDown"}  receiver: home-assistant' <<<"$matched" || fail "StorageLinkDown does not reach its own route:
+$matched"
+[[ "$(grep -c 'receiver: home-assistant' <<<"$matched")" == 1 ]] || fail "StorageLinkDown also reaches the shared push route:
+$matched"
 
 # Render the Jira receiver's templates against a sample alert.
 jira() { yq '.receivers[] | select(.name == "jira-incidents") | .jira_configs[0]' <"$work/alertmanager.yml"; }

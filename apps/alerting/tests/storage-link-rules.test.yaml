@@ -27,8 +27,9 @@ tests:
       - eval_time: 4m
         alertname: StorageLinkDown
         exp_alerts: []
-      # 02:50:00, 3 minutes 50 seconds after the drop: firing. Alertmanager's 30
-      # second group wait puts the push at about 4 minutes 20 seconds.
+      # 02:50:00, 3 minutes 50 seconds after the drop: firing. Alertmanager sends
+      # this alert's own push group at once (vmalertmanager.yaml), so the push comes
+      # then, not after the shared critical group's wait.
       - eval_time: 6m
         alertname: StorageLinkDown
         exp_alerts:

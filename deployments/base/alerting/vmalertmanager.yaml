@@ -23,7 +23,8 @@ spec:
     route:
       receiver: home-assistant
       # One message per severity: an outage that trips several alerts reads as
-      # one push listing everything affected, not one push per alert.
+      # one push listing everything affected, not one push per alert. StorageLinkDown
+      # is the exception, see its route below.
       group_by: ["severity"]
       group_wait: 30s
       group_interval: 5m
@@ -69,7 +70,9 @@ spec:
           group_wait: 0s
           group_interval: 1m
         # Everything else, and every incident alert again: the push. This route
-        # must stay last, a matching child route replaces the default receiver.
+        # must stay last, a matching child route replaces the default receiver, and
+        # a route below this one would never be reached (the storage link push above
+        # would fall back into the shared critical group; apps/alerting tests this).
         - receiver: home-assistant
     inhibit_rules:
       # A critical alert hides the warning for the same alert and target.
