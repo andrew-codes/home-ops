@@ -28,7 +28,8 @@ mode=$1 rules=$2
 export READY_FILE=$OUT/ready
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 pids=()
-trap 'kill "${pids[@]}" 2>/dev/null || true' EXIT
+# Everything here runs as root, so open $OUT up or the host user cannot delete the files it mounted.
+trap 'kill "${pids[@]}" 2>/dev/null || true; chmod -R a+rwX "$OUT" 2>/dev/null || true' EXIT
 
 ip link set lo up
 # A namespace with no process of its own to enter: the pid of a sleep is its handle.
