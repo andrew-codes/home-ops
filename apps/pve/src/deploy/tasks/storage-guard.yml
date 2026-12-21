@@ -66,36 +66,38 @@
     daemon_reload: yes
   when: storage_guard_service is changed or storage_guard_timer is changed
 
-- name: Ensure the storage guard timer is enabled and running
-  ansible.builtin.systemd:
-    name: storage-guard.timer
-    enabled: yes
-    state: started
-
-# One run now: it learns the chip while the port is healthy and pushes the first
-# heartbeat, and a script or unit that does not work fails the deploy.
-- name: Run the storage guard once
-  ansible.builtin.systemd:
-    name: storage-guard.service
-    state: started
-
-# A failure here must not stop the play before the report: the report prints the real state.
-- name: Report, then turn off, the power saving of the chip and its parent port
-  ansible.builtin.command:
-    argv:
-      - /usr/bin/python3
-      - /usr/local/lib/storage-guard/storage-guard.py
-      - --nic
-      - "{{ pve_storage_nic }}"
-      - --bridge
-      - "{{ pve_storage_bridge }}"
-      - power
-  register: storage_guard_power
-  changed_when: "'(will be' in storage_guard_power.stdout"
-  failed_when: false
-
-- name: Report whether the guard runs and power saving is off
+# Everything from arming the timer to the verdict is one block: a failure anywhere in it
+# ends in the rescue, which disarms a timer this run started and then fails the play.
+- name: Start the storage guard and report
   block:
+    - name: Ensure the storage guard timer is enabled and running
+      ansible.builtin.systemd:
+        name: storage-guard.timer
+        enabled: yes
+        state: started
+
+    # One run now: it learns the chip while the port is healthy and pushes the first
+    # heartbeat, and a script or unit that does not work fails the deploy.
+    - name: Run the storage guard once
+      ansible.builtin.systemd:
+        name: storage-guard.service
+        state: started
+
+    # A failure here must not stop the play before the report: the report prints the real state.
+    - name: Report, then turn off, the power saving of the chip and its parent port
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - /usr/local/lib/storage-guard/storage-guard.py
+          - --nic
+          - "{{ pve_storage_nic }}"
+          - --bridge
+          - "{{ pve_storage_bridge }}"
+          - power
+      register: storage_guard_power
+      changed_when: "'(will be' in storage_guard_power.stdout"
+      failed_when: false
+
     - name: Print the verdict
       ansible.builtin.import_tasks: storage-guard-report.yml
   rescue:
@@ -105,6 +107,14 @@
         enabled: no
         state: stopped
       when: storage_guard_was_enabled.stdout | trim != 'enabled'
+      # A disarm that fails must not hide the verdict that follows.
+      ignore_errors: true
+
+    # The verdict is printed even when the failure came before the report was reached.
+    - name: Print the verdict after a failure
+      ansible.builtin.import_tasks: storage-guard-report.yml
+      vars:
+        storage_guard_report_assert: false
 
     - name: Fail the play
       ansible.builtin.fail:

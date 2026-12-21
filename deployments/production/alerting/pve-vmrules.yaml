@@ -143,21 +143,33 @@ spec:
             severity: warning
           annotations:
             summary: "Proxmox host {{ $labels.host }} repaired its storage port {{ $labels.nic }}"
-            description: 'The storage guard on {{ $labels.host }} removed and rescanned the network chip of {{ $labels.nic }} because it fell off the PCIe bus. The storage network may have stalled for under a minute. On the host run `journalctl -u storage-guard` to see whether it worked; the guard stops after three failed tries in a row (`storage_guard_state{state="halted"}`) until `storage-guard.py reset`.'
+            description: 'The storage guard on {{ $labels.host }} tried to repair the network chip of {{ $labels.nic }} after it fell off the PCIe bus. This alert does not say whether the repair worked: on the host run `journalctl -u storage-guard` and check `storage_guard_last_repair_verified` to see; the guard stops after three failed tries in a row (`storage_guard_state{state="halted"}`) until `storage-guard.py reset`.'
             dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
-        # True for a guard that pushed its heartbeat within the last 90 days but not within
-        # the last 3 minutes, so it cannot fire before the first deploy: with no heartbeat
-        # ever written the left side is empty. The window is as long as PVETrimStale's so
-        # a guard that stays down for weeks does not resolve the alert by itself; the
-        # timer pushes every 15 seconds.
+        # The silent alert needs a record that a guard has reported, one that survives
+        # weeks of silence, because a stopped guard must keep warning until someone
+        # brings it back or retires it. This rule is that record: it is 1 for each
+        # host and nic whose heartbeat was seen, and it renews itself from its own
+        # last 7 days, so it never expires while vmalert runs. It is empty before the
+        # first deploy, which keeps PVEStorageGuardSilent quiet until a guard has
+        # reported once.
+        # To retire a guard for good, delete the series with the VictoriaMetrics
+        # delete API (`/api/v1/admin/tsdb/delete_series?match[]=pve:storage_guard_reported{host="<host>"}`)
+        # after stopping the guard, or the alert keeps firing. If the metrics store
+        # loses its history the marker is lost with it, and the alert stays quiet
+        # until the guard pushes again.
+        - record: pve:storage_guard_reported
+          expr: |
+            max by (host, nic) (last_over_time(pve:storage_guard_reported[7d]))
+            or
+            max by (host, nic) (last_over_time(storage_guard_heartbeat_timestamp_seconds[10m])) * 0 + 1
         - alert: PVEStorageGuardSilent
-          expr: last_over_time(storage_guard_heartbeat_timestamp_seconds[90d]) unless last_over_time(storage_guard_heartbeat_timestamp_seconds[3m])
+          expr: last_over_time(pve:storage_guard_reported[30m]) unless on (host, nic) last_over_time(storage_guard_heartbeat_timestamp_seconds[3m])
           for: 5m
           labels:
             severity: warning
           annotations:
             summary: "The storage guard on {{ $labels.host }} stopped reporting"
-            description: "The storage guard on {{ $labels.host }} has not pushed for 8 minutes, so a lost storage port would not be repaired by itself. The metrics push, the guard or the whole host may be down: on the host run `systemctl status storage-guard.timer storage-guard.service` and `journalctl -u storage-guard`, and run `OP_VAULT=home-ops PVE_STORAGE_NIC=<port> yarn nx run pve:deploy-storage-guard` to put it back. If the whole host or the metrics store is down, other alerts say so."
+            description: "No heartbeat from the storage guard on {{ $labels.host }} has arrived for 8 minutes, so a lost storage port may not be repaired by itself. Either the guard has stopped, or its metrics are not arriving while the guard may still run. On the host run `systemctl status storage-guard.timer storage-guard.service` and `journalctl -u storage-guard`; if the guard is stopped, run `OP_VAULT=home-ops PVE_STORAGE_NIC=<port> yarn nx run pve:deploy-storage-guard` to put it back. This warning stays until the guard reports again or its record is deleted (see apps/pve README, storage port guard). If the whole host or the metrics store is down, other alerts say so."
             dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
     - name: pve-host
       rules:

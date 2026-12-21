@@ -42,19 +42,24 @@ def free_port():
 
 
 class StorageGuardStackTest(unittest.TestCase):
+    # Containers sit on their own docker network, never the host's: the metrics store is
+    # published on loopback only, vmalert reaches it by name, and the receiver (a plain
+    # server in this process) is reached through the gateway alias, so the test needs no
+    # host networking and works on Docker Desktop too.
     @classmethod
     def setUpClass(cls):
         cls.work = tempfile.TemporaryDirectory()
-        cls.containers = []
+        cls.addClassCleanup(cls.work.cleanup)
         work = pathlib.Path(cls.work.name)
         work.chmod(0o755)
         with open(VMRULE) as source:
             rules = subprocess.run(["docker", "run", "--rm", "-i", YQ_IMAGE, '{"groups": .spec.groups}'],
                                    stdin=source, capture_output=True, text=True, check=True).stdout
         (work / "rules.yaml").write_text(rules)
-        cls.vm_port, cls.alert_port, cls.receiver_port = free_port(), free_port(), free_port()
-        cls.start("vm", VM_IMAGE, ["-httpListenAddr=127.0.0.1:%d" % cls.vm_port, "-storageDataPath=/data",
-                                   "-retentionPeriod=1d", "-search.latencyOffset=0s"])
+        cls.suffix = uuid.uuid4().hex[:8]
+        cls.network = "sg-test-net-" + cls.suffix
+        subprocess.run(["docker", "network", "create", cls.network], capture_output=True, text=True, check=True)
+        cls.addClassCleanup(subprocess.run, ["docker", "network", "rm", cls.network], capture_output=True)
         cls.alerts = []
         alerts = cls.alerts
 
@@ -68,18 +73,29 @@ class StorageGuardStackTest(unittest.TestCase):
 
             def log_message(handler, *args):
                 pass
-        cls.receiver = http.server.HTTPServer(("127.0.0.1", cls.receiver_port), Receiver)
+        cls.receiver = http.server.HTTPServer(("0.0.0.0", 0), Receiver)
+        cls.receiver_port = cls.receiver.server_address[1]
         threading.Thread(target=cls.receiver.serve_forever, daemon=True).start()
+        cls.addClassCleanup(cls.receiver.server_close)
+        cls.addClassCleanup(cls.receiver.shutdown)
+        cls.vm_port = free_port()
+        cls.start("vm", VM_IMAGE, ["-storageDataPath=/data", "-retentionPeriod=1d", "-search.latencyOffset=0s"],
+                  publish="127.0.0.1:%d:8428" % cls.vm_port)
         cls.wait_for(lambda: cls.up(cls.vm_port, "/health"), "VictoriaMetrics")
 
     @classmethod
-    def start(cls, name, image, args, mounts=()):
-        container = "sg-test-%s-%s" % (name, uuid.uuid4().hex[:8])
-        command = ["docker", "run", "-d", "--rm", "--name", container, "--network", "host"]
+    def start(cls, name, image, args, mounts=(), publish=None):
+        container = "sg-test-%s-%s" % (name, cls.suffix)
+        command = ["docker", "run", "-d", "--rm", "--name", container, "--network", cls.network,
+                   "--add-host", "host.docker.internal:host-gateway"]
+        if publish:
+            command += ["-p", publish]
         for mount in mounts:
             command += ["-v", mount]
+        # Registered before the start is checked: a container that half-started is stopped too.
+        cls.addClassCleanup(subprocess.run, ["docker", "rm", "-f", container], capture_output=True)
         subprocess.run(command + [image] + args, capture_output=True, text=True, check=True)
-        cls.containers.append(container)
+        return container
 
     @classmethod
     def up(cls, port, path):
@@ -97,14 +113,6 @@ class StorageGuardStackTest(unittest.TestCase):
                 return
             time.sleep(1)
         raise AssertionError("timed out waiting for " + what)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.receiver.shutdown()
-        cls.receiver.server_close()
-        for container in cls.containers:
-            subprocess.run(["docker", "stop", "-t", "2", container], capture_output=True)
-        cls.work.cleanup()
 
     def repair(self, host, state_dir, url):
         host.fall_off()
@@ -139,9 +147,9 @@ class StorageGuardStackTest(unittest.TestCase):
         self.wait_for(lambda: len(self.query("storage_guard_repair_event")) == 2, "both repair events in VictoriaMetrics")
         self.assertEqual(len(self.query("storage_guard_heartbeat_timestamp_seconds")), 1)
         self.start("vmalert", VMALERT_IMAGE,
-                   ["-rule=/work/rules.yaml", "-datasource.url=http://127.0.0.1:%d" % self.vm_port,
-                    "-notifier.url=http://127.0.0.1:%d" % self.receiver_port, "-evaluationInterval=5s",
-                    "-httpListenAddr=127.0.0.1:%d" % self.alert_port],
+                   ["-rule=/work/rules.yaml", "-datasource.url=http://sg-test-vm-%s:8428" % self.suffix,
+                    "-remoteWrite.url=http://sg-test-vm-%s:8428" % self.suffix,
+                    "-notifier.url=http://host.docker.internal:%d" % self.receiver_port, "-evaluationInterval=5s"],
                    mounts=["%s:/work:ro" % self.work.name])
         self.wait_for(lambda: len({a["labels"].get("repair") for a in self.alerts
                                    if a["labels"]["alertname"] == "PVEStoragePortRepaired"}) == 2,
@@ -149,6 +157,7 @@ class StorageGuardStackTest(unittest.TestCase):
         repairs = {a["labels"]["repair"] for a in self.alerts if a["labels"]["alertname"] == "PVEStoragePortRepaired"}
         self.assertEqual(len(repairs), 2)
         self.assertFalse([a for a in self.alerts if a["labels"]["alertname"] == "PVEStorageGuardSilent"])
+        self.wait_for(lambda: self.query("pve:storage_guard_reported"), "the reported marker written by vmalert")
 
 
 if __name__ == "__main__":

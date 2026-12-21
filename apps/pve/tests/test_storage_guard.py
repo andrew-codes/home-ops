@@ -567,7 +567,7 @@ class ReportTest(GuardTest):
 
 
 class ReviewRoundTwoTest(GuardTest):
-    """Findings of the second review: each test fails on the bug it names."""
+    """Limits the guard keeps under interruption, ambiguity and a short time budget."""
 
     def test_an_interruption_during_the_third_try_does_not_allow_a_fourth(self):
         self.drop()
@@ -730,6 +730,85 @@ class ReviewRoundTwoTest(GuardTest):
         self.assertEqual(self.guard().status()["chip"], "answering")
         self.host.fall_off()
         self.assertEqual(self.guard().status()["chip"], "all-ones")
+
+    def test_a_saved_fault_cannot_remove_a_chip_whose_network_port_is_missing(self):
+        self.drop()
+        self.host.fail_writes = {"remove"}
+        self.cycle()
+        self.assertIs(self.saved()["fault"]["removed"], False)
+        self.host.fail_writes = set()
+        shutil.rmtree(self.host.chip_dir / "net")
+        os.unlink(str(self.host.sys_dir / "class" / "net" / "nic1"))
+        self.host.writes.clear()
+        self.cycle()
+        self.assertNotIn(CHIP_REMOVE, [w[0] for w in self.host.writes])
+
+    def test_a_network_name_that_is_not_a_pci_port_is_not_the_learned_one(self):
+        self.learned()
+        shutil.rmtree(self.host.chip_dir)
+        os.unlink(str(self.host.sys_dir / "bus" / "pci" / "devices" / "0000:04:00.0"))
+        os.unlink(str(self.host.sys_dir / "class" / "net" / "nic1"))
+        virtual = self.host.sys_dir / "devices" / "virtual" / "net" / "nic1"
+        virtual.mkdir(parents=True)
+        (self.host.sys_dir / "class" / "net" / "nic1").symlink_to(virtual)
+        self.host.log(LOG_LOST)
+        guard = self.cycle()
+        self.assertEqual(guard.state["halted"]["reason"], "identity_mismatch")
+        self.assertEqual(self.host.writes, [])
+
+    def test_a_loss_line_after_a_failed_first_journal_read_is_still_a_new_fault(self):
+        self.host.journal_fails = True
+        self.cycle()  # learns while journalctl fails
+        self.host.journal_fails = False
+        self.host.log(LOG_LOST)
+        self.host.writes.clear()
+        self.cycle()
+        self.assertEqual([w[0] for w in self.host.destructive()], [CHIP_REMOVE, BUS_RESCAN])
+
+    def test_a_line_from_another_device_that_names_the_chip_does_not_match(self):
+        self.learned()
+        self.host.log("igc 0000:05:00.0: reset after PCIe link lost on 0000:04:00.0")
+        self.cycle()
+        self.assertEqual(self.host.destructive(), [])
+
+    def test_a_saved_fault_without_a_try_count_halts_the_guard(self):
+        self.drop()
+        self.host.fail_writes = {"remove"}
+        self.cycle()
+        state = self.saved()
+        del state["tries"]
+        pathlib.Path(self.state_dir, "state.json").write_text(json.dumps(state))
+        self.host.fail_writes = set()
+        self.host.writes.clear()
+        guard = self.cycle()
+        self.assertEqual(guard.state["halted"]["reason"], "state")
+        self.assertEqual(self.host.writes, [])
+
+    def test_a_bridge_that_is_gone_when_the_repair_is_checked_keeps_the_fault(self):
+        self.drop()
+        self.host.unbridge_on_up = True
+        guard = self.cycle()
+        self.assertEqual(guard.state["repairs_ok"], 0)
+        self.assertIsNotNone(self.saved()["fault"])
+
+    def test_a_command_started_late_in_the_budget_gets_only_the_time_left(self):
+        self.drop()
+        self.host.ip_delay = 9
+        with mock.patch.object(guard_module, "REPAIR_BUDGET", 15):
+            self.cycle()
+        self.assertEqual([c[3:5] for c in self.host.commands if c[0] == "ip"][-1], ["nic1", "up"])
+        self.assertLessEqual(self.host.timeouts[-1], 5)
+
+    def test_status_does_not_say_power_is_off_for_a_chip_that_reads_all_ones(self):
+        self.cycle()
+        self.host.fall_off()
+        self.assertFalse(self.guard().status()["power_saving_off"])
+
+    def test_metrics_report_power_unknown_when_the_chip_is_not_the_learned_one(self):
+        self.cycle()
+        (self.host.chip_dir / "net" / "nic1" / "address").write_text("de:ad:be:ef:00:01\n")
+        lines = self.guard().metrics("pve-test")
+        self.assertIn('storage_guard_power_saving_unknown{host="pve-test",nic="nic1"} 1', lines)
 
 
 if __name__ == "__main__":

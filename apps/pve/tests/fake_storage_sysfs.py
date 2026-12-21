@@ -49,6 +49,7 @@ class FakeHost(guard_module.Host):
         self.journal_fails = False
         self.timeouts = []
         self.ip_noop = False
+        self.unbridge_on_up = False
         self.ip_delay = 0
         self.sys_dir = root / "sys"
         self.tree()
@@ -133,6 +134,7 @@ class FakeHost(guard_module.Host):
         (self.chip_dir / "config").write_bytes(data)
 
     def log(self, message):
+        self.clock += 1
         self.journal.append({"__CURSOR": "c%d" % len(self.journal), "__REALTIME_TIMESTAMP": str(int(self.clock * 1_000_000)),
                              "MESSAGE": message})
 
@@ -188,11 +190,16 @@ class FakeHost(guard_module.Host):
                 records = self.journal[-1:]
             return 0, "".join(json.dumps(record) + "\n" for record in records)
         if argv[:3] == ["ip", "link", "set"]:
+            if self.ip_delay > timeout:
+                self.clock += timeout
+                return 127, "timed out"
             self.clock += self.ip_delay
             if self.ip_noop:
                 return 0, ""
             if argv[4] in self.fail_commands:
                 return 2, "RTNETLINK answers: Operation not permitted"
+            if argv[4] == "up" and self.unbridge_on_up:
+                (self.chip_dir / "net" / "nic1" / "master").unlink()
             if argv[4] == "master":
                 (self.chip_dir / "net" / "nic1" / "master").symlink_to(self.sys_dir / "devices" / "virtual" / "net" / argv[5])
                 self.in_bridge = True

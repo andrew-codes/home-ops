@@ -26,10 +26,13 @@
       - status
   register: storage_guard_status_raw
   changed_when: false
+  failed_when: false
 
 - name: Work out what the guard does
   ansible.builtin.set_fact:
-    storage_guard_status: "{{ storage_guard_status_raw.stdout | from_json }}"
+    storage_guard_status: >-
+      {{ (storage_guard_status_raw.stdout | from_json) if storage_guard_status_raw.rc == 0
+         else {'identity_known': false, 'halted': none, 'power_saving_off': false, 'power_saving_unknown': true, 'power': [], 'ethtool': {}} }}
     storage_guard_timer_active: "{{ storage_guard_timer_state.stdout | trim == 'active' }}"
 
 - name: Work out the verdict
@@ -55,3 +58,4 @@
       The storage guard is not fully in place (see the lines above). `journalctl -u storage-guard`
       on the host says why; `nx run pve:deploy-storage-guard` is safe to run again.
     quiet: true
+  when: storage_guard_report_assert | default(true) | bool
