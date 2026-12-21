@@ -206,6 +206,13 @@ If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-op
 1. `OP_VAULT=home-ops nx run resource-k8s:backup` saves an etcd snapshot and `/etc/kubernetes/pki` to
    `resources/k8s/._secrets/<env>/backup/` (git-ignored, private keys: never print, commit or share it). Check that
    both files exist and are not empty. Keep a copy in 1Password.
+
+   The CronJob [`etcd-backup`](../../infrastructure/base/etcd-backup/README.md) saves the same two files every 6 hours to
+   Backblaze. Use it when the by-hand copy is old or missing: download the newest into the same folder with
+   `restic restore latest --tag etcd --target resources/k8s/._secrets/<env>/backup --verify`, with the repository and
+   credentials from [its README](../../infrastructure/base/etcd-backup/README.md#download-the-newest-copy). A
+   planned rebuild still takes the by-hand backup just before the cut-over, so nothing written since the last run is lost.
+
 2. Copy the one volume that lives on the node's own disk, `/mnt/data/home-assistant-postgres` (local PV
    `home-assistant-postgres-pv`, 20Gi), to the NAS or your machine. Stop the `home-assistant-postgres` StatefulSet first
    (`kubectl scale statefulset home-assistant-postgres --replicas=0`), then
@@ -221,7 +228,7 @@ If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-op
    must not start again by accident. Skip this step in a rebuild, because the container is gone.
 6. Check that the shared Terraform state holds no container (provision refuses to run while the state tracks an LXC, since
    applying it would destroy the container).
-7. `OP_VAULT=home-ops nx run resource-k8s:provision --restore`. It takes the pve-prepare, Terraform and deploy steps
+7. `OP_VAULT=home-ops nx run resource-k8s:provision --restore`. It reads `etcd-snapshot.db` and `pki.tar.gz` from that folder. It takes the pve-prepare, Terraform and deploy steps
    above, and restores etcd and the PKI before `kubeadm init`. Without `--restore` you get an empty cluster.
 8. Restore the postgres directory onto the VM before the pod starts it empty: `rsync -a <source>/ root@<k8s/ip>:/mnt/data/home-assistant-postgres/`,
    then `chown -R` to the uid the pod runs as if the copy changed it, and scale the StatefulSet back to 1.
@@ -257,7 +264,9 @@ So read both from the etcd snapshot, and put them into an empty cluster before y
 Do not point a PV at the old directories on the Synology (`/volume1/k8s-data` and `/volume1/k8s-data-production`). They
 stopped changing on 2026-12-11, when the volumes moved to TrueNAS.
 
-1. Read the snapshot on your machine, with Docker and `jq`. This starts a private copy of etcd and of the API server, and
+1. Get the newest copy: download it from Backblaze with the command in [Before: save state](#before-save-state-container-still-running)
+   step 1, into `resources/k8s/._secrets/production/backup`, if the folder has no copy or an old one.
+   Read the snapshot on your machine, with Docker and `jq`. This starts a private copy of etcd and of the API server, and
    writes `volumes.json` and `sealing-keys.json`. `sealing-keys.json` holds private keys: never print, commit or share it.
    Stay in this directory for all the steps. The node must have `kubeadm`. If the VM is new, do step 3 first.
 

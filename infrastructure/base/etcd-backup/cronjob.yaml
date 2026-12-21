@@ -1,0 +1,115 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: etcd-backup
+  namespace: velero
+spec:
+  schedule: "15 */6 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            app: etcd-backup
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          # etcd listens on the node's loopback, the endpoint backup-state.yml uses.
+          hostNetwork: true
+          dnsPolicy: ClusterFirstWithHostNet
+          nodeSelector:
+            node-role.kubernetes.io/control-plane: ""
+          tolerations:
+            - key: node-role.kubernetes.io/control-plane
+              operator: Exists
+              effect: NoSchedule
+          securityContext:
+            runAsUser: 0 # the etcd client key and the PKI are readable by root only
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+            # The etcd image has no shell, so each step is one binary.
+            - name: snapshot
+              image: registry.k8s.io/etcd:3.5.24-0
+              command:
+                - etcdctl
+                - --endpoints=https://127.0.0.1:2379
+                - --cacert=/pki/etcd/ca.crt
+                - --cert=/pki/etcd/healthcheck-client.crt
+                - --key=/pki/etcd/healthcheck-client.key
+                - snapshot
+                - save
+                - /work/etcd-snapshot.db
+              securityContext: &locked
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              resources: &small
+                requests: { cpu: 50m, memory: 64Mi }
+                limits: { memory: 512Mi }
+              volumeMounts:
+                - { name: work, mountPath: /work }
+                - { name: etcd-pki, mountPath: /pki/etcd, readOnly: true }
+            - name: check
+              image: registry.k8s.io/etcd:3.5.24-0
+              command:
+                [etcdutl, snapshot, status, /work/etcd-snapshot.db, -w, json]
+              securityContext: *locked
+              resources: *small
+              volumeMounts:
+                - { name: work, mountPath: /work }
+          containers:
+            - name: upload
+              image: restic/restic:0.20.0
+              command: [/bin/sh, /scripts/etcd-backup.sh]
+              env:
+                - name: S3_URL
+                  valueFrom: { secretKeyRef: { name: velero, key: s3-url } }
+                - name: BUCKET
+                  valueFrom: { secretKeyRef: { name: velero, key: bucket } }
+                - name: AWS_DEFAULT_REGION
+                  valueFrom: { secretKeyRef: { name: velero, key: region } }
+                - name: AWS_ACCESS_KEY_ID
+                  valueFrom: { secretKeyRef: { name: velero, key: key-id } }
+                - name: AWS_SECRET_ACCESS_KEY
+                  valueFrom:
+                    { secretKeyRef: { name: velero, key: application-key } }
+                - name: RESTIC_PASSWORD
+                  valueFrom:
+                    {
+                      secretKeyRef:
+                        {
+                          name: velero-repo-credentials,
+                          key: repository-password,
+                        },
+                    }
+                - name: RESTIC_REPOSITORY
+                  value: s3:$(S3_URL)/$(BUCKET)/etcd
+                - name: RESTIC_CACHE_DIR
+                  value: /work/cache
+                - name: TMPDIR
+                  value: /work
+              securityContext: *locked
+              resources: *small
+              volumeMounts:
+                - { name: work, mountPath: /work }
+                - { name: scripts, mountPath: /scripts, readOnly: true }
+                - { name: pki, mountPath: /host-kubernetes/pki, readOnly: true }
+          volumes:
+            - name: work
+              emptyDir: { sizeLimit: 2Gi }
+            - name: scripts
+              configMap: { name: etcd-backup }
+            - name: etcd-pki
+              hostPath: { path: /etc/kubernetes/pki/etcd, type: Directory }
+            - name: pki
+              hostPath: { path: /etc/kubernetes/pki, type: Directory }
