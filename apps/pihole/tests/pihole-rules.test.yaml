@@ -61,6 +61,53 @@ tests:
               description: "The host metrics of pihole-2 (10.2.0.131:9100) have not been scraped for 3 minutes. The container or its network is down, or node_exporter stopped. Check the DNS probe on the Pi-hole dashboard to tell the two apart."
               dashboard_url: https://grafana.smith-simms.family/d/pihole/pi-hole
 
+  # The exporter keeps its last values when a Pi-hole stops answering its API:
+  # pihole_dns_queries_today stood at 249511 for hours and nothing fired. The
+  # probe is the only signal, so the stale series stays flat here to show the rule
+  # does not depend on it. pihole-1 answers for 5 minutes, fails for 12, answers
+  # again; pihole-2 answers throughout. Ten failed minutes alert, one does not.
+  - name: a Pi-hole whose web API stops answering warns after ten minutes even though the exporter keeps its last values
+    interval: 30s
+    input_series:
+      - series: 'probe_success{job="pihole-web-api",pihole="pihole-1",instance="http://10.2.0.130/api/auth"}'
+        # 5 min up (10), 12 min down (24), 3 min up (6)
+        values: "1x10 0x24 1x6"
+      - series: 'probe_success{job="pihole-web-api",pihole="pihole-2",instance="http://10.2.0.131/api/auth"}'
+        values: "1x40"
+      - series: 'pihole_dns_queries_today{job="pihole-exporter",hostname="10.2.0.130",pihole="pihole-1",instance="exporter:9617"}'
+        values: "249511x40"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: PiholeWebApiNotAnswering
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: PiholeWebApiNotAnswering
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: pihole-web-api
+              pihole: pihole-1
+              instance: "http://10.2.0.130/api/auth"
+            exp_annotations:
+              summary: "pihole-1's web API is not answering"
+              description: "A request to the web API of pihole-1 (http://10.2.0.130/api/auth) has failed for 10 minutes, so its statistics on the Pi-hole dashboard are stale. DNS may still work, see PiholeDnsNotAnswering. Check that its web server listens on port 80 (`pihole-FTL --config webserver.port`) and its FTL log. The monitoring password must be the Pi-hole's own web password."
+              dashboard_url: https://grafana.smith-simms.family/d/pihole/pi-hole
+      - eval_time: 19m
+        alertname: PiholeWebApiNotAnswering
+        exp_alerts: []
+
+  - name: a failing DNS probe does not raise the web API alert
+    interval: 30s
+    input_series:
+      - series: 'probe_success{job="pihole-dns",pihole="pihole-1",instance="10.2.0.130:53"}'
+        values: "0x40"
+      - series: 'probe_success{job="pihole-web-api",pihole="pihole-1",instance="http://10.2.0.130/api/auth"}'
+        values: "1x40"
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: PiholeWebApiNotAnswering
+        exp_alerts: []
+
   # A slow answer warns after ten minutes, and only while it still answers: a
   # failed probe is PiholeDnsNotAnswering's job.
   - name: a slow but answering Pi-hole warns after ten minutes
