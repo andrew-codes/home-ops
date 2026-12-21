@@ -1,0 +1,88 @@
+---
+# Installs the storage port guard: a systemd timer that, every 15 seconds, checks the
+# network chip of the storage port (pve_storage_nic) and puts it back when it fell off the
+# PCIe bus, and turns off power saving for that chip and its parent port. See
+# files/storage-guard.py for what it acts on and README.md. It touches only
+# /usr/local/lib/storage-guard, /var/lib/storage-guard, two systemd units, and the sysfs
+# power settings of the chip and its parent port. No network, bridge, GRUB or guest change,
+# no restart. The port has no default: pve_storage_nic comes from PVE_STORAGE_NIC, the
+# metrics address from observability_host.
+- name: Require the name of the storage port and the metrics address
+  ansible.builtin.assert:
+    that:
+      - pve_storage_nic is defined
+      - pve_storage_nic | string is match('^[A-Za-z0-9_.-]+$')
+      - observability_host is defined
+      - observability_host | string | length > 0
+    fail_msg: >-
+      pve_storage_nic is not set. It has no default: pass PVE_STORAGE_NIC (see
+      `nx run pve:probe-storage`). Nothing changed.
+    quiet: true
+
+- name: Create the storage guard directory
+  ansible.builtin.file:
+    path: /usr/local/lib/storage-guard
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the storage guard script
+  ansible.builtin.copy:
+    src: storage-guard.py
+    dest: /usr/local/lib/storage-guard/storage-guard.py
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the storage guard service
+  ansible.builtin.template:
+    src: storage-guard.service.j2
+    dest: /etc/systemd/system/storage-guard.service
+    owner: root
+    group: root
+    mode: "0644"
+  register: storage_guard_service
+
+- name: Install the storage guard timer
+  ansible.builtin.copy:
+    src: storage-guard.timer
+    dest: /etc/systemd/system/storage-guard.timer
+    owner: root
+    group: root
+    mode: "0644"
+  register: storage_guard_timer
+
+- name: Reload systemd units after a storage guard unit change
+  ansible.builtin.systemd:
+    daemon_reload: yes
+  when: storage_guard_service is changed or storage_guard_timer is changed
+
+- name: Ensure the storage guard timer is enabled and running
+  ansible.builtin.systemd:
+    name: storage-guard.timer
+    enabled: yes
+    state: started
+
+# One run now: it learns the chip while the port is healthy and pushes the first
+# heartbeat, and a script or unit that does not work fails the deploy.
+- name: Run the storage guard once
+  ansible.builtin.systemd:
+    name: storage-guard.service
+    state: started
+
+- name: Report, then turn off, the power saving of the chip and its parent port
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - /usr/local/lib/storage-guard/storage-guard.py
+      - --nic
+      - "{{ pve_storage_nic }}"
+      - --bridge
+      - "{{ pve_storage_bridge }}"
+      - power
+  register: storage_guard_power
+  changed_when: "'(will be' in storage_guard_power.stdout"
+
+- name: Report whether the guard runs and power saving is off
+  ansible.builtin.import_tasks: storage-guard-report.yml

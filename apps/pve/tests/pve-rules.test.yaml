@@ -223,6 +223,96 @@ tests:
         alertname: PVETrimStale
         exp_alerts: []
 
+  # The storage guard (src/deploy/files/storage-guard.py) pushes every 15 seconds; the
+  # tests sample every minute, which is enough for the 10 minute and 3 minute windows.
+  - name: a healthy storage guard stays quiet
+    interval: 1m
+    input_series:
+      - series: 'storage_guard_heartbeat_timestamp_seconds{host="pve-next",nic="nic1"}'
+        values: "1x120"
+      - series: 'storage_guard_repairs_total{host="pve-next",nic="nic1"}'
+        values: "0x120"
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: PVEStoragePortRepaired
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: PVEStorageGuardSilent
+        exp_alerts: []
+
+  - name: a repair fires one warning that clears after 10 minutes
+    interval: 1m
+    input_series:
+      - series: 'storage_guard_repairs_total{host="pve-next",nic="nic1"}'
+        values: "0x30 1x90"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: PVEStoragePortRepaired
+        exp_alerts: []
+      - eval_time: 32m
+        alertname: PVEStoragePortRepaired
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: pve-next
+              nic: nic1
+            exp_annotations:
+              summary: "Proxmox host pve-next repaired its storage port nic1"
+              description: 'The storage guard on pve-next removed and rescanned the network chip of nic1 because it fell off the PCIe bus. It has run 1 repair(s) so far. The storage network may have stalled for under a minute. On the host run `journalctl -u storage-guard` to see whether it worked; the guard stops after three failed tries in a row (`storage_guard_state{state="halted"}`) until `storage-guard.py reset`.'
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+      - eval_time: 60m
+        alertname: PVEStoragePortRepaired
+        exp_alerts: []
+
+  - name: a guard that starts with earlier repairs on record does not fire by itself
+    interval: 1m
+    input_series:
+      # The first sample is already 4: a new series, and no value 10 minutes before it.
+      - series: 'storage_guard_repairs_total{host="pve-next",nic="nic1"}'
+        values: "4x60"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: PVEStoragePortRepaired
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: PVEStoragePortRepaired
+        exp_alerts: []
+
+  - name: a guard that reported and then went silent fires, once the silence has lasted
+    interval: 1m
+    input_series:
+      - series: 'storage_guard_heartbeat_timestamp_seconds{host="pve-next",nic="nic1"}'
+        values: "1x30 _x60"
+    alert_rule_test:
+      - eval_time: 34m
+        alertname: PVEStorageGuardSilent
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: PVEStorageGuardSilent
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: pve-next
+              nic: nic1
+            exp_annotations:
+              summary: "The storage guard on pve-next stopped reporting"
+              description: "The storage guard on pve-next has not pushed for 8 minutes, so a lost storage port would not be repaired by itself. On the host run `systemctl status storage-guard.timer storage-guard.service` and `journalctl -u storage-guard`, and run `OP_VAULT=home-ops PVE_STORAGE_NIC=<port> yarn nx run pve:deploy-storage-guard` to put it back. If the whole host or the metrics store is down, other alerts say so."
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+
+  - name: a guard that never reported stays quiet before its first deploy
+    interval: 1m
+    input_series:
+      # Other pve series exist, the guard's own do not.
+      - series: "nvme_health_push_timestamp_seconds"
+        values: "1x120"
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: PVEStorageGuardSilent
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: PVEStoragePortRepaired
+        exp_alerts: []
+
   # The gaming PC reports the same nvme_smart_* series (apps/gaming-pc, job
   # "gaming-pc"). Its own rules cover it, so none of these may fire for it.
   - name: the gaming pc's drives are not the proxmox host's

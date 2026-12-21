@@ -1,0 +1,12 @@
+# Managed by apps/pve (src/deploy/tasks/storage-guard.yml). Edits are overwritten.
+[Unit]
+Description=Put the storage port's network chip back when it falls off the PCIe bus
+Documentation=https://smithsimms.atlassian.net/wiki/spaces/HA/overview
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/storage-guard/storage-guard.py --nic {{ pve_storage_nic }} --bridge {{ pve_storage_bridge }} --state-dir /var/lib/storage-guard run http://{{ observability_host }}:{{ observability_influx_port }}/api/v1/import/prometheus
+# A repair waits up to about a minute; this stops a hang before the next run starts.
+TimeoutStartSec=120

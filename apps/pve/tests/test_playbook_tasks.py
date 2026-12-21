@@ -28,6 +28,7 @@ import sys
 import tempfile
 import unittest
 
+from fake_storage_sysfs import FakeHost, guard_module
 from fake_sysfs import FakeSysfs
 
 APP = pathlib.Path(__file__).resolve().parent.parent
@@ -79,7 +80,7 @@ class PlaybookTaskTests(unittest.TestCase):
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         for command in ("pveversion", "pvesh", "pvesm", "ifreload", "lspci", "proxmox-boot-tool",
-                        "reboot", "shutdown", "systemctl", "poweroff", "apparmor_parser"):
+                        "reboot", "shutdown", "systemctl", "poweroff", "apparmor_parser", "ethtool"):
             stub = bin_dir / command
             stub.write_text(STUB)
             stub.chmod(0o755)
@@ -168,6 +169,44 @@ class PlaybookTaskTests(unittest.TestCase):
         result = self.run_tasks("version.yml")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("refuses to configure", result.stdout)
+
+    # storage-guard-report.yml, the last step of storage-guard.yml
+
+    def guard_report(self, power_on=False, timer="active"):
+        root = self.root
+        host = FakeHost(root / "guard")
+        state_dir = str(root / "guard-state")
+        guard = guard_module.Guard(host, "nic1", "vmbr1", state_dir)
+        guard.say = lambda message: None
+        guard.cycle()
+        if power_on:
+            (host.port / "link" / "l1_aspm").write_text("1\n")
+        self.answer("systemctl is-active storage-guard.timer", timer + "\n")
+        self.answer("ethtool -i nic1", "driver: igc\nversion: 6.14.11-2-pve\nfirmware-version: 2.17, 0x80000308\nbus-info: 0000:04:00.0\n")
+        return self.run_tasks("storage-guard-report.yml", {
+            "pve_storage_nic": "nic1",
+            "storage_guard_script": str(DEPLOY / "files" / "storage-guard.py"),
+            "storage_guard_state_dir": state_dir,
+            "storage_guard_sys_root": str(host.sys_dir),
+        })
+
+    def test_storage_guard_report_says_the_guard_runs_and_power_saving_is_off(self):
+        result = self.guard_report()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Storage guard: RUNNING", result.stdout)
+        self.assertIn("Power saving of the chip and its parent port: OFF", result.stdout)
+        self.assertIn("firmware 2.17, 0x80000308", result.stdout)
+        self.assertNotIn("0000:04:00.0", result.stdout)
+
+    def test_storage_guard_report_fails_while_power_saving_is_on(self):
+        result = self.guard_report(power_on=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("STILL ON for 1 setting(s)", result.stdout)
+
+    def test_storage_guard_report_fails_when_the_timer_is_not_active(self):
+        result = self.guard_report(timer="inactive")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Storage guard: NOT RUNNING", result.stdout)
 
     # storage-pbs.yml
 
@@ -1013,6 +1052,31 @@ class PlaybookModelTests(unittest.TestCase):
         self.assertIn("Run the checks", tasks)
         self.assertNotIn("Load the vfio modules", tasks)
         self.assertNotIn("Add the kernel parameters", tasks)
+
+    # storage-guard.yml: its own playbook, and its last step
+
+    def test_storage_guard_is_its_own_playbook_and_touches_nothing_else(self):
+        names = self.task_names(self.list_tasks("storage-guard.yml"))
+        self.assertEqual(names, [
+            "Require the name of the storage port and the metrics address",
+            "Create the storage guard directory",
+            "Install the storage guard script",
+            "Install the storage guard service",
+            "Install the storage guard timer",
+            "Reload systemd units after a storage guard unit change",
+            "Ensure the storage guard timer is enabled and running",
+            "Run the storage guard once",
+            "Report, then turn off, the power saving of the chip and its parent port",
+            "Check that the storage guard timer is active",
+            "Read the state of the storage guard",
+            "Work out what the guard does",
+            "Work out the verdict",
+            "Print whether the guard runs and power saving is off",
+            "Fail when the guard does not run or power saving is still on",
+        ])
+        index = self.list_tasks("index.yml").lower()
+        self.assertNotIn("storage guard", index)
+
 
 if __name__ == "__main__":
     unittest.main()
