@@ -70,7 +70,7 @@ Run it from the repository root. It runs in a subshell that stops at the first f
 
 When it works, `backup/etcd-snapshot.db` and `backup/pki.tar.gz` are the files `provision --restore` reads, and `backup.previous` holds the pair you had before. Delete `backup.previous` once you no longer need it. The files hold private keys: never print, commit or share them.
 
-If it fails or is interrupted, look at what is in `resources/k8s/._secrets/<env>` and take the first case that fits. The command refuses to run while `backup.swap` exists, so settle that folder first.
+If it fails or is interrupted, run `cd resources/k8s/._secrets/<env>` from the repository root, look at what is there and take the first case that fits. The command refuses to run while `backup.swap` exists, so settle that folder first. The commands below are relative to that folder. When you are done, go back to the repository root (`cd -`) before you run the download again, because it starts with the same `cd`.
 
 | What you see                                  | What it means                                                             | What to do                                                                                    |
 | --------------------------------------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
