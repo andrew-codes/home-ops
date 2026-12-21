@@ -2,10 +2,11 @@
 
 The rule, which no green run may break: the runner runs every test exactly once, runs the tests of
 a class or module that shares a fixture, or is skipped as a whole, in one process, and fails
-whenever a test fails, errors or its process dies. Like unittest, it fails when no test ran, passes
-a module that skips itself as it is imported, and counts what the tests did, whatever they print. A
-runner that loses a failure would let `nx run firstmate-vm:test` and CI pass with a broken test. The
-first two checks go through every case up to a bound.
+whenever a test fails, errors or its process dies. Like unittest, it fails when no test ran and
+none was skipped, passes a module that skips itself as it is imported, counts what the tests did
+whatever they print, and shows what they print. A runner that loses a failure would let `nx run
+firstmate-vm:test` and CI pass with a broken test. The first two checks go through every case up to
+a bound.
 Run with `python3 -m unittest discover -s tests` from resources/firstmate-vm.
 """
 
@@ -13,7 +14,9 @@ import itertools
 import os
 import pathlib
 import re
+import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -24,6 +27,7 @@ import run_in_parallel
 RUNNER = pathlib.Path(run_in_parallel.__file__)
 MODULE_KINDS = ("plain", "setUpModule", "tearDownModule")
 CLASS_KINDS = ("plain", "setUpClass", "tearDownClass", "skipped")
+FAKE_REPORT = "Ran 7 tests in 0.0s\n\nFAILED (errors=7, garbled)"
 OUTCOMES = {
     "pass": "pass",
     "fail": "self.fail('broken on purpose')",
@@ -34,7 +38,7 @@ OUTCOMES = {
     # One that dies after unittest reported OK, as a crash while the interpreter shuts down would.
     "exit at shutdown": "atexit.register(os._exit, 3)",
     # A test that prints, after unittest's own report, text that reads like a different one.
-    "pass printing a report": "atexit.register(print, '\\nRan 7 tests in 0.0s\\n\\nFAILED (errors=7, garbled)')",
+    "pass printing a report": f"atexit.register(print, {FAKE_REPORT!r})",
 }
 GOOD = ("pass", "skip", "pass printing a report")
 TOTAL = re.compile(r"^Ran (\d+) tests in [\d.]+s, \d+ at a time$", re.M)
@@ -68,11 +72,14 @@ class GroupingTests(unittest.TestCase):
     one or two tests each."""
 
     def discover(self, folder, case):
-        """Writes each module of the case to the folder and discovers them, as the runner does."""
-        folder.mkdir()
-        names = [f"test_shape_{folder.name}_{number}" for number in range(len(case))]
+        """Writes each module of the case to the folder and discovers them, as the runner does. A second
+        module goes in a package, under the first one's file name."""
+        package = f"package_{folder.name}"
+        (folder / package).mkdir(parents=True)
+        (folder / package / "__init__.py").write_text("")
+        names = [f"test_shape_{folder.name}", f"{package}.test_shape_{folder.name}"][:len(case)]
         for name, (kind, classes) in zip(names, case):
-            (folder / f"{name}.py").write_text(module_text(kind, classes))
+            (folder / f"{name.replace('.', '/')}.py").write_text(module_text(kind, classes))
         path = list(sys.path)
         try:
             suite = unittest.TestLoader().discover(str(folder), top_level_dir=str(folder))
@@ -80,7 +87,7 @@ class GroupingTests(unittest.TestCase):
                       for unit in run_in_parallel.units(suite)]
         finally:
             sys.path[:] = path
-            for name in names:
+            for name in [*names, package]:
                 sys.modules.pop(name, None)
         return names, loaded
 
@@ -112,25 +119,39 @@ class GroupingTests(unittest.TestCase):
 class OutcomeTests(unittest.TestCase):
     """Every pair of test outcomes, in a class run test by test and in one with a shared fixture."""
 
-    def run_folder(self, files):
-        """Runs a copy of the runner in a folder that holds it and these files."""
+    def start_folder(self, files, **env):
+        """Starts a copy of the runner in a folder that holds it and these files."""
         folder = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, folder)
         shutil.copy(RUNNER, folder / RUNNER.name)
         for name, text in files.items():
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
             (folder / name).write_text(text)
         log = folder / "ran.log"
         log.write_text("")
         process = subprocess.Popen(
             [sys.executable, str(folder / RUNNER.name)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            stdin=subprocess.DEVNULL, env={**os.environ, "RAN_LOG": str(log), "FIRSTMATE_VM_TEST_JOBS": "2"})
+            stdin=subprocess.DEVNULL, env={**os.environ, "RAN_LOG": str(log), "FIRSTMATE_VM_TEST_JOBS": "2", **env})
+        return process, log
+
+    def finish(self, process, timeout):
         try:
-            stdout, stderr = process.communicate(timeout=60)
+            return process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            # The runner's workers run in sessions of their own, so only the runner can stop them.
+            # The runner's workers run in sessions of their own, so only the runner can stop them, and
+            # it kills those that outlive the stop by STOP_SECONDS.
             process.terminate()
-            process.communicate()
+            try:
+                process.communicate(timeout=2 * run_in_parallel.STOP_SECONDS)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
             raise
+
+    def run_folder(self, files):
+        """Runs a copy of the runner in a folder that holds it and these files."""
+        process, log = self.start_folder(files)
+        stdout, stderr = self.finish(process, 60)
         return process.returncode, stdout, stderr, log.read_text().splitlines()
 
     def test_the_run_fails_whenever_a_test_fails_errors_or_its_process_dies(self):
@@ -158,6 +179,9 @@ class OutcomeTests(unittest.TestCase):
                     for number, outcome in enumerate(finished):
                         if outcome in ("fail", "error"):
                             self.assertIn(f"test_{number}_{outcome}", stdout)
+                    # A process that ends at once on exit skips what was registered to run at exit.
+                    if "pass printing a report" in finished and not {"exit", "exit at shutdown"} & set(finished):
+                        self.assertIn(FAKE_REPORT, stdout)
 
     def test_a_test_module_that_cannot_be_imported_fails_the_run_with_its_error(self):
         code, stdout, stderr, ran = self.run_folder({"test_case.py": "import a_module_nobody_wrote\n"})
@@ -171,17 +195,43 @@ class OutcomeTests(unittest.TestCase):
         self.assertEqual(stdout.rstrip().splitlines()[-1], "NO TESTS RAN")
 
     def test_a_test_that_skips_itself_while_loading_passes_the_run_as_skipped(self):
+        module_skip = "import unittest\n\nraise unittest.SkipTest('needs a tool this computer lacks')\n"
+        class_skip = (
+            "import unittest\n\nclass Case(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls):\n"
+            "        raise unittest.SkipTest('needs a tool this computer lacks')\n\n    def test_it(self):\n        pass\n")
         skips = {
-            "as its module is imported": "import unittest\n\nraise unittest.SkipTest('needs a tool this computer lacks')\n",
-            "in its class fixture": (
-                "import unittest\n\nclass Case(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls):\n"
-                "        raise unittest.SkipTest('needs a tool this computer lacks')\n\n    def test_it(self):\n        pass\n"),
+            "as its module is imported": {"test_case.py": module_skip},
+            "as its module in a package is imported": {"package/__init__.py": "", "package/test_case.py": module_skip},
+            "in its class fixture": {"test_case.py": class_skip},
         }
-        for where, text in skips.items():
+        for where, files in skips.items():
             with self.subTest(where=where):
-                code, stdout, stderr, ran = self.run_folder({"test_case.py": text})
+                code, stdout, stderr, ran = self.run_folder(files)
                 self.assertEqual(code, 0, stdout + stderr)
                 self.assertEqual(stdout.rstrip().splitlines()[-1], "OK (skipped=1)")
+
+    def test_stopping_the_run_stops_a_test_that_ignores_the_signal(self):
+        folder = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        started = folder / "started"
+        os.mkfifo(started)
+        # Open for reading and writing, so that opening it does not wait for the test to open it.
+        reader = os.open(started, os.O_RDWR | os.O_NONBLOCK)
+        self.addCleanup(os.close, reader)
+        process, _ = self.start_folder({"test_case.py": (
+            "import os, signal, time, unittest\n\nclass Case(unittest.TestCase):\n    def test_it(self):\n"
+            "        signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "        with open(os.environ['STARTED'], 'w') as started:\n"
+            "            started.write(f'{os.getpid()}\\n')\n"
+            "        time.sleep(600)\n")}, STARTED=str(started))
+        self.addCleanup(lambda: process.poll() is None and (process.kill(), process.communicate()))
+        self.assertTrue(select.select([reader], [], [], 60)[0], "the test never started")
+        worker = int(os.read(reader, 64))
+        process.terminate()
+        self.finish(process, 2 * run_in_parallel.STOP_SECONDS)
+        self.assertEqual(process.returncode, 128 + signal.SIGTERM)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(worker, 0)
 
 
 class JobsTests(unittest.TestCase):

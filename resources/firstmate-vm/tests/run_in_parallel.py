@@ -17,9 +17,10 @@ FIRSTMATE_VM_TEST_JOBS defaults to the number of processors this process may use
 import collections
 import concurrent.futures
 import dataclasses
+import importlib
+import io
 import json
 import os
-import re
 import signal
 import subprocess
 import sys
@@ -30,10 +31,11 @@ import unittest
 
 SELF = os.path.abspath(__file__)
 TESTS = os.path.dirname(SELF)
-# The lines unittest itself writes at verbosity 1; a unit's output is shown when it has anything else.
-OWN_LINES = re.compile(r"^(|[.sxuFE]+|-{70}|Ran \d+ tests? in [\d.]+s|(OK|FAILED|NO TESTS RAN)( \(.*\))?)$")
+COUNTS = ("failures", "errors", "skipped", "expected failures", "unexpected successes")
 # unittest exits with this when nothing ran and nothing was skipped.
 NO_TESTS_RAN = 5
+# How long a unit has to end after the run is stopped before it is killed.
+STOP_SECONDS = 5
 
 
 def flatten(suite):
@@ -73,29 +75,37 @@ def units(suite):
 
 
 def load(name, folder=TESTS):
-    """The tests a unit's name stands for."""
+    """The tests a unit's name stands for, loaded as discover loaded them for the whole run."""
     loader = unittest.TestLoader()
-    if "." in name:
+    if not os.path.isfile(os.path.join(folder, *name.split(".")) + ".py"):
         return loader.loadTestsFromName(name)
-    # A whole module. Loading it by name would stop at a SkipTest raised as it is imported, where
-    # discover reports a skipped test, as it did for the whole run.
-    return loader.discover(folder, pattern=f"{name}.py", top_level_dir=folder)
+    # A whole module. Loading it by name stops at a SkipTest or an error raised as it is imported,
+    # where discover reports a skipped or a failing test; these are the tests discover makes for them.
+    try:
+        module = importlib.import_module(name)
+    except unittest.SkipTest as error:
+        return unittest.loader._make_skipped_test(name, error, loader.suiteClass)
+    except Exception:
+        return unittest.loader._make_failed_import_test(name, loader.suiteClass)[0]
+    return loader.loadTestsFromModule(module, pattern="test*.py")
 
 
 def run_named(names, result_path=None):
     """Runs the named units one after another and returns unittest's exit code."""
-    # Test output reaches the same pipe as unittest's report; line buffering keeps it in order.
+    # Test output shares a pipe with warnings, which go to stderr; line buffering keeps them in order.
     sys.stdout.reconfigure(line_buffering=True)
     suite = unittest.TestSuite(load(name) for name in names)
-    result = unittest.TextTestRunner(warnings=None if sys.warnoptions else "default").run(suite)
+    # With a result file, unittest's own report goes into it, so that the output is only the tests' own.
+    stream = io.StringIO() if result_path else sys.stderr
+    result = unittest.TextTestRunner(stream, warnings=None if sys.warnoptions else "default").run(suite)
     if result_path:
         # A file of its own, so that nothing a test prints can change what the run counts.
         with open(result_path, "w") as file:
             json.dump({
-                "ran": result.testsRun, "successful": result.wasSuccessful(), "failures": len(result.failures),
-                "errors": len(result.errors), "skipped": len(result.skipped),
-                "expected failures": len(result.expectedFailures),
-                "unexpected successes": len(result.unexpectedSuccesses)}, file)
+                "ran": result.testsRun, "successful": result.wasSuccessful(), "report": stream.getvalue(),
+                "counts": dict(zip(COUNTS, map(len, (
+                    result.failures, result.errors, result.skipped, result.expectedFailures,
+                    result.unexpectedSuccesses))))}, file)
     if not result.wasSuccessful():
         return 1
     return NO_TESTS_RAN if result.testsRun == 0 and not result.skipped else 0
@@ -114,7 +124,7 @@ class Unit:
         return self.returncode == 0 and self.result is not None and self.result["successful"]
 
     def shows_output(self):
-        return not self.passed() or any(not OWN_LINES.match(line) for line in self.output.splitlines())
+        return not self.passed() or bool(self.output.strip())
 
 
 class Runner:
@@ -146,15 +156,32 @@ class Runner:
             result = None
         return Unit(name, process.returncode, output, time.monotonic() - started, result)
 
+    def signal_running(self, signum):
+        with self.lock:
+            running = list(self.running)
+        for process in running:
+            try:
+                os.killpg(process.pid, signum)
+            except ProcessLookupError:
+                pass
+
     def stop(self, signum, _frame):
         with self.lock:
             self.stopping = True
-            for process in self.running:
-                try:
-                    os.killpg(process.pid, signum)
-                except ProcessLookupError:
-                    pass
+        self.signal_running(signum)
         sys.exit(128 + signum)
+
+    def kill_stragglers(self):
+        """Kills each unit still running STOP_SECONDS after the stop, such as a test that ignores the signal."""
+        deadline = time.monotonic() + STOP_SECONDS
+        with self.lock:
+            running = list(self.running)
+        for process in running:
+            try:
+                process.wait(max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                pass
+        self.signal_running(signal.SIGKILL)
 
     def run(self, names):
         done = []
@@ -173,6 +200,8 @@ class Runner:
                     verdict = "ok" if unit.passed() else "FAIL"
                     print(f"{verdict:<4} {unit.seconds:7.1f}s  {ran:>3} tests  {unit.name}", flush=True)
             finally:
+                if self.stopping:
+                    self.kill_stragglers()
                 pool.shutdown(wait=True, cancel_futures=True)
         return report(done, time.monotonic() - started, self.jobs)
 
@@ -183,12 +212,16 @@ def report(done, seconds, jobs):
     ran = 0
     for unit in done:
         if unit.shows_output():
-            print(f"\n{'=' * 70}\n{unit.name} (exit code {unit.returncode}):\n{unit.output.rstrip()}")
+            print(f"\n{'=' * 70}\n{unit.name} (exit code {unit.returncode}):")
+            if unit.output.strip():
+                print(unit.output.rstrip())
+            if unit.result and not unit.passed():
+                print(unit.result["report"].rstrip())
         if unit.result is None:
             totals["errors"] += 1
             continue
         ran += unit.result["ran"]
-        totals.update({key: value for key, value in unit.result.items() if key not in ("ran", "successful")})
+        totals.update(unit.result["counts"])
         # unittest exits non-zero on its own verdict; anything else is the process failing.
         if unit.returncode != 0 and unit.result["successful"]:
             totals["errors"] += 1
