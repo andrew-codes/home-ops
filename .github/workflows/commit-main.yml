@@ -33,6 +33,12 @@ jobs:
         run: corepack enable
       - name: Install deps
         run: yarn
+      - name: Allow the network namespace tests
+        # The home guard tests load nftables rules in a user and network namespace of
+        # their own. Ubuntu 24.04 runners forbid that by default.
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          command -v nft >/dev/null || sudo apt-get install -y nftables
       - name: Run all tests
         run: yarn run test/all
       - name: Coverage
