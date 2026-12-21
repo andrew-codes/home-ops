@@ -9,6 +9,11 @@
 # Keep publishing the coverage report and the delta, but stop the partial
 # report window from failing the pull request. codecov/patch stays enforcing,
 # so new code is still gated on being covered.
+#
+# Dependabot's runs get no Actions secrets, so they have no upload token and
+# Codecov rate limits their uploads. The Verify workflow skips the upload for
+# dependabot[bot], so those pull requests have no Codecov statuses. A push to the
+# branch by a person starts a run that uploads.
 coverage:
   status:
     project:
