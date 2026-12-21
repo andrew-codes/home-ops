@@ -56,6 +56,18 @@ spec:
             - severity != "critical"
           group_by: ["..."]
           continue: true
+        # The storage link alert gets its own push group. The shared critical group
+        # below waits group_interval (5m) after its last notification before it sends
+        # a new member, so with another critical alert already notified the push
+        # for a lost storage link could come minutes late. group_by "..." makes one
+        # group per alert and group_wait 0s sends it as soon as it fires. It does not
+        # continue: the Jira route above already matched, and this one is the push.
+        - receiver: home-assistant
+          matchers:
+            - alertname = "StorageLinkDown"
+          group_by: ["..."]
+          group_wait: 0s
+          group_interval: 1m
         # Everything else, and every incident alert again: the push. This route
         # must stay last, a matching child route replaces the default receiver.
         - receiver: home-assistant

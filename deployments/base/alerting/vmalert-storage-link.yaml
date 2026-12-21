@@ -26,8 +26,9 @@ spec:
   notifier:
     url: http://vmalertmanager-vmalertmanager.default.svc.cluster.local:9093
   extraArgs:
-    # Same alert source link as vmalert. The storage port's counters are also in the
-    # main store, which is what Grafana's datasource reads.
+    # Same alert source link as vmalert. It opens Grafana Explore on the main store,
+    # which also holds the storage port's counters, so the link draws only while the
+    # main store answers; the alert and its push do not depend on it.
     external.url: https://grafana.smith-simms.family
     external.alert.source: 'explore?schemaVersion=1&panes={"p":{"datasource":"victoriametrics","queries":[{"refId":"A","expr":{{ .Expr|jsonEscape|queryEscape }}}],"range":{"from":"{{ (.ActiveAt.Add (parseDurationTime "-1h")).UnixMilli }}","to":"now"}}}&orgId=1'
   resources:

@@ -59,6 +59,19 @@ tests:
         alertname: StorageLinkDown
         exp_alerts: []
 
+  # The same interface name on another node is not this node's storage port.
+  - name: the same port name standing still on another node does not fire it
+    interval: 10s
+    input_series:
+      - series: 'node_network_receive_packets_total{job="node-exporter",device="enp6s19",node="k8s-main"}'
+        values: "100+40x90"
+      - series: 'node_network_receive_packets_total{job="node-exporter",device="enp6s19",node="k8s-other"}'
+        values: "700x90"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: StorageLinkDown
+        exp_alerts: []
+
   - name: another network port standing still does not fire it
     interval: 10s
     input_series:

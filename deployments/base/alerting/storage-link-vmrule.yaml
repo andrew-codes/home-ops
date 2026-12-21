@@ -19,10 +19,13 @@ spec:
         # link was still up. The receive counter stopped, and it never stops for a
         # minute on a working link (the quietest minute in 88 hours had 29 packets).
         # The 1 minute window and the 2 minute for together turn a drop that is
-        # repaired within a minute into no alert; the push arrives about 4 minutes
-        # after the drop (30 s group wait in Alertmanager).
+        # repaired within a minute into no alert; the push arrives about 3.5 minutes
+        # after the drop, because Alertmanager gives this alert its own route that
+        # sends at once (vmalertmanager.yaml) instead of the shared critical group.
+        # node and device name the storage port of k8s-main only: the same interface
+        # name standing still on another node must not fire it.
         - alert: StorageLinkDown
-          expr: increase(node_network_receive_packets_total{job="node-exporter",device="enp6s19"}[1m]) == 0
+          expr: increase(node_network_receive_packets_total{job="node-exporter",node="k8s-main",device="enp6s19"}[1m]) == 0
           for: 2m
           labels:
             severity: critical

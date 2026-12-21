@@ -37,12 +37,18 @@ spec:
       # a disk behind the storage link, is unreachable. The chart turns this list
       # into a config file for -remoteWrite.urlRelabelConfig of this url alone. Each
       # remoteWrite has its own queue, so a stuck main VMSingle never holds this one
-      # back. enp6s19 is the storage NIC of k8s-main; change it here and in
+      # back. enp6s19 is the storage NIC of k8s-main, and the node label keeps the
+      # same name on another node out; change both here and in
       # deployments/base/alerting/storage-link-vmrule.yaml together.
+      # maxDiskUsagePerURL bounds this destination's queue on the node's disk if the
+      # store is unreachable: four series at one sample every 10 s are well under
+      # 2 MiB a day, so 16 MiB holds far more than a day. It is positional per url
+      # and leaves the first destination's policy as it was.
       - url: "http://vmsingle-storage-link.default.svc.cluster.local:8428/api/v1/write"
+        maxDiskUsagePerURL: "16MiB"
         urlRelabelConfig:
-          - source_labels: ["job", "device", "__name__"]
-            regex: "node-exporter;enp6s19;node_network_(receive|transmit)_(packets|bytes)_total"
+          - source_labels: ["job", "node", "device", "__name__"]
+            regex: "node-exporter;k8s-main;enp6s19;node_network_(receive|transmit)_(packets|bytes)_total"
             action: "keep"
     rbac:
       # The chart stopped granting nodes/proxy by default (chart v0.31.0), but the

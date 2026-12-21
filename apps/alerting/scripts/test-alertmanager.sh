@@ -58,6 +58,16 @@ route "jira-incidents,home-assistant" severity=warning incident=true alertname=T
 route "jira-incidents,home-assistant" severity=critical incident=true alertname=Both
 route "home-assistant" severity=warning alertname=KubePodCrashLooping
 route "healthchecks" severity=none alertname=Watchdog
+route "jira-incidents,home-assistant" severity=critical alertname=StorageLinkDown
+
+# amtool only checks receivers. The storage link push must not wait in the shared
+# critical group (group_wait 30s, group_interval 5m), which can hold a new member
+# for minutes after another critical alert was notified.
+echo "storage link push is its own prompt group"
+storage_route="$(yq -o=json '.route.routes[] | select(.matchers[]? == "alertname = \"StorageLinkDown\"")' <"$work/alertmanager.yml")"
+[[ "$(yq -r '.group_wait' <<<"$storage_route")" == "0s" ]] || fail "StorageLinkDown route has no group_wait of 0s: $storage_route"
+[[ "$(yq -r '.group_by[0]' <<<"$storage_route")" == "..." ]] || fail "StorageLinkDown route is not its own group: $storage_route"
+[[ "$(yq -r '.receiver' <<<"$storage_route")" == "home-assistant" ]] || fail "StorageLinkDown route does not push: $storage_route"
 
 # Render the Jira receiver's templates against a sample alert.
 jira() { yq '.receivers[] | select(.name == "jira-incidents") | .jira_configs[0]' <"$work/alertmanager.yml"; }

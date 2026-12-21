@@ -4,8 +4,10 @@
 # storage link, so when that link drops it stops answering and every rule that
 # reads it goes silent with it. This one keeps one day on the node's own disk
 # (emptyDir), never on truenas-iscsi, and holds only the storage port's traffic
-# counters (the remoteWrite in helm-release.yaml). It is fed by vmagent and read by
-# the storage-link vmalert, nothing else.
+# counters (the remoteWrite in helm-release.yaml). vmagent feeds it the counters;
+# the storage-link vmalert reads them and writes its alert state (ALERTS and
+# ALERTS_FOR_STATE) back here, so that history exists only in this store and is
+# lost with the pod. Nothing else uses it.
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMSingle
 metadata:
