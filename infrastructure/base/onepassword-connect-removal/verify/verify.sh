@@ -63,7 +63,10 @@ apply_break() {
   # Access: the role's names stop limiting what it may delete.
   wide-names) sed -i '0,/    resourceNames: \[onepassword-connect-operator\]/{//d}' "$manifests/rbac.yaml" ;;
   # Access: Secrets become readable.
-  read-secrets) sed -i 's/resources: \[onepassworditems\]/resources: [onepassworditems, secrets]/' "$manifests/rbac.yaml" ;;
+  read-secrets)
+    sed -i '/^    resources: \[onepassworditems\]$/{n;a\  - apiGroups: [""]\n    resources: [secrets]\n    verbs: [get, list, watch]
+}' "$manifests/rbac.yaml"
+    ;;
   # Script: every finalizer is removed, whoever owns it.
   strip-any-finalizer)
     # shellcheck disable=SC2016  # the script's own variables, matched as text
@@ -354,7 +357,7 @@ check "CRD not deleting" "" "$(kubectl get crd "$crd" -o jsonpath='{.metadata.de
 check "items kept" "$item_count" "$(kubectl get onepassworditems -n default -o name | wc -l)"
 check "item-090 keeps both finalizers" "[\"$finalizer\",\"example.com/keep\"]" "$(finalizers_of item-090)"
 held=$(kubectl get onepassworditems -n default -o json |
-  jq --arg f "$finalizer" '[.items[] | select(.metadata.finalizers == [$f])] | length')
+  jq --arg f "$finalizer" '[.items[] | select(.metadata.finalizers == [$f])] | length') || held="no items to read"
 check "every other item keeps the operator's finalizer" "$((item_count - 1))" "$held"
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
