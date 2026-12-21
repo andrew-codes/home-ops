@@ -12,9 +12,17 @@ image="victoriametrics/vmagent:v1.156.0"
 yq_image="mikefarah/yq:4.54.3"
 
 work="$(mktemp -d)"
-run="pihole-scrape-test-$$"
+# Marks this run's vmagent containers with the random name of its temporary
+# folder, so cleanup removes only them. It also finds a container whose ID docker
+# create never printed because the run was stopped.
+run_label="pihole-scrape-test=$(basename "$work")"
 cleanup() {
-  docker rm -fv "$run" >/dev/null 2>&1 || true
+  # A second signal, such as the one timeout sends to the whole process group,
+  # must not stop cleanup halfway.
+  trap '' INT TERM
+  docker ps -aq --filter "label=$run_label" | while read -r id; do
+    docker rm -fv "$id" >/dev/null 2>&1
+  done || true
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -40,14 +48,15 @@ failed=0
 # "unset" leaves the variable out of vmagent's environment, as a missing secret
 # does; "" sets it empty.
 check() {
-  local env=() kept=""
+  local env=() kept="" cid
   [ "$1" = unset ] || env+=(-e "PIHOLE_1_IP=$1")
   [ "$2" = unset ] || env+=(-e "PIHOLE_2_IP=$2")
-  docker run -d --name "$run" "${env[@]}" -v "$work:/config:ro" "$image" \
+  cid="$(docker create --label "$run_label" "${env[@]}" -v "$work:/config:ro" "$image" \
     --promscrape.config=/config/scrape.yml \
-    --remoteWrite.url=http://127.0.0.1:1/api/v1/write >/dev/null
+    --remoteWrite.url=http://127.0.0.1:1/api/v1/write)"
+  docker start "$cid" >/dev/null
   for _ in $(seq 30); do
-    if docker exec "$run" wget -qO- http://127.0.0.1:8429/api/v1/targets >"$work/targets.json" 2>/dev/null &&
+    if docker exec "$cid" wget -qO- http://127.0.0.1:8429/api/v1/targets >"$work/targets.json" 2>/dev/null &&
       kept="$(node -e "$kept_targets" <"$work/targets.json")"; then
       break
     fi
@@ -56,10 +65,10 @@ check() {
   done
   if [ -z "$kept" ]; then
     echo "FAIL: vmagent did not list the pihole-dns targets in 30 seconds" >&2
-    docker logs "$run" 2>&1 | tail -20 >&2
+    docker logs "$cid" 2>&1 | tail -20 >&2
     exit 1
   fi
-  docker rm -fv "$run" >/dev/null
+  docker rm -fv "$cid" >/dev/null
 
   local case="pihole-1 ${1:-empty}, pihole-2 ${2:-empty}"
   if [ "$kept" = "$3" ]; then
