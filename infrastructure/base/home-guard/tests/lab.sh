@@ -218,7 +218,8 @@ send() { # <namespace pid> <via> <dest> <proto> <port>
     *) inns "$1" ip route replace "$3/32" via "$2" 2>/dev/null || true ;;
   esac
   if [ "$4" = tcp ]; then
-    inns "$1" timeout 1 bash -c "echo > /dev/tcp/$3/$5" 2>/dev/null || true
+    # Under the 1 s initial retransmit timeout, so an unanswered SYN is counted once.
+    inns "$1" timeout 0.5 bash -c "echo > /dev/tcp/$3/$5" 2>/dev/null || true
   else
     inns "$1" bash -c "echo x > /dev/udp/$3/$5" 2>/dev/null || true
   fi
