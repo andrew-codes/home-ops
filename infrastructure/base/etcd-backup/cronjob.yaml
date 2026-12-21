@@ -67,6 +67,21 @@ spec:
               resources: *small
               volumeMounts:
                 - { name: work, mountPath: /work }
+            # `snapshot status` accepts a snapshot with a flipped byte; `restore`
+            # checks the checksum the restore playbook also checks. The restored
+            # copy is only a test and the upload script removes it.
+            - name: restore-check
+              image: registry.k8s.io/etcd:3.5.24-0
+              command:
+                - etcdutl
+                - snapshot
+                - restore
+                - /work/etcd-snapshot.db
+                - --data-dir=/work/restore-check
+              securityContext: *locked
+              resources: *small
+              volumeMounts:
+                - { name: work, mountPath: /work }
           containers:
             - name: upload
               image: restic/restic:0.20.0

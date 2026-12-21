@@ -40,6 +40,7 @@ if [ -n "$stale" ]; then
   restic forget $stale
 fi
 
+rm -rf restore-check # the scratch restore of the snapshot check
 tar -czf pki.tar.gz -C /host-kubernetes pki
 restic backup --host k8s-main --tag etcd-pending etcd-snapshot.db pki.tar.gz
 

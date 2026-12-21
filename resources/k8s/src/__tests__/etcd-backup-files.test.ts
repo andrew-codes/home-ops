@@ -45,6 +45,22 @@ describe("the etcd-backup job file names and restore-state.yml", () => {
     expect(snapshot.command.at(-1)).toBe("/work/etcd-snapshot.db")
   })
 
+  it("restores the snapshot into a scratch directory before anything is uploaded", () => {
+    const spec = cronJob.spec.jobTemplate.spec.template.spec
+    const names = spec.initContainers.map((c: any) => c.name)
+    expect(names.indexOf("restore-check")).toBeGreaterThan(
+      names.indexOf("snapshot"),
+    )
+    const restore = spec.initContainers[names.indexOf("restore-check")]
+    expect(restore.command.slice(0, 3)).toEqual([
+      "etcdutl",
+      "snapshot",
+      "restore",
+    ])
+    expect(restore.command).toContain("/work/etcd-snapshot.db")
+    expect(spec.containers.some((c: any) => c.name === "upload")).toBe(true)
+  })
+
   it("archives the PKI as a pki directory, which the playbook unpacks into /etc/kubernetes", () => {
     expect(script).toMatch(/tar -czf pki\.tar\.gz -C \/host-kubernetes pki$/m)
     expect(restoreState).toContain('dest: "{{ kubeDir }}"')
