@@ -23,11 +23,23 @@ from concurrent.futures import ThreadPoolExecutor
 TESTS = pathlib.Path(__file__).resolve().parent
 APP = TESTS.parent
 
-# Seconds one unit runs, read from a CI run's "classes with a fixture" and "slowest tests" lists.
-# A unit not listed weighs DEFAULT_WEIGHT for each test it holds.
-# A stale entry only unbalances the parts; every unit still runs in exactly one.
-WEIGHTS = {}
+# Seconds a unit takes on a hosted runner, read from a CI run: each class with a fixture builds its
+# Docker image once ("classes with a fixture" in a part's log), and each test_verify test runs the
+# whole verify playbook. A unit matching neither weighs DEFAULT_WEIGHT for each test it holds.
+# A stale number only unbalances the parts; every unit still runs in exactly one.
+WEIGHTS = {
+    "test_gcx.GcxTests": 203,
+    "test_unlock_keyring.UnlockKeyringTests": 263,
+    "test_keyring_credential.KeyringCredentialTests": 211,
+}
+PREFIX_WEIGHTS = {"test_verify.": 20}
 DEFAULT_WEIGHT = 1
+
+
+def weight(unit, ids):
+    if unit in WEIGHTS:
+        return WEIGHTS[unit]
+    return sum(next((w for prefix, w in PREFIX_WEIGHTS.items() if i.startswith(prefix)), DEFAULT_WEIGHT) for i in ids)
 
 
 def flatten(suite):
@@ -59,7 +71,7 @@ def assign(found, buckets):
     units = {}
     for test_id, unit in found:
         units.setdefault(unit, []).append(test_id)
-    weights = {u: WEIGHTS.get(u, DEFAULT_WEIGHT * len(ids)) for u, ids in units.items()}
+    weights = {u: weight(u, ids) for u, ids in units.items()}
     load = [0] * buckets
     result = [[] for _ in range(buckets)]
     for unit in sorted(units, key=lambda u: (-weights[u], u)):
