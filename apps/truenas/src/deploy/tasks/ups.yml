@@ -119,6 +119,7 @@
           - RESTART
           - ups
           - "{}"
+      register: truenas_ups_restart
       when:
         - truenas_ups_state == 'RUNNING'
         - (truenas_ups_changes | trim | from_json) | length > 0
@@ -126,14 +127,8 @@
     # Names the settings that changed and never their values: one of them is the
     # monitor password.
     - name: Report what the UPS service did
-      vars:
-        truenas_ups_changed_names: >-
-          {{ (truenas_ups_changes | trim | from_json).keys()
-             | map('replace', 'monpwd', 'monitor password') | list }}
       ansible.builtin.debug:
         msg: >-
-          ups: changed {{ truenas_ups_changed_names | join(', ') or 'nothing' }},
+          ups: changed {{ (truenas_ups_changes | trim | from_json).keys() | map('replace', 'monpwd', 'monitor password') | join(', ') or 'nothing' }},
           {{ 'enabled at boot' if not truenas_ups_enabled else 'already enabled at boot' }},
-          {{ 'started' if truenas_ups_state != 'RUNNING'
-             else 'restarted' if truenas_ups_changed_names | length > 0
-             else 'already running' }}
+          {{ 'started' if truenas_ups_state != 'RUNNING' else 'restarted' if truenas_ups_restart is changed else 'already running' }}

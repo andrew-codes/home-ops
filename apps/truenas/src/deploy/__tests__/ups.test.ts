@@ -205,6 +205,9 @@ describe("ups tasks", () => {
       'ups.update {"shutdowntimer": 30}',
       "service.control RESTART ups {}",
     ])
+    expect(result.output).toContain(
+      "ups: changed shutdowntimer, already enabled at boot, restarted",
+    )
   })
 
   describe("a new monitor password", () => {
@@ -214,8 +217,6 @@ describe("ups tasks", () => {
       state: "RUNNING",
     }
 
-    // Asked for after a rotation read "changed nothing, already running": this
-    // line is all that tells the person deploying that it happened.
     it("is reported as changed, with the restart, and is not printed", () => {
       const result = runPlay(rotated, wanted.driver)
 
