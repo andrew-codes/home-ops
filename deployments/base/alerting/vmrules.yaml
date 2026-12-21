@@ -181,7 +181,7 @@ spec:
     # vlagent sends the pod logs to VictoriaLogs (deployments/base/logs). Its
     # instance is the pod's address, which changes with every restart, so these rules
     # leave it out of the alert's labels: an alert that outlives a restart stays one
-    # alert and one incident. The node says which vlagent it is.
+    # alert, and a critical one stays one incident. The node says which vlagent it is.
     - name: vlagent
       rules:
         # VictoriaLogs answered 400 or 404, so vlagent skipped the block. Both are up
@@ -203,19 +203,24 @@ spec:
         # Early warning for the queue above. vlagent keeps a block and tries it again
         # when it cannot reach VictoriaLogs, or when the answer is an error other than
         # 400 or 404 (429 when VictoriaLogs is read-only). The retry rate stays above
-        # zero for 5 minutes after the last retry, so the empty queue is what ends a
-        # refusal that recovered in time. last_over_time keeps the last reading while
-        # vlagent restarts.
+        # zero for 5 minutes after the last retry, so a delivery is what ends a refusal
+        # that recovered in time. An empty queue alone does not prove one: vlagent takes
+        # a block out of the queue before it sends it, so on a quiet node the queue is
+        # empty during a refusal too. A delivery alone does not either while logs still
+        # wait in the queue, as when VictoriaLogs takes writes only now and then.
         - alert: VLAgentRemoteWriteRetries
           expr: |
             sum(rate(vlagent_remotewrite_retries_count_total{job="vlagent"}[5m])) without (url, instance) > 0
-              and on (node) last_over_time(vm_persistentqueue_bytes_pending{job="vlagent"}[2m]) > 0
+              unless on (node) (
+                increase(vlagent_remotewrite_blocks_sent_total{job="vlagent"}[1m]) > 0
+                  and on (node) vm_persistentqueue_bytes_pending{job="vlagent"} == 0
+              )
           for: 15m
           labels:
             severity: warning
           annotations:
             summary: "vlagent on node {{ $labels.node }} cannot write to VictoriaLogs reliably"
-            description: "vlagent on node {{ $labels.node }} has been retrying writes to VictoriaLogs for 15 minutes ({{ $value | humanize }} retries/s). The pod logs wait in its disk queue, which drops the oldest ones when it is full. The log of the vlagent pod on that node (kubectl logs) says why the writes fail: VictoriaLogs refuses them, for example because its disk is full, or vlagent cannot reach it."
+            description: "vlagent on node {{ $labels.node }} has been retrying writes to VictoriaLogs for 15 minutes ({{ $value | humanize }} retries/s). The pod logs wait in vlagent, whose disk queue drops the oldest ones when it is full. The log of the vlagent pod on that node (kubectl logs) says why the writes fail: VictoriaLogs refuses them, for example because its disk is full, or vlagent cannot reach it."
     - name: alerting-pipeline
       rules:
         - alert: VMAlertRuleErrors

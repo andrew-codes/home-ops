@@ -455,8 +455,9 @@ Until the secret has both fields, the receiver cannot open work items and the `i
   `VMAgentScrapeErrorsHigh` (a rollout does not restart their 15 minute timer);
 - `vmalert-tool` tests of `VLAgentDroppingData` and `VLAgentQueueDroppingData` (each names vlagent and its node, a
   vlagent restart and its new address keep it one alert, and vmagent's full queue fires only `VMAgentQueueDroppingData`);
-- `vmalert-tool` tests of `VLAgentRemoteWriteRetries` (it fires after 15 minutes of retries, a vlagent restart does not
-  restart the timer, and a refusal of 12 minutes stays quiet, also after VictoriaLogs takes writes again);
+- `vmalert-tool` tests of `VLAgentRemoteWriteRetries` (it fires after 15 minutes of retries, also on a node that logs
+  almost nothing and when VictoriaLogs takes only some of the writes, a vlagent restart does not restart the timer, and
+  a refusal of 12 minutes stays quiet, also after VictoriaLogs takes writes again);
 - two vmagents at once on the scrape job vmagent has for itself, as in a rolling update: none of their counters goes
   down within a series, and the series that tell when vmagent started stay shared.
 

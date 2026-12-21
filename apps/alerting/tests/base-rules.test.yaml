@@ -466,33 +466,40 @@ tests:
         alertname: VLAgentDroppingData
         exp_alerts: []
 
-  # Intent of the next two tests: "Warn after about 15 minutes when VictoriaLogs is
-  # up but refuses vlagent's writes". The readings are those of a vlagent v1.54.0
+  # Intent of the next four tests: "Warn after about 15 minutes when VictoriaLogs
+  # is up but refuses vlagent's writes". The readings are those of a vlagent v1.54.0
   # whose VictoriaLogs v1.54.0 was read-only and answered 429. Here it refuses from
-  # 2m to 22m. At 10m vlagent restarts with a new address and has no reading yet.
+  # 2m to 22m, and vlagent is replaced at 10m and gets a new address.
   - name: writes that VictoriaLogs keeps refusing fire one warning after 15 minutes
     interval: 10s
     input_series:
       - series: 'vlagent_remotewrite_retries_count_total{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.10:9429",url="1:secret-url"}'
         values: >-
-          _ 0x12 4 8x1 10x2 11 12x5 14x5 16x5 18x5 19 20x4 21 22x5 23 24 stale
+          _ 0x12 6 8x1 10x2 11 12x5 14x5 16x5 17 18x4 19 20x4 21 22x5 23 24 stale
       - series: 'vlagent_remotewrite_retries_count_total{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.11:9429",url="1:secret-url"}'
         values: >-
-          _x61 4 6 8 10x3 12x5 14x5 16x5 18x6 20x5 22x5 24x5 25 26x4 27 28x5 30x5 31 32x4 33 34x31
+          _x60 4 8x1 10x2 12x6 14x5 16x5 18x5 19 20x5 22x5 24x6 26x5 28x5 29 30x5 32x5 34x32
+      - series: 'vlagent_remotewrite_blocks_sent_total{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.10:9429",url="1:secret-url"}'
+        values: >-
+          _ 0 11 21 30 41 51 60 70 81 91 100 111 121x46 stale
+      - series: 'vlagent_remotewrite_blocks_sent_total{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.11:9429",url="1:secret-url"}'
+        values: >-
+          _x60 0x75 1226 1235+10x5 1296 1305+10x2 1334 1345+10x3 1384 1395 1404 1415 1424 1435 1445 1454
+          1465 1474 1485 1494 1505 1514 1524 1535 1544
       - series: 'vm_persistentqueue_bytes_pending{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.10:9429",name="1:secret-url",path="/var/lib/vlagent-data/vlagent-remotewrite-data/persistent-queue/1_72BA058900520CDE"}'
         values: >-
-          _ 0x12 1557 3879 6457 9020 11576 14161 16727 19303 21879 24199 27023 29584 32162 34482 37046
-          39613 42175 44744 47313 49885 52457 55025 57590 60143 62695 65253 67807 70108 72674 75242 77819
-          80403 82963 85535 88106 90684 93259 95827 98397 100953 103517 106084 108640 110948 113762 116319
+          _ 0x12 1798 4629 7210 9523 12092 14930 17252 19821 22659 24974 27540 30126 32706 35278 37849
+          40413 42989 45560 48129 50439 53274 55844 58427 60745 63572 66142 68710 71014 73842 76414 78990
+          81306 83877 86709 89278 91595 94164 96994 99295 101868 104434 107270 109593 112155 114712 117263
           stale
       - series: 'vm_persistentqueue_bytes_pending{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.11:9429",name="1:secret-url",path="/var/lib/vlagent-data/vlagent-remotewrite-data/persistent-queue/1_72BA058900520CDE"}'
         values: >-
-          _x61 119894 122199 125002 127313 129869 132421 134965 137524 140080 142641 145195 147756 150317
-          152870 155425 157722 160534 162829 165647 167947 170752 173049 175861 178160 180980 183289
-          185840 188400 190967 193525 196087 198641 201209 203774 206331 208889 211459 214026 216596
-          219167 221722 224281 226840 229408 231714 234524 237080 239636 242213 244519 247332 249648
-          252467 254777 257603 260166 262475 265284 267586 270402 272697 275507 277812 280378 283202
-          285503 288311 290612 293437 295757 298315 300886 303450 306024 308580 0x32
+          _x60 119825+2561x2 127262 129826 132393 134958 137782 140362 142929 145500 147808 150398 152975
+          155547 158118 160938 163500 166079 168378 170934 173493 176055 178615 181169 183722 186280
+          188823 191384 193943 196515 199079 201645 204209 206772 209338 211899 214472 216785 219600
+          221909 224730 227302 229872 232443 234756 237575 239887 242709 245018 247589 250411 252725
+          255547 257870 260432 263010 265573 268153 270723 273552 275858 278166 280732 283569 286136
+          288707 291291 293852 296419 298730 301294 303863 306703 309270 311836 0x32
     alert_rule_test:
       - eval_time: 17m
         alertname: VLAgentRemoteWriteRetries
@@ -507,7 +514,7 @@ tests:
               node: k8s-main
             exp_annotations: &retrying_logs_text
               summary: "vlagent on node k8s-main cannot write to VictoriaLogs reliably"
-              description: "vlagent on node k8s-main has been retrying writes to VictoriaLogs for 15 minutes (33.33m retries/s). The pod logs wait in its disk queue, which drops the oldest ones when it is full. The log of the vlagent pod on that node (kubectl logs) says why the writes fail: VictoriaLogs refuses them, for example because its disk is full, or vlagent cannot reach it."
+              description: "vlagent on node k8s-main has been retrying writes to VictoriaLogs for 15 minutes (33.33m retries/s). The pod logs wait in vlagent, whose disk queue drops the oldest ones when it is full. The log of the vlagent pod on that node (kubectl logs) says why the writes fail: VictoriaLogs refuses them, for example because its disk is full, or vlagent cannot reach it."
       - eval_time: 22m
         alertname: VLAgentRemoteWriteRetries
         exp_alerts:
@@ -517,22 +524,107 @@ tests:
         alertname: VLAgentRemoteWriteRetries
         exp_alerts: []
 
-  # VictoriaLogs refuses from 2m to 14m, and the queue is empty again before 15m.
-  # The retry rate alone stays above zero until 19m, past the 15 minutes.
+  # The same 20 minutes on a node that logs two lines after the refusal starts and
+  # then nothing. vlagent holds them while it retries, so its queue on disk is empty.
+  - name: a refusal on a node that logs almost nothing fires too
+    interval: 10s
+    input_series:
+      - series: 'vlagent_remotewrite_retries_count_total{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.10:9429",url="1:secret-url"}'
+        values: >-
+          _ 0x12 3 7+1x3 10+1x2 12x4 14x5 16x5 18x6 20x5 22x5 24x1 stale
+      - series: 'vlagent_remotewrite_retries_count_total{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.11:9429",url="1:secret-url"}'
+        values: >-
+          _x60 4 8x1 10x2 12x5 13 14x5 16x5 18x5 19 20x5 22x5 24x5 25 26x5 28x5 30x6 32x5 34x32
+      - series: 'vlagent_remotewrite_blocks_sent_total{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.10:9429",url="1:secret-url"}'
+        values: >-
+          _ 1x5 2x52 stale
+      - series: 'vlagent_remotewrite_blocks_sent_total{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.11:9429",url="1:secret-url"}'
+        values: >-
+          _x60 0x75 2x32
+      - series: 'vm_persistentqueue_bytes_pending{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.10:9429",name="1:secret-url",path="/var/lib/vlagent-data/vlagent-remotewrite-data/persistent-queue/1_72BA058900520CDE"}'
+        values: >-
+          _ 0x58 stale
+      - series: 'vm_persistentqueue_bytes_pending{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.11:9429",name="1:secret-url",path="/var/lib/vlagent-data/vlagent-remotewrite-data/persistent-queue/1_72BA058900520CDE"}'
+        values: >-
+          _x60 0x108
+    alert_rule_test:
+      - eval_time: 17m
+        alertname: VLAgentRemoteWriteRetries
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: VLAgentRemoteWriteRetries
+        exp_alerts:
+          - exp_labels: *retrying_logs
+            exp_annotations: *retrying_logs_text
+      - eval_time: 22m
+        alertname: VLAgentRemoteWriteRetries
+        exp_alerts:
+          - exp_labels: *retrying_logs
+            exp_annotations: *retrying_logs_text
+      - eval_time: 24m
+        alertname: VLAgentRemoteWriteRetries
+        exp_alerts: []
+      - eval_time: 28m
+        alertname: VLAgentRemoteWriteRetries
+        exp_alerts: []
+
+  # From 2m to 20m a stand-in for an overloaded VictoriaLogs answers 503 to seven
+  # writes in eight. vlagent delivers a block now and then while its queue grows.
+  - name: a VictoriaLogs that takes only some of the writes fires too
+    interval: 10s
+    input_series:
+      - series: 'vlagent_remotewrite_retries_count_total{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.11:9429",url="1:secret-url"}'
+        values: >-
+          _ 0x11 1 8 10 11 13 16+1x3 19x1 22+1x2 26x3 30+1x3 33x1 36+1x2 40x3 43 45+1x2 47x2 51 53x1 54x2
+          56 59 60x1 61x2 64 66+1x2 68x1 69 73 74x1 75x2 77 80 81x1 82x2 86 88x1 89x2 90 94 95x1 96x2 100
+          102x1 103x2 106 108+1x2 110x2 115 116x1 117x2 121+1x3 124x2 126x21
+      - series: 'vlagent_remotewrite_blocks_sent_total{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.11:9429",url="1:secret-url"}'
+        values: >-
+          _ 2+10x11 120 121x2 122x6 123x6 124x5 125x6 126x6 127x5 128x6 129x5 130x6 131x6 132x5 133x6
+          134x5 135x6 136x5 137x6 1219+10x6 1288 1299+10x2 1328 1339 1349 1358 1369 1379 1388 1398 1409
+          1419 1428
+      - series: 'vm_persistentqueue_bytes_pending{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.11:9429",name="1:secret-url",path="/var/lib/vlagent-data/vlagent-remotewrite-data/persistent-queue/1_72BA058900520CDE"}'
+        values: >-
+          _ 0x12 2310 4887 7459 9778 12345 14923 17241 19810 22383 24954 27258 29819 32381 34939 37498
+          40070 42639 44954+2574x2 52672 55246 57811 60128 62698 65271 67839 70405 72966 75534 77853 80421
+          82986 85290 88116 90683 92987 95555 98110 100670 102965 105791 108363 110411 112981 115800
+          118097 120662 123484 126047 128101 130667 133490 135799 138362 141182 143226 145794 148367
+          151189 153499 156058 158877 160927 163488 166054 168617 171193 173762 176335 178637 181199
+          183775 186343 188909 191484 193790+2566x2 201496 204062 206624 209183 211488 214054 216619
+          219183+2562x2 226635 229209 231769 234341 236907 239463 242036 244346 246908 249480 252071
+          254631 257193 259518 262069+2567x2 269776 272343 274645 0x21
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: VLAgentRemoteWriteRetries
+        exp_alerts:
+          - exp_labels: *retrying_logs
+            exp_annotations:
+              summary: "vlagent on node k8s-main cannot write to VictoriaLogs reliably"
+              description: "vlagent on node k8s-main has been retrying writes to VictoriaLogs for 15 minutes (103.3m retries/s). The pod logs wait in vlagent, whose disk queue drops the oldest ones when it is full. The log of the vlagent pod on that node (kubectl logs) says why the writes fail: VictoriaLogs refuses them, for example because its disk is full, or vlagent cannot reach it."
+      - eval_time: 23m
+        alertname: VLAgentRemoteWriteRetries
+        exp_alerts: []
+
+  # VictoriaLogs refuses from 2m to 14m and delivers before 15m. The retry rate
+  # alone stays above zero until 19m, past the 15 minutes.
   - name: a refusal that recovers after 12 minutes stays quiet
     interval: 10s
     input_series:
       - series: 'vlagent_remotewrite_retries_count_total{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.11:9429",url="1:secret-url"}'
         values: >-
-          0x13 6 8x1 10x2 12x6 14x5 16x5 18x5 20x6 22x5 24x5 26x5 27 28x4 29 30x5 32x5 34x55
+          0x12 2 6 8+1x2 10x1 12x5 14x5 16x6 18x5 20x5 22x6 24x5 26x5 28x5 29 30x5 32x5 34x55
+      - series: 'vlagent_remotewrite_blocks_sent_total{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.11:9429",url="1:secret-url"}'
+        values: >-
+          0 5+10x5 66 76 85+10x3 121x75 883 892 903+10x2 932 943+10x2 972 983+10x2 1012 1023 1033
+          1042+10x2 1073 1082+10x19 1281+10x7 1362+10x3 1401+10x3
       - series: 'vm_persistentqueue_bytes_pending{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.11:9429",name="1:secret-url",path="/var/lib/vlagent-data/vlagent-remotewrite-data/persistent-queue/1_72BA058900520CDE"}'
         values: >-
-          0x13 2062 4639 7204 9771 12074 14900 17212 20035 22353 24926 27754 30062 32891 35196 37775 40339
-          42905 45471 48039 50351 53180 55757 58055 60870 63426 65729 68283 71094 73401 75984 78550 81370
-          83685 85990 88816 91123 93945 96529 99092 101394 103950 106527 109090 111908 114197 116755
-          119301 121856 124406 126961 129253 132060 134613 136915 139729 142285 144590 147142 149952
-          152514 154816 157631 160188 162494 165064 167618 170168 172722 175274 177570 180383 182935
-          185491 188056 190608 0x55
+          0x13 2829 5657 8229 10809 13122 15966 18534 21110 23429 26266 28836 31409 33729 36301 39125
+          41700 44013 46589 49412 51731 54312 56895 59733 62048 64612 67175 69743 72320 74891 77468 80055
+          82635 85205 87773 90348 92920 95496 98066 100633 103217 105778 108350 110927 113227 115789
+          118350 120898 123449 126259 128836 131399 133959 136525 139087 141652 143961 146529 149104
+          151666+2569x2 159362 161935 164503 167057 169878 172430 174733 177303+2558x2 184976 187279
+          190088 192648 0x55
     alert_rule_test:
       - eval_time: 14m
         alertname: VLAgentRemoteWriteRetries
