@@ -1,4 +1,4 @@
-# Scrapes the two Pi-holes (apps/pihole). Three jobs, all labelled `pihole`
+# Scrapes the two Pi-holes (apps/pihole). Four jobs, all labelled `pihole`
 # (pihole-1, pihole-2) so one dashboard variable and one alert label cover them:
 #
 #   pihole-exporter  the Pi-hole v6 API through the in-cluster exporter
@@ -12,6 +12,11 @@
 #   pihole-dns       a real DNS question to each Pi-hole from the cluster, through
 #                    the blackbox exporter: `probe_success` and
 #                    `probe_duration_seconds`. This is the "is it answering" signal.
+#
+#   pihole-web-api   a request to each Pi-hole's web API (http://<ip>/api/auth) from
+#                    the cluster, through the blackbox exporter: `probe_success`.
+#                    The exporter above keeps its last values when the API stops
+#                    answering, so a failing probe is the sign they may be stale.
 #
 # The addresses are not in the repo. They come from the `pihole` and `pihole2`
 # sealed secrets (key `ip`, from 1Password pihole/ip and pihole2/ip) through the
@@ -109,6 +114,38 @@
       # and page as a Pi-hole outage, so it is dropped instead.
       - source_labels: ["__address__"]
         regex: "[^:]+:53"
+        action: "keep"
+      - source_labels: ["__address__"]
+        target_label: "__param_target"
+      - source_labels: ["__param_target"]
+        target_label: "instance"
+      - target_label: "__address__"
+        replacement: "pihole-blackbox.default.svc.cluster.local:9115"
+- op: add
+  path: /spec/values/extraScrapeConfigs/-
+  value:
+    job_name: "pihole-web-api"
+    scrape_interval: "30s"
+    scrape_timeout: "10s"
+    metrics_path: "/probe"
+    params:
+      module: ["pihole_web_api"]
+    static_configs:
+      - targets:
+          - "http://%{PIHOLE_1_IP}/api/auth"
+        labels:
+          pihole: "pihole-1"
+      - targets:
+          - "http://%{PIHOLE_2_IP}/api/auth"
+        labels:
+          pihole: "pihole-2"
+    relabel_configs:
+      # Without the secrets vmagent leaves the placeholder as written
+      # ("http://%{PIHOLE_1_IP}/api/auth") or the address is empty. Probing either
+      # would fail and alert as a Pi-hole outage, so a target without a real
+      # address is dropped. The address is never "%" or "/".
+      - source_labels: ["__address__"]
+        regex: "http://[^%/]+/api/auth"
         action: "keep"
       - source_labels: ["__address__"]
         target_label: "__param_target"

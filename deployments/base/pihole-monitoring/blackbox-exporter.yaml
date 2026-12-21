@@ -10,6 +10,14 @@
 # truth for "is the Pi-hole answering", and a slow answer is what an overwhelmed
 # Pi-hole looks like before it stops. It does not need the Pi-hole's password.
 #
+# A second module, pihole_web_api, asks each Pi-hole's web API (http://<ip>/api/auth,
+# vmagent job "pihole-web-api") for a session without a password. A Pi-hole with a
+# web password answers 401, one without answers 200; either means FTL's web server
+# and API are up. The exporter keeps its last values when the API stops answering,
+# so a failing probe is the sign its numbers may be stale. It needs no password, so
+# it does not show whether the exporter's login works. The connection is plain HTTP
+# on port 80, the same as the exporter's (pihole-exporter.yaml).
+#
 # example.com is a stable, unblocked name, so a NOERROR with an answer means the
 # Pi-hole's resolver and its upstream both work. It is cached after the first
 # query, so this checks the Pi-hole itself far more than the upstream.
@@ -34,6 +42,13 @@ data:
           validate_answer_rrs:
             fail_if_none_matches_regexp:
               - ".+\\sA\\s.+"
+      pihole_web_api:
+        prober: http
+        timeout: 4s
+        http:
+          preferred_ip_protocol: ip4
+          valid_status_codes: [200, 401]
+          follow_redirects: false
       https_200:
         prober: http
         timeout: 10s

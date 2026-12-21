@@ -1,10 +1,13 @@
 # Pi-hole rules (apps/pihole, two instances: pihole-1 and pihole-2). They read the
-# series vmagent builds from three jobs, all labelled `pihole`, see
+# series vmagent builds from four jobs, all labelled `pihole`, see
 # deployments/production/metrics/pihole-scrape.yaml:
 #
 #   pihole-dns       a DNS question from the cluster to each Pi-hole (blackbox)
 #   pihole-host      node_exporter on each Pi-hole's host (memory, disk, up)
 #   pihole-exporter  the Pi-hole v6 API (queries per second and the rest)
+#   pihole-web-api   a request to each Pi-hole's web API (blackbox), the only
+#                    rule input that notices the API stopping while the exporter
+#                    keeps its last values
 #
 # "Is it answering" comes from the DNS probe, not from `up`, because a Pi-hole
 # whose FTL has stopped still has a host that answers node_exporter. The host rule
@@ -39,6 +42,20 @@ spec:
           annotations:
             summary: "{{ $labels.pihole }} is not answering DNS"
             description: "A DNS query for example.com sent from the cluster to {{ $labels.pihole }} ({{ $labels.instance }}) has failed or returned no answer for 2 minutes. Clients using it get no DNS. Check pihole-FTL on the host (`systemctl status pihole-FTL`), its log (`/var/log/pihole/FTL.log`, in the Logs dashboard as app pihole-FTL) and whether the host is up on the Pi-hole dashboard."
+            dashboard_url: https://grafana.smith-simms.family/d/pihole/pi-hole
+        # The exporter keeps its last values when a Pi-hole stops answering its API
+        # (pihole_dns_queries_today stood at 249511 for hours and nothing fired), so
+        # no rule on its series can tell. This reads the probe of the API itself.
+        # DNS can still work, so it is a warning, and ten minutes of failure lets
+        # an FTL restart or a Pi-hole update finish without a push.
+        - alert: PiholeWebApiNotAnswering
+          expr: probe_success{job="pihole-web-api"} == 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.pihole }}'s web API is not answering"
+            description: "A request to the web API of {{ $labels.pihole }} ({{ $labels.instance }}) has failed for 10 minutes, so its statistics on the Pi-hole dashboard may be stale. DNS may still work, see PiholeDnsNotAnswering. Check that its web server listens on port 80 (`pihole-FTL --config webserver.port`) and its FTL log."
             dashboard_url: https://grafana.smith-simms.family/d/pihole/pi-hole
         - alert: PiholeHostDown
           expr: up{job="pihole-host"} == 0

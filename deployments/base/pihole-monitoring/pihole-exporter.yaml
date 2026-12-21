@@ -10,7 +10,8 @@
 # not cover the Pi-hole host's memory and disk (node_exporter on the host does,
 # see apps/pihole) or whether the DNS port answers (the blackbox probe does).
 # When a Pi-hole stops answering the API the exporter logs a warning and keeps the
-# last values, so "is it down" comes from the host and DNS probes, not from here.
+# last values, so "is it down" comes from the host, DNS and web API probes, not
+# from here.
 #
 # The addresses and the web password come from the `pihole` (ip, password) and
 # `pihole2` (ip) sealed secrets, from 1Password pihole/ip, pihole/password and
