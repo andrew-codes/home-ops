@@ -1,0 +1,66 @@
+# vmalert-tool unit tests for deployments/production/alerting/home-guard-vmrules.yaml.
+# scripts/test-rules.sh extracts the rule groups into home-guard-rules.yaml.
+rule_files:
+  - home-guard-rules.yaml
+
+evaluation_interval: 15s
+
+tests:
+  # Ready for 5 minutes, not ready for 20, ready again for 5. The alert is
+  # pending for the first 15 minutes of the outage and fires at its end.
+  - name: a pod not ready for 15 minutes alerts, and clears when it is ready
+    interval: 15s
+    input_series:
+      - series: 'kube_pod_status_ready{job="kube-state-metrics",namespace="home-guard",pod="home-guard-abcde",condition="true"}'
+        values: "1x20 0x80 1x20"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: HomeGuardNotReady
+        exp_alerts: []
+      - eval_time: 20m15s
+        alertname: HomeGuardNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: kube-state-metrics
+              namespace: home-guard
+              pod: home-guard-abcde
+              condition: "true"
+            exp_annotations:
+              summary: "The home guard pod home-guard-abcde is not ready"
+              description: "Pod home-guard/home-guard-abcde has not been ready for 15 minutes. The rule that stops devices on the home network from routing through the node into the cluster may not be loaded. Check `kubectl -n home-guard logs home-guard-abcde` and `nft list table ip home_guard` on the node."
+              dashboard_url: https://grafana.smith-simms.family/dashboards?query=Kubernetes
+      - eval_time: 26m
+        alertname: HomeGuardNotReady
+        exp_alerts: []
+  - name: a pod whose readiness is unknown counts as not ready (the false series is absent)
+    interval: 15s
+    input_series:
+      - series: 'kube_pod_status_ready{job="kube-state-metrics",namespace="home-guard",pod="home-guard-abcde",condition="true"}'
+        values: "0x100"
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: HomeGuardNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: kube-state-metrics
+              namespace: home-guard
+              pod: home-guard-abcde
+              condition: "true"
+            exp_annotations:
+              summary: "The home guard pod home-guard-abcde is not ready"
+              description: "Pod home-guard/home-guard-abcde has not been ready for 15 minutes. The rule that stops devices on the home network from routing through the node into the cluster may not be loaded. Check `kubectl -n home-guard logs home-guard-abcde` and `nft list table ip home_guard` on the node."
+              dashboard_url: https://grafana.smith-simms.family/dashboards?query=Kubernetes
+  - name: an outage of 10 minutes does not alert
+    interval: 15s
+    input_series:
+      - series: 'kube_pod_status_ready{job="kube-state-metrics",namespace="home-guard",pod="home-guard-abcde",condition="true"}'
+        values: "1x20 0x40 1x40"
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: HomeGuardNotReady
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: HomeGuardNotReady
+        exp_alerts: []

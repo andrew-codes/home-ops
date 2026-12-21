@@ -132,7 +132,7 @@
       ],
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
-        "command": "jest && ../../infrastructure/base/home-guard/tests/test-rules.sh",
+        "command": "jest",
         "cwd": "{projectRoot}"
       }
     }

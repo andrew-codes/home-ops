@@ -258,9 +258,9 @@ The home guard (`infrastructure/base/home-guard`) keeps an nftables table on the
 
 | Alert               | Severity | Fires when                                                                                                        |
 | ------------------- | -------- | ----------------------------------------------------------------------------------------------------------------- |
-| `HomeGuardNotReady` | warning  | a pod in the `home-guard` namespace has not been ready for 15 minutes: the rule is missing or the guard removed it |
+| `HomeGuardNotReady` | warning  | a pod in the `home-guard` namespace has not been ready, or its readiness is unknown, for 15 minutes |
 
-Its unit test is `infrastructure/base/home-guard/tests/test-rules.sh`.
+Its unit test is `apps/alerting/tests/home-guard-rules.test.yaml`, run by `apps/alerting/scripts/test-rules.sh`.
 
 ## Tailscale exit node
 

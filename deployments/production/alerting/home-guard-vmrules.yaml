@@ -2,7 +2,8 @@
 # The home guard (infrastructure/base/home-guard) keeps an nftables table loaded
 # on the node. Its pod is not ready while the rule is not loaded, or when the
 # guard took the rule out again because the registry stopped answering, so one
-# rule on the pod's readiness covers both.
+# rule on the pod's readiness covers both. The condition="true" series is 0 for
+# a pod that is not ready and for one whose readiness is unknown.
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMRule
 metadata:
@@ -12,7 +13,7 @@ spec:
     - name: home-guard
       rules:
         - alert: HomeGuardNotReady
-          expr: kube_pod_status_ready{job="kube-state-metrics",namespace="home-guard",condition="false"} == 1
+          expr: kube_pod_status_ready{job="kube-state-metrics",namespace="home-guard",condition="true"} == 0
           for: 15m
           labels:
             severity: warning

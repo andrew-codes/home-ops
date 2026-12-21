@@ -15,17 +15,17 @@ const lab = path.join(base, "tests", "lab.sh")
 const guard = path.join(base, "guard.nft")
 const dropEverything = path.join(base, "tests", "drop-everything.nft")
 
-// The lab needs root in a network namespace: a user namespace where the kernel
-// allows it, otherwise passwordless sudo, as on a hosted CI runner.
-const rootless = ["unshare", "-Urn"]
-const asRoot = ["sudo", "-n", "unshare", "-n"]
+// The lab is root only inside its own user and network namespace, so nothing on
+// the machine changes and a killed run takes its processes with it. There is no
+// fallback to the host's root: where the kernel forbids it, the test fails.
 const wrapper = ((): string[] => {
-  for (const w of [rootless, asRoot]) {
-    if (spawnSync(w[0], [...w.slice(1), "true"]).status === 0) return w
+  const w = ["unshare", "-Urn", "--kill-child=SIGKILL"]
+  if (spawnSync(w[0], [...w.slice(1), "true"]).status !== 0) {
+    throw new Error(
+      "unprivileged user and network namespaces are not allowed here (`unshare -Urn` fails); on Ubuntu 24.04 set kernel.apparmor_restrict_unprivileged_userns=0",
+    )
   }
-  throw new Error(
-    "no way to get a throwaway network namespace: neither `unshare -Urn` nor `sudo -n unshare -n` works",
-  )
+  return w
 })()
 
 const out = fs.mkdtempSync(path.join(os.tmpdir(), "home-guard-"))
@@ -54,11 +54,12 @@ const reach = (rules: string): Record<string, number> =>
   )
 
 // Node addresses: eth0 10.1.0.2, enp6s19 192.168.20.2. Pod 10.244.0.5, Service
-// 10.96.0.10, tailnet gateway 100.122.209.125, unused home address 10.1.0.77,
-// NAS storage address 192.168.20.1.
+// 10.96.0.10 (port 80), node port 30080, tailnet gateway 100.122.209.125,
+// unused home address 10.1.0.77, NAS storage address 192.168.20.1. The lab
+// translates the Service and the node port to the pod address the way kube-proxy does.
 const dropped = [
   "eth0 10.244.0.5 tcp 9999",
-  "eth0 10.96.0.10 tcp 9999",
+  "eth0 10.96.0.10 tcp 80",
   "eth0 100.122.209.125 tcp 9999",
   "eth0 10.1.0.77 tcp 9999",
   "eth0 192.168.20.1 tcp 9999",
@@ -68,12 +69,14 @@ const dropped = [
 ]
 const passed = [
   "eth0 10.1.0.2 tcp 9999",
+  // A node port is the node's own address; the translation to a pod comes after the guard.
+  "eth0 10.1.0.2 tcp 30080",
   "eth0 192.168.20.2 tcp 9999",
   "enp6s19 192.168.20.2 tcp 9999",
   // Broadcast is not a routed address; nothing can be forwarded from it.
   "eth0 10.1.0.255 udp 9999",
   // Pods are not on a home interface: the Service, gateway and node address stay open.
-  "vethab12 10.96.0.10 tcp 9999",
+  "vethab12 10.96.0.10 tcp 80",
   "vethab12 100.122.209.125 tcp 9999",
   "vethab12 10.1.0.2 tcp 9999",
 ]
@@ -102,6 +105,12 @@ describe("start.sh in a throwaway network namespace", () => {
     )
   })
 
+  it("stops within 2 seconds when told to stop during the registry check", () => {
+    expect(run("stop-during-check", guard)).toContain(
+      "stopped exit=0 within-2s=1 table=0",
+    )
+  })
+
   it("removes a rule after which the registry no longer answers, and exits with an error", () => {
     const result = run("start", dropEverything)
     expect(result).toContain("exited exit=1 table=0")
@@ -115,12 +124,23 @@ describe("start.sh in a throwaway network namespace", () => {
   })
 })
 
-describe("the DaemonSet", () => {
-  const docs = parseAllDocuments(
-    fs.readFileSync(path.join(base, "daemonset.yaml"), "utf8"),
-  ).map((d) => d.toJS())
-  const pod = docs[0].spec.template.spec
+describe("the rendered production overlay", () => {
+  const rendered = spawnSync(
+    "kubectl",
+    ["kustomize", path.join(repo, "infrastructure", "production", "home-guard")],
+    { encoding: "utf8" },
+  )
+  if (rendered.status !== 0) throw new Error(`kubectl kustomize: ${rendered.stderr}`)
+  const docs = parseAllDocuments(rendered.stdout).map((d) => d.toJS())
+  const kind = (k: string) => docs.filter((d) => d.kind === k)
+  const ds = kind("DaemonSet")[0]
+  const pod = ds.spec.template.spec
   const container = pod.containers[0]
+  const maps = Object.fromEntries(
+    kind("ConfigMap").map((c) => [c.metadata.name, c.data]),
+  )
+  const mounted = (volume: string): Record<string, string> =>
+    maps[pod.volumes.find((v: { name: string }) => v.name === volume).configMap.name]
 
   it("runs on the host network, node-critical, with only NET_ADMIN and a read-only file system", () => {
     expect(pod.hostNetwork).toBe(true)
@@ -133,38 +153,84 @@ describe("the DaemonSet", () => {
     expect(container.securityContext.privileged).toBeUndefined()
   })
 
+  it("mounts the rule file and the script from the repository's own files", () => {
+    expect(mounted("rules")["guard.nft"]).toBe(fs.readFileSync(guard, "utf8"))
+    expect(mounted("guard")["start.sh"]).toBe(
+      fs.readFileSync(path.join(base, "start.sh"), "utf8"),
+    )
+  })
+
   it("pins the image by digest and checks the table every 10 seconds", () => {
     expect(container.image).toMatch(/@sha256:[0-9a-f]{64}$/)
     expect(container.livenessProbe.exec.command).toEqual([
-      "nft",
-      "list",
-      "table",
-      "ip",
-      "home_guard",
+      "nft", "list", "table", "ip", "home_guard",
     ])
     expect(container.livenessProbe.periodSeconds).toBe(10)
   })
 
-  it("mounts the ConfigMaps the kustomization generates", () => {
-    const kustomization = parse(
-      fs.readFileSync(path.join(base, "kustomization.yaml"), "utf8"),
-    )
-    const generated = kustomization.configMapGenerator.map(
-      (g: { name: string }) => g.name,
-    )
-    for (const v of pod.volumes) expect(generated).toContain(v.configMap.name)
+  it("is not ready, and not under liveness, until startup has loaded the rule", () => {
+    expect(container.startupProbe.exec.command).toEqual(["test", "-e", "/run/guard/ready"])
+    expect(container.readinessProbe.exec.command.join(" ")).toContain("/run/guard/ready")
   })
 
   it("has a Flux Kustomization on the production overlay", () => {
     const flux = parseAllDocuments(
-      fs.readFileSync(
-        path.join(repo, "clusters", "production", "infrastructure.yaml"),
-        "utf8",
-      ),
+      fs.readFileSync(path.join(repo, "clusters", "production", "infrastructure.yaml"), "utf8"),
     )
       .map((d) => d.toJS())
       .find((d) => d?.metadata?.name === "home-guard")
     expect(flux.spec.path).toBe("./infrastructure/production/home-guard")
-    expect(fs.existsSync(path.join(repo, "infrastructure/production/home-guard/kustomization.yaml"))).toBe(true)
+  })
+
+  // The pinned image, read-only, with only NET_ADMIN, on its own network namespace
+  // (docker's, never the host's), with the rendered files mounted. Docker stands
+  // in for the kubelet: probes and restart policy are not run.
+  describe("the pinned image under docker", () => {
+    const name = `home-guard-test-${process.pid}`
+    const files = fs.mkdtempSync(path.join(out, "mounts-"))
+    const write = (dir: string, data: Record<string, string>) => {
+      fs.mkdirSync(path.join(files, dir))
+      for (const [f, content] of Object.entries(data))
+        fs.writeFileSync(path.join(files, dir, f), content)
+    }
+    const docker = (...args: string[]) =>
+      spawnSync("docker", args, { encoding: "utf8", timeout: 120_000 })
+    afterAll(() => docker("rm", "-f", name))
+
+    it("completes startup, loads the table, and exits 0 on termination", () => {
+      write("rules", mounted("rules"))
+      write("guard", mounted("guard"))
+      const started = docker(
+        "run", "-d", "--name", name, "--network", "none", "--read-only",
+        "--user", "0", "--cap-drop", "ALL", "--cap-add", "NET_ADMIN",
+        "--tmpfs", "/run/guard",
+        "-v", `${path.join(files, "rules")}:/rules:ro`,
+        "-v", `${path.join(files, "guard")}:/guard:ro`,
+        // A pod's command replaces the image's entrypoint, as docker's does.
+        "--entrypoint", container.command[0],
+        container.image, ...container.command.slice(1),
+      )
+      expect(started.status).toBe(0)
+      let ready = false
+      for (let i = 0; i < 40 && !ready; i++) {
+        ready = docker("exec", name, "test", "-e", "/run/guard/ready").status === 0
+        if (!ready) spawnSync("sleep", ["0.5"])
+      }
+      expect(ready).toBe(true)
+      expect(docker("exec", name, "nft", "list", "table", "ip", "home_guard").status).toBe(0)
+
+      // The liveness probe fails when the table is gone; a restart then loads it again.
+      expect(docker("exec", name, "nft", "delete", "table", "ip", "home_guard").status).toBe(0)
+      docker("restart", "-t", "5", name)
+      let back = false
+      for (let i = 0; i < 40 && !back; i++) {
+        back = docker("exec", name, "nft", "list", "table", "ip", "home_guard").status === 0
+        if (!back) spawnSync("sleep", ["0.5"])
+      }
+      expect(back).toBe(true)
+
+      docker("stop", "-t", "5", name)
+      expect(docker("inspect", name, "--format", "{{.State.ExitCode}}").stdout.trim()).toBe("0")
+    })
   })
 })

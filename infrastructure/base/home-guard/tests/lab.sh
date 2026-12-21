@@ -22,7 +22,13 @@ trap 'kill "${pids[@]}" 2>/dev/null || true' EXIT
 
 ip link set lo up
 # A namespace with no process of its own to enter: the pid of a sleep is its handle.
-newns() { unshare -n sleep 600 & pids+=($!); ns=$!; sleep 0.2; }
+newns() {
+  # Detached from stdout: a holder of the pipe would keep the caller waiting after the lab ends.
+  unshare -n --kill-child=SIGKILL sleep 600 >/dev/null 2>&1 </dev/null & pids+=($!)
+  sleep 0.3
+  ns=$(pgrep -P $!)  # --kill-child forks: the sleep, not unshare, is the one in the new namespace
+  pids+=("$ns")
+}
 inns() { local p=$1; shift; nsenter -t "$p" -n "$@"; }
 
 wire() { # <node ifname> <device pid> <node cidr> <device cidr>
@@ -37,12 +43,24 @@ newns; home=$ns;  wire eth0 "$home" 10.1.0.2/24 10.1.0.50/24
 newns; store=$ns; wire enp6s19 "$store" 192.168.20.2/29 192.168.20.3/29
 newns; pod=$ns;   wire vethab12 "$pod" 10.244.0.1/24 10.244.0.9/24
 
+if [ "$mode" = stop-during-check ]; then
+  # The registry address does not answer, so the first check takes its whole 5 seconds.
+  export RULES_FILE=$rules REGISTRY_HOST=10.1.0.99 REGISTRY_PORT=8443 READY_FILE=$OUT/ready
+  sh "$here/../start.sh" >/dev/null 2>&1 </dev/null & sp=$!
+  sleep 1
+  begin=$(date +%s%N)
+  kill -TERM $sp; wait $sp && rc=0 || rc=$?
+  end=$(date +%s%N)
+  echo "stopped exit=$rc within-2s=$(( end - begin < 2000000000 )) table=$(nft list tables | grep -c home_guard || true)"
+  exit 0
+fi
+
 if [ "$mode" = start ]; then
   inns "$home" python3 -I -c '
 import socket
 s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
 s.bind(("10.1.0.50",8443)); s.listen(8)
-while True: s.accept()[0].close()' & pids+=($!)
+while True: s.accept()[0].close()' >/dev/null 2>&1 </dev/null & pids+=($!)
   sleep 0.5
   export RULES_FILE=$rules REGISTRY_HOST=10.1.0.50 REGISTRY_PORT=8443
   sh "$here/../start.sh" >"$OUT/start.out" 2>"$OUT/start.err" & sp=$!
@@ -65,36 +83,47 @@ while True: s.accept()[0].close()' & pids+=($!)
 fi
 
 ip link add tailscale0 type dummy; ip addr add 100.64.0.1/32 dev tailscale0; ip link set tailscale0 up
-ip route add 10.96.0.0/12 dev vethab12            # Services: kube-proxy rewrites them after the guard
+# What kube-proxy does after the guard: a Service address (10.96.0.10:80) and a node
+# port (node address:30080) both become a pod address, on different pod ports.
+nft -f - <<'N'
+table ip nat {
+  chain pre { type nat hook prerouting priority dstnat; policy accept;
+    ip daddr 10.96.0.10 tcp dport 80 dnat to 10.244.0.5:8081
+    ip daddr 10.1.0.2 tcp dport 30080 dnat to 10.244.0.5:8080
+  }
+}
+N
 ip route add 100.122.209.125/32 dev tailscale0    # the tailnet gateway
 sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
 
 [ "$rules" = none ] || nft -f "$rules"
 
-# <interface> <destination> <proto> <port>, one per path tried.
+# <interface> <destination> <proto> <port> <destination seen after the guard> <port seen>.
+# A Service or node port path is counted at the pod address it is translated to.
 paths='
-eth0 10.1.0.2 tcp 9999
-eth0 192.168.20.2 tcp 9999
-eth0 10.244.0.5 tcp 9999
-eth0 10.96.0.10 tcp 9999
-eth0 100.122.209.125 tcp 9999
-eth0 10.1.0.77 tcp 9999
-eth0 192.168.20.1 tcp 9999
-eth0 10.1.0.2 udp 8472
-eth0 10.1.0.255 udp 9999
-enp6s19 192.168.20.2 tcp 9999
-enp6s19 10.244.0.5 tcp 9999
-enp6s19 192.168.20.1 tcp 9999
-vethab12 10.96.0.10 tcp 9999
-vethab12 100.122.209.125 tcp 9999
-vethab12 10.1.0.2 tcp 9999
+eth0 10.1.0.2 tcp 9999 10.1.0.2 9999
+eth0 10.1.0.2 tcp 30080 10.244.0.5 8080
+eth0 192.168.20.2 tcp 9999 192.168.20.2 9999
+eth0 10.244.0.5 tcp 9999 10.244.0.5 9999
+eth0 10.96.0.10 tcp 80 10.244.0.5 8081
+eth0 100.122.209.125 tcp 9999 100.122.209.125 9999
+eth0 10.1.0.77 tcp 9999 10.1.0.77 9999
+eth0 192.168.20.1 tcp 9999 192.168.20.1 9999
+eth0 10.1.0.2 udp 8472 10.1.0.2 8472
+eth0 10.1.0.255 udp 9999 10.1.0.255 9999
+enp6s19 192.168.20.2 tcp 9999 192.168.20.2 9999
+enp6s19 10.244.0.5 tcp 9999 10.244.0.5 9999
+enp6s19 192.168.20.1 tcp 9999 192.168.20.1 9999
+vethab12 10.96.0.10 tcp 80 10.244.0.5 8081
+vethab12 100.122.209.125 tcp 9999 100.122.209.125 9999
+vethab12 10.1.0.2 tcp 9999 10.1.0.2 9999
 '
 {
   echo "table ip seen {"
   for hook in "forward" "input"; do
     echo "chain $hook { type filter hook $hook priority filter; policy accept;"
-    while read -r i d p n; do
-      [ -n "$i" ] && echo "iifname \"$i\" ip daddr $d $p dport $n counter comment \"$i $d $p $n\""
+    while read -r i d p n sd sn; do
+      [ -n "$i" ] && echo "iifname \"$i\" ip daddr $sd $p dport $sn counter comment \"$i $d $p $n\""
     done <<<"$paths"
     echo "}"
   done
@@ -115,7 +144,7 @@ else:
     try: s.sendto(b"x",(d,int(n)))
     except OSError: pass' "$3" "$4" "$5"
 }
-while read -r i d p n; do
+while read -r i d p n _; do
   [ -z "$i" ] && continue
   case $i in
     eth0) send "$home" 10.1.0.2 "$d" "$p" "$n" ;;

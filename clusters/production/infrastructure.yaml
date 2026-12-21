@@ -309,9 +309,10 @@ spec:
   wait: true
 ---
 # The home guard: a host-network DaemonSet that loads an nftables table which
-# drops every packet from the home or storage network addressed to anything but
-# the node's own address, so a device on the home network cannot use the node
-# as a router into the pod, Service or tailnet gateway addresses. It needs
+# drops routed IPv4 unicast packets from the home or storage network addressed to
+# anything but the node's own address, and Flannel's tunnel port on the home
+# interface, so a device on the home network cannot use the node as a router into
+# the pod, Service or tailnet gateway addresses. It needs
 # nothing else, and nothing depends on it.
 #
 # See infrastructure/base/home-guard/README.md.

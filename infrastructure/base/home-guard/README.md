@@ -1,6 +1,6 @@
 # Home guard
 
-A device on the home network that sets a route through the Kubernetes node (`k8s-main`) as its gateway used to reach every pod address, every Service address and the tailnet gateway's address, because the node forwards. That skipped the tailnet and its access rules, and reached ports such as the Home Assistant database. The home guard closes that path with one nftables rule on the node. A DaemonSet that Flux runs loads it.
+A device on the home network that sets a route through the Kubernetes node (`k8s-main`) as its gateway used to reach every pod address, every Service address and the tailnet gateway's address, because the node forwards. That skipped the tailnet and its access rules, and reached ports such as the Home Assistant database. The home guard closes that path with one nftables rule on the node. A DaemonSet that Flux runs loads it. The rule covers routed IPv4 unicast traffic; it does not filter multicast, broadcast or IPv6.
 
 ## The rule
 
@@ -23,7 +23,8 @@ Never restart `nftables.service` or flush the ruleset to change it. Kubernetes k
 1. It tries a TCP connection to `ghcr.io:443`, the registry Flux pulls its artifact from.
 2. It loads `guard.nft`. A rule file that does not load exits with an error and leaves no table.
 3. It tries the connection again. If it answered before and not after, it removes the rule and exits with an error, so a wrong rule cannot cut the node off from the fix. Kubernetes restarts the pod, which does the same again.
-4. On stop (`TERM`) it removes the rule.
+4. It writes `/run/guard/ready`. The startup probe waits for that file before the liveness probe starts, and the readiness probe needs it and the table.
+5. On stop (`TERM`), including during a registry check, it removes the rule and exits non-zero if it cannot.
 
 The liveness probe runs `nft list table ip home_guard` every 10 seconds, so a table deleted by hand is back within about 10 seconds. A rule loaded by this pod survives restarts of kube-proxy and Flannel, which do not touch other tables. After a node restart the table is loaded again when the pod starts, which is early because the pod is `system-node-critical` and needs no pod network. In a test cluster the way in stayed shut through one node restart.
 
@@ -33,7 +34,15 @@ The liveness probe runs `nft list table ip home_guard` every 10 seconds, so a ta
 
 ## Undo
 
-Revert the pull request that added it. Flux prunes the DaemonSet, the pod gets `TERM` and removes the rule within a second. If Flux itself is out of reach, run `nft delete table ip home_guard` on the node as root, over SSH or the console in Proxmox, and delete the Flux Kustomization `home-guard` so it does not come back.
+Revert the pull request that added it. Flux prunes the DaemonSet, the pod gets `TERM` and removes the rule within a second.
+
+If Flux cannot do that, stop the writer before the table, or the pod's liveness check loads the rule again and Flux recreates what you delete (the parent Kustomization `default` rebuilds a deleted `home-guard` Kustomization from Git):
+
+1. `flux suspend kustomization home-guard`
+2. `kubectl -n home-guard delete daemonset home-guard`. The pod removes the table on `TERM`.
+3. Only if `nft list table ip home_guard` on the node still shows the table, run `nft delete table ip home_guard` as root, over SSH or the console in Proxmox.
+
+Then revert the pull request and `flux resume kustomization home-guard`.
 
 ## Check it
 
