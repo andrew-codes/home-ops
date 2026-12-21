@@ -26,7 +26,6 @@ velero_version=v1.18.2
 snapshotter_version=v8.7.1
 traefik_chart_version=42.4.1
 tailscale_chart=tailscale-operator-1.104.7-1794525520-55d1df3c16b2ac1871908b78f37b4c341b963b3bb626ab1c18ed48b69620ef8b
-onepassword_chart_version=1.17.0
 work=$(mktemp -d)
 export KUBECONFIG=$work/admin.kubeconfig
 fm_kubeconfig=$work/firstmate.kubeconfig
@@ -71,8 +70,6 @@ curl -sSL "https://pkgs.tailscale.com/helmcharts/$tailscale_chart.tgz" | tar xz 
 for f in "$work"/tailscale/tailscale-operator/templates/tailscale.com_*.yaml; do
   grep -v '^{{' "$f" | kubectl apply --server-side -f - >/dev/null
 done
-# Production still has this CRD from a Helm release this repository no longer installs.
-kubectl apply --server-side -f "https://raw.githubusercontent.com/1Password/connect-helm-charts/connect-$onepassword_chart_version/charts/connect/crds/onepassworditem-crd.yaml" >/dev/null
 # The aggregated view roles Flux ships (flux-view-default); production has them.
 kubectl create --dry-run=client -f "$work/flux.yaml" -o json |
   jq -c 'select(.kind == "ClusterRole")' |
@@ -99,7 +96,6 @@ apply_break() {
   backup-snapshotvolumes) sed -i "s/has(object.spec.snapshotVolumes) \&\& object.spec.snapshotVolumes == params.spec.template.snapshotVolumes \&\&/true \&\&/" "$manifests/admission-policy.yaml" ;;
   backup-hooks) sed -i "s/(!has(object.spec.hooks) || !has(object.spec.hooks.resources) || size(object.spec.hooks.resources) == 0))/true)/" "$manifests/admission-policy.yaml" ;;
   read-traefik) sed -i "s/apiGroups: \[traefik.io\]/apiGroups: [traefik.example]/" "$manifests/read-extra.yaml" ;;
-  read-onepassword) sed -i "s/apiGroups: \[onepassword.com\]/apiGroups: [onepassword.example]/" "$manifests/read-extra.yaml" ;;
   backup-storage) sed -i "s/has(object.spec.storageLocation) \&\& object.spec.storageLocation == params.spec.template.storageLocation/true/" "$manifests/admission-policy.yaml" ;;
   "") ;;
   *) echo "unknown break $1" >&2; exit 2 ;;
@@ -262,6 +258,7 @@ can() { fm auth can-i "$@" 2>/dev/null || true; }
 for spec in "create pods exec" "create pods attach" "create pods portforward" "get pods exec" \
   "get nodes proxy" "create nodes proxy" "update nodes proxy" "get services proxy" "create services proxy" \
   "get pods proxy" "create pods proxy"; do
+  # shellcheck disable=SC2086  # each spec is a verb, a resource and a subresource
   set -- $spec
   check "can-i $spec" no "$(can "$1" "$2" --subresource="$3" -n default)"
 done
