@@ -8,9 +8,9 @@ Flux applies it through the Kustomization `etcd-backup` in [`clusters/production
 
 1. The init container `snapshot` runs `etcdctl snapshot save` against `https://127.0.0.1:2379` with the etcd `healthcheck-client` certificate. The pod uses the node's network (`hostNetwork`) and runs on the control-plane node, like the by-hand backup.
 2. The init container `check` runs `etcdutl snapshot status`, so an unreadable snapshot stops the run before any upload.
-3. The container `upload` ([`scripts/etcd-backup.sh`](scripts/etcd-backup.sh)) archives the PKI as `pki.tar.gz`, uploads both files with restic (`--host k8s-main --tag etcd`), reads each back with `restic dump` and compares it byte for byte with `cmp`, then prunes.
+3. The container `upload` ([`scripts/etcd-backup.sh`](scripts/etcd-backup.sh)) archives the PKI as `pki.tar.gz`, uploads both files with restic as one snapshot tagged `etcd-pending`, reads each back from that snapshot with `restic dump` and compares it byte for byte with `cmp`, and only then retags it `etcd`. Then it prunes. A snapshot left `etcd-pending` by a failed or killed run is never selected for a restore, and the next run forgets it.
 
-Retention: every copy for 7 days, then one a day for 30 days, about 51 copies. The database file is about 59 MB, so that is about 3 GB before compression. Each run uploads at most that file again.
+Retention (verified copies only): every copy for 7 days, then one a day for 30 days, about 51 copies. The database file is about 59 MB, so that is about 3 GB before compression. A snapshot uploads at most about that much, and 4 a day about 240 MB. The prune after each run can download and re-upload older packs to repack them, so the total traffic can be higher than the snapshots alone.
 
 The restic repository is `etcd/` in the bucket. Velero's data is under `k8s/`.
 
@@ -33,17 +33,25 @@ The snapshot holds every Secret in the cluster, and the PKI holds the CA private
 
 ## Download the newest copy
 
-Needs [restic](https://restic.net) 0.17 or newer and the 1Password items `velero` and `velero-repo-credentials`. Never print the values.
+Needs [restic](https://restic.net) 0.17 or newer, the 1Password CLI and access to the items `velero` and `velero-repo-credentials`. The values go from `op` into environment variables and never to the screen, a file or the shell history. The copy lands in a new private folder, and replaces the pair you have only after both files check out, so a failed download leaves the old pair as it was. Only copies that read back identical are tagged `etcd`, so `latest --tag etcd` is always one of those.
 
 ```sh
-export AWS_ACCESS_KEY_ID=<velero/key-id> AWS_SECRET_ACCESS_KEY=<velero/application-key>
-export RESTIC_PASSWORD=<velero-repo-credentials/repository-password>
-export RESTIC_REPOSITORY=s3:<velero/s3-url>/<velero/bucket>/etcd
+cd resources/k8s/._secrets/<env>
 umask 077
-restic restore latest --tag etcd --target resources/k8s/._secrets/<env>/backup --verify
+export AWS_ACCESS_KEY_ID="$(op read 'op://home-ops/velero/key-id')"
+export AWS_SECRET_ACCESS_KEY="$(op read 'op://home-ops/velero/application-key')"
+export AWS_DEFAULT_REGION="$(op read 'op://home-ops/velero/region')"
+export RESTIC_PASSWORD="$(op read 'op://home-ops/velero-repo-credentials/repository-password')"
+export RESTIC_REPOSITORY="s3:$(op read 'op://home-ops/velero/s3-url')/$(op read 'op://home-ops/velero/bucket')/etcd"
+new=$(mktemp -d ./backup-new.XXXXXX)
+restic restore latest --tag etcd --target "$new" --verify \
+  && test -s "$new/etcd-snapshot.db" && test -s "$new/pki.tar.gz" \
+  && tar -tzf "$new/pki.tar.gz" > /dev/null \
+  && { rm -rf backup.previous; if [ -d backup ]; then mv backup backup.previous; fi; mv "$new" backup; }
+unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION RESTIC_PASSWORD RESTIC_REPOSITORY
 ```
 
-The files land in `<target>/etcd-snapshot.db` and `<target>/pki.tar.gz`, as `provision --restore` reads them. Check that both exist and are not empty.
+If the command fails, the new folder `backup-new.*` stays for you to look at and then delete, and `backup` is unchanged. After it works, `backup/etcd-snapshot.db` and `backup/pki.tar.gz` are the files `provision --restore` reads; `backup.previous` holds the pair you had before. Delete `backup.previous` once you no longer need it. The files hold private keys: never print, commit or share them.
 
 ## Check
 

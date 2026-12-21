@@ -1,8 +1,9 @@
 ---
 # The etcd-backup CronJob in the velero namespace runs every 6 hours (15 */6 * * *
-# UTC) and uploads an etcd snapshot and the PKI to Backblaze. It is the only
-# backup of etcd in the form `provision --restore` reads, so a quiet failure
-# leaves the rebuild without a recent copy. Metrics come from kube-state-metrics.
+# UTC) and uploads an etcd snapshot and the PKI to Backblaze, in the form
+# `provision --restore` reads. Without a recent copy, a rebuild falls back to the
+# by-hand `nx run resource-k8s:backup` or the VM backup. Metrics come from
+# kube-state-metrics.
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMRule
 metadata:
@@ -20,14 +21,14 @@ spec:
             severity: warning
           annotations:
             summary: "No recent etcd backup"
-            description: "The last successful etcd backup is over 13 hours old, so at least two runs failed. Check `kubectl get jobs -n velero` and the logs of the failed etcd-backup pod."
+            description: "The last successful etcd backup is over 13 hours old. Two runs may have failed or not started. Check the CronJob (`kubectl get cronjob,jobs -n velero`, suspended or not scheduled), the logs of its pods, and the node."
         # No success was ever recorded, or the CronJob is gone.
         - alert: EtcdBackupMissing
           expr: >-
-            absent_over_time(kube_cronjob_status_last_successful_time{namespace="velero",cronjob="etcd-backup"}[1h])
+            absent(kube_cronjob_status_last_successful_time{namespace="velero",cronjob="etcd-backup"})
           for: 7h
           labels:
             severity: warning
           annotations:
             summary: "The etcd backup has never succeeded, or its CronJob is gone"
-            description: "kube-state-metrics has no successful run of the etcd-backup CronJob for 7 hours. Check that the Flux Kustomization etcd-backup is ready and read the logs of its pods in velero."
+            description: "kube-state-metrics has had no successful run of the etcd-backup CronJob for 7 hours. Check that the Flux Kustomization etcd-backup is ready and read the logs of its pods in velero."

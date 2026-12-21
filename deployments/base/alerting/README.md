@@ -326,8 +326,8 @@ The `LicenseServiceUnreachable` rule (warning, opens a Jira incident) is the `li
 
 The `EtcdBackupStale` and `EtcdBackupMissing` rules (both warnings) are the `etcd-backup` VMRule in `deployments/production/alerting/etcd-backup-vmrules.yaml`, in a file of their own. They read `kube_cronjob_status_last_successful_time` of the CronJob `etcd-backup` in the `velero` namespace, from kube-state-metrics. The CronJob runs every 6 hours and is described in [`infrastructure/base/etcd-backup`](../../../infrastructure/base/etcd-backup/README.md).
 
-- **`EtcdBackupStale`.** The last success is over 13 hours old (two missed runs), for 15 minutes.
-- **`EtcdBackupMissing`.** No success is recorded at all for 7 hours: the CronJob never succeeded, or it is gone.
+- **`EtcdBackupStale`.** The last success is over 13 hours old, for 15 minutes. Two runs may have failed or not started.
+- **`EtcdBackupMissing`.** The metric is absent for 7 hours: the CronJob never succeeded, or it is gone.
 - **Limits.** A run that uploads but fails its read-back leaves no success, so it alerts. A run that never starts because the node is down leaves the old success in place, so the first alert comes 13 hours after it.
 - **Unit tests.** `apps/alerting/tests/etcd-backup-rules.test.yaml` (`yarn nx test alerting`, needs Docker).
 
