@@ -30,6 +30,16 @@ Never restart `nftables.service` or flush the ruleset to change it. Kubernetes k
 
 The liveness probe runs `nft list table ip home_guard` every 10 seconds, so a table deleted by hand is back within about 10 seconds. A rule loaded by this pod survives restarts of kube-proxy and Flannel, which do not touch other tables. After a node restart the table is loaded again when the pod starts, which is early because the pod is `system-node-critical` and needs no pod network. In a test cluster the way in stayed shut through one node restart.
 
+## Recovery after a forced exit
+
+A container killed without `TERM` leaves its `home_guard` table loaded, so a wrong rule could keep cutting the node off from the registry that holds the fix. The next start therefore does this, only when a table is already loaded and the first registry check fails:
+
+1. It deletes the `home_guard` table, and nothing else. The node's other firewall rules are not touched, so this is not a way to disable node filtering as a whole.
+2. It checks the registry again. From the deletion until it loads `guard.nft`, routed packets from the home network are not filtered.
+3. It loads the rule and goes on with the second check and the rollback described above.
+
+A retained table that lets the registry answer is never lifted: the table stays loaded through the first check, and loading the rule replaces it in one step. `TERM` during any of these checks removes the table and exits, as in step 5 above.
+
 ## Alert
 
 `HomeGuardNotReady` ([`deployments/production/alerting/home-guard-vmrules.yaml`](../../../deployments/production/alerting/home-guard-vmrules.yaml)) fires when the pod has not been ready for 15 minutes.

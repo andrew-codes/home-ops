@@ -142,7 +142,15 @@ describe("start.sh in a throwaway network namespace", () => {
     const result = run("start-retained", guard)
     expect(result).toContain("running table=1 ready=1")
     expect(result).toContain("lifting it to check again")
+    expect(result).toContain("table at each registry check: 1 0 1 \n")
     expect(result).toContain("rule loaded (registry answered before: yes, after: yes)")
+  })
+
+  it("keeps a retained rule that lets the registry answer in effect through both checks", () => {
+    const result = run("start-retained-healthy", guard)
+    expect(result).toContain("running table=1 ready=1")
+    expect(result).toContain("table at each registry check: 1 1 \n")
+    expect(result).not.toContain("lifting it")
   })
 
   it("stops within 2 seconds when told to stop during the registry check", () => {

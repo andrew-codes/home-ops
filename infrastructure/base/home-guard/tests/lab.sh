@@ -19,6 +19,7 @@
 # mode stop-during-check         TERM while the first registry check waits for an address
 #             that does not answer.
 # mode start-retained            Like start, but a drop-everything table is already loaded, as after a forced exit.
+# mode start-retained-healthy    Like start, but the guard's own rule is already loaded, as after a forced exit.
 # mode cleanup-fails             A rollback whose removal fails (nft is wrapped to fail the removal step)
 #             must say so and leave the table.
 # mode stop-during-second-check  TERM while the second check waits, with the rule loaded.
@@ -117,12 +118,25 @@ if [ "$mode" = start-retained ]; then
   nft -f "$here/drop-everything.nft"
   mode=start
 fi
+# The same, but the table left behind is the guard's own rule and the registry answers through it.
+if [ "$mode" = start-retained-healthy ]; then
+  nft -f "$rules"
+  mode=start
+fi
 
 if [ "$mode" = start ]; then
   inns "$home" nc -ll -p 8443 -s 10.1.0.50 -e true >/dev/null 2>&1 </dev/null & pids+=($!)
   sleep 0.5
   export RULES_FILE=$rules REGISTRY_HOST=10.1.0.50 REGISTRY_PORT=8443
-  sh "$here/../start.sh" >"$OUT/start.out" 2>"$OUT/start.err" & sp=$!
+  # start.sh's nc is wrapped to record whether the table is loaded at the moment of each registry check.
+  mkdir -p "$OUT/bin"
+  real_nc=$(command -v nc)
+  printf '%s\n' '#!/bin/sh' \
+    'if nft list table ip home_guard >/dev/null 2>&1; then echo 1; else echo 0; fi >>"$OUT/checks"' \
+    "exec $real_nc \"\$@\"" >"$OUT/bin/nc"
+  chmod +x "$OUT/bin/nc"
+  export OUT
+  PATH="$OUT/bin:$PATH" sh "$here/../start.sh" >"$OUT/start.out" 2>"$OUT/start.err" & sp=$!
   for _ in $(seq 40); do
     grep -q "rule loaded" "$OUT/start.out" 2>/dev/null && break
     kill -0 $sp 2>/dev/null || break
@@ -137,6 +151,7 @@ if [ "$mode" = start ]; then
     wait $sp && rc=0 || rc=$?
     echo "exited exit=$rc table=$(tables) ready=$([ -e "$READY_FILE" ] && echo 1 || echo 0)"
   fi
+  echo "table at each registry check: $(tr '\n' ' ' <"$OUT/checks")"
   sed 's/^/log: /' "$OUT/start.out" "$OUT/start.err"
   exit 0
 fi
