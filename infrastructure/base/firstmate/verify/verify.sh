@@ -26,6 +26,7 @@ velero_version=v1.18.2
 snapshotter_version=v8.7.1
 traefik_chart_version=42.4.1
 tailscale_chart=tailscale-operator-1.104.7-1794525520-55d1df3c16b2ac1871908b78f37b4c341b963b3bb626ab1c18ed48b69620ef8b
+onepassword_chart_version=1.17.0
 work=$(mktemp -d)
 export KUBECONFIG=$work/admin.kubeconfig
 fm_kubeconfig=$work/firstmate.kubeconfig
@@ -70,6 +71,8 @@ curl -sSL "https://pkgs.tailscale.com/helmcharts/$tailscale_chart.tgz" | tar xz 
 for f in "$work"/tailscale/tailscale-operator/templates/tailscale.com_*.yaml; do
   grep -v '^{{' "$f" | kubectl apply --server-side -f - >/dev/null
 done
+# Production still has this CRD from a Helm release this repository no longer installs.
+kubectl apply --server-side -f "https://raw.githubusercontent.com/1Password/connect-helm-charts/connect-$onepassword_chart_version/charts/connect/crds/onepassworditem-crd.yaml" >/dev/null
 # The aggregated view roles Flux ships (flux-view-default); production has them.
 kubectl create --dry-run=client -f "$work/flux.yaml" -o json |
   jq -c 'select(.kind == "ClusterRole")' |
@@ -96,6 +99,7 @@ apply_break() {
   backup-snapshotvolumes) sed -i "s/has(object.spec.snapshotVolumes) \&\& object.spec.snapshotVolumes == params.spec.template.snapshotVolumes \&\&/true \&\&/" "$manifests/admission-policy.yaml" ;;
   backup-hooks) sed -i "s/(!has(object.spec.hooks) || !has(object.spec.hooks.resources) || size(object.spec.hooks.resources) == 0))/true)/" "$manifests/admission-policy.yaml" ;;
   read-traefik) sed -i "s/apiGroups: \[traefik.io\]/apiGroups: [traefik.example]/" "$manifests/read-extra.yaml" ;;
+  read-onepassword) sed -i "s/apiGroups: \[onepassword.com\]/apiGroups: [onepassword.example]/" "$manifests/read-extra.yaml" ;;
   backup-storage) sed -i "s/has(object.spec.storageLocation) \&\& object.spec.storageLocation == params.spec.template.storageLocation/true/" "$manifests/admission-policy.yaml" ;;
   "") ;;
   *) echo "unknown break $1" >&2; exit 2 ;;
@@ -227,8 +231,17 @@ expected() { # expected <resource.group> <verb> <namespace>
 
 # Resources with a get verb. Review kinds such as tokenreviews only take create,
 # and every authenticated user may create the self-review ones.
-mapfile -t resources < <(kubectl api-resources --verbs=get -o name)
+resource_list=$(kubectl api-resources --verbs=get -o name)
 namespaced_resources=$(kubectl api-resources -o name --namespaced=true)
+mapfile -t resources <<<"$resource_list"
+# The loop below would skip a kind that discovery omits and still pass, so every
+# installed CRD must be in the lists it reads.
+listed() { grep -Fxq "$1" <<<"$2" && echo yes || echo no; }
+crds=$(kubectl get crd -o jsonpath='{range .items[*]}{.metadata.name} {.spec.scope}{"\n"}{end}')
+while read -r crd scope; do
+  check "discovery lists $crd" yes "$(listed "$crd" "$resource_list")"
+  [ "$scope" = Cluster ] || check "discovery lists $crd as namespaced" yes "$(listed "$crd" "$namespaced_resources")"
+done <<<"$crds"
 n=0
 for res in "${resources[@]}"; do
   for ns in default velero; do
