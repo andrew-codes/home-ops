@@ -68,7 +68,15 @@ Run it from the repository root. It runs in a subshell that stops at the first f
 )
 ```
 
-If the command fails, the new folder `backup-new.*` stays for you to look at and then delete, and `backup` is unchanged. After it works, `backup/etcd-snapshot.db` and `backup/pki.tar.gz` are the files `provision --restore` reads; `backup.previous` holds the pair you had before. If the command was interrupted, `backup.swap` or `backup.previous` can hold the only copy you had: keep it until a later run finishes. Delete `backup.previous` once you no longer need it. The files hold private keys: never print, commit or share them.
+When it works, `backup/etcd-snapshot.db` and `backup/pki.tar.gz` are the files `provision --restore` reads, and `backup.previous` holds the pair you had before. Delete `backup.previous` once you no longer need it. The files hold private keys: never print, commit or share them.
+
+If it fails or is interrupted, look at what is in `resources/k8s/._secrets/<env>` and take the first case that fits. The command refuses to run while `backup.swap` exists, so settle that folder first.
+
+| What you see                                  | What it means                                                             | What to do                                                                                    |
+| --------------------------------------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `backup` and `backup-new.*`, no `backup.swap` | It failed before installing. `backup` is unchanged.                       | Delete `backup-new.*` and run it again.                                                       |
+| `backup.swap` and no `backup`                 | It stopped between the two moves. `backup.swap` is the pair you had.      | Run `mv backup.swap backup`, delete `backup-new.*`, and run it again.                         |
+| `backup` and `backup.swap`                    | The new pair is installed in `backup`. `backup.swap` is the pair you had. | Run `rm -rf backup.previous && mv backup.swap backup.previous` and delete any `backup-new.*`. |
 
 ## Check
 
