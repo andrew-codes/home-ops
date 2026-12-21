@@ -37,8 +37,8 @@ see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 | `clean/provision`, `lint`, `test` | Drop the clone's Terraform working files, check syntax and formatting, run the jest, Python and alert rule tests (the last need Docker). None of them touches a host. | Local only        |
 
 `test` runs the Python tests several at a time with [`tests/run_in_parallel.py`](tests/run_in_parallel.py),
-one per processor unless `FIRSTMATE_VM_TEST_JOBS` sets how many. Most of them run a whole Ansible play, so one
-after another they take about an hour.
+one per processor it may use unless `FIRSTMATE_VM_TEST_JOBS` sets how many. Most of them run a whole
+Ansible play, so one after another they take about an hour.
 
 ## How it is built
 
