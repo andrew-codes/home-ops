@@ -30,18 +30,20 @@ spec:
           image: ghcr.io/flannel-io/flannel:v0.26.4@sha256:b4dcecb6192041d99f57999d70e101c22536c2b058b99f6d00497ca99c470f53
           imagePullPolicy: IfNotPresent
           command: ["/bin/sh", "/guard/start.sh"]
-          # The marker file exists once the rule is loaded and the registry has
-          # answered after it. The startup probe holds liveness off until then,
-          # so a slow start is not killed, and readiness follows the marker.
+          # The marker is /dev/home-guard-ready, which exists once the rule is loaded
+          # and the rollback check is done; it does not mean the registry answers.
+          # /dev is made for each container, so a restarted container has no marker
+          # until its own start writes one. The startup probe holds liveness off
+          # until then, so a slow start is not killed, and readiness follows it.
           startupProbe:
             exec:
-              command: ["test", "-e", "/run/guard/ready"]
+              command: ["test", "-e", "/dev/home-guard-ready"]
             periodSeconds: 2
             timeoutSeconds: 5
             failureThreshold: 30
           readinessProbe:
             exec:
-              command: ["sh", "-c", "test -e /run/guard/ready && nft list table ip home_guard >/dev/null"]
+              command: ["sh", "-c", "test -e /dev/home-guard-ready && nft list table ip home_guard >/dev/null"]
             periodSeconds: 10
             timeoutSeconds: 5
           # A table deleted by hand restarts the container, whose start loads it
@@ -74,8 +76,6 @@ spec:
             - name: rules
               mountPath: /rules
               readOnly: true
-            - name: run
-              mountPath: /run/guard
       volumes:
         - name: guard
           configMap:
@@ -83,7 +83,3 @@ spec:
         - name: rules
           configMap:
             name: home-guard-rules
-        - name: run
-          emptyDir:
-            medium: Memory
-            sizeLimit: 1Mi

@@ -3,7 +3,7 @@
 rules=${RULES_FILE:-/rules/guard.nft}
 host=${REGISTRY_HOST:-ghcr.io}
 port=${REGISTRY_PORT:-443}
-ready=${READY_FILE:-/run/guard/ready}
+ready=${READY_FILE:-/dev/home-guard-ready}
 
 # The registry is what Flux pulls its artifact from. A guard that cut the node
 # off from it would also cut off the fix, so the guard checks it itself. The
@@ -16,19 +16,20 @@ answers() {
   wait $child
 }
 
-# Succeeds when the table is gone. A failed lookup that does not say the table
-# does not exist is a failure, not absence.
+# Succeeds when the table is gone. Declaring the table first makes the delete
+# the same atomic step the rule file uses, so it works whether or not the table
+# exists and a failure is a real one.
 remove() {
   rm -f "$ready"
-  listing=$(nft list table ip home_guard 2>&1) && {
-    nft delete table ip home_guard || { echo "could not remove the home_guard table" >&2; return 1; }
-    return 0
-  }
-  case $listing in
-    *"No such file or directory"*) return 0 ;;
-  esac
-  echo "could not tell whether the home_guard table exists: $listing" >&2
-  return 1
+  nft -f - <<'N'
+table ip home_guard
+delete table ip home_guard
+N
+}
+
+# Rolls back and says so only if the table is gone.
+rollback() { # <reason>
+  if remove; then echo "$1: rule removed" >&2; else echo "$1: rule could NOT be removed" >&2; fi
 }
 
 stop() {
@@ -39,27 +40,24 @@ stop() {
 }
 trap stop TERM INT
 
-# A marker from an earlier run of this container would make the pod look ready
-# before this run has loaded anything. The emptyDir outlives the container.
+# The marker is under /dev, which the runtime makes for each container, so a
+# container the kubelet restarts never starts with its predecessor's marker.
 rm -f "$ready" || exit 1
 
 if answers; then before=yes; else before=no; fi
 if ! nft -f "$rules"; then
-  remove
-  echo "the rule file did not load" >&2
+  rollback "the rule file did not load"
   exit 1
 fi
 if answers; then after=yes; else after=no; fi
 if [ "$before" = yes ] && [ "$after" = no ]; then
-  remove
-  echo "$host:$port answered before the rule and not after: rule removed" >&2
+  rollback "$host:$port answered before the rule and not after"
   exit 1
 fi
 # The marker means the rule is loaded and the rollback check is done. It does
 # not mean the registry answers: it may have been down before the rule too.
 if ! { mkdir -p "$(dirname "$ready")" && : >"$ready"; }; then
-  remove
-  echo "could not write the readiness marker $ready" >&2
+  rollback "could not write the readiness marker $ready"
   exit 1
 fi
 echo "rule loaded (registry answered before: $before, after: $after)"

@@ -12,9 +12,27 @@ import { parse, parseAllDocuments } from "yaml"
 const repo = path.join(__dirname, "..", "..", "..", "..", "..", "..")
 const base = path.join(repo, "infrastructure", "base", "home-guard")
 const lab = path.join(base, "tests", "lab.sh")
-// The lab runs in the guard's own pinned image so it carries nft, ip, nsenter and bash, with no
-// network and its own process tree: a timeout removes the container and every process in it.
-const labImage = "ghcr.io/flannel-io/flannel:v0.26.4@sha256:b4dcecb6192041d99f57999d70e101c22536c2b058b99f6d00497ca99c470f53"
+const rendered = spawnSync(
+  "kubectl",
+  ["kustomize", path.join(repo, "infrastructure", "production", "home-guard")],
+  { encoding: "utf8" },
+)
+if (rendered.status !== 0) throw new Error(`kubectl kustomize: ${rendered.stderr}`)
+const docs = parseAllDocuments(rendered.stdout).map((d) => d.toJS())
+const kind = (k: string) => docs.filter((d) => d.kind === k)
+const ds = kind("DaemonSet")[0]
+const pod = ds.spec.template.spec
+const container = pod.containers[0]
+const maps = Object.fromEntries(
+  kind("ConfigMap").map((c) => [c.metadata.name, c.data]),
+)
+const mounted = (volume: string): Record<string, string> =>
+  maps[pod.volumes.find((v: { name: string }) => v.name === volume).configMap.name]
+
+// The lab runs in the image the DaemonSet runs, so it carries nft, ip, nsenter and bash and
+// follows an image update. It has no network and its own process tree: a timeout removes the
+// container and every process in it.
+const labImage = container.image
 const guard = path.join(base, "guard.nft")
 const dropEverything = path.join(base, "tests", "drop-everything.nft")
 
@@ -39,7 +57,6 @@ const run = (mode: string, rules: string): string => {
       "run", "--rm", "--init", "--name", name, "--network", "none",
       // Root and these two capabilities exist inside this container only.
       "--cap-add", "NET_ADMIN", "--cap-add", "SYS_ADMIN",
-      "--security-opt", "seccomp=unconfined",
       "--sysctl", "net.ipv4.ip_forward=1",
       "--sysctl", "net.ipv4.conf.all.rp_filter=0",
       "--sysctl", "net.ipv4.conf.default.rp_filter=0",
@@ -87,6 +104,8 @@ const passed = [
   "eth0 10.1.0.2 tcp 30080",
   "eth0 192.168.20.2 tcp 9999",
   "enp6s19 192.168.20.2 tcp 9999",
+  // Multicast is not a routed unicast address; the guard leaves it alone.
+  "eth0 224.0.0.251 udp 9999",
   // Pods are not on a home interface: the Service, gateway and node address stay open.
   "vethab12 10.96.0.10 tcp 80",
   "vethab12 100.122.209.125 tcp 9999",
@@ -134,6 +153,13 @@ describe("start.sh in a throwaway network namespace", () => {
     expect(run("stop-during-check", guard)).toContain("during-check ready=0")
   })
 
+  it("says so, and keeps its non-zero exit, when a rollback cannot remove the table", () => {
+    const result = run("cleanup-fails", dropEverything)
+    expect(result).toContain("exited exit=1 table=1")
+    expect(result).toContain("rule could NOT be removed")
+    expect(result).not.toContain("rule removed")
+  })
+
   it("removes a rule after which the registry no longer answers, and exits with an error", () => {
     const result = run("start", dropEverything)
     expect(result).toContain("exited exit=1 table=0 ready=0")
@@ -148,23 +174,6 @@ describe("start.sh in a throwaway network namespace", () => {
 })
 
 describe("the rendered production overlay", () => {
-  const rendered = spawnSync(
-    "kubectl",
-    ["kustomize", path.join(repo, "infrastructure", "production", "home-guard")],
-    { encoding: "utf8" },
-  )
-  if (rendered.status !== 0) throw new Error(`kubectl kustomize: ${rendered.stderr}`)
-  const docs = parseAllDocuments(rendered.stdout).map((d) => d.toJS())
-  const kind = (k: string) => docs.filter((d) => d.kind === k)
-  const ds = kind("DaemonSet")[0]
-  const pod = ds.spec.template.spec
-  const container = pod.containers[0]
-  const maps = Object.fromEntries(
-    kind("ConfigMap").map((c) => [c.metadata.name, c.data]),
-  )
-  const mounted = (volume: string): Record<string, string> =>
-    maps[pod.volumes.find((v: { name: string }) => v.name === volume).configMap.name]
-
   it("runs on the host network, node-critical, with only NET_ADMIN and a read-only file system", () => {
     expect(pod.hostNetwork).toBe(true)
     expect(pod.priorityClassName).toBe("system-node-critical")
@@ -192,8 +201,8 @@ describe("the rendered production overlay", () => {
   })
 
   it("is not ready, and not under liveness, until startup has loaded the rule", () => {
-    expect(container.startupProbe.exec.command).toEqual(["test", "-e", "/run/guard/ready"])
-    expect(container.readinessProbe.exec.command.join(" ")).toContain("/run/guard/ready")
+    expect(container.startupProbe.exec.command).toEqual(["test", "-e", "/dev/home-guard-ready"])
+    expect(container.readinessProbe.exec.command.join(" ")).toContain("/dev/home-guard-ready")
   })
 
   it("has a Flux Kustomization on the production overlay", () => {
@@ -226,7 +235,6 @@ describe("the rendered production overlay", () => {
       const started = docker(
         "run", "-d", "--name", name, "--network", "none", "--read-only",
         "--user", "0", "--cap-drop", "ALL", "--cap-add", "NET_ADMIN",
-        "--tmpfs", "/run/guard",
         "-v", `${path.join(files, "rules")}:/rules:ro`,
         "-v", `${path.join(files, "guard")}:/guard:ro`,
         // A pod's command replaces the image's entrypoint, as docker's does.
@@ -236,7 +244,7 @@ describe("the rendered production overlay", () => {
       expect(started.status).toBe(0)
       let ready = false
       for (let i = 0; i < 40 && !ready; i++) {
-        ready = docker("exec", name, "test", "-e", "/run/guard/ready").status === 0
+        ready = docker("exec", name, "test", "-e", "/dev/home-guard-ready").status === 0
         if (!ready) spawnSync("sleep", ["0.5"])
       }
       expect(ready).toBe(true)

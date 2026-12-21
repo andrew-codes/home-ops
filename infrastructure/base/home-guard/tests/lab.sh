@@ -18,6 +18,8 @@
 #             what it did.
 # mode stop-during-check         TERM while the first registry check waits for an address
 #             that does not answer.
+# mode cleanup-fails             A rollback whose removal fails (nft is wrapped to fail the removal step)
+#             must say so and leave the table.
 # mode stop-during-second-check  TERM while the second check waits, with the rule loaded.
 #
 # $OUT is a scratch directory; the readiness marker lives there too.
@@ -86,6 +88,26 @@ if [ "$mode" = stop-during-second-check ]; then
   exit 0
 fi
 
+if [ "$mode" = cleanup-fails ]; then
+  # Fault injection: the real nft, except that the atomic removal (nft -f -) fails.
+  mkdir -p "$OUT/shim"
+  real=$(command -v nft)
+  cat >"$OUT/shim/nft" <<SHIM
+#!/bin/sh
+[ "\$1 \$2" = "-f -" ] && { echo "injected failure" >&2; exit 1; }
+exec $real "\$@"
+SHIM
+  chmod +x "$OUT/shim/nft"
+  inns "$home" nc -ll -p 8443 -s 10.1.0.50 -e true >/dev/null 2>&1 </dev/null & pids+=($!)
+  sleep 0.5
+  export RULES_FILE=$rules REGISTRY_HOST=10.1.0.50 REGISTRY_PORT=8443
+  PATH="$OUT/shim:$PATH" sh "$here/../start.sh" >"$OUT/start.out" 2>"$OUT/start.err" </dev/null & sp=$!
+  wait $sp && rc=0 || rc=$?
+  echo "exited exit=$rc table=$(nft list tables | grep -c home_guard || true)"
+  sed 's/^/log: /' "$OUT/start.err"
+  exit 0
+fi
+
 if [ "$mode" = start ]; then
   inns "$home" nc -ll -p 8443 -s 10.1.0.50 -e true >/dev/null 2>&1 </dev/null & pids+=($!)
   sleep 0.5
@@ -137,6 +159,7 @@ eth0 100.122.209.125 tcp 9999 100.122.209.125 9999
 eth0 10.1.0.77 tcp 9999 10.1.0.77 9999
 eth0 192.168.20.1 tcp 9999 192.168.20.1 9999
 eth0 10.1.0.2 udp 8472 10.1.0.2 8472
+eth0 224.0.0.251 udp 9999 224.0.0.251 9999
 enp6s19 192.168.20.2 tcp 9999 192.168.20.2 9999
 enp6s19 10.244.0.5 tcp 9999 10.244.0.5 9999
 enp6s19 192.168.20.1 tcp 9999 192.168.20.1 9999
@@ -149,15 +172,26 @@ vethab12 10.1.0.2 tcp 9999 10.1.0.2 9999
   for hook in "forward" "input"; do
     echo "chain $hook { type filter hook $hook priority filter; policy accept;"
     while read -r i d p n sd sn; do
+      case $d in 224.*) continue ;; esac
       [ -n "$i" ] && echo "iifname \"$i\" ip daddr $sd $p dport $sn counter comment \"$i $d $p $n\""
     done <<<"$paths"
     echo "}"
   done
+  # A multicast packet is neither forwarded nor delivered to a node that has not joined the
+  # group, so it is counted right after the guard's hook (raw, -300) instead.
+  echo "chain early { type filter hook prerouting priority -299; policy accept;"
+  while read -r i d p n sd sn; do
+    case $d in 224.*) echo "iifname \"$i\" ip daddr $sd $p dport $sn counter comment \"$i $d $p $n\"" ;; esac
+  done <<<"$paths"
+  echo "}"
   echo "}"
 } | nft -f -
 
 send() { # <namespace pid> <via> <dest> <proto> <port>
-  inns "$1" ip route replace "$3/32" via "$2" 2>/dev/null || true
+  case $3 in
+    224.*) inns "$1" ip route replace 224.0.0.0/4 dev dev0 2>/dev/null || true ;;
+    *) inns "$1" ip route replace "$3/32" via "$2" 2>/dev/null || true ;;
+  esac
   if [ "$4" = tcp ]; then
     inns "$1" timeout 1 bash -c "echo > /dev/tcp/$3/$5" 2>/dev/null || true
   else
