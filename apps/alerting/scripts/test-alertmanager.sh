@@ -60,9 +60,9 @@ route "home-assistant" severity=warning alertname=KubePodCrashLooping
 route "healthchecks" severity=none alertname=Watchdog
 route "jira-incidents,home-assistant" severity=critical alertname=StorageLinkDown
 
-# amtool only checks receivers. The storage link push must not wait in the shared
-# critical group (group_wait 30s, group_interval 5m), which can hold a new member
-# for minutes after another critical alert was notified.
+# The storage link push must not wait in the shared critical group (group_wait
+# 30s, group_interval 5m), which can hold a new member for minutes after another
+# critical alert was notified, so it needs its own group with no wait.
 echo "storage link push is its own prompt group"
 storage_route="$(yq -o=json '.route.routes[] | select(.matchers[]? == "alertname = \"StorageLinkDown\"")' <"$work/alertmanager.yml")"
 [[ "$(yq -r '.group_wait' <<<"$storage_route")" == "0s" ]] || fail "StorageLinkDown route has no group_wait of 0s: $storage_route"
