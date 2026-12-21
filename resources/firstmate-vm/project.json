@@ -65,6 +65,17 @@
         "parallel": false,
         "cwd": "{projectRoot}"
       }
+    },
+    "test/not-python": {
+      "executor": "nx:run-commands",
+      "options": {
+        "commands": [
+          "jest",
+          "bash scripts/test-rules.sh"
+        ],
+        "parallel": false,
+        "cwd": "{projectRoot}"
+      }
     }
   },
   "tags": [],

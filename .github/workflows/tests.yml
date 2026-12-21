@@ -1,0 +1,137 @@
+name: "Run all tests"
+
+# The tests, split over parallel jobs. The Python tests of firstmate-vm are most of the work, so
+# they run in four parts (resources/firstmate-vm/tests/ci_parts.py). Every test runs in exactly one
+# job; Verify PR - Tests fails unless every job succeeded, and callers wait for it.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "The commit to test. Empty tests what the calling event checks out."
+        type: string
+        default: ""
+
+jobs:
+  firstmate_vm:
+    name: Tests - firstmate-vm (part ${{ matrix.part }} of 4)
+    runs-on: ubuntu-latest
+    # Above the longest normal run and the test image builds' own limits (two images,
+    # each with two 10-minute archive builds), so a hang stops here, not at GitHub's default.
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.ref }}
+      - name: Use the Docker Hub cache
+        uses: ./.github/actions/docker-hub-cache
+      - name: Extract node version from package.json
+        id: node_version
+        run: |
+          version="$(jq -r '.engines.node | gsub(">="; "")' package.json)"
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "${{ steps.node_version.outputs.value }}"
+      - name: Use Yarn
+        run: corepack enable
+      - name: Install deps
+        run: yarn
+      - name: Run firstmate-vm Python tests
+        run: python3 tests/ci_parts.py --part $((${{ matrix.part }} - 1)) --parts ${{ strategy.job-total }} --processes 4
+        working-directory: resources/firstmate-vm
+
+  pve_windows_dev:
+    name: Tests - pve and windows-dev
+    runs-on: ubuntu-latest
+    # Above the longest normal run and the test image builds' own limits (two images,
+    # each with two 10-minute archive builds), so a hang stops here, not at GitHub's default.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.ref }}
+      - name: Use the Docker Hub cache
+        uses: ./.github/actions/docker-hub-cache
+      - name: Extract node version from package.json
+        id: node_version
+        run: |
+          version="$(jq -r '.engines.node | gsub(">="; "")' package.json)"
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "${{ steps.node_version.outputs.value }}"
+      - name: Use Yarn
+        run: corepack enable
+      - name: Install deps
+        run: yarn
+      - name: Run pve and windows-dev tests
+        run: yarn nx run-many --target=test --parallel --projects=pve,windows-dev
+
+  other:
+    name: Tests - everything else
+    runs-on: ubuntu-latest
+    # Above the longest normal run and the test image builds' own limits (two images,
+    # each with two 10-minute archive builds), so a hang stops here, not at GitHub's default.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.ref }}
+      - name: Use the Docker Hub cache
+        uses: ./.github/actions/docker-hub-cache
+      - name: Extract node version from package.json
+        id: node_version
+        run: |
+          version="$(jq -r '.engines.node | gsub(">="; "")' package.json)"
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "${{ steps.node_version.outputs.value }}"
+      - name: Use Yarn
+        run: corepack enable
+      - name: Install deps
+        run: yarn
+      - name: Run all other tests
+        run: |
+          yarn nx run-many --target=test --parallel --all --exclude=firstmate-vm,pve,windows-dev
+          yarn nx run firstmate-vm:test/not-python
+      - name: Coverage
+        # Dependabot's runs get no Actions secrets, so they have no Codecov token, and
+        # Codecov rate limits uploads without one. Its runs skip the upload and so have
+        # no Codecov statuses; the tests above still run and fail the job.
+        if: always() && github.actor != 'dependabot[bot]'
+        run: yarn run test/coverage/all
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODE_COV_TOKEN }}
+
+  verify:
+    name: Verify PR - Tests
+    # always() keeps this job running when a test job failed or was skipped; its own result is
+    # what callers wait for.
+    if: always()
+    needs:
+      - firstmate_vm
+      - pve_windows_dev
+      - other
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail unless every test job succeeded
+        run: |
+          echo "firstmate-vm: $FIRSTMATE_VM"
+          echo "pve and windows-dev: $PVE_WINDOWS_DEV"
+          echo "everything else: $OTHER"
+          [ "$FIRSTMATE_VM" = success ] && [ "$PVE_WINDOWS_DEV" = success ] && [ "$OTHER" = success ]
+        env:
+          FIRSTMATE_VM: ${{ needs.firstmate_vm.result }}
+          PVE_WINDOWS_DEV: ${{ needs.pve_windows_dev.result }}
+          OTHER: ${{ needs.other.result }}
