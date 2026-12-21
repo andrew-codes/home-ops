@@ -80,6 +80,10 @@ tests:
       - eval_time: 12m
         alertname: PiholeWebApiNotAnswering
         exp_alerts: []
+      # Down since 5m: nine minutes in, still pending. A shorter delay fails here.
+      - eval_time: 14m
+        alertname: PiholeWebApiNotAnswering
+        exp_alerts: []
       - eval_time: 16m
         alertname: PiholeWebApiNotAnswering
         exp_alerts:
@@ -90,7 +94,7 @@ tests:
               instance: "http://10.2.0.130/api/auth"
             exp_annotations:
               summary: "pihole-1's web API is not answering"
-              description: "A request to the web API of pihole-1 (http://10.2.0.130/api/auth) has failed for 10 minutes, so its statistics on the Pi-hole dashboard are stale. DNS may still work, see PiholeDnsNotAnswering. Check that its web server listens on port 80 (`pihole-FTL --config webserver.port`) and its FTL log. The monitoring password must be the Pi-hole's own web password."
+              description: "A request to the web API of pihole-1 (http://10.2.0.130/api/auth) has failed for 10 minutes, so its statistics on the Pi-hole dashboard may be stale. DNS may still work, see PiholeDnsNotAnswering. Check that its web server listens on port 80 (`pihole-FTL --config webserver.port`) and its FTL log."
               dashboard_url: https://grafana.smith-simms.family/d/pihole/pi-hole
       - eval_time: 19m
         alertname: PiholeWebApiNotAnswering

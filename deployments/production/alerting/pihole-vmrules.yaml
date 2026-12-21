@@ -1,12 +1,13 @@
 # Pi-hole rules (apps/pihole, two instances: pihole-1 and pihole-2). They read the
-# series vmagent builds from three jobs, all labelled `pihole`, see
+# series vmagent builds from four jobs, all labelled `pihole`, see
 # deployments/production/metrics/pihole-scrape.yaml:
 #
 #   pihole-dns       a DNS question from the cluster to each Pi-hole (blackbox)
 #   pihole-host      node_exporter on each Pi-hole's host (memory, disk, up)
 #   pihole-exporter  the Pi-hole v6 API (queries per second and the rest)
 #   pihole-web-api   a request to each Pi-hole's web API (blackbox), the only
-#                    thing that notices the exporter's numbers going stale
+#                    rule input that notices the API stopping while the exporter
+#                    keeps its last values
 #
 # "Is it answering" comes from the DNS probe, not from `up`, because a Pi-hole
 # whose FTL has stopped still has a host that answers node_exporter. The host rule
@@ -54,7 +55,7 @@ spec:
             severity: warning
           annotations:
             summary: "{{ $labels.pihole }}'s web API is not answering"
-            description: "A request to the web API of {{ $labels.pihole }} ({{ $labels.instance }}) has failed for 10 minutes, so its statistics on the Pi-hole dashboard are stale. DNS may still work, see PiholeDnsNotAnswering. Check that its web server listens on port 80 (`pihole-FTL --config webserver.port`) and its FTL log. The monitoring password must be the Pi-hole's own web password."
+            description: "A request to the web API of {{ $labels.pihole }} ({{ $labels.instance }}) has failed for 10 minutes, so its statistics on the Pi-hole dashboard may be stale. DNS may still work, see PiholeDnsNotAnswering. Check that its web server listens on port 80 (`pihole-FTL --config webserver.port`) and its FTL log."
             dashboard_url: https://grafana.smith-simms.family/d/pihole/pi-hole
         - alert: PiholeHostDown
           expr: up{job="pihole-host"} == 0

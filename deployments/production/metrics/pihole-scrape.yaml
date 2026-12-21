@@ -16,7 +16,7 @@
 #   pihole-web-api   a request to each Pi-hole's web API (http://<ip>/api/auth) from
 #                    the cluster, through the blackbox exporter: `probe_success`.
 #                    The exporter above keeps its last values when the API stops
-#                    answering, so this says when they are stale.
+#                    answering, so a failing probe is the sign they may be stale.
 #
 # The addresses are not in the repo. They come from the `pihole` and `pihole2`
 # sealed secrets (key `ip`, from 1Password pihole/ip and pihole2/ip) through the
@@ -140,10 +140,12 @@
         labels:
           pihole: "pihole-2"
     relabel_configs:
-      # Without the secrets the address is empty. Probing "http:///api/auth"
-      # would fail and alert as a Pi-hole outage, so it is dropped instead.
+      # Without the secrets vmagent leaves the placeholder as written
+      # ("http://%{PIHOLE_1_IP}/api/auth") or the address is empty. Probing either
+      # would fail and alert as a Pi-hole outage, so a target without a real
+      # address is dropped. The address is never "%" or "/".
       - source_labels: ["__address__"]
-        regex: "http://[^/]+/api/auth"
+        regex: "http://[^%/]+/api/auth"
         action: "keep"
       - source_labels: ["__address__"]
         target_label: "__param_target"
