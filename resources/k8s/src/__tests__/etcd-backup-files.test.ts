@@ -58,6 +58,10 @@ describe("the etcd-backup job file names and restore-state.yml", () => {
       "restore",
     ])
     expect(restore.command).toContain("/work/etcd-snapshot.db")
+    // The root filesystem is read-only, so etcdutl needs a destination on the
+    // shared work volume, and the upload script removes it before archiving.
+    expect(restore.command).toContain("--data-dir=/work/restore-check")
+    expect(script).toMatch(/^rm -rf restore-check\b/m)
     expect(spec.containers.some((c: any) => c.name === "upload")).toBe(true)
   })
 

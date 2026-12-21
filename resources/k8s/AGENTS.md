@@ -51,7 +51,7 @@ intermediate line, so no rush to move it earlier). Confirm each target's exact l
 
 # Update The etcd Backup Image At Each Kubernetes Upgrade
 
-The CronJob `etcd-backup` (`infrastructure/base/etcd-backup/cronjob.yaml`) runs `registry.k8s.io/etcd` in two init containers. At each `kube_version` hop, set both to the etcd tag kubeadm pins for it (`kubeadm config images list --kubernetes-version <version>`, currently `3.5.24-0` for 1.32). Check it at every hop in the order the README lists, 1.34 included. The image must contain `etcdutl`.
+The CronJob `etcd-backup` (`infrastructure/base/etcd-backup/cronjob.yaml`) runs `registry.k8s.io/etcd` in three init containers (`snapshot`, `check`, `restore-check`). At each `kube_version` hop, set every etcd image in it to the etcd tag kubeadm pins for it (`kubeadm config images list --kubernetes-version <version>`, currently `3.5.24-0` for 1.32). Check it at every hop in the order the README lists, 1.34 included. The image must contain `etcdutl`.
 
 # Add The Storage NIC With `vm-plan` And `vm-apply`, Never `provision`
 
