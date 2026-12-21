@@ -18,10 +18,14 @@ import { secretsSealGenerator } from "../secrets-seal"
 // Fields a test blanks in the fake vault.
 const mockBlank = new Set<string>()
 
+const mockToken = "t".repeat(64)
+const mockPsn = { accounts: "" }
+
 jest.mock("@ha/configuration-1password", () => {
   const names = [
     "dummy-app/token",
     "dummy-app/other",
+    "psn-accounts/accounts",
     "regcred/email",
     "regcred/password",
     "regcred/server",
@@ -45,7 +49,9 @@ jest.mock("@ha/configuration-1password", () => {
           ? ""
           : name === "velero/s3-url"
             ? "https://s3.us-west-000.backblazeb2.com"
-            : `dummy-value-of-${name.replace("/", "-")}`,
+            : name === "psn-accounts/accounts"
+              ? mockPsn.accounts
+              : `dummy-value-of-${name.replace("/", "-")}`,
       set: jest.fn(),
     },
   }
@@ -71,6 +77,13 @@ const writeIssuersKustomization = (tree: Tree, env: string) => {
   )
   writeTruenasCsiKustomization(tree, env)
 }
+
+beforeEach(() => {
+  mockPsn.accounts = JSON.stringify([
+    { username: "player-one", npsso: mockToken },
+    { username: "player-two", npsso: mockToken },
+  ])
+})
 
 const hasBinary = (name: string) => spawnSync("which", [name]).status === 0
 
@@ -193,6 +206,50 @@ describe("secrets-seal generator with a registry credential field missing", () =
   )
 })
 
+// Intent (bug): the PS5 bridge stops, console control included, when the
+// psn-accounts value is not a list of accounts it can read. A value like that is
+// refused before it is sealed, and the message never repeats the token.
+describe("secrets-seal generator with a psn-accounts value the PS5 bridge cannot read", () => {
+  test.each([
+    [
+      "is cut off",
+      `[{"username":"player-one","npsso":"${mockToken}"`,
+      "is not valid JSON",
+    ],
+    ["is the bare token", mockToken, "is not valid JSON"],
+    [
+      "is what Sony shows, not a list",
+      `{"npsso":"${mockToken}"}`,
+      "must be a JSON list",
+    ],
+    ["is an empty list", "[]", "must be a JSON list"],
+    [
+      "names no account",
+      `[{"npsso":"${mockToken}"}]`,
+      "Account 1 in the 1Password field psn-accounts/accounts has no username",
+    ],
+    [
+      "has a short token for the second account",
+      `[{"username":"player-one","npsso":"${mockToken}"},{"username":"player-two","npsso":"${mockToken.slice(1)}"}]`,
+      "Account 2 in the 1Password field psn-accounts/accounts has an npsso that is not a 64-character token",
+    ],
+  ])("writes nothing when it %s.", async (_, accounts, message) => {
+    mockPsn.accounts = accounts
+    const env = "production"
+    const tree = createTreeWithEmptyWorkspace()
+    writeIssuersKustomization(tree, env)
+
+    const refusal = await secretsSealGenerator(tree, { env }).catch(
+      (error: Error) => error,
+    )
+    expect(String(refusal)).toContain(message)
+    expect(String(refusal)).not.toContain(mockToken.slice(0, 5))
+    expect(
+      tree.exists(`infrastructure/${env}/secrets/psn-accounts-sealed.yaml`),
+    ).toBe(false)
+  })
+})
+
 // Runs the real kubeseal with the repo's public sealing keys and dummy values,
 // with no kubeconfig, as on a fresh machine. Skipped where it is not installed.
 const describeWithBinaries = hasBinary("kubeseal") ? describe : describe.skip
@@ -224,7 +281,7 @@ describeWithBinaries("secrets-seal generator without a kubeconfig", () => {
       // kubeseal refuses a secret that does not declare a namespace, in which
       // case the generator logs the error and writes no file.
       expect(consoleError).not.toHaveBeenCalled()
-      for (const secret of ["dummy-app", "regcred"]) {
+      for (const secret of ["dummy-app", "psn-accounts", "regcred"]) {
         const sealed = tree
           .read(`infrastructure/${env}/secrets/${secret}-sealed.yaml`)
           ?.toString()

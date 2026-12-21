@@ -126,6 +126,38 @@ export const withVeleroCloudCredentials = (kv: Record<string, string>) => {
   }
 }
 
+// The PS5 bridge parses this value at start and stops, console control included,
+// when it is not JSON. It lays the list over the accounts in its own config by
+// position, so each entry must say which account it is for. JSON.parse quotes
+// its input in its error, so that error is dropped.
+const validatePsnAccounts = (value: string) => {
+  const field = "psn-accounts/accounts"
+  let accounts: unknown
+  try {
+    accounts = JSON.parse(value)
+  } catch {
+    throw new SecretValueError(
+      `The 1Password field ${field} is not valid JSON.`,
+    )
+  }
+  if (!Array.isArray(accounts) || accounts.length === 0) {
+    throw new SecretValueError(
+      `The 1Password field ${field} must be a JSON list with at least one account.`,
+    )
+  }
+  accounts.forEach((account, index) => {
+    const entry = `Account ${index + 1} in the 1Password field ${field}`
+    if (typeof account?.username !== "string" || !account.username.trim()) {
+      throw new SecretValueError(`${entry} has no username.`)
+    }
+    if (!/^[\w-]{64}$/.test(account.npsso ?? "")) {
+      throw new SecretValueError(
+        `${entry} has an npsso that is not a 64-character token.`,
+      )
+    }
+  })
+}
+
 const base64 = (value: string) => Buffer.from(value, "utf8").toString("base64")
 
 // The data of a kubernetes.io/dockerconfigjson Secret, as `kubectl create secret
@@ -260,16 +292,16 @@ export async function secretsSealGenerator(
       } else {
         const secretValues =
           k8sName === "velero" ? withVeleroCloudCredentials(kv) : kv
-        manifest = secretManifest(
-          k8sName,
-          namespace,
-          Object.fromEntries(
-            Object.entries(secretValues).map(([k, v]) => [
-              k,
-              v.replace(/\\n/g, "\n"),
-            ]),
-          ),
+        const data = Object.fromEntries(
+          Object.entries(secretValues).map(([k, v]) => [
+            k,
+            v.replace(/\\n/g, "\n"),
+          ]),
         )
+        if (k8sName === "psn-accounts") {
+          validatePsnAccounts(data.accounts)
+        }
+        manifest = secretManifest(k8sName, namespace, data)
       }
 
       const sealedSecret = seal(
