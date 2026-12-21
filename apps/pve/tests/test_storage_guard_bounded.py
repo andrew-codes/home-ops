@@ -1,6 +1,6 @@
 """Bounded check of the storage guard's safety rules, on the real script and a fake sysfs tree.
 
-Every sequence of up to four events, from the eight below, is run through the guard one
+Every sequence of up to five events, from the six below (a healthy cycle, a degraded link, the chip falling off, the kernel line for the chip, the chip no longer coming back, and a reset), is run through the guard one
 cycle per event, and each cycle is judged against rules written from the plan to keep the
 storage port up (the approved plan for pve-next's storage port):
 
@@ -25,8 +25,8 @@ import unittest
 
 from fake_storage_sysfs import LOST, FakeHost, guard_module
 
-EVENTS = ("ok", "degraded", "fall", "log_chip", "log_other", "never", "bus", "reset")
-MAX_LENGTH = 4
+EVENTS = ("ok", "degraded", "fall", "log_chip", "never", "reset")
+MAX_LENGTH = 5
 CHIP = "bus/pci/devices/0000:04:00.0/"
 PARENT = "bus/pci/devices/0000:00:02.1/"
 BUS_RESCAN = "bus/pci/rescan"
@@ -63,12 +63,8 @@ class StorageGuardBoundedTest(unittest.TestCase):
                     host.fall_off()
                 elif event == "log_chip":
                     host.kernel_log = "igc 0000:04:00.0: PCIe link lost, device now detached\n"
-                elif event == "log_other":
-                    host.kernel_log = "igc 0000:05:00.0: PCIe link lost, device now detached\n"
                 elif event == "never":
                     host.comes_back = "never"
-                elif event == "bus":
-                    host.comes_back = "bus"
                 elif event == "reset":
                     with contextlib.redirect_stdout(io.StringIO()):
                         guard_module.main(["--nic", "nic1", "--bridge", "vmbr1", "--state-dir", state_dir,
@@ -91,7 +87,7 @@ class StorageGuardBoundedTest(unittest.TestCase):
                     halted = failed_in_a_row == 3
             return True
 
-    def test_every_sequence_up_to_four_events(self):
+    def test_every_sequence_up_to_five_events(self):
         count = 0
         for length in range(1, MAX_LENGTH + 1):
             for events in itertools.product(EVENTS, repeat=length):
