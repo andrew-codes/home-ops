@@ -21,6 +21,16 @@ const dropEverything = path.join(base, "tests", "drop-everything.nft")
 const out = fs.mkdtempSync(path.join(os.tmpdir(), "home-guard-"))
 afterAll(() => fs.rmSync(out, { recursive: true, force: true }))
 
+// Where the lab sees the guard's directory and the scratch directory.
+const labBase = "/lab/home-guard"
+const labOut = "/lab/out"
+const inLab = (file: string): string =>
+  file === "none"
+    ? file
+    : file.startsWith(out)
+      ? labOut + file.slice(out.length)
+      : labBase + file.slice(base.length)
+
 const run = (mode: string, rules: string): string => {
   const name = `home-guard-lab-${process.pid}-${Date.now()}`
   const r = spawnSync(
@@ -33,8 +43,8 @@ const run = (mode: string, rules: string): string => {
       "--sysctl", "net.ipv4.ip_forward=1",
       "--sysctl", "net.ipv4.conf.all.rp_filter=0",
       "--sysctl", "net.ipv4.conf.default.rp_filter=0",
-      "-v", `${base}:${base}:ro`, "-v", `${out}:${out}`, "-e", `OUT=${out}`,
-      "--entrypoint", "bash", labImage, lab, mode, rules,
+      "-v", `${base}:${labBase}:ro`, "-v", `${out}:${labOut}`, "-e", `OUT=${labOut}`,
+      "--entrypoint", "bash", labImage, inLab(lab), mode, inLab(rules),
     ],
     { encoding: "utf8", timeout: 90_000 },
   )
@@ -119,9 +129,9 @@ describe("start.sh in a throwaway network namespace", () => {
     )
   })
 
-  it("does not trust a readiness marker left by an earlier run", () => {
+  it("clears a readiness marker left by an earlier run before it starts checking", () => {
     fs.writeFileSync(path.join(out, "ready"), "")
-    expect(run("start", dropEverything)).toContain("exited exit=1 table=0 ready=0")
+    expect(run("stop-during-check", guard)).toContain("during-check ready=0")
   })
 
   it("removes a rule after which the registry no longer answers, and exits with an error", () => {

@@ -56,10 +56,19 @@ elapsed_stop() { # <pid>: TERM it and print its exit code and whether it took un
   echo "stopped exit=$rc within-2s=$(( end - begin < 2000000000 )) table=$(nft list tables | grep -c home_guard || true)"
 }
 if [ "$mode" = stop-during-check ]; then
-  # The registry address does not answer, so the first check takes its whole 5 seconds.
-  export RULES_FILE=$rules REGISTRY_HOST=10.1.0.99 REGISTRY_PORT=8443
+  # The registry host drops the connection request, so the first check takes its whole 5 seconds.
+  inns "$home" nft -f - <<'N'
+table ip blackhole {
+  chain i {
+    type filter hook input priority 0; policy accept;
+    tcp dport 8443 drop
+  }
+}
+N
+  export RULES_FILE=$rules REGISTRY_HOST=10.1.0.50 REGISTRY_PORT=8443
   sh "$here/../start.sh" >/dev/null 2>&1 </dev/null & sp=$!
   sleep 1
+  echo "during-check ready=$([ -e "$READY_FILE" ] && echo 1 || echo 0)"
   elapsed_stop $sp
   exit 0
 fi
