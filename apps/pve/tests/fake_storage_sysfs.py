@@ -1,11 +1,15 @@
 """A fake sysfs tree with the storage port's network chip in it, for the storage guard tests.
 
 The tree has the shape of the real sysfs: /sys/class/net/<nic> and /sys/bus/pci/devices/<bdf>
-are symlinks into /sys/devices/pci0000:00/<parent>/<bdf>, and a write to `remove` or
-`rescan` changes the tree the way the kernel does.
+are symlinks into /sys/devices/pci0000:00/<parent>/<bdf>, /sys/class/pci_bus/<bus>/device
+points at the bridge above that bus, and a write to `remove` or a `rescan` file changes the
+tree the way the kernel does: the bus's own rescan file and the whole-bus one can bring the
+chip back, optionally after a delay on the fake clock. The kernel log is a list of journal
+records read by cursor.
 """
 
 import importlib.util
+import json
 import os
 import pathlib
 import shutil
@@ -17,24 +21,36 @@ spec.loader.exec_module(guard_module)
 
 LOST = b"\xff\xff\xff\xff"
 HEALTHY = b"\x86\x80\x5c\x12"
+# Typed here, not read from the script: the files the kernel offers for power saving.
+LINK_FILE_NAMES = ("l0s_aspm", "l1_aspm", "l1_1_aspm", "l1_2_aspm", "l1_1_pcipm", "l1_2_pcipm", "clkpm")
 
 
 class FakeHost(guard_module.Host):
-    """A sysfs tree plus stand-ins for ip, journalctl, ethtool and the clock."""
+    """A sysfs tree plus stand-ins for ip, journalctl, ethtool and the clocks."""
 
     def __init__(self, root, bdf="0000:04:00.0", parent="0000:00:02.1", chip_id=("0x8086", "0x125c")):
         super().__init__(str(root / "sys"))
         self.root = root
         self.bdf, self.parent, self.chip_id = bdf, parent, chip_id
+        self.bus = bdf.rsplit(":", 1)[0]
         self.clock = 1_000_000.0
         self.writes = []
         self.commands = []
-        self.kernel_log = ""
-        self.comes_back = "parent"  # which rescan brings the chip back: parent, bus or never
+        self.journal = []
+        self.boot = "boot-1"
+        self.comes_back = "bus"  # which rescan brings the chip back: bus, global or never
+        self.return_delay = 0.0  # seconds of fake time between the rescan and the chip's return
+        self.back_at = None
         self.carrier, self.speed = "1", "1000"
         self.in_bridge = True
+        self.fail_commands = set()  # ip subcommands that fail, such as "master" or "up"
+        self.fail_writes = set()  # path suffixes whose write fails
+        self.driver_binds = True
+        self.journal_fails = False
         self.sys_dir = root / "sys"
         self.tree()
+
+    # Building the tree ---------------------------------------------------------------
 
     def tree(self):
         sys_dir = self.sys_dir
@@ -43,11 +59,20 @@ class FakeHost(guard_module.Host):
             (sys_dir / name).mkdir(parents=True, exist_ok=True)
         self.port = top / self.parent
         self.make_device(self.port, "0x1022", "0x14ba", "0x060400", chip=False)
-        # A second, unrelated device below the same bus, with power saving on.
-        self.make_device(top / "0000:00:02.2", "0x1022", "0x14ba", "0x060400", chip=False)
+        # A second, unrelated bridge with power saving on, and a bus below it.
+        self.other = top / "0000:00:02.2"
+        self.make_device(self.other, "0x1022", "0x14ba", "0x060400", chip=False)
+        self.make_bus(self.bus, self.port)
+        self.make_bus("0000:05", self.other)
         self.make_chip()
-        self.link_bus(top / self.parent)
-        self.link_bus(top / "0000:00:02.2")
+        self.link_bus(self.port)
+        self.link_bus(self.other)
+
+    def make_bus(self, name, bridge):
+        bus = self.sys_dir / "class" / "pci_bus" / name
+        bus.mkdir(parents=True, exist_ok=True)
+        (bus / "rescan").write_text("")
+        (bus / "device").symlink_to(bridge)
 
     def link_bus(self, path):
         link = self.sys_dir / "bus" / "pci" / "devices" / path.name
@@ -62,12 +87,12 @@ class FakeHost(guard_module.Host):
         (path / "power").mkdir(exist_ok=True)
         (path / "power" / "control").write_text("auto\n")
         (path / "link").mkdir(exist_ok=True)
-        for name in guard_module.LINK_FILES:
+        for name in LINK_FILE_NAMES:
             (path / "link" / name).write_text("1\n")
         if chip:
             driver = self.sys_dir / "bus" / "pci" / "drivers" / "igc"
             driver.mkdir(parents=True, exist_ok=True)
-            if not (path / "driver").is_symlink():
+            if self.driver_binds and not (path / "driver").is_symlink():
                 (path / "driver").symlink_to(driver)
             net = path / "net" / "nic1"
             net.mkdir(parents=True, exist_ok=True)
@@ -88,18 +113,45 @@ class FakeHost(guard_module.Host):
         if not link.is_symlink():
             link.symlink_to(self.port / self.bdf)
 
+    # Things that happen to the chip -----------------------------------------------------
+
+    @property
+    def chip_dir(self):
+        return self.port / self.bdf
+
     def fall_off(self):
-        (self.port / self.bdf / "config").write_bytes(LOST)
+        (self.chip_dir / "config").write_bytes(LOST)
+
+    def chip_gone(self):
+        """The test's own reading of the tree: the chip is missing or its config space reads all ones."""
+        return not self.chip_dir.exists() or (self.chip_dir / "config").read_bytes() == LOST
 
     def set_config(self, data):
-        (self.port / self.bdf / "config").write_bytes(data)
+        (self.chip_dir / "config").write_bytes(data)
+
+    def log(self, message):
+        self.journal.append({"__CURSOR": "c%d" % len(self.journal), "__REALTIME_TIMESTAMP": str(int(self.clock * 1_000_000)),
+                             "MESSAGE": message})
 
     def file(self, device, name):
-        return (self.sys_dir / "devices" / "pci0000:00" / device / name if device != self.bdf
-                else self.port / self.bdf / name).read_text().strip()
+        base = self.chip_dir if device == self.bdf else self.sys_dir / "devices" / "pci0000:00" / device
+        return (base / name).read_text().strip()
+
+    def destructive(self):
+        return [w for w in self.writes if w[0].endswith(("remove", "rescan"))]
+
+    # The host's side -----------------------------------------------------------------------
+
+    def bring_chip_back(self):
+        self.back_at = None
+        if not self.chip_dir.exists():
+            self.make_chip()
 
     def write(self, path, value):
-        self.writes.append((path.replace(str(self.sys_dir), "").lstrip("/"), value))
+        relative = path.replace(str(self.sys_dir), "").lstrip("/")
+        self.writes.append((relative, value))
+        if any(relative.endswith(suffix) for suffix in self.fail_writes):
+            return False
         if path.endswith("/remove"):
             shutil.rmtree(os.path.realpath(os.path.dirname(path)))
             os.unlink(os.path.dirname(path))
@@ -107,23 +159,33 @@ class FakeHost(guard_module.Host):
             self.in_bridge = False
             return True
         if path.endswith("/rescan"):
-            scope = "parent" if "devices/" + self.parent in path else "bus"
-            if self.comes_back in (scope, "parent") and (scope == "parent" or self.comes_back == "bus") \
-                    and self.comes_back != "never" and not (self.port / self.bdf).exists():
-                self.make_chip()
+            scope = "bus" if "pci_bus/" + self.bus + "/" in path else "global" if path.endswith("bus/pci/rescan") else "other"
+            works = {"bus": ("bus", "global"), "global": ("global",)}.get(self.comes_back, ())
+            if scope in works and not self.chip_dir.exists():
+                if self.return_delay:
+                    self.back_at = self.clock + self.return_delay
+                else:
+                    self.bring_chip_back()
             return True
         return super().write(path, value)
 
     def run(self, argv):
         self.commands.append(argv)
         if argv[0] == "journalctl":
-            return 0, self.kernel_log
-        if argv[:3] == ["ip", "link", "set"] and argv[4] == "master":
-            net = self.port / self.bdf / "net" / "nic1"
-            (net / "master").symlink_to(self.sys_dir / "devices" / "virtual" / "net" / argv[5])
-            self.in_bridge = True
-            return 0, ""
-        if argv[0] == "ip":
+            if self.journal_fails:
+                return 1, "Failed to open journal"
+            if "--after-cursor" in argv:
+                seen = int(argv[argv.index("--after-cursor") + 1][1:])
+                records = self.journal[seen + 1:]
+            else:
+                records = self.journal[-1:]
+            return 0, "".join(json.dumps(record) + "\n" for record in records)
+        if argv[:3] == ["ip", "link", "set"]:
+            if argv[4] in self.fail_commands:
+                return 2, "RTNETLINK answers: Operation not permitted"
+            if argv[4] == "master":
+                (self.chip_dir / "net" / "nic1" / "master").symlink_to(self.sys_dir / "devices" / "virtual" / "net" / argv[5])
+                self.in_bridge = True
             return 0, ""
         if argv[0] == "ethtool":
             return 0, "driver: igc\nversion: 6.14.11-2-pve\nfirmware-version: 2.17, 0x80000308\nbus-info: " + self.bdf + "\n"
@@ -131,14 +193,16 @@ class FakeHost(guard_module.Host):
 
     def sleep(self, seconds):
         self.clock += seconds
+        if self.back_at is not None and self.clock >= self.back_at:
+            self.bring_chip_back()
 
     def now(self):
         return self.clock
 
+    def monotonic(self):
+        return self.clock
+
     def read(self, path):
         if path == "/proc/sys/kernel/random/boot_id":
-            return "boot-1"
+            return self.boot
         return super().read(path)
-
-    def destructive(self):
-        return [w for w in self.writes if w[0].endswith(("remove", "rescan"))]

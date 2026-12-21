@@ -132,29 +132,32 @@ spec:
         # The storage guard (apps/pve, src/deploy/files/storage-guard.py) runs every 15
         # seconds and pushes its counters and a heartbeat. It repairs the storage port's
         # network chip when the chip falls off the PCIe bus, so a repair is worth a
-        # message even when it worked: the chip can drop again. The counter counts
-        # repairs that ran, successful or not. The rule compares it with its value 10
-        # minutes earlier, so the first sample of a new series, which has nothing to be
-        # compared with, never fires, and the alert lasts 10 minutes per repair.
+        # message even when it worked: the chip can drop again. After a repair the guard
+        # pushes one series per repair, labelled with the repair's start time, for 30
+        # minutes. Each repair is therefore its own alert, however close the repairs are
+        # and however late the samples arrive, and a guard that starts with earlier
+        # repairs on record fires nothing.
         - alert: PVEStoragePortRepaired
-          expr: last_over_time(storage_guard_repairs_total[2m]) > last_over_time(storage_guard_repairs_total[2m] offset 10m)
+          expr: last_over_time(storage_guard_repair_event[2m])
           labels:
             severity: warning
           annotations:
             summary: "Proxmox host {{ $labels.host }} repaired its storage port {{ $labels.nic }}"
-            description: 'The storage guard on {{ $labels.host }} removed and rescanned the network chip of {{ $labels.nic }} because it fell off the PCIe bus. It has run {{ $value }} repair(s) so far. The storage network may have stalled for under a minute. On the host run `journalctl -u storage-guard` to see whether it worked; the guard stops after three failed tries in a row (`storage_guard_state{state="halted"}`) until `storage-guard.py reset`.'
+            description: 'The storage guard on {{ $labels.host }} removed and rescanned the network chip of {{ $labels.nic }} because it fell off the PCIe bus. The storage network may have stalled for under a minute. On the host run `journalctl -u storage-guard` to see whether it worked; the guard stops after three failed tries in a row (`storage_guard_state{state="halted"}`) until `storage-guard.py reset`.'
             dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
-        # True for a guard that pushed its heartbeat within the last 7 days but not within
+        # True for a guard that pushed its heartbeat within the last 90 days but not within
         # the last 3 minutes, so it cannot fire before the first deploy: with no heartbeat
-        # ever written the left side is empty. The timer pushes every 15 seconds.
+        # ever written the left side is empty. The window is as long as PVETrimStale's so
+        # a guard that stays down for weeks does not resolve the alert by itself; the
+        # timer pushes every 15 seconds.
         - alert: PVEStorageGuardSilent
-          expr: last_over_time(storage_guard_heartbeat_timestamp_seconds[7d]) unless last_over_time(storage_guard_heartbeat_timestamp_seconds[3m])
+          expr: last_over_time(storage_guard_heartbeat_timestamp_seconds[90d]) unless last_over_time(storage_guard_heartbeat_timestamp_seconds[3m])
           for: 5m
           labels:
             severity: warning
           annotations:
             summary: "The storage guard on {{ $labels.host }} stopped reporting"
-            description: "The storage guard on {{ $labels.host }} has not pushed for 8 minutes, so a lost storage port would not be repaired by itself. On the host run `systemctl status storage-guard.timer storage-guard.service` and `journalctl -u storage-guard`, and run `OP_VAULT=home-ops PVE_STORAGE_NIC=<port> yarn nx run pve:deploy-storage-guard` to put it back. If the whole host or the metrics store is down, other alerts say so."
+            description: "The storage guard on {{ $labels.host }} has not pushed for 8 minutes, so a lost storage port would not be repaired by itself. The metrics push, the guard or the whole host may be down: on the host run `systemctl status storage-guard.timer storage-guard.service` and `journalctl -u storage-guard`, and run `OP_VAULT=home-ops PVE_STORAGE_NIC=<port> yarn nx run pve:deploy-storage-guard` to put it back. If the whole host or the metrics store is down, other alerts say so."
             dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
     - name: pve-host
       rules:
