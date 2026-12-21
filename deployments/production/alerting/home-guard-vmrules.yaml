@@ -1,0 +1,22 @@
+---
+# The home guard (infrastructure/base/home-guard) keeps an nftables table loaded
+# on the node. Its pod is not ready while the rule is not loaded, or when the
+# guard took the rule out again because the registry stopped answering, so one
+# rule on the pod's readiness covers both.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: home-guard
+spec:
+  groups:
+    - name: home-guard
+      rules:
+        - alert: HomeGuardNotReady
+          expr: kube_pod_status_ready{job="kube-state-metrics",namespace="home-guard",condition="false"} == 1
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The home guard pod {{ $labels.pod }} is not ready"
+            description: "Pod {{ $labels.namespace }}/{{ $labels.pod }} has not been ready for 15 minutes. The rule that stops devices on the home network from routing through the node into the cluster may not be loaded. Check `kubectl -n home-guard logs {{ $labels.pod }}` and `nft list table ip home_guard` on the node."
+            dashboard_url: https://grafana.smith-simms.family/dashboards?query=Kubernetes

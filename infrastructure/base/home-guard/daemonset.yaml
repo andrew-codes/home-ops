@@ -1,0 +1,69 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: home-guard
+  namespace: home-guard
+  labels:
+    app.kubernetes.io/name: home-guard
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: home-guard
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: home-guard
+    spec:
+      automountServiceAccountToken: false
+      priorityClassName: system-node-critical
+      # The rule belongs to the node's own network namespace.
+      hostNetwork: true
+      tolerations:
+        - operator: Exists
+      # Long enough for the trap to remove the rule, short enough that a stuck
+      # pod does not hold up a node restart.
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: guard
+          # Flannel's image: it carries nft, nc and a shell, and the node has
+          # already pulled this tag.
+          image: ghcr.io/flannel-io/flannel:v0.26.4@sha256:b4dcecb6192041d99f57999d70e101c22536c2b058b99f6d00497ca99c470f53
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "/guard/start.sh"]
+          # A table deleted by hand restarts the container, whose start loads it
+          # again within seconds.
+          livenessProbe:
+            exec:
+              command: ["nft", "list", "table", "ip", "home_guard"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 1
+          resources:
+            requests:
+              cpu: 5m
+              memory: 8Mi
+            limits:
+              memory: 32Mi
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              add: [NET_ADMIN]
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: guard
+              mountPath: /guard
+              readOnly: true
+            - name: rules
+              mountPath: /rules
+              readOnly: true
+      volumes:
+        - name: guard
+          configMap:
+            name: home-guard-script
+        - name: rules
+          configMap:
+            name: home-guard-rules

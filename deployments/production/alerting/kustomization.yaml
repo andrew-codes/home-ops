@@ -13,3 +13,4 @@ resources:
   - infinitary-update-vmrules.yaml
   - door-lock-vmrules.yaml
   - license-service-vmrules.yaml
+  - home-guard-vmrules.yaml

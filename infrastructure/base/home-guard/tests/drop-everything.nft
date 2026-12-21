@@ -1,0 +1,10 @@
+# A wrong rule on purpose: it drops the replies the node waits for, so the
+# guard's own registry check must remove it.
+table ip home_guard
+delete table ip home_guard
+table ip home_guard {
+  chain prerouting {
+    type filter hook prerouting priority raw; policy accept;
+    counter drop
+  }
+}

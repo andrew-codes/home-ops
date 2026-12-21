@@ -307,3 +307,26 @@ spec:
   path: ./infrastructure/production/velero
   prune: true
   wait: true
+---
+# The home guard: a host-network DaemonSet that loads an nftables table which
+# drops every packet from the home or storage network addressed to anything but
+# the node's own address, so a device on the home network cannot use the node
+# as a router into the pod, Service or tailnet gateway addresses. It needs
+# nothing else, and nothing depends on it.
+#
+# See infrastructure/base/home-guard/README.md.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: home-guard
+  namespace: default
+spec:
+  interval: 10m0s
+  retryInterval: 1m
+  timeout: 5m
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./infrastructure/production/home-guard
+  prune: true
+  wait: true

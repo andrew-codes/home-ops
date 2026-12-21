@@ -1,0 +1,46 @@
+# vmalert-tool unit tests for deployments/production/alerting/home-guard-vmrules.yaml.
+# scripts/test-rules.sh extracts the rule groups into home-guard-rules.yaml.
+rule_files:
+  - home-guard-rules.yaml
+
+evaluation_interval: 15s
+
+tests:
+  # Ready, then not ready from minute 5 for 20 minutes, then ready again.
+  - name: a pod not ready for 15 minutes alerts once, a restart under 15 minutes does not
+    interval: 15s
+    input_series:
+      - series: 'kube_pod_status_ready{job="kube-state-metrics",namespace="home-guard",pod="home-guard-abcde",condition="false"}'
+        # 5 min ready (20), 20 min not ready (80), 5 min ready (20)
+        values: "0x20 1x80 0x20"
+      - series: 'kube_pod_status_ready{job="kube-state-metrics",namespace="home-guard",pod="home-guard-abcde",condition="true"}'
+        values: "1x20 0x80 1x20"
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: HomeGuardNotReady
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: HomeGuardNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: kube-state-metrics
+              namespace: home-guard
+              pod: home-guard-abcde
+              condition: "false"
+            exp_annotations:
+              summary: "The home guard pod home-guard-abcde is not ready"
+              description: "Pod home-guard/home-guard-abcde has not been ready for 15 minutes. The rule that stops devices on the home network from routing through the node into the cluster may not be loaded. Check `kubectl -n home-guard logs home-guard-abcde` and `nft list table ip home_guard` on the node."
+              dashboard_url: https://grafana.smith-simms.family/dashboards?query=Kubernetes
+      - eval_time: 28m
+        alertname: HomeGuardNotReady
+        exp_alerts: []
+  - name: a pod that is unready for 10 minutes only does not alert
+    interval: 15s
+    input_series:
+      - series: 'kube_pod_status_ready{job="kube-state-metrics",namespace="home-guard",pod="home-guard-abcde",condition="false"}'
+        values: "0x20 1x40 0x20"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: HomeGuardNotReady
+        exp_alerts: []
