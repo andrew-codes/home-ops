@@ -202,25 +202,25 @@ spec:
             description: "vlagent on node {{ $labels.node }} dropped {{ $value | humanize1024 }}B of queued pod logs in the last 5 minutes because its disk queue is full. The oldest queued logs are lost; VictoriaLogs has been unreachable, read-only or too slow for a long time."
         # Early warning for the queue above. vlagent keeps a block and tries it again
         # when it cannot reach VictoriaLogs, or when the answer is an error other than
-        # 400 or 404 (429 when VictoriaLogs is read-only). The retry rate stays above
-        # zero for 5 minutes after the last retry, so a delivery is what ends a refusal
-        # that recovered in time. An empty queue alone does not prove one: vlagent takes
-        # a block out of the queue before it sends it, so on a quiet node the queue is
-        # empty during a refusal too. A delivery alone does not either while logs still
-        # wait in the queue, as when VictoriaLogs takes writes only now and then.
+        # 400 or 404 (429 when VictoriaLogs is read-only). The rule counts those failed
+        # writes, not the queue: that stays empty while vlagent holds the block that it
+        # retries, and it can take long to drain after a refusal. It does not count the
+        # retries either: vlagent counts one after its wait, so once more after a
+        # recovery. During a refusal two failures are at most 126 seconds apart (a wait
+        # of 66 and a timeout of 60), so 150s leaves no gap, and the failures of a
+        # 12 minute refusal are out of the window before the 15 minutes are over.
         - alert: VLAgentRemoteWriteRetries
           expr: |
-            sum(rate(vlagent_remotewrite_retries_count_total{job="vlagent"}[5m])) without (url, instance) > 0
-              unless on (node) (
-                increase(vlagent_remotewrite_blocks_sent_total{job="vlagent"}[1m]) > 0
-                  and on (node) vm_persistentqueue_bytes_pending{job="vlagent"} == 0
-              )
+            sum(
+              rate(vlagent_remotewrite_requests_total{job="vlagent", status_code!~"2XX|400|404"}[150s])
+                or rate(vlagent_remotewrite_errors_total{job="vlagent"}[150s])
+            ) without (url, instance, status_code) > 0
           for: 15m
           labels:
             severity: warning
           annotations:
             summary: "vlagent on node {{ $labels.node }} cannot write to VictoriaLogs reliably"
-            description: "vlagent on node {{ $labels.node }} has been retrying writes to VictoriaLogs for 15 minutes ({{ $value | humanize }} retries/s). The pod logs wait in vlagent, whose disk queue drops the oldest ones when it is full. The log of the vlagent pod on that node (kubectl logs) says why the writes fail: VictoriaLogs refuses them, for example because its disk is full, or vlagent cannot reach it."
+            description: "vlagent on node {{ $labels.node }} has been retrying writes to VictoriaLogs for 15 minutes ({{ $value | humanize }} failed writes/s). The pod logs wait in vlagent, whose disk queue drops the oldest ones when it is full. The log of the vlagent pod on that node (kubectl logs) says why the writes fail: VictoriaLogs refuses them, for example because its disk is full, or vlagent cannot reach it."
     - name: alerting-pipeline
       rules:
         - alert: VMAlertRuleErrors
