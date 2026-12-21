@@ -20,7 +20,9 @@ json="$(tr -d '\r' <"$WORKFLOW" | docker run --rm -i "$yq_image" -o=json '.')" |
 
 failures=0
 check() { # name, expected, jq filter
-  actual="$(jq -r "$3" <<<"$json")"
+  if ! actual="$(jq -er "$3" <<<"$json" 2>&1)"; then
+    actual="jq failed: $actual"
+  fi
   if [ "$actual" = "$2" ]; then
     echo "ok    $1"
   else
@@ -31,8 +33,10 @@ check() { # name, expected, jq filter
   fi
 }
 
-# A job-level `if` or a step that is not Coverage could skip or change what Dependabot runs.
+# A job-level `if`, or one on the test or package step, would skip what Dependabot must run.
 check "no job is skipped for any actor" "0" '[.jobs[] | select(has("if"))] | length'
+check "Run all tests and Compile affected apps stay enabled for every actor" "2" \
+  '[.jobs[].steps[] | select(.name == "Run all tests" or .name == "Compile affected apps") | select(has("if") | not)] | length'
 
 # GitHub's default step condition is success(); always() keeps Coverage running after a
 # failed test step for a person, and the actor test drops it for dependabot[bot].
@@ -45,7 +49,8 @@ check "the package step names images after the repository owner" \
   '${{ github.repository_owner }}' \
   '[.jobs.build.steps[] | select(.name == "Compile affected apps") | .env.GITHUB_USERNAME] | .[0] // "missing"'
 
-check "no step that needs an Actions secret runs for dependabot[bot]" "" \
-  '[.jobs[].steps[] | select((tostring | test("secrets\\.(?!GITHUB_TOKEN)")) and ((.if // "") | contains("github.actor != '"'"'dependabot[bot]'"'"'") | not)) | .name] | join(",")'
+# The only Actions secret in use is the Codecov token on the Coverage step guarded above.
+check "the only Actions secret in the workflow is the Coverage step's Codecov token" "1 CODECOV_TOKEN" \
+  '[([.. | strings | select(test("secrets\\.(?!GITHUB_TOKEN)"))] | length), ([.jobs.run_tests.steps[] | select(.name == "Coverage") | .env | to_entries[] | select(.value | test("secrets\\.CODE_COV_TOKEN")) | .key] | .[0] // "missing")] | join(" ")'
 
 [ "$failures" -eq 0 ]
