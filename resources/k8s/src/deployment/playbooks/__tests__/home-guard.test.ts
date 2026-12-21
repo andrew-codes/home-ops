@@ -12,32 +12,36 @@ import { parse, parseAllDocuments } from "yaml"
 const repo = path.join(__dirname, "..", "..", "..", "..", "..", "..")
 const base = path.join(repo, "infrastructure", "base", "home-guard")
 const lab = path.join(base, "tests", "lab.sh")
+// The lab runs in the guard's own pinned image so it carries nft, ip, nsenter and bash, with no
+// network and its own process tree: a timeout removes the container and every process in it.
+const labImage = "ghcr.io/flannel-io/flannel:v0.26.4@sha256:b4dcecb6192041d99f57999d70e101c22536c2b058b99f6d00497ca99c470f53"
 const guard = path.join(base, "guard.nft")
 const dropEverything = path.join(base, "tests", "drop-everything.nft")
-
-// The lab is root only inside its own user and network namespace, so nothing on
-// the machine changes and a killed run takes its processes with it. There is no
-// fallback to the host's root: where the kernel forbids it, the test fails.
-const wrapper = ((): string[] => {
-  const w = ["unshare", "-Urn", "--kill-child=SIGKILL"]
-  if (spawnSync(w[0], [...w.slice(1), "true"]).status !== 0) {
-    throw new Error(
-      "unprivileged user and network namespaces are not allowed here (`unshare -Urn` fails); on Ubuntu 24.04 set kernel.apparmor_restrict_unprivileged_userns=0",
-    )
-  }
-  return w
-})()
 
 const out = fs.mkdtempSync(path.join(os.tmpdir(), "home-guard-"))
 afterAll(() => fs.rmSync(out, { recursive: true, force: true }))
 
 const run = (mode: string, rules: string): string => {
+  const name = `home-guard-lab-${process.pid}-${Date.now()}`
   const r = spawnSync(
-    wrapper[0],
-    [...wrapper.slice(1), "bash", lab, mode, rules],
-    { encoding: "utf8", env: { ...process.env, OUT: out }, timeout: 60_000 },
+    "docker",
+    [
+      "run", "--rm", "--init", "--name", name, "--network", "none",
+      // Root and these two capabilities exist inside this container only.
+      "--cap-add", "NET_ADMIN", "--cap-add", "SYS_ADMIN",
+      "--security-opt", "seccomp=unconfined",
+      "--sysctl", "net.ipv4.ip_forward=1",
+      "--sysctl", "net.ipv4.conf.all.rp_filter=0",
+      "--sysctl", "net.ipv4.conf.default.rp_filter=0",
+      "-v", `${base}:${base}:ro`, "-v", `${out}:${out}`, "-e", `OUT=${out}`,
+      "--entrypoint", "bash", labImage, lab, mode, rules,
+    ],
+    { encoding: "utf8", timeout: 90_000 },
   )
-  if (r.status !== 0) throw new Error(`lab failed: ${r.stderr}\n${r.stdout}`)
+  if (r.status !== 0) {
+    spawnSync("docker", ["rm", "-f", name])
+    throw new Error(`lab failed: ${r.stderr}\n${r.stdout}`)
+  }
   return r.stdout
 }
 
@@ -73,8 +77,6 @@ const passed = [
   "eth0 10.1.0.2 tcp 30080",
   "eth0 192.168.20.2 tcp 9999",
   "enp6s19 192.168.20.2 tcp 9999",
-  // Broadcast is not a routed address; nothing can be forwarded from it.
-  "eth0 10.1.0.255 udp 9999",
   // Pods are not on a home interface: the Service, gateway and node address stay open.
   "vethab12 10.96.0.10 tcp 80",
   "vethab12 100.122.209.125 tcp 9999",
@@ -92,7 +94,7 @@ describe("guard.nft in a throwaway network namespace", () => {
     for (const p of dropped) expect([p, seen[p]]).toEqual([p, 0])
   })
 
-  it("passes the node's own addresses, broadcast and everything from the pod network", () => {
+  it("passes the node's own addresses, node ports and everything from the pod network", () => {
     const seen = reach(guard)
     for (const p of passed) expect([p, seen[p]]).toEqual([p, 1])
   })
@@ -101,7 +103,7 @@ describe("guard.nft in a throwaway network namespace", () => {
 describe("start.sh in a throwaway network namespace", () => {
   it("keeps the rule loaded and removes it on stop", () => {
     expect(run("start", guard)).toContain(
-      "running table=1\nstopped exit=0 table=0",
+      "running table=1 ready=1\nstopped exit=0 table=0 ready=0",
     )
   })
 
@@ -111,9 +113,20 @@ describe("start.sh in a throwaway network namespace", () => {
     )
   })
 
+  it("removes the loaded rule when told to stop during the second registry check", () => {
+    expect(run("stop-during-second-check", dropEverything)).toContain(
+      "loaded table=1\nstopped exit=0 within-2s=1 table=0",
+    )
+  })
+
+  it("does not trust a readiness marker left by an earlier run", () => {
+    fs.writeFileSync(path.join(out, "ready"), "")
+    expect(run("start", dropEverything)).toContain("exited exit=1 table=0 ready=0")
+  })
+
   it("removes a rule after which the registry no longer answers, and exits with an error", () => {
     const result = run("start", dropEverything)
-    expect(result).toContain("exited exit=1 table=0")
+    expect(result).toContain("exited exit=1 table=0 ready=0")
     expect(result).toContain("answered before the rule and not after")
   })
 

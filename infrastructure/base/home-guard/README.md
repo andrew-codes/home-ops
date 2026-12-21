@@ -20,11 +20,12 @@ Never restart `nftables.service` or flush the ruleset to change it. Kubernetes k
 
 [`daemonset.yaml`](daemonset.yaml): host network, only `NET_ADMIN`, `system-node-critical`, a read-only file system and the Flannel image pinned by digest, which carries `nft`, `nc` and a shell. [`start.sh`](start.sh) is the entry point:
 
+0. It removes any `/run/guard/ready` left by an earlier run of the container, because the volume outlives the container.
 1. It tries a TCP connection to `ghcr.io:443`, the registry Flux pulls its artifact from.
 2. It loads `guard.nft`. A rule file that does not load exits with an error and leaves no table.
-3. It tries the connection again. If it answered before and not after, it removes the rule and exits with an error, so a wrong rule cannot cut the node off from the fix. Kubernetes restarts the pod, which does the same again.
-4. It writes `/run/guard/ready`. The startup probe waits for that file before the liveness probe starts, and the readiness probe needs it and the table.
-5. On stop (`TERM`), including during a registry check, it removes the rule and exits non-zero if it cannot.
+3. It tries the connection again, whatever the first answer was. If it answered before and not after, it removes the rule and exits with an error, so a wrong rule cannot cut the node off from the fix. Kubernetes restarts the pod, which does the same again.
+4. It writes `/run/guard/ready`, which means the rule is loaded and the rollback check is done, not that the registry answers. The startup probe waits for that file before the liveness probe starts, and the readiness probe needs it and the table.
+5. On stop (`TERM`), including during either registry check, it removes the rule. It exits non-zero if it cannot remove it or cannot tell whether the table exists.
 
 The liveness probe runs `nft list table ip home_guard` every 10 seconds, so a table deleted by hand is back within about 10 seconds. A rule loaded by this pod survives restarts of kube-proxy and Flannel, which do not touch other tables. After a node restart the table is loaded again when the pod starts, which is early because the pod is `system-node-critical` and needs no pod network. In a test cluster the way in stayed shut through one node restart.
 
@@ -34,19 +35,19 @@ The liveness probe runs `nft list table ip home_guard` every 10 seconds, so a ta
 
 ## Undo
 
-Revert the pull request that added it. Flux prunes the DaemonSet, the pod gets `TERM` and removes the rule within a second.
+Revert the pull request that added it. The `default` Kustomization in the `default` namespace applies Git, so Flux prunes the `home-guard` Kustomization and its DaemonSet, the pod gets `TERM` and removes the rule within a second.
 
-If Flux cannot do that, stop the writer before the table, or the pod's liveness check loads the rule again and Flux recreates what you delete (the parent Kustomization `default` rebuilds a deleted `home-guard` Kustomization from Git):
+If Flux cannot do that, stop the writer before the table, or the pod's liveness check loads the rule again and Flux recreates what you delete:
 
-1. `flux suspend kustomization home-guard`
+1. `flux suspend kustomization home-guard -n default`, so Flux stops recreating the DaemonSet.
 2. `kubectl -n home-guard delete daemonset home-guard`. The pod removes the table on `TERM`.
-3. Only if `nft list table ip home_guard` on the node still shows the table, run `nft delete table ip home_guard` as root, over SSH or the console in Proxmox.
+3. `kubectl -n home-guard get pods` shows no pod. Only then, if `nft list table ip home_guard` on the node still shows the table, run `nft delete table ip home_guard` as root, over SSH or the console in Proxmox.
 
-Then revert the pull request and `flux resume kustomization home-guard`.
+Then merge the revert. The parent prunes the suspended Kustomization, so there is nothing to resume. Run `flux resume kustomization home-guard -n default` only if you keep the guard.
 
 ## Check it
 
-Tests: `yarn nx test resource-k8s`. They load the rule file and `start.sh` into a throwaway network namespace and send packets from a device on each network.
+Tests: `yarn nx test resource-k8s`. They run the rule file and `start.sh` in a container with no network and its own process tree (the Flannel image the guard uses, with `NET_ADMIN` and `SYS_ADMIN` in that container only), where a device on the home network, one on the storage network and a pod send packets. Nothing on the machine running the tests changes, and no host security setting is relaxed. The rendered DaemonSet is also run under docker, where docker stands in for the kubelet.
 
 On the live node, from a device on the home network that has a route through the node, a connection to a pod, Service or tailnet gateway address gets no answer, while a node port, Home Assistant and `kubectl` do. Before the guard, a test that sent one connection request per address to the node's network card got an answer from all 10 cluster addresses: 3 pod addresses, 6 Services and the tailnet gateway.
 
