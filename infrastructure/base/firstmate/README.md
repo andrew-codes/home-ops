@@ -20,6 +20,7 @@ Read, in every namespace: everything `view` covers (workloads, Services, ConfigM
 - Roles and RoleBindings, Leases, `events.k8s.io` Events, APIServices, PriorityClasses, IngressClasses, RuntimeClasses, VolumeAttachments, VolumeAttributesClasses, CSIStorageCapacities, CertificateSigningRequests, FlowSchemas and PriorityLevelConfigurations, ComponentStatuses and PodTemplates.
 - Velero DownloadRequests and ServerStatusRequests, which `firstmate-readonly-velero` omits.
 - Installed CRD groups that no aggregated role covers, named from what the repository installs: group snapshots (`groupsnapshot.storage.k8s.io`), the Traefik chart's `traefik.io` and `hub.traefik.io` kinds, the tailscale-operator kinds `peerrelays`, `proxygrouppolicies` and `tailnets`, and SealedSecrets (ciphertext only). When a new operator or a chart upgrade installs CRDs that `view` does not aggregate, add them here.
+- `onepassworditems.onepassword.com`, a CRD that a Helm release of 1Password Connect (chart `connect-1.17.0`) left in the cluster. This repository does not install it, and no operator runs. An item holds the path of a 1Password item, never its value. Remove this rule when the CRD goes.
 
 Writes, and the one field the policy lets each change:
 
@@ -45,7 +46,7 @@ The policy matches only `system:serviceaccount:default:firstmate`, denies, and h
 1. Runs `kubectl auth can-i` for `get`, `list`, `watch`, `create`, `update`, `patch`, `delete` and `deletecollection` on every resource the API server lists, in `default` and `velero`, and checks it against the rule: readable except Secrets, writable only as granted above. It also checks the never-grants.
 2. Dry-runs (server side) each change the policy must allow and each it must deny, for all six Flux kinds, the three workload kinds and Backups, and checks that an admin is not affected. It also runs the real `velero backup create --from-schedule velero-offsite` as firstmate.
 
-The CRD sets are those of the versions this repository installs: Flux, Velero, external-snapshotter, the Traefik chart and the tailscale-operator. It needs docker, kind, kubectl, curl, tar and jq, and takes a few minutes. `FM_BREAK=<name>` breaks the manifests first (for example `read-secrets` or `policy-no-flux`); the run must then fail. Run it when you change this directory or add CRDs.
+The CRD sets are those of the versions this repository installs: Flux, Velero, external-snapshotter, the Traefik chart and the tailscale-operator. The leftover 1Password Connect CRD is there too. The script needs docker, kind, kubectl, curl, tar and jq, and takes a few minutes. `FM_BREAK=<name>` breaks the manifests first (for example `read-secrets` or `policy-no-flux`); the run must then fail. Run it when you change this directory or add CRDs.
 
 # After the PR merges
 
