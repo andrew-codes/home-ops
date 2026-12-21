@@ -91,8 +91,10 @@ rules:
     resources: [sealedsecrets]
     verbs: [get, list, watch]
   # The 1Password Connect operator's kind, left in the cluster by a Helm release
-  # that this repository no longer installs. An item holds the path of a
-  # 1Password item, never its value. Remove this rule when the CRD goes.
+  # that this repository no longer installs. A read shows the metadata, the path
+  # of a 1Password item and the status, where the operator recorded its error
+  # messages. The operator wrote the item's values to a Secret, which stays
+  # refused. Remove this rule when the CRD goes.
   - apiGroups: [onepassword.com]
     resources: [onepassworditems]
     verbs: [get, list, watch]

@@ -231,8 +231,17 @@ expected() { # expected <resource.group> <verb> <namespace>
 
 # Resources with a get verb. Review kinds such as tokenreviews only take create,
 # and every authenticated user may create the self-review ones.
-mapfile -t resources < <(kubectl api-resources --verbs=get -o name)
+resource_list=$(kubectl api-resources --verbs=get -o name)
 namespaced_resources=$(kubectl api-resources -o name --namespaced=true)
+mapfile -t resources <<<"$resource_list"
+# The loop below would skip a kind that discovery omits and still pass, so every
+# installed CRD must be in the lists it reads.
+listed() { grep -Fxq "$1" <<<"$2" && echo yes || echo no; }
+crds=$(kubectl get crd -o jsonpath='{range .items[*]}{.metadata.name} {.spec.scope}{"\n"}{end}')
+while read -r crd scope; do
+  check "discovery lists $crd" yes "$(listed "$crd" "$resource_list")"
+  [ "$scope" = Cluster ] || check "discovery lists $crd as namespaced" yes "$(listed "$crd" "$namespaced_resources")"
+done <<<"$crds"
 n=0
 for res in "${resources[@]}"; do
   for ns in default velero; do
