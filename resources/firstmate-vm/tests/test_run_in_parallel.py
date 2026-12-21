@@ -4,8 +4,9 @@ The rule, which no green run may break: the runner runs every test exactly once,
 a class or module that shares a fixture, or is skipped as a whole, in one process, and fails
 whenever a test fails, errors or its process dies. Like unittest, it fails when no test ran and
 none was skipped, passes a module that skips itself as it is imported, counts what the tests did
-whatever they print, and shows what they print. Stopping it, even twice, ends every process its
-tests started.
+whatever they print, and shows what they print. Once a test's process ends, or the run is
+stopped, even by a second signal before its grace wait, no process is left in that test's process
+group. A process that leaves its test's process group, such as a daemon, is beyond this rule.
 A runner that loses a failure would let `nx run firstmate-vm:test` and CI pass with a broken test.
 The first two checks go through every case up to a bound.
 Run with `python3 -m unittest discover -s tests` from resources/firstmate-vm.
@@ -43,32 +44,35 @@ OUTCOMES = {
     "pass printing a report": f"atexit.register(print, {FAKE_REPORT!r})",
 }
 GOOD = ("pass", "skip", "pass printing a report")
-# A test that starts a child, which ignores SIGTERM, in its own process group. Each holds ALIVE open until
-# it ends, writes a line to STARTED once it is set up, and waits for RELEASE to close: the check closes
-# it when it ends, so that neither outlives the check whatever the runner does. LEADER says whether the
-# test itself ignores SIGTERM.
-STOP_FIXTURE = """\
+# A test that starts a child, which ignores SIGTERM and shares the test's output and process group. Both
+# hold ALIVE open until they end. Each that waits writes a byte to STARTED once it is set up and waits
+# for RELEASE to close, which the check does when it ends. Every open is non-blocking, so that a process
+# that outlives the check ends at once instead of waiting for the check to open its end. LEADER says
+# whether the test itself returns at once, ignores SIGTERM, or obeys it.
+GROUP_FIXTURE = """\
 import os, signal, subprocess, sys, unittest
 
-CHILD = '''
-import os, signal
-signal.signal(signal.SIGTERM, signal.SIG_IGN)
-alive = open(os.environ["ALIVE"], "w")
-with open(os.environ["STARTED"], "w") as started:
-    print("child", file=started)
-open(os.environ["RELEASE"]).read()
-'''
+
+def wait_for_release():
+    release = os.open(os.environ["RELEASE"], os.O_RDONLY | os.O_NONBLOCK)
+    os.set_blocking(release, True)
+    os.write(os.open(os.environ["STARTED"], os.O_WRONLY | os.O_NONBLOCK), b".")
+    os.read(release, 1)
 
 
 class Case(unittest.TestCase):
     def test_it(self):
         if os.environ["LEADER"] == "ignores":
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        alive = open(os.environ["ALIVE"], "w")
-        child = subprocess.Popen([sys.executable, "-c", CHILD], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        with open(os.environ["STARTED"], "w") as started:
-            print("test", file=started)
-        open(os.environ["RELEASE"]).read()
+        alive = os.open(os.environ["ALIVE"], os.O_WRONLY | os.O_NONBLOCK)
+        subprocess.Popen([sys.executable, __file__], pass_fds=[alive])
+        if os.environ["LEADER"] != "returns":
+            wait_for_release()
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    wait_for_release()
 """
 TOTAL = re.compile(r"^Ran (\d+) tests in [\d.]+s, \d+ at a time$", re.M)
 
@@ -242,46 +246,62 @@ class OutcomeTests(unittest.TestCase):
                 self.assertEqual(code, 0, stdout + stderr)
                 self.assertEqual(stdout.rstrip().splitlines()[-1], "OK (skipped=1)")
 
-    def test_stopping_the_run_ends_every_process_its_tests_started(self):
+    def start_group_fixture(self, leader):
+        """Starts the runner on GROUP_FIXTURE. Returns it, STARTED and ALIVE."""
+        folder = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        for name in ("started", "alive", "release"):
+            os.mkfifo(folder / name)
+        # Read and write, so that opening it waits for no one and closing it releases the fixture.
+        started = os.open(folder / "started", os.O_RDWR | os.O_NONBLOCK)
+        release = os.open(folder / "release", os.O_RDWR)
+        # Read only, so that it reads as ended once every process of the fixture has ended.
+        alive = os.open(folder / "alive", os.O_RDONLY | os.O_NONBLOCK)
+        for descriptor in (started, release, alive):
+            self.addCleanup(os.close, descriptor)
+        process, _ = self.start_folder(
+            {"test_case.py": GROUP_FIXTURE}, LEADER=leader, STARTED=str(folder / "started"),
+            ALIVE=str(folder / "alive"), RELEASE=str(folder / "release"))
+        self.addCleanup(lambda: process.poll() is None and (process.kill(), process.communicate()))
+        return process, started, alive
+
+    def assert_ended(self, alive):
+        ended = select.select([alive], [], [], run_in_parallel.STOP_SECONDS)[0]
+        self.assertTrue(ended, "a process in the test's process group outlived it")
+        self.assertEqual(os.read(alive, 1), b"")
+
+    def test_a_process_a_passing_test_leaves_in_its_process_group_ends_with_the_test(self):
+        process, _, alive = self.start_group_fixture("returns")
+        stdout, stderr = self.finish(process, 30)
+        self.assertEqual(process.returncode, 0, stdout + stderr)
+        self.assert_ended(alive)
+
+    def test_stopping_the_run_ends_every_process_in_its_tests_process_groups(self):
         for leader in ("ignores", "obeys"):
             with self.subTest(f"a test that {leader} SIGTERM, beside a child that ignores it"):
-                folder = pathlib.Path(tempfile.mkdtemp())
-                self.addCleanup(shutil.rmtree, folder)
-                for name in ("started", "alive", "release"):
-                    os.mkfifo(folder / name)
-                # Read and write, so that opening it waits for no one and closing it releases the test.
-                started = os.open(folder / "started", os.O_RDWR | os.O_NONBLOCK)
-                release = os.open(folder / "release", os.O_RDWR)
-                # Read only, so that it reads as ended once every process of the test has ended.
-                alive = os.open(folder / "alive", os.O_RDONLY | os.O_NONBLOCK)
-                for descriptor in (started, release, alive):
-                    self.addCleanup(os.close, descriptor)
-                process, _ = self.start_folder(
-                    {"test_case.py": STOP_FIXTURE}, LEADER=leader, STARTED=str(folder / "started"),
-                    ALIVE=str(folder / "alive"), RELEASE=str(folder / "release"))
-                self.addCleanup(lambda process=process: process.poll() is None and (process.kill(), process.communicate()))
-                lines = b""
+                process, started, alive = self.start_group_fixture(leader)
+                ready = b""
                 deadline = time.monotonic() + 60
-                while lines.count(b"\n") < 2:
-                    ready = select.select([started], [], [], max(0.0, deadline - time.monotonic()))[0]
-                    self.assertTrue(ready, "the test never started")
-                    lines += os.read(started, 64)
+                while len(ready) < 2:
+                    readable = select.select([started], [], [], max(0.0, deadline - time.monotonic()))[0]
+                    self.assertTrue(readable, "the test never started")
+                    ready += os.read(started, 2)
                 process.terminate()
                 self.finish(process, 2 * run_in_parallel.STOP_SECONDS)
                 self.assertEqual(process.returncode, 128 + signal.SIGTERM)
-                ended = select.select([alive], [], [], run_in_parallel.STOP_SECONDS)[0]
-                self.assertTrue(ended, "a process of the test outlived the run")
-                self.assertEqual(os.read(alive, 1), b"")
+                self.assert_ended(alive)
 
-    def test_a_second_stop_signal_still_kills_what_ignores_the_first(self):
-        # As when a person presses Ctrl-C twice: the second comes while the run waits for its tests to end.
+    def test_a_second_stop_signal_before_the_grace_wait_still_kills_what_ignores_the_first(self):
+        # As when a person presses Ctrl-C twice, here before the run starts waiting STOP_SECONDS for its tests.
         runner = run_in_parallel.Runner(1)
         previous = signal.signal(signal.SIGTERM, runner.stop)
         self.addCleanup(signal.signal, signal.SIGTERM, previous)
         ignores = "import signal, sys; signal.signal(signal.SIGTERM, signal.SIG_IGN); print(flush=True); sys.stdin.read()"
         test = subprocess.Popen([sys.executable, "-c", ignores], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 start_new_session=True)
-        self.addCleanup(lambda: test.poll() is None and (test.kill(), test.communicate()))
+        # Cleanups run last first: kill it if it still runs, then close its pipes and reap it.
+        self.addCleanup(test.communicate)
+        self.addCleanup(lambda: test.poll() is None and test.kill())
         # Printed once it ignores SIGTERM.
         test.stdout.readline()
         runner.running.add(test)

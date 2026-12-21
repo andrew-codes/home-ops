@@ -93,7 +93,7 @@ def load(name, folder=TESTS):
 
 def run_named(names, result_path=None):
     """Runs the named units one after another and returns unittest's exit code."""
-    # Test output shares a pipe with warnings, which go to stderr; line buffering keeps them in order.
+    # Test output shares a file with warnings, which go to stderr; line buffering keeps them in order.
     sys.stdout.reconfigure(line_buffering=True)
     suite = unittest.TestSuite(load(name) for name in names)
     # With a result file, unittest's own report goes into it, so that the output is only the tests' own.
@@ -146,34 +146,37 @@ class Runner:
         self.ended = threading.Condition(self.lock)
         self.stopping = False
 
-    def run_unit(self, name, result_path):
+    def run_unit(self, name, path):
         started = time.monotonic()
-        with self.lock:
-            if self.stopping:
-                return None
-            # A session of its own, so that stopping the run stops what the unit started as well.
-            process = subprocess.Popen(
-                [sys.executable, SELF, "--result", result_path, name], stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
-                start_new_session=True)
-            self.running.add(process)
-        output = process.stdout.read()
-        process.stdout.close()
-        # Ended, but left unreaped until its group is gone (see self.running).
-        os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
-        with self.lock:
-            # Whatever the unit left running in its group ends with it, piped or not.
-            kill_group(process.pid, signal.SIGKILL)
-            process.wait()
-            self.running.discard(process)
-            self.ended.notify_all()
+        # A file, not a pipe: a process the unit leaves running would hold a pipe open, and the unit's end
+        # would wait for it.
+        with open(f"{path}.out", "w+b") as output:
+            with self.lock:
+                if self.stopping:
+                    return None
+                # A session of its own, so that its process group holds what the unit starts, which can
+                # then be signalled together. A process that leaves the group is beyond reach.
+                process = subprocess.Popen(
+                    [sys.executable, SELF, "--result", f"{path}.json", name], stdin=subprocess.DEVNULL,
+                    stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
+                self.running.add(process)
+            # Ended, but left unreaped until its group is gone (see self.running).
+            os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+            with self.lock:
+                # Whatever the unit left running in its group ends with it.
+                kill_group(process.pid, signal.SIGKILL)
+                process.wait()
+                self.running.discard(process)
+                self.ended.notify_all()
+            output.seek(0)
+            text = output.read().decode(errors="replace")
         try:
-            with open(result_path) as file:
+            with open(f"{path}.json") as file:
                 result = json.load(file)
         except (FileNotFoundError, ValueError):
             # The process died before it wrote the whole result, which report() counts as an error.
             result = None
-        return Unit(name, process.returncode, output, time.monotonic() - started, result)
+        return Unit(name, process.returncode, text, time.monotonic() - started, result)
 
     def stop(self, signum, _frame):
         with self.lock:
@@ -201,7 +204,7 @@ class Runner:
         with tempfile.TemporaryDirectory() as results:
             pool = concurrent.futures.ThreadPoolExecutor(self.jobs)
             try:
-                futures = [pool.submit(self.run_unit, name, os.path.join(results, f"{number}.json"))
+                futures = [pool.submit(self.run_unit, name, os.path.join(results, str(number)))
                            for number, name in enumerate(names)]
                 for future in concurrent.futures.as_completed(futures):
                     unit = future.result()
