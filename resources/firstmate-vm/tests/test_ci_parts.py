@@ -87,7 +87,8 @@ class CiPartsTests(unittest.TestCase):
 
     def test_every_test_stock_discovery_finds_runs_in_exactly_one_part(self):
         found = ci_parts.discover()
-        for parts, processes in [(1, 1), (4, 4), (4, 1), (3, 5), (7, 2)]:
+        # Every split from 1 part of 1 process to 6 parts of 5 processes.
+        for parts, processes in [(p, q) for p in range(1, 7) for q in range(1, 6)]:
             with self.subTest(parts=parts, processes=processes):
                 self.assertEqual(sorted(self.ids_in_parts(found, parts, processes)), standard_discovery_ids(TESTS))
 
