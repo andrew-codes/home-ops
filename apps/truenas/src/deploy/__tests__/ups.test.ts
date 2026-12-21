@@ -171,6 +171,9 @@ describe("ups tasks", () => {
     ])
     // The password never reaches the output.
     expect(result.output).not.toContain(wanted.monpwd)
+    expect(result.output).toContain(
+      "ups: changed driver, monitor password, rmonitor, enabled at boot, started",
+    )
   })
 
   it("changes nothing on a host that is already set up and running", () => {
@@ -182,6 +185,9 @@ describe("ups tasks", () => {
     expect(result.status).toBe(0)
     expect(writes(result.calls)).toEqual([])
     expect(result.output).toMatch(/changed=0\b/)
+    expect(result.output).toContain(
+      "ups: changed nothing, already enabled at boot, already running",
+    )
   })
 
   it("restarts a running service after a settings change", () => {
@@ -199,6 +205,9 @@ describe("ups tasks", () => {
       'ups.update {"shutdowntimer": 30}',
       "service.control RESTART ups {}",
     ])
+    expect(result.output).toContain(
+      "ups: changed shutdowntimer, already enabled at boot, restarted",
+    )
   })
 
   describe("a new monitor password", () => {
@@ -207,6 +216,17 @@ describe("ups tasks", () => {
       enable: true,
       state: "RUNNING",
     }
+
+    it("is reported as changed, with the restart, and is not printed", () => {
+      const result = runPlay(rotated, wanted.driver)
+
+      expect(result.status).toBe(0)
+      expect(result.output).toContain(
+        "ups: changed monitor password, already enabled at boot, restarted",
+      )
+      expect(result.output).not.toContain(wanted.monpwd)
+      expect(result.output).not.toContain(rotated.config.monpwd)
+    })
 
     // A deploy killed while Ansible stages a file leaves it on the computer
     // that ran it and on the NAS.
