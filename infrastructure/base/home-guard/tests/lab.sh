@@ -22,14 +22,16 @@
 #             must say so and leave the table.
 # mode stop-during-second-check  TERM while the second check waits, with the rule loaded.
 #
-# $OUT is a scratch directory; the readiness marker lives there too.
+# $IN is the caller's read-only directory: a readiness marker there is copied into the lab's own scratch
+# directory $OUT, so nothing in the container writes to the host.
 set -euo pipefail
 mode=$1 rules=$2
+OUT=$(mktemp -d)
+[ ! -e "$IN/ready" ] || cp "$IN/ready" "$OUT/ready"
 export READY_FILE=$OUT/ready
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 pids=()
-# Everything here runs as root, so open $OUT up or the host user cannot delete the files it mounted.
-trap 'kill "${pids[@]}" 2>/dev/null || true; chmod -R a+rwX "$OUT" 2>/dev/null || true' EXIT
+trap 'kill "${pids[@]}" 2>/dev/null || true' EXIT
 
 ip link set lo up
 # A namespace with no process of its own to enter: the pid of a sleep is its handle.

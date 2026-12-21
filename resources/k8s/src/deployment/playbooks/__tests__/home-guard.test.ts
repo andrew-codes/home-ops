@@ -60,7 +60,7 @@ const run = (mode: string, rules: string): string => {
       "--sysctl", "net.ipv4.ip_forward=1",
       "--sysctl", "net.ipv4.conf.all.rp_filter=0",
       "--sysctl", "net.ipv4.conf.default.rp_filter=0",
-      "-v", `${base}:${labBase}:ro`, "-v", `${out}:${labOut}`, "-e", `OUT=${labOut}`,
+      "-v", `${base}:${labBase}:ro`, "-v", `${out}:${labOut}:ro`, "-e", `IN=${labOut}`,
       "--entrypoint", "bash", labImage, inLab(lab), mode, inLab(rules),
     ],
     { encoding: "utf8", timeout: 90_000 },
