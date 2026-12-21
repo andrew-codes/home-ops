@@ -232,9 +232,21 @@ while read -r i d p n _; do
   esac
 done <<<"$paths"
 
-nft -a list table ip seen | awk '
+# A datagram sent before its neighbour lookup finishes is queued and leaves after the sender
+# has exited, so read the counters only once two readings 0.3 s apart agree.
+tally() {
+  nft -a list table ip seen | awk '
   /counter packets/ {
     for (i = 1; i <= NF; i++) { if ($i == "packets") n = $(i + 1); if ($i == "comment") { c = $(i + 1) " " $(i + 2) " " $(i + 3) " " $(i + 4) } }
     gsub(/"/, "", c); sum[c] += n
   }
   END { for (c in sum) print c, sum[c] }' | sort
+}
+prev=$(tally)
+for _ in $(seq 20); do
+  sleep 0.3
+  cur=$(tally)
+  [ "$cur" = "$prev" ] && break
+  prev=$cur
+done
+echo "$cur"
