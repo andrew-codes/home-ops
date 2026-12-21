@@ -53,7 +53,7 @@ def overrides(cls, name):
 def unit_name(test):
     """The name that loads this test and the tests that have to run in the same process as it."""
     # discover reports a module it could not import, or one that raised SkipTest as it was imported,
-    # as a test named after the module. load() discovers that module again, which reports the same.
+    # as a test named after the module. load() imports that module again and makes the same test.
     if type(test).__module__ == unittest.loader.__name__:
         return test._testMethodName
     cls = type(test)
@@ -177,10 +177,14 @@ class Runner:
 
     def stop(self, signum, _frame):
         with self.lock:
+            already = self.stopping
             self.stopping = True
             for process in self.running:
                 kill_group(process.pid, signum)
-        sys.exit(128 + signum)
+        # A second signal, such as a second Ctrl-C, is only passed on: exiting again would cut short the
+        # first exit, which kills what is still running after STOP_SECONDS.
+        if not already:
+            sys.exit(128 + signum)
 
     def kill_stragglers(self):
         """Kills each unit still running STOP_SECONDS after the stop, such as a test that ignores the signal."""

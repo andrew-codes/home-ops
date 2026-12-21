@@ -4,7 +4,8 @@ The rule, which no green run may break: the runner runs every test exactly once,
 a class or module that shares a fixture, or is skipped as a whole, in one process, and fails
 whenever a test fails, errors or its process dies. Like unittest, it fails when no test ran and
 none was skipped, passes a module that skips itself as it is imported, counts what the tests did
-whatever they print, and shows what they print. Stopping it ends every process its tests started.
+whatever they print, and shows what they print. Stopping it, even twice, ends every process its
+tests started.
 A runner that loses a failure would let `nx run firstmate-vm:test` and CI pass with a broken test.
 The first two checks go through every case up to a bound.
 Run with `python3 -m unittest discover -s tests` from resources/firstmate-vm.
@@ -271,6 +272,25 @@ class OutcomeTests(unittest.TestCase):
                 ended = select.select([alive], [], [], run_in_parallel.STOP_SECONDS)[0]
                 self.assertTrue(ended, "a process of the test outlived the run")
                 self.assertEqual(os.read(alive, 1), b"")
+
+    def test_a_second_stop_signal_still_kills_what_ignores_the_first(self):
+        # As when a person presses Ctrl-C twice: the second comes while the run waits for its tests to end.
+        runner = run_in_parallel.Runner(1)
+        previous = signal.signal(signal.SIGTERM, runner.stop)
+        self.addCleanup(signal.signal, signal.SIGTERM, previous)
+        ignores = "import signal, sys; signal.signal(signal.SIGTERM, signal.SIG_IGN); print(flush=True); sys.stdin.read()"
+        test = subprocess.Popen([sys.executable, "-c", ignores], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                start_new_session=True)
+        self.addCleanup(lambda: test.poll() is None and (test.kill(), test.communicate()))
+        # Printed once it ignores SIGTERM.
+        test.stdout.readline()
+        runner.running.add(test)
+        with self.assertRaises(SystemExit):
+            signal.raise_signal(signal.SIGTERM)
+        signal.raise_signal(signal.SIGTERM)
+        runner.kill_stragglers()
+        self.assertEqual(test.wait(run_in_parallel.STOP_SECONDS), -signal.SIGKILL)
+
 
 class JobsTests(unittest.TestCase):
     @unittest.skipUnless(hasattr(os, "sched_setaffinity") and len(os.sched_getaffinity(0)) > 1,
