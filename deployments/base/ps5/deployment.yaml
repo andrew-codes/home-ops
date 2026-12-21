@@ -37,17 +37,20 @@ spec:
             # A token only starts a sign-in, and Sony expires it after about two
             # months. This list is laid over psn_accounts in config.json by
             # position, so both must keep the accounts in the same order.
-            # Optional, so that console control starts without the secret. Text
-            # that is not JSON stops the bridge, so the seal generator refuses it.
+            # Optional: without the secret, the bridge starts with the accounts in
+            # config.json. Text that is not JSON stops the bridge, so the seal
+            # generator refuses it.
             - name: PSN_ACCOUNTS
               valueFrom:
                 secretKeyRef:
                   name: psn-accounts
                   key: accounts
                   optional: true
-            # The bridge renews its sign-in every hour and saves it here, so a
-            # restart does not need a token that is still valid. The default
-            # directory is inside the container and does not outlive it.
+            # The bridge renews its sign-in every hour and saves it here. A start
+            # reuses it only while Sony accepts it and the account still has the
+            # token that it came from. Any other start needs a token that is still
+            # valid. The default directory is inside the container and does not
+            # outlive it.
             - name: PSN_AUTH_STORE_DIR
               value: /config
           volumeMounts:
