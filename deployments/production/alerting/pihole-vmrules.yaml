@@ -46,8 +46,8 @@ spec:
         # The exporter keeps its last values when a Pi-hole stops answering its API
         # (pihole_dns_queries_today stood at 249511 for hours and nothing fired), so
         # no rule on its series can tell. This reads the probe of the API itself.
-        # DNS can still work, so it is a warning, and ten minutes (20 probes at 30
-        # seconds) lets FTL restart or a Pi-hole update finish without a push.
+        # DNS can still work, so it is a warning, and ten minutes of failure lets
+        # an FTL restart or a Pi-hole update finish without a push.
         - alert: PiholeWebApiNotAnswering
           expr: probe_success{job="pihole-web-api"} == 0
           for: 10m

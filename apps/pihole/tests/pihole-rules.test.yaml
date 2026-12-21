@@ -64,13 +64,14 @@ tests:
   # The exporter keeps its last values when a Pi-hole stops answering its API:
   # pihole_dns_queries_today stood at 249511 for hours and nothing fired. The
   # probe is the only signal, so the stale series stays flat here to show the rule
-  # does not depend on it. pihole-1 answers for 5 minutes, fails for 12, answers
-  # again; pihole-2 answers throughout. Ten failed minutes alert, one does not.
+  # does not depend on it. pihole-1 answers, then fails until it recovers, and
+  # alerts only after ten failed minutes. pihole-2 has one failed probe and never
+  # alerts.
   - name: a Pi-hole whose web API stops answering warns after ten minutes even though the exporter keeps its last values
     interval: 30s
     input_series:
       - series: 'probe_success{job="pihole-web-api",pihole="pihole-1",instance="http://10.2.0.130/api/auth"}'
-        # 5 min up (10), 12 min down (24), 3 min up (6)
+        # answering, then failing from 5m30s, then answering again from 18m
         values: "1x10 0x24 1x6"
       - series: 'probe_success{job="pihole-web-api",pihole="pihole-2",instance="http://10.2.0.131/api/auth"}'
         # one failed probe at 5m30s, then answering: must never alert
