@@ -144,7 +144,7 @@ Before step 1, in the terminal you run every `nx` command from: `export OP_VAULT
    dig @<pihole1/ip> example.com +short       # Pi-hole 1 still answers
    dig @<pihole2/ip> c4.smith-simms.family +short   # a gateway name, from Pi-hole 2 (Pi-hole 1 the same)
    ```
-   Then check the `pihole-exporter`, `pihole-host`, `pihole-dns` and `pihole-web-api` targets are `up` for `pihole-2` in the vmagent targets page, the `Pi-hole` dashboard shows both, and `app_name:=pihole-FTL` lines for `hostname:pihole-2` arrive in VictoriaLogs. Run `nx run pve:deploy-guest-observability` once, so the OS logs of Pi-hole 2 carry the `pihole-2` name (it reaches the guest by address, not through Proxmox).
+   Then check the `pihole-exporter`, `pihole-host`, `pihole-dns` and `pihole-web-api` targets are `up` for `pihole-2` and `probe_success{job="pihole-web-api"}` is 1 for it (a target can be up while the probe says the web API is down) in the vmagent targets page, the `Pi-hole` dashboard shows both, and `app_name:=pihole-FTL` lines for `hostname:pihole-2` arrive in VictoriaLogs. Run `nx run pve:deploy-guest-observability` once, so the OS logs of Pi-hole 2 carry the `pihole-2` name (it reaches the guest by address, not through Proxmox).
 7. **Failover test.** Stop the Pi-hole 1 container on `pve-next` and confirm a client resolves through Pi-hole 2 (`dig @<pihole2/ip> example.com`, and a phone or laptop with both resolvers still browses). The per-Pi-hole alerts for the stopped one will fire (as in step 2, including `PiholeWebApiNotAnswering` after 10 minutes); `ExitNodeDnsUnavailable` fires only if both are down. Start Pi-hole 1 again. Then the reverse: stop the Pi-hole 2 container in the NAS web interface (Containers) and confirm Pi-hole 1 alone answers, then start it.
 
 ### Pi-hole 1 Terraform (`pihole:provision`)
@@ -270,7 +270,8 @@ rsyslog ruleset, so they do not also fill `/var/log/syslog` on the Pi-hole.
 3. **Restart vmagent** (delete its pod in the `default` namespace and let the Deployment recreate it)
    after the secrets exist. vmagent reads `PIHOLE_1_IP` and `PIHOLE_2_IP` from its environment at startup, and the secret
    references are optional, so a pod started before the secrets existed has no addresses and skips the Pi-hole targets.
-4. **Check** the `pihole-exporter`, `pihole-host`, `pihole-dns` and `pihole-web-api` targets are `up` in the vmagent targets page, the
+4. **Check** the `pihole-exporter`, `pihole-host`, `pihole-dns` and `pihole-web-api` targets are `up` in the vmagent targets page, `probe_success` is 1 for both Pi-holes in the
+   `pihole-web-api` and `pihole-dns` jobs (a target is `up` even when the probe says the Pi-hole's web API or DNS is down), the
    `Pi-hole` dashboard fills, and `app_name:=pihole-FTL` returns lines in Explore on the `victorialogs` data source.
 
 Port 9100 on each Pi-hole is open to the LAN (node_exporter's default). The Pi-hole API on port 80 is read with the

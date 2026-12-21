@@ -73,18 +73,21 @@ tests:
         # 5 min up (10), 12 min down (24), 3 min up (6)
         values: "1x10 0x24 1x6"
       - series: 'probe_success{job="pihole-web-api",pihole="pihole-2",instance="http://10.2.0.131/api/auth"}'
-        values: "1x40"
+        # one failed probe at 5m30s, then answering: must never alert
+        values: "1x10 0x1 1x29"
       - series: 'pihole_dns_queries_today{job="pihole-exporter",hostname="10.2.0.130",pihole="pihole-1",instance="exporter:9617"}'
         values: "249511x40"
     alert_rule_test:
       - eval_time: 12m
         alertname: PiholeWebApiNotAnswering
         exp_alerts: []
-      # Down since 5m: nine minutes in, still pending. A shorter delay fails here.
-      - eval_time: 14m
+      # 1x10 is eleven samples, so the first failed probe is at 5m30s. Ten failed
+      # minutes end at 15m30s: nothing at 15m (a nine minute delay fires at
+      # 14m30s), the alert at 15m30s.
+      - eval_time: 15m
         alertname: PiholeWebApiNotAnswering
         exp_alerts: []
-      - eval_time: 16m
+      - eval_time: 15m30s
         alertname: PiholeWebApiNotAnswering
         exp_alerts:
           - exp_labels:
