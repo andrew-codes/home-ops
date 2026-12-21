@@ -112,20 +112,30 @@ resumes from the checkpoints instead of reading again.
 vmagent scrapes VictoriaLogs and `vlagent` (jobs `victoria-logs` and `vlagent`), so the `TargetDown` rule
 covers a log pipeline that stops.
 
-Two critical alerts (the `vlagent` group in `deployments/base/alerting/vmrules.yaml`) cover logs that are lost, which
-`TargetDown` (a stopped scrape target) does not say. The first happens while both are up. The second depends on
-the cause, so `TargetDown` may or may not fire for it. Each names the node, not the pod, so a vlagent restart stays one incident:
+Three more alerts (the `vlagent` group in `deployments/base/alerting/vmrules.yaml`) cover what `TargetDown` (a stopped
+scrape target) does not say. One warns that logs are waiting, and two critical alerts say that logs are lost. Each names
+the node, not the pod, so a vlagent restart stays one alert:
 
-- `VLAgentDroppingData`: VictoriaLogs answered 400 or 404 and vlagent skipped the block. A version mismatch between
+- `VLAgentRemoteWriteRetries` (warning): vlagent has been retrying its writes for 15 minutes. The logs wait in its disk
+  queue. If VictoriaLogs is up, it is refusing the writes. It answers 429 when its disk is full and it is read-only, for
+  example. This is then the only alert until the queue is full. If VictoriaLogs is down, `TargetDown` fires first.
+- `VLAgentDroppingData` (critical): VictoriaLogs answered 400 or 404 and vlagent skipped the block. A version mismatch between
   vlagent and VictoriaLogs (pinned in separate files) or a wrong remote write URL causes it. The log of the
   vlagent pod on the named node (a pod of the `vlagent-vlagent` DaemonSet) has the reason. VictoriaLogs is up in
   this case.
-- `VLAgentQueueDroppingData`: the disk queue is full, so the oldest queued logs are dropped. It can fire while VictoriaLogs is down
-  or up but refusing writes, and it can fire before `TargetDown` does. The queue holds 2GB
-  after compression, roughly 7.5GB of raw logs. At 99 to 120MB a day that lasts 17 to 20 days, and about 11 days at
-  the rate of the longest outage seen. A 126 minute VictoriaLogs outage filled under 1% of it.
+- `VLAgentQueueDroppingData` (critical): the disk queue is full, so the oldest queued logs are dropped. It can fire while VictoriaLogs is down
+  or up but refusing writes, and it can fire before `TargetDown` does.
 
-No vlagent dashboard exists, so neither alert has a dashboard link.
+The queue holds 2GB after compression, roughly 7.5GB of raw logs. How long that lasts depends on what the pods log in the
+meantime:
+
+| Situation                                                                                                       | vlagent queues    | The queue lasts |
+| --------------------------------------------------------------------------------------------------------------- | ----------------- | --------------- |
+| Normal operation                                                                                                | 99 to 120MB a day | 17 to 20 days   |
+| Outage of December 15, 2026 (126 minutes)                                                                       | 16MB in total     | about 11 days   |
+| Outage of December 21, 2026 (5 hours), when Home Assistant logged 12.8 million lines about its missing database | 212MB in total    | about 2 days    |
+
+No vlagent dashboard exists, so none of the three has a dashboard link.
 
 ## Verify end to end
 

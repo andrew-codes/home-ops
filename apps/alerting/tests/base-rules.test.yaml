@@ -466,6 +466,61 @@ tests:
         alertname: VLAgentDroppingData
         exp_alerts: []
 
+  # Intent of the next two tests: "Warn after about 15 minutes when VictoriaLogs is
+  # up but refuses vlagent's writes". The readings are those of a vlagent v1.54.0
+  # whose VictoriaLogs v1.54.0 was read-only and answered 429. VictoriaLogs refuses
+  # from 2m20s to 22m50s. vlagent restarts at 10 minutes and gets a new address.
+  - name: writes that VictoriaLogs keeps refusing fire one warning after 15 minutes
+    interval: 10s
+    input_series:
+      - series: 'vlagent_remotewrite_retries_count_total{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.10:9429",url="1:secret-url"}'
+        values: "0x13 4 8x1 10x3 12x5 14x5 16x5 17 18x4 19 20x5 21 22x4 23 24"
+      - series: 'vlagent_remotewrite_retries_count_total{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.11:9429",url="1:secret-url"}'
+        values: "_x60 4 8x1 10x2 12x6 14x5 16x5 18x5 19 20x4 21 22x5 24x5 26x5 27 28x5 30x5 31 32x5 34x46"
+    alert_rule_test:
+      - eval_time: 17m
+        alertname: VLAgentRemoteWriteRetries
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: VLAgentRemoteWriteRetries
+        exp_alerts:
+          - exp_labels: &retrying_logs
+              severity: warning
+              cluster: home-ops
+              job: vlagent
+              node: k8s-main
+            exp_annotations: &retrying_logs_text
+              summary: "vlagent on node k8s-main cannot write to VictoriaLogs reliably"
+              description: "vlagent on node k8s-main has been retrying writes to VictoriaLogs for 15 minutes (33.33m retries/s). The pod logs wait in its disk queue, which drops the oldest ones when it is full. If VictoriaLogs is up, it is refusing the writes, for example because its disk is full. The log of the vlagent pod on that node (kubectl logs) has the reason."
+      - eval_time: 22m
+        alertname: VLAgentRemoteWriteRetries
+        exp_alerts:
+          - exp_labels: *retrying_logs
+            exp_annotations: *retrying_logs_text
+      - eval_time: 29m
+        alertname: VLAgentRemoteWriteRetries
+        exp_alerts: []
+
+  # The same vlagent, when VictoriaLogs refused for 6 minutes, from 8 minutes on.
+  - name: a short refusal by VictoriaLogs stays quiet
+    interval: 10s
+    input_series:
+      - series: 'vlagent_remotewrite_retries_count_total{cluster="home-ops",job="vlagent",node="k8s-main",instance="10.244.0.11:9429",url="1:secret-url"}'
+        values: "34x46 40 42x1 44x2 46x5 47 48x5 50x5 52x5 54x5 55 56x90"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: VLAgentRemoteWriteRetries
+        exp_alerts: []
+      - eval_time: 19m
+        alertname: VLAgentRemoteWriteRetries
+        exp_alerts: []
+      - eval_time: 23m
+        alertname: VLAgentRemoteWriteRetries
+        exp_alerts: []
+      - eval_time: 27m
+        alertname: VLAgentRemoteWriteRetries
+        exp_alerts: []
+
   # Intent: each queue alert reads only its own agent's job; the counter is shared.
   - name: metrics dropped from vmagent's full queue do not fire the pod log alerts
     interval: 10s

@@ -47,6 +47,12 @@ It also adds a `cluster="home-ops"` label to everything it scrapes, because the 
 vmagent's own counters carry a `pod` label, because a rolling update runs two vmagents for a few seconds and
 both scrape themselves as `localhost:8429`. Aggregate a rule on those counters with `without (pod)`, so a
 rollout does not change the labels of its alert.
+While VictoriaMetrics is down or refuses writes, vmagent keeps the metrics in a queue on the node's disk, up to 50GB
+(`remoteWrite` in the same file). In the outage of December 21, 2026 that queue grew by about 13GB a day, so it holds more
+than 3 days before vmagent drops the oldest metrics. vmagent's own counters wait in the queue too, so its rules cannot fire
+in the meantime. If VictoriaMetrics is up but refuses writes, the `KubeletTargetsMissing`, `CAdvisorTargetsMissing`,
+`NodeExporterTargetsMissing` and `KubeStateMetricsTargetsMissing` alerts fire after about 15 minutes instead. If it is down,
+no rule runs and Healthchecks.io reports the missing Watchdog ping.
 The kubelet and cAdvisor jobs (`kubernetes-nodes`, `kubernetes-nodes-cadvisor`) also set a `node` label
 from the Kubernetes node name, which the Nodes dashboard filters on for container and PVC volume series
 (`kubelet_volume_stats_*`). The kubelet reports those for PVC-backed volumes, NFS included, so the
@@ -447,6 +453,8 @@ Until the secret has both fields, the receiver cannot open work items and the `i
   `VMAgentScrapeErrorsHigh` (a rollout does not restart their 15 minute timer);
 - `vmalert-tool` tests of `VLAgentDroppingData` and `VLAgentQueueDroppingData` (each names vlagent and its node, a
   vlagent restart and its new address keep it one alert, and vmagent's full queue fires only `VMAgentQueueDroppingData`);
+- `vmalert-tool` tests of `VLAgentRemoteWriteRetries` (it fires 15 minutes after VictoriaLogs starts to refuse writes, a
+  vlagent restart does not restart the timer, and a refusal of 6 minutes stays quiet);
 - two vmagents at once on the scrape job vmagent has for itself, as in a rolling update: none of their counters goes
   down within a series, and the series that tell when vmagent started stay shared.
 
