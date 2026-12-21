@@ -35,20 +35,27 @@ The snapshot holds every Secret in the cluster, and the PKI holds the CA private
 
 Needs [restic](https://restic.net) 0.17 or newer, the 1Password CLI and access to the items `velero` and `velero-repo-credentials`. The values go from `op` into environment variables and never to the screen, a file or the shell history. The copy lands in a new private folder, and replaces the pair you have only after both files check out, so a failed download leaves the old pair as it was. Only copies that read back identical are tagged `etcd`, so `latest --tag etcd` is always one of those.
 
+Run it from the repository root. It runs in a subshell that stops at the first failure, so a missing folder stops it before anything is written, and the credentials go when it ends.
+
 ```sh
-cd resources/k8s/._secrets/<env>
-umask 077
-export AWS_ACCESS_KEY_ID="$(op read 'op://home-ops/velero/key-id')"
-export AWS_SECRET_ACCESS_KEY="$(op read 'op://home-ops/velero/application-key')"
-export AWS_DEFAULT_REGION="$(op read 'op://home-ops/velero/region')"
-export RESTIC_PASSWORD="$(op read 'op://home-ops/velero-repo-credentials/repository-password')"
-export RESTIC_REPOSITORY="s3:$(op read 'op://home-ops/velero/s3-url')/$(op read 'op://home-ops/velero/bucket')/etcd"
-new=$(mktemp -d ./backup-new.XXXXXX)
-restic restore latest --tag etcd --target "$new" --verify \
-  && test -s "$new/etcd-snapshot.db" && test -s "$new/pki.tar.gz" \
-  && tar -tzf "$new/pki.tar.gz" > /dev/null \
-  && { rm -rf backup.previous; if [ -d backup ]; then mv backup backup.previous; fi; mv "$new" backup; }
-unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION RESTIC_PASSWORD RESTIC_REPOSITORY
+(
+  set -eu
+  umask 077
+  cd resources/k8s/._secrets/<env>
+  export AWS_ACCESS_KEY_ID="$(op read 'op://home-ops/velero/key-id')"
+  export AWS_SECRET_ACCESS_KEY="$(op read 'op://home-ops/velero/application-key')"
+  export AWS_DEFAULT_REGION="$(op read 'op://home-ops/velero/region')"
+  export RESTIC_PASSWORD="$(op read 'op://home-ops/velero-repo-credentials/repository-password')"
+  export RESTIC_REPOSITORY="s3:$(op read 'op://home-ops/velero/s3-url')/$(op read 'op://home-ops/velero/bucket')/etcd"
+  new=$(mktemp -d ./backup-new.XXXXXX)
+  restic restore latest --tag etcd --target "$new" --verify
+  test -s "$new/etcd-snapshot.db"
+  test -s "$new/pki.tar.gz"
+  tar -tzf "$new/pki.tar.gz" > /dev/null
+  rm -rf backup.previous
+  if [ -d backup ]; then mv backup backup.previous; fi
+  mv "$new" backup || { if [ -d backup.previous ]; then mv backup.previous backup; fi; exit 1; }
+)
 ```
 
 If the command fails, the new folder `backup-new.*` stays for you to look at and then delete, and `backup` is unchanged. After it works, `backup/etcd-snapshot.db` and `backup/pki.tar.gz` are the files `provision --restore` reads; `backup.previous` holds the pair you had before. Delete `backup.previous` once you no longer need it. The files hold private keys: never print, commit or share them.

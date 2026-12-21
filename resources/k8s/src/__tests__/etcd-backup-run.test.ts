@@ -94,10 +94,19 @@ beforeEach(() => {
   sub("shim")
   writeFileSync(path.join(dir, "work/etcd-snapshot.db"), "etcd snapshot bytes")
   writeFileSync(path.join(dir, "host/pki/ca.key"), "ca key bytes")
-  // The shim appends one byte to what `restic dump` returns when asked to.
+  // The shim appends one byte to what `restic dump` returns for the file named
+  // in CORRUPT_DUMP, and fails `restic snapshots` when FAIL_LIST is set.
   writeFileSync(
     path.join(dir, "shim/restic"),
-    '#!/bin/sh\nif [ "$1" = dump ] && [ -n "${CORRUPT_DUMP:-}" ]; then\n  /usr/bin/restic "$@"; printf x; exit 0\nfi\nexec /usr/bin/restic "$@"\n',
+    [
+      "#!/bin/sh",
+      'if [ "$1" = dump ] && [ -n "${CORRUPT_DUMP:-}" ] && [ "$5" = "$CORRUPT_DUMP" ]; then',
+      '  /usr/bin/restic "$@"; printf x; exit 0',
+      "fi",
+      'if [ "$1" = snapshots ] && [ -n "${FAIL_LIST:-}" ]; then exit 1; fi',
+      'exec /usr/bin/restic "$@"',
+      "",
+    ].join("\n"),
   )
   chmodSync(path.join(dir, "shim/restic"), 0o755)
 })
@@ -120,23 +129,38 @@ describe("the etcd-backup upload script", () => {
     expect(
       readFileSync(path.join(dir, "work/out/etcd-snapshot.db"), "utf8"),
     ).toBe("etcd snapshot bytes")
-    const listing = inContainer("tar -tzf /work/out/pki.tar.gz")
-    expect(listing.stdout.split("\n")).toContain("pki/ca.key")
+    const member = inContainer("tar -xzOf /work/out/pki.tar.gz pki/ca.key")
+    expect(member.stdout).toBe("ca key bytes")
   })
 
-  it("fails and leaves no copy a restore can select when a read-back differs", () => {
-    const run = runScript({ CORRUPT_DUMP: "1" })
-    expect(run.status).not.toBe(0)
+  it.each(["/etcd-snapshot.db", "/pki.tar.gz"])(
+    "fails and leaves no copy a restore can select when the read-back of %s differs",
+    (file) => {
+      const run = runScript({ CORRUPT_DUMP: file })
+      expect(run.status).not.toBe(0)
 
-    const tags = snapshots().map((s) => s.tags.join(","))
-    expect(tags).toEqual(["etcd-pending"])
+      expect(snapshots().map((s) => s.tags.join(","))).toEqual(["etcd-pending"])
+      expect(
+        inContainer("restic restore latest --tag etcd --target /work/out")
+          .status,
+      ).not.toBe(0)
+
+      // The next good run forgets the abandoned upload and keeps only its own.
+      expect(runScript().status).toBe(0)
+      expect(snapshots().map((s) => s.tags.join(","))).toEqual(["etcd"])
+    },
+  )
+
+  it("promotes nothing when the snapshot listing fails, and leaves older pending copies pending", () => {
     expect(
-      inContainer("restic restore latest --tag etcd --target /work/out").status,
-    ).not.toBe(0)
+      inContainer(
+        "echo x > /work/fx && restic init -q && restic backup -q --host k8s-main --tag etcd-pending /work/fx",
+      ).status,
+    ).toBe(0)
 
-    // The next good run forgets the abandoned upload and keeps only its own.
-    expect(runScript().status).toBe(0)
-    expect(snapshots().map((s) => s.tags.join(","))).toEqual(["etcd"])
+    const run = runScript({ FAIL_LIST: "1" })
+    expect(run.status).not.toBe(0)
+    expect(snapshots().map((s) => s.tags.join(","))).toEqual(["etcd-pending"])
   })
 
   it("keeps every copy for 7 days, then one a day for 30 days", () => {
@@ -146,18 +170,24 @@ describe("the etcd-backup upload script", () => {
       d.setUTCHours(hour, 0, 0, 0)
       return d.toISOString().slice(0, 19).replace("T", " ")
     }
-    const old = [
-      [2, 9],
-      [2, 15],
-      [10, 11],
-      [10, 12],
-      ...Array.from({ length: 30 }, (_, i) => [11 + i, 12]),
+    // Two within 7 days, two on day 10, then one a day for days 8 to 47. The
+    // run itself adds today. 30 daily copies include today and day 2, so the
+    // older days that stay are days 8 to 35, and the day-10 pair keeps 12:00.
+    const fixtureTimes = [
+      at(2, 9),
+      at(2, 15),
+      at(10, 11),
+      ...Array.from({ length: 40 }, (_, i) => at(8 + i, 12)),
     ]
-    const times = old.map(([d, h]) => at(d, h))
+    const expected = [
+      at(2, 9),
+      at(2, 15),
+      ...Array.from({ length: 28 }, (_, i) => at(8 + i, 12)),
+    ].sort()
     const fixture = [
       "mkdir -p /work/fx && echo fixture > /work/fx/f",
       "restic init >/dev/null",
-      ...times.map(
+      ...fixtureTimes.map(
         (t) =>
           `restic backup -q --host k8s-main --tag etcd --time "${t}" /work/fx`,
       ),
@@ -167,17 +197,11 @@ describe("the etcd-backup upload script", () => {
 
     expect(runScript().status).toBe(0)
 
-    const kept = snapshots().map((s) => s.time.slice(0, 19).replace("T", " "))
-    // Within 7 days: both kept.
-    expect(kept).toEqual(expect.arrayContaining([at(2, 9), at(2, 15)]))
-    // Two on one day beyond 7 days: only the later is kept.
-    expect(kept).toContain(at(10, 12))
-    expect(kept).not.toContain(at(10, 11))
-    // 30 daily copies at most: the oldest of 31 days is gone.
-    expect(kept).not.toContain(at(40, 12))
-    // The abandoned upload is gone.
-    expect(snapshots().filter((s) => s.tags.includes("etcd-pending"))).toEqual(
-      [],
-    )
+    const after = snapshots()
+    expect(after.filter((s) => s.tags.includes("etcd-pending"))).toEqual([])
+    const kept = after.map((s) => s.time.slice(0, 19).replace("T", " ")).sort()
+    // The newest is this run's own copy, made now.
+    expect(kept.slice(0, -1)).toEqual(expected)
+    expect(kept.at(-1)).toBeDefined()
   })
 })

@@ -22,11 +22,19 @@ case "$rc" in
 esac
 restic unlock # drops only stale locks, left by a killed run
 
+# IDs of the pending snapshots. The listing is captured before awk reads it and
+# its failure returned explicitly: a command substitution does not inherit
+# `set -e`, and a pipe would hide the failure, so a failed `restic snapshots`
+# would otherwise look like no snapshots.
+pending_ids() {
+  listing=$(restic snapshots --quiet --compact --host k8s-main --tag etcd-pending) || return 1
+  printf '%s\n' "$listing" | awk 'length($1) == 8 && $1 ~ /^[0-9a-f]+$/ {print $1}'
+}
+
 # concurrencyPolicy is Forbid, so any pending snapshot is from a dead run.
 # Forgotten by ID: with a tag filter, restic refuses to remove the last snapshot
 # of a group, even with --unsafe-allow-remove-all.
-stale=$(restic snapshots --quiet --compact --host k8s-main --tag etcd-pending |
-  awk 'length($1) == 8 && $1 ~ /^[0-9a-f]+$/ {print $1}')
+stale=$(pending_ids)
 if [ -n "$stale" ]; then
   # shellcheck disable=SC2086 # one argument per ID
   restic forget $stale
@@ -35,13 +43,21 @@ fi
 tar -czf pki.tar.gz -C /host-kubernetes pki
 restic backup --host k8s-main --tag etcd-pending etcd-snapshot.db pki.tar.gz
 
-# --tag etcd-pending selects only the snapshot made above.
+# The one pending snapshot is this run's. Verify and promote that ID, never
+# `latest` or a tag, so no other copy can be promoted by this run.
+id=$(pending_ids)
+case "$id" in
+  "" | *[!0-9a-f]*) echo "expected one snapshot of this run, found: $id" >&2; exit 1 ;;
+  ????????) ;;
+  *) echo "expected one snapshot of this run, found: $id" >&2; exit 1 ;;
+esac
+
 for f in etcd-snapshot.db pki.tar.gz; do
-  restic dump --host k8s-main --tag etcd-pending latest "/$f" | cmp - "$f"
+  restic dump --host k8s-main "$id" "/$f" | cmp - "$f"
   echo "read back $f: identical"
 done
 
-restic tag --host k8s-main --tag etcd-pending --set etcd
+restic tag --set etcd "$id"
 
 restic forget --host k8s-main --tag etcd --group-by host,tags \
   --keep-within 7d --keep-daily 30 --prune
