@@ -18,6 +18,7 @@
 #             what it did.
 # mode stop-during-check         TERM while the first registry check waits for an address
 #             that does not answer.
+# mode start-retained            Like start, but a drop-everything table is already loaded, as after a forced exit.
 # mode cleanup-fails             A rollback whose removal fails (nft is wrapped to fail the removal step)
 #             must say so and leave the table.
 # mode stop-during-second-check  TERM while the second check waits, with the rule loaded.
@@ -109,6 +110,12 @@ SHIM
   echo "exited exit=$rc table=$(nft list tables | grep -c home_guard || true)"
   sed 's/^/log: /' "$OUT/start.err"
   exit 0
+fi
+
+# A table an earlier container left behind (killed with no TERM) that now blocks the registry.
+if [ "$mode" = start-retained ]; then
+  nft -f "$here/drop-everything.nft"
+  mode=start
 fi
 
 if [ "$mode" = start ]; then

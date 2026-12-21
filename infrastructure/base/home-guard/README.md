@@ -22,6 +22,7 @@ Never restart `nftables.service` or flush the ruleset to change it. Kubernetes k
 
 0. It removes any `/dev/home-guard-ready`. `/dev` is made for each container, so a container the kubelet restarts never inherits its predecessor's marker.
 1. It tries a TCP connection to `ghcr.io:443`, the registry Flux pulls its artifact from.
+   If a container was killed without `TERM`, its table is still loaded. When that first try fails with such a table in place, the guard lifts the table once and tries again, so it can tell a faulty old rule from a registry outage. The node is unfiltered from then until step 2 loads the rule.
 2. It loads `guard.nft`. A rule file that does not load exits with an error and leaves no table.
 3. It tries the connection again, whatever the first answer was. If it answered before and not after, it removes the rule, says whether the removal worked and exits with an error, so a wrong rule cannot cut the node off from the fix. Kubernetes restarts the pod, which does the same again.
 4. It writes `/dev/home-guard-ready`, which means the rule is loaded and the rollback check is done, not that the registry answers. The startup probe waits for that file before the liveness probe starts, and the readiness probe needs it and the table.

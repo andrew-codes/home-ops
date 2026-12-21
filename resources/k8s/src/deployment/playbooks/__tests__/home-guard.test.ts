@@ -136,6 +136,15 @@ describe("start.sh in a throwaway network namespace", () => {
     )
   })
 
+  // The captain's choice on the review of HOO-449 (guard recovery after a crash): lift a retained
+  // table once when the first registry check fails, to tell a faulty old rule from a registry outage.
+  it("lifts a table left by a forced exit that blocks the registry, then loads its own rule", () => {
+    const result = run("start-retained", guard)
+    expect(result).toContain("running table=1 ready=1")
+    expect(result).toContain("lifting it to check again")
+    expect(result).toContain("rule loaded (registry answered before: yes, after: yes)")
+  })
+
   it("stops within 2 seconds when told to stop during the registry check", () => {
     expect(run("stop-during-check", guard)).toContain(
       "stopped exit=0 within-2s=1 table=0",

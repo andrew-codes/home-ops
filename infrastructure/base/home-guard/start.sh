@@ -44,7 +44,17 @@ trap stop TERM INT
 # container the kubelet restarts never starts with its predecessor's marker.
 rm -f "$ready" || exit 1
 
+# A container killed without TERM leaves its table loaded. If the registry does
+# not answer with such a table in place, the old rule may be the cause, so lift
+# it once to learn whether the registry answers without it. Filtering is off
+# for that one check; the rule file is loaded right after.
+nft list table ip home_guard >/dev/null 2>&1 && retained=yes || retained=no
 if answers; then before=yes; else before=no; fi
+if [ "$before" = no ] && [ "$retained" = yes ]; then
+  echo "registry did not answer with a table left by an earlier run: lifting it to check again" >&2
+  remove || { echo "could not lift the retained table" >&2; exit 1; }
+  if answers; then before=yes; else before=no; fi
+fi
 if ! nft -f "$rules"; then
   rollback "the rule file did not load"
   exit 1
