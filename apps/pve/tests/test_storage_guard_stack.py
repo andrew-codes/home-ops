@@ -44,8 +44,8 @@ def free_port():
 class StorageGuardStackTest(unittest.TestCase):
     # Containers sit on their own docker network, never the host's: the metrics store is
     # published on loopback only, vmalert reaches it by name, and the receiver (a plain
-    # server in this process) is reached through the gateway alias, so the test needs no
-    # host networking and works on Docker Desktop too.
+    # server in this process) listens on the network's gateway address only, so no other
+    # machine can reach it and the test needs no host networking.
     @classmethod
     def setUpClass(cls):
         cls.work = tempfile.TemporaryDirectory()
@@ -73,7 +73,10 @@ class StorageGuardStackTest(unittest.TestCase):
 
             def log_message(handler, *args):
                 pass
-        cls.receiver = http.server.HTTPServer(("0.0.0.0", 0), Receiver)
+        gateway = subprocess.run(["docker", "network", "inspect", "-f", "{{(index .IPAM.Config 0).Gateway}}", cls.network],
+                                 capture_output=True, text=True, check=True).stdout.strip()
+        cls.receiver = http.server.HTTPServer((gateway, 0), Receiver)
+        cls.receiver_host = gateway
         cls.receiver_port = cls.receiver.server_address[1]
         threading.Thread(target=cls.receiver.serve_forever, daemon=True).start()
         cls.addClassCleanup(cls.receiver.server_close)
@@ -86,8 +89,7 @@ class StorageGuardStackTest(unittest.TestCase):
     @classmethod
     def start(cls, name, image, args, mounts=(), publish=None):
         container = "sg-test-%s-%s" % (name, cls.suffix)
-        command = ["docker", "run", "-d", "--rm", "--name", container, "--network", cls.network,
-                   "--add-host", "host.docker.internal:host-gateway"]
+        command = ["docker", "run", "-d", "--rm", "--name", container, "--network", cls.network]
         if publish:
             command += ["-p", publish]
         for mount in mounts:
@@ -149,7 +151,7 @@ class StorageGuardStackTest(unittest.TestCase):
         self.start("vmalert", VMALERT_IMAGE,
                    ["-rule=/work/rules.yaml", "-datasource.url=http://sg-test-vm-%s:8428" % self.suffix,
                     "-remoteWrite.url=http://sg-test-vm-%s:8428" % self.suffix,
-                    "-notifier.url=http://host.docker.internal:%d" % self.receiver_port, "-evaluationInterval=5s"],
+                    "-notifier.url=http://%s:%d" % (self.receiver_host, self.receiver_port), "-evaluationInterval=5s"],
                    mounts=["%s:/work:ro" % self.work.name])
         self.wait_for(lambda: len({a["labels"].get("repair") for a in self.alerts
                                    if a["labels"]["alertname"] == "PVEStoragePortRepaired"}) == 2,

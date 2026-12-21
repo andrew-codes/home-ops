@@ -162,7 +162,7 @@ class Guard:
             return isinstance(value, int) and not isinstance(value, bool) and value >= 0
         fault, identity = state["fault"], state["identity"]
         return (all(count(state[key]) for key in ("tries", "repairs", "repairs_ok", "last_repair", "last_repair_start_us", "journal_floor_us"))
-                and (fault is None or (isinstance(fault, dict) and isinstance(fault.get("removed"), bool) and isinstance(fault.get("restore"), bool)))
+                and (fault is None or (isinstance(fault, dict) and isinstance(fault.get("reason"), str) and count(fault.get("since"))))
                 and (identity is None or (isinstance(identity, dict) and all(isinstance(identity.get(key), str) for key in ("bdf", "parent", "bus", "vendor", "device", "driver", "mac"))))
                 and (state["halted"] is None or isinstance(state["halted"], dict))
                 and isinstance(state["events"], list) and all(count(event) for event in state["events"])
@@ -315,7 +315,7 @@ class Guard:
         return {"entries": entries, "unknown": unknown,
                 "on": sum(1 for entry in entries if entry["value"] != entry["wanted"])}
 
-    def power_off(self, identity: dict) -> dict:
+    def power_off(self, identity: dict, deadline: float | None = None) -> dict:
         found = self.power_report(identity)
         if self.state["found_power"] is None:
             self.state["found_power"] = found["entries"]
@@ -324,6 +324,8 @@ class Guard:
                 entry["device"], entry["file"], entry["value"], "" if entry["value"] == entry["wanted"] else " (will be %s)" % entry["wanted"]))
         for entry in found["entries"]:
             if entry["value"] != entry["wanted"]:
+                if deadline is not None and self.host.monotonic() >= deadline:
+                    break
                 self.host.write(self.device_dir(entry["device"]) + "/" + entry["file"], entry["wanted"])
         after = self.power_report(identity)
         for entry in after["entries"]:
@@ -361,8 +363,9 @@ class Guard:
             return False
         # Records from before the learning, the reset or the last repair began are history.
         threshold = max(self.state["journal_floor_us"], self.state["last_repair_start_us"])
-        # The kernel writes "<driver> <address>: <message>": only a line this chip emitted counts.
-        mine = re.compile(r"^\S+ " + re.escape(bdf) + ": .*" + re.escape(LOG_MARK))
+        # The kernel writes "<driver> <address>: <message>", and netdev_err adds the interface
+        # name ("igc <address> nic1: <message>"): only a line this chip emitted counts.
+        mine = re.compile(r"^\S+ " + re.escape(bdf) + r"( \S+)?: .*" + re.escape(LOG_MARK))
         lost = False
         for line in text.splitlines():
             try:
@@ -420,19 +423,22 @@ class Guard:
             return 127, "the repair time budget is used up"
         return self.host.run(argv, min(COMMAND_TIMEOUT, left))
 
-    def pci_steps(self, identity: dict, deadline: float) -> bool:
-        """The hand repair of Dec 21: remove the chip, rescan its bus, the whole bus only if it is still missing."""
+    def pci_steps(self, identity: dict, deadline: float, evidence: bool) -> bool:
+        """The hand repair of Dec 21: remove the chip, rescan its bus, the whole bus only if it is still missing.
+
+        Each step is decided from what the host shows now, so a repair that was interrupted
+        or already finished by itself resumes where it is: an answering chip is removed only
+        on fresh evidence (the log line or all ones of this run), never on an old fault alone.
+        """
         bdf = identity["bdf"]
-        fault = self.state["fault"]
-        if not fault["removed"]:
+        if self.chip_present(identity) and (evidence or self.lost_on_bus(bdf) is not False):
             if self.expired(deadline) or not self.exact(identity, ("match", "gone")):
                 return False
-            if self.chip_present(identity):
-                if not self.host.write(self.device_dir(bdf) + "/remove", "1"):
-                    return False
-            fault["removed"] = True
-            self.save()
+            if not self.host.write(self.device_dir(bdf) + "/remove", "1"):
+                return False
             self.host.sleep(1)
+        if self.chip_back(identity):
+            return True
         if self.expired(deadline) or not self.exact(identity, ("match", "gone", "partial")):
             return False
         self.say("rescanning the PCI bus below the parent port")
@@ -454,36 +460,27 @@ class Guard:
         return True
 
     def restore_steps(self, identity: dict, deadline: float) -> bool:
-        """With the chip back: driver, power saving, the NIC into the bridge and up, then read it all back."""
+        """With the chip back: driver, power saving, the NIC into the bridge and up. No PCI write happens here."""
         bdf = identity["bdf"]
-        if self.expired(deadline):
-            return False
         if not self.wait(WAIT_DRIVER, deadline, lambda: self.driver_of(bdf) == identity["driver"] and os.path.isdir(self.nic_dir())):
             self.say("the driver did not bind the chip again")
             return False
-        status, detail = self.confirm(identity)
-        if status != "match":
-            if status == "mismatch":
-                self.halt("identity_mismatch", detail)
+        # Every write below follows a fresh check that the chip and its port are the learned ones.
+        if self.expired(deadline) or not self.exact(identity, ("match",)):
             return False
-        if self.expired(deadline):
-            return False
-        self.power_off(identity)
+        self.power_off(identity, deadline)
         if self.master_of(self.nic) != self.bridge:
-            if self.expired(deadline):
+            if self.expired(deadline) or not self.exact(identity, ("match",)):
                 return False
             code, text = self.run_within(["ip", "link", "set", self.nic, "master", self.bridge], deadline)
             if code != 0:
                 self.say("could not put %s back into %s: %s" % (self.nic, self.bridge, text.strip()))
                 return False
-        if self.expired(deadline):
+        if self.expired(deadline) or not self.exact(identity, ("match",)):
             return False
         code, text = self.run_within(["ip", "link", "set", self.nic, "up"], deadline)
         if code != 0:
             self.say("could not bring %s up: %s" % (self.nic, text.strip()))
-            return False
-        if self.driver_of(bdf) != identity["driver"] or self.master_of(self.nic) != self.bridge:
-            self.say("%s is not back in %s with its driver: the restore is not finished" % (self.nic, self.bridge))
             return False
         return True
 
@@ -496,14 +493,22 @@ class Guard:
             mbps = -1
         return {"carrier": 1 if carrier == "1" else 0, "speed": mbps if mbps > 0 else 0}
 
+    def admin_up(self) -> bool:
+        """IFF_UP: the port was set up, whatever its carrier says."""
+        try:
+            return int(self.host.read(self.nic_dir() + "/flags") or "", 16) & 1 == 1
+        except ValueError:
+            return False
+
     def verify(self, identity: dict, deadline: float) -> tuple[bool, bool]:
-        """(driver and bridge are back, carrier and speed are up). Only the first decides whether the repair is finished."""
+        """(driver, bridge and administrative up are back, carrier and speed are up). Only the first decides whether the repair is finished."""
         self.wait(WAIT_LINK, deadline, lambda: self.link()["carrier"] == 1 and self.link()["speed"] > 0)
         link = self.link()
-        structural = self.driver_of(identity["bdf"]) == identity["driver"] and self.master_of(self.nic) == self.bridge
+        structural = (self.driver_of(identity["bdf"]) == identity["driver"] and self.master_of(self.nic) == self.bridge
+                      and self.admin_up())
         healthy = link["carrier"] == 1 and link["speed"] > 0
-        self.say("after the repair: driver %s, bridge %s, carrier %d, %d Mbit/s: %s" % (
-            self.driver_of(identity["bdf"]), self.master_of(self.nic), link["carrier"], link["speed"],
+        self.say("after the repair: driver %s, bridge %s, up %s, carrier %d, %d Mbit/s: %s" % (
+            self.driver_of(identity["bdf"]), self.master_of(self.nic), self.admin_up(), link["carrier"], link["speed"],
             "ok" if structural and healthy else "NOT ok"))
         return structural, healthy
 
@@ -511,27 +516,21 @@ class Guard:
         self.state["halted"] = {"reason": reason, "detail": detail, "since": int(self.host.now())}
         self.say("guard halted (%s): %s. Nothing is repaired until `reset`." % (reason, detail))
 
-    def recover(self, identity: dict, why: str) -> None:
+    def recover(self, identity: dict, why: str, evidence: bool) -> None:
         """One attempt, counted and saved before its first write so an interruption cannot hide it."""
         started = self.host.monotonic()
         deadline = started + REPAIR_BUDGET
         now = self.host.now()
         if self.state["fault"] is None:
-            self.state["fault"] = {"reason": why, "since": int(now), "removed": False, "restore": False}
+            self.state["fault"] = {"reason": why, "since": int(now)}
         self.state["tries"] += 1
         self.state["repairs"] += 1
         self.state["last_repair"] = int(now)
         self.state["last_repair_start_us"] = int(now * 1_000_000)
         self.state["events"] = [e for e in self.state["events"] if now - e < EVENT_WINDOW] + [int(now)]
         self.save()
-        fault = self.state["fault"]
         self.say("repairing %s (%s), try %d of %d" % (self.nic, why, self.state["tries"], MAX_TRIES))
-        ok = True
-        if not fault["restore"]:
-            ok = self.pci_steps(identity, deadline)
-            if ok:
-                fault["restore"] = True
-                self.save()
+        ok = self.pci_steps(identity, deadline, evidence)
         if ok and not self.state["halted"]:
             ok = self.restore_steps(identity, deadline)
         healthy = False
@@ -577,9 +576,6 @@ class Guard:
         logged = self.read_journal(identity["bdf"])
         lost = self.lost_on_bus(identity["bdf"]) if status != "gone" else None
         fault = self.state["fault"]
-        if fault and fault["restore"] and (logged or lost):
-            # The chip dropped again after it had come back: the whole repair starts over.
-            fault["restore"], fault["removed"] = False, False
         if (logged or lost) and not fault and status == "partial":
             self.state_name, self.reason = "unreadable", "the chip answers but its network port is missing, so its hardware address cannot be checked"
         elif logged or lost or fault:
@@ -592,7 +588,7 @@ class Guard:
             self.reason = ("the kernel logged %s" % LOG_MARK if logged else
                            "config space reads all ones" if lost else "an earlier repair is not finished")
             self.say("%s: %s" % (self.nic, self.reason))
-            self.recover(identity, self.reason)
+            self.recover(identity, self.reason, bool(logged or lost))
             if self.state["halted"]:
                 self.state_name = "identity_mismatch" if self.state["halted"]["reason"] == "identity_mismatch" else "halted"
                 self.reason = self.state["halted"]["detail"]

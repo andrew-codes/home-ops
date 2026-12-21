@@ -108,6 +108,7 @@
         state: stopped
       when: storage_guard_was_enabled.stdout | trim != 'enabled'
       # A disarm that fails must not hide the verdict that follows.
+      register: storage_guard_disarm
       ignore_errors: true
 
     # The verdict is printed even when the failure came before the report was reached.
@@ -120,5 +121,5 @@
       ansible.builtin.fail:
         msg: >-
           The storage guard is not fully in place (see the lines above).
-          {{ 'The timer was disarmed because this was the first install.' if storage_guard_was_enabled.stdout | trim != 'enabled' else 'The timer that was already installed keeps running.' }}
+          {{ ('The timer could NOT be disarmed: stop it with `systemctl disable --now storage-guard.timer`.' if storage_guard_disarm is failed else 'The timer was disarmed because this was the first install.') if storage_guard_was_enabled.stdout | trim != 'enabled' else 'The timer that was already installed keeps running.' }}
           `journalctl -u storage-guard` on the host says why; `nx run pve:deploy-storage-guard` is safe to run again.

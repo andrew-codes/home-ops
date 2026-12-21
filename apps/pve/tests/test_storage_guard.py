@@ -28,7 +28,8 @@ BUS_RESCAN = "class/pci_bus/0000:04/rescan"
 GLOBAL_RESCAN = "bus/pci/rescan"
 MASTER = ["ip", "link", "set", "nic1", "master", "vmbr1"]
 UP = ["ip", "link", "set", "nic1", "up"]
-LOG_LOST = "igc 0000:04:00.0: PCIe link lost, device now detached"
+# netdev_err puts the interface name after the address.
+LOG_LOST = "igc 0000:04:00.0 nic1: PCIe link lost, device now detached"
 
 
 class GuardTest(unittest.TestCase):
@@ -264,7 +265,7 @@ class RepairTest(GuardTest):
         self.host.fail_commands = {"master"}
         guard = self.cycle()
         self.assertEqual(guard.state["repairs_ok"], 0)
-        self.assertEqual(self.saved()["fault"]["restore"], True)
+        self.assertIsNotNone(self.saved()["fault"])
         pci_writes = len(self.host.destructive())
         self.host.fail_commands = set()
         guard = self.cycle()
@@ -303,7 +304,7 @@ class RepairTest(GuardTest):
         with self.assertRaises(KeyboardInterrupt):
             self.cycle()
         saved = self.saved()
-        self.assertEqual((saved["tries"], saved["repairs"], saved["fault"]["removed"]), (1, 1, True))
+        self.assertEqual((saved["tries"], saved["repairs"], saved["fault"] is not None), (1, 1, True))
         self.host.write = original
         self.host.writes.clear()
         guard = self.cycle()
@@ -592,7 +593,7 @@ class ReviewRoundTwoTest(GuardTest):
 
     def test_a_state_file_with_wrong_types_halts_the_guard(self):
         self.drop()
-        for broken in ({"tries": "0"}, {"fault": {"removed": "no", "restore": False}}, {"events": "x"}, {"identity": {"bdf": 1}}):
+        for broken in ({"tries": "0"}, {"fault": {"reason": 5, "since": 0}}, {"events": "x"}, {"identity": {"bdf": 1}}):
             state = self.saved()
             state.update(broken)
             pathlib.Path(self.state_dir, "state.json").write_text(json.dumps(state))
@@ -735,7 +736,7 @@ class ReviewRoundTwoTest(GuardTest):
         self.drop()
         self.host.fail_writes = {"remove"}
         self.cycle()
-        self.assertIs(self.saved()["fault"]["removed"], False)
+        self.assertIsNotNone(self.saved()["fault"])
         self.host.fail_writes = set()
         shutil.rmtree(self.host.chip_dir / "net")
         os.unlink(str(self.host.sys_dir / "class" / "net" / "nic1"))
@@ -809,6 +810,49 @@ class ReviewRoundTwoTest(GuardTest):
         (self.host.chip_dir / "net" / "nic1" / "address").write_text("de:ad:be:ef:00:01\n")
         lines = self.guard().metrics("pve-test")
         self.assertIn('storage_guard_power_saving_unknown{host="pve-test",nic="nic1"} 1', lines)
+
+
+class HostChangesTest(GuardTest):
+    """What the guard reads and writes when the host is not as the last run left it."""
+
+    def test_the_log_line_without_an_interface_name_also_counts(self):
+        self.learned()
+        self.host.log("igc 0000:04:00.0: PCIe link lost, device now detached")
+        self.cycle()
+        self.assertEqual(self.saved()["repairs"], 1)
+
+    def test_a_saved_fault_does_not_remove_a_chip_that_recovered_by_itself(self):
+        self.drop()
+        self.host.fail_commands = {"master"}
+        self.cycle()
+        self.assertIsNotNone(self.saved()["fault"])
+        self.host.fail_commands = set()
+        self.host.writes.clear()
+        self.cycle()
+        self.assertEqual(self.host.destructive(), [])
+        self.assertEqual(self.saved()["repairs_ok"], 1)
+
+    def test_a_repair_is_not_finished_while_the_port_is_administratively_down(self):
+        self.drop()
+        original = self.host.run
+        self.host.run = lambda argv, timeout=10: (0, "") if argv == UP else original(argv, timeout)
+        guard = self.cycle()
+        self.assertEqual((guard.state["repairs_ok"], guard.state["tries"]), (0, 1))
+        self.assertIsNotNone(self.saved()["fault"])
+
+    def test_the_port_is_not_set_up_after_another_chip_took_its_name(self):
+        self.drop()
+        original = self.host.run
+
+        def change_address_after_master(argv, timeout=10):
+            result = original(argv, timeout)
+            if argv == MASTER:
+                (self.host.chip_dir / "net" / "nic1" / "address").write_text("de:ad:be:ef:00:01\n")
+            return result
+        self.host.run = change_address_after_master
+        guard = self.cycle()
+        self.assertNotIn(UP, self.host.commands)
+        self.assertEqual(guard.state["halted"]["reason"], "identity_mismatch")
 
 
 if __name__ == "__main__":

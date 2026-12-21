@@ -246,7 +246,10 @@ class PlaybookTaskTests(unittest.TestCase):
         output = result.stdout + result.stderr
         self.assertNotEqual(result.returncode, 0, output)
         self.assertIn("Storage guard:", output)
-        self.assertIn("The timer was disarmed because this was the first install.", output)
+        self.assertIn("The deploy FAILED before it finished", output)
+        # The test host has no systemd, so the disarm itself fails and the message must not claim it worked.
+        self.assertIn("The timer could NOT be disarmed", output)
+        self.assertNotIn("The timer was disarmed", output)
         # Without systemd in the test the disarm itself fails; the verdict still follows it.
         self.assertRegex(result.stdout, r"(?s)Disarm the storage guard timer.*?Print whether the guard runs.*?Fail the play")
         self.assertNotRegex(result.stdout, r"(?s)Disarm the storage guard timer[^\n]*\*+\s+skipping")

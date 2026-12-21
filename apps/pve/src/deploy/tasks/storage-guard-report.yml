@@ -42,6 +42,11 @@
          and storage_guard_status.halted is none }}
     storage_guard_power_off: "{{ storage_guard_status.power_saving_off | bool }}"
 
+- name: Say that the deploy failed
+  ansible.builtin.debug:
+    msg: "The deploy FAILED before it finished. This is the state it found, not the state it wanted."
+  when: not (storage_guard_report_assert | default(true) | bool)
+
 - name: Print whether the guard runs and power saving is off
   ansible.builtin.debug:
     msg:

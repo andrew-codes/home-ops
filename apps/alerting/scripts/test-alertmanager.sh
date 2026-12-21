@@ -82,6 +82,11 @@ grep -qF '{alertname="StorageLinkDown"}  receiver: home-assistant' <<<"$matched"
 $matched"
 [[ "$(grep -c 'receiver: home-assistant' <<<"$matched")" == 1 ]] || fail "StorageLinkDown also reaches the shared push route:
 $matched"
+route "home-assistant" severity=warning alertname=PVEStoragePortRepaired host=pve-next repair=1700000000
+# Two repairs must not share a push: the route that takes them groups by every label.
+grouping="$(yq -r '.route.routes[] | select(.matchers[]? == "alertname = \"PVEStoragePortRepaired\"") | .group_by[0]' <"$work/alertmanager.yml")"
+[ "$grouping" = "..." ] || fail "PVEStoragePortRepaired is not grouped per alert: '$grouping'"
+echo "storage port repairs are grouped per alert"
 
 # Render the Jira receiver's templates against a sample alert.
 jira() { yq '.receivers[] | select(.name == "jira-incidents") | .jira_configs[0]' <"$work/alertmanager.yml"; }

@@ -147,21 +147,22 @@ spec:
             dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
         # The silent alert needs a record that a guard has reported, one that survives
         # weeks of silence, because a stopped guard must keep warning until someone
-        # brings it back or retires it. This rule is that record: it is 1 for each
-        # host and nic whose heartbeat was seen, and it renews itself from its own
-        # last 7 days, so it never expires while vmalert runs. It is empty before the
-        # first deploy, which keeps PVEStorageGuardSilent quiet until a guard has
-        # reported once.
-        # To retire a guard for good, delete the series with the VictoriaMetrics
-        # delete API (`/api/v1/admin/tsdb/delete_series?match[]=pve:storage_guard_reported{host="<host>"}`)
-        # after stopping the guard, or the alert keeps firing. If the metrics store
-        # loses its history the marker is lost with it, and the alert stays quiet
-        # until the guard pushes again.
+        # brings it back or retires it. This rule is that record: 1 for each host and
+        # nic that pushed a heartbeat in the last 90 days or already had a record. It
+        # renews itself from its own last 90 days, so it outlasts a stopped guard and
+        # an evaluator that was down for weeks; its other source, the heartbeat, brings
+        # it back after that. It is empty before the first deploy, which keeps
+        # PVEStorageGuardSilent quiet until a guard has reported once.
+        # To retire a guard for good, stop it, then delete BOTH series in one call, or
+        # the one left recreates the other:
+        #   /api/v1/admin/tsdb/delete_series?match[]={__name__=~"pve:storage_guard_reported|storage_guard_heartbeat_timestamp_seconds",host="<host>"}
+        # If the metrics store loses its history the record is lost with it, and the
+        # alert stays quiet until the guard pushes again.
         - record: pve:storage_guard_reported
           expr: |
-            max by (host, nic) (last_over_time(pve:storage_guard_reported[7d]))
+            max by (host, nic) (last_over_time(pve:storage_guard_reported[90d]))
             or
-            max by (host, nic) (last_over_time(storage_guard_heartbeat_timestamp_seconds[10m])) * 0 + 1
+            max by (host, nic) (last_over_time(storage_guard_heartbeat_timestamp_seconds[90d])) * 0 + 1
         - alert: PVEStorageGuardSilent
           expr: last_over_time(pve:storage_guard_reported[30m]) unless on (host, nic) last_over_time(storage_guard_heartbeat_timestamp_seconds[3m])
           for: 5m

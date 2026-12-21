@@ -50,6 +50,7 @@ class FakeHost(guard_module.Host):
         self.timeouts = []
         self.ip_noop = False
         self.unbridge_on_up = False
+        self.new_flags = "0x1003"
         self.ip_delay = 0
         self.sys_dir = root / "sys"
         self.tree()
@@ -103,6 +104,8 @@ class FakeHost(guard_module.Host):
             (net / "address").write_text("aa:bb:cc:00:11:22\n")
             (net / "carrier").write_text(self.carrier + "\n")
             (net / "speed").write_text(self.speed + "\n")
+            # A netdev the driver creates again starts administratively down.
+            (net / "flags").write_text(self.new_flags + "\n")
             (net / "device").symlink_to(path)
             if self.in_bridge:
                 (net / "master").symlink_to(self.sys_dir / "devices" / "virtual" / "net" / "vmbr1")
@@ -149,6 +152,7 @@ class FakeHost(guard_module.Host):
 
     def bring_chip_back(self):
         self.back_at = None
+        self.new_flags = "0x1002"
         if not self.chip_dir.exists():
             self.make_chip()
 
@@ -200,6 +204,8 @@ class FakeHost(guard_module.Host):
                 return 2, "RTNETLINK answers: Operation not permitted"
             if argv[4] == "up" and self.unbridge_on_up:
                 (self.chip_dir / "net" / "nic1" / "master").unlink()
+            if argv[4] == "up":
+                (self.chip_dir / "net" / "nic1" / "flags").write_text("0x1003\n")
             if argv[4] == "master":
                 (self.chip_dir / "net" / "nic1" / "master").symlink_to(self.sys_dir / "devices" / "virtual" / "net" / argv[5])
                 self.in_bridge = True
