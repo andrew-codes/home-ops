@@ -49,8 +49,15 @@ check "the package step names images after the repository owner" \
   '${{ github.repository_owner }}' \
   '[.jobs.build.steps[] | select(.name == "Compile affected apps") | .env.GITHUB_USERNAME] | .[0] // "missing"'
 
-# The only Actions secret in use is the Codecov token on the Coverage step guarded above.
-check "the only Actions secret in the workflow is the Coverage step's Codecov token" "1 CODECOV_TOKEN" \
-  '[([.. | strings | select(test("secrets\\.(?!GITHUB_TOKEN)"))] | length), ([.jobs.run_tests.steps[] | select(.name == "Coverage") | .env | to_entries[] | select(.value | test("secrets\\.CODE_COV_TOKEN")) | .key] | .[0] // "missing")] | join(" ")'
+# Every use of the secrets context other than the built-in token must be the Codecov token
+# on the Coverage step guarded above, in dotted or bracket form.
+check "the only Actions secret in the workflow is the Coverage step's Codecov token" \
+  "CODECOV_REF CODECOV_TOKEN" \
+  '[([.. | strings
+      | gsub("secrets\\.GITHUB_TOKEN(?![A-Za-z0-9_-])"; "")
+      | gsub("secrets\\.CODE_COV_TOKEN(?![A-Za-z0-9_-])"; "CODECOV_REF")
+      | scan("secrets|CODECOV_REF"; "i")] | join(",")),
+    ([.jobs.run_tests.steps[] | select(.name == "Coverage") | .env | to_entries[]
+      | select(.value == "${{ secrets.CODE_COV_TOKEN }}") | .key] | .[0] // "missing")] | join(" ")'
 
 [ "$failures" -eq 0 ]
