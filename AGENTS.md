@@ -17,6 +17,11 @@ https://smithsimms.atlassian.net/wiki/spaces/HA/overview
 
 Found in Jira `HO` project.
 
+# Running Nx targets
+
+When Nx detects an AI agent, it prints only a summary after the whole run ends, with no task output and no sign that a task started.
+A long target therefore looks stuck before it starts. Pass `--output-style=stream` to see each task's output as it runs.
+
 # Troubleshooting with gcx
 
 `gcx` (Grafana CLI) is installed and already logged in to the production Grafana with a read-only token.
