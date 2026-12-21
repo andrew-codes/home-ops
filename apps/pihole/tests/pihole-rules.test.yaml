@@ -74,10 +74,15 @@ tests:
         values: "1x10 0x24 1x6"
       - series: 'probe_success{job="pihole-web-api",pihole="pihole-2",instance="http://10.2.0.131/api/auth"}'
         # one failed probe at 5m30s, then answering: must never alert
-        values: "1x10 0x1 1x29"
+        values: "1x10 0 1x29"
       - series: 'pihole_dns_queries_today{job="pihole-exporter",hostname="10.2.0.130",pihole="pihole-1",instance="exporter:9617"}'
         values: "249511x40"
     alert_rule_test:
+      # The one failed pihole-2 sample is current at 5m30s; pihole-1's first failed
+      # sample is also at 5m30s but needs ten minutes to fire.
+      - eval_time: 5m30s
+        alertname: PiholeWebApiNotAnswering
+        exp_alerts: []
       - eval_time: 12m
         alertname: PiholeWebApiNotAnswering
         exp_alerts: []
