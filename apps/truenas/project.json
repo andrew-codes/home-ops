@@ -12,6 +12,13 @@
       }
     },
     "test": {
+      "inputs": [
+        "default",
+        "^default",
+        "testShared",
+        "{workspaceRoot}/deployments/production/alerting/truenas-health-vmrules.yaml",
+        "{workspaceRoot}/deployments/production/alerting/truenas-vmrules.yaml"
+      ],
       "executor": "nx:run-commands",
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {

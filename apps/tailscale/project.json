@@ -33,6 +33,12 @@
       }
     },
     "test": {
+      "inputs": [
+        "default",
+        "^default",
+        "testShared",
+        "{workspaceRoot}/deployments/production/alerting/exitnode-vmrules.yaml"
+      ],
       "executor": "nx:run-commands",
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {

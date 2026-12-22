@@ -114,6 +114,12 @@
       }
     },
     "test/not-python": {
+      "inputs": [
+        "default",
+        "^default",
+        "testShared",
+        "{workspaceRoot}/deployments/production/alerting/infinitary-update-vmrules.yaml"
+      ],
       "executor": "nx:run-commands",
       "options": {
         "commands": [
