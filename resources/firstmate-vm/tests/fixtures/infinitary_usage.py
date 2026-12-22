@@ -29,7 +29,7 @@ def _nanos(seconds):
     return str(int(seconds * 1000) * 1_000_000)
 
 
-def call(provider, model, role, usd, input, output, cache_read, cache_creation, work_kind="chat", served=False):
+def call(provider, model, role, usd, input, output, cache_read, cache_creation, work_kind=None, served=False):
     """One model call, as the ledger row the report groups."""
     return dict(
         provider=provider, model=model, role=role, usd=usd, work_kind=work_kind, served=served,
@@ -48,10 +48,19 @@ def _labels(c):
     }
 
 
-def body(calls, at, since=None, extra_metric=False, resource_email=False):
+def _heartbeat(at):
+    """A metric that is not spend, as the app's other reports carry."""
+    return {"name": "infinitary.heartbeat", "unit": "1", "gauge": {"dataPoints": [{
+        "attributes": _attributes({"user.email": EMAIL, "infinitary.computer": "firstmate"}),
+        "timeUnixNano": _nanos(at), "asInt": "1"}]}}
+
+
+def body(calls, at, since=None, extra_metric=False, resource_email=False, only_unrelated=False):
     """The metrics and traces bodies of one batch of `calls`, finished at `at` (Unix seconds).
 
-    A batch sends one point per attribute set, so calls with the same labels are summed here."""
+    A batch sends one point per attribute set, so calls with the same labels are summed here.
+    `work_kind` is one of Infinitary's USAGE_WORK_KINDS, or None when the ledger row has none, in
+    which case the attribute is absent. `only_unrelated` leaves the two spend metrics out."""
     since = at - 600 if since is None else since
     costs, tokens = {}, {}
     for c in calls:
@@ -82,9 +91,9 @@ def body(calls, at, since=None, extra_metric=False, resource_email=False):
          "sum": {"aggregationTemporality": 1, "isMonotonic": True, "dataPoints": sums}},
     ]
     if extra_metric:
-        metrics.append({"name": "infinitary.heartbeat", "unit": "1", "gauge": {"dataPoints": [{
-            "attributes": _attributes({"user.email": EMAIL, "infinitary.computer": "firstmate"}),
-            "timeUnixNano": _nanos(at), "asInt": "1"}]}})
+        metrics.append(_heartbeat(at))
+    if only_unrelated:
+        metrics = metrics[2:] or [_heartbeat(at)]
     resource = {"attributes": _attributes({"service.name": "infinitary", **({"user.email": EMAIL} if resource_email else {})})}
     spans = [{
         "traceId": "0af7651916cd43dd8448eb211c80319c", "spanId": f"{i + 1:016x}", "name": f"chat {c['model']}", "kind": 3,
