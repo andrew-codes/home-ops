@@ -422,6 +422,40 @@ class CheckKeyCopy(unittest.TestCase):
                 self.assertIn("Named file pbs-nas.enc: DAMAGED", out)
                 self.assertNotIn("is byte for byte", out)
 
+    def test_a_non_string_hint_is_damaged_and_never_matches(self):
+        # Proxmox's loader reads hint as an optional string, so a number is a file it rejects.
+        b64 = base64.b64encode(IN_USE).decode()
+        for hint in ["5", "[]", "true"]:
+            with self.subTest(hint=hint):
+                self.listing = []
+                raw = ('{"kdf":null,"created":"%s","modified":"%s","data":"%s","hint":%s}'
+                       % (CREATED, CREATED, b64, hint)).encode("utf-8")
+                self.set_backups(encrypted=IN_USE_FP, configured=raw)
+                self.titled(ID_COPY, TITLE, primary=raw, named=raw)
+                code, out = self.run_check()
+                self.assertEqual(code, 1, out)
+                self.assertIn("Named file pbs-nas.enc: DAMAGED", out)
+
+    def test_a_date_with_a_trailing_newline_is_damaged_and_never_matches(self):
+        # $ in a regex also matches before a final newline; the date must match the whole string.
+        b64 = base64.b64encode(IN_USE).decode()
+        raw = ('{"kdf":null,"created":"%s\\n","modified":"%s","data":"%s"}'
+               % (CREATED, CREATED, b64)).encode("utf-8")
+        self.set_backups(encrypted=IN_USE_FP, configured=raw)
+        self.titled(ID_COPY, TITLE, primary=raw, named=raw)
+        code, out = self.run_check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("Named file pbs-nas.enc: DAMAGED", out)
+        self.assertNotIn("is byte for byte", out)
+
+    def test_an_inventory_fingerprint_with_a_trailing_newline_is_not_accepted(self):
+        inventory = json.dumps([{"vmid": 9000, "encrypted": IN_USE_FP + "\n"}])
+        self.set_backups(encrypted=None, configured=CONFIGURED, inventory_text=inventory)
+        self.titled(ID_COPY, TITLE, primary=CONFIGURED, named=CONFIGURED)
+        code, out = self.run_check()
+        self.assertEqual(code, 0, out)
+        self.assertIn("Backup inventory: unavailable", out)
+
     def test_the_named_file_is_read_byte_exact_so_an_identical_copy_matches(self):
         # The stand-in adds a newline when op read gets no --no-newline flag, so dropping the flag fails here.
         self.titled(ID_COPY, TITLE, primary=CONFIGURED, named=CONFIGURED)

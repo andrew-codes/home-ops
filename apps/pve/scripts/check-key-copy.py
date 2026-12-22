@@ -38,12 +38,13 @@ KEY_FILE = "/etc/pve/priv/storage/%s.enc" % STORAGE
 ITEM_TITLE = "pve-next VM backup encryption key"
 FILE_NAME = "pbs-nas.enc"
 FINGERPRINT_INPUT = hashlib.sha256(b"Proxmox Backup Encryption Key Fingerprint").digest()
-FINGERPRINT = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){31}$")
+FINGERPRINT = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){31}\Z")
 DIGEST = re.compile(r"^([0-9a-f]{64}) ")
 # Proxmox writes the key's created and modified dates as RFC 3339 strings, the form its own loader
 # reads: whole seconds, then Z or a numeric offset at byte 19 onwards, with hours up to 23 and minutes up to 59.
 # ASCII digits only: \d would also match other Unicode digits, which Proxmox's loader rejects.
-RFC3339 = re.compile(r"^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(Z|[+-]([0-9]{2}):([0-9]{2}))$")
+# \Z, not $: $ also matches before a final newline, which would let "...Z\n" pass as a date.
+RFC3339 = re.compile(r"^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(Z|[+-]([0-9]{2}):([0-9]{2}))\Z")
 # Dates before 2001, or more than a day ahead, are not dates Proxmox wrote.
 EARLIEST = 978307200
 INVENTORY_MARK = "---INVENTORY---"
@@ -158,6 +159,10 @@ def classify(raw, now):
         return "DAMAGED", None
     # Both dates are required, and each must be a date Proxmox writes.
     if not (valid_date(config.get("created"), now) and valid_date(config.get("modified"), now)):
+        return "DAMAGED", None
+    # Proxmox's hint is an optional string; null is absent, and any other type is not a key file it loads.
+    hint = config.get("hint")
+    if hint is not None and not isinstance(hint, str):
         return "DAMAGED", None
     fingerprint = fingerprint_of(key)
     stored = config.get("fingerprint")
