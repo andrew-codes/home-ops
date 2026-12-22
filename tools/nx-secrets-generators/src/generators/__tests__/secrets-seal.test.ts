@@ -155,18 +155,77 @@ describe("secrets-seal generator handing values to other programs", () => {
       `infrastructure/${env}/tailscale-operator/kustomization.yaml`,
       "resources:\n  - ../../base/tailscale-operator\n",
     )
-    await secretsSealGenerator(tree, { env })
+    let thrown = ""
+    await secretsSealGenerator(tree, { env }).catch((error: Error) => {
+      thrown = error.message
+    })
 
     const value = "dummy-value-of-dummy-app-token"
     const encoded = Buffer.from(value).toString("base64")
     const args = readFileSync(path.join(bin, "args"), "utf8")
-    const errors = consoleError.mock.calls.flat().map(String).join("\n")
+    const errors = [thrown, ...consoleError.mock.calls.flat().map(String)].join(
+      "\n",
+    )
     expect(errors).toContain("kubeseal could not seal dummy-app: exit status 1")
     for (const secret of [value, encoded]) {
       expect(args).not.toContain(secret)
       expect(errors).not.toContain(secret)
     }
     expect(readFileSync(path.join(bin, "stdin"), "utf8")).toContain(encoded)
+  })
+})
+
+// Intent (a bug fix): a run where kubeseal fails must fail and say which sealed
+// file was not updated, so neither a person nor a script calling the generator
+// goes on with the old sealed file as if the new value were sealed.
+describe("secrets-seal generator when kubeseal fails for one secret", () => {
+  const oldSealed = `apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: regcred
+  namespace: default
+spec:
+  encryptedData:
+    .dockerconfigjson: AgBy3i4OJSWK+PiTySYZZA9rO43cGDEqAgBy3i4OJSWK
+`
+  let bin: string
+  let oldPath: string | undefined
+
+  beforeEach(() => {
+    bin = mkdtempSync(path.join(tmpdir(), "seal-"))
+    // Refuses regcred and echoes its input to stderr, as kubeseal reporting a
+    // bad input can, and seals every other secret.
+    writeFileSync(
+      path.join(bin, "kubeseal"),
+      `#!/bin/sh
+input="$(cat)"
+case "$input" in
+  *'"name":"regcred"'*) printf '%s\\n' "$input" >&2; exit 1 ;;
+esac
+printf 'apiVersion: bitnami.com/v1alpha1\\nkind: SealedSecret\\n'
+`,
+    )
+    chmodSync(path.join(bin, "kubeseal"), 0o755)
+    oldPath = process.env.PATH
+    process.env.PATH = `${bin}:${oldPath}`
+  })
+
+  afterEach(() => {
+    process.env.PATH = oldPath
+    rmSync(bin, { recursive: true, force: true })
+  })
+
+  test("fails, names the sealed file it did not update and leaves that file as it was.", async () => {
+    const env = "production"
+    const tree = createTreeWithEmptyWorkspace()
+    writeIssuersKustomization(tree, env)
+    const sealedPath = `infrastructure/${env}/secrets/regcred-sealed.yaml`
+    tree.write(sealedPath, oldSealed)
+
+    await expect(secretsSealGenerator(tree, { env })).rejects.toThrow(
+      "kubeseal could not seal regcred: exit status 1\ninfrastructure/production/secrets/regcred-sealed.yaml was not updated, and the generator stopped without changing any file.",
+    )
+    expect(tree.read(sealedPath)?.toString()).toBe(oldSealed)
   })
 })
 
@@ -221,8 +280,6 @@ describeWithBinaries("secrets-seal generator without a kubeconfig", () => {
       writeIssuersKustomization(tree, env)
       await secretsSealGenerator(tree, { env })
 
-      // kubeseal refuses a secret that does not declare a namespace, in which
-      // case the generator logs the error and writes no file.
       expect(consoleError).not.toHaveBeenCalled()
       for (const secret of ["dummy-app", "regcred"]) {
         const sealed = tree
