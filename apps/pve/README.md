@@ -239,7 +239,9 @@ backups cannot be restored: the PBS holds only ciphertext. On pve-next the stora
    one time, not a restore test: no guest was restored to prove the key opens its backups.
 
    **Check the copy** (repeat as needed) from the repository root, on a computer where 1Password
-   and the SSH login to pve-next are approved:
+   and the SSH login to pve-next are approved. `pve-next` in the command is the example name of the
+   Proxmox host: if it does not resolve, substitute an approved destination that is reachable from
+   that computer, keeping `andrew@` and the vault name:
    ```bash
    python3 -I apps/pve/scripts/check-key-copy.py andrew@pve-next home-ops
    ```
@@ -250,8 +252,11 @@ backups cannot be restored: the PBS holds only ciphertext. On pve-next the stora
    not trusted. It then compares the two digests byte for byte, and the copy must also be a valid
    key whose created and modified dates are both in the form Proxmox writes. It prints the backup
    inventory on its own lines, and an inventory outage does not stop the comparison. It prints
-   status words, guest IDs and backup fingerprints, never the key or an item ID, and it changes
-   nothing.
+   status words, guest IDs and backup fingerprints, and it changes nothing.
+
+   The check never prints key contents on any path, including a failure: not the key bytes, the
+   key's base64 data or its digest, and never the raw text of a failed command. It prints no item ID
+   either. Its tests run each exit path with a disposable key and check the output for it.
 
    Exit 0 means the copy is byte for byte the configured key file. It does not show that every old
    backup opens: only a restore does that. Exit 1 means the copy is not that file, or there is no

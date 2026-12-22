@@ -463,6 +463,22 @@ class CheckKeyCopy(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("Named file pbs-nas.enc: MATCH", out)
 
+    def test_no_key_material_escapes_on_an_unexpected_exception(self):
+        # A listing item whose files field is a number makes the check raise TypeError, which the
+        # generic handler reports by type name only. The key text placed in the item must not reach the output.
+        leak = base64.b64encode(IN_USE).decode()
+        self.listing.append({"id": ID_COPY, "title": TITLE})
+        (self.dir / "items" / (TITLE + ".json")).write_text(json.dumps(
+            {"id": leak, "title": TITLE, "category": "DOCUMENT", "files": 5}
+        ))
+        (self.dir / "op_list.json").write_text(json.dumps(self.listing))
+        result = self.run_script()
+        out = result.stdout.decode() + result.stderr.decode()
+        self.assertEqual(result.returncode, 4, out)
+        self.assertIn("STOPPED: unexpected TypeError.", out)
+        self.assertNoKeyMaterial(out)
+        self.assertNotIn(leak, out)
+
     def test_no_key_material_escapes_when_ssh_fails(self):
         (self.dir / "ssh_fail").write_text("denied for " + base64.b64encode(IN_USE).decode())
         result = self.run_script()
