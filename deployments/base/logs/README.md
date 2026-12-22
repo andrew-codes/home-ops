@@ -104,9 +104,9 @@ logs, not by dropping lines in the pipeline:
 | --- | --- | --- |
 | VMSingle `resetting rollup result cache` | The TrueNAS exporter sends its pool usage and disk temperature charts 15 to 20 minutes late, and any sample older than `-search.cacheTimestampOffset` flushes the rollup cache | `search.cacheTimestampOffset: 30m` in `deployments/base/metrics/vmsingle.yaml` |
 | TrueNAS CSI driver and sidecars | Driver at `--v=4` and sidecars hardcoded at `--v=5` log every call and lease renewal | `logLevel: 2` and a post-renderer patch to `--v=2` in `infrastructure/base/truenas-csi/helm-release.yaml` |
-| snapshot-controller | `--v=5` and a standby replica that cannot take over on one node | `--v=2` and one replica in `infrastructure/base/snapshot-controller/kustomization.yaml` |
+| snapshot-controller | `--v=5` logs every lease renewal and the standby's failed lease attempts | `--v=2` in `infrastructure/base/snapshot-controller/kustomization.yaml` |
 | Grafana `plugins.update.checker` | Logs `flag evaluation succeeded` at info, with `ErrorCode:` in each line | `plugins.update.checker:warn` in `log.filters` |
-| pihole-2 `ipmitool` | The node exporter collectors' ipmitool timer fails every minute in a container with no `/dev/ipmi0` | The play removes `prometheus-node-exporter-collectors` |
+| pihole-2 `ipmitool` | The node exporter collectors' ipmitool timer fails every minute in a container with no `/dev/ipmi0` | The play stops and masks that timer |
 
 To check them after a change, count each pattern over one hour in the `victorialogs` data source; each should be 0.
 Left on purpose: etcd's `apply request took too long` (a real slow disk signal) and the Home Assistant database flood.

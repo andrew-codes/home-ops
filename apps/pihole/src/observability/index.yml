@@ -144,20 +144,29 @@
       ansible.builtin.apt:
         name: prometheus-node-exporter
         state: present
-        install_recommends: false
         update_cache: yes
         cache_valid_time: 3600
       tags: [metrics]
 
     # apt installs prometheus-node-exporter-collectors as a Recommends, and its
     # ipmitool-sensor timer starts every minute. Pi-hole 2 is a container on the
-    # NAS with no /dev/ipmi0, so each run fails and logs five lines. Nothing here
-    # reads the collectors' text files, so the package is removed (also on
-    # guests that already have it) and not installed again.
-    - name: Remove the node exporter collectors
-      ansible.builtin.apt:
-        name: prometheus-node-exporter-collectors
-        state: absent
+    # NAS with no /dev/ipmi0, so each run fails and logs five lines. Only that
+    # timer is stopped and masked; the other collectors keep running. The probe
+    # reads the unit list because a host without the package has no such unit,
+    # and masking a missing unit fails.
+    - name: Look for the ipmitool sensor timer
+      ansible.builtin.command: systemctl list-unit-files --no-legend prometheus-node-exporter-ipmitool-sensor.timer
+      register: pihole_ipmitool_timer
+      changed_when: false
+      failed_when: false
+      tags: [metrics]
+
+    - name: Stop and mask the ipmitool sensor timer
+      ansible.builtin.systemd:
+        name: prometheus-node-exporter-ipmitool-sensor.timer
+        masked: yes
+        state: stopped
+      when: pihole_ipmitool_timer.stdout | length > 0
       tags: [metrics]
 
     - name: Ensure node exporter is enabled and running

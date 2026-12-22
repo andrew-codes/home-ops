@@ -30,60 +30,73 @@ spec:
       retries: 3
   # The chart hardcodes --v=5 on its five sidecars, which makes each log every
   # lease renewal (every 5 seconds) and every call, and has no value for it. Each
-  # patch tests the argument first, so a chart bump that moves it fails the
-  # release loudly instead of leaving the noise in place.
+  # patch tests the container name and the argument before replacing it, so a
+  # chart bump that moves either fails the release instead of leaving the noise
+  # in place or changing another container's argument. A patch whose target
+  # matches no object is skipped without error, so a rename of the workloads
+  # needs the rendered chart read again (helm template, then the patches).
   postRenderers:
     - kustomize:
         patches:
-          # csi-provisioner
           - target:
               kind: Deployment
               name: truenas-csi-controller
             patch: |
+              - op: test
+                path: /spec/template/spec/containers/1/name
+                value: csi-provisioner
               - op: test
                 path: /spec/template/spec/containers/1/args/1
                 value: --v=5
               - op: replace
                 path: /spec/template/spec/containers/1/args/1
                 value: --v=2
-          # csi-attacher
           - target:
               kind: Deployment
               name: truenas-csi-controller
             patch: |
+              - op: test
+                path: /spec/template/spec/containers/2/name
+                value: csi-attacher
               - op: test
                 path: /spec/template/spec/containers/2/args/1
                 value: --v=5
               - op: replace
                 path: /spec/template/spec/containers/2/args/1
                 value: --v=2
-          # csi-snapshotter
           - target:
               kind: Deployment
               name: truenas-csi-controller
             patch: |
+              - op: test
+                path: /spec/template/spec/containers/3/name
+                value: csi-snapshotter
               - op: test
                 path: /spec/template/spec/containers/3/args/1
                 value: --v=5
               - op: replace
                 path: /spec/template/spec/containers/3/args/1
                 value: --v=2
-          # csi-resizer
           - target:
               kind: Deployment
               name: truenas-csi-controller
             patch: |
+              - op: test
+                path: /spec/template/spec/containers/4/name
+                value: csi-resizer
               - op: test
                 path: /spec/template/spec/containers/4/args/1
                 value: --v=5
               - op: replace
                 path: /spec/template/spec/containers/4/args/1
                 value: --v=2
-          # csi-node-driver-registrar
           - target:
               kind: DaemonSet
               name: truenas-csi-node
             patch: |
+              - op: test
+                path: /spec/template/spec/containers/1/name
+                value: csi-node-driver-registrar
               - op: test
                 path: /spec/template/spec/containers/1/args/2
                 value: --v=5
