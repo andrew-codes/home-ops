@@ -3,7 +3,7 @@
 # the logs vmalert evaluates against VictoriaLogs. vmalert-tool cannot run LogsQL
 # rules, so the rule expressions run against a real VictoriaLogs instead
 # (tests/log-rules.cjs), vmalert checks that it loads the group, and a real
-# vmalert runs PlayStationSignInLost with its timers in seconds. Needs docker.
+# vmalert runs PlayStationSignInLost every second. Needs docker.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -28,10 +28,10 @@ chmod 755 "$work"
 
 docker run --rm -i "$yq_image" '{"groups": .spec.groups}' <"$vmrule" >"$work/ps5-rules.yaml"
 docker run --rm -i "$yq_image" -o=json '.spec.groups[0]' <"$vmrule" >"$work/ps5-group.json"
-# PlayStationSignInLost with its interval and keep_firing_for read as seconds, so
-# vmalert runs a restart and a recovery in seconds instead of minutes.
+# PlayStationSignInLost evaluated every second instead of every minute, so vmalert
+# runs restarts and a recovery in seconds.
 docker run --rm -i "$yq_image" '{"groups": [.spec.groups[0] | .interval |= sub("m$"; "s") |
-  .rules |= map(select(.alert == "PlayStationSignInLost") | .keep_firing_for |= sub("m$"; "s"))]}' \
+  .rules |= map(select(.alert == "PlayStationSignInLost"))]}' \
   <"$vmrule" >"$work/ps5-lost-in-seconds.yaml"
 
 echo "vmalert loads the rules"

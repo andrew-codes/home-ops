@@ -1,5 +1,5 @@
 {
-  "source": "Log lines of the ps5-mqtt bridge as vlagent stored them in production on December 14 and 22, 2026 (a start that crashed before its sign-in, a start whose sign-in PlayStation refused, a start that signed in), and of the same bridge image refusing a sign-in while it runs, logged against a stand-in for PlayStation. Offsets are milliseconds: crashedBeforeSignIn's from the start's first line (starting), every other block's from its own first line. {time} is the line's own time, {account} the account's username and {accountId} its PlayStation id; the console id is made up.",
+  "source": "Log lines of the ps5-mqtt bridge as vlagent stored them in production on December 14 and 22, 2026 (a start that crashed before its sign-in, a start whose sign-in PlayStation refused, a start that signed in and its first account poll), and of the same bridge image, with the production settings, against a stand-in for PlayStation (an account poll whose sign-in PlayStation refuses, and one that PlayStation answers with an error). Offsets are milliseconds: crashedBeforeSignIn's from the start's first line (starting), every other block's from its own first line. {time} is the line's own time, {account} the account's username and {accountId} its PlayStation id; the console id is made up.",
   "starting": {
     "lines": [[0, "Starting PS5-MQTT..."]]
   },
@@ -69,16 +69,20 @@
   "afterSignIn": {
     "lines": [
       [0, "{time} @ha:ps5:mqtt MQTT Message received ps5-mqtt/0123456789AB"],
+      [7, "{time} @ha:ps5:webserver Server listening on PORT: 8080"],
+      [3007, "{time} @ha:ps5:mqtt MQTT Message received ps5-mqtt/0123456789AB"]
+    ]
+  },
+  "accountPolled": {
+    "lines": [
       [
-        1,
+        0,
         "{time} @ha:ps5:mqtt MQTT Message received ps5-mqtt/account/{accountId}"
       ],
       [
         1,
         "{time} @ha:ps5:mqtt MQTT Message received ps5-mqtt/account/{accountId}/availability"
-      ],
-      [7, "{time} @ha:ps5:webserver Server listening on PORT: 8080"],
-      [3007, "{time} @ha:ps5:mqtt MQTT Message received ps5-mqtt/0123456789AB"]
+      ]
     ]
   },
   "runningSignInRefused": {
@@ -101,6 +105,22 @@
       [
         0,
         "    at async a.updateAccount (/app/ps5-mqtt/server/dist/index.js:1:7541)"
+      ],
+      [
+        1,
+        "{time} @ha:ps5:mqtt MQTT Message received ps5-mqtt/account/{accountId}/availability"
+      ]
+    ]
+  },
+  "pollWithoutPresence": {
+    "lines": [
+      [
+        0,
+        "{time} @ha:ps5:psn-api Unable to retrieve PSN information. API response: \"401:\""
+      ],
+      [
+        1,
+        "{time} @ha:ps5:mqtt MQTT Message received ps5-mqtt/account/{accountId}/availability"
       ]
     ]
   }
