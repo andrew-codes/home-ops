@@ -654,10 +654,11 @@ changes nothing and succeeds.
 - If `kind create cluster` stops at `~/.kube/config` with `permission denied`, the cluster still runs. Delete it
   with `kind delete cluster --name <name> --kubeconfig <file>`, which leaves `~/.kube/config` alone.
 - If plain `kubectl` has no current context, set it back. The `trap` makes the file read-only again when the
-  subshell ends, whether `use-context` worked or not, and a failed `use-context` still makes the command fail:
+  subshell ends, whether `use-context` worked or not. The command fails when `use-context` fails or when the file
+  could not be made read-only again:
 
   ```sh
-  (trap 'chmod 400 ~/.kube/config' EXIT; chmod 600 ~/.kube/config && kubectl --kubeconfig ~/.kube/config config use-context firstmate@home-ops)
+  (trap 'chmod 400 ~/.kube/config || exit 1' EXIT; chmod 600 ~/.kube/config && kubectl --kubeconfig ~/.kube/config config use-context firstmate@home-ops)
   ```
 
 **Walk-through (once, from the Mac).** Run it in a terminal where `kubectl` uses your admin context, with
