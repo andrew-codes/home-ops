@@ -459,9 +459,10 @@ class Guard:
             # Present, not shown to be lost by this run, and not answering: nothing here may write to it.
             self.say("the chip is on the bus but its state cannot be told: not touching it")
             return False
+        # The output comes before the last clock check: a blocked log stream must not delay a write that was cleared.
+        self.say("rescanning the PCI bus below the parent port")
         if not self.exact(identity, ("match", "gone", "partial")) or self.expired(deadline):
             return False
-        self.say("rescanning the PCI bus below the parent port")
         if not self.host.write(self.bus_rescan_file(identity["bus"]), "1"):
             return False
         if not self.wait(WAIT_DEVICE, deadline, lambda: self.chip_back(identity)):
@@ -469,9 +470,9 @@ class Guard:
                 # Present but not answering is not missing: a wider rescan would not help it.
                 self.say("the chip is on the bus but does not answer yet")
                 return False
+            self.say("the chip is still missing: rescanning the whole bus")
             if not self.exact(identity, ("gone",)) or self.expired(deadline):
                 return False
-            self.say("the chip is still missing: rescanning the whole bus")
             if not self.host.write(self.host.path("bus", "pci", "rescan"), "1"):
                 return False
             if not self.wait(WAIT_DEVICE, deadline, lambda: self.chip_back(identity)):
@@ -665,17 +666,22 @@ class Guard:
 
     def status(self) -> dict:
         identity = self.state["identity"] or self.learn()[0]
+        # The slow firmware query comes first so no decision reading waits behind it.
+        firmware = self.firmware()
         verified, chip, topology = False, "unknown", "unknown"
+        report = {"entries": [], "unknown": True, "on": 0}
         if identity:
             verified = self.live_chip(identity)
             topology = self.confirm(identity)[0]
             reading = self.lost_on_bus(identity["bdf"]) if os.path.isdir(self.device_dir(identity["bdf"])) else None
             chip = "missing" if not os.path.isdir(self.device_dir(identity["bdf"])) else "unreadable" if reading is None else "all-ones" if reading else "answering"
-            # The topology and the chip reading must describe one device: a change between the
-            # two reads makes the snapshot unusable for a decision to write.
-            if self.confirm(identity)[0] != topology:
-                topology, chip = "changing", "unknown"
-        report = self.power_report(identity) if verified else {"entries": [], "unknown": True, "on": 0}
+            if verified:
+                report = self.power_report(identity)
+            # Every flag below describes one final snapshot: if the topology or the chip's identity
+            # changed between the reads, nothing is confirmed and power is unknown.
+            if self.confirm(identity)[0] != topology or (verified and not self.live_chip(identity)):
+                topology, chip, verified = "changing", "unknown", False
+                report = {"entries": [], "unknown": True, "on": 0}
         return {
             "nic": self.nic,
             "bridge": self.bridge,
@@ -694,7 +700,7 @@ class Guard:
             "power_saving_unknown": report["unknown"],
             "power": report["entries"],
             "power_found_first": self.state["found_power"],
-            "ethtool": self.firmware(),
+            "ethtool": firmware,
         }
 
 

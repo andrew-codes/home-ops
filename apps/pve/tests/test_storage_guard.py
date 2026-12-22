@@ -756,6 +756,9 @@ class ReviewRoundTwoTest(GuardTest):
         guard.lost_on_bus = lost_on_bus
         status = guard.status()
         self.assertEqual((status["topology"], status["chip"]), ("changing", "unknown"))
+        self.assertFalse(status["identity_confirmed"])
+        self.assertFalse(status["power_saving_off"])
+        self.assertTrue(status["power_saving_unknown"])
 
     def test_status_says_gone_for_a_chip_that_is_absent_below_the_learned_parent(self):
         self.cycle()
@@ -1003,7 +1006,7 @@ class HostChangesTest(GuardTest):
         guard.power_off(self.saved()["identity"], self.host.monotonic() + 0.5)
         self.assertEqual([w for w in self.host.writes if "/link/" in w[0]], [])
 
-    def test_no_pci_or_bridge_write_starts_when_the_identity_probe_before_it_crosses_the_deadline(self):
+    def test_no_removal_or_first_rescan_write_starts_when_the_identity_probe_before_it_crosses_the_deadline(self):
         guard = self.learned()
         identity = self.saved()["identity"]
         self.host.read_delay = 1
@@ -1017,6 +1020,31 @@ class HostChangesTest(GuardTest):
         self.host.read_delay = 1
         self.assertFalse(guard.pci_steps(identity, self.host.monotonic() + 0.5, True))
         self.assertEqual(self.host.destructive(), [])
+
+    def rescan_with_a_slow_log_line(self, message, fallback):
+        guard = self.learned()
+        identity = self.saved()["identity"]
+        self.host.fall_off()
+        self.host.write(str(self.host.sys_dir / "bus" / "pci" / "devices" / self.host.bdf / "remove"), "1")
+        self.host.comes_back = "global" if fallback else "bus"
+        self.host.writes.clear()
+        say = guard.say
+
+        def slow_say(text):
+            if text == message:
+                self.host.clock += 5
+            say(text)
+        guard.say = slow_say
+        self.assertFalse(guard.pci_steps(identity, self.host.monotonic() + (12 if fallback else 3), False))
+        return [w[0] for w in self.host.writes if w[0].endswith("rescan")]
+
+    def test_no_bus_rescan_write_starts_when_the_log_line_before_it_crosses_the_deadline(self):
+        self.assertEqual(self.rescan_with_a_slow_log_line("rescanning the PCI bus below the parent port", False), [])
+
+    def test_no_global_rescan_write_starts_when_the_log_line_before_it_crosses_the_deadline(self):
+        writes = self.rescan_with_a_slow_log_line("the chip is still missing: rescanning the whole bus", True)
+        self.assertEqual(len(writes), 1)
+        self.assertFalse(writes[0].endswith("/bus/pci/rescan"))
 
     def test_an_earlier_all_ones_read_does_not_remove_a_chip_that_answers_again_before_the_write(self):
         self.learned()

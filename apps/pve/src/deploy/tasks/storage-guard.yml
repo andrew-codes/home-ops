@@ -33,6 +33,18 @@
   changed_when: false
   failed_when: false
 
+# Only a timer systemd positively reports as new may be undone by this run: disabled and
+# inactive, or no unit file at all (a clean host answers "No such file" to is-enabled).
+# Anything else, including an unreadable preflight, leaves the timer alone.
+- name: Decide whether a failed install may disarm the timer
+  ansible.builtin.set_fact:
+    storage_guard_new_timer: >-
+      {{ (storage_guard_was_active.stdout | trim == 'inactive') and
+         ((storage_guard_was_enabled.stdout | trim == 'disabled') or
+          (storage_guard_was_enabled.rc != 0 and storage_guard_was_enabled.stdout | trim == ''
+           and 'No such file' in (storage_guard_was_enabled.stderr | default(''))))
+      }}
+
 # Everything from the first file written to the verdict is one block: a failure anywhere in
 # it ends in the rescue, which tries to disarm a timer this run started, reads back what
 # systemd says and fails the play. storage_guard_root is empty and the owner is root on the
@@ -116,8 +128,7 @@
       ansible.builtin.command: systemctl disable --now storage-guard.timer
       when:
         - storage_guard_arm_reached | default(false)
-        - storage_guard_was_enabled.stdout | trim == 'disabled'
-        - storage_guard_was_active.stdout | trim == 'inactive'
+        - storage_guard_new_timer | bool
       # A disarm that fails must not hide the verdict that follows.
       register: storage_guard_disarm
       ignore_errors: true
@@ -141,11 +152,10 @@
           The timer was {{ 'enabled' if storage_guard_was_enabled.stdout | trim == 'enabled' else 'not enabled' }} before this run;
           systemd now says it is {{ storage_guard_enabled_after.stdout | trim | default('unknown', true) }} and
           {{ storage_guard_active_after.stdout | trim | default('unknown', true) }}.
-          {{ 'Before this run systemd said "' ~ (storage_guard_was_enabled.stdout | trim) ~ '" and "' ~ (storage_guard_was_active.stdout | trim) ~ '", which does not show a new install, so this run left the timer alone.'
-             if not (storage_guard_was_enabled.stdout | trim == 'disabled' and storage_guard_was_active.stdout | trim == 'inactive') else '' }}
+          {{ 'Before this run systemd did not show a new timer (enabled: "' ~ (storage_guard_was_enabled.stdout | trim) ~ '", active: "' ~ (storage_guard_was_active.stdout | trim) ~ '"), so this run left the timer alone.'
+             if not (storage_guard_new_timer | bool) else '' }}
           {{ 'It is still armed: stop it with `systemctl disable --now storage-guard.timer` if this first install is not wanted.'
-             if storage_guard_was_enabled.stdout | trim == 'disabled' and storage_guard_was_active.stdout | trim == 'inactive'
-                and storage_guard_active_after.stdout | trim == 'active' else '' }}
+             if (storage_guard_new_timer | bool) and storage_guard_active_after.stdout | trim == 'active' else '' }}
 
     # The verdict is printed even when the failure came before the report was reached.
     - name: Print the verdict after a failure

@@ -249,7 +249,11 @@ class PlaybookTaskTests(unittest.TestCase):
             (scratch / "etc" / "systemd" / "system").mkdir(parents=True)
 
         def timer(enabled_now, active_now):
-            return {"systemctl is-enabled storage-guard.timer": {"stdout": enabled_now + "\n", "rc": 0 if enabled_now == "enabled" else 1},
+            if enabled_now == "absent":  # a clean host: systemd has no unit file to read
+                is_enabled = {"stdout": "", "rc": 1, "stderr": "Failed to get unit file state for storage-guard.timer: No such file or directory"}
+            else:
+                is_enabled = {"stdout": enabled_now + "\n", "rc": 0 if enabled_now == "enabled" else 1}
+            return {"systemctl is-enabled storage-guard.timer": is_enabled,
                     "systemctl is-active storage-guard.timer": {"stdout": active_now + "\n", "rc": 0 if active_now == "active" else 3}}
         for command, answer in timer(enabled, active).items():
             self.answers[command] = answer
@@ -295,6 +299,21 @@ class PlaybookTaskTests(unittest.TestCase):
         self.assertIn(self.DISARM, self.calls())
         self.assertIn("systemd now says it is disabled and inactive", output)
         self.assertNotIn("It is still armed", output)
+
+    def test_storage_guard_first_install_on_a_clean_host_that_fails_after_arming_disarms_the_new_timer(self):
+        result = self.guard_install("absent", "inactive", fails_at="service start")
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn(self.DISARM, self.calls())
+        self.assertIn("systemd now says it is disabled and inactive", output)
+        self.assertNotIn("left the timer alone", output)
+
+    def test_storage_guard_clean_host_install_with_a_failed_disarm_says_the_timer_is_still_armed(self):
+        result = self.guard_install("absent", "inactive", fails_at="service start", disable_fails=True)
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn(self.DISARM, self.calls())
+        self.assertIn("It is still armed", output)
 
     def test_storage_guard_failed_disarm_prints_the_verdict_and_says_the_timer_is_still_armed(self):
         result = self.guard_install(fails_at="service start", disable_fails=True)
