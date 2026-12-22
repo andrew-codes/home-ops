@@ -127,8 +127,12 @@ apply_break() {
     ;;
   # Script: the items go with background propagation, and what they own with them.
   no-orphan) sed -i 's/ --cascade=orphan / /' "$script" ;;
-  # Script: no delete of the items; the CRD's deletion takes them and what they own.
-  crd-cascade) sed -i '/^kubectl delete onepassworditems /d' "$script" ;;
+  # Script: no delete of the items and no read after it, so the CRD's deletion
+  # takes the items and what they own.
+  crd-cascade)
+    # shellcheck disable=SC2016  # the script's own variables, matched as text
+    sed -i '/^kubectl delete onepassworditems /d; s/^if \[ -n "\$remaining" \]; then$/if false; then/' "$script"
+    ;;
   # Script: no read of the items between their delete and the CRD's.
   no-recount)
     # shellcheck disable=SC2016  # the script's own variables, matched as text
