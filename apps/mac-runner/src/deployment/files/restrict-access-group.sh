@@ -5,6 +5,7 @@
 # direct member: a missing group is built under another name and takes its real name in one step,
 # and members are removed only after the admin is read back as a direct member. A group macOS
 # keeps in two places (GroupMembership names and GroupMembers UUIDs) is reconciled in both.
+# Nothing is renamed or removed until a readback shows the admin in both places.
 # Usage: restrict-access-group.sh <group> <admin>. The last line printed is yes or no: changed.
 set -eu
 group="$1"
@@ -19,6 +20,11 @@ field() {
     on { print }'
 }
 load() { dump="$(dscl . -read "/Groups/$1")"; }
+direct() {
+  load "$1"
+  case " $(field GroupMembership | tr '\n' ' ') " in *" $admin "*) ;; *) return 1 ;; esac
+  case " $(field GroupMembers | tr '\n' ' ') " in *" $admin_uuid "*) ;; *) return 1 ;; esac
+}
 exists() { printf '%s\n' "$listing" | grep -qx "$1"; }
 
 listing="$(dscl . -list /Groups)"
@@ -30,20 +36,19 @@ if exists "$pending"; then dseditgroup -o delete -q "$pending"; fi
 if ! exists "$group"; then
   dseditgroup -o create -q "$pending"
   dseditgroup -o edit -a "$admin" -t user "$pending"
+  load "$pending"
+  case " $(field GroupMembers | tr '\n' ' ') " in *" $admin_uuid "*) ;; *) dscl . -append "/Groups/$pending" GroupMembers "$admin_uuid" ;; esac
+  if ! direct "$pending"; then dseditgroup -o delete -q "$pending"; exit 1; fi
   dscl . -change "/Groups/$pending" RecordName "$pending" "$group"
   changed=yes
 fi
 
-load "$group"
-case " $(field GroupMembership | tr '\n' ' ') " in
-  *" $admin "*) ;;
-  *) dseditgroup -o edit -a "$admin" -t user "$group"; changed=yes ;;
-esac
-load "$group"
-case " $(field GroupMembers | tr '\n' ' ') " in
-  *" $admin_uuid "*) ;;
-  *) dscl . -append "/Groups/$group" GroupMembers "$admin_uuid"; changed=yes ;;
-esac
+if ! direct "$group"; then
+  dseditgroup -o edit -a "$admin" -t user "$group"; changed=yes
+  load "$group"
+  case " $(field GroupMembers | tr '\n' ' ') " in *" $admin_uuid "*) ;; *) dscl . -append "/Groups/$group" GroupMembers "$admin_uuid" ;; esac
+fi
+direct "$group" || { echo "the admin is not a direct member of $group; nothing was removed" >&2; exit 1; }
 
 # The admin is now a direct member in both places; only then is anyone taken out.
 load "$group"

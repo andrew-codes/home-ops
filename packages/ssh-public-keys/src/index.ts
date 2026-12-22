@@ -2,7 +2,7 @@ import { execFile, spawn } from "node:child_process"
 import { createHash, createPublicKey } from "node:crypto"
 import { constants as fsConstants, existsSync, readFileSync } from "node:fs"
 import net from "node:net"
-import { access, appendFile, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises"
+import { access, appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { homedir, tmpdir, userInfo } from "node:os"
 import { dirname, join } from "node:path"
 
@@ -368,6 +368,10 @@ const hostKeyArgs = (
   ]
 }
 
+/** Whether the store holds a record for this very endpoint, hashed or not. */
+const hostIsRemembered = async (file: string, entry: string | undefined): Promise<boolean> =>
+  entry !== undefined && (await run("ssh-keygen", ["-F", entry, "-f", file], 10_000)).ok
+
 const defaultKnownHostsFile = (): string => join(homedir(), ".ssh", "known_hosts")
 
 /**
@@ -567,7 +571,12 @@ const startKeyAgent = async (
 const configuredFor = async (
   sshCommand: string,
   destination: string,
-): Promise<{ agent: string | undefined; identityFiles: string[] }> => {
+): Promise<{
+  agent: string | undefined
+  identityFiles: string[]
+  /** How known_hosts names the endpoint: the host, or [host]:port off port 22. */
+  hostEntry: string | undefined
+}> => {
   const { ok, stdout } = await run(sshCommand, ["-G", destination], 10_000)
   const lines = ok ? stdout.split("\n") : []
   const values = (name: string): string[] =>
@@ -591,7 +600,11 @@ const configuredFor = async (
       ? join(home, file.slice(2))
       : file.replace(/%d/g, home),
   )
-  return { agent: agent || undefined, identityFiles }
+  const host = values("hostname")[0]
+  const port = values("port")[0]
+  const hostEntry =
+    host === undefined ? undefined : port === undefined || port === "22" ? host : `[${host}]:${port}`
+  return { agent: agent || undefined, identityFiles, hostEntry }
 }
 
 type Connection = { close: () => Promise<void> }
@@ -851,10 +864,10 @@ const withSshPublicKeyIdentities = async <T>(
             strictHostKeys,
             knownHostsFile,
           )
-          if (strictHostKeys && (await stat(knownHostsFile)).size === 0) {
+          if (strictHostKeys && !(await hostIsRemembered(knownHostsFile, configured.hostEntry))) {
             await stop()
             throw new Error(
-              `The Mac's host key was not recorded in ${knownHostsFile}, so the deploy stops before it hands over a password.`,
+              `The Mac's host key is not recorded in ${knownHostsFile}, so the deploy stops before it hands over a password.`,
             )
           }
           const sshCommonArgs = `${args} -o ControlPath=${controlPath}`

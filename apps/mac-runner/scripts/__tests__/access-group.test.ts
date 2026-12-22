@@ -13,15 +13,15 @@ const ADMIN = "ADMIN-0000-UUID"
 const GROUP = "com.apple.access_ssh"
 
 type Group = { members: string[]; uuids: string[]; nested: string[] }
-type State = { groups: Record<string, Group>; snapshots: Record<string, Group>[]; unreadable?: boolean }
+type State = { groups: Record<string, Group>; snapshots: Record<string, Group>[]; unreadable?: boolean; dropUuids?: boolean }
 
-const run = (initial: Record<string, Group>, options: { unreadable?: boolean; state?: State } = {}) => {
+const run = (initial: Record<string, Group>, options: { unreadable?: boolean; dropUuids?: boolean; state?: State } = {}) => {
   const dir = mkdtempSync(path.join(tmpdir(), "access-group-"))
   try {
     for (const tool of ["dscl", "dseditgroup"]) symlinkSync(stub, path.join(dir, tool))
     chmodSync(stub, 0o755)
     const stateFile = path.join(dir, "state.json")
-    const first: State = options.state ?? { groups: initial, snapshots: [], unreadable: options.unreadable }
+    const first: State = options.state ?? { groups: initial, snapshots: [], unreadable: options.unreadable, dropUuids: options.dropUuids }
     writeFileSync(stateFile, JSON.stringify(first))
     const play = () =>
       spawnSync("/bin/bash", [script, GROUP, "andrew"], {
@@ -83,5 +83,22 @@ describe("restrict-access-group.sh", () => {
     const { result, state } = run({ [GROUP]: { members: ["guest"], uuids: [], nested: [] } }, { unreadable: true })
     expect(result.status).not.toBe(0)
     expect(state.snapshots).toEqual([])
+  })
+
+  // Intent: access is never narrowed before the admin is read back as a direct member in both lists.
+  test("an existing group whose directory refuses the admin's UUID keeps everyone and fails", () => {
+    const { result, state } = run(
+      { [GROUP]: { members: ["guest"], uuids: ["UUID-OF-guest"], nested: ["NESTED-1"] } },
+      { dropUuids: true },
+    )
+    expect(result.status).not.toBe(0)
+    expect(state.groups[GROUP].members).toContain("guest")
+    expect(state.groups[GROUP].nested).toEqual(["NESTED-1"])
+  })
+
+  test("a missing group is never published when the admin's UUID cannot be recorded", () => {
+    const { result, state } = run({}, { dropUuids: true })
+    expect(result.status).not.toBe(0)
+    expect(Object.keys(state.groups)).toEqual([])
   })
 })

@@ -30,6 +30,8 @@
       filevault: fdesetup status
       macos_version: sw_vers --productVersion
       macos_pending: "softwareupdate -l 2>&1"
+      update_boot: "{{ macos_boot_probe }}"
+      update_marker: "cat {{ macos_update_marker | quote }} 2>/dev/null || true"
       clt: xcode-select -p
       clt_works: "clang --version"
       homebrew: "{{ devtools_homebrew }} --version"
@@ -136,10 +138,12 @@
                    r.power.stdout_lines | map('trim') | map('regex_replace', '^(\S+)\s+(\S+).*$', '\1 \2') | list) }}
           - name: FileVault is off
             ok: "{{ 'FileVault is Off' in r.filevault.stdout }}"
-          - name: "macOS is 27 and no 27 update is waiting"
+          - name: "macOS is 27, no 27 update is waiting and no install is waiting for its restart"
             ok: >-
               {{ r.macos_version.stdout | trim is match('^27\.') and
-                 listing_valid | bool and listing_pending | length == 0 }}
+                 listing_valid | bool and listing_pending | length == 0 and
+                 r.update_boot.rc == 0 and r.update_boot.stdout | trim != '' and
+                 r.update_marker.stdout | trim != r.update_boot.stdout | trim }}
           - name: the Xcode command line tools are installed and compile
             ok: "{{ r.clt.rc == 0 and r.clt_works.rc == 0 }}"
           - name: "{{ admin_home }} is closed to other accounts (mode 700)"

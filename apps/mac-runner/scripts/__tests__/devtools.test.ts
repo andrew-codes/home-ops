@@ -121,6 +121,34 @@ suite("devtools setup", () => {
     })
   })
 
+  it("keeps an index-only edit of flake.nix that the worktree undoes, and does not restore over it", () => {
+    withDevtools(({ run, checkout, origin }) => {
+      run()
+      const flakePath = path.join(checkout, "flake.nix")
+      const before = readFileSync(flakePath, "utf8")
+      writeFileSync(flakePath, before.replace("other = 1", "other = 2"))
+      git(checkout, "add", "flake.nix")
+      writeFileSync(flakePath, before)
+      writeFileSync(path.join(origin, "setup", "extra"), "x")
+      git(origin, "add", "-A")
+      git(origin, "commit", "-q", "-m", "second")
+      const result = run()
+      expect(result.output).toContain("has local changes")
+      expect(git(checkout, "diff", "--cached").trim()).toContain("+  other = 2;")
+    })
+  })
+
+  it("repairs a lost dotfiles link on a rerun at the same revision", () => {
+    withDevtools(({ run, check, home }) => {
+      run()
+      rmSync(path.join(home, ".dotfiles"))
+      expect(check().applied).toBe(1)
+      const rerun = run()
+      expect({ rc: rerun.rc, applied: rerun.applied }).toEqual({ rc: 0, applied: 0 })
+      expect(rerun.output).toMatch(/Install and configure devtools[\s\S]*changed: \[localhost\]/)
+    })
+  })
+
   it("drops the earlier stamp when the new apply fails, so verify's check fails", () => {
     withDevtools(({ run, check, checkout, fail }) => {
       expect(run().applied).toBe(0)

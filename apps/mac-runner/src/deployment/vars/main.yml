@@ -85,7 +85,7 @@ ci_staging_dir: /Library/Application Support/mac-runner
 # The check of an applied devtools, for deploy's tests and verify: the personalization in flake.nix
 # is this account's, the profile link exists, and the stamp names this revision and profile.
 devtools_applied_command: >-
-  test -L {{ admin_home | quote }}/.dotfiles &&
+  test "$(readlink {{ admin_home | quote }}/.dotfiles)" = {{ devtools_dir | quote }} &&
   grep -qE '^[[:space:]]*user = "{{ admin_username }}";' {{ devtools_dir | quote }}/flake.nix &&
   grep -qE "^[[:space:]]*uid = $(id -u {{ admin_username | quote }});" {{ devtools_dir | quote }}/flake.nix &&
   stamp="$(cat {{ devtools_stamp | quote }})" &&

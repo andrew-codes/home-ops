@@ -1,6 +1,6 @@
 import { probeSshLogin, withSshPublicKeyIdentities } from "../index"
 import { ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process"
-import { chmodSync, mkdirSync } from "node:fs"
+import { chmodSync, mkdirSync, symlinkSync } from "node:fs"
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import net from "node:net"
 import { tmpdir, userInfo } from "node:os"
@@ -136,6 +136,16 @@ const freePort = (): Promise<number> =>
           knownHostsFile: join(locked, "known_hosts"),
         }),
       ).rejects.toThrow(/cannot be written/)
+
+      // A store that takes writes but keeps nothing records no key, so no password may follow.
+      const sink = join(dir, "sink")
+      symlinkSync("/dev/null", sink)
+      await expect(
+        withSshPublicKeyIdentities([operatorKey], "publickey", async (select) => {
+          await select((args) => probeSshLogin(destination, args, { sshCommand: wrapper, strictHostKeys: true, knownHostsFile: sink }))
+          return "connected"
+        }, { destination, sshCommand: wrapper, strictHostKeys: true, knownHostsFile: sink }),
+      ).rejects.toThrow(/not recorded/)
     } finally {
       daemons.forEach((daemon) => daemon.kill())
       rmSync(dir, { recursive: true, force: true, maxRetries: 3 })

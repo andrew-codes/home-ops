@@ -23,14 +23,16 @@
       args:
         creates: "{{ devtools_dir }}/.git"
 
-    # setup rewrites the `user = "..."` and `uid = ...` lines of flake.nix for this account. Only
-    # lines that say exactly what setup writes for the admin user count as its own; any other change,
-    # staged or not, in flake.nix or elsewhere, is the operator's work and is kept.
+    # setup rewrites the `user = "..."` and `uid = ...` lines of flake.nix for this account, in the
+    # worktree only. Anything staged is the operator's, and so is any worktree change to flake.nix
+    # other than lines that say exactly what setup writes for the admin user; the index and the
+    # worktree are read apart so that one cannot cancel the other.
     - name: Check whether the devtools checkout has local work
       ansible.builtin.shell: |
         git -C {{ devtools_dir | quote }} status --porcelain -- . ':(exclude)flake.nix'
+        git -C {{ devtools_dir | quote }} diff --cached --name-only -- flake.nix
         own="\\+[[:space:]]*(user = \"{{ admin_username }}\";.*|uid = $(id -u {{ admin_username | quote }});.*)"
-        git -C {{ devtools_dir | quote }} diff HEAD -U0 -- flake.nix | grep -E '^[+-]' | grep -vE '^(\+\+\+|---)' \
+        git -C {{ devtools_dir | quote }} diff -U0 -- flake.nix | grep -E '^[+-]' | grep -vE '^(\+\+\+|---)' \
           | grep -vE '^-[[:space:]]*(user = "[^"]*"|uid = [0-9]+);' \
           | grep -vxE "$own" || true
       register: devtools_status
@@ -48,7 +50,7 @@
     # flake.nix goes back to the upstream text only to let the pull in, and setup then writes this
     # account's user and uid again. A run with nothing to pull leaves it as setup wrote it.
     - name: Put flake.nix back before updating
-      ansible.builtin.command: git -C {{ devtools_dir }} checkout HEAD -- flake.nix
+      ansible.builtin.command: git -C {{ devtools_dir }} checkout -- flake.nix
       changed_when: false
       when: devtools_status.stdout | trim | length == 0 and devtools_behind.stdout | trim != '0'
 
@@ -78,15 +80,16 @@
         path: "{{ infinitary_app }}"
       register: devtools_infinitary
 
-    - name: Read which devtools revision was applied
-      ansible.builtin.slurp:
-        src: "{{ devtools_stamp }}"
+    # The same check verify runs decides, so deploy repairs what verify would report: a missing link,
+    # a stamp of another revision or personalization that is not this account's. A checkout with
+    # local work always runs again, and its stamp says so.
+    - name: Check the applied state
+      ansible.builtin.shell: "{{ devtools_applied_command }}"
       register: devtools_applied
       failed_when: false
+      changed_when: false
+      check_mode: false
 
-    # Homebrew and Infinitary alone do not show a finished setup, so a run counts only when its
-    # stamp names this revision and profile. A checkout with local work always runs again, and its
-    # stamp says so.
     - name: Work out what the setup would apply
       ansible.builtin.set_fact:
         devtools_wanted: "{{ devtools_head.stdout | trim ~ ' ' ~ devtools_profile ~ (' local-changes' if devtools_status.stdout | trim | length > 0 else '') }}"
@@ -95,7 +98,7 @@
         devtools_run: >-
           {{ devtools_status.stdout | trim | length > 0 or
              not (devtools_brew.stat.exists and devtools_infinitary.stat.exists) or
-             (devtools_applied.content | default('') | b64decode | trim) != devtools_wanted }}
+             devtools_applied.rc != 0 }}
 
     - name: Create the log and state directories
       ansible.builtin.file:

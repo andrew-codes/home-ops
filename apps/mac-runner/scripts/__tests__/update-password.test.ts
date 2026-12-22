@@ -48,6 +48,7 @@ type Mode =
   | "after-install-unreadable"
   | "interrupted-after-install"
   | "finished-earlier"
+  | "status-published-late"
 
 // A softwareupdate that behaves like the real one where it matters here: it takes the password on
 // stdin, keeps its arguments, and a successful install "restarts" the Mac by moving the boot time.
@@ -226,7 +227,8 @@ const updateOnce = (
     }
   } finally {
     stopInstaller(directory)
-    rmSync(directory, { recursive: true, force: true })
+    // An interrupted ansible-playbook can still be writing its async result when the directory goes.
+    rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
   }
 }
 
@@ -304,6 +306,11 @@ suite("the macOS update task and the admin password", () => {
       argv: "",
       markerLeft: false,
     })
+  })
+
+  it("waits through the moment between the installer's end and its published exit status", () => {
+    const result = updateOnce("status-published-late")
+    expect({ status: result.status, boot: result.boot, why: result.status === 0 ? "" : result.output }).toEqual({ status: 0, boot: "2000", why: "" })
   })
 
   it("does not restart for a marker of an earlier boot", () => {

@@ -62,7 +62,7 @@ const expectedItems = [
   "the names are Mac runner and mac-runner",
   "the Mac never sleeps and restarts after a power cut",
   "FileVault is off",
-  "macOS is 27 and no 27 update is waiting",
+  "macOS is 27, no 27 update is waiting and no install is waiting for its restart",
   "the Xcode command line tools are installed and compile",
   "/Users/andrew is closed to other accounts (mode 700)",
   "Homebrew is installed",
@@ -211,6 +211,13 @@ suite("verify.yml", () => {
     ])
   })
 
+  // Intent: an unfinished update cannot count as ready.
+  it("fails while an install of this boot waits for its restart", () => {
+    const boot = "{ sec = 1790000000, usec = 123456 } Mon Sep 21 10:13:20 2026\n"
+    const { lines } = verify({ ...readings, update_marker: { out: boot }, macos_pending: { out: "Software Update Tool\n\nFinding available software\nNo new software available.\n" } })
+    expect(failing(lines)).toEqual(["macOS is 27, no 27 update is waiting and no install is waiting for its restart"])
+  })
+
   it("fails when another runner version than the pinned one answers", () => {
     expect(failing(verify({ ...readings, ci_runner: { out: "2.339.10\n" } }).lines)).toEqual([
       "backroom-ci runs the GitHub Actions runner 2.339.1",
@@ -227,12 +234,12 @@ suite("verify.yml", () => {
 
   it("fails when the update list cannot be read, and when a macOS 27 update is pending", () => {
     expect(failing(verify({ ...readings, macos_pending: { out: "", rc: 1 } }).lines)).toEqual([
-      "macOS is 27 and no 27 update is waiting",
+      "macOS is 27, no 27 update is waiting and no install is waiting for its restart",
     ])
     // A listing whose entry names no version is not read as "nothing pending".
     const unreadable = "Software Update found the following new or updated software:\n* Label: macOS Tahoe 27.4-27E100\n\tTitle: macOS\n"
     expect(failing(verify({ ...readings, macos_pending: { out: unreadable } }).lines)).toEqual([
-      "macOS is 27 and no 27 update is waiting",
+      "macOS is 27, no 27 update is waiting and no install is waiting for its restart",
     ])
     const pending = [
       "Software Update Tool",
@@ -243,7 +250,7 @@ suite("verify.yml", () => {
       "",
     ].join("\n")
     expect(failing(verify({ ...readings, macos_pending: { out: pending } }).lines)).toEqual([
-      "macOS is 27 and no 27 update is waiting",
+      "macOS is 27, no 27 update is waiting and no install is waiting for its restart",
     ])
   })
 })

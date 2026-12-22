@@ -61,7 +61,9 @@ if (tool === "dscl") {
   } else if (op === "-append" || op === "-delete") {
     const g = group(path.basename(target))
     const list = { GroupMembers: "uuids", GroupMembership: "members", NestedGroups: "nested" }[key]
-    if (op === "-append") g[list].push(value)
+    if (op === "-append") {
+      if (!(state.dropUuids && key === "GroupMembers")) g[list].push(value)
+    }
     else g[list] = g[list].filter((item) => item !== value)
     save()
   } else if (op === "-change" && key === "RecordName") {
@@ -84,7 +86,7 @@ if (tool === "dscl") {
     const user = get("-a") ?? get("-d")
     if (args.includes("-a")) {
       if (!g.members.includes(user)) g.members.push(user)
-      if (!g.uuids.includes(uuidOf(user))) g.uuids.push(uuidOf(user))
+      if (!state.dropUuids && !g.uuids.includes(uuidOf(user))) g.uuids.push(uuidOf(user))
     } else {
       g.members = g.members.filter((member) => member !== user)
       g.uuids = g.uuids.filter((uuid) => uuid !== uuidOf(user))

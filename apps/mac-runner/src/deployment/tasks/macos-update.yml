@@ -92,7 +92,7 @@
 
     - name: Note the boot this install starts under, and clear the last exit status
       ansible.builtin.shell: |
-        rm -f {{ macos_update_status | quote }}
+        rm -f {{ macos_update_status | quote }} {{ (macos_update_status ~ '.partial') | quote }}
         echo {{ macos_boot_now | quote }} > {{ macos_update_marker | quote }}
       when: macos_install_start | bool and macos_installer_running.rc != 0
 
@@ -100,7 +100,8 @@
       ansible.builtin.shell: |
         exec 3<&0
         ( softwareupdate --install {{ macos_updates | map('quote') | join(' ') }} --agree-to-license --user {{ admin_username | quote }} --stdinpass <&3 >/dev/null 2>&1
-          echo $? > {{ macos_update_status | quote }} ) </dev/null >/dev/null 2>&1 &
+          rc=$?
+          echo $rc > {{ (macos_update_status ~ '.partial') | quote }} && mv {{ (macos_update_status ~ '.partial') | quote }} {{ macos_update_status | quote }} ) </dev/null >/dev/null 2>&1 &
       args:
         stdin: "{{ admin_password }}"
       vars:
@@ -108,12 +109,19 @@
       no_log: true
       when: macos_install_start | bool and macos_installer_running.rc != 0
 
-    # Ends when the exit status is there, or when no installer is left to write one.
+    # The exit status is published whole (written aside, then moved), so a file that exists is a
+    # result. A missing file with no installer running is the wrapper between the installer's end
+    # and that move, so it is looked at again before it counts as "none".
     - name: Wait for the installer to end
       ansible.builtin.shell: |
         if test -f {{ macos_update_status | quote }}; then cat {{ macos_update_status | quote }}
         elif pgrep -x softwareupdate >/dev/null; then exit 1
-        else echo none; fi
+        else
+          sleep 3
+          if test -f {{ macos_update_status | quote }}; then cat {{ macos_update_status | quote }}
+          elif pgrep -x softwareupdate >/dev/null; then exit 1
+          else echo none; fi
+        fi
       register: macos_install_status
       changed_when: false
       failed_when: false

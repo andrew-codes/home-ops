@@ -52,7 +52,7 @@ Apple's first screens cannot be answered by Ansible, so a person at a display an
 6. In Terminal on the Mac, type this line, which authorises only firstmate's key (the `squ` filter keeps the account's other keys out): `mkdir .ssh; curl https://github.com/andrew-codes.keys | grep squ | tee .ssh/authorized_keys`. Exactly one line starting with `ssh-ed25519` must appear.
 After step 6 the by-hand part is over. Everything else, the deploy included, is the crew's: it runs `nx run mac-runner:deploy` with the password from the app's Secrets, and the deploy replaces `authorized_keys` with the operator list. Pairing the Mac with Infinitary stays the captain's click in Settings.
 
-The deploy and `verify` remember the Mac's host key the first time, in `~/.ssh/known_hosts` of the computer that runs them, and refuse a different one, whatever that computer's ssh configuration says, because the deploy sends the admin password over that connection. They stop before any password is sent when that file cannot be written. After a wipe the Mac has a new host key, so the crew forgets the old one in that same file before the next run: `ssh-keygen -R <address>`.
+The deploy and `verify` remember the Mac's host key the first time, in `~/.ssh/known_hosts` of the computer that runs them, and refuse a different one, whatever that computer's ssh configuration says, because the deploy sends the admin password over that connection. They stop before any password is sent when that file cannot be written or holds no record for the Mac once connected. After a wipe the Mac has a new host key, so the crew forgets the old one in that same file before the next run: `ssh-keygen -R <address> -f ~/.ssh/known_hosts`.
 
 ## Screen Sharing and the missing monitor
 
