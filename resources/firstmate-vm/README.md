@@ -815,8 +815,10 @@ auth whoami` runs the README's own kubeconfig against a stand-in API server that
   helper's message for a missing token.
 - **gcx after a restart.** The launcher and the deploy step ran with gcx 1.8.0 in an Ubuntu 24.04 container,
   with a throwaway Login and Default keyring, a display that a prompt could open on and two stand-in Grafana
-  servers (`tests/test_gcx.py`). Not seen: the deploy storing the real token on the guest, or `gcx` reading
-  the real Grafana after a restart of `firstmate-vm`.
+  servers (`tests/test_gcx.py`). Seen on Dec 17, 2026: after the deploy that stored the real token on the guest
+  (verify passed), `gcx` answered on `firstmate-vm` as the read-only Grafana service account, with no launcher
+  warning. Not seen: `gcx` reading the real Grafana after a restart of `firstmate-vm`, since the VM has not
+  restarted since that deploy.
 - **The phone button, and a keyring password that no longer matches.** On Dec 17, 2026, after `provision`,
   `deploy` and a **Reboot** in Proxmox, the Default keyring opened at boot with nobody signed in, and `kubectl`
   read the cluster. The phone key's limits and a password that no longer matches ran only in containers and a
