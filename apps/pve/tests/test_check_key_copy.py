@@ -15,15 +15,20 @@ disposable, and their fingerprints are worked out from the same published formul
 """
 
 import base64
+import contextlib
 import hashlib
+import importlib.util
+import io
 import json
 import os
 import pathlib
+import random
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 APP = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = APP / "scripts" / "check-key-copy.py"
@@ -486,6 +491,54 @@ class CheckKeyCopy(unittest.TestCase):
         self.assertEqual(result.returncode, 4, out)
         self.assertIn("STOPPED: the ssh login to pve-next failed with status 255.", out)
         self.assertNoKeyMaterial(out)
+
+
+def load_checker():
+    spec = importlib.util.spec_from_file_location("check_key_copy", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class NeverPrintsKey(unittest.TestCase):
+    """Property check with a fixed seed: the real cli() never prints key material, whatever an exception says.
+
+    Rule: the check never prints key contents on any path, including a failure. The generated keys are
+    disposable random 32-byte keys. Only the two functions that reach pve-next and the vault are replaced,
+    so main() and cli() run as written.
+    """
+
+    SEED = 20261222
+    CASES = 25
+
+    def test_no_exception_text_carrying_key_material_reaches_the_output(self):
+        checker = load_checker()
+        rng = random.Random(self.SEED)
+        argv = ["check-key-copy.py", "andrew@pve-next", "home-ops"]
+        for case in range(self.CASES):
+            raw = bytes(rng.randrange(256) for _ in range(32))
+            forms = [
+                base64.b64encode(raw).decode(),
+                raw.hex(),
+                repr(raw),
+                hashlib.sha256(raw).hexdigest(),
+                json.dumps({"data": base64.b64encode(raw).decode()}),
+            ]
+            for exc_type in (RuntimeError, OSError, KeyError, ValueError):
+                for form in forms:
+                    message = "failure carrying " + form
+                    with self.subTest(case=case, exc=exc_type.__name__, form=form[:12]):
+                        out = io.StringIO()
+                        with mock.patch.object(sys, "argv", argv), \
+                                mock.patch.object(checker, "read_pve_next", return_value=(None, "0" * 64)), \
+                                mock.patch.object(checker, "named_copy", side_effect=exc_type(message)), \
+                                contextlib.redirect_stdout(out):
+                            code = checker.cli()
+                        text = out.getvalue()
+                        self.assertEqual(code, 4, text)
+                        self.assertIn("STOPPED: unexpected %s." % exc_type.__name__, text)
+                        for leaked in [form, base64.b64encode(raw).decode(), raw.hex(), repr(raw)]:
+                            self.assertNotIn(leaked, text)
 
 
 if __name__ == "__main__":
