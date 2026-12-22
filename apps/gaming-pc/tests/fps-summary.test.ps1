@@ -188,20 +188,38 @@ function Invoke-GameRun {
     finally { Remove-Item -LiteralPath $out, "$out.tmp" -Force -ErrorAction SilentlyContinue }
 }
 
-# Per 10 rows the game presents 2, webview2 and the Logitech agent 3 each and
-# DSX 2, so each background app out-presents the game and only the folder check
-# keeps them from being named.
-$mixed = @($header)
-for ($i = 0; $i -lt 300; $i++) {
-    if ($i % 10 -lt 3) { $mixed += New-PidRow 'msedgewebview2.exe' 20 '13.889' }
-    elseif ($i % 10 -lt 6) { $mixed += New-PidRow 'logioptionsplus_agent.exe' 30 '13.889' }
-    elseif ($i % 10 -lt 8) { $mixed += New-PidRow 'DSX.exe' 40 '13.889' }
-    else { $mixed += New-PidRow 'W40kSoulstorm.exe' 10 '16.667' }
+# One second is 1000 rows (1 ms of fake clock each): the game presents 60 frames
+# at 16.667 ms beside webview2 and the Logitech agent at 72 each (13.889 ms), the
+# rest being dwm.exe. Both background apps out-present the game; only the
+# folder check keeps them from being named. The header costs the first window a row.
+function Invoke-GameRun1ms {
+    param([string[]]$Lines)
+    $script:clock = 0
+    $script:windows = [Collections.Generic.List[string]]::new()
+    $out = Join-Path ([IO.Path]::GetTempPath()) ("fps-test-{0}.prom" -f [guid]::NewGuid())
+    try {
+        Invoke-FpsSummariser -Reader ([IO.StringReader]::new(($Lines -join "`n") + "`n")) `
+            -OutputPath $out -WindowSeconds 1 -IsGame $resolver `
+            -Now { $script:clock += 1; $script:clock } `
+            -OnWindow { param($Text) $script:windows.Add($Text) }
+        return @{ Windows = $script:windows }
+    }
+    finally { Remove-Item -LiteralPath $out, "$out.tmp" -Force -ErrorAction SilentlyContinue }
 }
-$result = Invoke-GameRun -Lines $mixed
+$mixed = @($header)
+for ($i = 0; $i -lt 3000; $i++) {
+    $slot = $i % 1000
+    if ($slot -lt 72) { $mixed += New-PidRow 'msedgewebview2.exe' 20 '13.889' }
+    elseif ($slot -lt 144) { $mixed += New-PidRow 'logioptionsplus_agent.exe' 30 '13.889' }
+    elseif ($slot -lt 204) { $mixed += New-PidRow 'W40kSoulstorm.exe' 10 '16.667' }
+    else { $mixed += New-PidRow 'dwm.exe' 50 '16.667' }
+}
+$result = Invoke-GameRun1ms -Lines $mixed
 Assert-Equal 3 $result.Windows.Count 'three windows with a game beside background apps'
-Assert-Equal 'W40kSoulstorm.exe' (Get-Sample $result.Windows[1] 'gaming_pc_fps_average').App 'the game is named although background apps present more frames'
-Assert-Equal 'W40kSoulstorm.exe' (Get-Sample $result.Windows[1] 'gaming_pc_active_app_info').App 'active_app_info names the game, not a background app'
+$avg = Get-Sample $result.Windows[1] 'gaming_pc_fps_average'
+Assert-Equal 'W40kSoulstorm.exe' $avg.App 'the 60 fps game is named although two background apps present 72 fps'
+Assert-Equal '60.00' $avg.Value 'the game rate is its own 60 fps, not a background app rate'
+Assert-Equal 'W40kSoulstorm.exe' (Get-Sample $result.Windows[1] 'gaming_pc_active_app_info').App 'active_app_info names the game'
 
 # Background apps alone, an unreadable process and an unknown process id: nothing is named.
 $background = @($header)
@@ -219,11 +237,33 @@ Assert-Equal '' ($result.Windows -join '') 'background apps alone name nothing'
 Assert-Equal '' $result.File 'the textfile is empty when only background apps present'
 
 # A process id that Windows reuses for a different program is looked up again.
+# The lookup answers in call order: pid 10 is first webview2, then the game, so
+# a cache keyed on the process id alone would keep calling it a background app.
+$script:pathAnswers = [Collections.Generic.Queue[string]]::new()
+$script:pathAnswers.Enqueue($paths['20'])
+$script:pathAnswers.Enqueue($paths['10'])
+$resolver = New-FpsGameResolver -GetRoots { $roots } -GetProcessPath { param($ProcessId) $script:pathAnswers.Dequeue() }
 $reused = @($header)
-for ($i = 0; $i -lt 100; $i++) { $reused += New-PidRow 'msedgewebview2.exe' 10 '13.889' }
-for ($i = 0; $i -lt 100; $i++) { $reused += New-PidRow 'W40kSoulstorm.exe' 10 '16.667' }
+for ($i = 0; $i -lt 30; $i++) { $reused += New-PidRow 'msedgewebview2.exe' 10 '13.889' }
+for ($i = 0; $i -lt 50; $i++) { $reused += New-PidRow 'W40kSoulstorm.exe' 10 '16.667' }
+for ($i = 0; $i -lt 120; $i++) { $reused += New-PidRow 'dwm.exe' 50 '16.667' }
 $result = Invoke-GameRun -Lines $reused
-Assert-Equal 'W40kSoulstorm.exe' (Get-Sample $result.Windows[1] 'gaming_pc_fps_average').App 'a reused process id is checked again for the new program'
+Assert-Equal 'W40kSoulstorm.exe' (Get-Sample $result.Windows[0] 'gaming_pc_fps_average').App 'a reused process id is checked again for the new program'
+
+# A lookup that fails once (the process was not queryable yet) is asked again in the next window.
+$script:pathAnswers = [Collections.Generic.Queue[string]]::new()
+$script:pathAnswers.Enqueue('')
+$script:pathAnswers.Enqueue($paths['10'])
+$retry = @($header)
+for ($i = 0; $i -lt 200; $i++) { $retry += New-PidRow 'W40kSoulstorm.exe' 10 '16.667' }
+$result = Invoke-GameRun -Lines $retry
+Assert-Equal '' $result.Windows[0] 'a failed lookup names nothing in its window'
+Assert-Equal 'W40kSoulstorm.exe' (Get-Sample $result.Windows[1] 'gaming_pc_fps_average').App 'a failed lookup is retried in the next window'
+
+# A missing or unreadable libraryfolders.vdf leaves the fixed roots and Steam's own library.
+$fallback = Get-FpsCurrentGameRoots -SteamPath (Join-Path ([IO.Path]::GetTempPath()) "no-steam-$([guid]::NewGuid())")
+Assert-Equal $true ($fallback -contains 'G:\') 'a missing libraryfolders.vdf keeps the games drive root'
+Assert-Equal $true (@($fallback | Where-Object { $_ -like '*\steamapps\common\' }).Count -ge 1) 'a missing libraryfolders.vdf keeps steam library 0'
 
 # A header without ProcessID cannot say which process presented, so it is an error.
 $threw = $false

@@ -58,29 +58,7 @@ foreach ($application in $script:FpsIgnoredApplications) {
     $presentMonArguments += @('--exclude', $application)
 }
 
-# PresentMon lists every process that presents, background apps included, so a
-# process counts as a game only when its executable is inside a game library.
-# Win32_Process.ExecutablePath is used because, unlike Get-Process, it answers
-# for protected processes when run as SYSTEM.
-function Get-FpsProcessPath {
-    param($ProcessId)
-
-    $process = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$([int]$ProcessId)" `
-        -Property ExecutablePath -ErrorAction SilentlyContinue
-    return $process.ExecutablePath
-}
-
-function Get-FpsCurrentGameRoots {
-    $steam = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam' -ErrorAction SilentlyContinue).InstallPath
-    if (-not $steam) { $steam = 'C:\Program Files (x86)\Steam' }
-    $vdfPath = Join-Path $steam 'config\libraryfolders.vdf'
-    $vdf = if (Test-Path -LiteralPath $vdfPath) { [IO.File]::ReadAllText($vdfPath) } else { '' }
-    $drives = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' } |
-        ForEach-Object { $_.Name.Substring(0, 1) })
-    # Steam's own folder is library 0 even when the file has not been written yet.
-    return @(Get-FpsGameRoots -SteamVdfText $vdf -FixedDriveLetters $drives) + ($steam.TrimEnd('\') + '\steamapps\common\')
-}
-
+# A process counts as a game only when its executable is inside a game library.
 $isGame = New-FpsGameResolver -GetProcessPath { param($ProcessId) Get-FpsProcessPath $ProcessId } `
     -GetRoots { Get-FpsCurrentGameRoots }
 

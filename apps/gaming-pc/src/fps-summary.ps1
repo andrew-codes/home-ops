@@ -70,7 +70,8 @@ function Get-FpsGameRoots {
     )
 
     $roots = [Collections.Generic.List[string]]::new()
-    $roots.AddRange([string[]](Get-FpsSteamLibraryRoots -VdfText $SteamVdfText))
+    # Wrapped in @() because an empty result unrolls to $null, which AddRange rejects.
+    foreach ($steamRoot in @(Get-FpsSteamLibraryRoots -VdfText $SteamVdfText)) { $roots.Add($steamRoot) }
     $roots.Add("$($script:FpsGamesDriveLetter):\")
     $roots.Add('C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\games\')
     $roots.Add('C:\Program Files\Epic Games\')
@@ -100,6 +101,49 @@ function Test-FpsPathInRoots {
         }
     }
     return $false
+}
+
+function Get-FpsProcessPath {
+    <#
+    .SYNOPSIS
+        Executable path of a process, or $null when Windows will not say.
+    .DESCRIPTION
+        Win32_Process.ExecutablePath is used because, unlike Get-Process, it
+        answers for protected processes when run as SYSTEM.
+    #>
+    param([Parameter(Mandatory = $true)]$ProcessId)
+
+    $process = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$([int]$ProcessId)" `
+        -Property ExecutablePath -ErrorAction SilentlyContinue
+    return $process.ExecutablePath
+}
+
+function Get-FpsCurrentGameRoots {
+    <#
+    .SYNOPSIS
+        The game roots of this machine; never throws.
+    .DESCRIPTION
+        An unreadable or missing libraryfolders.vdf leaves the fixed roots and
+        Steam's own library, so one bad file cannot stop every game being named.
+    .PARAMETER SteamPath
+        Steam's install folder. Empty means ask the registry, then the default.
+    #>
+    param([string]$SteamPath = '')
+
+    if (-not $SteamPath) {
+        $SteamPath = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam' -ErrorAction SilentlyContinue).InstallPath
+    }
+    if (-not $SteamPath) { $SteamPath = 'C:\Program Files (x86)\Steam' }
+    $vdf = ''
+    try { $vdf = [IO.File]::ReadAllText((Join-Path $SteamPath 'config\libraryfolders.vdf')) } catch { $vdf = '' }
+    $drives = @()
+    try {
+        $drives = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' } |
+            ForEach-Object { $_.Name.Substring(0, 1) })
+    }
+    catch { $drives = @() }
+    # Steam's own folder is library 0 even when the file is missing or has not been written yet.
+    return @(Get-FpsGameRoots -SteamVdfText $vdf -FixedDriveLetters $drives) + ($SteamPath.TrimEnd('\') + '\steamapps\common\')
 }
 
 function New-FpsGameResolver {
@@ -292,8 +336,8 @@ function Invoke-FpsSummariser {
         Called with the text of each window after it is written.
     .PARAMETER IsGame
         Called with a process id and application name the first time that pair
-        presents; true counts its frames. Answers are cached, so the per-line
-        cost stays a dictionary lookup. The default counts every process.
+        presents; true counts its frames. Answers are cached for one window, so the
+        per-line cost stays a dictionary lookup. The default counts every process.
     #>
     param(
         [Parameter(Mandatory = $true)][IO.TextReader]$Reader,
@@ -396,6 +440,8 @@ function Invoke-FpsSummariser {
             [void](Write-FpsTextfile -Path $OutputPath -Content $text)
             & $OnWindow $text
             $frames.Clear()
+            # A lookup that failed or a library added since may answer differently now.
+            $isGameCache.Clear()
             $windowStart = $tick
         }
     }

@@ -611,17 +611,21 @@ library; the **Game** filter on the dashboard lists what was named, so it lists 
 
 - PresentMon's `ProcessID` column is resolved to an executable path with
   `Win32_Process.ExecutablePath`, which answers for protected processes when run as SYSTEM.
-  The answer is cached per process id and application name. A failed lookup counts as not a game.
+  The answer is cached per process id and application name for one 30 s window, so a lookup that failed is tried again in the next window. A failed lookup counts as not a game.
 - Game libraries are every Steam library in `libraryfolders.vdf` (its `steamapps\common`
-  folder), the games drive `G:\`, and the Ubisoft Connect, Xbox app (`XboxGames`), Epic and
+  folder; a missing or unreadable file leaves Steam's own library), the games drive `G:\`, and the Ubisoft Connect, Xbox app (`XboxGames`), Epic and
   GOG folders. They are re-read at most once a minute.
 - Among the processes in a library, the one with the most frames in the 30 s window is named,
   as long as it ran at 15 fps or more. `$FpsIgnoredApplications` still applies first, and
   now also holds `DSX.exe` and `wallpaper64.exe`, which Steam installs into a library.
 - A game installed somewhere else is never named. Add its folder to `Get-FpsGameRoots` in
   [`src/fps-summary.ps1`](src/fps-summary.ps1).
-- If a game still does not appear after a deploy, PresentMon is not seeing its frames
-  (check `fps-exporter.log` and PresentMon issue 573 above), which is a separate problem.
+- If a game does not appear after a deploy, first check that its executable is inside one of
+  these folders. Only then suspect PresentMon not seeing its frames (`fps-exporter.log`,
+  PresentMon issue 573 above), which is a separate problem.
+- [`tests/windows-game-lookup.check.ps1`](tests/windows-game-lookup.check.ps1) checks the two
+  Windows-only steps (the CIM path lookup and the library discovery) on a disposable Windows
+  machine. It is not part of `yarn nx test gaming-pc`.
 
 Where things live: `C:\Program Files\windows_exporter`, `C:\Program Files\OhmGraphite`,
 `C:\Program Files\smartmontools` and `C:\ProgramData\gaming-pc\monitoring` (PresentMon,
