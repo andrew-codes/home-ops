@@ -25,8 +25,11 @@ main_json="$(read_yaml "$WORKFLOWS/commit-main.yml")" || exit 1
 all_json="$(read_yaml "$WORKFLOWS/deploy-all.yml")" || exit 1
 manual_json="$(read_yaml "$WORKFLOWS/manual-deploy.yml")" || exit 1
 pr_json="$(read_yaml "$WORKFLOWS/pull-request-master.yml")" || exit 1
-graph="$(cd "$ROOT" && NX_DAEMON=false NX_NO_CLOUD=true yarn nx graph --print 2>/dev/null)" || {
-  echo "FAIL  could not read the project graph" >&2
+# Read from the files, not from the Nx project graph: building the graph hashes every file in the
+# repository, which would make every file an input of this test.
+nx_json="$(cat "$ROOT/nx.json")"
+targets_json="$(cd "$ROOT" && git ls-files -z '**/project.json' | xargs -0 jq -s '[.[] | .targets // {} | to_entries[] | {name: .key, cache: .value.cache}]')" || {
+  echo "FAIL  could not read the project files" >&2
   exit 1
 }
 
@@ -46,14 +49,16 @@ check() { # name, expected, jq filter, name of the document variable
 }
 
 # Nx 24 ignores the old cacheableOperations list, so each target says whether it caches.
-check "only test targets are cacheable" "" \
-  '[.graph.nodes[].data.targets | to_entries[] | select(.value.cache == true) | .key | select(. != "test" and (startswith("test/") | not))] | unique | join(",")' graph
-
-check "no deploy, provision, plan, publish, coverage or verify target is cacheable" "0" \
-  '[.graph.nodes[].data.targets | to_entries[] | select(.value.cache == true) | .key | select(test("deploy|provision|plan|publish|coverage|verify|image|package"))] | length' graph
-
-check "every project's test target is cacheable, except firstmate-vm's, which CI runs in parts" "firstmate-vm" \
-  '[.graph.nodes[] | select(.data.targets.test != null and (.data.targets.test.cache != true)) | .name] | join(",")' graph
+check "nx.json sets no cacheableOperations" "none" \
+  'if .tasksRunnerOptions != null then "found" else "none" end' nx_json
+check "only test targets are cacheable by default" "test,test/*" \
+  '[.targetDefaults | to_entries[] | select(.value.cache == true) | .key] | sort | join(",")' nx_json
+check "lint stays uncached, whatever the eslint plugin infers" "false" \
+  '.targetDefaults.lint.cache | tostring' nx_json
+check "a project that sets cache on a target sets it on a test target" "" \
+  '[.[] | select(.cache == true) | .name | select(. != "test" and (startswith("test/") | not))] | unique | join(",")' targets_json
+check "no target a project sets to cache is a deploy, provision, plan, publish, coverage or verify one" "0" \
+  '[.[] | select(.cache == true) | .name | select(test("deploy|provision|plan|publish|coverage|verify|image|package"))] | length' targets_json
 
 if (cd "$ROOT" && git grep -nE 'nxCloudId|nxCloudAccessToken|NX_CLOUD_ID' -- nx.json package.json '**/project.json' .github) | grep -q .; then
   echo "FAIL  a workspace ID or token is committed"
