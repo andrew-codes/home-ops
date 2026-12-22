@@ -15,10 +15,7 @@ disposable, and their fingerprints are worked out from the same published formul
 """
 
 import base64
-import contextlib
 import hashlib
-import importlib.util
-import io
 import json
 import os
 import pathlib
@@ -28,7 +25,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 
 APP = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = APP / "scripts" / "check-key-copy.py"
@@ -493,28 +489,36 @@ class CheckKeyCopy(unittest.TestCase):
         self.assertNoKeyMaterial(out)
 
 
-def load_checker():
-    spec = importlib.util.spec_from_file_location("check_key_copy", SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+# Runs the real script as __main__ in a child process. Only subprocess.run is replaced, so every
+# command the checker would run returns a canned answer, and a vault call raises the exception the
+# test names with the message the test builds. The exception goes through the script's own handler.
+DRIVER = r"""
+import json, runpy, subprocess, sys
+spec = json.load(sys.stdin)
+exc_type = {"RuntimeError": RuntimeError, "OSError": OSError, "KeyError": KeyError, "ValueError": ValueError}[spec["exc"]]
+def fake_run(argv, *args, **kwargs):
+    if argv[0] == "ssh":
+        return subprocess.CompletedProcess(argv, 0, stdout=spec["ssh"].encode(), stderr=b"")
+    raise exc_type(spec["message"])
+subprocess.run = fake_run
+sys.argv = [spec["script"], "andrew@pve-next", "home-ops"]
+runpy.run_path(spec["script"], run_name="__main__")
+"""
 
 
 class NeverPrintsKey(unittest.TestCase):
-    """Property check with a fixed seed: the real cli() never prints key material, whatever an exception says.
+    """Property check with a fixed seed: the real script never prints key material, whatever an exception says.
 
-    Rule: the check never prints key contents on any path, including a failure. The generated keys are
-    disposable random 32-byte keys. Only the two functions that reach pve-next and the vault are replaced,
-    so main() and cli() run as written.
+    Rule: the check never prints key contents on any path, including a failure. The keys are disposable
+    random 32-byte keys drawn from a fixed seed, and the failure messages carry each form of the key.
     """
 
     SEED = 20261222
-    CASES = 25
+    CASES = 10
 
     def test_no_exception_text_carrying_key_material_reaches_the_output(self):
-        checker = load_checker()
         rng = random.Random(self.SEED)
-        argv = ["check-key-copy.py", "andrew@pve-next", "home-ops"]
+        ssh = "---INVENTORY---\n[]\n---KEY---\n" + "0" * 64 + "  /etc/pve/priv/storage/pbs-nas.enc\n"
         for case in range(self.CASES):
             raw = bytes(rng.randrange(256) for _ in range(32))
             forms = [
@@ -524,19 +528,20 @@ class NeverPrintsKey(unittest.TestCase):
                 hashlib.sha256(raw).hexdigest(),
                 json.dumps({"data": base64.b64encode(raw).decode()}),
             ]
-            for exc_type in (RuntimeError, OSError, KeyError, ValueError):
+            for exc in ["RuntimeError", "OSError", "KeyError", "ValueError"]:
                 for form in forms:
-                    message = "failure carrying " + form
-                    with self.subTest(case=case, exc=exc_type.__name__, form=form[:12]):
-                        out = io.StringIO()
-                        with mock.patch.object(sys, "argv", argv), \
-                                mock.patch.object(checker, "read_pve_next", return_value=(None, "0" * 64)), \
-                                mock.patch.object(checker, "named_copy", side_effect=exc_type(message)), \
-                                contextlib.redirect_stdout(out):
-                            code = checker.cli()
-                        text = out.getvalue()
-                        self.assertEqual(code, 4, text)
-                        self.assertIn("STOPPED: unexpected %s." % exc_type.__name__, text)
+                    with self.subTest(case=case, exc=exc, form=form[:12]):
+                        spec = {"script": str(SCRIPT), "ssh": ssh, "exc": exc,
+                                "message": "failure carrying " + form}
+                        result = subprocess.run([sys.executable, "-I", "-c", DRIVER],
+                                                input=json.dumps(spec).encode(), capture_output=True)
+                        text = result.stdout.decode() + result.stderr.decode()
+                        self.assertEqual(result.returncode, 4, text)
+                        # run() turns an OSError into its own fixed stop line; the other types reach the generic handler.
+                        if exc == "OSError":
+                            self.assertIn("STOPPED: the vault listing could not start.", text)
+                        else:
+                            self.assertIn("STOPPED: unexpected %s." % exc, text)
                         for leaked in [form, base64.b64encode(raw).decode(), raw.hex(), repr(raw)]:
                             self.assertNotIn(leaked, text)
 

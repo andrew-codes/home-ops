@@ -301,18 +301,13 @@ def main():
     return 1
 
 
-def cli():
-    """The exit status of one run. Every exception ends here, so no exception text can reach the output."""
+if __name__ == "__main__":
     try:
-        return main()
+        sys.exit(main())
     except Stop as stop:
         print("STOPPED: %s." % stop)
-        return 4
+        sys.exit(4)
     except Exception as error:
         # Only the exception's type, never its text: a message could carry key material.
         print("STOPPED: unexpected %s." % type(error).__name__)
-        return 4
-
-
-if __name__ == "__main__":
-    sys.exit(cli())
+        sys.exit(4)
