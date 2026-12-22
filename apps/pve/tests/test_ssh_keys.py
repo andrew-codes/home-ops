@@ -161,6 +161,48 @@ class SshKeyTaskTests(unittest.TestCase):
                 self.assertEqual(self.root_keys.read_text().splitlines(), [EXISTING, *landed])
                 self.assertFalse(self.dropin.exists())
 
+    # Intent: HOO-529 part multi-node-deploy. On a Proxmox VE node /root/.ssh/authorized_keys is
+    # a link into /etc/pve/priv, which is the cluster file system. It does not let a file be
+    # replaced by a rename in its directory, so the stand-in is a directory nobody can write to
+    # holding a file its owner can: only an in-place write reaches the file.
+    def link_root_keys_into(self, directory, existing=EXISTING):
+        directory.mkdir(parents=True)
+        target = directory / "authorized_keys"
+        target.write_text(existing + "\n")
+        target.chmod(0o600)
+        self.root_keys.parent.mkdir(parents=True)
+        self.root_keys.symlink_to(target)
+        directory.chmod(0o555)
+        self.addCleanup(directory.chmod, 0o755)
+        return target
+
+    @unittest.skipIf(os.geteuid() == 0, "root can write into any directory")
+    def test_hardening_writes_the_keys_through_a_link_into_a_directory_that_cannot_take_a_rename(self):
+        target = self.link_root_keys_into(self.root / "priv")
+        for _ in range(2):
+            result = self.run_tasks(self.hardening(), KEYS)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(target.read_text().splitlines(), [EXISTING, *KEYS])
+            self.assertTrue(self.root_keys.is_symlink())
+            self.assertEqual(self.root_keys.resolve(), target.resolve())
+        self.assertIn("PasswordAuthentication no", self.dropin.read_text())
+
+    def test_hardening_keeps_a_link_to_a_file_in_a_writable_directory_too(self):
+        target = self.link_root_keys_into(self.root / "priv")
+        (self.root / "priv").chmod(0o755)
+        result = self.run_tasks(self.hardening(), KEYS)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(self.root_keys.is_symlink())
+        self.assertEqual(target.read_text().splitlines(), [EXISTING, *KEYS])
+
+    @unittest.skipIf(os.geteuid() == 0, "root can write into any directory")
+    def test_hardening_stops_with_passwords_on_when_the_link_target_cannot_be_written(self):
+        target = self.link_root_keys_into(self.root / "priv")
+        target.chmod(0o400)
+        result = self.run_tasks(self.hardening(), KEYS)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.dropin.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

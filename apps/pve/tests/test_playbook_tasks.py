@@ -174,6 +174,114 @@ class PlaybookTaskTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("refuses to configure", result.stdout)
 
+    # Intent: HOO-529 part multi-node-deploy. A node other than pve-next is deployed by the
+    # host name in its 1Password item, and the play stops when the host at the address has another.
+    def test_version_accepts_the_node_whose_name_it_was_given(self):
+        self.answer("pveversion", "pve-manager/9.3.1/abc (running kernel: 7.0.6-2-pve)\n")
+        result = self.run_tasks("version.yml", {"pve_node_name": "node-b", "ansible_facts": {"hostname": "node-b"}})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_version_stops_on_a_host_that_is_not_the_node_it_was_given(self):
+        self.answer("pveversion", "pve-manager/9.3.1/abc (running kernel: 7.0.6-2-pve)\n")
+        result = self.run_tasks("version.yml", {"pve_node_name": "node-b", "ansible_facts": {"hostname": "pve-next"}})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('is named "pve-next", not "node-b"', result.stdout)
+
+    def test_version_names_the_node_it_refuses_on_an_old_series(self):
+        self.answer("pveversion", "pve-manager/8.3.4/abc (running kernel: 6.8.12-8-pve)\n")
+        result = self.run_tasks("version.yml", {"pve_node_name": "node-b", "ansible_facts": {"hostname": "node-b"}})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('node-b reports "pve-manager/8.3.4', result.stdout)
+
+    # interfaces.j2 and the address guard of network.yml. Intent: with DHCP the network file stays
+    # as it is; the plan card's static-address answer writes inet static from the node's values.
+
+    NETWORK_VARS = {
+        "primary_bridge": "vmbr0",
+        "bridge_ports_lookup": {"stdout": "nic0\n"},
+        "dns_servers": ["1.1.1.1", "8.8.8.8"],
+        "search_domain": "example.test",
+        "ansible_managed": "Ansible managed",
+    }
+    DHCP_INTERFACES = (
+        "#\n# Ansible managed\n#\n"
+        "# Managed by apps/pve (home-ops). The address comes from DHCP. The physical NIC\n"
+        "# binding on vmbr0 was discovered at apply time and is preserved\n"
+        "# below - do not hand-edit bridge-ports here, change it in /etc/network/interfaces\n"
+        "# on the host and re-run the playbook to pick it up.\n"
+        "#\n"
+        "# The post-up line keeps /etc/hosts and /etc/resolv.conf in step with the lease\n"
+        "# each time the bridge comes up. Proxmox needs the host name to resolve to the\n"
+        "# host's own address, and this host uses its own DNS servers, not DHCP's.\n"
+        "\n"
+        "auto lo\n"
+        "iface lo inet loopback\n"
+        "\n"
+        "iface nic0 inet manual\n"
+        "\n"
+        "auto vmbr0\n"
+        "iface vmbr0 inet dhcp\n"
+        "    bridge-ports nic0\n"
+        "    bridge-stp off\n"
+        "    bridge-fd 0\n"
+        "    post-up /usr/local/lib/pve-host-network/pve-host-network.py refresh --bridge vmbr0 --domain example.test --nameserver 1.1.1.1 --nameserver 8.8.8.8 || true\n"
+        "\n"
+        "source /etc/network/interfaces.d/*\n"
+    )
+
+    def render_interfaces(self, variables):
+        tasks = self.root / "render.yml"
+        out = self.root / "interfaces.out"
+        tasks.write_text(
+            "- ansible.builtin.template:\n    src: interfaces.j2\n"
+            f"    dest: {out}\n"
+        )
+        result = self.run_tasks(str(tasks), {**self.NETWORK_VARS, **variables})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return out.read_text()
+
+    def test_dhcp_interfaces_are_what_they_were_before_static_addresses_existed(self):
+        self.assertEqual(self.render_interfaces({}), self.DHCP_INTERFACES)
+        self.assertEqual(self.render_interfaces({"pve_network_mode": "dhcp"}), self.DHCP_INTERFACES)
+
+    def test_a_static_node_gets_inet_static_with_its_address_and_gateway(self):
+        text = self.render_interfaces({
+            "pve_network_mode": "static", "pve_static_address": "192.0.2.10/24", "pve_static_gateway": "192.0.2.1",
+        })
+        self.assertIn("auto vmbr0\niface vmbr0 inet static\n    address 192.0.2.10/24\n    gateway 192.0.2.1\n    bridge-ports nic0\n", text)
+        self.assertNotIn("dhcp", text.replace("from DHCP", "").replace("DHCP's", ""))
+        self.assertIn("The address is fixed", text)
+
+    def network_guard(self, variables):
+        text = (DEPLOY / "tasks" / "network.yml").read_text()
+        block = re.search(r"(?ms)^- name: Fail if the detected primary interface.*?(?=^# |^- name: (?!Fail if the detected))", text).group(0)
+        tasks = self.root / "guard.yml"
+        tasks.write_text(block)
+        return self.run_tasks(str(tasks), {
+            "primary_bridge": "vmbr0",
+            "ansible_facts": {"default_ipv4": {"interface": "vmbr0", "address": "192.0.2.10", "gateway": "192.0.2.1"}},
+            **variables,
+        })
+
+    def test_the_address_guard_lets_dhcp_and_a_static_pin_of_the_current_address_through(self):
+        self.assertEqual(self.network_guard({}).returncode, 0)
+        static = {"pve_network_mode": "static", "pve_static_address": "192.0.2.10/24", "pve_static_gateway": "192.0.2.1"}
+        result = self.network_guard(static)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_the_address_guard_refuses_a_static_address_or_gateway_the_node_does_not_have(self):
+        for changed in ({"pve_static_address": "192.0.2.11/24"}, {"pve_static_gateway": "192.0.2.254"}):
+            variables = {"pve_network_mode": "static", "pve_static_address": "192.0.2.10/24",
+                         "pve_static_gateway": "192.0.2.1", **changed}
+            result = self.network_guard(variables)
+            self.assertNotEqual(result.returncode, 0, changed)
+            self.assertIn("Nothing was changed", result.stdout)
+
+    def test_the_address_guard_still_refuses_a_default_route_that_is_not_a_bridge(self):
+        result = self.network_guard({"primary_bridge": "eno1"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not look like a Proxmox", result.stdout)
+
     # storage-guard-report.yml, the last step of storage-guard.yml
 
     def guard_report(self, power_on=False, timer="active", power_unreadable=False, script=None, extra=None):

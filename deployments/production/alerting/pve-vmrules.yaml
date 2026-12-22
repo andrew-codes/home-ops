@@ -178,25 +178,30 @@ spec:
         # The Proxmox metric stream sends every 10 seconds. If Grafana and this
         # alert are down too (k8s-main runs on the host), the Healthchecks.io
         # heartbeat is what notices.
+        # Every node is covered by the host label of its own series: a node that reported
+        # within the last 90 days and not within the last 5 minutes fires, so a node that joins
+        # needs no line here. A node that has never reported cannot fire, no series exists for
+        # it. The old host reported as host="pve" and left the cluster for good, so that one
+        # name is left out, as in PVEContainerTrimStale.
         - alert: PVEHostMetricsMissing
-          expr: absent_over_time(memory_memtotal{object="nodes",host="pve-next"}[5m])
+          expr: last_over_time(memory_memtotal{object="nodes",host!="pve"}[90d]) unless on (host) last_over_time(memory_memtotal{object="nodes"}[5m])
           for: 5m
           labels:
             severity: warning
           annotations:
-            summary: "Proxmox host pve-next stopped reporting metrics"
-            description: "No host metrics have arrived from the Proxmox metric stream for 10 minutes. The host may be down or unreachable, or the InfluxDB metric server entry in the Proxmox datacenter settings may be gone. The host, guest and storage panels of the dashboard are blank until it reports again."
+            summary: "Proxmox host {{ $labels.host }} stopped reporting metrics"
+            description: "No host metrics have arrived from the Proxmox metric stream for {{ $labels.host }} for 10 minutes. The host may be down or unreachable, or the InfluxDB metric server entry in the Proxmox datacenter settings may be gone. The host, guest and storage panels of the dashboard are blank until it reports again."
             dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
         # The host sat near 95% from a Friday to a Monday with nothing wrong, so
         # the limit is 97% (under 4 GiB left of 123.5 GiB) for 30 minutes.
         - alert: PVEMemoryHigh
-          expr: 100 * (1 - last_over_time(memory_memavailable{object="nodes",host="pve-next"}[5m]) / last_over_time(memory_memtotal{object="nodes",host="pve-next"}[5m])) > 97
+          expr: 100 * (1 - last_over_time(memory_memavailable{object="nodes"}[5m]) / last_over_time(memory_memtotal{object="nodes"}[5m])) > 97
           for: 30m
           labels:
             severity: warning
           annotations:
-            summary: "Proxmox host pve-next memory is {{ $value | humanize }}% used"
-            description: "Less than 3% of the host's memory has been available for 30 minutes. Find the cause before stopping or resizing a guest: see which guest grew in the Guests row of the dashboard, and check swap and the kernel log on the host for memory pressure."
+            summary: "Proxmox host {{ $labels.host }} memory is {{ $value | humanize }}% used"
+            description: "Less than 3% of the memory of {{ $labels.host }} has been available for 30 minutes. Find the cause before stopping or resizing a guest: see which guest grew in the Guests row of the dashboard, and check swap and the kernel log on the host for memory pressure."
             dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
         # local-lvm holds every guest disk. A thin pool that fills freezes its
         # guests, so it warns at 80% and turns critical at 90%. The warning has no
@@ -204,7 +209,7 @@ spec:
         # alert is still pending its 30 minutes. Alertmanager hides the warning
         # once the critical one fires (inhibit rule in vmalertmanager.yaml).
         - alert: PVELocalLVMHigh
-          expr: 100 * last_over_time(system_used{object="storages",host="local-lvm",nodename="pve-next"}[5m]) / last_over_time(system_total{object="storages",host="local-lvm",nodename="pve-next"}[5m]) > 80
+          expr: 100 * last_over_time(system_used{object="storages",host="local-lvm"}[5m]) / last_over_time(system_total{object="storages",host="local-lvm"}[5m]) > 80
           for: 30m
           labels:
             severity: warning
@@ -213,7 +218,7 @@ spec:
             description: "The local-lvm thin pool, which holds every guest disk, has been above 80% for 30 minutes. Delete old snapshots and unused disks, or move a guest to other storage, before it reaches 100% and freezes its guests."
             dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
         - alert: PVELocalLVMCritical
-          expr: 100 * last_over_time(system_used{object="storages",host="local-lvm",nodename="pve-next"}[5m]) / last_over_time(system_total{object="storages",host="local-lvm",nodename="pve-next"}[5m]) > 90
+          expr: 100 * last_over_time(system_used{object="storages",host="local-lvm"}[5m]) / last_over_time(system_total{object="storages",host="local-lvm"}[5m]) > 90
           for: 30m
           labels:
             severity: critical

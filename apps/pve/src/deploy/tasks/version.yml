@@ -7,16 +7,27 @@
   changed_when: false
   register: pve_version_output
 
+# pve_node_name is set only for a node other than pve-next (scripts/deploy.ts, from the
+# hostname field of its 1Password item). It stops a deploy aimed at the wrong machine,
+# for example a mistyped address that reaches pve-next, before anything is changed.
 - name: Fail if pve-next is not on a supported Proxmox VE series
   ansible.builtin.fail:
     msg: >-
-      pve-next reports "{{ pve_version_output.stdout }}". This automation is
+      {% if pve_node_name is defined and ansible_facts['hostname'] != pve_node_name -%}
+      The host at this address is named "{{ ansible_facts['hostname'] }}", not
+      "{{ pve_node_name }}", the name in its 1Password item. Nothing was changed: check that the
+      host field points at the right machine.
+      {%- else -%}
+      {{ pve_node_name | default('pve-next') }} reports "{{ pve_version_output.stdout }}". This automation is
       written for Proxmox VE {{ pve_minimum_series }} or a later
       {{ pve_minimum_series.split('.')[0] }}.x release and refuses to configure
       anything else. Install Proxmox VE {{ pve_minimum_series }} from the ISO,
       or update the series in vars/pve-next.yml after checking the other tasks
       against the new release.
-  when: not (pve_version_output.stdout | pve_series_supported(pve_minimum_series))
+      {%- endif %}
+  when: >-
+    not (pve_version_output.stdout | pve_series_supported(pve_minimum_series))
+    or (pve_node_name is defined and ansible_facts['hostname'] != pve_node_name)
 
 - name: Report the Proxmox VE series
   ansible.builtin.debug:

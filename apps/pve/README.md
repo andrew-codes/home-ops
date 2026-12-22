@@ -2,7 +2,9 @@
 
 Provisions `pve-next`, the physical Proxmox VE 9.3 hypervisor that replaces the old
 `pve` host and, once the guests are restored onto it, underpins the whole home lab.
-This app configures `pve-next` only. The old host's 1Password entries (`proxmox/*`,
+It also sets up any other Proxmox VE 9.x node the operator installs: see
+[Adding another node](#adding-another-node). Without `PVE_NODE` every target configures
+`pve-next`, as it always did. The old host's 1Password entries (`proxmox/*`,
 `proxmox2/ip`, `pve-nas-iso/*`) are still read by other apps, and are not changed here -
 see [Secrets](#secrets).
 
@@ -48,6 +50,68 @@ cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
    health, trim and metrics reach the cluster - see
    [Observability](#10-observability-tasksobservabilityyml-taskslogsyml). `nx run pve:deploy-metrics`
    runs the metric server step alone - see [Metrics](#11-metrics-metricsyml).
+
+## Adding another node
+
+`PVE_NODE` names the 1Password item of a node other than `pve-next`. The only item the repository
+knows is `pve-node-2`, the second hypervisor:
+
+```bash
+PVE_NODE=pve-node-2 OP_VAULT=home-ops nx run pve:deploy
+PVE_NODE=pve-node-2 OP_VAULT=home-ops nx run pve:deploy-observability   # after k8s-main is up
+PVE_NODE=pve-node-2 OP_VAULT=home-ops nx run pve:deploy-metrics
+```
+
+Not from an agent session ([AGENTS.md](AGENTS.md)). Without `PVE_NODE`, or with `PVE_NODE=pve-next`,
+each of the three targets configures `pve-next` from the `pve-next` item as before. Any other value
+is refused, so a typo never deploys to `pve-next`. `deploy-gpu`, `verify-gpu`, `probe-storage`,
+`deploy-storage`, `verify-storage` and `deploy-storage-guard` take no `PVE_NODE`: they are `pve-next`'s.
+
+1. **Install Proxmox VE 9.3.1 from the ISO** with the final host name and address, no guests, and
+   the default ext4 layout with LVM-thin. Nothing else is set by hand: the rest is this deploy.
+2. **Save the node in 1Password** (vault `home-ops`), item `pve-node-2`: `hostname` (the host name
+   given in the installer), `host` (the address the deploy connects to) and `password` (the root
+   password). None of them is written in this repository.
+3. **Run `deploy`** with `PVE_NODE=pve-node-2`. The play first checks that the machine at `host` is
+   named `hostname`, so an address that reaches another machine, `pve-next` included, stops it before
+   it changes anything.
+
+A node gets the [version check](#0-proxmox-version-check-tasksversionyml) (any 9.x from 9.3),
+[repositories](#1-package-repositories-tasksrepositoriesyml), [time zone](#2-time-zone-taskstimezoneyml),
+[admin user and keys](#3-ssh-access-tasksshyml), the [LXC cgroup pass](#3c-lxc-cgroup-keys-taskslxc-cgroupyml),
+the [NUT client](#8-nut-ups-monitoring-tasksnut-clientyml), the [network](#9-network-tasksnetworkyml) and
+[SSH hardening](#3b-ssh-hardening-tasksssh-hardeningyml). `deploy-observability` adds its
+[logs, NVMe health and trim](#10-observability-tasksobservabilityyml-taskslogsyml) and
+`deploy-metrics` its [metrics](#11-metrics-metricsyml).
+
+**What stays `pve-next`'s.** The profile of each node is in
+[`vars/nodes/`](src/deploy/vars/nodes): `pve-next.yml` for a run without `PVE_NODE`, `member.yml` for a node.
+It switches four settings, all on for `pve-next` and off for a node:
+
+| Setting                    | What it turns on                                                                                       |
+| -------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `pve_node_gpu`             | [GPU passthrough](#7-nvidia-rtx-5080-gpu-passthrough-tasksgpu-passthroughyml); it fails on a host with no NVIDIA card |
+| `pve_node_storage_bridge`  | The [storage bridge](#12-storage-bridge-tasksstorage-bridgeyml), run by its own targets                |
+| `pve_node_storage_guard`   | The [storage port guard](#13-storage-port-guard-tasksstorage-guardyml), run by its own targets         |
+| `pve_node_cluster_objects` | The datacenter objects: storages `nas-iso` and `pbs-nas`, job `daily-pbs`, the failure mail target and matcher |
+
+Joining a cluster replaces the joining node's `/etc/pve` with the cluster's, so the datacenter objects
+are managed from `pve-next` only: a node's `deploy` does not create its own copies. The metric server is
+a datacenter object too, and `deploy-metrics` already manages it from the first host of a cluster only.
+Forming the cluster is not part of this deploy.
+
+**Addresses.** The node keeps DHCP, with a router reservation, which is what `pve-next` does. To pin
+the address instead, add the fields `address` (IPv4 with prefix length, for example `192.0.2.10/24`) and
+`gateway` to the item and run `deploy` with `PVE_NODE_ADDRESSING=static`. The [network](#9-network-tasksnetworkyml)
+task then writes `inet static` with them, with the same syntax check and rollback. It pins the address and
+gateway the node has now: the script refuses an `address` that is not the `host` field, and the play
+refuses an address or gateway the node does not have, because a play that moves the node would cut its own SSH connection.
+
+**Root's key file.** On a Proxmox VE node `/root/.ssh/authorized_keys` can be a link into
+`/etc/pve/priv`, the cluster file system, and a join merges that file across nodes. SSH hardening writes
+through the link: the keys land in the file it points at, and the link stays. A plain file behaves as before.
+No run on a real node is recorded yet: the first `deploy` of a new node is that run, and it stops with
+password logins still on if a key does not land.
 
 ## What the automation does
 
@@ -117,7 +181,7 @@ This task file leaves root alone; root's key and the password logins are handled
 Runs last in the play (tag `ssh-hardening`), because the rest of the play still logs in as root
 with the password. It:
 
-- Adds the same public keys (`proxmox-ssh-key/public`) to `/root/.ssh/authorized_keys`, once each, and
+- Adds the same public keys (`proxmox-ssh-key/public`) to `/root/.ssh/authorized_keys` (or the file it links to in `/etc/pve/priv`, see [Adding another node](#adding-another-node)), once each, and
   stops if a line is not a public key or **any** key is not in the file when read back. Password logins stay on
   until every key is there.
 - Writes the drop-in `/etc/ssh/sshd_config.d/00-pve-hardening.conf` with
@@ -502,7 +566,8 @@ have this host's IP allow-listed as a permitted client, the same as
 <!-- prettier-ignore-end -->
 
 The address is **never set here**: the host takes it from DHCP, and the bridge stays on
-DHCP. The task sets the DNS servers to `1.1.1.1` and `8.8.8.8` (search domain
+DHCP. The one exception is a node deployed with `PVE_NODE_ADDRESSING=static`, which pins the address and
+gateway it already has, see [Adding another node](#adding-another-node). The task sets the DNS servers to `1.1.1.1` and `8.8.8.8` (search domain
 `smith-simms.family`) and makes the node name resolve to the DHCP address.
 
 - The primary bridge is **detected, not assumed**: the playbook reads
@@ -688,7 +753,7 @@ when `deploy` runs.
 
 #### Dashboard and host alerts
 
-The `Proxmox VE host` dashboard in Grafana (`deployments/base/grafana/dashboards/pve.json`, uid `pve-host`) shows the host with no agent installed on it. Nothing new is installed for it: it reads three sources that already reach VictoriaMetrics, two of them set up by this app:
+The `Proxmox VE host` dashboard in Grafana (`deployments/base/grafana/dashboards/pve.json`, uid `pve-host`) shows the hosts with no agent installed on them. Its Node variable lists the nodes by the `host` label of the metric stream and shows all of them by default, so a node that starts reporting appears with no change here. The sensor and drive speed panels read two containers of `pve-next`, so they stay about `pve-next` whichever node is picked. Nothing new is installed for it: it reads three sources that already reach VictoriaMetrics, two of them set up by this app:
 
 - **The Proxmox metric stream** (this section) carries the host (`object="nodes"`: CPU, load, memory, swap, network ports), each guest (`object="qemu"` or `"lxc"`: CPU, memory, network, disk I/O, uptime) and each storage (`object="storages"`: used, total, active). Per-guest disk use is not reported for virtual machines. A stopped guest stays in the stream with an uptime of 0, so the panels count a guest as running only while its uptime is above 0.
 - **node_exporter in the tailscale and pihole-1 containers** reads the host's own sensors and its NVMe drive, because a container sees the host's `/sys`. The dashboard and the alerts join those series on `instance` with `node_uname_info{release=~".+-pve"}` (the host kernel) and take `max`, so either container is enough, and Pi-hole 2 (on the NAS) is left out. If both stop, only the temperature and drive speed panels go empty. The mainboard's `T_Sensor` reads a constant -62 C and the case fan 0, so the dashboard leaves them out.
@@ -700,9 +765,9 @@ The `pve-host` rule group in [`pve-vmrules.yaml`](../../deployments/production/a
 
 | Alert                                    | Fires when                                                                                                                                                                              |
 | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PVEHostMetricsMissing`                  | no host metrics from the metric stream for 10 minutes                                                                                                                                   |
-| `PVEMemoryHigh`                          | memory over 97% used for 30 minutes (under 4 GiB available of 123.5 GiB; the host sits near 95% for days without harm). It reports low available memory, not a guest about to be killed |
-| `PVELocalLVMHigh`, `PVELocalLVMCritical` | `local-lvm` over 80% (warning) or 90% (critical) for 30 minutes. The warning keeps firing while the critical alert is pending, and Alertmanager hides it once the critical one fires    |
+| `PVEHostMetricsMissing`                  | a host that reported in the last 90 days sent no host metrics from the metric stream for 10 minutes, per `host` label; the retired old host `pve` is left out                                                                                                                                   |
+| `PVEMemoryHigh`                          | memory over 97% used for 30 minutes on a host (under 4 GiB available of 123.5 GiB on `pve-next`, which sits near 95% for days without harm). It reports low available memory, not a guest about to be killed |
+| `PVELocalLVMHigh`, `PVELocalLVMCritical` | `local-lvm` of a node over 80% (warning) or 90% (critical) for 30 minutes. The warning keeps firing while the critical alert is pending, and Alertmanager hides it once the critical one fires    |
 | `PVECPUTemperatureHigh`                  | CPU Tctl (`k10temp` `temp1`) over 90 C for 15 minutes                                                                                                                                   |
 | `PVEDriveWriteSlow`                      | `nvme0n1` takes over 100 ms on average per write for 2 minutes                                                                                                                          |
 
@@ -892,6 +957,10 @@ values, and `apps/pihole` (Pi-hole 1; Pi-hole 2 is on TrueNAS, not here), `apps/
 | `pve-next-iso` | `share`    | The SMB share name of the TrueNAS `isos` dataset.                                                                           |
 | `pve-next-iso` | `username` | The TrueNAS SMB account for that share.                                                                                     |
 | `pve-next-iso` | `password` | Its password.                                                                                                               |
+| `pve-node-2`   | `hostname` | The second node's host name, as given in its installer. The play stops on a host with another name.                         |
+| `pve-node-2`   | `host`     | The address the deploy connects to.                                                                                         |
+| `pve-node-2`   | `password` | Its root password, read like `pve-next`'s.                                                                                  |
+| `pve-node-2`   | `address`, `gateway` | Only with `PVE_NODE_ADDRESSING=static`: an IPv4 address with prefix length and its gateway. Leave empty with DHCP.  |
 
 **Reused as they are (check, do not change):**
 
@@ -945,6 +1014,7 @@ OP_VAULT=home-ops nx run pve:deploy            # set up pve-next, as root
 OP_VAULT=home-ops nx run pve:deploy-gpu        # only the GPU passthrough preparation, as root
 OP_VAULT=home-ops nx run pve:verify-gpu        # after the reboot it asks for: read-only PASS or FAIL checks
 OP_VAULT=home-ops nx run pve:deploy-metrics    # once k8s-main is restored and running
+PVE_NODE=pve-node-2 OP_VAULT=home-ops nx run pve:deploy   # the same, for the second node
 ```
 
 <!-- prettier-ignore-start -->
@@ -1017,9 +1087,9 @@ requires takes down every guest on `pve-next` and is done from the console.
 
 | Target                       | What it does                                                                                                                                                                                                                                                                                                                        |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `test`                       | Python unit tests (`python3 -m unittest`): the NVMe health, trim and storage guard scripts, `gpu-inspect.py`, the playbook filters, `pve-host-network.py`, and the task files run against stand-in commands and a fake sysfs (needs `ansible-playbook`); then the `pve` alert rules with `vmalert-tool` in docker. No host contact. |
+| `test`                       | Python unit tests (`python3 -m unittest`): the NVMe health, trim and storage guard scripts, `gpu-inspect.py`, the playbook filters, `pve-host-network.py`, the per-node profiles, and the task files run against stand-in commands and a fake sysfs (needs `ansible-playbook`); `jest` for the target scripts (`PVE_NODE`); then the `pve` alert rules with `vmalert-tool` in docker. No host contact. |
 | `lint`                       | `ansible-playbook --syntax-check` against all ten playbooks - no host contact, safe to run anytime.                                                                                                                                                                                                                                 |
-| `deploy`                     | Runs the full playbook against pve-next over SSH, as root, with the password from 1Password only before an operator key logs in. Not from an agent session - see [AGENTS.md](AGENTS.md).                                                                                                                                            |
+| `deploy`                     | Runs the full playbook against pve-next (or with `PVE_NODE` the node of that 1Password item) over SSH, as root, with the password from 1Password only before an operator key logs in. Not from an agent session - see [AGENTS.md](AGENTS.md).                                                                                                                                            |
 | `deploy-gpu`                 | Runs only the [GPU passthrough](#7-nvidia-rtx-5080-gpu-passthrough-tasksgpu-passthroughyml) preparation (read-only pre-check, then changes only what differs, never reboots), as root like `deploy`. Not from an agent session.                                                                                                     |
 | `verify-gpu`                 | After the reboot `deploy-gpu` asks for: read-only `PASS`/`FAIL` checks that the IOMMU, kernel parameters, `vfio-pci` binding, group isolation and reset method are live. Not from an agent session.                                                                                                                                 |
 | `probe-storage`              | Read-only: lists every physical port of pve-next with its link, speed, address and bridge, so the spare port can be chosen. Not from an agent session - it logs in to the host.                                                                                                                                                     |

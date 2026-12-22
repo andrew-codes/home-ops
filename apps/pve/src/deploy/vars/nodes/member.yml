@@ -1,0 +1,7 @@
+---
+# A node that is not pve-next (PVE_NODE is set). It has none of pve-next's own hardware
+# or datacenter objects, see vars/nodes/pve-next.yml for what each setting switches.
+pve_node_gpu: false
+pve_node_storage_bridge: false
+pve_node_storage_guard: false
+pve_node_cluster_objects: false

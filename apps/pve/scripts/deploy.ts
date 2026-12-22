@@ -5,10 +5,11 @@ import { logger } from "@ha/logger"
 import { ansibleKeyList } from "@ha/ssh-public-keys"
 import path from "path"
 
+import { resolveNode } from "./node"
 import { withOperatorIdentity } from "./operator-identity"
 
 /**
- * Sets up pve-next. The passwords are read from 1Password here and reach
+ * Sets up pve-next, or with PVE_NODE the node of that 1Password item (see node.ts). The passwords are read from 1Password here and reach
  * ansible-playbook in its environment (see runPlaybook's secretVars), so they are
  * never on a command line or in a log. The root password goes only to a run that
  * no operator key logs in to, the first one (see operator-identity.ts). Settings
@@ -17,10 +18,13 @@ import { withOperatorIdentity } from "./operator-identity"
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
-  logger.info("Deploying pve-next host configuration")
+  const node = await resolveNode(configurationApi, process.env, {
+    network: true,
+  })
+  logger.info(`Deploying ${node.item} host configuration`)
 
-  const pveNextHost = await configurationApi.get("pve-next/host")
-  const rootPassword = await configurationApi.get("pve-next/password")
+  const pveNextHost = node.host
+  const rootPassword = await node.rootPassword()
   const operatorKeys = await configurationApi.get("proxmox-ssh-key/public")
   const truenasHost = await configurationApi.get("truenas/ip")
   const isoShare = await configurationApi.get("pve-next-iso/share")
@@ -46,6 +50,7 @@ const run = async (
           // The operator key once one logs in, the password only before: the first run has
           // only the password, and once the playbook has run, root accepts keys only.
           ...login.vars,
+          ...node.vars,
           nas_iso_host: truenasHost,
           nas_iso_share: isoShare,
           nas_iso_username: isoUsername,

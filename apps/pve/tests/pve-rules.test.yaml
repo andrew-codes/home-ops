@@ -488,11 +488,18 @@ tests:
         alertname: PVEDriveWriteSlow
         exp_alerts: []
 
-  - name: a host that stopped reporting fires and a backup server that reports does not mute it
+  # Every node is read by its own host label. pve-next stops at minute 10 and the other node
+  # keeps reporting, so only pve-next fires; the retired old host "pve" stopped long before
+  # and stays quiet; the backup server's host series (object="host") never counts.
+  - name: a host that stopped reporting fires by its own name and a node or a backup server that reports does not mute it
     interval: 1m
     input_series:
       - series: 'memory_memtotal{object="nodes",host="pve-next"}'
         values: "132607143936x10 _x70"
+      - series: 'memory_memtotal{object="nodes",host="other"}'
+        values: "132607143936x80"
+      - series: 'memory_memtotal{object="nodes",host="pve"}'
+        values: "132607143936x1 _x79"
       - series: 'memory_memtotal{object="host",host="pbs"}'
         values: "132607143936x80"
     alert_rule_test:
@@ -508,12 +515,33 @@ tests:
               host: pve-next
             exp_annotations:
               summary: "Proxmox host pve-next stopped reporting metrics"
-              description: "No host metrics have arrived from the Proxmox metric stream for 10 minutes. The host may be down or unreachable, or the InfluxDB metric server entry in the Proxmox datacenter settings may be gone. The host, guest and storage panels of the dashboard are blank until it reports again."
+              description: "No host metrics have arrived from the Proxmox metric stream for pve-next for 10 minutes. The host may be down or unreachable, or the InfluxDB metric server entry in the Proxmox datacenter settings may be gone. The host, guest and storage panels of the dashboard are blank until it reports again."
               dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
 
-  # The other host is above 97% for the whole run and must not fire; pve-next is at
-  # 98% for 60 minutes, so only it does. After 14 minutes at 98% (minute 25) it is still pending.
-  - name: memory above 97% for half an hour fires for pve-next only, a short spike does not
+  - name: a second node that stops reporting fires for it alone
+    interval: 1m
+    input_series:
+      - series: 'memory_memtotal{object="nodes",host="pve-next"}'
+        values: "132607143936x80"
+      - series: 'memory_memtotal{object="nodes",host="other"}'
+        values: "132607143936x10 _x70"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: PVEHostMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              object: nodes
+              host: other
+            exp_annotations:
+              summary: "Proxmox host other stopped reporting metrics"
+              description: "No host metrics have arrived from the Proxmox metric stream for other for 10 minutes. The host may be down or unreachable, or the InfluxDB metric server entry in the Proxmox datacenter settings may be gone. The host, guest and storage panels of the dashboard are blank until it reports again."
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+
+  # The other node is above 97% for the whole run; pve-next is at 98% for 60 minutes. Each
+  # fires by its own host label. After 14 minutes at 98% (minute 25) pve-next is still
+  # pending, and the other node is already firing from minute 30.
+  - name: memory above 97% for half an hour fires for each node by its host label, a short spike does not
     interval: 1m
     input_series:
       - series: 'memory_memtotal{object="nodes",host="pve-next"}'
@@ -537,11 +565,27 @@ tests:
               host: pve-next
             exp_annotations:
               summary: "Proxmox host pve-next memory is 98% used"
-              description: "Less than 3% of the host's memory has been available for 30 minutes. Find the cause before stopping or resizing a guest: see which guest grew in the Guests row of the dashboard, and check swap and the kernel log on the host for memory pressure."
+              description: "Less than 3% of the memory of pve-next has been available for 30 minutes. Find the cause before stopping or resizing a guest: see which guest grew in the Guests row of the dashboard, and check swap and the kernel log on the host for memory pressure."
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+          - exp_labels:
+              severity: warning
+              object: nodes
+              host: other
+            exp_annotations:
+              summary: "Proxmox host other memory is 98% used"
+              description: "Less than 3% of the memory of other has been available for 30 minutes. Find the cause before stopping or resizing a guest: see which guest grew in the Guests row of the dashboard, and check swap and the kernel log on the host for memory pressure."
               dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
       - eval_time: 100m
         alertname: PVEMemoryHigh
-        exp_alerts: []
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              object: nodes
+              host: other
+            exp_annotations:
+              summary: "Proxmox host other memory is 98% used"
+              description: "Less than 3% of the memory of other has been available for 30 minutes. Find the cause before stopping or resizing a guest: see which guest grew in the Guests row of the dashboard, and check swap and the kernel log on the host for memory pressure."
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
 
   - name: a short memory spike stays quiet
     interval: 1m
@@ -631,6 +675,33 @@ tests:
               type: lvmthin
             exp_annotations:
               summary: "Proxmox storage local-lvm on pve-next is almost full (92%)"
+              description: "The local-lvm thin pool, which holds every guest disk, has been above 90% for 30 minutes. At 100% its guests freeze. Delete old snapshots and unused disks, or move a guest to other storage, now."
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+
+  # A second node's local-lvm is its own series: it fires by its nodename while pve-next at 40% stays quiet.
+  - name: local-lvm of a second node fires by its nodename
+    interval: 1m
+    input_series:
+      - series: 'system_total{object="storages",host="local-lvm",nodename="pve-next",type="lvmthin"}'
+        values: "1836111101952x120"
+      - series: 'system_used{object="storages",host="local-lvm",nodename="pve-next",type="lvmthin"}'
+        values: "734444440780x120"
+      - series: 'system_total{object="storages",host="local-lvm",nodename="other",type="lvmthin"}'
+        values: "1836111101952x120"
+      - series: 'system_used{object="storages",host="local-lvm",nodename="other",type="lvmthin"}'
+        values: "1744305047854x120"
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: PVELocalLVMCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              object: storages
+              host: local-lvm
+              nodename: other
+              type: lvmthin
+            exp_annotations:
+              summary: "Proxmox storage local-lvm on other is almost full (95%)"
               description: "The local-lvm thin pool, which holds every guest disk, has been above 90% for 30 minutes. At 100% its guests freeze. Delete old snapshots and unused disks, or move a guest to other storage, now."
               dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
 

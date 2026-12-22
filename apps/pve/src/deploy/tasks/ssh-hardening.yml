@@ -24,9 +24,16 @@
     group: root
     mode: "0700"
 
+# On a Proxmox VE node /root/.ssh/authorized_keys can be a symlink into /etc/pve/priv
+# (the cluster file system, which a join replaces and merges across nodes). lineinfile
+# edits the file the link points at and keeps the link. It writes by renaming a temporary
+# file over the target, which that file system may refuse, so unsafe_writes lets it fall
+# back to writing in place; on an ordinary file the rename works and nothing changes.
+# owner, group and mode apply to the link itself, not the target, so they change nothing there.
 - name: Ensure the operator's SSH public keys are authorized for root
   ansible.builtin.lineinfile:
     path: /root/.ssh/authorized_keys
+    unsafe_writes: yes
     line: "{{ item | trim }}"
     create: yes
     state: present

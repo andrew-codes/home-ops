@@ -2,7 +2,7 @@
   "annotations": {
     "list": []
   },
-  "description": "Proxmox VE host pve-next: CPU, memory, guests, storage, drive and sensors. Host, guest and storage series come from the Proxmox metric stream; temperatures and drive speed come from node_exporter in two containers that see the host's own sensors; drive health comes from the nvme-health timer in apps/pve.",
+  "description": "Proxmox VE hosts, one or all of them (the Node variable): CPU, memory, guests, storage, drive and sensors. Host, guest and storage series come from the Proxmox metric stream; temperatures and drive speed come from node_exporter in two containers that see the sensors of the host they run on, pve-next, so they stay about that host whichever node is picked; drive health comes from the nvme-health timer in apps/pve.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -35,6 +35,33 @@
         "options": [],
         "refresh": 1,
         "regex": "",
+        "skipUrlSync": false
+      },
+      {
+        "name": "node",
+        "label": "Node",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "definition": "label_values(memory_memtotal{object=\"nodes\"}, host)",
+        "query": {
+          "query": "label_values(memory_memtotal{object=\"nodes\"}, host)",
+          "refId": "node"
+        },
+        "current": {
+          "selected": true,
+          "text": ["All"],
+          "value": ["$__all"]
+        },
+        "hide": 0,
+        "includeAll": true,
+        "multi": true,
+        "options": [],
+        "refresh": 2,
+        "regex": "/^(?!pve$).+/",
+        "sort": 1,
         "skipUrlSync": false
       }
     ]
@@ -74,7 +101,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "100 * last_over_time(cpustat_cpu{object=\"nodes\",host=\"pve-next\"}[5m])",
+          "expr": "100 * last_over_time(cpustat_cpu{object=\"nodes\",host=~\"$node\"}[5m])",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -147,7 +174,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "100 * (1 - last_over_time(memory_memavailable{object=\"nodes\",host=\"pve-next\"}[5m]) / last_over_time(memory_memtotal{object=\"nodes\",host=\"pve-next\"}[5m]))",
+          "expr": "100 * (1 - last_over_time(memory_memavailable{object=\"nodes\",host=~\"$node\"}[5m]) / last_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[5m]))",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -220,7 +247,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "100 * last_over_time(system_used{object=\"storages\",nodename=\"pve-next\",host=\"local-lvm\"}[5m]) / last_over_time(system_total{object=\"storages\",nodename=\"pve-next\",host=\"local-lvm\"}[5m])",
+          "expr": "100 * last_over_time(system_used{object=\"storages\",nodename=~\"$node\",host=\"local-lvm\"}[5m]) / last_over_time(system_total{object=\"storages\",nodename=~\"$node\",host=\"local-lvm\"}[5m])",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -438,7 +465,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(last_over_time(system_uptime{object=~\"qemu|lxc\",nodename=\"pve-next\"}[5m]) > 0) or 0 * count(last_over_time(system_uptime{object=~\"qemu|lxc\",nodename=\"pve-next\"}[5m]))",
+          "expr": "count(last_over_time(system_uptime{object=~\"qemu|lxc\",nodename=~\"$node\"}[5m]) > 0) or 0 * count(last_over_time(system_uptime{object=~\"qemu|lxc\",nodename=~\"$node\"}[5m]))",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -501,8 +528,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "100 * (1 - memory_memavailable{object=\"nodes\",host=\"pve-next\"} / memory_memtotal{object=\"nodes\",host=\"pve-next\"})",
-          "legendFormat": "used",
+          "expr": "100 * (1 - memory_memavailable{object=\"nodes\",host=~\"$node\"} / memory_memtotal{object=\"nodes\",host=~\"$node\"})",
+          "legendFormat": "{{host}} used",
           "refId": "A",
           "range": true
         }
@@ -601,8 +628,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "100 * cpustat_cpu{object=\"nodes\",host=\"pve-next\"}",
-          "legendFormat": "CPU usage",
+          "expr": "100 * cpustat_cpu{object=\"nodes\",host=~\"$node\"}",
+          "legendFormat": "{{host}} CPU usage",
           "refId": "A",
           "range": true
         },
@@ -612,8 +639,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "100 * cpustat_wait{object=\"nodes\",host=\"pve-next\"}",
-          "legendFormat": "I/O wait",
+          "expr": "100 * cpustat_wait{object=\"nodes\",host=~\"$node\"}",
+          "legendFormat": "{{host}} I/O wait",
           "refId": "B",
           "range": true
         }
@@ -691,8 +718,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "cpustat_avg1{object=\"nodes\",host=\"pve-next\"}",
-          "legendFormat": "1 minute",
+          "expr": "cpustat_avg1{object=\"nodes\",host=~\"$node\"}",
+          "legendFormat": "{{host}} 1 minute",
           "refId": "A",
           "range": true
         },
@@ -702,8 +729,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "cpustat_avg5{object=\"nodes\",host=\"pve-next\"}",
-          "legendFormat": "5 minutes",
+          "expr": "cpustat_avg5{object=\"nodes\",host=~\"$node\"}",
+          "legendFormat": "{{host}} 5 minutes",
           "refId": "B",
           "range": true
         },
@@ -713,8 +740,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "cpustat_avg15{object=\"nodes\",host=\"pve-next\"}",
-          "legendFormat": "15 minutes",
+          "expr": "cpustat_avg15{object=\"nodes\",host=~\"$node\"}",
+          "legendFormat": "{{host}} 15 minutes",
           "refId": "C",
           "range": true
         }
@@ -791,8 +818,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "memory_memused{object=\"nodes\",host=\"pve-next\"}",
-          "legendFormat": "used",
+          "expr": "memory_memused{object=\"nodes\",host=~\"$node\"}",
+          "legendFormat": "{{host}} used",
           "refId": "A",
           "range": true
         },
@@ -802,8 +829,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "memory_memavailable{object=\"nodes\",host=\"pve-next\"}",
-          "legendFormat": "available",
+          "expr": "memory_memavailable{object=\"nodes\",host=~\"$node\"}",
+          "legendFormat": "{{host}} available",
           "refId": "B",
           "range": true
         },
@@ -813,8 +840,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "memory_memtotal{object=\"nodes\",host=\"pve-next\"}",
-          "legendFormat": "total",
+          "expr": "memory_memtotal{object=\"nodes\",host=~\"$node\"}",
+          "legendFormat": "{{host}} total",
           "refId": "C",
           "range": true
         },
@@ -824,8 +851,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "memory_swapused{object=\"nodes\",host=\"pve-next\"}",
-          "legendFormat": "swap used",
+          "expr": "memory_swapused{object=\"nodes\",host=~\"$node\"}",
+          "legendFormat": "{{host}} swap used",
           "refId": "D",
           "range": true
         }
@@ -902,8 +929,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "rate(nics_receive{object=\"nodes\",host=\"pve-next\",instance=~\"nic.*\"}[5m])",
-          "legendFormat": "{{instance}} in",
+          "expr": "rate(nics_receive{object=\"nodes\",host=~\"$node\",instance=~\"nic.*\"}[5m])",
+          "legendFormat": "{{host}} {{instance}} in",
           "refId": "A",
           "range": true
         },
@@ -913,8 +940,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "rate(nics_transmit{object=\"nodes\",host=\"pve-next\",instance=~\"nic.*\"}[5m])",
-          "legendFormat": "{{instance}} out",
+          "expr": "rate(nics_transmit{object=\"nodes\",host=~\"$node\",instance=~\"nic.*\"}[5m])",
+          "legendFormat": "{{host}} {{instance}} out",
           "refId": "B",
           "range": true
         }
@@ -1004,7 +1031,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max by (host, nodename, object, vmid) (last_over_time(system_uptime{object=~\"qemu|lxc\",nodename=\"pve-next\"}[5m]))",
+          "expr": "max by (host, nodename, object, vmid) (last_over_time(system_uptime{object=~\"qemu|lxc\",nodename=~\"$node\"}[5m]))",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -1017,7 +1044,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "100 * max by (host, nodename, object, vmid) (last_over_time(system_cpu{object=~\"qemu|lxc\",nodename=\"pve-next\"}[5m]))",
+          "expr": "100 * max by (host, nodename, object, vmid) (last_over_time(system_cpu{object=~\"qemu|lxc\",nodename=~\"$node\"}[5m]))",
           "legendFormat": "",
           "refId": "B",
           "instant": true,
@@ -1030,7 +1057,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "100 * max by (host, nodename, object, vmid) (last_over_time(system_mem{object=~\"qemu|lxc\",nodename=\"pve-next\"}[5m]) / last_over_time(system_maxmem{object=~\"qemu|lxc\",nodename=\"pve-next\"}[5m]))",
+          "expr": "100 * max by (host, nodename, object, vmid) (last_over_time(system_mem{object=~\"qemu|lxc\",nodename=~\"$node\"}[5m]) / last_over_time(system_maxmem{object=~\"qemu|lxc\",nodename=~\"$node\"}[5m]))",
           "legendFormat": "",
           "refId": "C",
           "instant": true,
@@ -1043,7 +1070,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max by (host, nodename, object, vmid) (last_over_time(system_maxmem{object=~\"qemu|lxc\",nodename=\"pve-next\"}[5m]))",
+          "expr": "max by (host, nodename, object, vmid) (last_over_time(system_maxmem{object=~\"qemu|lxc\",nodename=~\"$node\"}[5m]))",
           "legendFormat": "",
           "refId": "D",
           "instant": true,
@@ -1250,7 +1277,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "(100 * system_cpu{object=~\"qemu|lxc\",nodename=\"pve-next\"}) and on(vmid, nodename) (system_uptime{object=~\"qemu|lxc\",nodename=\"pve-next\"} > 0)",
+          "expr": "(100 * system_cpu{object=~\"qemu|lxc\",nodename=~\"$node\"}) and on(vmid, nodename) (system_uptime{object=~\"qemu|lxc\",nodename=~\"$node\"} > 0)",
           "legendFormat": "{{host}}",
           "refId": "A",
           "range": true
@@ -1328,7 +1355,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "(100 * system_mem{object=~\"qemu|lxc\",nodename=\"pve-next\"} / system_maxmem{object=~\"qemu|lxc\",nodename=\"pve-next\"}) and on(vmid, nodename) (system_uptime{object=~\"qemu|lxc\",nodename=\"pve-next\"} > 0)",
+          "expr": "(100 * system_mem{object=~\"qemu|lxc\",nodename=~\"$node\"} / system_maxmem{object=~\"qemu|lxc\",nodename=~\"$node\"}) and on(vmid, nodename) (system_uptime{object=~\"qemu|lxc\",nodename=~\"$node\"} > 0)",
           "legendFormat": "{{host}}",
           "refId": "A",
           "range": true
@@ -1407,7 +1434,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "(rate(system_netin{object=~\"qemu|lxc\",nodename=\"pve-next\"}[5m])) and on(vmid, nodename) (system_uptime{object=~\"qemu|lxc\",nodename=\"pve-next\"} > 0)",
+          "expr": "(rate(system_netin{object=~\"qemu|lxc\",nodename=~\"$node\"}[5m])) and on(vmid, nodename) (system_uptime{object=~\"qemu|lxc\",nodename=~\"$node\"} > 0)",
           "legendFormat": "{{host}} in",
           "refId": "A",
           "range": true
@@ -1418,7 +1445,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "(rate(system_netout{object=~\"qemu|lxc\",nodename=\"pve-next\"}[5m])) and on(vmid, nodename) (system_uptime{object=~\"qemu|lxc\",nodename=\"pve-next\"} > 0)",
+          "expr": "(rate(system_netout{object=~\"qemu|lxc\",nodename=~\"$node\"}[5m])) and on(vmid, nodename) (system_uptime{object=~\"qemu|lxc\",nodename=~\"$node\"} > 0)",
           "legendFormat": "{{host}} out",
           "refId": "B",
           "range": true
@@ -1496,7 +1523,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "(rate(system_diskread{object=~\"qemu|lxc\",nodename=\"pve-next\"}[5m])) and on(vmid, nodename) (system_uptime{object=~\"qemu|lxc\",nodename=\"pve-next\"} > 0)",
+          "expr": "(rate(system_diskread{object=~\"qemu|lxc\",nodename=~\"$node\"}[5m])) and on(vmid, nodename) (system_uptime{object=~\"qemu|lxc\",nodename=~\"$node\"} > 0)",
           "legendFormat": "{{host}} read",
           "refId": "A",
           "range": true
@@ -1507,7 +1534,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "(rate(system_diskwrite{object=~\"qemu|lxc\",nodename=\"pve-next\"}[5m])) and on(vmid, nodename) (system_uptime{object=~\"qemu|lxc\",nodename=\"pve-next\"} > 0)",
+          "expr": "(rate(system_diskwrite{object=~\"qemu|lxc\",nodename=~\"$node\"}[5m])) and on(vmid, nodename) (system_uptime{object=~\"qemu|lxc\",nodename=~\"$node\"} > 0)",
           "legendFormat": "{{host}} write",
           "refId": "B",
           "range": true
@@ -1598,8 +1625,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "100 * system_used{object=\"storages\",nodename=\"pve-next\"} / system_total{object=\"storages\",nodename=\"pve-next\"}",
-          "legendFormat": "{{host}} ({{type}})",
+          "expr": "100 * system_used{object=\"storages\",nodename=~\"$node\"} / system_total{object=\"storages\",nodename=~\"$node\"}",
+          "legendFormat": "{{nodename}} {{host}} ({{type}})",
           "refId": "A",
           "range": true
         }
@@ -1685,8 +1712,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "system_used{object=\"storages\",nodename=\"pve-next\"}",
-          "legendFormat": "{{host}} used",
+          "expr": "system_used{object=\"storages\",nodename=~\"$node\"}",
+          "legendFormat": "{{nodename}} {{host}} used",
           "refId": "A",
           "range": true
         },
@@ -1696,8 +1723,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "system_total{object=\"storages\",nodename=\"pve-next\"}",
-          "legendFormat": "{{host}} total",
+          "expr": "system_total{object=\"storages\",nodename=~\"$node\"}",
+          "legendFormat": "{{nodename}} {{host}} total",
           "refId": "B",
           "range": true
         }
@@ -1774,7 +1801,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(system_active{object=\"storages\",nodename=\"pve-next\"} == 0) or 0 * count(system_active{object=\"storages\",nodename=\"pve-next\"})",
+          "expr": "count(system_active{object=\"storages\",nodename=~\"$node\"} == 0) or 0 * count(system_active{object=\"storages\",nodename=~\"$node\"})",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -1841,7 +1868,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "100 * last_over_time(system_used{object=\"storages\",nodename=\"pve-next\",host=\"local-lvm\"}[5m]) / last_over_time(system_total{object=\"storages\",nodename=\"pve-next\",host=\"local-lvm\"}[5m])",
+          "expr": "100 * last_over_time(system_used{object=\"storages\",nodename=~\"$node\",host=\"local-lvm\"}[5m]) / last_over_time(system_total{object=\"storages\",nodename=~\"$node\",host=\"local-lvm\"}[5m])",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -2181,8 +2208,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "last_over_time(nvme_smart_percentage_used{job!=\"gaming-pc\",host=\"pve-next\"}[30m])",
-          "legendFormat": "wear used",
+          "expr": "last_over_time(nvme_smart_percentage_used{job!=\"gaming-pc\",host=~\"$node\"}[30m])",
+          "legendFormat": "{{host}} wear used",
           "refId": "A",
           "range": true
         },
@@ -2192,8 +2219,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "last_over_time(nvme_smart_available_spare_percent{job!=\"gaming-pc\",host=\"pve-next\"}[30m])",
-          "legendFormat": "spare capacity",
+          "expr": "last_over_time(nvme_smart_available_spare_percent{job!=\"gaming-pc\",host=~\"$node\"}[30m])",
+          "legendFormat": "{{host}} spare capacity",
           "refId": "B",
           "range": true
         }
@@ -2458,7 +2485,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "time() - tlast_over_time(memory_memtotal{object=\"nodes\",host=\"pve-next\"}[1h])",
+          "expr": "time() - tlast_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[1h])",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -2528,7 +2555,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "time() - max(last_over_time(nvme_health_push_timestamp_seconds{host=\"pve-next\"}[1h]))",
+          "expr": "time() - max by (host) (last_over_time(nvme_health_push_timestamp_seconds{host=~\"$node\"}[1h]))",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -2669,7 +2696,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "time() - max(last_over_time(pve_trim_last_success_timestamp_seconds{host=\"pve-next\"}[30d]))",
+          "expr": "time() - max by (host) (last_over_time(pve_trim_last_success_timestamp_seconds{host=~\"$node\"}[30d]))",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -2739,7 +2766,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(last_over_time(system_uptime{object=~\"qemu|lxc\",nodename=\"pve-next\"}[5m]))",
+          "expr": "count(last_over_time(system_uptime{object=~\"qemu|lxc\",nodename=~\"$node\"}[5m]))",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -2802,7 +2829,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(last_over_time(system_total{object=\"storages\",nodename=\"pve-next\"}[5m]))",
+          "expr": "count(last_over_time(system_total{object=\"storages\",nodename=~\"$node\"}[5m]))",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
