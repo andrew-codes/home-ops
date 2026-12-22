@@ -76,9 +76,21 @@ macos_post_reboot_delay: 60
 # Holds only the installer's exit status: its output is never kept, because it consumes the password.
 macos_update_status: /var/log/mac-runner-softwareupdate.status
 macos_restart_command: shutdown -r now
+# The boot an install started under, kept until a later boot shows the update was applied.
+macos_update_marker: /var/log/mac-runner-softwareupdate.boot
 
 # Root-owned, so the runner download stays out of reach of the CI user.
 ci_staging_dir: /Library/Application Support/mac-runner
+
+# The check of an applied devtools, for deploy's tests and verify: the personalization in flake.nix
+# is this account's, the profile link exists, and the stamp names this revision and profile.
+devtools_applied_command: >-
+  test -L {{ admin_home | quote }}/.dotfiles &&
+  grep -qE '^[[:space:]]*user = "{{ admin_username }}";' {{ devtools_dir | quote }}/flake.nix &&
+  grep -qE "^[[:space:]]*uid = $(id -u {{ admin_username | quote }});" {{ devtools_dir | quote }}/flake.nix &&
+  stamp="$(cat {{ devtools_stamp | quote }})" &&
+  head="$(git -C {{ devtools_dir | quote }} rev-parse HEAD) {{ devtools_profile }}" &&
+  { [ "$stamp" = "$head" ] || [ "$stamp" = "$head local-changes" ]; }
 
 # Written after a finished devtools setup: the devtools revision and profile it applied.
 devtools_stamp: "{{ admin_home }}/.local/state/mac-runner/devtools-applied"

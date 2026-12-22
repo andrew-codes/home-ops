@@ -1,33 +1,11 @@
 ---
 # Makes the admin user the only account in the access group `access_group` (com.apple.access_ssh or
-# com.apple.access_screensharing), nested groups included. macOS lets every account in until the
-# group exists and then only its members, so the order keeps the admin's access unbroken: the group
-# is created and the admin added before anything is taken out, and the task fails, with the
-# existing access left as it was, if the group cannot be read.
+# com.apple.access_screensharing), nested groups included. files/restrict-access-group.sh says why
+# its order keeps the admin's access unbroken; the task fails, with the existing access left as it
+# was, when the group cannot be read.
 - name: "Make {{ admin_username }} the only member of {{ access_group }}"
-  ansible.builtin.shell: |
-    set -eu
-    group={{ access_group | quote }}
-    admin={{ admin_username | quote }}
-    changed=no
-    if ! dscl . -read "/Groups/$group" >/dev/null 2>&1; then
-      dseditgroup -o create -q "$group"
-      dseditgroup -o edit -a "$admin" -t user "$group"
-      changed=yes
-    fi
-    dump="$(dscl . -read "/Groups/$group")"
-    if ! dseditgroup -o checkmember -m "$admin" "$group" | grep -q '^yes'; then
-      dseditgroup -o edit -a "$admin" -t user "$group"; changed=yes
-    fi
-    members="$(printf '%s\n' "$dump" | sed -n 's/^GroupMembership: *//p')"
-    for member in $members; do
-      [ "$member" = "$admin" ] && continue
-      dseditgroup -o edit -d "$member" -t user "$group"; changed=yes
-    done
-    for nested in $(printf '%s\n' "$dump" | sed -n 's/^NestedGroups: *//p'); do
-      dscl . -delete "/Groups/$group" NestedGroups "$nested"; changed=yes
-    done
-    dseditgroup -o checkmember -m "$admin" "$group" | grep -q '^yes'
-    echo "$changed"
+  ansible.builtin.script: "restrict-access-group.sh {{ access_group | quote }} {{ admin_username | quote }}"
+  args:
+    executable: /bin/bash
   register: access_group_result
   changed_when: access_group_result.stdout_lines | last == 'yes'

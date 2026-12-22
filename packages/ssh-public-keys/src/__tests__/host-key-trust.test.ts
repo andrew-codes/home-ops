@@ -1,5 +1,6 @@
 import { probeSshLogin, withSshPublicKeyIdentities } from "../index"
 import { ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process"
+import { chmodSync, mkdirSync } from "node:fs"
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import net from "node:net"
 import { tmpdir, userInfo } from "node:os"
@@ -74,34 +75,67 @@ const freePort = (): Promise<number> =>
       const wrapper = join(dir, "ssh-wrapper")
       writeFileSync(
         wrapper,
-        `#!/bin/sh\nexec ssh -F ${config} -o UserKnownHostsFile=${join(dir, "known_hosts")} "$@"\n`,
+        `#!/bin/sh\nexec ssh -F ${config} "$@"\n`,
         { mode: 0o755 },
       )
       const destination = `${userInfo().username}@127.0.0.1`
       const operatorKey = readFileSync(join(dir, "operator.pub"), "utf8").trim()
+      const knownHostsFile = join(dir, "trust", "known_hosts")
+      // What Ansible does after the deploy's master: a new ssh process with the returned common arguments.
+      // Asynchronous, because the key agent lives in this process and must answer while ssh runs.
+      const reconnect = (args: string) =>
+        new Promise<{ status: number | null; stderr: string }>((resolve) => {
+          const child = spawn(
+            wrapper,
+            [...args.replace(/-o ControlPath=\S+/, "").split(/\s+/).filter(Boolean), "-o", "ControlPath=none", "-o", "BatchMode=yes", destination, "true"],
+            { stdio: ["ignore", "ignore", "pipe"] },
+          )
+          let stderr = ""
+          child.stderr.on("data", (chunk) => (stderr += String(chunk)))
+          child.on("close", (status) => resolve({ status, stderr }))
+        })
       const deploy = () =>
         withSshPublicKeyIdentities(
           [operatorKey],
           "publickey",
           async (select) => {
             const identity = await select((args) =>
-              probeSshLogin(destination, args, { sshCommand: wrapper, strictHostKeys: true }),
+              probeSshLogin(destination, args, { sshCommand: wrapper, strictHostKeys: true, knownHostsFile }),
             )
-            return { found: identity.found, args: identity.sshCommonArgs }
+            const again = await reconnect(identity.sshCommonArgs)
+            return { found: identity.found, args: identity.sshCommonArgs, reconnected: again.status === 0, reconnectLog: again.stderr }
           },
-          { destination, sshCommand: wrapper, strictHostKeys: true },
+          { destination, sshCommand: wrapper, strictHostKeys: true, knownHostsFile },
         )
 
       const first = await startDaemon("hostA")
       const afterFirst = await deploy()
       expect(afterFirst.found).toBe(true)
       expect(afterFirst.args.indexOf("StrictHostKeyChecking=accept-new")).toBeGreaterThan(-1)
-      expect(readFileSync(join(dir, "known_hosts"), "utf8")).toContain("ssh-ed25519")
+      expect(afterFirst.reconnectLog).toBe("")
+      expect(afterFirst.reconnected).toBe(true)
+      expect(readFileSync(knownHostsFile, "utf8")).toContain("ssh-ed25519")
 
       first.kill()
       await new Promise((resolve) => first.once("close", resolve))
       await startDaemon("hostB")
-      expect((await deploy()).found).toBe(false)
+      const afterSwap = await deploy()
+      expect(afterSwap.found).toBe(false)
+      expect(afterSwap.reconnected).toBe(false)
+      expect(afterSwap.reconnectLog).toContain("REMOTE HOST IDENTIFICATION HAS CHANGED")
+
+      // A store that cannot be written stops the deploy before any connection is made.
+      const locked = join(dir, "locked")
+      mkdirSync(locked, { mode: 0o500 })
+      chmodSync(locked, 0o500)
+      await expect(
+        withSshPublicKeyIdentities([operatorKey], "publickey", async () => "connected", {
+          destination,
+          sshCommand: wrapper,
+          strictHostKeys: true,
+          knownHostsFile: join(locked, "known_hosts"),
+        }),
+      ).rejects.toThrow(/cannot be written/)
     } finally {
       daemons.forEach((daemon) => daemon.kill())
       rmSync(dir, { recursive: true, force: true, maxRetries: 3 })

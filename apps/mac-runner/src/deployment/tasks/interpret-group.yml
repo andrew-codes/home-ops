@@ -1,0 +1,23 @@
+---
+# One reading of a `dscl . -read /Groups/<name>` record, for verify. Input: group_key, group_out,
+# group_rc and admin_uuid. Output: group_states[group_key] is true only when the record was read and
+# names the admin user, and nobody else, in both places macOS keeps direct members (GroupMembership
+# names and GroupMembers UUIDs) and has no nested group. files/restrict-access-group.sh sets that state.
+- name: "Read {{ group_key }}"
+  ansible.builtin.set_fact:
+    group_names: >-
+      {{ group_out | regex_search('(?m)^GroupMembership:[^\n]*(?:\n[ \t][^\n]*)*') | default('', true)
+         | regex_replace('^GroupMembership:', '') | split }}
+    group_uuids: >-
+      {{ group_out | regex_search('(?m)^GroupMembers:[^\n]*(?:\n[ \t][^\n]*)*') | default('', true)
+         | regex_replace('^GroupMembers:', '') | split }}
+    group_nested: >-
+      {{ group_out | regex_search('(?m)^NestedGroups:[^\n]*(?:\n[ \t][^\n]*)*') | default('', true)
+         | regex_replace('^NestedGroups:', '') | split }}
+
+- name: "Judge {{ group_key }}"
+  ansible.builtin.set_fact:
+    group_states: >-
+      {{ (group_states | default({})) | combine({group_key:
+           group_rc | int == 0 and admin_uuid | length > 0 and
+           group_names == [admin_username] and group_uuids == [admin_uuid] and group_nested == []}) }}

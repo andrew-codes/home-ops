@@ -23,12 +23,16 @@
       args:
         creates: "{{ devtools_dir }}/.git"
 
-    # setup rewrites the user and uid lines of flake.nix for this account. Only those two lines are
-    # setup's own; any other change, in flake.nix or elsewhere, is the operator's work and is kept.
+    # setup rewrites the `user = "..."` and `uid = ...` lines of flake.nix for this account. Only
+    # lines that say exactly what setup writes for the admin user count as its own; any other change,
+    # staged or not, in flake.nix or elsewhere, is the operator's work and is kept.
     - name: Check whether the devtools checkout has local work
       ansible.builtin.shell: |
         git -C {{ devtools_dir | quote }} status --porcelain -- . ':(exclude)flake.nix'
-        git -C {{ devtools_dir | quote }} diff -U0 -- flake.nix | grep -E '^[+-][^+-]' | grep -vE '^[+-][[:space:]]*(user|uid) = ' || true
+        own="\\+[[:space:]]*(user = \"{{ admin_username }}\";.*|uid = $(id -u {{ admin_username | quote }});.*)"
+        git -C {{ devtools_dir | quote }} diff HEAD -U0 -- flake.nix | grep -E '^[+-]' | grep -vE '^(\+\+\+|---)' \
+          | grep -vE '^-[[:space:]]*(user = "[^"]*"|uid = [0-9]+);' \
+          | grep -vxE "$own" || true
       register: devtools_status
       changed_when: false
       check_mode: false
@@ -44,7 +48,7 @@
     # flake.nix goes back to the upstream text only to let the pull in, and setup then writes this
     # account's user and uid again. A run with nothing to pull leaves it as setup wrote it.
     - name: Put flake.nix back before updating
-      ansible.builtin.command: git -C {{ devtools_dir }} checkout -- flake.nix
+      ansible.builtin.command: git -C {{ devtools_dir }} checkout HEAD -- flake.nix
       changed_when: false
       when: devtools_status.stdout | trim | length == 0 and devtools_behind.stdout | trim != '0'
 
@@ -81,10 +85,11 @@
       failed_when: false
 
     # Homebrew and Infinitary alone do not show a finished setup, so a run counts only when its
-    # stamp names this revision and profile. A checkout with local work never matches and runs again.
+    # stamp names this revision and profile. A checkout with local work always runs again, and its
+    # stamp says so.
     - name: Work out what the setup would apply
       ansible.builtin.set_fact:
-        devtools_wanted: "{{ 'local-changes' if devtools_status.stdout | trim | length > 0 else devtools_head.stdout | trim ~ ' ' ~ devtools_profile }}"
+        devtools_wanted: "{{ devtools_head.stdout | trim ~ ' ' ~ devtools_profile ~ (' local-changes' if devtools_status.stdout | trim | length > 0 else '') }}"
     - name: Work out whether the setup must run
       ansible.builtin.set_fact:
         devtools_run: >-
@@ -109,6 +114,8 @@
       ansible.builtin.shell: |
         set -euo pipefail
         cd {{ devtools_dir }}
+        # An earlier stamp says nothing about this apply, so it goes before the apply starts.
+        rm -f {{ devtools_stamp | quote }}
         script="$(mktemp)"
         trap 'rm -f "$script"' EXIT
         sed -e 's#^SCRIPT_DIR=.*#SCRIPT_DIR={{ devtools_dir | quote }}#' \

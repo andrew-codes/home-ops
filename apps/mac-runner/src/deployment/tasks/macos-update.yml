@@ -6,6 +6,12 @@
 # the install starts in the background from this one task and the play polls for its exit status.
 # The installer's output is not kept or shown: it consumes the password. The restart is the reboot
 # module's, which waits out the offline period.
+#
+# A run that stops after the installer has cleared the pending list would otherwise see nothing to
+# do. Before it starts the installer, the play writes the boot it began under (macos_update_marker).
+# A marker naming the current boot means an install of this Mac is outstanding until the Mac has
+# started again: the next run waits for its exit status and restarts, with no password. A marker of
+# an earlier boot is a finished update and is removed.
 - name: List the software updates
   ansible.builtin.shell: softwareupdate -l 2>&1
   register: macos_list
@@ -25,11 +31,54 @@
     fail_msg: "softwareupdate -l failed or listed an entry whose version could not be read. Run it on the Mac to see why."
     quiet: true
 
+- name: Read the boot and the marker of an earlier run
+  ansible.builtin.shell: |
+    echo "boot=$({{ macos_boot_probe }})"
+    if test -f {{ macos_update_marker | quote }}; then echo "marker=$(cat {{ macos_update_marker | quote }})"; fi
+    if test -f {{ macos_update_status | quote }}; then echo "status=$(cat {{ macos_update_status | quote }})"; fi
+  register: macos_state
+  changed_when: false
+  check_mode: false
+
+- name: Work out what is outstanding
+  ansible.builtin.set_fact:
+    macos_boot_now: "{{ macos_state.stdout_lines | select('match', '^boot=') | first | regex_replace('^boot=', '') }}"
+    macos_marker_current: "{{ (macos_state.stdout_lines | select('match', '^marker=') | list | first | default('marker=') | regex_replace('^marker=', '')) == (macos_state.stdout_lines | select('match', '^boot=') | first | regex_replace('^boot=', '')) }}"
+    macos_status_zero: "{{ 'status=0' in macos_state.stdout_lines }}"
+    macos_update_needed: "{{ listing_pending | length > 0 }}"
+
+- name: Count an install of an earlier run as outstanding
+  ansible.builtin.set_fact:
+    macos_update_needed: true
+  when: macos_marker_current | bool
+
+- name: Forget the marker and exit status of a finished update
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ macos_update_marker }}"
+    - "{{ macos_update_status }}"
+  when: not (macos_update_needed | bool)
+
 - name: Install the pending macOS 27 updates
-  when: listing_pending | length > 0
+  when: macos_update_needed | bool
   vars:
     macos_updates: "{{ listing_pending }}"
+    macos_install_start: "{{ listing_pending | length > 0 and not (macos_marker_current | bool and macos_status_zero | bool) }}"
   block:
+    - name: Look for an installer that is already running
+      ansible.builtin.command: pgrep -x softwareupdate
+      register: macos_installer_running
+      failed_when: false
+      changed_when: false
+
+    - name: Refuse another process's installer
+      ansible.builtin.assert:
+        that: macos_installer_running.rc != 0 or macos_marker_current | bool
+        fail_msg: "A softwareupdate that this deploy did not start is running. Let it finish, then deploy again."
+        quiet: true
+
     - name: Require the admin password
       ansible.builtin.assert:
         that:
@@ -39,18 +88,13 @@
           (the MAC_RUNNER_PASSWORD secret of the app).
         quiet: true
       no_log: true
+      when: macos_install_start | bool and macos_installer_running.rc != 0
 
-    - name: Look for an installer that is already running
-      ansible.builtin.command: pgrep -x softwareupdate
-      register: macos_installer_running
-      failed_when: false
-      changed_when: false
-
-    - name: Clear the last exit status
-      ansible.builtin.file:
-        path: "{{ macos_update_status }}"
-        state: absent
-      when: macos_installer_running.rc != 0
+    - name: Note the boot this install starts under, and clear the last exit status
+      ansible.builtin.shell: |
+        rm -f {{ macos_update_status | quote }}
+        echo {{ macos_boot_now | quote }} > {{ macos_update_marker | quote }}
+      when: macos_install_start | bool and macos_installer_running.rc != 0
 
     - name: Start the install
       ansible.builtin.shell: |
@@ -62,10 +106,14 @@
       vars:
         ansible_pipelining: true
       no_log: true
-      when: macos_installer_running.rc != 0
+      when: macos_install_start | bool and macos_installer_running.rc != 0
 
+    # Ends when the exit status is there, or when no installer is left to write one.
     - name: Wait for the installer to end
-      ansible.builtin.command: cat {{ macos_update_status | quote }}
+      ansible.builtin.shell: |
+        if test -f {{ macos_update_status | quote }}; then cat {{ macos_update_status | quote }}
+        elif pgrep -x softwareupdate >/dev/null; then exit 1
+        else echo none; fi
       register: macos_install_status
       changed_when: false
       failed_when: false
@@ -108,3 +156,11 @@
           - listing_pending | length == 0
         fail_msg: "A macOS 27 update is still pending, or the listing cannot be read, after the restart: {{ listing_pending | default([]) | join(', ') }}"
         quiet: true
+
+    - name: Forget the finished install
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ macos_update_marker }}"
+        - "{{ macos_update_status }}"

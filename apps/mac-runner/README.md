@@ -36,7 +36,7 @@ Both read the Mac's address, the admin account and the operator keys the way the
 | Operator keys | `--sshPublicKeysFile=<file of keys>`     | `firstmate-vm/public`, the list firstmate uses     |
 | Password      | environment `MAC_RUNNER_PASSWORD`        | none: only the app's Secrets hands it over         |
 
-The password is never an option and is never written to a file or a command line. It is sudo's password until the sudoers file exists (the first deploy), and `softwareupdate`'s when a macOS update is pending. The app's Secrets hands it to the program through the environment. `--devtools=false` skips the long devtools step.
+You may keep the password in your own vault (by-hand step 3), but no deploy reads it from there. The password is never an option and is never written to a file or a command line. It is sudo's password until the sudoers file exists (the first deploy), and `softwareupdate`'s when a macOS update is pending. The app's Secrets hands it to the program through the environment. `--devtools=false` skips the long devtools step.
 
 `verify` prints PASS or FAIL for each item and exits non-zero when any fails. It changes nothing and needs no password.
 
@@ -52,7 +52,7 @@ Apple's first screens cannot be answered by Ansible, so a person at a display an
 6. In Terminal on the Mac, type this line, which authorises only firstmate's key (the `squ` filter keeps the account's other keys out): `mkdir .ssh; curl https://github.com/andrew-codes.keys | grep squ | tee .ssh/authorized_keys`. Exactly one line starting with `ssh-ed25519` must appear.
 After step 6 the by-hand part is over. Everything else, the deploy included, is the crew's: it runs `nx run mac-runner:deploy` with the password from the app's Secrets, and the deploy replaces `authorized_keys` with the operator list. Pairing the Mac with Infinitary stays the captain's click in Settings.
 
-The deploy and `verify` remember the Mac's host key the first time and refuse a different one, because the deploy sends the admin password over that connection. After a wipe the Mac has a new host key, so the crew forgets the old one on the computer that runs the deploy before the next run: `ssh-keygen -R <address>`.
+The deploy and `verify` remember the Mac's host key the first time, in `~/.ssh/known_hosts` of the computer that runs them, and refuse a different one, whatever that computer's ssh configuration says, because the deploy sends the admin password over that connection. They stop before any password is sent when that file cannot be written. After a wipe the Mac has a new host key, so the crew forgets the old one in that same file before the next run: `ssh-keygen -R <address>`.
 
 ## Screen Sharing and the missing monitor
 

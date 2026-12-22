@@ -6,11 +6,11 @@ This project sets up the dedicated Mac mini that runs backroom's CI and, later, 
 
 # The Admin Password Stays Out Of Command Lines, Files And Output
 
-The deploy reads `MAC_RUNNER_PASSWORD` (the app's Secrets hands it over; 1Password is not a source) and passes it only in `runPlaybook`'s `secretVars`. It is sudo's password until the sudoers file exists, and `softwareupdate`'s on stdin. Keep `no_log: true` and `ansible_pipelining: true` on every task that touches it, never make such a task `async` (Ansible then stages the arguments in a file), and never write it to a file or print it. `scripts/__tests__/scripts.test.ts` fails if it reaches the play's plain variables or `verify`, and `scripts/__tests__/update-password.test.ts` runs the update task with a canary password and fails if it reaches an argument, a log or a temporary file.
+The deploy reads `MAC_RUNNER_PASSWORD` (the app's Secrets hands it over; 1Password is not a source) and passes it only in `runPlaybook`'s `secretVars`. It is sudo's password until the sudoers file exists, and `softwareupdate`'s on stdin. Keep `no_log: true` and `ansible_pipelining: true` on every task that touches it, never make such a task `async` (Ansible then stages the arguments in a file), and never write it to a file or print it. `scripts/__tests__/scripts.test.ts` fails if it reaches the play's plain variables or `verify`, and `scripts/__tests__/update-password.test.ts` runs the update task with a canary password and fails if it reaches an argument, a log or a temporary file. Only deploy's own stdin may carry it: an interrupted run is finished from `macos_update_marker`, without the password.
 
 # The CI User Is Not An Administrator And Cannot Read The Admin's Home
 
-`backroom-ci` is a standard user with a random password nobody keeps. `verify.yml` checks that it is outside the admin group and cannot read the admin's SSH keys, keychains or documents. Do not add it to a group that grants sudo, SSH or Screen Sharing.
+`backroom-ci` is a standard user with a random password nobody keeps. `verify.yml` checks that it is outside the admin group and cannot read the admin's SSH keys, keychains or documents. Do not add it to a group that grants sudo, SSH or Screen Sharing. `files/restrict-access-group.sh` sets both access lists (admin first, then everyone else out, names and UUIDs both) and `scripts/__tests__/access-group.test.ts` runs it against a stand-in directory that records every step; `verify.yml` reads the lists with the same rule (`tasks/interpret-group.yml`).
 
 # Deploy Never Joins Infinitary Or Starts The Runner
 

@@ -173,13 +173,25 @@ suite("verify.yml", () => {
   })
 
   it("fails when another account or a nested group is in the SSH access list", () => {
-    const another = verify({ ...readings, ssh_group: { out: "GroupMembership: andrew guest\n" } })
+    const another = verify({ ...readings, ssh_group: { out: "GroupMembers: 6E4A0D21-7B13-4C5E-9A88-0F1D2C3B4A59 UUID-OF-guest\nGroupMembership: andrew guest\n" } })
     expect(failing(another.lines)).toEqual(["only andrew may use SSH"])
     const nested = verify({
       ...readings,
-      ssh_group: { out: "GroupMembership: andrew\nNestedGroups: ABCDEF01-2345-6789-ABCD-EF0123456780\n" },
+      ssh_group: { out: "GroupMembers: 6E4A0D21-7B13-4C5E-9A88-0F1D2C3B4A59\nGroupMembership: andrew\nNestedGroups: ABCDEF01-2345-6789-ABCD-EF0123456780\n" },
     })
     expect(failing(nested.lines)).toEqual(["only andrew may use SSH"])
+  })
+
+  // Intent: both access lists restrict sign-in to the admin, also against a user kept only as a UUID,
+  // which the member names do not show, and a member on a wrapped line of a long list.
+  it("fails when an account is in the member UUID list only, or on a wrapped line", () => {
+    const admin = "6E4A0D21-7B13-4C5E-9A88-0F1D2C3B4A59"
+    const hidden = verify({ ...readings, ssh_group: { out: `GroupMembers: ${admin} 11111111-2222-3333-4444-555555555555\nGroupMembership: andrew\n` } })
+    expect(failing(hidden.lines)).toEqual(["only andrew may use SSH"])
+    const wrapped = verify({ ...readings, screen_group: { out: `GroupMembers: ${admin}\nGroupMembership: andrew\n guest\n` } })
+    expect(failing(wrapped.lines)).toEqual(["only andrew may share the screen"])
+    const noUuid = verify({ ...readings, ssh_group: { out: "GroupMembership: andrew\n" } })
+    expect(failing(noUuid.lines)).toEqual(["only andrew may use SSH"])
   })
 
   it("fails when the Screen Sharing list cannot be read or holds a nested group", () => {
@@ -188,13 +200,19 @@ suite("verify.yml", () => {
     ])
     const nested = verify({
       ...readings,
-      screen_group: { out: "GroupMembership: andrew\nNestedGroups: ABCDEF01-2345-6789-ABCD-EF0123456780\n" },
+      screen_group: { out: "GroupMembers: 6E4A0D21-7B13-4C5E-9A88-0F1D2C3B4A59\nGroupMembership: andrew\nNestedGroups: ABCDEF01-2345-6789-ABCD-EF0123456780\n" },
     })
     expect(failing(nested.lines)).toEqual(["only andrew may share the screen"])
   })
 
   it("fails when the runner's entry points are missing", () => {
     expect(failing(verify({ ...readings, ci_runner: { out: "", rc: 1 } }).lines)).toEqual([
+      "backroom-ci runs the GitHub Actions runner 2.339.1",
+    ])
+  })
+
+  it("fails when another runner version than the pinned one answers", () => {
+    expect(failing(verify({ ...readings, ci_runner: { out: "2.338.0\n" } }).lines)).toEqual([
       "backroom-ci runs the GitHub Actions runner 2.339.1",
     ])
   })

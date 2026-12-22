@@ -1,10 +1,10 @@
 import { execFile, spawn } from "node:child_process"
 import { createHash, createPublicKey } from "node:crypto"
-import { existsSync, readFileSync } from "node:fs"
+import { constants as fsConstants, existsSync, readFileSync } from "node:fs"
 import net from "node:net"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
-import { tmpdir, userInfo } from "node:os"
-import { join } from "node:path"
+import { access, appendFile, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises"
+import { homedir, tmpdir, userInfo } from "node:os"
+import { dirname, join } from "node:path"
 
 /**
  * Reads the SSH public key lists held in the Home Ops 1Password fields: one
@@ -343,7 +343,11 @@ const acceptedFingerprint = (log: string): string | undefined => {
  * password never goes to an impostor. A probe that is not strict also leaves
  * known_hosts alone.
  */
-const hostKeyArgs = (strict: boolean, probe: boolean): string[] => {
+const hostKeyArgs = (
+  strict: boolean,
+  probe: boolean,
+  knownHostsFile: string,
+): string[] => {
   if (!strict) {
     return [
       "-o",
@@ -351,7 +355,39 @@ const hostKeyArgs = (strict: boolean, probe: boolean): string[] => {
       ...(probe ? ["-o", "UserKnownHostsFile=/dev/null"] : []),
     ]
   }
-  return ["-o", "StrictHostKeyChecking=accept-new"]
+  // The file is named so the probe, the shared connection, Ansible's reconnects and the
+  // documented `ssh-keygen -R` after a wipe all use one store, whatever the user's
+  // configuration says. HashKnownHosts=no keeps an entry readable by address.
+  return [
+    "-o",
+    "StrictHostKeyChecking=accept-new",
+    "-o",
+    `UserKnownHostsFile=${knownHostsFile}`,
+    "-o",
+    "HashKnownHosts=no",
+  ]
+}
+
+const defaultKnownHostsFile = (): string => join(homedir(), ".ssh", "known_hosts")
+
+/**
+ * Makes sure a first sight of the host can be remembered: the file's folder exists and the
+ * file can be written. Throws before any connection, so a password is never handed to a host
+ * whose key could not be kept. The path has no blanks because it travels in ssh arguments.
+ */
+const requireWritableKnownHosts = async (file: string): Promise<void> => {
+  if (/\s/.test(file)) {
+    throw new Error(`The known hosts file ${file} has a blank in its path; ssh arguments cannot carry it.`)
+  }
+  try {
+    await mkdir(dirname(file), { recursive: true, mode: 0o700 })
+    await appendFile(file, "", { mode: 0o600 })
+    await access(file, fsConstants.W_OK)
+  } catch (error) {
+    throw new Error(
+      `The known hosts file ${file} cannot be written, so the Mac's host key could not be remembered: ${(error as Error).message}`,
+    )
+  }
 }
 
 /**
@@ -368,10 +404,12 @@ const probeSshLogin = async (
     connectTimeoutSeconds = 5,
     sshCommand = "ssh",
     strictHostKeys = false,
+    knownHostsFile = defaultKnownHostsFile(),
   }: {
     connectTimeoutSeconds?: number
     sshCommand?: string
     strictHostKeys?: boolean
+    knownHostsFile?: string
   } = {},
 ): Promise<boolean> => {
   const selectedFile = identityFileOf(sshCommonArgs)
@@ -403,7 +441,7 @@ const probeSshLogin = async (
       "BatchMode=yes",
       "-o",
       `ConnectTimeout=${connectTimeoutSeconds}`,
-      ...hostKeyArgs(strictHostKeys, true),
+      ...hostKeyArgs(strictHostKeys, true, knownHostsFile),
       destination,
       "exit",
     ],
@@ -571,6 +609,7 @@ const openConnection = async (
   controlPath: string,
   fingerprint: string,
   strictHostKeys: boolean,
+  knownHostsFile: string,
 ): Promise<Connection> => {
   const child = spawn(
     sshCommand,
@@ -589,7 +628,7 @@ const openConnection = async (
       "BatchMode=yes",
       "-o",
       "ConnectTimeout=10",
-      ...hostKeyArgs(strictHostKeys, false),
+      ...hostKeyArgs(strictHostKeys, false, knownHostsFile),
       destination,
     ],
     { stdio: ["ignore", "ignore", "pipe"], env: process.env },
@@ -650,6 +689,8 @@ type Isolation = {
   hostKey?: string
   /** Keep ssh's own host key check on the shared connection: a host seen before must present the same key. */
   strictHostKeys?: boolean
+  /** The store strict mode remembers hosts in; ~/.ssh/known_hosts by default. */
+  knownHostsFile?: string
 }
 
 /**
@@ -684,8 +725,15 @@ const withSshPublicKeyIdentities = async <T>(
       login: (sshCommonArgs: string) => Promise<boolean>,
     ) => Promise<SshIdentity>,
   ) => Promise<T>,
-  { destination, sshCommand = "ssh", hostKey, strictHostKeys = false }: Isolation,
+  {
+    destination,
+    sshCommand = "ssh",
+    hostKey,
+    strictHostKeys = false,
+    knownHostsFile = defaultKnownHostsFile(),
+  }: Isolation,
 ): Promise<T> => {
+  if (strictHostKeys) await requireWritableKnownHosts(knownHostsFile)
   const directory = await mkdtemp(join(tmpdir(), "operator-keys-"))
   // A unix socket path is limited to 104 characters on macOS, and this folder, the
   // socket's name and the suffix ssh adds to it take 33. macOS's own temp directory
@@ -771,7 +819,7 @@ const withSshPublicKeyIdentities = async <T>(
         ...pinArgs,
         // First on the line, so it outranks a permissive user configuration and is carried
         // into Ansible's own reconnects through ansible_ssh_common_args.
-        ...(strictHostKeys ? ["-o", "StrictHostKeyChecking=accept-new"] : []),
+        ...(strictHostKeys ? hostKeyArgs(true, false, knownHostsFile) : []),
         "-o",
         "IdentitiesOnly=yes",
         "-o",
@@ -801,7 +849,14 @@ const withSshPublicKeyIdentities = async <T>(
             controlPath,
             fingerprintOf(blob),
             strictHostKeys,
+            knownHostsFile,
           )
+          if (strictHostKeys && (await stat(knownHostsFile)).size === 0) {
+            await stop()
+            throw new Error(
+              `The Mac's host key was not recorded in ${knownHostsFile}, so the deploy stops before it hands over a password.`,
+            )
+          }
           const sshCommonArgs = `${args} -o ControlPath=${controlPath}`
           return {
             sshCommonArgs,

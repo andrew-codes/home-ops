@@ -35,7 +35,7 @@
       homebrew: "{{ devtools_homebrew }} --version"
       brew_tools: "{{ devtools_homebrew }} bundle check --file {{ admin_home }}/.config/mac-runner/Brewfile"
       infinitary: "test -d {{ infinitary_app }} && /usr/bin/codesign --verify --deep --strict {{ infinitary_app }}"
-      devtools: "test -L {{ admin_home }}/.dotfiles && test \"$(cat {{ devtools_stamp | quote }})\" = \"$(git -C {{ devtools_dir | quote }} rev-parse HEAD) {{ devtools_profile }}\""
+      devtools: "{{ devtools_applied_command }}"
       admin_home_mode: "stat -f '%Lp' {{ admin_home }}"
       ci_exists: "id -Gn {{ ci_username }}"
       ci_hidden: "dscl . -read /Users/{{ ci_username }} IsHidden"
@@ -43,6 +43,7 @@
       ci_reads_ssh: "{{ as_ci }} 'cat {{ admin_home }}/.ssh/authorized_keys' 2>&1"
       ci_reads_keychains: "{{ as_ci }} 'ls {{ admin_home }}/Library/Keychains' 2>&1"
       ci_reads_documents: "{{ as_ci }} 'ls {{ admin_home }}/Documents' 2>&1"
+      admin_uuid: "dscl . -read /Users/{{ admin_username }} GeneratedUID"
       ssh_group: "dscl . -read /Groups/com.apple.access_ssh"
       admin_ssh_member: "dseditgroup -o checkmember -m {{ admin_username }} com.apple.access_ssh"
       ci_ssh_member: "dseditgroup -o checkmember -m {{ ci_username }} com.apple.access_ssh"
@@ -86,6 +87,22 @@
       vars:
         listing_out: "{{ r.macos_pending.stdout }}"
         listing_rc: "{{ r.macos_pending.rc }}"
+
+    - name: Read the SSH access list
+      ansible.builtin.include_tasks: tasks/interpret-group.yml
+      vars:
+        group_key: ssh
+        group_out: "{{ r.ssh_group.stdout }}"
+        group_rc: "{{ r.ssh_group.rc }}"
+        admin_uuid: "{{ r.admin_uuid.stdout | regex_replace('^GeneratedUID: *', '') | trim if r.admin_uuid.rc == 0 else '' }}"
+
+    - name: Read the Screen Sharing access list
+      ansible.builtin.include_tasks: tasks/interpret-group.yml
+      vars:
+        group_key: screen
+        group_out: "{{ r.screen_group.stdout }}"
+        group_rc: "{{ r.screen_group.rc }}"
+        admin_uuid: "{{ r.admin_uuid.stdout | regex_replace('^GeneratedUID: *', '') | trim if r.admin_uuid.rc == 0 else '' }}"
 
     - name: Work out each check
       ansible.builtin.set_fact:
@@ -139,10 +156,7 @@
             ok: "{{ r.ci_hidden.stdout | trim is search('1$') and r.ci_ssh_member.stdout is match('no') }}"
           - name: "only {{ admin_username }} may use SSH"
             ok: >-
-              {{ r.ssh_group.rc == 0 and
-                 (r.ssh_group.stdout | regex_findall('(?m)^GroupMembership: *(.*)$') | first | default('') | split) == [admin_username] and
-                 'NestedGroups:' not in r.ssh_group.stdout and
-                 r.admin_ssh_member.stdout is match('yes') }}
+              {{ group_states.ssh | bool and r.admin_ssh_member.stdout is match('yes') }}
           - name: "{{ ci_home }} is private to {{ ci_username }}"
             ok: "{{ r.ci_home_mode.stdout | trim == '700 ' ~ ci_username }}"
           - name: "{{ ci_username }} cannot read {{ admin_username }}'s SSH keys, keychains or documents"
@@ -166,14 +180,12 @@
           - name: "{{ ci_username }} runs swtpm"
             ok: "{{ r.ci_swtpm.rc == 0 }}"
           - name: "{{ ci_username }} runs the GitHub Actions runner {{ actions_runner_version }}"
-            ok: "{{ r.ci_runner.rc == 0 and actions_runner_version in r.ci_runner.stdout }}"
+            ok: "{{ r.ci_runner.rc == 0 and r.ci_runner.stdout | trim == actions_runner_version }}"
           - name: Screen Sharing answers on port 5900
             ok: "{{ r.screen_port.stdout | trim == 'RFB' }}"
           - name: "only {{ admin_username }} may share the screen"
             ok: >-
-              {{ r.screen_group.rc == 0 and
-                 (r.screen_group.stdout | regex_findall('(?m)^GroupMembership: *(.*)$') | first | default('') | split) == [admin_username] and
-                 'NestedGroups:' not in r.screen_group.stdout and
+              {{ group_states.screen | bool and
                  r.admin_screen_member.stdout is match('yes') and
                  r.ci_screen_member.stdout is match('no') }}
 

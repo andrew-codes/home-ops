@@ -33,7 +33,15 @@ const pendingListing = [
   "",
 ].join("\n")
 
-type Mode = "installs" | "install-fails" | "install-hangs" | "listing-fails" | "nothing-pending"
+type Mode =
+  | "installs"
+  | "install-fails"
+  | "install-hangs"
+  | "listing-fails"
+  | "nothing-pending"
+  | "after-install-unreadable"
+  | "interrupted-after-install"
+  | "finished-earlier"
 
 // A softwareupdate that behaves like the real one where it matters here: it takes the password on
 // stdin, keeps its arguments, and a successful install "restarts" the Mac by moving the boot time.
@@ -41,7 +49,7 @@ const stub = (directory: string, mode: Mode) => {
   const bin = path.join(directory, "bin")
   mkdirSync(bin)
   writeFileSync(path.join(directory, "boot"), "1000\n")
-  writeFileSync(path.join(directory, "pending.txt"), mode === "nothing-pending" ? "Software Update Tool\n\nFinding available software\nNo new software available.\n" : pendingListing)
+  writeFileSync(path.join(directory, "pending.txt"), ["nothing-pending", "interrupted-after-install", "finished-earlier"].includes(mode) ? "Software Update Tool\n\nFinding available software\nNo new software available.\n" : pendingListing)
   writeFileSync(
     path.join(bin, "softwareupdate"),
     `#!/bin/sh
@@ -55,7 +63,11 @@ case "$1" in
     cat > "$d/stdin.txt"
     ${mode === "install-fails" ? 'echo "Install failed: authentication was refused"; exit 1' : ""}
     ${mode === "install-hangs" ? "sleep 60" : ""}
-    printf 'Software Update Tool\\n\\nFinding available software\\nNo new software available.\\n' > "$d/pending.txt"
+    ${
+      mode === "after-install-unreadable"
+        ? `printf 'Software Update Tool\\n\\nFinding available software\\n* Label: macOS Tahoe 27.4-27E100\\n' > "$d/pending.txt"`
+        : `printf 'Software Update Tool\\n\\nFinding available software\\nNo new software available.\\n' > "$d/pending.txt"`
+    }
     ;;
 esac
 `,
@@ -92,7 +104,8 @@ const updateOnce = (mode: Mode, { interruptAfterMs }: { interruptAfterMs?: numbe
       JSON.stringify({
         admin_username: "andrew",
         // The play must work without a password when nothing is pending, so that case omits it.
-        ...(mode === "nothing-pending" ? {} : { admin_password: canary }),
+        ...(["nothing-pending", "interrupted-after-install", "finished-earlier"].includes(mode) ? {} : { admin_password: canary }),
+        macos_update_marker: `${directory}/update.boot`,
         macos_update_status: `${directory}/update.status`,
         macos_restart_command: `echo 2000 > ${directory}/boot`,
         macos_post_reboot_delay: 0,
@@ -101,6 +114,16 @@ const updateOnce = (mode: Mode, { interruptAfterMs }: { interruptAfterMs?: numbe
       }),
       { mode: 0o600 },
     )
+    // An earlier run stopped after its installer ended (boot 1000, exit status 0) or the Mac has
+    // restarted since (the marker names boot 900).
+    if (mode === "interrupted-after-install") {
+      writeFileSync(path.join(directory, "update.boot"), "1000\n")
+      writeFileSync(path.join(directory, "update.status"), "0\n")
+    }
+    if (mode === "finished-earlier") {
+      writeFileSync(path.join(directory, "update.boot"), "900\n")
+      writeFileSync(path.join(directory, "update.status"), "0\n")
+    }
     const run = spawnSync(
       "ansible-playbook",
       ["--connection", "local", "--inventory", "localhost,", "--extra-vars", `@${vars}`, path.join(copy, "play.yml")],
@@ -127,7 +150,7 @@ const updateOnce = (mode: Mode, { interruptAfterMs }: { interruptAfterMs?: numbe
       .join("\n")
     const leaked = [run.stdout, run.stderr, argv, everythingElse].some((text) => (text ?? "").includes(canary))
     const interrupted = (run.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT"
-    return { status: run.status, interrupted, output: `${run.stdout}${run.stderr}`, argv, stdin, leaked, boot: readFileSync(path.join(directory, "boot"), "utf8").trim() }
+    return { status: run.status, interrupted, output: `${run.stdout}${run.stderr}`, argv, stdin, leaked, boot: readFileSync(path.join(directory, "boot"), "utf8").trim(), markerLeft: existsSync(path.join(directory, "update.boot")) }
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
@@ -179,5 +202,31 @@ suite("the macOS update task and the admin password", () => {
   it("installs nothing and needs no password when no update is pending", () => {
     const result = updateOnce("nothing-pending")
     expect({ status: result.status, argv: result.argv }).toEqual({ status: 0, argv: "" })
+  })
+
+  // Intent: an interrupted deploy is safe to run again (the approved unattended setup).
+  it("finishes an install an interrupted run left outstanding: restarts without the password", () => {
+    const result = updateOnce("interrupted-after-install")
+    expect({ status: result.status, boot: result.boot, argv: result.argv, markerLeft: result.markerLeft }).toEqual({
+      status: 0,
+      boot: "2000",
+      argv: "",
+      markerLeft: false,
+    })
+  })
+
+  it("does not restart for a marker of an earlier boot", () => {
+    const result = updateOnce("finished-earlier")
+    expect({ status: result.status, boot: result.boot, markerLeft: result.markerLeft }).toEqual({
+      status: 0,
+      boot: "1000",
+      markerLeft: false,
+    })
+  })
+
+  it("does not read an unreadable listing after the restart as an applied update", () => {
+    const result = updateOnce("after-install-unreadable")
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("cannot be read")
   })
 })
