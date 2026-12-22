@@ -166,6 +166,8 @@ otelcol_version: "0.167.0"
 otelcol_deb_sha256: 2e4ef4cf8de3249834de36409ea2b58b0acc77910630a1bbc6a60f89ef92f943
 otelcol_deb_url: "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v{{ otelcol_version }}/otelcol-contrib_{{ otelcol_version }}_linux_amd64.deb"
 otelcol_deb_path: "/var/tmp/otelcol-contrib_{{ otelcol_version }}_linux_amd64.deb"
+otelcol_unpack_dir: /var/tmp/otelcol-contrib-unpacked
+otelcol_unpacked_binary: "{{ otelcol_unpack_dir }}/usr/bin/otelcol-contrib"
 otelcol_receiver_address: 127.0.0.1
 otelcol_receiver_port: 4318
 otelcol_self_port: 4319

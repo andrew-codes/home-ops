@@ -8,6 +8,7 @@ drifting apart. Skipped without `ansible-playbook`. Run with
 """
 
 import grp
+import hashlib
 import json
 import os
 import pathlib
@@ -443,12 +444,15 @@ class OtelCollectorTaskTests(TaskFileTests):
     def changes(self, calls):
         return [call for call in calls if call.split()[0] == "systemctl" and call.split()[1] not in ("show", "is-enabled", "is-active")]
 
+    def validations(self, calls):
+        return [call for call in calls if call.startswith("otelcol-contrib validate --config=")]
+
     def test_a_current_install_gets_the_config_checked_and_the_service_enabled_and_started(self):
         calls = self.run_tasks()
         text = self.config.read_text()
         self.assertIn(f"http://{self.host}:30080/opentelemetry/v1/metrics", text)
         self.assertEqual(os.stat(self.config).st_mode & 0o777, 0o644)
-        self.assertIn(f"otelcol-contrib validate --config={self.config}", calls)
+        self.assertEqual(len(self.validations(calls)), 1)
         self.assertEqual(self.changes(calls), ["systemctl enable otelcol-contrib.service", "systemctl start otelcol-contrib.service"])
 
     def test_nothing_is_downloaded_or_installed_when_the_pinned_version_is_there(self):
@@ -469,16 +473,19 @@ class OtelCollectorTaskTests(TaskFileTests):
         calls = self.run_tasks()
         self.assertIn("http://192.0.2.99:30080/", self.config.read_text())
         self.assertEqual(self.changes(calls), ["systemctl restart otelcol-contrib.service"])
-        self.assertLess(calls.index(f"otelcol-contrib validate --config={self.config}"), calls.index("systemctl restart otelcol-contrib.service"))
+        self.assertEqual(len(self.validations(calls)), 1)
+        self.assertLess(calls.index(self.validations(calls)[0]), calls.index("systemctl restart otelcol-contrib.service"))
 
     def test_a_config_the_collector_does_not_accept_stops_the_deploy_before_any_restart(self):
         self.run_tasks()
         self.log.write_text("")
         self.host = "192.0.2.99"
         self.env["STUB_VALIDATE_FAILS"] = "1"
+        before = self.config.read_text()
         result = self.run_play()
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.changes(self.log.read_text().splitlines()), [])
+        self.assertEqual(self.config.read_text(), before)
 
     def test_a_package_that_is_not_the_pinned_one_is_refused_before_it_is_installed(self):
         self.env["STUB_OTELCOL_VERSION"] = ""
@@ -490,12 +497,50 @@ class OtelCollectorTaskTests(TaskFileTests):
         self.assertRegex(result.stdout + result.stderr, r"(?i)checksum")
         self.assertEqual(self.changes(self.log.read_text().splitlines()), [])
 
-    def test_the_config_is_written_before_the_package_that_would_start_with_its_own(self):
-        names = DeployTaskTests.names(self)
-        self.assertLess(
-            names.index(next(n for n in names if n.endswith("Write the Collector's configuration"))),
-            names.index(next(n for n in names if n.endswith("Install the Collector package"))),
+    def build_package(self):
+        """A real .deb holding a stand-in Collector, as the release's package holds the real one."""
+        tree = self.root / "pkg"
+        (tree / "DEBIAN").mkdir(parents=True)
+        (tree / "usr" / "bin").mkdir(parents=True)
+        (tree / "DEBIAN" / "control").write_text(
+            f"Package: otelcol-contrib\nVersion: {self.pinned}\nArchitecture: all\nMaintainer: t <t@example.com>\nDescription: stand-in\n"
         )
+        program = tree / "usr" / "bin" / "otelcol-contrib"
+        program.write_text(OTELCOL_BINARY)
+        program.chmod(0o755)
+        deb = self.root / "pinned.deb"
+        subprocess.run(["dpkg-deb", "--build", "--root-owner-group", str(tree), str(deb)], check=True, capture_output=True)
+        self.extra = {
+            "otelcol_deb_url": deb.as_uri(),
+            "otelcol_deb_sha256": hashlib.sha256(deb.read_bytes()).hexdigest(),
+            "otelcol_unpack_dir": str(self.root / "unpacked"),
+        }
+        self.env["STUB_OTELCOL_VERSION"] = ""
+
+    @unittest.skipUnless(shutil.which("dpkg-deb"), "dpkg-deb is not installed")
+    def test_a_package_to_install_has_its_own_binary_check_the_config_before_apt_and_before_the_config_replaces_anything(self):
+        self.build_package()
+        self.env["STUB_VALIDATE_FAILS"] = "1"
+        self.config.parent.mkdir()
+        self.config.write_text("the working config\n")
+        result = self.run_play()
+        self.assertNotEqual(result.returncode, 0)
+        output = result.stdout + result.stderr
+        self.assertRegex(output, r"(?i)failed to validate")
+        self.assertNotRegex(output, r"TASK \[Install the Collector package\]")
+        self.assertEqual(self.config.read_text(), "the working config\n")
+        self.assertEqual(self.changes(self.log.read_text().splitlines()), [])
+        self.assertEqual(len(self.validations(self.log.read_text().splitlines())), 1)
+
+    def test_the_package_is_unpacked_and_the_config_checked_before_it_is_installed(self):
+        names = DeployTaskTests.names(self)
+        order = [next(n for n in names if n.endswith(w)) for w in (
+            "Unpack the packaged binary",
+            "Write the Collector's configuration",
+            "Install the Collector package",
+            "Enable and start the Collector",
+        )]
+        self.assertEqual([names.index(n) for n in order], sorted(names.index(n) for n in order))
 
 
 @unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
