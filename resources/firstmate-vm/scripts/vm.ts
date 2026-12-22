@@ -37,8 +37,9 @@ const cores = 32
 const cpuUnits = 50
 
 /**
- * Maximum memory, MiB (48 GiB). What fits once k8s-main is 24 GiB and windows-dev
- * is 32 GiB (see the README's memory budget); 64 GiB does not fit.
+ * Maximum memory, MiB (48 GiB). It fit beside k8s-main at 24 GiB and windows-dev at
+ * 32 GiB; with windows-dev at 48 GiB it fits only without k8s-main on the host (see
+ * the README's memory budget). 64 GiB does not fit.
  */
 const memoryMiB = 49152
 
