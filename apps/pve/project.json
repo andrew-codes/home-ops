@@ -26,6 +26,12 @@
       }
     },
     "test": {
+      "inputs": [
+        "default",
+        "^default",
+        "testShared",
+        "{workspaceRoot}/deployments/production/alerting/pve-vmrules.yaml"
+      ],
       "executor": "nx:run-commands",
       "options": {
         "commands": [
