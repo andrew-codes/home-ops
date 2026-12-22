@@ -154,9 +154,9 @@
     },
     {
       "type": "stat",
-      "title": "Tokens",
+      "title": "Tokens, sum of reported types",
       "id": 4,
-      "description": "Tokens in every type (input, output, cache read, cache creation) over the chosen range.",
+      "description": "The sum of every token type Infinitary reports (input, output, cache read, cache creation) over the chosen range. The types can overlap, because a provider's input count may already include cache reads, so this is not a count of unique tokens.",
       "gridPos": {
         "h": 4,
         "w": 6,
@@ -219,9 +219,9 @@
     },
     {
       "type": "stat",
-      "title": "Failed sends",
+      "title": "Failed metric points",
       "id": 5,
-      "description": "Batches of Infinitary's report that the Collector could not pass to the metrics store and did not retry, over the chosen range. Each is lost usage. Empty means none reported, and also means the Collector itself reported nothing: look at the spend panels for a gap.",
+      "description": "Metric points of Infinitary's report (a cost point or a token point, many to a report) that the Collector could not pass to the metrics store and did not retry, over the chosen range. Each is lost usage. Empty means none reported. The Collector keeps this count in memory, so a restart before it was exported can erase it; look at the spend panels for a gap.",
       "gridPos": {
         "h": 4,
         "w": 6,
@@ -641,9 +641,9 @@
     },
     {
       "type": "bargauge",
-      "title": "Tokens by provider",
+      "title": "Tokens by provider, sum of reported types",
       "id": 14,
-      "description": "Tokens of every type over the chosen range for each provider.",
+      "description": "The sum of every reported token type over the chosen range for each provider. The types can overlap (see Tokens by type), so this is not a count of unique tokens.",
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -706,7 +706,7 @@
       "type": "timeseries",
       "title": "Tokens, rolling 24 hours",
       "id": 15,
-      "description": "Tokens in the 24 hours before each point, by gen_ai.token.type.",
+      "description": "Tokens in the 24 hours before each point, by gen_ai.token.type. The types can overlap (see Tokens by type), so stacking them sums reported categories, not unique tokens.",
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -783,9 +783,9 @@
     },
     {
       "type": "timeseries",
-      "title": "Failed sends",
+      "title": "Failed metric points over time",
       "id": 17,
-      "description": "Points of Infinitary's report that did not reach the metrics store, in each interval. The Collector sends each batch once, so these are lost, not late.",
+      "description": "Metric points of Infinitary's report that did not reach the metrics store, in each interval. The Collector sends each report once, so these are lost, not late. A restart before the count was exported can erase it.",
       "gridPos": {
         "h": 8,
         "w": 24,

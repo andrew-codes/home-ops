@@ -566,19 +566,21 @@ by provider, model and token type. The path:
 The Collector is the release's own `.deb`, pinned by version and SHA-256 in
 [`vars/main.yml`](src/deployment/vars/main.yml) (`otelcol_version`, `otelcol_deb_sha256`), and runs as the
 package's `otelcol-contrib.service` as the `otelcol-contrib` user. Both its listeners, `127.0.0.1:4318`
-for Infinitary and `127.0.0.1:4319` for its own counters, are on the loopback address only. `deploy` writes
-the config before it installs the package, because the package's own config listens on every address, and
-runs `otelcol-contrib validate` before any restart, so a config the Collector does not accept stops the
-deploy while the running one stays up. A newer pin installs over the old one.
+for Infinitary and `127.0.0.1:4319` for its own counters, are on the loopback address only. `deploy` unpacks the package into a scratch folder and checks the rendered config with its own
+`otelcol-contrib validate` before anything changes, because the package restarts the service itself as it
+installs. A config the Collector does not accept stops the deploy with the running config and service
+untouched. The config is written before the package, whose own config listens on every address. A newer pin installs over the old one.
 
 - **Each batch is sent once.** The exporter's retry and queue are off. A retry would add a second copy
   after a slow answer or a restart, and Infinitary would not know. A batch the store refuses is lost, and
   the receiver answers Infinitary with the error so its own warning shows.
-- **A lost batch is counted.** The Collector pushes its own `otelcol_exporter_send_failed_metric_points`
-  to the store through a second exporter, so a failed push of the counter is not counted as a lost batch.
-  The dashboard's **Failed sends** panels show it. While the store is down the counter cannot arrive either:
-  the panels have a gap, and the points come after the store is back. The counter shows only after the
-  first failure, so an empty panel means none reported.
+- **Lost metric points are counted, not every loss.** The Collector pushes its own
+  `otelcol_exporter_send_failed_metric_points` to the store through a second exporter, so a failed push of the
+  counter is not counted as a lost send. The unit is a metric point (a cost point or a token point), not a
+  report. The count lives in the Collector's memory: a restart before the next push can erase it, and while the
+  store is down the counter cannot arrive either, so the dashboard's **Failed metric points** panels have a gap.
+  The counter shows only after the first failure, so an empty panel means none reported. A gap in the spend
+  panels is the other sign of a loss.
 - **The email never leaves the VM.** `user.email` is removed from resources and points before the export.
   The dashboard has no per-person view.
 - **Data starts at the first save.** Nothing is imported from before.

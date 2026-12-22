@@ -6,7 +6,8 @@
 #
 # A batch is sent once: Infinitary never retries and never backfills, and the Collector's own
 # retry and queue would only add a second copy after a restart or a slow answer. A refused batch
-# is lost and shows in otelcol_exporter_send_failed_metric_points_total.
+# is lost, and its metric points are counted in otelcol_exporter_send_failed_metric_points_total
+# (in the Collector's memory, so a restart before it is exported can erase the count).
 receivers:
   otlp:
     protocols:
