@@ -9,7 +9,8 @@
 #      lists, against an expected answer worked out from the rule.
 #   2. A server-side dry run of each change the policy must allow and each it
 #      must deny.
-# It deletes the cluster on exit. Needs docker, kind, kubectl, curl, tar and jq.
+# It deletes the cluster it made on exit, and never touches another cluster.
+# Needs docker, kind, kubectl, curl, tar and jq.
 #
 #   verify.sh                   run the checks
 #   FM_BREAK=<name> verify.sh   break the manifests first; the run must then fail
@@ -19,20 +20,21 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 base=$here/..
 readonly_base=$here/../../firstmate-readonly
-cluster=${FM_CLUSTER:-fm-verify}
+# A name of its own per run, so a run beside another never deletes that run's cluster.
+cluster=fm-verify-$$
+own_cluster=
 node_image=kindest/node:v1.32.2
 flux_version=v2.9.5
 velero_version=v1.18.2
 snapshotter_version=v8.7.1
 traefik_chart_version=42.4.1
 tailscale_chart=tailscale-operator-1.104.7-1794525520-55d1df3c16b2ac1871908b78f37b4c341b963b3bb626ab1c18ed48b69620ef8b
-onepassword_chart_version=1.17.0
 work=$(mktemp -d)
 export KUBECONFIG=$work/admin.kubeconfig
 fm_kubeconfig=$work/firstmate.kubeconfig
 
 cleanup() {
-  [ -n "${FM_KEEP:-}" ] || kind delete cluster --name "$cluster" >/dev/null 2>&1 || true
+  [ -n "${FM_KEEP:-}" ] || [ -z "$own_cluster" ] || kind delete cluster --name "$cluster" >/dev/null 2>&1 || true
   [ -n "${FM_KEEP:-}" ] && { echo "kept: KUBECONFIG=$KUBECONFIG firstmate=$fm_kubeconfig"; return; }
   rm -rf "$work"
 }
@@ -50,10 +52,14 @@ check() { # check <name> <expected> <actual>
 }
 
 # --- cluster ---------------------------------------------------------------
-kind delete cluster --name "$cluster" >/dev/null 2>&1 || true
-kind create cluster --name "$cluster" --image "$node_image" --kubeconfig "$KUBECONFIG" >/dev/null 2>&1
-curl -sSL "https://github.com/fluxcd/flux2/releases/download/$flux_version/install.yaml" -o "$work/flux.yaml"
-curl -sSL "https://github.com/vmware-tanzu/velero/releases/download/$velero_version/velero-$velero_version-linux-amd64.tar.gz" | tar xz -C "$work"
+if ! kind create cluster --name "$cluster" --image "$node_image" --kubeconfig "$KUBECONFIG" >"$work/kind.log" 2>&1; then
+  echo "kind could not create the cluster $cluster:" >&2
+  cat "$work/kind.log" >&2
+  exit 1
+fi
+own_cluster=1
+curl -sSfL --max-time 300 "https://github.com/fluxcd/flux2/releases/download/$flux_version/install.yaml" -o "$work/flux.yaml"
+curl -sSfL --max-time 300 "https://github.com/vmware-tanzu/velero/releases/download/$velero_version/velero-$velero_version-linux-amd64.tar.gz" | tar xz -C "$work"
 "$work/velero-$velero_version-linux-amd64/velero" install --crds-only --dry-run -o yaml >"$work/velero-crds.yaml"
 # Only the CRDs: the controllers are not needed and would not start.
 kubectl create --dry-run=client -f "$work/flux.yaml" -o json |
@@ -62,17 +68,19 @@ kubectl create --dry-run=client -f "$work/flux.yaml" -o json |
 kubectl apply --server-side -f "$work/velero-crds.yaml" >/dev/null
 # The other CRD groups this repository installs, so can-i covers them too.
 # external-snapshotter is a kustomize remote in infrastructure/base/snapshot-controller.
-kubectl apply --server-side -k "github.com/kubernetes-csi/external-snapshotter/client/config/crd?ref=$snapshotter_version" >/dev/null
+# kustomize's own git fetch of it gives up after 27 seconds, so curl fetches the
+# tag's archive and kustomize builds the same folder from disk.
+curl -sSfL --max-time 300 "https://github.com/kubernetes-csi/external-snapshotter/archive/refs/tags/$snapshotter_version.tar.gz" |
+  tar xz -C "$work" --wildcards '*/client/config/crd/*'
+kubectl apply --server-side -k "$work/external-snapshotter-${snapshotter_version#v}/client/config/crd" >/dev/null
 mkdir "$work/traefik" "$work/tailscale"
-curl -sSL "https://traefik.github.io/charts/traefik/traefik-$traefik_chart_version.tgz" | tar xz -C "$work/traefik"
+curl -sSfL --max-time 300 "https://traefik.github.io/charts/traefik/traefik-$traefik_chart_version.tgz" | tar xz -C "$work/traefik"
 kubectl apply --server-side -f "$work/traefik/traefik/crds" >/dev/null
-curl -sSL "https://pkgs.tailscale.com/helmcharts/$tailscale_chart.tgz" | tar xz -C "$work/tailscale"
+curl -sSfL --max-time 300 "https://pkgs.tailscale.com/helmcharts/$tailscale_chart.tgz" | tar xz -C "$work/tailscale"
 # The chart wraps each CRD in one `{{- if ... }}` and one `{{- end }}` line.
 for f in "$work"/tailscale/tailscale-operator/templates/tailscale.com_*.yaml; do
   grep -v '^{{' "$f" | kubectl apply --server-side -f - >/dev/null
 done
-# Production still has this CRD from a Helm release this repository no longer installs.
-kubectl apply --server-side -f "https://raw.githubusercontent.com/1Password/connect-helm-charts/connect-$onepassword_chart_version/charts/connect/crds/onepassworditem-crd.yaml" >/dev/null
 # The aggregated view roles Flux ships (flux-view-default); production has them.
 kubectl create --dry-run=client -f "$work/flux.yaml" -o json |
   jq -c 'select(.kind == "ClusterRole")' |
@@ -99,7 +107,6 @@ apply_break() {
   backup-snapshotvolumes) sed -i "s/has(object.spec.snapshotVolumes) \&\& object.spec.snapshotVolumes == params.spec.template.snapshotVolumes \&\&/true \&\&/" "$manifests/admission-policy.yaml" ;;
   backup-hooks) sed -i "s/(!has(object.spec.hooks) || !has(object.spec.hooks.resources) || size(object.spec.hooks.resources) == 0))/true)/" "$manifests/admission-policy.yaml" ;;
   read-traefik) sed -i "s/apiGroups: \[traefik.io\]/apiGroups: [traefik.example]/" "$manifests/read-extra.yaml" ;;
-  read-onepassword) sed -i "s/apiGroups: \[onepassword.com\]/apiGroups: [onepassword.example]/" "$manifests/read-extra.yaml" ;;
   backup-storage) sed -i "s/has(object.spec.storageLocation) \&\& object.spec.storageLocation == params.spec.template.storageLocation/true/" "$manifests/admission-policy.yaml" ;;
   "") ;;
   *) echo "unknown break $1" >&2; exit 2 ;;
@@ -262,6 +269,7 @@ can() { fm auth can-i "$@" 2>/dev/null || true; }
 for spec in "create pods exec" "create pods attach" "create pods portforward" "get pods exec" \
   "get nodes proxy" "create nodes proxy" "update nodes proxy" "get services proxy" "create services proxy" \
   "get pods proxy" "create pods proxy"; do
+  # shellcheck disable=SC2086  # each spec is a verb, a resource and a subresource
   set -- $spec
   check "can-i $spec" no "$(can "$1" "$2" --subresource="$3" -n default)"
 done
