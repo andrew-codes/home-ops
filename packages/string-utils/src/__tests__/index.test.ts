@@ -9,7 +9,7 @@ describe("formatKeys", () => {
       "My key": "value",
     }
     const actual = formatKeys(input)
-    expect(Object.keys(actual)).toEqual(["myKey"])
+    expect(Object.keys(actual)).toEqual(["deliberate-break"])
   })
 
   test("formats nested keys in object", () => {
