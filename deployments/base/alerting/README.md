@@ -262,6 +262,16 @@ The two Pi-holes (`apps/pihole`, see its [README](../../../apps/pihole/README.md
 - **Before the secrets exist there are no targets**, so the target-based alerts do not fire (`PiholeHighLoad` reads the hypervisor's series and does not need them): the probe job drops a target with no address instead of probing `:53`.
 - **Unit tests.** `apps/pihole/tests/pihole-rules.test.yaml` runs the rules through `vmalert-tool` (`apps/pihole/scripts/test-rules.sh`, or `yarn nx test pihole`; needs Docker).
 
+## Home guard
+
+The home guard (`infrastructure/base/home-guard`) keeps an nftables table on the node that stops devices on the home network from routing through it into the cluster. The `home-guard` VMRule in `deployments/production/alerting/home-guard-vmrules.yaml` reads kube-state-metrics.
+
+| Alert               | Severity | Fires when                                                                                                        |
+| ------------------- | -------- | ----------------------------------------------------------------------------------------------------------------- |
+| `HomeGuardNotReady` | warning  | a pod in the `home-guard` namespace has not been ready, or its readiness is unknown, for 15 minutes |
+
+Its unit test is `apps/alerting/tests/home-guard-rules.test.yaml`, run by `apps/alerting/scripts/test-rules.sh`.
+
 ## Tailscale exit node
 
 The Tailscale exit node (`apps/tailscale`, the `tailscale` LXC, see its [README](../../../apps/tailscale/README.md#observability)) is the path the phone's traffic and DNS take. Two vmagent jobs watch it, both read from the LXC itself: `exitnode-host` (node_exporter, with tailscaled's client metrics, the per-peer path, DNS forward errors and DERP route removals the textfile timer writes) and `exitnode-dns` (a DNS query for `example.com` asked from the exit node by a blackbox exporter on it, labelled `resolver`: `pihole-1`, `pihole-2`, the resolvers tailscaled's peerapi forwards the phone's queries to). The `Tailscale exit node` dashboard in Grafana shows them next to tailscaled's log. The rules are the `exitnode` VMRule in `deployments/production/alerting/exitnode-vmrules.yaml`.

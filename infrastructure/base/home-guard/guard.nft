@@ -1,0 +1,24 @@
+# Drops a routed IPv4 unicast packet that reaches the node from the home or
+# storage network for any address that is not the node's own, before kube-proxy
+# turns a Service address into a pod address. Broadcast, multicast and IPv6 are
+# not filtered. The hook is prerouting at priority raw, which runs before
+# connection tracking and the nat rules that do that rewrite; a rule in the
+# forward hook would see the pod address instead and would also cut the node
+# ports. "fib daddr type unicast" is a destination that is routed, not one of
+# the node's own addresses (local) and not broadcast or multicast.
+#
+# The load is atomic: the first two lines make the delete safe on a first load.
+# Never replace this with a flush of the ruleset: it would remove the rules
+# Kubernetes keeps in its own tables.
+table ip home_guard
+delete table ip home_guard
+table ip home_guard {
+  chain prerouting {
+    type filter hook prerouting priority raw; policy accept;
+    iifname "eth*" fib daddr type unicast counter drop
+    iifname "en*" fib daddr type unicast counter drop
+    # Flannel's VXLAN port. A device that speaks it would be decapsulated by
+    # the kernel into the pod network without ever matching an address above.
+    iifname "eth*" udp dport 8472 counter drop
+  }
+}

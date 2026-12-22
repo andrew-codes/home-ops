@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the vmalert-tool unit tests for the rules in
 # deployments/base/alerting/vmrules.yaml, and the door lock and license service rules in
-# deployments/production/alerting. The rules live in VMRule objects, which
+# deployments/production/alerting, and the home guard rules. The rules live in VMRule objects, which
 # vmalert-tool cannot read, so the rule groups are extracted into a plain rules
 # file first. Needs docker.
 set -euo pipefail
@@ -10,6 +10,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 vmrules="$root/../../deployments/base/alerting/vmrules.yaml"
 door_lock_vmrule="$root/../../deployments/production/alerting/door-lock-vmrules.yaml"
 license_service_vmrule="$root/../../deployments/production/alerting/license-service-vmrules.yaml"
+home_guard_vmrule="$root/../../deployments/production/alerting/home-guard-vmrules.yaml"
 # Keep in step with the VictoriaMetrics version in deployments/base/metrics/vmsingle.yaml.
 image="victoriametrics/vmalert-tool:v1.156.0"
 # yq runs in docker too, so a developer machine and CI read the YAML the same way.
@@ -24,10 +25,11 @@ chmod 755 "$work"
 docker run --rm -i "$yq_image" ea '{"groups": [select(.kind == "VMRule") | .spec.groups[]]}' <"$vmrules" >"$work/base-rules.yaml"
 docker run --rm -i "$yq_image" '{"groups": .spec.groups}' <"$door_lock_vmrule" >"$work/door-lock-rules.yaml"
 docker run --rm -i "$yq_image" '{"groups": .spec.groups}' <"$license_service_vmrule" >"$work/license-service-rules.yaml"
-cp "$root/tests/base-rules.test.yaml" "$root/tests/door-lock-rules.test.yaml" \
+docker run --rm -i "$yq_image" '{"groups": .spec.groups}' <"$home_guard_vmrule" >"$work/home-guard-rules.yaml"
+cp "$root/tests/base-rules.test.yaml" "$root/tests/home-guard-rules.test.yaml" "$root/tests/door-lock-rules.test.yaml" \
   "$root/tests/license-service-rules.test.yaml" "$work/"
 node "$root/tests/restart-orders.cjs" >"$work/restart-orders.test.yaml"
 
 docker run --rm -v "$work:/work:ro" -w /work "$image" \
   unittest --disableAlertgroupLabel --files=/work/base-rules.test.yaml --files=/work/door-lock-rules.test.yaml \
-  --files=/work/license-service-rules.test.yaml --files=/work/restart-orders.test.yaml
+  --files=/work/license-service-rules.test.yaml --files=/work/restart-orders.test.yaml --files=/work/home-guard-rules.test.yaml

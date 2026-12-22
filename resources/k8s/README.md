@@ -103,6 +103,12 @@ mounted, stop them, and run the deploy again:
 ssh root@<k8s/ip> 'grep -l " /dev/sdb " /proc/[0-9]*/mountinfo'
 ```
 
+## Adding a worker node
+
+Open UDP port 8472 between the nodes before a second node joins. Flannel carries pod traffic between nodes on it, and the [home guard](../../infrastructure/base/home-guard/README.md) drops every packet on that port that arrives on a home network interface (`eth*`). A node whose pod traffic reaches the first node through an `eth*` interface loses its pod network until the rule allows that source. Change `guard.nft` in the same pull request that adds the node: put an `ip saddr` accept for the node's address before the 8472 line, and look for new interface names the guard's `eth*` and `en*` patterns would match.
+
+The guard is a DaemonSet that tolerates every taint, so a new node runs its own copy from the moment it registers.
+
 ## Kernel limits
 
 The node allows each user 8192 inotify instances (`fs.inotify.max_user_instances`, see `vars/kernel-limits.yml`), where the
