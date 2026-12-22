@@ -33,9 +33,9 @@ spec:
         # Velero is not running or not scraped, or no backup of the schedule has
         # ever completed. absent with a wait, because absent_over_time is true at
         # once on a metrics store with no history, such as after a rebuild. When
-        # Velero comes back with an old success, this resolves before the stale
-        # rule's 15 minute wait ends, so the summary names the reporting, not the
-        # backup.
+        # Velero comes back with an old success, this resolves. After more than 2
+        # days away the stale rule's window is empty, so it fires again only after
+        # its 15 minute wait. The summary names the reporting, not the backup.
         - alert: VeleroBackupMissing
           expr: >-
             absent(velero_backup_last_successful_timestamp{schedule="velero-offsite"})
