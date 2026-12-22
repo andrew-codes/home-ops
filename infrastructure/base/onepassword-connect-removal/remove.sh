@@ -37,9 +37,11 @@ if [ -z "$present" ]; then
   exit 0
 fi
 
+# One line per item: its namespace, name and resourceVersion, "deleting=" with
+# the time its deletion started if it has, and its finalizers.
 list_items() {
   kubectl get onepassworditems --all-namespaces \
-    -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{" "}{.metadata.finalizers}{"\n"}{end}'
+    -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{" "}{.metadata.resourceVersion}{" deleting="}{.metadata.deletionTimestamp}{" "}{.metadata.finalizers}{"\n"}{end}'
 }
 
 # No operator runs, so nothing clears its finalizer and the CRD's deletion would
@@ -49,9 +51,15 @@ items=$(list_items)
 
 # Check every item before changing any. Another controller's finalizer is not
 # ours to remove, so one stops the run with every item and the CRD untouched.
+# So does an item whose deletion has started: removing its finalizer would finish
+# that delete, which may not orphan what the item owns.
 held=0
-while read -r namespace name finalizers; do
+while read -r namespace name version deleting finalizers; do
   [ -n "$name" ] || continue
+  if [ "$deleting" != "deleting=" ]; then
+    echo "OnePasswordItem $namespace/$name is already being deleted; leaving every item and the CRD as they are" >&2
+    exit 1
+  fi
   case "$finalizers" in
   "[\"$finalizer\"]") held=$((held + 1)) ;;
   "") ;;
@@ -64,12 +72,12 @@ done <<EOF
 $items
 EOF
 
-# The test operation makes the API server refuse the patch if the finalizers
-# changed since the check above.
-patch='[{"op":"test","path":"/metadata/finalizers","value":["'"$finalizer"'"]},{"op":"remove","path":"/metadata/finalizers"}]'
-while read -r namespace name finalizers; do
+# The test operation makes the API server refuse the patch if the item changed
+# in any way since the check above, its finalizers and deletion included.
+while read -r namespace name version deleting finalizers; do
   [ "$finalizers" = "[\"$finalizer\"]" ] || continue
-  kubectl patch onepassworditem "$name" --namespace "$namespace" --type json --patch "$patch" >/dev/null
+  kubectl patch onepassworditem "$name" --namespace "$namespace" --type json \
+    --patch '[{"op":"test","path":"/metadata/resourceVersion","value":"'"$version"'"},{"op":"remove","path":"/metadata/finalizers"}]' >/dev/null
 done <<EOF
 $items
 EOF
@@ -79,7 +87,7 @@ echo "removed $finalizer from $held OnePasswordItems"
 # since the check, or was created since, would hold its delete below, so read
 # them all again right before it.
 items=$(list_items)
-while read -r namespace name finalizers; do
+while read -r namespace name version deleting finalizers; do
   [ -n "$name" ] || continue
   if [ -n "$finalizers" ]; then
     echo "OnePasswordItem $namespace/$name has finalizers $finalizers; leaving the CRD in place" >&2

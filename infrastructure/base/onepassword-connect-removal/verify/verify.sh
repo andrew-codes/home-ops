@@ -22,10 +22,14 @@
 #                it changes any item or the CRD.
 #   fail-closed  an item that also holds another controller's finalizer stops the
 #                Job: the operator's access is gone, every item and the CRD stay.
+#   terminating  an item whose deletion already started stops the Job, and the
+#                Secret it owns stays.
 #   by-hand      remove.sh with the Job's token, through a stand-in kubectl: an item
-#                that gains a finalizer after the check stops it before the CRD,
-#                an item created after the items' delete stops it before the CRD,
-#                and a refused CRD read fails it instead of reading as "gone".
+#                that changes between the check and its patch keeps its
+#                finalizers, an item that gains a finalizer after the check stops
+#                it before the CRD, an item created after the items' delete stops
+#                it before the CRD, and a refused CRD read fails it instead of
+#                reading as "gone".
 #
 # It makes a cluster of its own and deletes it on exit; RM_KEEP=1 keeps it.
 # Needs docker, kind, kubectl, curl and jq.
@@ -127,8 +131,8 @@ apply_break() {
     ;;
   # Script: the items go with background propagation, and what they own with them.
   no-orphan) sed -i 's/ --cascade=orphan / /' "$script" ;;
-  # Script: no delete of the items and no read after it, so the CRD's deletion
-  # takes the items and what they own.
+  # Script: no delete of the items, and the read after it no longer stops the
+  # run, so the CRD's deletion takes the items and what they own.
   crd-cascade)
     # shellcheck disable=SC2016  # the script's own variables, matched as text
     sed -i '/^kubectl delete onepassworditems /d; s/^if \[ -n "\$remaining" \]; then$/if false; then/' "$script"
@@ -138,6 +142,13 @@ apply_break() {
     # shellcheck disable=SC2016  # the script's own variables, matched as text
     sed -i 's/^if \[ -n "\$remaining" \]; then$/if false; then/' "$script"
     ;;
+  # Script: an item whose deletion has started is patched like any other.
+  no-terminating-check)
+    # shellcheck disable=SC2016  # the script's own variables, matched as text
+    sed -i 's/^  if \[ "\$deleting" != "deleting=" \]; then$/  if false; then/' "$script"
+    ;;
+  # Script: the patch no longer checks that the item is as the check read it.
+  no-version-test) sed -i 's/{"op":"test"[^}]*},//' "$script" ;;
   "") ;;
   *) echo "unknown break $1" >&2; exit 2 ;;
   esac
@@ -154,7 +165,7 @@ if ! kind create cluster --name "$cluster" --image "$node_image" --kubeconfig "$
   exit 1
 fi
 own_cluster=1
-curl -sSfL "https://raw.githubusercontent.com/1Password/connect-helm-charts/connect-$onepassword_chart_version/charts/connect/crds/onepassworditem-crd.yaml" -o "$work/onepassworditem-crd.yaml"
+curl -sSfL --max-time 300 "https://raw.githubusercontent.com/1Password/connect-helm-charts/connect-$onepassword_chart_version/charts/connect/crds/onepassworditem-crd.yaml" -o "$work/onepassworditem-crd.yaml"
 
 # The leftovers, in the shape production stores them. The ClusterRole's rules are
 # the chart's. Items are numbered; production's names and vault are not copied.
@@ -574,10 +585,48 @@ check_untouched fail-closed 1
 check "item-090 keeps both finalizers" "[\"$finalizer\",\"example.com/keep\"]" "$(finalizers_of item-090)"
 echo "fail-closed: $pass passed, $fail failed so far"
 
+# --- terminating -------------------------------------------------------------
+# An item whose deletion started with background propagation, which the
+# operator's finalizer holds, and a Secret that names it as owner.
+reset
+seed
+uid_020=$(item_uid item-020)
+kubectl apply -f - >/dev/null <<EOF
+apiVersion: v1
+kind: Secret
+metadata:
+  name: item-020
+  namespace: default
+  ownerReferences:
+    - {apiVersion: onepassword.com/v1, kind: OnePasswordItem, name: item-020, uid: $uid_020}
+stringData: {password: fixture}
+EOF
+kubectl delete onepassworditem item-020 -n default --cascade=background --wait=false >/dev/null
+run_job terminating
+check "run with an item already being deleted" Failed "$job_state"
+check_has "log names item-020" \
+  "OnePasswordItem default/item-020 is already being deleted; leaving every item and the CRD as they are" "$job_log"
+check_untouched terminating 0
+check "terminating: Secret item-020 kept, owned by item-020" '["item-020"]' "$(owned_state secret item-020 | jq -c '.[2]')"
+echo "terminating: $pass passed, $fail failed so far"
+
 # --- by-hand -----------------------------------------------------------------
 # remove.sh with the Job's token, through stand-ins for kubectl that change the
 # answer of one call, as the cluster could between two of the script's calls.
 real_kubectl=$(command -v kubectl)
+early=$work/early
+mkdir -p "$early"
+cat >"$early/kubectl" <<EOF
+#!/usr/bin/env bash
+# Right before the script's first item patch, another controller adds its
+# finalizer to that item.
+if [ "\$1" = patch ] && [ ! -e "$early/done" ]; then
+  touch "$early/done"
+  "$real_kubectl" --kubeconfig "$KUBECONFIG" patch onepassworditem "\$3" -n default --type json \\
+    -p '[{"op":"add","path":"/metadata/finalizers/-","value":"example.com/early"}]' >/dev/null
+fi
+exec "$real_kubectl" "\$@"
+EOF
 late=$work/late
 mkdir -p "$late"
 cat >"$late/kubectl" <<EOF
@@ -614,7 +663,16 @@ if [ "\$1 \$2" = "get crd" ]; then
 fi
 exec "$real_kubectl" "\$@"
 EOF
-chmod +x "$late/kubectl" "$late_item/kubectl" "$refuse/kubectl"
+chmod +x "$early/kubectl" "$late/kubectl" "$late_item/kubectl" "$refuse/kubectl"
+
+reset
+seed
+run_script changed-before-patch "$early"
+check "run with an item changed before its patch" 1 "$script_rc"
+check "changed-before-patch: CRD kept, not deleting" "$crd" "$(crd_state)"
+check "changed-before-patch: items kept" "$item_count" "$(kubectl get onepassworditems -n default -o name | wc -l)"
+check "changed-before-patch: the item keeps both finalizers" 1 \
+  "$(count_items_with "$(jq -cn --arg f "$finalizer" '[$f, "example.com/early"]')")"
 
 reset
 seed

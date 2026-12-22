@@ -8,15 +8,15 @@ A one-off Job that removes what an old Helm release of 1Password Connect (chart 
 | ServiceAccount `onepassword-connect-operator` (default)           | Anyone who can start a pod in `default` could run as it and use that access                                                                                |
 | CRD `onepassworditems.onepassword.com` and its OnePasswordItems   | No operator reads them. Each holds the path of a 1Password item and the finalizer `onepassword.com/finalizer.secret`, which only the operator would remove |
 
-Before the merge, a read as firstmate of every kind it can list found these three objects labelled `app.kubernetes.io/instance=connect` and no others. firstmate cannot list Secrets, so kube-state-metrics stood in for them: no Secret carries a `connect` Helm release record or that label. The CRD came from the chart's `crds/` folder, which Helm does not label.
+Before the merge, a read as firstmate of every kind it can list found these three objects labelled `app.kubernetes.io/instance=connect` and no others. firstmate cannot list Secrets, and kube-state-metrics reports a Secret's name and owner but not this label. The release was installed with Connect's credentials and an operator token, so the chart made two labelled Secrets under its default names, `op-credentials` and `onepassword-token`. Over the 30 days before the merge, kube-state-metrics showed neither of them, and no Secret whose name holds `connect` or `onepassword`, a Helm release record included. A Secret under another name that carries the label is not ruled out. The CRD came from the chart's `crds/` folder, which Helm does not label.
 
 # What the Job does
 
 [`remove.sh`](remove.sh), in this order:
 
 1. Deletes the ClusterRoleBinding, then the ClusterRole and the ServiceAccount, and reads each one back. The binding goes first because it is the access that matters. If a finalizer holds one of them, the Job stops there.
-2. Reads every OnePasswordItem and checks its finalizers. If any item holds a finalizer other than the operator's, the Job stops: another controller owns that one. The operator's access from step 1 is gone by then, and every item and the CRD stay as they were.
-3. Removes the operator's finalizer from each item. The patch carries a JSON Patch `test`, so the API server refuses it if the finalizers changed since step 2.
+2. Reads every OnePasswordItem and checks its finalizers. If any item holds a finalizer other than the operator's, the Job stops: another controller owns that one. If the deletion of any item has started, the Job stops too: removing its finalizer would finish that delete, which may not orphan what the item owns. The operator's access from step 1 is gone by then, and every item and the CRD stay as they were.
+3. Removes the operator's finalizer from each item. The patch carries a JSON Patch `test` of the resourceVersion that step 2 read, so the API server refuses it if the item changed since.
 4. Reads every item again. If any holds a finalizer, the Job stops and the CRD stays: an item gained one after step 2, or was created since.
 5. Deletes every item with orphan propagation and waits until they are gone. The garbage collector takes each item out of the owner references of what it owns, so those objects stay.
 6. Reads the items again. If any is there, the Job stops and the CRD stays: an item was created after step 5.
@@ -48,9 +48,10 @@ Nothing else: no Secrets, no other names, no create.
 - rerun: the Job completes again after a removal, and on a half-done state where some items have no finalizer and the access objects are gone.
 - held-access: with a finalizer on the ClusterRoleBinding, the Job fails and names it, and the CRD and every item stay as they were.
 - fail-closed: with another finalizer on one item, the Job fails and names the item. The operator's access is gone, and the CRD and every item stay as they were.
-- by-hand: `remove.sh` with the Job's token, through a stand-in kubectl. When an item gains a finalizer after step 2, the script stops before the CRD. When an item is created after step 5, the script stops before the CRD. When the CRD read is refused, the script fails instead of reporting the CRD gone.
+- terminating: with one item's deletion started and a Secret that the item owns, the Job fails and names the item. The CRD and every item stay as they were, and the Secret stays.
+- by-hand: `remove.sh` with the Job's token, through a stand-in kubectl. When an item gains a finalizer between step 2 and its patch, the patch fails and the item keeps both finalizers. When an item gains a finalizer after step 2, the script stops before the CRD. When an item is created after step 5, the script stops before the CRD. When the CRD read is refused, the script fails instead of reporting the CRD gone.
 
-It needs docker, kind, kubectl, curl and jq, and takes about nine minutes. `RM_BREAK=<name>` breaks the manifests first (`wide-names`, `read-secrets`, `strip-any-finalizer`, `no-rerun`, `unconfirmed-deletes`, `unchecked-crd-read`, `no-recheck`, `no-orphan`, `crd-cascade` or `no-recount`); the run must then fail.
+It needs docker, kind, kubectl, curl and jq, and takes about nine minutes. `RM_BREAK=<name>` breaks the manifests first (`wide-names`, `read-secrets`, `strip-any-finalizer`, `no-rerun`, `unconfirmed-deletes`, `unchecked-crd-read`, `no-recheck`, `no-orphan`, `crd-cascade`, `no-recount`, `no-terminating-check` or `no-version-test`); the run must then fail.
 
 # After it has run
 
@@ -58,4 +59,10 @@ It needs docker, kind, kubectl, curl and jq, and takes about nine minutes. `RM_B
 2. `kubectl get crd onepassworditems.onepassword.com` is not found, and no object is labelled `app.kubernetes.io/instance=connect`.
 3. Remove this directory, `infrastructure/production/onepassword-connect-removal` and the Kustomization in `clusters/production/infrastructure.yaml` in a PR. Flux's prune then deletes the Job, its ConfigMap and its access.
 
-If the Job failed, its log names the object or the item that stopped it. A stop on an item's finalizers comes after step 1, so the operator's access is already gone while the items and the CRD are as they were. A stop at step 6 comes after the items are gone, and the CRD stays until a run completes. The Kustomization stays not Ready until a run completes.
+If the Job failed, its log names the object or the item that stopped it. What stays depends on the step where it stopped:
+
+- Step 1 or 2: every item and the CRD are as they were. After step 2, the operator's access is already gone.
+- Step 3 or 4: some items have already lost the operator's finalizer, and the CRD stays.
+- Step 6: the items are gone, what they owned stays, and the CRD stays.
+
+A rerun starts again at step 1 and skips what is already done. The Kustomization stays not Ready until a run completes.
