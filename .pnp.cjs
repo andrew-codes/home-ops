@@ -332,7 +332,7 @@ const RAW_RUNTIME_STATE =
           ["istanbul", "npm:0.4.5"],\
           ["istanbul-merge", "npm:1.1.1"],\
           ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
-          ["jest-environment-node", "npm:29.7.0"],\
+          ["jest-environment-node", "npm:30.5.2"],\
           ["jest-util", "npm:29.7.0"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["jsonc-eslint-parser", "npm:2.4.0"],\
@@ -398,7 +398,7 @@ const RAW_RUNTIME_STATE =
           ["istanbul", "npm:0.4.5"],\
           ["istanbul-merge", "npm:1.1.1"],\
           ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
-          ["jest-environment-node", "npm:29.7.0"],\
+          ["jest-environment-node", "npm:30.5.2"],\
           ["jest-util", "npm:29.7.0"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["jsonc-eslint-parser", "npm:2.4.0"],\
