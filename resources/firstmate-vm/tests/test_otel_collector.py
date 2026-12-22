@@ -240,7 +240,9 @@ class SpendPipelineTests(unittest.TestCase):
             ]),
             (cls.now - 3 * 3600, [
                 call("openai", "gpt-5", "firstmate", 0.75, 800, 90, 4, 5, served=True),
-                call("anthropic", "claude-opus-4-7", "firstmate", 0.25, 70, 13, 900, 1),
+                # Larger than the same series' point 200 days ago in every value: a query that takes the
+                # difference of a series' points, as increase does, would not add the two.
+                call("anthropic", "claude-opus-4-7", "firstmate", 2.5, 1100, 250, 60000, 4000),
             ]),
         ]
         for at, calls in cls.batches:
