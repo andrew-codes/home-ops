@@ -3,7 +3,7 @@
 # spend to (templates/otelcol-contrib.yaml.j2 says what it passes on). The release's own Ubuntu
 # package, pinned by version and checksum, run by its own systemd unit as the otelcol-contrib user.
 # Installed when it is not installed (a removed package keeps its config files and its version in
-# dpkg's records) or when the installed version is not the pinned one, so a newer pin upgrades it.
+# dpkg's records; a held one is still installed, so only the last word of its status counts) or when the installed version is not the pinned one, so a newer pin upgrades it.
 - name: Read the installed Collector status and version
   ansible.builtin.command: dpkg-query --show --showformat=${Status}|${Version} otelcol-contrib
   register: otelcol_installed
@@ -13,7 +13,10 @@
 
 - name: Remember whether the Collector needs installing
   ansible.builtin.set_fact:
-    otelcol_install: "{{ otelcol_installed.rc != 0 or otelcol_installed.stdout != ('install ok installed|' ~ otelcol_version) }}"
+    otelcol_install: >-
+      {{ otelcol_installed.rc != 0
+         or otelcol_installed.stdout.split('|')[0].split(' ')[-1] != 'installed'
+         or otelcol_installed.stdout.split('|')[-1] != otelcol_version }}
 
 - name: Make the Collector's configuration folder
   ansible.builtin.file:

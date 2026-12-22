@@ -609,11 +609,6 @@ class ProvisionedDashboardTests(unittest.TestCase):
         cls.stack.start_grafana()
         cls.stack.wait_for(lambda: cls.stack.query('sum(increase_pure(otelcol_exporter_send_failed_metric_points{exporter="otlp_http/victoriametrics"}[1h]))') != {}, "the failed-point count")
 
-    def test_the_dashboard_is_in_the_configmap_the_cluster_mounts(self):
-        """The cluster mounts grafana-dashboards-custom, and this test provisions the file's directory instead."""
-        kustomization = (DASHBOARD.parent.parent / "kustomization.yaml").read_text()
-        self.assertIn(f"      - dashboards/{DASHBOARD.name}\n", kustomization)
-
     def provisioned(self):
         found = self.stack.grafana("/api/dashboards/uid/infinitary-spend")
         return found["dashboard"]
@@ -652,3 +647,17 @@ class ProvisionedDashboardTests(unittest.TestCase):
                     if panel["title"] == "Failed metric points over time":
                         self.assertEqual(sum(sum(s) for s in series), 5.0)
         self.assertTrue(failure <= {p["title"] for p in panels})
+
+
+class DashboardWiringTests(unittest.TestCase):
+    """HOO-522 provider-spend: Grafana's Helm release mounts a ConfigMap, and the dashboard file is in that one."""
+
+    def test_the_dashboard_is_a_file_of_the_configmap_the_helm_release_mounts(self):
+        grafana = DASHBOARD.parent.parent
+        mounted = re.search(r"(?m)^\s+dashboardsConfigMaps:\n\s+\w+: (\S+)$", (grafana / "helm-release.yaml").read_text()).group(1)
+        generators = re.split(r"(?m)^  - name: ", (grafana / "kustomization.yaml").read_text().split("configMapGenerator:")[1])[1:]
+        files = {
+            block.splitlines()[0]: re.findall(r"(?m)^      - (\S+)$", block.split("generatorOptions:")[0])
+            for block in generators
+        }
+        self.assertIn(f"dashboards/{DASHBOARD.name}", files[mounted])

@@ -552,14 +552,20 @@ class OtelCollectorPackageGuestTests(TaskFileTests):
                          ["systemctl enable otelcol-contrib.service", "systemctl start otelcol-contrib.service"])
         self.assertEqual(self.staging_left(), [])
 
-    def listening_addresses(self, port):
-        """The local addresses of the TCP sockets in LISTEN state on `port`, from the kernel's table."""
+    def listeners_of(self, pid):
+        """Every (address, port) the process listens on, IPv4 and IPv6, read from the kernel's table by the process's socket inodes."""
+        inodes = set()
+        for fd in pathlib.Path(f"/proc/{pid}/fd").iterdir():
+            target = os.readlink(fd)
+            if target.startswith("socket:["):
+                inodes.add(target[8:-1])
         found = set()
-        for line in pathlib.Path("/proc/net/tcp").read_text().splitlines()[1:]:
-            fields = line.split()
-            address, number = fields[1].split(":")
-            if fields[3] == "0A" and int(number, 16) == port:
-                found.add(".".join(str(int(address[i:i + 2], 16)) for i in (6, 4, 2, 0)))
+        for table in ("tcp", "tcp6"):
+            for line in pathlib.Path(f"/proc/net/{table}").read_text().splitlines()[1:]:
+                fields = line.split()
+                if fields[3] == "0A" and fields[9] in inodes:
+                    address, number = fields[1].split(":")
+                    found.add((table, address, int(number, 16)))
         return found
 
     def test_the_installed_collector_started_on_the_repositorys_config_listens_on_the_loopback_address_only(self):
@@ -568,10 +574,21 @@ class OtelCollectorPackageGuestTests(TaskFileTests):
         self.addCleanup(process.wait)
         self.addCleanup(process.terminate)
         deadline = time.time() + 30
-        while time.time() < deadline and not self.listening_addresses(4318):
+        while time.time() < deadline and len(self.listeners_of(process.pid)) < 2:
             time.sleep(0.2)
-        self.assertEqual(self.listening_addresses(4318), {"127.0.0.1"})
-        self.assertEqual(self.listening_addresses(4319), {"127.0.0.1"})
+        # 0100007F is 127.0.0.1 in the kernel's table; nothing on IPv6 or on any other port.
+        self.assertEqual(self.listeners_of(process.pid), {("tcp", "0100007F", 4318), ("tcp", "0100007F", 4319)})
+
+    def test_a_held_collector_at_the_pinned_version_is_not_installed_again_and_a_changed_config_restarts_it(self):
+        self.run_tasks()
+        subprocess.run(["apt-mark", "hold", "otelcol-contrib"], check=True, capture_output=True)
+        self.addCleanup(subprocess.run, ["apt-mark", "unhold", "otelcol-contrib"], capture_output=True)
+        self.log.write_text("")
+        self.extra["observability_host"] = "192.0.2.99"
+        calls = self.run_tasks()
+        self.assertNotRegex(self.output, r"TASK \[Install the Collector package\] \**\s+changed")
+        self.assertIn("http://192.0.2.99:30080/", self.config.read_text())
+        self.assertIn("systemctl restart otelcol-contrib.service", calls)
 
     def test_a_removed_package_whose_config_files_remain_is_installed_again(self):
         self.run_tasks()
