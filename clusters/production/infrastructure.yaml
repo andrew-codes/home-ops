@@ -331,3 +331,26 @@ spec:
   path: ./infrastructure/production/home-guard
   prune: true
   wait: true
+---
+# Saves an etcd snapshot and /etc/kubernetes/pki every 6 hours and uploads them,
+# encrypted by restic, to the etcd/ prefix of Velero's Backblaze bucket. Reads the
+# velero and velero-repo-credentials Secrets, so it waits for velero.
+#
+# See infrastructure/base/etcd-backup/README.md.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: etcd-backup
+  namespace: default
+spec:
+  interval: 10m0s
+  retryInterval: 1m
+  timeout: 5m
+  dependsOn:
+    - name: velero
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./infrastructure/production/etcd-backup
+  prune: true
+  wait: true

@@ -1,0 +1,63 @@
+# vmalert-tool unit tests for deployments/production/alerting/etcd-backup-vmrules.yaml.
+# scripts/test-rules.sh extracts the rule groups into etcd-backup-rules.yaml.
+# Intent (the etcd backup plan): a warning when the last success is over 13 hours
+# old, and another when none is recorded for 7 hours.
+rule_files:
+  - etcd-backup-rules.yaml
+evaluation_interval: 5m
+# The clock starts at 2000-01-01T00:00:00Z = 946684800.
+tests:
+  - name: a success at 0h, then nothing
+    interval: 5m
+    input_series:
+      - series: 'kube_cronjob_status_last_successful_time{namespace="velero",cronjob="etcd-backup"}'
+        values: "946684800x240"
+    alert_rule_test:
+      - { eval_time: 12h, alertname: EtcdBackupStale, exp_alerts: [] }
+      - eval_time: 14h
+        alertname: EtcdBackupStale
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "No recent etcd backup"
+              description: "The last successful etcd backup is over 13 hours old. Two runs may have failed or not started. Check the CronJob (`kubectl get cronjob,jobs -n velero`, suspended or not scheduled), the logs of its pods, and the node."
+      - { eval_time: 14h, alertname: EtcdBackupMissing, exp_alerts: [] }
+  - name: a success every 6 hours fires nothing
+    interval: 6h
+    input_series:
+      - series: 'kube_cronjob_status_last_successful_time{namespace="velero",cronjob="etcd-backup"}'
+        values: "946684800+21600x8"
+    alert_rule_test:
+      - { eval_time: 24h, alertname: EtcdBackupStale, exp_alerts: [] }
+  - name: never succeeded
+    interval: 5m
+    input_series:
+      - series: 'up{job="kube-state-metrics"}'
+        values: "1x240"
+    alert_rule_test:
+      - { eval_time: 6h, alertname: EtcdBackupMissing, exp_alerts: [] }
+      - eval_time: 8h
+        alertname: EtcdBackupMissing
+        exp_alerts:
+          - exp_labels:
+              { severity: warning, namespace: velero, cronjob: etcd-backup }
+            exp_annotations:
+              summary: "The etcd backup has never succeeded, or its CronJob is gone"
+              description: "kube-state-metrics has had no successful run of the etcd-backup CronJob for 7 hours. Check that the Flux Kustomization etcd-backup is ready and read the logs of its pods in velero."
+  # The series is there for 2 hours, then the CronJob is deleted: 7 hours of
+  # absence from 2h, not 8.
+  - name: a CronJob that disappears alerts after 7 hours without it
+    interval: 5m
+    input_series:
+      - series: 'kube_cronjob_status_last_successful_time{namespace="velero",cronjob="etcd-backup"}'
+        values: "946684800x24"
+    alert_rule_test:
+      - { eval_time: 8h, alertname: EtcdBackupMissing, exp_alerts: [] }
+      - eval_time: 9h10m
+        alertname: EtcdBackupMissing
+        exp_alerts:
+          - exp_labels:
+              { severity: warning, namespace: velero, cronjob: etcd-backup }
+            exp_annotations:
+              summary: "The etcd backup has never succeeded, or its CronJob is gone"
+              description: "kube-state-metrics has had no successful run of the etcd-backup CronJob for 7 hours. Check that the Flux Kustomization etcd-backup is ready and read the logs of its pods in velero."

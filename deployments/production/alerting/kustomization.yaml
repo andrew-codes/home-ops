@@ -14,3 +14,4 @@ resources:
   - door-lock-vmrules.yaml
   - license-service-vmrules.yaml
   - home-guard-vmrules.yaml
+  - etcd-backup-vmrules.yaml

@@ -49,6 +49,10 @@ before each:
 At the final hop (1.36.3), also bump Flannel v0.26.4 -> v0.28.x (compatible with every
 intermediate line, so no rush to move it earlier). Confirm each target's exact latest patch again at hop time - these drift.
 
+# Update The etcd Backup Image At Each Kubernetes Upgrade
+
+The CronJob `etcd-backup` (`infrastructure/base/etcd-backup/cronjob.yaml`) runs `registry.k8s.io/etcd` in three init containers (`snapshot`, `check`, `restore-check`). At each `kube_version` hop, set every etcd image in it to the etcd tag kubeadm pins for it (`kubeadm config images list --kubernetes-version <version>`, currently `3.5.24-0` for 1.32). Check it at every hop in the order the README lists, 1.34 included. The image must contain `etcdutl`.
+
 # Add The Storage NIC With `vm-plan` And `vm-apply`, Never `provision`
 
 `nx run resource-k8s:provision` runs the deploy playbook, which resets kubeadm. The second NIC (storage network) is added to the live VM with Terraform only: `vm-plan` (read-only) then `vm-apply`, both refusing any plan that is more than that NIC. The cable-dependent checks wait for `STORAGE_LINKS_CABLED=confirmed`, which only the captain sets. See the README, Storage network.

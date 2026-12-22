@@ -1,11 +1,12 @@
 # Offsite backup
 
-Two paths put the data that cannot be recreated offsite. The local replication of `fast/k8s` to `tank/replicas/fast-k8s` stays as it is, and it does not go offsite, because a zvol has no files for the TrueNAS cloud sync to upload (see [Backup caveat](../truenas-csi/README.md#backup-caveat)).
+Three paths put the data that cannot be recreated offsite. The local replication of `fast/k8s` to `tank/replicas/fast-k8s` stays as it is, and it does not go offsite, because a zvol has no files for the TrueNAS cloud sync to upload (see [Backup caveat](../truenas-csi/README.md#backup-caveat)).
 
-| Path                             | What it covers                                                                    | How it gets offsite                                              |
-| -------------------------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| Velero, CSI snapshot, data mover | The PVCs labelled `backup.smith-simms.family/offsite: "true"`, on `truenas-iscsi` | Kopia uploads the files to a Backblaze B2 bucket                 |
-| `pg_dump` CronJob                | The Home Assistant PostgreSQL database                                            | A dump on the NFS share the TrueNAS Backblaze cloud sync uploads |
+| Path                             | What it covers                                                                    | How it gets offsite                                                      |
+| -------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| Velero, CSI snapshot, data mover | The PVCs labelled `backup.smith-simms.family/offsite: "true"`, on `truenas-iscsi` | Kopia uploads the files to a Backblaze B2 bucket                         |
+| `pg_dump` CronJob                | The Home Assistant PostgreSQL database                                            | A dump on the NFS share the TrueNAS Backblaze cloud sync uploads         |
+| `etcd-backup` CronJob            | An etcd snapshot and `/etc/kubernetes/pki` of `k8s-main`                          | Restic uploads them, encrypted, to the `etcd/` prefix of the same bucket |
 
 ## What is in scope
 
@@ -205,6 +206,12 @@ deployments/base/home-assistant-db/restore-check.sh /path/to/homeassistant-<time
 
 The script restores the dump into a throwaway `postgres:18.3` container with Docker, checks that the recorder tables hold rows, and removes the container. It touches no cluster. Mount the NFS share, or download the dump from the Backblaze copy of the share, to test the real offsite file.
 
+## etcd backup
+
+The CronJob `etcd-backup` in this namespace saves an etcd snapshot and the Kubernetes PKI every 6 hours and uploads them with restic to the prefix `etcd/` of the same bucket, as `etcd-snapshot.db` and `pki.tar.gz`, the files `provision --restore` reads. Velero's own data is under `k8s/`. It uses the Secrets `velero` and `velero-repo-credentials` from this README and no new secret. How it works, how to download the newest copy and how to change it: [`../etcd-backup/README.md`](../etcd-backup/README.md).
+
+It shares the bucket key and `repository-password` with Velero, so the rule above about not reusing a password does not hold for this repository. If `repository-password` ever changes, run `restic key passwd` on the `etcd/` repository too. Someone who takes over the cluster can delete both repositories with that key. The nightly VM backup of `k8s-main` is a separate copy that does not use it.
+
 ## Alerts and monitoring
 
 Velero serves Prometheus metrics on port 8085 (`http-monitoring`), from the `velero` Service and from each `node-agent` pod. The HelmRelease needs no setting for it: the chart enables `metrics` by default. The vmagent jobs `velero` (endpoints of the `velero` Service) and `velero-node-agent` (pods labelled `name=node-agent`, with a `node` label) in [`deployments/base/metrics/helm-release.yaml`](../../../deployments/base/metrics/helm-release.yaml) scrape them. `TargetDown` (`up == 0`) fires for a scrape target that vmagent found and cannot reach; it does not fire when no target is found at all, so check the `Scrape targets up` panel too.
@@ -235,7 +242,7 @@ When a repository name is longer than 36 characters, Velero names its Jobs `repo
 
 The test in [`apps/grafana`](../../../apps/grafana) runs the queries of both panels on made-up runs, with failures, with restarts between and during them, and with long repository names: `yarn nx test grafana` (it needs Docker).
 
-Velero starts the counters of a schedule at 0 when the schedule exists. Hours since last backup is empty before the first backup, and Backup duration is empty when no backup finished in the last 24 hours. There are no alert rules on these series yet. A failed nightly dump leaves a failed Job (`kubectl get jobs -l app=home-assistant-postgres-backup`), and the last three are kept.
+Velero starts the counters of a schedule at 0 when the schedule exists. Hours since last backup is empty before the first backup, and Backup duration is empty when no backup finished in the last 24 hours. There are no alert rules on these series yet. The `etcd-backup` CronJob has its own, `EtcdBackupStale` and `EtcdBackupMissing`. A failed nightly dump leaves a failed Job (`kubectl get jobs -l app=home-assistant-postgres-backup`), and the last three are kept.
 
 ## Files
 
@@ -244,6 +251,7 @@ Velero starts the counters of a schedule at 0 when the schedule exists. Hours si
 | [`helm-release.yaml`](helm-release.yaml)                                                 | Velero, the AWS plugin for B2, the node agent and the `offsite` Schedule |
 | [`volumesnapshotclass.yaml`](volumesnapshotclass.yaml)                                   | The CSI snapshot class Velero uses, deletion policy `Delete`             |
 | [`scripts/restore-check.sh`](scripts/restore-check.sh)                                   | Restore check for the Velero backup                                      |
+| [`etcd-backup`](../etcd-backup/README.md)                                                | The etcd snapshot and PKI CronJob                                        |
 | [`backup-cronjob.yaml`](../../../deployments/base/home-assistant-db/backup-cronjob.yaml) | The nightly `pg_dump` CronJob                                            |
 | [`backup-dump.sh`](../../../deployments/base/home-assistant-db/backup-dump.sh)           | The dump, check and prune script the CronJob runs                        |
 | [`restore-check.sh`](../../../deployments/base/home-assistant-db/restore-check.sh)       | Restore check for the dump                                               |

@@ -322,6 +322,15 @@ The `LicenseServiceUnreachable` rule (warning, opens a Jira incident) is the `li
 - **Limits.** A single answer starts the hour again. If the exporter itself is down there is no `probe_success`, and `TargetDown` covers that. When the house is offline the push cannot leave; the Watchdog covers that.
 - **Unit tests.** `apps/alerting/tests/license-service-rules.test.yaml` (`yarn nx test alerting`, needs Docker).
 
+## etcd backup
+
+The `EtcdBackupStale` and `EtcdBackupMissing` rules (both warnings) are the `etcd-backup` VMRule in `deployments/production/alerting/etcd-backup-vmrules.yaml`, in a file of their own. They read `kube_cronjob_status_last_successful_time` of the CronJob `etcd-backup` in the `velero` namespace, from kube-state-metrics. The CronJob runs every 6 hours and is described in [`infrastructure/base/etcd-backup`](../../../infrastructure/base/etcd-backup/README.md).
+
+- **`EtcdBackupStale`.** The last success is over 13 hours old, for 15 minutes. Two runs may have failed or not started.
+- **`EtcdBackupMissing`.** The metric is absent for 7 hours: the CronJob never succeeded, or it is gone.
+- **Limits.** A run that uploads but fails its read-back leaves no success, so it alerts. A run that never starts because the node is down leaves the old success in place, so the first alert comes 13 hours after it.
+- **Unit tests.** `apps/alerting/tests/etcd-backup-rules.test.yaml` (`yarn nx test alerting`, needs Docker).
+
 ## Incidents in Jira
 
 A push says something is wrong. It does not say who is on it or whether it is fixed. So a critical alert, and
@@ -459,7 +468,7 @@ Until the secret has both fields, the receiver cannot open work items and the `i
 - `amtool` against `vmalertmanager.yaml`: the config loads, each kind of alert reaches the right receivers
   (a critical alert and `TargetDown` both reach Jira and Home Assistant, a warning only Home Assistant), and the
   work item's summary, priority, labels and description render for a sample alert;
-- `vmalert-tool` tests of `TargetDown`, `IncidentAckSyncFailing`, `DoorLockUnavailable`, `LicenseServiceUnreachable`,
+- `vmalert-tool` tests of `TargetDown`, `IncidentAckSyncFailing`, `DoorLockUnavailable`, `LicenseServiceUnreachable`, `EtcdBackupStale`, `EtcdBackupMissing`,
   `ProcessRestartingTooOften` (a planned rollout counts as one restart, in whatever order the readings of the old and
   new pods arrive, and three restarts in 30 minutes fire),
   `VMAgentDroppingData` and `VMAgentQueueDroppingData` (a rollout does not fire them for data dropped long before, and
