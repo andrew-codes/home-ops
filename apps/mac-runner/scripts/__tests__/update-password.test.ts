@@ -1,4 +1,10 @@
-import { spawnSync } from "node:child_process"
+import {
+  ChildProcess,
+  execFileSync,
+  spawn,
+  spawnSync,
+} from "node:child_process"
+import net from "node:net"
 import {
   chmodSync,
   cpSync,
@@ -11,7 +17,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs"
-import { tmpdir } from "node:os"
+import { tmpdir, userInfo } from "node:os"
 import path from "node:path"
 
 const deployment = path.join(__dirname, "..", "..", "src", "deployment")
@@ -49,7 +55,16 @@ const stub = (directory: string, mode: Mode) => {
   const bin = path.join(directory, "bin")
   mkdirSync(bin)
   writeFileSync(path.join(directory, "boot"), "1000\n")
-  writeFileSync(path.join(directory, "pending.txt"), ["nothing-pending", "interrupted-after-install", "finished-earlier"].includes(mode) ? "Software Update Tool\n\nFinding available software\nNo new software available.\n" : pendingListing)
+  writeFileSync(
+    path.join(directory, "pending.txt"),
+    [
+      "nothing-pending",
+      "interrupted-after-install",
+      "finished-earlier",
+    ].includes(mode)
+      ? "Software Update Tool\n\nFinding available software\nNo new software available.\n"
+      : pendingListing,
+  )
   writeFileSync(
     path.join(bin, "softwareupdate"),
     `#!/bin/sh
@@ -59,6 +74,7 @@ case "$1" in
     ${mode === "listing-fails" ? 'echo "Software Update Tool: could not reach the update server"; exit 1' : 'cat "$d/pending.txt"'}
     ;;
   --install)
+    echo $$ > "$d/installer.pid"
     echo "$@" > "$d/argv.txt"
     cat > "$d/stdin.txt"
     ${mode === "install-fails" ? 'echo "Install failed: authentication was refused"; exit 1' : ""}
@@ -82,38 +98,71 @@ const filesUnder = (directory: string): string[] =>
     return entry.isDirectory() ? filesUnder(full) : [full]
   })
 
-const updateOnce = (mode: Mode, { interruptAfterMs }: { interruptAfterMs?: number } = {}) => {
+// The stand-in installer sleeps in the hanging case; it must not outlive its test, because the
+// update task refuses to start beside a softwareupdate it did not start.
+const stopInstaller = (directory: string) => {
+  const pidFile = path.join(directory, "installer.pid")
+  if (!existsSync(pidFile)) return
+  try {
+    process.kill(Number(readFileSync(pidFile, "utf8").trim()), "SIGKILL")
+  } catch {
+    // already gone
+  }
+}
+
+const prepare = (directory: string, mode: Mode) => {
+  const bin = stub(directory, mode)
+  // Ansible's reboot module refuses a local connection, so the copy under test restarts with the
+  // stub's own command instead; every other task is the deployed one.
+  const copy = path.join(directory, "deployment")
+  cpSync(deployment, copy, { recursive: true, dereference: true })
+  const updateTasks = path.join(copy, "tasks", "macos-update.yml")
+  const patched = readFileSync(updateTasks, "utf8").replace(
+    /ansible\.builtin\.reboot:[\s\S]*?post_reboot_delay:[^\n]*\n/,
+    'ansible.builtin.shell: "{{ macos_restart_command }}"\n',
+  )
+  if (patched.includes("ansible.builtin.reboot"))
+    throw new Error("the restart task was not replaced")
+  writeFileSync(updateTasks, patched)
+  writeFileSync(
+    path.join(copy, "play.yml"),
+    readFileSync(play, "utf8").replace(
+      /\.\.\/\.\.\/\.\.\/src\/deployment\//g,
+      "",
+    ),
+  )
+  const vars = path.join(directory, "vars.json")
+  writeFileSync(
+    vars,
+    JSON.stringify({
+      admin_username: "andrew",
+      // The play must work without a password when nothing is pending, so that case omits it.
+      ...([
+        "nothing-pending",
+        "interrupted-after-install",
+        "finished-earlier",
+      ].includes(mode)
+        ? {}
+        : { admin_password: canary }),
+      macos_update_marker: `${directory}/update.boot`,
+      macos_update_status: `${directory}/update.status`,
+      macos_restart_command: `echo 2000 > ${directory}/boot`,
+      macos_post_reboot_delay: 0,
+      macos_boot_probe: `cat ${directory}/boot`,
+      macos_poll_delay: 1,
+    }),
+    { mode: 0o600 },
+  )
+  return { bin, copy, vars }
+}
+
+const updateOnce = (
+  mode: Mode,
+  { interruptAfterMs }: { interruptAfterMs?: number } = {},
+) => {
   const directory = mkdtempSync(path.join(tmpdir(), "mac-runner-update-"))
   try {
-    const bin = stub(directory, mode)
-    // Ansible's reboot module refuses a local connection, so the copy under test restarts with the
-    // stub's own command instead; every other task is the deployed one.
-    const copy = path.join(directory, "deployment")
-    cpSync(deployment, copy, { recursive: true, dereference: true })
-    const updateTasks = path.join(copy, "tasks", "macos-update.yml")
-    const patched = readFileSync(updateTasks, "utf8").replace(
-      /ansible\.builtin\.reboot:[\s\S]*?post_reboot_delay:[^\n]*\n/,
-      'ansible.builtin.shell: "{{ macos_restart_command }}"\n',
-    )
-    if (patched.includes("ansible.builtin.reboot")) throw new Error("the restart task was not replaced")
-    writeFileSync(updateTasks, patched)
-    writeFileSync(path.join(copy, "play.yml"), readFileSync(play, "utf8").replace(/\.\.\/\.\.\/\.\.\/src\/deployment\//g, ""))
-    const vars = path.join(directory, "vars.json")
-    writeFileSync(
-      vars,
-      JSON.stringify({
-        admin_username: "andrew",
-        // The play must work without a password when nothing is pending, so that case omits it.
-        ...(["nothing-pending", "interrupted-after-install", "finished-earlier"].includes(mode) ? {} : { admin_password: canary }),
-        macos_update_marker: `${directory}/update.boot`,
-        macos_update_status: `${directory}/update.status`,
-        macos_restart_command: `echo 2000 > ${directory}/boot`,
-        macos_post_reboot_delay: 0,
-        macos_boot_probe: `cat ${directory}/boot`,
-        macos_poll_delay: 1,
-      }),
-      { mode: 0o600 },
-    )
+    const { bin, copy, vars } = prepare(directory, mode)
     // An earlier run stopped after its installer ended (boot 1000, exit status 0) or the Mac has
     // restarted since (the marker names boot 900).
     if (mode === "interrupted-after-install") {
@@ -126,7 +175,15 @@ const updateOnce = (mode: Mode, { interruptAfterMs }: { interruptAfterMs?: numbe
     }
     const run = spawnSync(
       "ansible-playbook",
-      ["--connection", "local", "--inventory", "localhost,", "--extra-vars", `@${vars}`, path.join(copy, "play.yml")],
+      [
+        "--connection",
+        "local",
+        "--inventory",
+        "localhost,",
+        "--extra-vars",
+        `@${vars}`,
+        path.join(copy, "play.yml"),
+      ],
       {
         encoding: "utf8",
         timeout: interruptAfterMs,
@@ -141,17 +198,34 @@ const updateOnce = (mode: Mode, { interruptAfterMs }: { interruptAfterMs?: numbe
       },
     )
     // Where the canary may be found: what the installer received as its stdin is the one allowed place.
-    const argv = existsSync(path.join(directory, "argv.txt")) ? readFileSync(path.join(directory, "argv.txt"), "utf8") : ""
-    const stdin = existsSync(path.join(directory, "stdin.txt")) ? readFileSync(path.join(directory, "stdin.txt"), "utf8") : ""
+    const argv = existsSync(path.join(directory, "argv.txt"))
+      ? readFileSync(path.join(directory, "argv.txt"), "utf8")
+      : ""
+    const stdin = existsSync(path.join(directory, "stdin.txt"))
+      ? readFileSync(path.join(directory, "stdin.txt"), "utf8")
+      : ""
     const everythingElse = filesUnder(directory)
       .filter((file) => file !== vars && path.basename(file) !== "stdin.txt")
       .filter((file) => statSync(file).isFile())
       .map((file) => readFileSync(file, "utf8"))
       .join("\n")
-    const leaked = [run.stdout, run.stderr, argv, everythingElse].some((text) => (text ?? "").includes(canary))
-    const interrupted = (run.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT"
-    return { status: run.status, interrupted, output: `${run.stdout}${run.stderr}`, argv, stdin, leaked, boot: readFileSync(path.join(directory, "boot"), "utf8").trim(), markerLeft: existsSync(path.join(directory, "update.boot")) }
+    const leaked = [run.stdout, run.stderr, argv, everythingElse].some((text) =>
+      (text ?? "").includes(canary),
+    )
+    const interrupted =
+      (run.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT"
+    return {
+      status: run.status,
+      interrupted,
+      output: `${run.stdout}${run.stderr}`,
+      argv,
+      stdin,
+      leaked,
+      boot: readFileSync(path.join(directory, "boot"), "utf8").trim(),
+      markerLeft: existsSync(path.join(directory, "update.boot")),
+    }
   } finally {
+    stopInstaller(directory)
     rmSync(directory, { recursive: true, force: true })
   }
 }
@@ -164,7 +238,13 @@ const suite = hasAnsible ? describe : describe.skip
 suite("the macOS update task and the admin password", () => {
   it("installs a pending update, waits for the new boot, and leaves the password only in the installer's input", () => {
     const result = updateOnce("installs")
-    expect({ status: result.status, why: result.status === 0 ? "" : result.output, boot: result.boot, stdin: result.stdin.trim() === canary, leaked: result.leaked }).toEqual({
+    expect({
+      status: result.status,
+      why: result.status === 0 ? "" : result.output,
+      boot: result.boot,
+      stdin: result.stdin.trim() === canary,
+      leaked: result.leaked,
+    }).toEqual({
       status: 0,
       why: "",
       boot: "2000",
@@ -186,7 +266,10 @@ suite("the macOS update task and the admin password", () => {
   it("leaks nothing when the run is interrupted during the install", () => {
     const result = updateOnce("install-hangs", { interruptAfterMs: 15_000 })
     // The installer had the password on its input when the run was interrupted.
-    expect({ interrupted: result.interrupted, installerGotPassword: result.stdin.trim() === canary }).toEqual({
+    expect({
+      interrupted: result.interrupted,
+      installerGotPassword: result.stdin.trim() === canary,
+    }).toEqual({
       interrupted: true,
       installerGotPassword: true,
     })
@@ -201,13 +284,21 @@ suite("the macOS update task and the admin password", () => {
 
   it("installs nothing and needs no password when no update is pending", () => {
     const result = updateOnce("nothing-pending")
-    expect({ status: result.status, argv: result.argv }).toEqual({ status: 0, argv: "" })
+    expect({ status: result.status, argv: result.argv }).toEqual({
+      status: 0,
+      argv: "",
+    })
   })
 
   // Intent: an interrupted deploy is safe to run again (the approved unattended setup).
   it("finishes an install an interrupted run left outstanding: restarts without the password", () => {
     const result = updateOnce("interrupted-after-install")
-    expect({ status: result.status, boot: result.boot, argv: result.argv, markerLeft: result.markerLeft }).toEqual({
+    expect({
+      status: result.status,
+      boot: result.boot,
+      argv: result.argv,
+      markerLeft: result.markerLeft,
+    }).toEqual({
       status: 0,
       boot: "2000",
       argv: "",
@@ -217,7 +308,11 @@ suite("the macOS update task and the admin password", () => {
 
   it("does not restart for a marker of an earlier boot", () => {
     const result = updateOnce("finished-earlier")
-    expect({ status: result.status, boot: result.boot, markerLeft: result.markerLeft }).toEqual({
+    expect({
+      status: result.status,
+      boot: result.boot,
+      markerLeft: result.markerLeft,
+    }).toEqual({
       status: 0,
       boot: "1000",
       markerLeft: false,
@@ -230,3 +325,132 @@ suite("the macOS update task and the admin password", () => {
     expect(result.output).toContain("cannot be read")
   })
 })
+
+// Intent: the password reaches the installer only as input over the SSH transport the deploy uses
+// (pipelined stdin), and nothing holds it while the installer runs: not its arguments, not any process
+// listing, not a temporary file of the Mac. A real sshd and Ansible's ssh connection, a stand-in installer.
+const sshd = "/usr/sbin/sshd"
+const hasSshd =
+  spawnSync(sshd, ["-V"]).error === undefined &&
+  spawnSync("ssh-keygen", ["-?"]).error === undefined
+
+const freePort = (): Promise<number> =>
+  new Promise((resolve) => {
+    const server = net.createServer()
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address() as net.AddressInfo
+      server.close(() => resolve(port))
+    })
+  })
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+const holdingTheInstaller = async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "mac-runner-update-ssh-"))
+  const children: ChildProcess[] = []
+  try {
+    const { bin, copy, vars } = prepare(directory, "install-hangs")
+    const key = path.join(directory, "operator")
+    execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", key])
+    writeFileSync(path.join(directory, "auth"), readFileSync(`${key}.pub`))
+    const hostKey = path.join(directory, "host")
+    execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", hostKey])
+    const port = await freePort()
+    const config = path.join(directory, "sshd_config")
+    writeFileSync(
+      config,
+      [
+        `Port ${port}`,
+        "ListenAddress 127.0.0.1",
+        `HostKey ${hostKey}`,
+        `AuthorizedKeysFile ${path.join(directory, "auth")}`,
+        "PasswordAuthentication no",
+        "UsePAM no",
+        "StrictModes no",
+        `PidFile ${path.join(directory, "pid")}`,
+        `SetEnv PATH=${bin}:${process.env.PATH}`,
+        "",
+      ].join("\n"),
+    )
+    children.push(spawn(sshd, ["-D", "-e", "-f", config], { stdio: "ignore" }))
+    for (let tries = 0; tries < 100; tries++) {
+      const open = await new Promise<boolean>((resolve) => {
+        const probe = net.connect(port, "127.0.0.1")
+        probe.on("connect", () => (probe.destroy(), resolve(true)))
+        probe.on("error", () => resolve(false))
+      })
+      if (open) break
+      await wait(50)
+    }
+    const ansible = spawn(
+      "ansible-playbook",
+      [
+        "--connection",
+        "ssh",
+        "--inventory",
+        "127.0.0.1,",
+        "--user",
+        userInfo().username,
+        "--private-key",
+        key,
+        "--ssh-common-args",
+        `-o Port=${port} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes`,
+        "--extra-vars",
+        `@${vars}`,
+        path.join(copy, "play.yml"),
+      ],
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+        env: {
+          ...process.env,
+          ANSIBLE_NOCOLOR: "1",
+          ANSIBLE_LOCAL_TEMP: path.join(directory, "local-tmp"),
+          ANSIBLE_REMOTE_TEMP: path.join(directory, "remote-tmp"),
+        },
+      },
+    )
+    children.push(ansible)
+    let output = ""
+    ansible.stdout?.on("data", (chunk) => (output += String(chunk)))
+    ansible.stderr?.on("data", (chunk) => (output += String(chunk)))
+    const stdinFile = path.join(directory, "stdin.txt")
+    for (let tries = 0; tries < 250 && !existsSync(stdinFile); tries++)
+      await wait(100)
+    // The installer now holds the password on its input and sleeps; this is the moment to look.
+    const installerGotPassword =
+      existsSync(stdinFile) && readFileSync(stdinFile, "utf8").trim() === canary
+    const processes = execFileSync("ps", ["-eo", "args"], { encoding: "utf8" })
+    const files = filesUnder(directory)
+      .filter((file) => file !== vars && path.basename(file) !== "stdin.txt")
+      .filter((file) => statSync(file).isFile())
+      .map((file) => readFileSync(file, "utf8"))
+      .join("\n")
+    const argv = existsSync(path.join(directory, "argv.txt"))
+      ? readFileSync(path.join(directory, "argv.txt"), "utf8")
+      : ""
+    const heldWhileRunning = [processes, files, argv, output].some((text) =>
+      text.includes(canary),
+    )
+    return { installerGotPassword, heldWhileRunning, ansibleOutput: output }
+  } finally {
+    children.forEach((child) => child.kill("SIGINT"))
+    stopInstaller(directory)
+    await wait(500)
+    rmSync(directory, { recursive: true, force: true, maxRetries: 3 })
+  }
+}
+
+;(hasAnsible && hasSshd ? it : it.skip)(
+  "keeps the password out of every process, argument and temporary file while the installer runs over ssh",
+  async () => {
+    const seen = await holdingTheInstaller()
+    expect({
+      installerGotPassword: seen.installerGotPassword,
+      heldWhileRunning: seen.heldWhileRunning,
+    }).toEqual({
+      installerGotPassword: true,
+      heldWhileRunning: false,
+    })
+  },
+  60_000,
+)
