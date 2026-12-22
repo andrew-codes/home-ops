@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 APP = pathlib.Path(__file__).resolve().parent.parent
@@ -410,7 +411,7 @@ echo "otelcol-contrib $*" >> "$STUB_LOG"
 """
 DPKG_QUERY = """#!/bin/sh
 echo "dpkg-query $*" >> "$STUB_LOG"
-[ -n "$STUB_OTELCOL_VERSION" ] && printf %s "$STUB_OTELCOL_VERSION"
+[ -n "$STUB_OTELCOL_VERSION" ] && printf "install ok installed|%s" "$STUB_OTELCOL_VERSION"
 """
 
 
@@ -532,8 +533,9 @@ class OtelCollectorPackageGuestTests(TaskFileTests):
         return {"observability_host": "192.0.2.20", "otelcol_config_file": str(self.config), **self.extra}
 
     def installed(self):
-        done = subprocess.run(["dpkg-query", "--show", "--showformat=${Version}", "otelcol-contrib"], capture_output=True, text=True)
-        return done.stdout if done.returncode == 0 else None
+        done = subprocess.run(["dpkg-query", "--show", "--showformat=${Status}|${Version}", "otelcol-contrib"], capture_output=True, text=True)
+        status, _, version = done.stdout.partition("|")
+        return version if done.returncode == 0 and status == "install ok installed" else None
 
     def staging_left(self):
         return list(pathlib.Path(tempfile.gettempdir()).glob("otelcol-contrib-*"))
@@ -549,6 +551,35 @@ class OtelCollectorPackageGuestTests(TaskFileTests):
         self.assertEqual([c for c in calls if c.startswith("systemctl") and c.split()[1] in ("enable", "start", "restart")],
                          ["systemctl enable otelcol-contrib.service", "systemctl start otelcol-contrib.service"])
         self.assertEqual(self.staging_left(), [])
+
+    def listening_addresses(self, port):
+        """The local addresses of the TCP sockets in LISTEN state on `port`, from the kernel's table."""
+        found = set()
+        for line in pathlib.Path("/proc/net/tcp").read_text().splitlines()[1:]:
+            fields = line.split()
+            address, number = fields[1].split(":")
+            if fields[3] == "0A" and int(number, 16) == port:
+                found.add(".".join(str(int(address[i:i + 2], 16)) for i in (6, 4, 2, 0)))
+        return found
+
+    def test_the_installed_collector_started_on_the_repositorys_config_listens_on_the_loopback_address_only(self):
+        self.run_tasks()
+        process = subprocess.Popen(["/usr/bin/otelcol-contrib", f"--config={self.config}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.terminate)
+        deadline = time.time() + 30
+        while time.time() < deadline and not self.listening_addresses(4318):
+            time.sleep(0.2)
+        self.assertEqual(self.listening_addresses(4318), {"127.0.0.1"})
+        self.assertEqual(self.listening_addresses(4319), {"127.0.0.1"})
+
+    def test_a_removed_package_whose_config_files_remain_is_installed_again(self):
+        self.run_tasks()
+        subprocess.run(["dpkg", "--remove", "otelcol-contrib"], check=True, capture_output=True)
+        self.assertTrue(self.config.exists(), "dpkg --remove keeps the config file, and the version stays in its records")
+        self.log.write_text("")
+        self.run_tasks()
+        self.assertEqual(self.installed(), self.pinned)
 
     def test_a_new_package_that_rejects_the_unchanged_config_is_never_installed(self):
         self.run_tasks()

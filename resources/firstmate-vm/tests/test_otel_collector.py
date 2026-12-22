@@ -609,6 +609,11 @@ class ProvisionedDashboardTests(unittest.TestCase):
         cls.stack.start_grafana()
         cls.stack.wait_for(lambda: cls.stack.query('sum(increase_pure(otelcol_exporter_send_failed_metric_points{exporter="otlp_http/victoriametrics"}[1h]))') != {}, "the failed-point count")
 
+    def test_the_dashboard_is_in_the_configmap_the_cluster_mounts(self):
+        """The cluster mounts grafana-dashboards-custom, and this test provisions the file's directory instead."""
+        kustomization = (DASHBOARD.parent.parent / "kustomization.yaml").read_text()
+        self.assertIn(f"      - dashboards/{DASHBOARD.name}\n", kustomization)
+
     def provisioned(self):
         found = self.stack.grafana("/api/dashboards/uid/infinitary-spend")
         return found["dashboard"]
