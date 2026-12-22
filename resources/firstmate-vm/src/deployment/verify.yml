@@ -457,12 +457,10 @@
       check_mode: false
       when: ha_config_git.stat.exists | default(false)
 
-    # As the admin user: root can read a file that plain kubectl, which runs as the admin user, cannot.
     - name: Read the admin user's kubeconfig
       ansible.builtin.slurp:
         src: "{{ kubeconfig_file }}"
       register: kubeconfig
-      become: false
       failed_when: false
       check_mode: false
       no_log: true
@@ -471,6 +469,18 @@
       ansible.builtin.stat:
         path: "{{ kubeconfig_file }}"
       register: kubeconfig_stat
+      check_mode: false
+
+    # As the admin user: root can read a file that plain kubectl, which runs as the admin user, cannot.
+    - name: Ask whether the admin user can read the kubeconfig
+      ansible.builtin.stat:
+        path: "{{ kubeconfig_file }}"
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      register: kubeconfig_access
+      become: false
+      failed_when: false
       check_mode: false
 
     - name: Pick out the node's state and name
@@ -550,6 +560,7 @@
       ansible.builtin.set_fact:
         kubeconfig_present: "{{ kubeconfig_stat.stat.exists | default(false) }}"
         kubeconfig_read: "{{ kubeconfig.content is defined }}"
+        kubeconfig_admin_can_read: "{{ kubeconfig_access.stat.readable | default(false) }}"
         kubeconfig_has_secret: >-
           {{ ((kubeconfig_data.users | default([]))
               | map(attribute='user') | map('default', {}, true) | map('list') | flatten
@@ -787,9 +798,9 @@
           - name: "gcx reads Grafana with the token from the Default keyring (no token yet: fill in firstmate-vm/grafana-token and deploy; `gcx api /api/org` in the guest says why)"
             ok: "{{ gcx_answer.rc | default(1) == 0 and 'no Grafana token' not in (gcx_answer.stderr | default('')) }}"
           - name: "{{ kubeconfig_file }} gives every user only the keyring exec helper (no token, key or password)"
-            ok: "{{ not kubeconfig_has_secret }}"
+            ok: "{{ not kubeconfig_present or (kubeconfig_read and not kubeconfig_has_secret) }}"
           - name: "{{ kubeconfig_file }} can be read by {{ admin_username }}"
-            ok: "{{ not kubeconfig_present or kubeconfig_read }}"
+            ok: "{{ not kubeconfig_present or kubeconfig_admin_can_read }}"
           - name: "{{ kubeconfig_file }} names {{ kubeconfig_context }} as its current context (without one, plain kubectl tries localhost:8080)"
             ok: "{{ not kubeconfig_present or kubeconfig_names_context }}"
           - name: "{{ kubeconfig_file }} is read-only (mode 0400), so kind and kubectl config cannot rewrite it"

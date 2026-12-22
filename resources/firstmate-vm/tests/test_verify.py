@@ -709,13 +709,17 @@ class VerifyTests(unittest.TestCase):
 
     @unittest.skipIf(os.geteuid() == 0, "root reads a file whatever its mode")
     def test_reports_a_kubeconfig_the_admin_user_cannot_read(self):
-        # Present but unreadable is not the missing file's INFO: plain kubectl cannot use it.
+        # Present but unreadable is not the missing file's INFO: plain kubectl cannot use it. The test
+        # runs without become, so the play's own read fails too, and the credential audit that could
+        # not run must not PASS.
         self.profile.write_text("personal\n")
         self.write_kubeconfig(KUBECONFIG_FIXTURE, 0o000)
         result = self.run_play({"devtools_enabled": True})
         failing = self.failing(result)
-        self.assertEqual(len(failing), 3, result.stdout)
-        for row in ("can be read by dev", "names firstmate@home-ops as its current context", "is read-only (mode 0400)"):
+        rows = ("gives every user only the keyring exec helper", "can be read by dev",
+                "names firstmate@home-ops as its current context", "is read-only (mode 0400)")
+        self.assertEqual(len(failing), len(rows), result.stdout)
+        for row in rows:
             self.assertTrue(any(row in line for line in failing), (row, failing))
         self.assertNotIn("does not exist yet", result.stdout)
 
