@@ -96,7 +96,10 @@ spec:
         # seconds, because the in-process search manifest watcher has no manifests
         # to list on a single-tenant install. Newer Grafana logs it at debug.
         # Failures of the watcher are still logged at error.
-        filters: search-manifest-watcher:error
+        # plugins.update.checker logs "flag evaluation succeeded" at info 21 times
+        # every 10 minutes, and each line carries "ErrorCode:", so it shows up in
+        # error searches. Warnings and errors from it still log.
+        filters: search-manifest-watcher:error plugins.update.checker:warn
 
     # Runs after the chart's download-dashboards init container, on the same
     # volume. The downloaded dashboards land in the persistent volume, so a

@@ -28,7 +28,72 @@ spec:
   upgrade:
     remediation:
       retries: 3
+  # The chart hardcodes --v=5 on its five sidecars, which makes each log every
+  # lease renewal (every 5 seconds) and every call, and has no value for it. Each
+  # patch tests the argument first, so a chart bump that moves it fails the
+  # release loudly instead of leaving the noise in place.
+  postRenderers:
+    - kustomize:
+        patches:
+          # csi-provisioner
+          - target:
+              kind: Deployment
+              name: truenas-csi-controller
+            patch: |
+              - op: test
+                path: /spec/template/spec/containers/1/args/1
+                value: --v=5
+              - op: replace
+                path: /spec/template/spec/containers/1/args/1
+                value: --v=2
+          # csi-attacher
+          - target:
+              kind: Deployment
+              name: truenas-csi-controller
+            patch: |
+              - op: test
+                path: /spec/template/spec/containers/2/args/1
+                value: --v=5
+              - op: replace
+                path: /spec/template/spec/containers/2/args/1
+                value: --v=2
+          # csi-snapshotter
+          - target:
+              kind: Deployment
+              name: truenas-csi-controller
+            patch: |
+              - op: test
+                path: /spec/template/spec/containers/3/args/1
+                value: --v=5
+              - op: replace
+                path: /spec/template/spec/containers/3/args/1
+                value: --v=2
+          # csi-resizer
+          - target:
+              kind: Deployment
+              name: truenas-csi-controller
+            patch: |
+              - op: test
+                path: /spec/template/spec/containers/4/args/1
+                value: --v=5
+              - op: replace
+                path: /spec/template/spec/containers/4/args/1
+                value: --v=2
+          # csi-node-driver-registrar
+          - target:
+              kind: DaemonSet
+              name: truenas-csi-node
+            patch: |
+              - op: test
+                path: /spec/template/spec/containers/1/args/2
+                value: --v=5
+              - op: replace
+                path: /spec/template/spec/containers/1/args/2
+                value: --v=2
   values:
+    # The driver's own verbosity. 4 logs every gRPC call and probe, 245k lines a
+    # day; 2 keeps errors and state changes.
+    logLevel: 2
     truenas:
       # The TrueNAS host by IP. Not nas.smith-simms.family: that name resolves
       # to the tailnet gateway and not to the NAS.
