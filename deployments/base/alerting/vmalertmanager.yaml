@@ -22,9 +22,9 @@ spec:
       resolve_timeout: 5m
     route:
       receiver: home-assistant
-      # One group per severity: every alert of a severity is listed in that
-      # severity's push. StorageLinkDown has its own route below. How long a
-      # group waits before it is sent is in deployments/base/alerting/README.md.
+      # Alerts are grouped by severity: one group per severity. StorageLinkDown
+      # has its own route below. How long a group waits before it is sent is in
+      # deployments/base/alerting/README.md.
       group_by: ["severity"]
       group_wait: 30s
       group_interval: 5m
