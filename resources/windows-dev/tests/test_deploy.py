@@ -181,7 +181,8 @@ class DevtoolsTasksTests(unittest.TestCase):
         """Runs the real final-check script as win_powershell does, in a runspace of its own whose
         $Ansible.Result starts as an empty object, with stand-ins for the Windows cmdlets and one
         RTX 5080 for each status in `cards`, on a guest with UAC off and sudo on as deploy leaves
-        it. Prints the result as the JSON the module returns."""
+        it and no sudo policy, whose key Get-ItemProperty cannot find as on Windows. Prints the
+        result as the JSON the module returns."""
         (task,) = [t for t in self.tasks() if t.get("name", "").startswith("Check the NVIDIA driver")]
         script = with_files(task["ansible.windows.win_powershell"]["script"])
         with tempfile.TemporaryDirectory() as tmp:
@@ -198,7 +199,10 @@ class DevtoolsTasksTests(unittest.TestCase):
                 + "function Get-ItemProperty { [CmdletBinding()] param($Path, $Name)\n"
                 "  switch ($Path) {\n"
                 "    'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System' { [pscustomobject]@{ EnableLUA = 0 } }\n"
-                "    'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Sudo' { [pscustomobject]@{ Enabled = 1 } } } }\n"
+                "    'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Sudo' { [pscustomobject]@{ Enabled = 1 } }\n"
+                "    default { $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new(\n"
+                "      [System.Management.Automation.ItemNotFoundException]::new(\"Cannot find path '$Path' because it does not exist.\"),\n"
+                "      'PathNotFound', 'ObjectNotFound', $Path)) } } }\n"
                 "'@).Invoke()\n"
                 "$ps.Commands.Clear()\n"
                 f"$null = $ps.AddScript(@'\n{script}\n'@)\n"

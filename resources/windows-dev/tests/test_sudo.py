@@ -6,7 +6,10 @@ The user's ask these hold: windows-dev's deploy turns on Enable sudo in Settings
 developers, a rerun is safe and changes nothing, and the deploy's check fails unless sudo is on.
 Skipped without `ansible-playbook` and `pwsh`.
 
-The stand-in registry is a JSON file holding each value with its type. The stand-in sudo.exe does
+The stand-in registry is a JSON file holding each value with its type, or "denied" for a key
+deploy may not read. Its Get-ItemProperty fails as the registry provider does: a missing key is
+an ItemNotFoundException, a missing value asked for by -Name a PSArgumentException, and a key it
+may not read a SecurityException. The stand-in sudo.exe does
 what `sudo config --enable <mode>` does in microsoft/sudo (sudo/src/main.rs, try_enable_sudo): it
 refuses without an administrator or when the policy does not allow the mode, and otherwise writes
 the mode to the setting and says which mode sudo is in, in sudo's own words.
@@ -29,8 +32,6 @@ CHECK = "Check the NVIDIA driver, the RTX 5080, RDP, UAC and sudo"
 SETTING = "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Sudo"
 POLICY = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Sudo"
 UAC = "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System"
-# The names Settings, System, For developers gives sudo's modes.
-NAMES = {1: "In a new window", 2: "With input disabled", 3: "Inline"}
 
 STAND_INS = r"""
 $env:SystemRoot = $env:STUB_ROOT
@@ -39,15 +40,22 @@ function Read-Registry {
   if (Test-Path $RegistryFile) { Get-Content -Raw $RegistryFile | ConvertFrom-Json -AsHashtable } else { @{} } }
 # Windows PowerShell reads a DWORD as a signed Int32 and a REG_SZ as a string.
 function Get-ItemProperty { [CmdletBinding()] param($Path, $Name)
+  function Fail($e, $id, $category) {
+    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($e, $id, $category, $Path)) }
   $values = (Read-Registry)[$Path]
-  if (-not $values) { return }
-  $item = [ordered]@{}
+  if ($null -eq $values) {
+    return Fail ([System.Management.Automation.ItemNotFoundException]::new("Cannot find path '$Path' because it does not exist.")) 'PathNotFound' 'ObjectNotFound' }
+  if ($values -eq 'denied') {
+    return Fail ([System.Security.SecurityException]::new('Requested registry access is not allowed.')) 'System.Security.SecurityException' 'PermissionDenied' }
+  if ($Name -and -not $values.ContainsKey($Name)) {
+    return Fail ([System.Management.Automation.PSArgumentException]::new("Property $Name does not exist at path $Path.")) 'System.Management.Automation.PSArgumentException' 'InvalidArgument' }
+  $item = [ordered]@{ PSPath = $Path }
   foreach ($n in $values.Keys) {
     if ($Name -and $n -ne $Name) { continue }
     $v = $values[$n]
     $item[$n] = if ($v.type -eq 'dword') { [BitConverter]::ToInt32([BitConverter]::GetBytes([uint32]$v.value), 0) } else { [string]$v.value }
   }
-  if ($item.Count) { [pscustomobject]$item } }
+  [pscustomobject]$item }
 Set-Item -LiteralPath "function:global:$(Join-Path $env:SystemRoot 'System32/sudo.exe')" -Value {
   Add-Content (Join-Path $env:STUB_ROOT 'sudo-calls') ($args -join ' ')
   $modes = @{ disable = 0; forceNewWindow = 1; disableInput = 2; normal = 3 }
@@ -56,6 +64,7 @@ Set-Item -LiteralPath "function:global:$(Join-Path $env:SystemRoot 'System32/sud
     "stand-in sudo.exe: no stand-in for $args"; $global:LASTEXITCODE = 2; return }
   if ($env:STUB_NOT_ADMIN) { 'You must run this command as an administrator.'; $global:LASTEXITCODE = -1; return }
   $registry = Read-Registry
+  if ($registry[$env:STUB_POLICY] -eq 'denied') { 'stand-in sudo.exe: the policy cannot be read'; $global:LASTEXITCODE = 1; return }
   $policy = if ($registry[$env:STUB_POLICY]) { $registry[$env:STUB_POLICY]['Enabled'] }
   if ($policy -and $policy.type -ne 'dword') { 'stand-in sudo.exe: the policy is not a DWORD'; $global:LASTEXITCODE = 1; return }
   $cap = if ($policy) { [Math]::Min([uint32]$policy.value, 3) } else { 3 }
@@ -71,20 +80,26 @@ Set-Item -LiteralPath "function:global:$(Join-Path $env:SystemRoot 'System32/sud
 """
 
 
+DENIED = ("denied", None)
+
+
 def registry(installed, setting, policy):
-    """The stand-in guest: sudo.exe there or not, and the two values, each None (missing) or a
-    (type, value) pair. UAC is off, as deploy leaves it."""
+    """The stand-in guest: sudo.exe there or not, and the two values, each None (missing), DENIED
+    (a key deploy may not read) or a (type, value) pair. UAC is off, as deploy leaves it."""
     keys = {UAC: {"EnableLUA": {"type": "dword", "value": 0}}}
-    if setting is not None:
-        keys[SETTING] = {"Enabled": {"type": setting[0], "value": setting[1]}}
-    if policy is not None:
-        keys[POLICY] = {"Enabled": {"type": policy[0], "value": policy[1]}}
+    for key, value in ((SETTING, setting), (POLICY, policy)):
+        if value == DENIED:
+            keys[key] = "denied"
+        elif value is not None:
+            keys[key] = {"Enabled": {"type": value[0], "value": value[1]}}
     return {"installed": installed, "keys": keys}
 
 
 def expected(installed, setting, policy):
     """What the rule says for a starting state, from sudo's documented reading of the two values:
     the words of the reason deploy stops for, or None and the setting after the step."""
+    if DENIED in (setting, policy):
+        return "so it cannot tell whether sudo is on", None
     if not installed:
         return "has no sudo", None
     if policy is not None and policy[0] != "dword":
@@ -95,11 +110,22 @@ def expected(installed, setting, policy):
     return None, setting if on else ("dword", 1)
 
 
-def mode(setting, policy):
-    """The mode sudo runs in: the setting, read unsigned and capped at 3, then at the policy."""
-    on = setting[1] if setting is not None and setting[0] == "dword" else 0
-    cap = 3 if policy is None else policy[1]
-    return min(on, 3, cap)
+W, D, I = "In a new window", "With input disabled", "Inline"
+# The mode sudo runs in, by the setting's DWORD when it is on (rows) and the policy (columns:
+# missing, 1, 2, 3), from microsoft/sudo's reading: unsigned, above 3 counts as 3, capped at the
+# policy.
+SHOWN = {
+    1: (W, W, W, W),
+    2: (D, W, D, D),
+    3: (I, W, D, I),
+    4: (I, W, D, I),
+    0xFFFFFFFF: (I, W, D, I),
+}
+POLICY_COLUMN = {None: 0, ("dword", 1): 1, ("dword", 2): 2, ("dword", 3): 3}
+
+
+def shown(setting, policy):
+    return SHOWN[setting[1]][POLICY_COLUMN[policy]]
 
 
 def stand_in_root(case):
@@ -174,25 +200,26 @@ class SudoScriptTests(unittest.TestCase):
         return json.loads(done.stdout)
 
     # Every starting state: sudo.exe there or not, the setting missing, each mode, a value above 3,
-    # the largest DWORD or a string, and the policy missing, each mode or a string. The rule: deploy
-    # leaves sudo on, keeping a mode already on, or stops saying why; a rerun changes nothing; and
-    # the check passes exactly when sudo is on.
+    # the largest DWORD, a string or unreadable, and the policy missing, each mode, a string or
+    # unreadable. The rule: deploy leaves sudo on, keeping a mode already on, or stops saying why;
+    # a rerun changes nothing; and, with everything else it checks passing, the final check passes
+    # exactly when sudo is on.
     def test_every_starting_state_ends_with_sudo_on_or_a_reason_and_a_rerun_changes_nothing(self):
         settings = [None, ("dword", 0), ("dword", 1), ("dword", 2), ("dword", 3), ("dword", 4),
-                    ("dword", 0xFFFFFFFF), ("sz", "1")]
-        policies = [None, ("dword", 0), ("dword", 1), ("dword", 2), ("dword", 3), ("sz", "1")]
+                    ("dword", 0xFFFFFFFF), ("sz", "1"), DENIED]
+        policies = [None, ("dword", 0), ("dword", 1), ("dword", 2), ("dword", 3), ("sz", "1"), DENIED]
         states = [(i, s, p) for i in (True, False) for s in settings for p in policies]
-        results = self.run_cases([registry(*state) for state in states], ["check", "step", "step", "check"])
+        guests = [registry(*state) for state in states]
+        results = self.run_cases(guests, ["check", "step", "step", "check"])
         self.assertEqual(len(results), len(states))
-        for (installed, setting, policy), got in zip(states, results):
+        for (installed, setting, policy), guest, got in zip(states, guests, results):
             with self.subTest(installed=installed, setting=setting, policy=policy):
                 check_before, first, second, check_after = got["runs"]
                 stop, after = expected(installed, setting, policy)
-                start = None if setting is None else {"type": setting[0], "value": setting[1]}
                 if stop:
                     for run in got["runs"]:
                         self.assertIn(stop, run["thrown"] or "")
-                    self.assertEqual(got["setting"].get("Enabled") if got["setting"] else None, start)
+                    self.assertEqual(got["setting"], guest["keys"].get(SETTING))
                     self.assertEqual(got["calls"], [])
                     continue
                 was_on = after == setting
@@ -202,10 +229,10 @@ class SudoScriptTests(unittest.TestCase):
                 self.assertEqual(got["calls"], [] if was_on else ["config --enable forceNewWindow"])
                 self.assertIsNone(second["thrown"])
                 self.assertFalse(second["changed"])
-                self.assertIn(f"sudo is on ({NAMES[mode(after, policy)]})", check_after["result"])
+                self.assertIn(f"sudo is on ({shown(after, policy)})", check_after["result"])
                 if was_on:
                     self.assertIsNone(check_before["thrown"])
-                    self.assertIn(f"sudo is on ({NAMES[mode(setting, policy)]})", check_before["result"])
+                    self.assertIn(f"sudo is on ({shown(setting, policy)})", check_before["result"])
                 else:
                     self.assertIn("sudo is off on windows-dev", check_before["thrown"] or "")
 

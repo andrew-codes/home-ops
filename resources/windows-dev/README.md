@@ -280,7 +280,10 @@ terminal on windows-dev ([`sudo.ps1`](src/deployment/files/sudo.ps1)):
 - **When it stops.** Windows 11 24H2 (build 26100) and later have sudo. On an older build
   `C:\Windows\System32\sudo.exe` is missing and the step stops; update Windows and run `deploy` again.
   It also stops when the policy turns sudo off or is not a DWORD, because `deploy` does not change a
-  policy: remove it and run `deploy` again.
+  policy: remove it and run `deploy` again. When `deploy` cannot read either key, for instance
+  because access is denied, it stops and names the key rather than guess.
+- **On its own.** Both tasks carry the tag `sudo`, so `ansible-playbook` with `--tags sudo` and the
+  transport settings of `scripts/deploy.ts` runs the step and the final check and nothing else.
 - **With UAC off.** The deploy user always runs elevated here (see the warning under
   [What `deploy` sets up](#what-deploy-sets-up)), so sudo runs a command at once, with no prompt and
   no new window, whatever the mode. The mode matters only if UAC is turned on again.
