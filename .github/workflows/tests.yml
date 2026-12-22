@@ -90,8 +90,8 @@ jobs:
       - name: Install deps
         run: yarn
       - name: Run all other tests
-        # The Jest and rule tests of firstmate-vm run beside the other projects, not after them, so
-        # the job takes no longer. Both commands are waited for, so every failure shows in one run.
+        # The Jest and rule tests of firstmate-vm overlap the other projects instead of waiting for
+        # them. Both commands are waited for, so every failure shows in one run.
         run: |
           status=0
           yarn nx run firstmate-vm:test/not-python &
