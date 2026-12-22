@@ -9,7 +9,8 @@
 #      lists, against an expected answer worked out from the rule.
 #   2. A server-side dry run of each change the policy must allow and each it
 #      must deny.
-# It deletes the cluster on exit. Needs docker, kind, kubectl, curl, tar and jq.
+# It deletes the cluster it made on exit, and never touches another cluster.
+# Needs docker, kind, kubectl, curl, tar and jq.
 #
 #   verify.sh                   run the checks
 #   FM_BREAK=<name> verify.sh   break the manifests first; the run must then fail
@@ -19,7 +20,9 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 base=$here/..
 readonly_base=$here/../../firstmate-readonly
-cluster=${FM_CLUSTER:-fm-verify}
+# A name of its own per run, so a run beside another never deletes that run's cluster.
+cluster=fm-verify-$$
+own_cluster=
 node_image=kindest/node:v1.32.2
 flux_version=v2.9.5
 velero_version=v1.18.2
@@ -31,7 +34,7 @@ export KUBECONFIG=$work/admin.kubeconfig
 fm_kubeconfig=$work/firstmate.kubeconfig
 
 cleanup() {
-  [ -n "${FM_KEEP:-}" ] || kind delete cluster --name "$cluster" >/dev/null 2>&1 || true
+  [ -n "${FM_KEEP:-}" ] || [ -z "$own_cluster" ] || kind delete cluster --name "$cluster" >/dev/null 2>&1 || true
   [ -n "${FM_KEEP:-}" ] && { echo "kept: KUBECONFIG=$KUBECONFIG firstmate=$fm_kubeconfig"; return; }
   rm -rf "$work"
 }
@@ -49,8 +52,12 @@ check() { # check <name> <expected> <actual>
 }
 
 # --- cluster ---------------------------------------------------------------
-kind delete cluster --name "$cluster" >/dev/null 2>&1 || true
-kind create cluster --name "$cluster" --image "$node_image" --kubeconfig "$KUBECONFIG" >/dev/null 2>&1
+if ! kind create cluster --name "$cluster" --image "$node_image" --kubeconfig "$KUBECONFIG" >"$work/kind.log" 2>&1; then
+  echo "kind could not create the cluster $cluster:" >&2
+  cat "$work/kind.log" >&2
+  exit 1
+fi
+own_cluster=1
 curl -sSL "https://github.com/fluxcd/flux2/releases/download/$flux_version/install.yaml" -o "$work/flux.yaml"
 curl -sSL "https://github.com/vmware-tanzu/velero/releases/download/$velero_version/velero-$velero_version-linux-amd64.tar.gz" | tar xz -C "$work"
 "$work/velero-$velero_version-linux-amd64/velero" install --crds-only --dry-run -o yaml >"$work/velero-crds.yaml"
