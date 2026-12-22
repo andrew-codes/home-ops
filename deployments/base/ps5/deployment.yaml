@@ -34,6 +34,19 @@ spec:
               value: /config/config.json
             - name: DEBUG
               value: "@ha:ps5:*"
+            # Every start signs in with these tokens. Sony expires a token after
+            # about two months, and a start after that loses the account until
+            # the token is renewed. This list is laid over psn_accounts in
+            # config.json by position, so both must keep the accounts in the same
+            # order. Optional: without the secret, the bridge starts with the
+            # accounts in config.json. Text that is not JSON stops the whole
+            # bridge, so check the value before sealing it.
+            - name: PSN_ACCOUNTS
+              valueFrom:
+                secretKeyRef:
+                  name: psn-accounts
+                  key: accounts
+                  optional: true
           volumeMounts:
             - name: ps5-config
               mountPath: /config
