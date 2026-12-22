@@ -231,13 +231,29 @@ backups cannot be restored: the PBS holds only ciphertext. On pve-next the stora
    read the old backups, and the old key is the only copy of them.
 4. New backups made on pve-next, including the `daily-pbs` job, are then encrypted with the
    same key, so one key covers old and new backups.
-5. **Keep a copy of the key in 1Password** (vault `home-ops`, as a file attachment or a secure
-   note), and check it opens, before the old host is wiped. A host that loses
-   `/etc/pve/priv/storage/pbs-nas.enc` cannot read its own backups either.
+5. **Keep a checked copy of the key in 1Password, before the old host is wiped.** A host that
+   loses `/etc/pve/priv/storage/pbs-nas.enc` cannot read its own backups either. The copy is the
+   1Password document `pve-next VM backup encryption key` (file `pbs-nas.enc`) in vault `home-ops`.
+   To make one again, run this on a computer where 1Password and the SSH login to pve-next are
+   approved. The key goes straight from pve-next into the document and is never written to a file:
+   ```bash
+   ssh root@<pve-next> 'cat /etc/pve/priv/storage/pbs-nas.enc' | op document create - --vault home-ops --title "pve-next VM backup encryption key" --file-name pbs-nas.enc
+   ```
+   Then check it, from the repository root, on the same computer:
+   ```bash
+   python3 -I apps/pve/scripts/check-key-copy.py andrew@<pve-next> home-ops
+   ```
+   The check compares the fingerprint of the key in use, read on pve-next, with the fingerprint of
+   each Proxmox Backup key it finds in the vault's items whose names mention `pbs`, `pve`,
+   `proxmox`, `backup`, `encrypt`, `truenas` or `.enc`. It prints names, fingerprints and `MATCH` or
+   `NO MATCH`, never the key, and it changes nothing. Exit 0 means a copy matches the key in use.
+   Exit 1 means none does, so make a copy again. Exit 3 means pve-next's backups are not encrypted,
+   and exit 4 means the check stopped, with the reason. Run it again after the copy changes, and
+   before the old host is wiped.
 
 The playbook never touches this file: nothing in `apps/pve` creates, copies, replaces or
-deletes it, and the storage is added without `--encryption-key`. The key is also not read from
-1Password by any task. This is a manual step, and it is not run or verified here.
+deletes it, and the storage is added without `--encryption-key`. The key is not read from
+1Password by the playbook or any task; only the manual copy step and the check above use it.
 
 ### 6. Backup job ([`tasks/backup-job.yml`](src/deploy/tasks/backup-job.yml))
 
