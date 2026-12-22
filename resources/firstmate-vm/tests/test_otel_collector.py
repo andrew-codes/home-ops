@@ -1,0 +1,437 @@
+"""Runs the deployed Collector config and the Infinitary spend dashboard's queries against real parts.
+
+The real Collector Contrib release that deploy pins (the binary inside the pinned package, checked
+against its pinned checksum) runs with the config deploy renders, feeding a VictoriaMetrics of the
+version the cluster runs. Infinitary 0.8.20's usage report is posted to it as OTLP/HTTP JSON, in
+the shape tests/fixtures/infinitary_usage.py takes from the app's own source.
+
+The intents are HOO-522's provider-spend part: Grafana shows Infinitary's estimated spend and tokens
+by provider, model and token type; only the two spend series reach the store, without the person's
+email; each batch is counted at most once; and a lost batch shows in the failed-send count. The
+dashboard's own queries run against what the store holds, over 30 days and over one year.
+
+Needs docker (skipped without it) and ansible-playbook. The first run downloads the package, and
+pulls the images. Run with `python3 -m unittest discover -s tests` from resources/firstmate-vm.
+"""
+
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.parse
+import urllib.request
+import uuid
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "fixtures"))
+import infinitary_usage as usage  # noqa: E402
+
+APP = pathlib.Path(__file__).resolve().parent.parent
+ROOT = APP.parent.parent
+DEPLOYMENT = APP / "src" / "deployment"
+DASHBOARD = ROOT / "deployments" / "base" / "grafana" / "dashboards" / "infinitary-spend.json"
+VMSINGLE = ROOT / "deployments" / "base" / "metrics" / "vmsingle.yaml"
+DOCKER = shutil.which("docker")
+ANSIBLE = shutil.which("ansible-playbook")
+PYTHON_IMAGE = "python:3.13-alpine"
+UBUNTU = "ubuntu:24.04"
+VARS = {
+    name: value.strip().strip('"')
+    for name, value in re.findall(r"(?m)^(otelcol_\w+): (.+)$", (DEPLOYMENT / "vars" / "main.yml").read_text())
+}
+CACHE = pathlib.Path(tempfile.gettempdir()) / "firstmate-vm-tests"
+DAY = 86400
+
+# What the posting container runs: reads {"url", "body"} from standard input, posts it the way
+# Infinitary does (JSON, plain http) and prints the status.
+POSTER = """
+import json, sys, urllib.request, urllib.error
+job = json.load(sys.stdin)
+request = urllib.request.Request(job["url"], json.dumps(job["body"]).encode(), {"Content-Type": "application/json"})
+try:
+    print(urllib.request.urlopen(request, timeout=30).status)
+except urllib.error.HTTPError as error:
+    print(error.code)
+"""
+
+
+def docker_usable():
+    return bool(DOCKER) and subprocess.run([DOCKER, "info"], capture_output=True, stdin=subprocess.DEVNULL).returncode == 0
+
+
+def docker(*args, check=True, stdin=None, timeout=300):
+    return subprocess.run(
+        [DOCKER, *args], check=check, capture_output=True, text=True, input=stdin, timeout=timeout,
+        **({} if stdin is not None else {"stdin": subprocess.DEVNULL}),
+    )
+
+
+def collector_binary():
+    """The otelcol-contrib inside the pinned package, after checking the package's checksum."""
+    CACHE.mkdir(exist_ok=True)
+    package = CACHE / f"otelcol-contrib_{VARS['otelcol_version']}_linux_amd64.deb"
+    if not package.exists():
+        url = VARS["otelcol_deb_url"].replace("{{ otelcol_version }}", VARS["otelcol_version"])
+        with urllib.request.urlopen(url, timeout=300) as answer:
+            package.write_bytes(answer.read())
+    found = hashlib.sha256(package.read_bytes()).hexdigest()
+    if found != VARS["otelcol_deb_sha256"]:
+        package.unlink()
+        raise AssertionError(f"the package is {found}, not the pinned {VARS['otelcol_deb_sha256']}")
+    folder = CACHE / f"otelcol-contrib-{VARS['otelcol_version']}"
+    binary = folder / "usr" / "bin" / "otelcol-contrib"
+    if not binary.exists():
+        docker("run", "--rm", "--volume", f"{CACHE}:/cache", UBUNTU, "dpkg-deb", "-x", f"/cache/{package.name}", f"/cache/{folder.name}")
+    return binary
+
+
+def render_config(into, **overrides):
+    """The Collector's configuration as deploy writes it, from the real template and vars file."""
+    values = {
+        "admin_username": "dev",
+        "observability_host": "vm",
+        "observability_port": 8428,
+        # A minute between two pushes of the Collector's own counters would only slow the tests down.
+        "otelcol_self_interval_ms": 1000,
+        **overrides,
+    }
+    play = into / "render.yml"
+    play.write_text(
+        "- hosts: localhost\n  gather_facts: false\n  vars_files: [%s]\n  tasks:\n"
+        "    - ansible.builtin.template: {src: %s, dest: %s}\n"
+        % (DEPLOYMENT / "vars" / "main.yml", DEPLOYMENT / "templates" / VARS["otelcol_config_source"], into / "config.yaml")
+    )
+    done = subprocess.run(
+        [ANSIBLE, "--inventory", "localhost,", "--extra-vars", json.dumps(values), "--connection", "local", str(play)],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL,
+        env={"PATH": os.environ["PATH"], "ANSIBLE_HOME": str(into / "ansible-home"), "ANSIBLE_LOCAL_TEMP": str(into / "ansible-tmp")},
+    )
+    if done.returncode != 0:
+        raise AssertionError(done.stdout + done.stderr)
+    return into / "config.yaml"
+
+
+class Stack:
+    """A VictoriaMetrics and a Collector on one throwaway network, torn down by close()."""
+
+    def __init__(self, **config):
+        self.tag = uuid.uuid4().hex[:10]
+        self.dir = pathlib.Path(tempfile.mkdtemp(prefix="otelcol-test-"))
+        self.network, self.vm_name, self.collector_name = (f"otel-{kind}-{self.tag}" for kind in ("net", "vm", "col"))
+        docker("network", "create", self.network)
+        docker(
+            "run", "--detach", "--name", self.vm_name, "--network", self.network, "--network-alias", "vm",
+            "--publish", "127.0.0.1::8428", "victoriametrics/victoria-metrics:v1.156.0",
+            "-retentionPeriod=2y",
+            # The store hides the last 30 seconds from every query by default, so a test could not read what it just sent.
+            "-search.latencyOffset=0s",
+            # A query that ran before every batch was in would otherwise keep its partial answer.
+            "-search.disableCache",
+        )
+        self.find_store()
+        self.config = render_config(self.dir, **config)
+        self.start_collector()
+        self.wait_for(lambda: self.get("/health") == "OK", "VictoriaMetrics to answer")
+
+    def find_store(self):
+        port = docker("port", self.vm_name, "8428/tcp").stdout.split()[0].rsplit(":", 1)[1]
+        self.query_url = f"http://127.0.0.1:{port}"
+
+    def stop_store(self):
+        docker("stop", self.vm_name)
+
+    def start_store(self):
+        """Docker publishes the store's port on another host port after a restart."""
+        docker("start", self.vm_name)
+        self.find_store()
+        self.wait_for(lambda: self.get("/health") == "OK", "the store to be back")
+
+    def start_collector(self):
+        docker(
+            "run", "--detach", "--name", self.collector_name, "--network", self.network,
+            "--volume", f"{collector_binary()}:/otelcol-contrib:ro", "--volume", f"{self.config}:/config.yaml:ro",
+            PYTHON_IMAGE, "/otelcol-contrib", "--config=/config.yaml",
+        )
+        self.wait_for(
+            lambda: "Everything is ready" in docker("logs", self.collector_name).stderr + docker("logs", self.collector_name).stdout,
+            "the Collector to start",
+        )
+
+    def close(self):
+        for name in (self.collector_name, self.vm_name):
+            docker("rm", "--force", name, check=False)
+        docker("network", "rm", self.network, check=False)
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def wait_for(self, condition, what, seconds=60):
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            try:
+                if condition():
+                    return
+            except OSError:
+                pass
+            time.sleep(0.5)
+        raise AssertionError(f"timed out waiting for {what}\n{docker('logs', self.collector_name, check=False).stderr[-3000:]}")
+
+    def get(self, path, **params):
+        url = self.query_url + path + ("?" + urllib.parse.urlencode(params) if params else "")
+        with urllib.request.urlopen(url, timeout=30) as answer:
+            body = answer.read().decode()
+        return body if path == "/health" else json.loads(body)
+
+    def post(self, signal, body):
+        """What Infinitary does: one OTLP/HTTP JSON body to the loopback address, from inside the same host."""
+        url = f"http://127.0.0.1:{VARS['otelcol_receiver_port']}/v1/{signal}"
+        done = docker("exec", "--interactive", self.collector_name, "python", "-c", POSTER, stdin=json.dumps({"url": url, "body": body}))
+        return int(done.stdout.strip())
+
+    def send(self, calls, at, **options):
+        """One batch: its metrics and then its spans. Returns the metrics' status."""
+        bodies = usage.body(calls, at, extra_metric=True, resource_email=True, **options)
+        status = self.post("metrics", bodies["metrics"])
+        self.post("traces", bodies["traces"])
+        return status
+
+    def query(self, expr, at=None):
+        """An instant query's series, as {label set: value}."""
+        answer = self.get("/api/v1/query", query=expr, time=str(at if at is not None else time.time()))
+        return {
+            tuple(sorted((k, v) for k, v in series["metric"].items() if k != "__name__")): float(series["value"][1])
+            for series in answer["data"]["result"]
+        }
+
+    def series_names(self):
+        answer = self.get("/api/v1/label/__name__/values", start="0")
+        return set(answer["data"])
+
+
+def call(provider, model, role, usd, input=0, output=0, cache_read=0, cache_creation=0, **options):
+    return usage.call(provider, model, role, usd, input, output, cache_read, cache_creation, **options)
+
+
+@unittest.skipUnless(docker_usable() and ANSIBLE, "docker and ansible-playbook are needed")
+class SpendPipelineTests(unittest.TestCase):
+    """HOO-522 provider-spend: the spend series reach the store by provider, model and token type, and nothing else does."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.stack = Stack()
+        cls.addClassCleanup(cls.stack.close)
+        cls.now = int(time.time())
+        # Three batches: long ago (only a one-year range sees it), 20 days ago and three hours ago.
+        # Each model has its own numbers, and each token type its own, so a mixed-up label changes a sum.
+        cls.batches = [
+            (cls.now - 200 * DAY, [
+                call("anthropic", "claude-opus-4-7", "firstmate", 1.25, 1000, 200, 50000, 3000),
+                call("openai", "gpt-5", "crewmate", 0.5, 2000, 300, 7, 11, served=True),
+            ]),
+            (cls.now - 20 * DAY, [
+                call("anthropic", "claude-opus-4-7", "crewmate", 2.0, 500, 100, 10000, 0),
+                call("anthropic", "claude-sonnet-4-6", "firstmate", 0.1, 40, 9, 1300, 17),
+                # The same label set in one batch is one point: the report sums it.
+                call("anthropic", "claude-sonnet-4-6", "firstmate", 0.2, 60, 11, 700, 3),
+            ]),
+            (cls.now - 3 * 3600, [
+                call("openai", "gpt-5", "firstmate", 0.75, 800, 90, 4, 5, served=True),
+                call("anthropic", "claude-opus-4-7", "firstmate", 0.25, 70, 13, 900, 1),
+            ]),
+        ]
+        for at, calls in cls.batches:
+            assert cls.stack.send(calls, at) == 200
+        every_call = [c for _, calls in cls.batches for c in calls]
+        spend = sum(c["usd"] for c in every_call)
+        tokens = sum(sum(c["tokens"].values()) for c in every_call)
+
+        def everything_readable():
+            """Data older than the newest partition becomes searchable a little later than recent data."""
+            cost = cls.stack.query('sum(sum_over_time({"infinitary.cost.usage"}[400d]))')
+            counted = cls.stack.query('sum(sum_over_time({"gen_ai.client.token.usage_sum"}[400d]))')
+            return (
+                len(cost) == len(counted) == 1
+                and abs(list(cost.values())[0] - spend) < 1e-9
+                and list(counted.values())[0] == tokens
+            )
+
+        cls.stack.wait_for(everything_readable, "the batches to be readable")
+
+    def calls_within(self, days):
+        return [c for at, calls in self.batches if at >= self.now - days * DAY for c in calls]
+
+    def test_the_spend_series_arrive_with_provider_model_role_and_token_type(self):
+        cost = self.stack.query('count_over_time({"infinitary.cost.usage"}[400d])')
+        wanted = {
+            ("anthropic", "gen_ai.request.model", "claude-opus-4-7", "crewmate"),
+            ("anthropic", "gen_ai.request.model", "claude-opus-4-7", "firstmate"),
+            ("anthropic", "gen_ai.request.model", "claude-sonnet-4-6", "firstmate"),
+            ("openai", "gen_ai.response.model", "gpt-5", "crewmate"),
+            ("openai", "gen_ai.response.model", "gpt-5", "firstmate"),
+        }
+        found = {
+            (dict(k)["gen_ai.provider.name"], *next((name, value) for name, value in k if name.endswith(".model")), dict(k)["infinitary.role"])
+            for k in cost
+        }
+        self.assertEqual(found, wanted)
+        types = {dict(k)["gen_ai.token.type"] for k in self.stack.query('count_over_time({"gen_ai.client.token.usage_sum"}[400d])')}
+        self.assertEqual(types, {"input", "output", "cache_read", "cache_creation"})
+
+    def test_only_the_two_spend_series_and_the_collectors_own_counters_reach_the_store(self):
+        names = {n for n in self.stack.series_names() if not n.startswith("otelcol_")}
+        self.assertEqual(
+            names,
+            {
+                "infinitary.cost.usage",
+                "gen_ai.client.token.usage_sum",
+                "gen_ai.client.token.usage_count",
+                "gen_ai.client.token.usage_bucket",
+            },
+        )
+
+    def test_the_email_reaches_no_series_and_no_label(self):
+        labels = self.stack.get("/api/v1/labels", start="0")["data"]
+        self.assertNotIn("user.email", labels)
+        for label in labels:
+            values = self.stack.get(f"/api/v1/label/{urllib.parse.quote(label, safe='')}/values", start="0")["data"]
+            self.assertNotIn(usage.EMAIL, values, label)
+
+    def test_the_collector_listens_on_the_loopback_address_only(self):
+        address = docker(
+            "inspect", "--format", "{{(index .NetworkSettings.Networks \"%s\").IPAddress}}" % self.stack.network, self.stack.collector_name
+        ).stdout.strip()
+        refused = docker(
+            "run", "--rm", "--network", self.stack.network, PYTHON_IMAGE, "python", "-c",
+            f"import socket,sys\ntry:\n socket.create_connection(('{address}', {VARS['otelcol_receiver_port']}), timeout=5)\nexcept OSError:\n sys.exit(0)\nsys.exit(1)",
+            check=False,
+        )
+        self.assertEqual(refused.returncode, 0, "another container reached the Collector's receiver")
+
+    def test_traces_and_logs_are_accepted_so_infinitary_sees_no_failed_send(self):
+        bodies = usage.body([call("openai", "gpt-5", "firstmate", 0.01, 1, 1, 0, 0)], self.now)
+        self.assertEqual(self.stack.post("traces", bodies["traces"]), 200)
+        self.assertEqual(self.stack.post("logs", {"resourceLogs": []}), 200)
+
+    def panels(self):
+        panels = json.loads(DASHBOARD.read_text())["panels"]
+        return {p["title"]: p for p in panels if p["type"] != "row"}
+
+    def run_panel(self, title, days, at=None):
+        """The panel's query with Grafana's range and interval filled in, as {legend: value}."""
+        (target,) = self.panels()[title]["targets"]
+        expr = target["expr"].replace("$__range", f"{days}d").replace("$__interval", "5m")
+        legend = target["legendFormat"]
+        out = {}
+        for labels, value in self.stack.query(expr, at).items():
+            labels = dict(labels)
+            out[re.sub(r"{{\s*([^}]+?)\s*}}", lambda m: labels[m.group(1)], legend)] = value
+        return out
+
+    def approx(self, found, wanted):
+        self.assertEqual(set(found), set(wanted), found)
+        for key, value in wanted.items():
+            self.assertAlmostEqual(found[key], value, places=6, msg=f"{key}: {found}")
+
+    def sums(self, calls, label):
+        out = {}
+        for c in calls:
+            out[label(c)] = out.get(label(c), 0) + c["usd"]
+        return out
+
+    def test_the_spend_by_provider_model_and_role_adds_up_over_30_days_and_over_a_year(self):
+        for days in (30, 365):
+            calls = self.calls_within(days)
+            with self.subTest(days=days):
+                self.approx(self.run_panel("Spend by provider", days), self.sums(calls, lambda c: c["provider"]))
+                self.approx(self.run_panel("Spend by model", days), self.sums(calls, lambda c: c["model"]))
+                self.approx(self.run_panel("First mate and crewmates", days), self.sums(calls, lambda c: c["role"]))
+                self.approx(self.run_panel("Estimated spend", days), {"": sum(c["usd"] for c in calls)})
+
+    def test_the_model_column_holds_the_requested_and_the_served_model_together(self):
+        models = set(self.run_panel("Spend by model", 365))
+        self.assertEqual(models, {"claude-opus-4-7", "claude-sonnet-4-6", "gpt-5"})
+
+    def test_tokens_keep_input_output_cache_read_and_cache_creation_apart(self):
+        for days in (30, 365):
+            calls = self.calls_within(days)
+            with self.subTest(days=days):
+                wanted = {kind: sum(c["tokens"][kind] for c in calls) for kind in ("input", "output", "cache_read", "cache_creation")}
+                self.approx(self.run_panel("Tokens by type", days), wanted)
+                self.approx(self.run_panel("Tokens", days), {"": sum(wanted.values())})
+                by_provider = {}
+                for c in calls:
+                    by_provider[c["provider"]] = by_provider.get(c["provider"], 0) + sum(c["tokens"].values())
+                self.approx(self.run_panel("Tokens by provider", days), by_provider)
+
+    def test_the_last_24_hours_hold_only_the_newest_batch(self):
+        newest = self.batches[-1][1]
+        self.approx(self.run_panel("Estimated spend, last 24 hours", 30), {"": sum(c["usd"] for c in newest)})
+
+    def test_the_rolling_24_hours_follow_a_batch_in_and_out_of_the_window(self):
+        at, calls = self.batches[1]
+        total = sum(c["usd"] for c in calls)
+        inside = self.run_panel("Spend, rolling 24 hours", 30, at=at + 3600)
+        self.approx(inside, self.sums(calls, lambda c: c["provider"]))
+        self.assertEqual(sum(inside.values()), total)
+        self.assertEqual(self.run_panel("Spend, rolling 24 hours", 30, at=at + 25 * 3600), {})
+        tokens = self.run_panel("Tokens, rolling 24 hours", 30, at=at + 3600)
+        self.approx(tokens, {kind: sum(c["tokens"][kind] for c in calls) for kind in ("input", "output", "cache_read", "cache_creation")})
+
+    def test_a_range_of_one_year_reads_at_every_step_the_dashboard_can_ask_for(self):
+        """Grafana asks for about 1000 points: for a year that is a step of 9 hours."""
+        (target,) = self.panels()["Spend, rolling 24 hours"]["targets"]
+        answer = self.stack.get(
+            "/api/v1/query_range", query=target["expr"], start=str(self.now - 365 * DAY), end=str(self.now), step="32400"
+        )
+        self.assertEqual(answer["status"], "success")
+        self.assertGreater(len(answer["data"]["result"]), 0)
+        self.assertTrue(VMSINGLE.exists())
+
+
+@unittest.skipUnless(docker_usable() and ANSIBLE, "docker and ansible-playbook are needed")
+class AtMostOnceTests(unittest.TestCase):
+    """HOO-522 provider-spend: each batch is counted at most once, and a lost batch shows as a failed send."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.stack = Stack()
+        cls.addClassCleanup(cls.stack.close)
+
+    def test_a_batch_refused_while_the_store_is_down_is_lost_and_counted_and_never_arrives_later(self):
+        stack = self.stack
+        now = int(time.time())
+        lost = [call("anthropic", "claude-opus-4-7", "firstmate", 3.0, 100, 20, 5000, 300)]
+        # Infinitary's own batch, to be sure the store is reachable before it goes down.
+        self.assertEqual(stack.send([call("openai", "gpt-5", "crewmate", 0.5, 10, 2, 0, 0, served=True)], now - 1800), 200)
+        stack.stop_store()
+        status = stack.send(lost, now - 60)
+        self.assertNotEqual(status, 200, "Infinitary must see the refusal, since it never retries")
+        stack.start_store()
+        # The Collector's retry and queue are off: a restart of the Collector and a wait for a
+        # retry's interval must not bring the lost batch back.
+        docker("restart", stack.collector_name)
+        stack.wait_for(lambda: "Everything is ready" in docker("logs", stack.collector_name, "--since", "5s").stderr, "the Collector to restart")
+        later = [call("openai", "gpt-5", "firstmate", 0.25, 1, 1, 1, 1, served=True)]
+        self.assertEqual(stack.send(later, now - 30), 200)
+        stack.wait_for(lambda: stack.query('count_over_time({"infinitary.cost.usage"}[1h])') != {}, "the later batch")
+        time.sleep(12)
+        spend = stack.query('sum(sum_over_time({"infinitary.cost.usage"}[1h]))', now)
+        self.assertEqual(list(spend.values()), [0.75], "the lost batch came back, or the later one was counted twice")
+        self.assertEqual(stack.query('sum(sum_over_time({"gen_ai.client.token.usage_sum", "gen_ai.provider.name"="anthropic"}[1h]))', now), {})
+
+    def test_the_failed_sends_panel_counts_the_lost_points_once_the_store_is_back(self):
+        stack = self.stack
+        lost = [call("anthropic", "claude-opus-4-7", "firstmate", 3.0, 100, 20, 5000, 300)]
+        stack.stop_store()
+        stack.send(lost, int(time.time()) - 5)
+        stack.start_store()
+        panels = {p["title"]: p for p in json.loads(DASHBOARD.read_text())["panels"] if p["type"] != "row"}
+        expr = panels["Failed sends"]["targets"][0]["expr"].replace("$__interval", "5m")
+        # One cost point and four token points (one per token type) of the lost batch.
+        stack.wait_for(lambda: list(stack.query(expr).values())[:1] == [5.0] if stack.query(expr) else False, "the failed-send count to arrive")
+        stat = panels["Failed sends"]["targets"][0]["expr"].replace("$__range", "1h")
+        self.assertEqual(list(stack.query(stat).values()), [5.0])

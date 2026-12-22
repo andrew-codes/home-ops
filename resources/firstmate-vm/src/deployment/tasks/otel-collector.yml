@@ -1,0 +1,68 @@
+---
+# The OpenTelemetry Collector Contrib, the loopback address Infinitary's Usage reporting posts its
+# spend to (templates/otelcol-contrib.yaml.j2 says what it passes on). The release's own Ubuntu
+# package, pinned by version and checksum, run by its own systemd unit as the otelcol-contrib user.
+# Installed when absent or when the installed version is not the pinned one, so a newer pin
+# upgrades it.
+- name: Read the installed Collector version
+  ansible.builtin.command: dpkg-query --show --showformat=${Version} otelcol-contrib
+  register: otelcol_installed
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: Remember whether the Collector needs installing
+  ansible.builtin.set_fact:
+    otelcol_install: "{{ otelcol_installed.rc != 0 or otelcol_installed.stdout != otelcol_version }}"
+
+- name: Make the Collector's configuration folder
+  ansible.builtin.file:
+    path: "{{ otelcol_config_file | dirname }}"
+    state: directory
+    owner: "{{ system_file_owner }}"
+    group: "{{ system_file_group }}"
+    mode: "0755"
+
+# Written before the package: the package's own config listens on every address, and it starts
+# the service as soon as it is installed. Its config file is a conffile, which apt keeps as it
+# finds it (Ansible passes --force-confold), so a first install starts with this one.
+- name: Write the Collector's configuration
+  ansible.builtin.template:
+    src: "{{ otelcol_config_source }}"
+    dest: "{{ otelcol_config_file }}"
+    owner: "{{ system_file_owner }}"
+    group: "{{ system_file_group }}"
+    mode: "0644"
+  register: otelcol_config
+
+- name: Download the Collector package
+  ansible.builtin.get_url:
+    url: "{{ otelcol_deb_url }}"
+    dest: "{{ otelcol_deb_path }}"
+    checksum: "sha256:{{ otelcol_deb_sha256 }}"
+    mode: "0644"
+  when: otelcol_install | bool
+
+- name: Install the Collector package
+  ansible.builtin.apt:
+    deb: "{{ otelcol_deb_path }}"
+    state: present
+  when: otelcol_install | bool
+
+- name: Remove the downloaded Collector package
+  ansible.builtin.file:
+    path: "{{ otelcol_deb_path }}"
+    state: absent
+
+# Before any restart below, so a configuration the Collector does not accept stops the deploy
+# while the running one is still up.
+- name: Check that the Collector accepts its configuration
+  ansible.builtin.command: "{{ otelcol_binary }} validate --config={{ otelcol_config_file }}"
+  changed_when: false
+  check_mode: false
+
+- name: Enable and start the Collector
+  ansible.builtin.systemd:
+    name: "{{ otelcol_service }}"
+    enabled: true
+    state: "{{ 'restarted' if (otelcol_config is changed and not (otelcol_install | bool)) else 'started' }}"

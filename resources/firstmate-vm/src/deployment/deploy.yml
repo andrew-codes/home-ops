@@ -55,6 +55,9 @@
     - name: Update Infinitary every night
       ansible.builtin.import_tasks: tasks/infinitary-update.yml
 
+    - name: OpenTelemetry Collector for Infinitary's spend
+      ansible.builtin.import_tasks: tasks/otel-collector.yml
+
     - name: devtools personal profile
       ansible.builtin.import_tasks: tasks/devtools.yml
 

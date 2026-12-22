@@ -270,6 +270,31 @@
       failed_when: false
       check_mode: false
 
+    - name: Read the Collector's installed configuration
+      ansible.builtin.slurp:
+        src: "{{ otelcol_config_file }}"
+      register: otelcol_installed_config
+      failed_when: false
+      check_mode: false
+
+    - name: Ask about the Collector's service and version
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - systemctl is-enabled {{ otelcol_service }}
+        - systemctl is-active {{ otelcol_service }}
+        - "{{ otelcol_binary }} --version"
+      register: otelcol_checks
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Read what the Collector listens on
+      ansible.builtin.command: ss -H -ltnp
+      register: otelcol_sockets
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
     # The same request the nightly update makes, so this also shows that Infinitary takes
     # commands from this account's shell. It only reads.
     - name: Ask Infinitary for its update status
@@ -741,6 +766,21 @@
               {{ infinitary_update_status.rc | default(1) == 0 and
                  (infinitary_update_status.stdout | from_json).value.step != 'elsewhere' and
                  infinitary_updater_check.rc | default(1) == 0 }}
+          - name: the Collector's configuration is the repository's (spend series only, no email, sent once)
+            ok: >-
+              {{ (otelcol_installed_config.content | default('') | b64decode)
+                 == lookup('ansible.builtin.template', otelcol_config_source) }}
+          - name: "the Collector {{ otelcol_version }} is installed, enabled and running"
+            ok: >-
+              {{ (otelcol_checks.results[0].stdout | default('')) == 'enabled' and
+                 (otelcol_checks.results[1].stdout | default('')) == 'active' and
+                 (otelcol_checks.results[2].stdout | default('')) is search('version ' ~ (otelcol_version | regex_escape) ~ '\s*$') }}
+          - name: "the Collector takes Infinitary's reports on {{ otelcol_receiver_address }}:{{ otelcol_receiver_port }} and listens nowhere else"
+            ok: >-
+              {% set listeners = (otelcol_sockets.stdout_lines | default([])) | select('search', 'otelcol-contrib') | list %}{{
+                 (listeners | length) > 0 and
+                 (listeners | select('search', '\s' ~ (otelcol_receiver_address | regex_escape) ~ ':' ~ otelcol_receiver_port ~ '\s') | list | length) == 1 and
+                 (listeners | reject('search', '\s' ~ (otelcol_receiver_address | regex_escape) ~ ':\d+\s') | list | length) == 0 }}
           - name: Xvfb is installed (Infinitary draws hidden windows on it)
             ok: "{{ (machine_facts.xvfb | default('no')) == 'yes' }}"
           - name: Nix is installed
