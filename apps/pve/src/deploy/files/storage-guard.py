@@ -439,16 +439,16 @@ class Guard:
             return 127, "the repair time budget is used up"
         return self.host.run(argv, min(COMMAND_TIMEOUT, left))
 
-    def pci_steps(self, identity: dict, deadline: float, evidence: bool) -> bool:
+    def pci_steps(self, identity: dict, deadline: float, logged: bool) -> bool:
         """The hand repair of Dec 21: remove the chip, rescan its bus, the whole bus only if it is still missing.
 
         Each step is decided from what the host shows now, so a repair that was interrupted
         or already finished by itself resumes where it is: an answering chip is removed only
-        on fresh evidence (the log line or all ones of this run), never on an old fault alone.
+        on a fresh kernel loss line, or on all ones read now, never on an old fault or an earlier read alone.
         """
         bdf = identity["bdf"]
-        if self.chip_present(identity) and (evidence or self.lost_on_bus(bdf) is True):
-            if self.expired(deadline) or not self.exact(identity, ("match",)):
+        if self.chip_present(identity) and (logged or self.lost_on_bus(bdf) is True):
+            if not self.exact(identity, ("match",)) or self.expired(deadline):
                 return False
             if not self.host.write(self.device_dir(bdf) + "/remove", "1"):
                 return False
@@ -459,7 +459,7 @@ class Guard:
             # Present, not shown to be lost by this run, and not answering: nothing here may write to it.
             self.say("the chip is on the bus but its state cannot be told: not touching it")
             return False
-        if self.expired(deadline) or not self.exact(identity, ("match", "gone", "partial")):
+        if not self.exact(identity, ("match", "gone", "partial")) or self.expired(deadline):
             return False
         self.say("rescanning the PCI bus below the parent port")
         if not self.host.write(self.bus_rescan_file(identity["bus"]), "1"):
@@ -469,7 +469,7 @@ class Guard:
                 # Present but not answering is not missing: a wider rescan would not help it.
                 self.say("the chip is on the bus but does not answer yet")
                 return False
-            if self.expired(deadline) or not self.exact(identity, ("gone",)):
+            if not self.exact(identity, ("gone",)) or self.expired(deadline):
                 return False
             self.say("the chip is still missing: rescanning the whole bus")
             if not self.host.write(self.host.path("bus", "pci", "rescan"), "1"):
@@ -486,17 +486,17 @@ class Guard:
             self.say("the driver did not bind the chip again")
             return False
         # Every write below follows a fresh check that the chip and its port are the learned ones.
-        if self.expired(deadline) or not self.exact(identity, ("match",), answering=True):
+        if not self.exact(identity, ("match",), answering=True) or self.expired(deadline):
             return False
         self.power_off(identity, deadline)
         if self.master_of(self.nic) != self.bridge:
-            if self.expired(deadline) or not self.exact(identity, ("match",), answering=True):
+            if not self.exact(identity, ("match",), answering=True) or self.expired(deadline):
                 return False
             code, text = self.run_within(["ip", "link", "set", self.nic, "master", self.bridge], deadline)
             if code != 0:
                 self.say("could not put %s back into %s: %s" % (self.nic, self.bridge, text.strip()))
                 return False
-        if self.expired(deadline) or not self.exact(identity, ("match",), answering=True):
+        if not self.exact(identity, ("match",), answering=True) or self.expired(deadline):
             return False
         code, text = self.run_within(["ip", "link", "set", self.nic, "up"], deadline)
         if code != 0:
@@ -537,7 +537,7 @@ class Guard:
         self.state["halted"] = {"reason": reason, "detail": detail, "since": int(self.host.now())}
         self.say("guard halted (%s): %s. Nothing is repaired until `reset`." % (reason, detail))
 
-    def recover(self, identity: dict, why: str, evidence: bool) -> None:
+    def recover(self, identity: dict, why: str, logged: bool) -> None:
         """One attempt, counted and saved before its first write so an interruption cannot hide it."""
         # The budget runs from the start of the cycle that saw the loss, journal and config reads included.
         deadline = self.cycle_started + REPAIR_BUDGET
@@ -551,7 +551,7 @@ class Guard:
         self.state["events"] = [e for e in self.state["events"] if now - e < EVENT_WINDOW] + [int(now)]
         self.save()
         self.say("repairing %s (%s), try %d of %d" % (self.nic, why, self.state["tries"], MAX_TRIES))
-        ok = self.pci_steps(identity, deadline, evidence)
+        ok = self.pci_steps(identity, deadline, logged)
         if ok and not self.state["halted"]:
             ok = self.restore_steps(identity, deadline)
         healthy = False
@@ -610,7 +610,7 @@ class Guard:
             self.reason = ("the kernel logged %s" % LOG_MARK if logged else
                            "config space reads all ones" if lost else "an earlier repair is not finished")
             self.say("%s: %s" % (self.nic, self.reason))
-            self.recover(identity, self.reason, bool(logged or lost))
+            self.recover(identity, self.reason, bool(logged))
             if self.state["halted"]:
                 self.state_name = "identity_mismatch" if self.state["halted"]["reason"] == "identity_mismatch" else "halted"
                 self.reason = self.state["halted"]["detail"]
@@ -671,6 +671,10 @@ class Guard:
             topology = self.confirm(identity)[0]
             reading = self.lost_on_bus(identity["bdf"]) if os.path.isdir(self.device_dir(identity["bdf"])) else None
             chip = "missing" if not os.path.isdir(self.device_dir(identity["bdf"])) else "unreadable" if reading is None else "all-ones" if reading else "answering"
+            # The topology and the chip reading must describe one device: a change between the
+            # two reads makes the snapshot unusable for a decision to write.
+            if self.confirm(identity)[0] != topology:
+                topology, chip = "changing", "unknown"
         report = self.power_report(identity) if verified else {"entries": [], "unknown": True, "on": 0}
         return {
             "nic": self.nic,

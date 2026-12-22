@@ -740,6 +740,23 @@ class ReviewRoundTwoTest(GuardTest):
         (self.host.chip_dir / "net" / "nic1" / "address").write_text("de:ad:be:ef:00:01\n")
         self.assertEqual(self.guard().status()["topology"], "mismatch")
 
+    def test_status_is_unusable_when_the_identity_changes_while_the_chip_is_read(self):
+        self.cycle()
+        guard = self.guard()
+        original = guard.lost_on_bus
+
+        reads = []
+
+        def lost_on_bus(bdf):
+            result = original(bdf)
+            reads.append(bdf)
+            if len(reads) == 2:  # the reading status takes for its chip field, after its first topology read
+                (self.host.chip_dir / "net" / "nic1" / "address").write_text("de:ad:be:ef:00:01\n")
+            return result
+        guard.lost_on_bus = lost_on_bus
+        status = guard.status()
+        self.assertEqual((status["topology"], status["chip"]), ("changing", "unknown"))
+
     def test_status_says_gone_for_a_chip_that_is_absent_below_the_learned_parent(self):
         self.cycle()
         self.host.fall_off()
@@ -985,6 +1002,55 @@ class HostChangesTest(GuardTest):
         self.host.probe_delay = 1
         guard.power_off(self.saved()["identity"], self.host.monotonic() + 0.5)
         self.assertEqual([w for w in self.host.writes if "/link/" in w[0]], [])
+
+    def test_no_pci_or_bridge_write_starts_when_the_identity_probe_before_it_crosses_the_deadline(self):
+        guard = self.learned()
+        identity = self.saved()["identity"]
+        self.host.read_delay = 1
+        self.host.fall_off()
+        self.assertFalse(guard.pci_steps(identity, self.host.monotonic() + 0.5, True))
+        self.assertEqual(self.host.destructive(), [])
+        # An absent chip: the rescan is a write too.
+        self.host.read_delay = 0
+        self.host.write(str(self.host.sys_dir / "bus" / "pci" / "devices" / self.host.bdf / "remove"), "1")
+        self.host.writes.clear()
+        self.host.read_delay = 1
+        self.assertFalse(guard.pci_steps(identity, self.host.monotonic() + 0.5, True))
+        self.assertEqual(self.host.destructive(), [])
+
+    def test_an_earlier_all_ones_read_does_not_remove_a_chip_that_answers_again_before_the_write(self):
+        self.learned()
+        self.host.fall_off()
+        guard = self.guard()
+        original = guard.recover
+
+        def recover(identity, why, logged):
+            self.host.set_config(HEALTHY)
+            return original(identity, why, logged)
+        guard.recover = recover
+        guard.cycle()
+        self.assertNotIn(CHIP_REMOVE, [w[0] for w in self.host.writes])
+
+    def test_a_kernel_loss_line_still_removes_a_chip_whose_config_reads_fine(self):
+        self.learned()
+        self.host.log("igc 0000:04:00.0 nic1: PCIe link lost, device now detached")
+        self.cycle()
+        self.assertIn(CHIP_REMOVE, [w[0] for w in self.host.writes])
+
+    def test_a_late_poll_with_slow_probes_and_a_slow_fallback_ends_inside_a_minute_of_the_loss(self):
+        self.learned()
+        self.host.boot = "boot-2"
+        for name in ("l0s_aspm", "l1_aspm"):
+            (self.host.chip_dir / "link" / name).write_text("1\n")
+        lost_at = self.host.clock
+        self.host.fall_off()
+        self.host.comes_back = "global"
+        self.host.return_delay = 6
+        self.host.probe_delay = 1
+        self.host.clock += 16
+        guard = self.cycle()
+        self.assertEqual(guard.state["repairs_ok"], 1)
+        self.assertLess(self.host.clock - lost_at, 60)
 
     def go_silent_after(self, word):
         """Make the chip read all ones right after the `ip link set` command that carries `word`."""

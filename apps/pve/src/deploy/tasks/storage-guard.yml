@@ -95,11 +95,15 @@
       ansible.builtin.command:
         argv:
           - /usr/bin/python3
-          - /usr/local/lib/storage-guard/storage-guard.py
+          - "{{ storage_guard_script }}"
           - --nic
           - "{{ pve_storage_nic }}"
           - --bridge
           - "{{ pve_storage_bridge }}"
+          - --state-dir
+          - "{{ storage_guard_state_dir }}"
+          - --sys-root
+          - "{{ storage_guard_sys_root }}"
           - power
       register: storage_guard_power
       changed_when: "'(will be' in storage_guard_power.stdout"
@@ -112,8 +116,8 @@
       ansible.builtin.command: systemctl disable --now storage-guard.timer
       when:
         - storage_guard_arm_reached | default(false)
-        - storage_guard_was_enabled.stdout | trim != 'enabled'
-        - storage_guard_was_active.stdout | trim != 'active'
+        - storage_guard_was_enabled.stdout | trim == 'disabled'
+        - storage_guard_was_active.stdout | trim == 'inactive'
       # A disarm that fails must not hide the verdict that follows.
       register: storage_guard_disarm
       ignore_errors: true
@@ -137,8 +141,11 @@
           The timer was {{ 'enabled' if storage_guard_was_enabled.stdout | trim == 'enabled' else 'not enabled' }} before this run;
           systemd now says it is {{ storage_guard_enabled_after.stdout | trim | default('unknown', true) }} and
           {{ storage_guard_active_after.stdout | trim | default('unknown', true) }}.
+          {{ 'Before this run systemd said "' ~ (storage_guard_was_enabled.stdout | trim) ~ '" and "' ~ (storage_guard_was_active.stdout | trim) ~ '", which does not show a new install, so this run left the timer alone.'
+             if not (storage_guard_was_enabled.stdout | trim == 'disabled' and storage_guard_was_active.stdout | trim == 'inactive') else '' }}
           {{ 'It is still armed: stop it with `systemctl disable --now storage-guard.timer` if this first install is not wanted.'
-             if storage_guard_was_enabled.stdout | trim != 'enabled' and storage_guard_active_after.stdout | trim == 'active' else '' }}
+             if storage_guard_was_enabled.stdout | trim == 'disabled' and storage_guard_was_active.stdout | trim == 'inactive'
+                and storage_guard_active_after.stdout | trim == 'active' else '' }}
 
     # The verdict is printed even when the failure came before the report was reached.
     - name: Print the verdict after a failure

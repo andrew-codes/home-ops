@@ -49,6 +49,7 @@ class FakeHost(guard_module.Host):
         self.journal_fails = False
         self.timeouts = []
         self.ip_noop = False
+        self.read_delay = 0.0  # seconds one sysfs file read takes
         self.probe_delay = 0.0  # seconds one read of the chip's config space takes
         self.unbridge_on_up = False
         self.new_flags = "0x1003"
@@ -231,6 +232,7 @@ class FakeHost(guard_module.Host):
         return super().config_head(bdf)
 
     def read(self, path):
+        self.clock += self.read_delay
         if path == "/proc/sys/kernel/random/boot_id":
             return self.boot
         return super().read(path)

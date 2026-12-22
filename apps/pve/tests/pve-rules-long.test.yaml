@@ -1,14 +1,16 @@
-# Replays far longer than any window of the storage guard's silence record
-# (pve:storage_guard_reported), run with scripts/test-rules.sh. Evaluating every 10
-# minutes keeps 200 days affordable.
+# A 200 day replay of the storage guard's silence record (pve:storage_guard_reported), run
+# with scripts/test-rules.sh with evaluation every 10 minutes. The first heartbeat of each
+# host stays inside the record's 10 year window, so this checks that the record keeps firing
+# through 200 days of silence with continuous evaluation; the evaluator gaps are in
+# pve-rules-gap.test.yaml. It cannot check the store dropping its samples after its 2 year
+# retention: that limit is documented, not tested.
 rule_files:
   - rules.yaml
 evaluation_interval: 10m
 
 tests:
-  # The heartbeat is gone from every window at day 200, so only a record that renewed
-  # itself can still fire. The second host is on the retired list of the rule
-  # (example-retired-host) and stays quiet through the same silence.
+  # The second host is on the retired list of the rule (example-retired-host) and stays
+  # quiet through the same silence and through a late heartbeat of its own.
   - name: a guard silent for 200 days keeps its warning, a retired host stays quiet
     interval: 10m
     input_series:
