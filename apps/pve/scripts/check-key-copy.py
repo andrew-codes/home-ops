@@ -42,7 +42,8 @@ FINGERPRINT = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){31}$")
 DIGEST = re.compile(r"^([0-9a-f]{64}) ")
 # Proxmox writes the key's created and modified dates as RFC 3339 strings, the form its own loader
 # reads: whole seconds, then Z or a numeric offset at byte 19 onwards, with hours up to 23 and minutes up to 59.
-RFC3339 = re.compile(r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(Z|[+-](\d{2}):(\d{2}))$")
+# ASCII digits only: \d would also match other Unicode digits, which Proxmox's loader rejects.
+RFC3339 = re.compile(r"^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(Z|[+-]([0-9]{2}):([0-9]{2}))$")
 # Dates before 2001, or more than a day ahead, are not dates Proxmox wrote.
 EARLIEST = 978307200
 INVENTORY_MARK = "---INVENTORY---"
@@ -66,9 +67,22 @@ def run(argv, what):
     return result.stdout
 
 
+class DuplicateKey(ValueError):
+    """An object repeats a key. Proxmox's loader rejects that; Python's json would keep the last."""
+
+
+def no_duplicate_keys(pairs):
+    seen = {}
+    for name, value in pairs:
+        if name in seen:
+            raise DuplicateKey(name)
+        seen[name] = value
+    return seen
+
+
 def load_json(raw, what):
     try:
-        return json.loads(raw.decode("utf-8"))
+        return json.loads(raw.decode("utf-8"), object_pairs_hook=no_duplicate_keys)
     except (UnicodeDecodeError, ValueError):
         raise Stop("%s did not answer with JSON" % what)
 
@@ -121,14 +135,21 @@ def classify(raw, now):
     except UnicodeDecodeError:
         return "DAMAGED", None
     try:
-        config = json.loads(text)
+        config = json.loads(text, object_pairs_hook=no_duplicate_keys)
     except ValueError:
-        # Extra text after a key config, or a cut-off one, is damage, not a key.
+        # Extra text after a key config, a cut-off one, or a repeated key is damage, not a key.
         return ("DAMAGED", None) if '"data"' in text else ("NOT A KEY", None)
     if not isinstance(config, dict) or "data" not in config:
         return "NOT A KEY", None
-    if config.get("kdf") not in (None, "None", "none"):
+    # Proxmox's loader reads kdf as null or one externally tagged variant. Any other value is not a
+    # key it can load, so it is damage, not a passphrase key.
+    kdf = config.get("kdf")
+    if kdf is None:
+        pass
+    elif isinstance(kdf, dict) and len(kdf) == 1 and next(iter(kdf)) in ("Scrypt", "PBKDF2"):
         return "PASSPHRASE", None
+    else:
+        return "DAMAGED", None
     try:
         key = base64.b64decode(config["data"], validate=True)
     except (TypeError, ValueError):
@@ -225,7 +246,8 @@ def named_copy(vault):
         print("The item titled as the copy is not a Document holding %s, so it is not checked." % FILE_NAME)
         return None
     reference = "op://%s/%s/%s" % (vault, ITEM_TITLE, FILE_NAME)
-    return run(["op", "read", reference], "the file read")
+    # --no-newline keeps the output byte-exact: without it op adds a newline, and the digest would not match.
+    return run(["op", "read", "--no-newline", reference], "the file read")
 
 
 def main():

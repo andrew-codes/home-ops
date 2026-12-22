@@ -54,8 +54,10 @@ elif args[:2] == ["item", "get"]:
 elif args[:2] == ["document", "get"]:
     sys.stdout.buffer.write((root / "docs" / (args[2] + ".bin")).read_bytes())
 elif args[0] == "read":
-    vault, item, name = args[1][len("op://"):].split("/", 2)
-    sys.stdout.buffer.write((root / "files" / (item + "__" + name)).read_bytes())
+    # Like op, add a newline unless --no-newline is given: a read without the flag is not byte-exact.
+    vault, item, name = args[-1][len("op://"):].split("/", 2)
+    body = (root / "files" / (item + "__" + name)).read_bytes()
+    sys.stdout.buffer.write(body if "--no-newline" in args else body + b"\n")
 else:
     sys.exit(2)
 """
@@ -390,6 +392,42 @@ class CheckKeyCopy(unittest.TestCase):
         self.assertIn("STOPPED: the item read failed with status 1.", out)
         self.assertNotIn("error:", out)
         self.assertNoKeyMaterial(out)
+
+    def test_a_file_the_proxmox_loader_rejects_is_damaged_and_never_matches(self):
+        # Each file is the in-use key, so only the rule it breaks decides the result. Proxmox's loader
+        # rejects repeated keys, string KDF values, unknown KDF variants and non-ASCII digits in dates.
+        b64 = base64.b64encode(IN_USE).decode()
+        head = '"created":"%s","modified":"%s"' % (CREATED, CREATED)
+        arabic_zero = "٠"
+        broken = {
+            "duplicate data key": '{"kdf":null,%s,"data":"%s","data":"%s","fingerprint":"%s"}' % (head, b64, b64, IN_USE_FP),
+            "duplicate created key": '{"kdf":null,"created":"%s","created":"%s","modified":"%s","data":"%s"}'
+            % (CREATED, CREATED, CREATED, b64),
+            "kdf string None": '{"kdf":"None",%s,"data":"%s"}' % (head, b64),
+            "kdf string none": '{"kdf":"none",%s,"data":"%s"}' % (head, b64),
+            "kdf unknown variant": '{"kdf":{"Argon2":{"salt":""}},%s,"data":"%s"}' % (head, b64),
+            "Arabic-Indic digit in created": '{"kdf":null,"created":"2026-01-05T09:30:%s%sZ","modified":"%s","data":"%s"}'
+            % (arabic_zero, arabic_zero, CREATED, b64),
+            "fullwidth digit in modified": '{"kdf":null,"created":"%s","modified":"2026-01-05T09:30:００Z","data":"%s"}'
+            % (CREATED, b64),
+        }
+        for label, text in broken.items():
+            with self.subTest(label):
+                self.listing = []
+                raw = text.encode("utf-8")
+                self.set_backups(encrypted=IN_USE_FP, configured=raw)
+                self.titled(ID_COPY, TITLE, primary=raw, named=raw)
+                code, out = self.run_check()
+                self.assertEqual(code, 1, out)
+                self.assertIn("Named file pbs-nas.enc: DAMAGED", out)
+                self.assertNotIn("is byte for byte", out)
+
+    def test_the_named_file_is_read_byte_exact_so_an_identical_copy_matches(self):
+        # The stand-in adds a newline when op read gets no --no-newline flag, so dropping the flag fails here.
+        self.titled(ID_COPY, TITLE, primary=CONFIGURED, named=CONFIGURED)
+        code, out = self.run_check()
+        self.assertEqual(code, 0, out)
+        self.assertIn("Named file pbs-nas.enc: MATCH", out)
 
     def test_no_key_material_escapes_when_ssh_fails(self):
         (self.dir / "ssh_fail").write_text("denied for " + base64.b64encode(IN_USE).decode())
