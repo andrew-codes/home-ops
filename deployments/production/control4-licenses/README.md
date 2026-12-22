@@ -2,13 +2,13 @@
 
 Runs `ghcr.io/andrew-codes/control4-license-service`, which [`andrew-codes/control4-drivers`](https://github.com/andrew-codes/control4-drivers) builds, at `https://drivers.andrew.codes`. That repository's README documents the service's settings.
 
-| Part        | Where                                                                                                                           |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| Public port | 8080, reached only through the Cloudflare tunnel (`infrastructure/production/cloudflared/config.yaml`)                          |
-| Owner page  | 8081, on the tailnet only, at `https://c4.smith-simms.family` through the [gateway](../../../README.md#access-model)            |
-| Data        | PVC `control4-licenses-data` on `truenas-iscsi`, in the [nightly offsite backup](../../../infrastructure/base/velero/README.md) |
-| Secrets     | `control4-licenses` (lease key, owner password and the Google client secret of the calendar sign-in)                            |
-| Alert       | `LicenseServiceUnreachable`, after an hour without an answer at the public address                                              |
+| Part        | Where                                                                                                                            |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Public port | 8080, reached only through the Cloudflare tunnel (`infrastructure/production/cloudflared/config.yaml`)                           |
+| Owner page  | 8081, on the tailnet only, at `https://c4.smith-simms.family` through the [gateway](../../../README.md#access-model)             |
+| Data        | PVC `control4-licenses-data` on `truenas-iscsi`, in the [nightly offsite backup](../../../infrastructure/base/velero/README.md)  |
+| Secrets     | `control4-licenses` (lease key, owner password, the Google client secret of the calendar sign-in and the mail token of accounts) |
+| Alert       | `LicenseServiceUnreachable`, after an hour without an answer at the public address                                               |
 
 The service holds the wrong-code counts of the `/calendar` and `/steam` code boxes in memory, at most 100,000 in an hour. Each count names a caller's network address. Images built from control4-drivers commit `e3e0bbc` or later never write them to `/data`. Until the one-time vacuum of `licenses.db` below has run, a backup can still hold them in freed pages, even one taken after that move. Backups taken before `e3e0bbc` can hold them as live records. A restart of the pod starts the hour's counts over.
 
@@ -21,6 +21,32 @@ To go back to an earlier image, set the tag to that commit and merge. The migrat
 The DNS record for `drivers.andrew.codes` is a proxied CNAME to the tunnel, made by hand in Cloudflare. `c4.smith-simms.family` must never get a public record: it is a Pi-hole record (`apps/pihole`, `yarn nx dns-records pihole`). The service takes the owner page's forms only from `OWNER_URL` in `deployment.yaml`, so change that together with the host in `infrastructure/production/gateway/ingresses.yaml` and the redirect in `helm-release.yaml` beside it.
 
 How to move the service to another host and how to replace the lease key: [Control4 license service](https://smithsimms.atlassian.net/wiki/spaces/HA/pages/319979575) in Confluence.
+
+## Accounts
+
+A person signs in at `https://drivers.andrew.codes/account` with a code mailed to their address, and registers a waiting house with the one-time code its License Manager shows. Registering approves the house in place of the owner. The service's own README (`andrew-codes/control4-drivers`) documents the rules.
+
+| Setting           | Where                                  | What it is                                                                                                                   |
+| ----------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `MAIL_ACCOUNT_ID` | `deployment.yaml`                      | The Cloudflare account that owns the sending domain.                                                                         |
+| `MAIL_FROM`       | `deployment.yaml`                      | `accounts@drivers.andrew.codes`.                                                                                             |
+| `MAIL_API_TOKEN`  | Sealed key `mail-api-token` (optional) | A Cloudflare API token with the one permission Email Sending: Edit. Without it accounts stay off and `/account` answers 404. |
+
+Accounts are on only when all three are set. The pod reads the token only at start, so after the sealed secret first lands or changes, run `kubectl rollout restart deploy/control4-licenses`.
+
+**Sending domain.** `drivers.andrew.codes` is onboarded in Cloudflare under Email Service, Email Sending. Its MX, SPF, DKIM and DMARC records sit at `cf-bounce.drivers.andrew.codes`, `cf-bounce._domainkey.drivers.andrew.codes` and `_dmarc.drivers.andrew.codes`, so the proxied tunnel CNAME at `drivers.andrew.codes` and the Microsoft 365 mail records of `andrew.codes` are untouched. The DMARC policy there is `p=reject`.
+
+**Free plan.** Cloudflare sends only to verified destination addresses (Email Service, Email Routing, Destination addresses), each confirmed by a link mailed to it. Sending to anyone needs Workers Paid. Add an address there before adding it on the owner page, or its codes never arrive.
+
+**Closed registration.** Only addresses added on the owner page can sign in, and every other address sees the same page and gets no mail. Leave Anyone may register off until the service has moved off the home cluster (HOO-450). The owner page stays on the tailnet: `/owner` answers 404 at the public address.
+
+**Rotating the token.** Make a new token in Cloudflare (My Profile, API Tokens) with Email Sending: Edit, put it in the 1Password field `mail-api-token` of the item `control4-licenses`, seal it as under [Secrets](#secrets) keeping only the `mail-api-token` line, merge, restart the pod, then delete the old token in Cloudflare.
+
+**Backups.** The service keeps sign-in codes, registration-code hashes and wrong-try counts in memory and never in `/data`, so the nightly backup holds only account addresses, session hashes and which houses an account holds. A restart of the pod ends the codes in progress.
+
+**Someone lost their mailbox.** The mailbox is the recovery, so there is no reset link. Ask the person to open the License Manager of their house and press Check for updates at a time you agree. On the owner page, confirm that check-in appears for that house, then release the house from its account. The person signs in with their new address (add it on the owner page first, and verify it in Cloudflare while the free plan applies) and registers the house with a new one-time code. The old address gets a notice.
+
+**Moving the service.** The mail settings go with it: set the same three on the new host, and the account data moves with `licenses.db`.
 
 ## Calendar sign-in
 
