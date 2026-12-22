@@ -25,7 +25,7 @@ Jira (status In Progress) -> incident-ack-sync (every minute) -> Alertmanager si
 - Alertmanager config is in `vmalertmanager.yaml`. It contains no secrets: the receiver URLs, the Jira user
   and the Jira API token are read from the `alertmanager-receivers` secret (`url_file`, `username_file`,
   `password_file`).
-- Alerts are grouped by severity, so the alerts of one severity are listed together in one push. A new group can go out before the rest of the outage's alerts join it, for example when its first alert is already older than `group_wait` (30s) when Alertmanager receives it. Alerts that join later can then follow in one combined push about one `group_interval` (5m) later. The exception is `StorageLinkDown`, which has its own push (see [Storage link](#storage-link)). A
+- Alerts are grouped by severity. A new group can go out before the rest of the outage's alerts join it, for example when its first alert is already older than `group_wait` (30s) when Alertmanager receives it. Alerts that join later can then follow in one combined push about one `group_interval` (5m) later. The exception is `StorageLinkDown`, which has its own push (see [Storage link](#storage-link)). A
   `critical` push is an iOS critical alert (bypasses silent mode and Do Not Disturb). A resolved push is
   sent when the alerts clear. Incident alerts also open a Jira work item, see [Incidents in Jira](#incidents-in-jira).
 - Per-machine and per-service checks are vmalert rules. They do not use Healthchecks.io checks. Only the
