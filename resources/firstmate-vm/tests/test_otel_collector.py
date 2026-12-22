@@ -648,8 +648,9 @@ class ProvisionedDashboardTests(unittest.TestCase):
                         self.assertEqual(sum(sum(s) for s in series), 5.0)
         self.assertTrue(failure <= {p["title"] for p in panels})
 
-    def test_the_failure_trend_draws_a_mark_for_a_failure_that_stands_alone_in_the_default_range(self):
-        # Review HOO-546 at cdbf2b4: the legend read 5 but a line with its markers hidden draws nothing for one sample between gaps.
+    def test_the_failure_trend_has_markers_on_and_its_30_day_target_returns_one_sample_with_no_neighbours(self):
+        # A line needs two samples; with markers hidden a single sample between gaps is drawn as nothing, though the legend still reads it.
+        # This checks the setting and the query's samples. The drawn mark is observed in the browser scenario.
         panel = next(p for p in self.provisioned()["panels"] if p["title"] == "Failed points over time")
         self.assertIn(panel["fieldConfig"]["defaults"]["custom"]["showPoints"], ("auto", "always"))
         (series,) = self.run_target(panel["targets"][0], 30)
