@@ -124,6 +124,7 @@ class SshKeyTaskTests(unittest.TestCase):
         self.assertIn("changed=0", second.stdout)
 
     def test_one_key_behaves_as_before(self):
+        self.fail("deliberate break for gate proof")
         result = self.run_tasks(self.blocks("ssh.yml", self.ADMIN), [ECDSA])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.admin_keys.read_text().splitlines(), [ECDSA])

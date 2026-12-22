@@ -53,7 +53,6 @@ class ProvisionKeyringTests(unittest.TestCase):
         self.assertNotIn("do not name", result.stdout)
 
     def test_stops_when_the_vm_settings_do_not_name_the_password_file(self):
-        self.fail("deliberate break for gate proof")
         for config in ("name: firstmate\n", "args: -smbios type=11,path=/tmp/other\nname: firstmate\n"):
             with self.subTest(config.splitlines()[0]):
                 result = self.run_play(config)
