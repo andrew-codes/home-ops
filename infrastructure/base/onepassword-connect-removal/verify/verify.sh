@@ -124,7 +124,8 @@ apply_break() {
     # shellcheck disable=SC2016  # the script's own variables, matched as text
     sed -i '/^present=\$(kubectl get crd/d; s/^if \[ -z "\$present" \]; then$/if [ -z "$(kubectl get crd "$crd" --ignore-not-found -o name)" ]; then/' "$script"
     ;;
-  # Script: no second read of the items before the CRD goes.
+  # Script: an item that holds a finalizer at the second read no longer stops
+  # the run.
   no-recheck)
     # shellcheck disable=SC2016  # the script's own variables, matched as text
     sed -i 's/^  if \[ -n "\$finalizers" \]; then$/  if false; then/' "$script"
@@ -137,7 +138,8 @@ apply_break() {
     # shellcheck disable=SC2016  # the script's own variables, matched as text
     sed -i '/^kubectl delete onepassworditems /d; s/^if \[ -n "\$remaining" \]; then$/if false; then/' "$script"
     ;;
-  # Script: no read of the items between their delete and the CRD's.
+  # Script: an item left after the items' delete no longer stops the run, so
+  # the CRD's deletion takes it.
   no-recount)
     # shellcheck disable=SC2016  # the script's own variables, matched as text
     sed -i 's/^if \[ -n "\$remaining" \]; then$/if false; then/' "$script"
