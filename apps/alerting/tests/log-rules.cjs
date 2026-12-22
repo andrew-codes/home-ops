@@ -8,8 +8,9 @@
 // Intent: "A lost PlayStation sign-in on the PS5 bridge raises an alert within a
 // day, and the alert says how to renew the token; it reads the bridge's log line
 // 'Activity for this account will not be tracked'." The captain's choices for the
-// running bridge: keep the one-hour target and check for recovery, and name an
-// account only when the logs distinguish it. The query cases check what each
+// running bridge: keep the one-hour target and check for recovery, name an
+// account only when the logs distinguish it, and keep one bridge warning when
+// the accounts' messages overlap. The query cases check what each
 // expression, and the query that names PlayStationSignInFailing's account,
 // returns at each moment; the vmalert cases run both rules' alert state.
 const fs = require("fs")
@@ -75,11 +76,20 @@ const container = () => {
     records: [],
   }
 }
-// lastLineLate delays the block's last line, as a slow MQTT round trip would.
-const log = (c, at, block, account, lastLineLate = 0) => {
-  const { lines } = fixture[block]
-  for (const [i, [offset, text]] of lines.entries()) {
-    const time = at + offset + (i === lines.length - 1 ? lastLineLate : 0)
+// Each MQTT message the bridge receives comes back mqttLate after the bridge
+// publishes it, and a good poll publishes its availability only once its state
+// came back, so its n-th message comes n times mqttLate late. Returns the times
+// of the block's lines.
+const log = (c, at, block, account, mqttLate = 0) => {
+  const times = []
+  let messages = 0
+  for (const [offset, text] of fixture[block].lines) {
+    if (text.includes("MQTT Message received")) messages += 1
+    const time =
+      at +
+      offset +
+      (text.includes("MQTT Message received") ? messages * mqttLate : 0)
+    times.push(time)
     c.records.push({
       _time: iso(time),
       _msg: text
@@ -94,6 +104,7 @@ const log = (c, at, block, account, lastLineLate = 0) => {
       output_stream: "stderr",
     })
   }
+  return times
 }
 // A start as production logs it: the first line, then each account's sign-in a
 // second apart, then the MQTT and web server lines. outcome is "crash" (before
@@ -312,10 +323,13 @@ const lostOrderCase = async () => {
 // only when the sign-in is still failing an hour after the first evaluation
 // that saw it fail, and never after the refused account's first good poll,
 // whatever the other account's polls do. A poll is finished once its last line,
-// the account's availability, is logged. While the row is there, the naming
+// the account's availability, is logged, and the bridge's MQTT messages can come
+// back after the next account's refusal. While the row is there, the naming
 // query lists the one refused account when the other account's polls are good,
 // and both accounts when the other's fail too, so the summary names an account
-// only then.
+// only then. When the messages of two failing accounts overlap, the log does not
+// tell which account a refusal belongs to, and the typed cases check the row
+// the rule gives then.
 const FAILING_FOR = (() => {
   const [, n, unit] = /^(\d+)([smh])$/.exec(
     ruleOf("PlayStationSignInFailing").for,
@@ -334,13 +348,25 @@ const firstLost = { [ACCOUNTS[0]]: "lost", [ACCOUNTS[1]]: "signedIn" }
 const POLLS_FROM = 4 * SECOND
 
 // Polls the accounts at every `interval` in [from, to), each with the block
-// blockOf(account, at) names, or none when it names none.
-const poll = (c, from, to, interval, blockOf) => {
+// blockOf(account, at) names, or none when it names none, with MQTT messages
+// mqttLate late. Returns each poll: its account, the times of its first and
+// last line, and its block.
+const poll = (c, from, to, interval, blockOf, mqttLate = 0) => {
+  const polls = []
   for (let at = from; at < to; at += interval)
     ACCOUNTS.forEach((account, i) => {
       const block = blockOf(account, at)
-      if (block !== undefined) log(c, at + i * BETWEEN_ACCOUNTS, block, account)
+      if (block === undefined) return
+      const times = log(c, at + i * BETWEEN_ACCOUNTS, block, account, mqttLate)
+      polls.push({
+        account,
+        at,
+        first: Math.min(...times),
+        done: Math.max(...times),
+        block,
+      })
     })
+  return polls
 }
 const rowsAt = async (tenant, evaluations, query = FAILING) => {
   checks += evaluations.length
@@ -350,139 +376,137 @@ const rowsAt = async (tenant, evaluations, query = FAILING) => {
 const named = (rows) =>
   rows.map((row) => /^account_id=(\d+)=/.exec(row)?.[1] ?? row).sort()
 
+// One failure of `length` minutes of the account the length picks, with a poll
+// every `interval`, while the other account's polls sign in or fail with
+// presence errors, read at one of three phases between the evaluations, at
+// every evaluation from 6 minutes before the first refused poll to 10 minutes
+// after the first good one. It is also read between the lines of its first, a
+// middle and its last refused poll, inside its first good poll, and between that
+// poll and the other account's next poll, where an evaluation can fall. With
+// MQTT messages 100 ms late, the availability of the first account's good poll
+// comes back after the second account's refusal, an order the bridge's separate
+// publishing allows.
+const failingBoundedCase = async ({ other, interval, length, mqttLate }) => {
+  const tenant = (nextTenant += 1)
+  const phase = PHASES[length % PHASES.length]
+  const failing = ACCOUNTS[length % ACCOUNTS.length]
+  const first = T0 + 10 * MINUTE
+  const recovered = first + length * MINUTE
+  const end = recovered + 11 * MINUTE
+  const refusedAt = (at) => at >= first && at < recovered
+  const c = start(T0, signedIn)
+  const polls = poll(
+    c,
+    T0 + POLLS_FROM,
+    end,
+    interval,
+    (account, at) => {
+      if (account !== failing) return other
+      return refusedAt(at) ? "runningSignInRefused" : "accountPolled"
+    },
+    mqttLate,
+  ).map((p) => ({ ...p, failed: p.block !== "accountPolled" }))
+  await ingest(tenant, [c])
+  const evaluations = []
+  for (
+    let at = first + phase - 6 * MINUTE;
+    at <= recovered + 10 * MINUTE;
+    at += MINUTE
+  )
+    evaluations.push(at)
+  const refused = polls.filter((p) => p.account === failing && p.failed)
+  const recovery = polls.find((p) => p.account === failing && p.at >= recovered)
+  const between = [
+    ...new Set(
+      [refused[0], refused[Math.floor(refused.length / 2)], refused.at(-1)]
+        .flatMap((p) => [p.first + 0.5, p.done - 0.5])
+        .concat(
+          recovery.first + 0.5,
+          recovery.done - 0.5,
+          recovery.done + BETWEEN_ACCOUNTS / 2,
+        ),
+    ),
+  ]
+  const all = [...evaluations, ...between]
+  const got = await rowsAt(tenant, all)
+  const name = `PlayStationSignInFailing after a ${length} minute failure of ${failing} with a poll every ${interval / SECOND} seconds while the other account's polls ${other === "accountPolled" ? "sign in" : "fail with presence errors"}${mqttLate > 0 ? `, MQTT messages ${mqttLate} ms late` : ""}`
+  const wrong = []
+  const withRow = []
+  all.forEach((at, i) => {
+    const inside = (t) => t > at - 5 * MINUTE && t < at
+    // A poll counts once its availability is in the window; one whose first
+    // line fell out of the window reads as failed.
+    const inWindow = (account) =>
+      polls
+        .filter((p) => p.account === account && inside(p.done))
+        .map((p) => ({ ...p, failed: p.failed || !inside(p.first) }))
+    const failingNow = ACCOUNTS.filter(
+      (account) => inWindow(account).at(-1)?.failed,
+    )
+    const failedPolls = (accounts) =>
+      accounts.flatMap(inWindow).filter((p) => p.failed).length
+    const wanted = failingNow.includes(failing)
+      ? [`=${failedPolls(failingNow)}`]
+      : []
+    if (wanted.length > 0)
+      withRow.push({
+        at,
+        accounts: ACCOUNTS.filter((account) => failedPolls([account]) > 0)
+          .map((account) => ACCOUNT_IDS[account])
+          .sort(),
+      })
+    if (JSON.stringify(got[i]) !== JSON.stringify(wanted))
+      wrong.push(
+        `at ${isoMicro(at)} got ${JSON.stringify(got[i])}, want ${JSON.stringify(wanted)}`,
+      )
+  })
+  const names = await rowsAt(
+    tenant,
+    withRow.map(({ at }) => at),
+    NAMING,
+  )
+  withRow.forEach(({ at, accounts }, i) => {
+    if (JSON.stringify(named(names[i])) !== JSON.stringify(accounts))
+      wrong.push(
+        `at ${isoMicro(at)} the naming query got ${JSON.stringify(names[i])}, want accounts ${JSON.stringify(accounts)}`,
+      )
+  })
+  if (wrong.length > 0)
+    failures.push(
+      `${name}: ${wrong.length} of ${all.length + withRow.length} readings wrong, ${wrong.slice(0, 2).join("; ")}`,
+    )
+  // vmalert fires once an unbroken run of rows has lasted the rule's `for:`.
+  let runFrom
+  let fires = false
+  evaluations.forEach((at, i) => {
+    if (got[i].length === 0) runFrom = undefined
+    else {
+      runFrom ??= at
+      if (at - runFrom >= FAILING_FOR) fires = true
+    }
+  })
+  expectRows(
+    `${name}, read at ${phase / SECOND} seconds past the minute`,
+    [fires ? "fires" : "quiet"],
+    [recovered - (first + phase) > HOUR ? "fires" : "quiet"],
+  )
+}
+
 // Every failure of 1 to 90 minutes, with polls every minute and every 5
 // seconds, of either account while the other account's polls sign in or fail
-// with presence errors, each length read at one of three phases between the
-// evaluations, at every evaluation from 6 minutes before the first refused poll
-// to 10 minutes after the first good one. Each is also read between the two
-// lines of its first, a middle and its last refused poll, and between the first
-// good poll and the other account's next poll, where an evaluation can fall.
+// with presence errors. With MQTT messages 100 ms late, the failures around the
+// start, the hour and the end of that range.
+const OVERLAP_LENGTHS = [1, 2, 3, 5, 10, 30, 58, 59, 60, 61, 62, 90]
 const failingBoundedCases = async () => {
   let cases = 0
-  for (const other of ["accountPolled", "pollWithoutPresence"]) {
-    for (const interval of POLL_INTERVALS) {
-      for (let length = 1; length <= 90; length += 1) {
-        cases += 1
-        const tenant = (nextTenant += 1)
-        const phase = PHASES[length % PHASES.length]
-        const failing = ACCOUNTS[length % ACCOUNTS.length]
-        const first = T0 + 10 * MINUTE
-        const recovered = first + length * MINUTE
-        const end = recovered + 11 * MINUTE
-        const refusedAt = (at) => at >= first && at < recovered
-        const c = start(T0, signedIn)
-        poll(c, T0 + POLLS_FROM, end, interval, (account, at) => {
-          if (account !== failing) return other
-          return refusedAt(at) ? "runningSignInRefused" : "accountPolled"
-        })
-        await ingest(tenant, [c])
-        const offset = (account) => ACCOUNTS.indexOf(account) * BETWEEN_ACCOUNTS
-        // Each poll's first line, and its last, the availability.
-        const polls = []
-        for (let at = T0 + POLLS_FROM; at < end; at += interval)
-          for (const account of ACCOUNTS) {
-            const failed =
-              account === failing ? refusedAt(at) : other !== "accountPolled"
-            const block =
-              account === failing
-                ? failed
-                  ? "runningSignInRefused"
-                  : "accountPolled"
-                : other
-            const from = at + offset(account)
-            polls.push({
-              account,
-              from,
-              done: from + fixture[block].lines.at(-1)[0],
-              failed,
-            })
-          }
-        const evaluations = []
-        for (
-          let at = first + phase - 6 * MINUTE;
-          at <= recovered + 10 * MINUTE;
-          at += MINUTE
-        )
-          evaluations.push(at)
-        const refused = polls.filter((p) => p.account === failing && p.failed)
-        const recovery = polls.find(
-          (p) => p.account === failing && p.from >= recovered,
-        )
-        const between = [
-          ...new Set([
-            refused[0],
-            refused[Math.floor(refused.length / 2)],
-            refused.at(-1),
-          ]),
-        ]
-          .map((p) => p.from + 0.5)
-          .concat(recovery.done + BETWEEN_ACCOUNTS / 2)
-        const all = [...evaluations, ...between]
-        const got = await rowsAt(tenant, all)
-        const name = `PlayStationSignInFailing after a ${length} minute failure of ${failing} with a poll every ${interval / SECOND} seconds while the other account's polls ${other === "accountPolled" ? "sign in" : "fail with presence errors"}`
-        const wrong = []
-        const withRow = []
-        all.forEach((at, i) => {
-          const inside = (t) => t > at - 5 * MINUTE && t < at
-          // A poll counts once its availability is in the window; one whose
-          // first line fell out of the window reads as failed.
-          const inWindow = (account) =>
-            polls
-              .filter((p) => p.account === account && inside(p.done))
-              .map((p) => ({ ...p, failed: p.failed || !inside(p.from) }))
-          const failingNow = ACCOUNTS.filter(
-            (account) => inWindow(account).at(-1)?.failed,
-          )
-          const failedPolls = (accounts) =>
-            accounts.flatMap(inWindow).filter((p) => p.failed).length
-          const wanted = failingNow.includes(failing)
-            ? [`=${failedPolls(failingNow)}`]
-            : []
-          if (wanted.length > 0)
-            withRow.push({
-              at,
-              accounts: ACCOUNTS.filter((account) => failedPolls([account]) > 0)
-                .map((account) => ACCOUNT_IDS[account])
-                .sort(),
-            })
-          if (JSON.stringify(got[i]) !== JSON.stringify(wanted))
-            wrong.push(
-              `at ${isoMicro(at)} got ${JSON.stringify(got[i])}, want ${JSON.stringify(wanted)}`,
-            )
-        })
-        const names = await rowsAt(
-          tenant,
-          withRow.map(({ at }) => at),
-          NAMING,
-        )
-        withRow.forEach(({ at, accounts }, i) => {
-          if (JSON.stringify(named(names[i])) !== JSON.stringify(accounts))
-            wrong.push(
-              `at ${isoMicro(at)} the naming query got ${JSON.stringify(names[i])}, want accounts ${JSON.stringify(accounts)}`,
-            )
-        })
-        if (wrong.length > 0)
-          failures.push(
-            `${name}: ${wrong.length} of ${all.length + withRow.length} readings wrong, ${wrong.slice(0, 2).join("; ")}`,
-          )
-        // vmalert fires once an unbroken run of rows has lasted the rule's `for:`.
-        let runFrom
-        let fires = false
-        evaluations.forEach((at, i) => {
-          if (got[i].length === 0) runFrom = undefined
-          else {
-            runFrom ??= at
-            if (at - runFrom >= FAILING_FOR) fires = true
-          }
-        })
-        expectRows(
-          `${name}, read at ${phase / SECOND} seconds past the minute`,
-          [fires ? "fires" : "quiet"],
-          [recovered - (first + phase) > HOUR ? "fires" : "quiet"],
-        )
-      }
-    }
-  }
+  for (const mqttLate of [0, 100])
+    for (const other of ["accountPolled", "pollWithoutPresence"])
+      for (const interval of POLL_INTERVALS)
+        for (let length = 1; length <= 90; length += 1) {
+          if (mqttLate > 0 && !OVERLAP_LENGTHS.includes(length)) continue
+          cases += 1
+          await failingBoundedCase({ other, interval, length, mqttLate })
+        }
   return cases
 }
 
@@ -563,6 +587,66 @@ const failingCases = async () => {
     expectRows(
       "PlayStationSignInFailing's naming query 10.5 minutes into the refused polls of both accounts",
       named(await evaluate(tenant, NAMING, at)),
+      ACCOUNTS.map((account) => ACCOUNT_IDS[account]),
+    )
+  }
+
+  // MQTT messages 200 ms late, longer than the 150 ms between the accounts,
+  // while the first account's polls fail with presence errors: the second
+  // account's refusal comes before the first account's availability, so the log
+  // does not tell which poll it belongs to, and it counts for the first
+  // account's. The second account is refused from minute 10 to 19, then signs in
+  // or fails with presence errors. The row starts at the first account's
+  // availability, 150 ms before the refused poll's own, and holds after the last
+  // refused poll until a good poll or every account has polled twice more.
+  for (const after of ["accountPolled", "pollWithoutPresence"]) {
+    const tenant = (nextTenant += 1)
+    const c = start(T0, signedIn)
+    const cycle = (m) => T0 + POLLS_FROM + m * MINUTE
+    poll(
+      c,
+      cycle(0),
+      cycle(30),
+      MINUTE,
+      (account, at) => {
+        if (account === ACCOUNTS[0]) return "pollWithoutPresence"
+        if (at < cycle(10)) return "accountPolled"
+        return at < cycle(20) ? "runningSignInRefused" : after
+      },
+      200,
+    )
+    await ingest(tenant, [c])
+    const readings = [
+      [cycle(10) + 200.5, false],
+      [cycle(10) + 201.5, true],
+      [cycle(15) + 30 * SECOND, true],
+      [cycle(19) + 30 * SECOND, true],
+      ...(after === "accountPolled"
+        ? [
+            [cycle(20) + 550.5, true],
+            [cycle(20) + 551.5, false],
+          ]
+        : [
+            [cycle(20) + 30 * SECOND, true],
+            [cycle(21) + 200.5, true],
+            [cycle(21) + 201.5, false],
+          ]),
+      [cycle(25), false],
+    ]
+    const got = await rowsAt(
+      tenant,
+      readings.map(([at]) => at),
+    )
+    expectRows(
+      `PlayStationSignInFailing with MQTT messages 200 ms late, the first account's polls failing with presence errors and the second account's refused, then ${after === "accountPolled" ? "signed in" : "failing with presence errors"}`,
+      readings.map(
+        ([at], i) => `${isoMicro(at)} ${got[i].length > 0 ? "row" : "none"}`,
+      ),
+      readings.map(([at, row]) => `${isoMicro(at)} ${row ? "row" : "none"}`),
+    )
+    expectRows(
+      "PlayStationSignInFailing's naming query with MQTT messages 200 ms late and both accounts' polls failing",
+      named(await evaluate(tenant, NAMING, cycle(15) + 30 * SECOND)),
       ACCOUNTS.map((account) => ACCOUNT_IDS[account]),
     )
   }
@@ -676,7 +760,6 @@ const vmalertLostCase = async () => {
     !(await ruleState("PlayStationSignInLost"))?.lastEvaluation?.startsWith(
       "2",
     );
-
   ) {
     tries += 1
     if (tries > 120) throw new Error("vmalert never evaluated the rules")
@@ -708,7 +791,7 @@ const vmalertLostCase = async () => {
   let starts = 0
   let readings = 0
   const wrong = []
-  for (let startAt = 0; Date.now() < loopEnd; ) {
+  for (let startAt = 0; Date.now() < loopEnd;) {
     if (Date.now() >= startAt) {
       await ingest(0, [
         start(Date.now(), unfinished[starts % unfinished.length]),
@@ -833,7 +916,7 @@ const main = async () => {
     process.exit(1)
   }
   console.log(
-    `PlayStationSignInLost: ${lostSequences} sequences of 1 to 3 starts read at every moment as the rule says, a refusal on the second counts before its start's later web server line, and in vmalert a start that refuses an account and stalls fires it, restarts that crash or stall keep it and a start that finishes signed in resolves it; PlayStationSignInFailing: ${failingLengths} failures of 1 to 90 minutes, beside an account that signs in or fails with presence errors, have a row exactly until the first good poll, also when read between a poll's lines, fire only when still failing an hour on and are named only beside an account that signs in, refused starts and presence errors give none, and in vmalert a late availability keeps the alert and the summary drops the account without the alert starting over (${checks} checks)`,
+    `PlayStationSignInLost: ${lostSequences} sequences of 1 to 3 starts read at every moment as the rule says, a refusal on the second counts before its start's later web server line, and in vmalert a start that refuses an account and stalls fires it, restarts that crash or stall keep it and a start that finishes signed in resolves it; PlayStationSignInFailing: ${failingLengths} failures of 1 to 90 minutes, beside an account that signs in or fails with presence errors, have a row exactly until the first good poll, also when read between a poll's lines and with MQTT messages 100 ms late, fire only when still failing an hour on and are named only beside an account that signs in, with MQTT messages 200 ms late a refusal before the other failing account's availability keeps one row until a good poll or two more polls of every account, refused starts and presence errors give none, and in vmalert a late availability keeps the alert and the summary drops the account without the alert starting over (${checks} checks)`,
   )
 }
 
