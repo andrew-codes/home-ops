@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 
 $work = Join-Path ([IO.Path]::GetTempPath()) "gaming-pc-steam-test-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Path $work | Out-Null
-foreach ($f in 'steam-library.ps1', 'logging.ps1') { Copy-Item (Join-Path $PSScriptRoot '..' 'src' $f) $work }
+foreach ($f in 'steam-library.ps1', 'logging.ps1', 'vdf.ps1') { Copy-Item (Join-Path $PSScriptRoot '..' 'src' $f) $work }
 . (Join-Path $work 'steam-library.ps1')
 
 $script:TestFailures = 0

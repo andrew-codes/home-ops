@@ -251,7 +251,7 @@ function Install-PresentMon {
 
     # The scripts the task runs are copied out of the user profile, which the
     # deploy empties and refills, into the locked-down monitoring directory.
-    $scripts = 'fps-exporter.ps1', 'fps-summary.ps1'
+    $scripts = 'fps-exporter.ps1', 'fps-summary.ps1', 'vdf.ps1'
     foreach ($script in $scripts) {
         $source = Join-Path $ScriptDir $script
         $target = Join-Path $MonitoringRoot $script

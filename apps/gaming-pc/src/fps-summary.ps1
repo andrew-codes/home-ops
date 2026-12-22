@@ -7,6 +7,9 @@
 # Invoke-FpsSummariser therefore keeps that work to a split, a name check and a
 # list append, and does every sort and format once per window.
 
+# Reads libraryfolders.vdf; copied beside this file by monitoring.ps1.
+. (Join-Path $PSScriptRoot 'vdf.ps1')
+
 # Processes that present frames all day but are never "the game". PresentMon is
 # told to skip them (see fps-exporter.ps1) and the summariser skips them again,
 # so a PresentMon that ignores --exclude still cannot name a browser as the game.
@@ -35,21 +38,28 @@ $script:FpsIgnoredApplications = @(
 # The games drive that storage.ps1 creates; everything on it counts as a game.
 $script:FpsGamesDriveLetter = 'G'
 
+# Steam library roots from the last libraryfolders.vdf that parsed.
+$script:FpsLastSteamLibraryRoots = @()
+
 function Get-FpsSteamLibraryRoots {
     <#
     .SYNOPSIS
         The steamapps\common folder of every library in a libraryfolders.vdf.
     .DESCRIPTION
-        Steam writes each library as a "path" entry with doubled backslashes. A
-        game's executable lives under steamapps\common; the library root also
-        holds Steam's own tools, which are not games.
+        A game's executable lives under steamapps\common; the library root also
+        holds Steam's own tools, which are not games. Throws when the text is not
+        a well-formed libraryfolders file; empty text has no libraries.
     #>
     param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$VdfText)
 
+    if ([string]::IsNullOrWhiteSpace($VdfText)) {
+        return @()
+    }
     $roots = [Collections.Generic.List[string]]::new()
-    foreach ($match in [regex]::Matches($VdfText, '"path"\s+"((?:[^"\\]|\\.)*)"', 'IgnoreCase')) {
-        $path = $match.Groups[1].Value -replace '\\(.)', '$1'
-        $roots.Add(($path.TrimEnd('\', '/') + '\steamapps\common\'))
+    foreach ($library in (Get-VdfLibraryFolders -Text $VdfText).Libraries) {
+        if ($library.Path) {
+            $roots.Add(($library.Path.TrimEnd('\', '/') + '\steamapps\common\'))
+        }
     }
     return $roots.ToArray()
 }
@@ -134,8 +144,15 @@ function Get-FpsCurrentGameRoots {
         $SteamPath = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam' -ErrorAction SilentlyContinue).InstallPath
     }
     if (-not $SteamPath) { $SteamPath = 'C:\Program Files (x86)\Steam' }
+    # Steam rewrites this file when it exits and a read can land mid-write; the
+    # libraries found last time then stay, so a game on a second library is not
+    # dropped for a window.
     $vdf = ''
-    try { $vdf = [IO.File]::ReadAllText((Join-Path $SteamPath 'config\libraryfolders.vdf')) } catch { $vdf = '' }
+    try {
+        $vdf = [IO.File]::ReadAllText((Join-Path $SteamPath 'config\libraryfolders.vdf'))
+        $script:FpsLastSteamLibraryRoots = @(Get-FpsSteamLibraryRoots -VdfText $vdf)
+    }
+    catch { $vdf = '' }
     $drives = @()
     try {
         $drives = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' } |
@@ -143,7 +160,7 @@ function Get-FpsCurrentGameRoots {
     }
     catch { $drives = @() }
     # Steam's own folder is library 0 even when the file is missing or has not been written yet.
-    return @(Get-FpsGameRoots -SteamVdfText $vdf -FixedDriveLetters $drives) + ($SteamPath.TrimEnd('\') + '\steamapps\common\')
+    return @(Get-FpsGameRoots -SteamVdfText $vdf -FixedDriveLetters $drives) + @($script:FpsLastSteamLibraryRoots) + ($SteamPath.TrimEnd('\') + '\steamapps\common\')
 }
 
 function New-FpsGameResolver {

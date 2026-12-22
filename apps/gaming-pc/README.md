@@ -607,25 +607,33 @@ the version, URL and hash at the top of the script.
 PresentMon reports every process that presents frames, and background apps such as
 `msedgewebview2.exe` and `logioptionsplus_agent.exe` present 72 fps all day. The summariser
 therefore names an application as the current one only when its process runs from a game
-library; the **Game** filter on the dashboard lists what was named, so it lists games.
+library. When a game is missing from the dashboard's **Game** filter, work through these four
+questions in order; each has a different cause and a different fix.
 
-- PresentMon's `ProcessID` column is resolved to an executable path with
-  `Win32_Process.ExecutablePath`, which answers for protected processes when run as SYSTEM.
-  The answer is cached per process id and application name for one 30 s window, so a lookup that failed is tried again in the next window. A failed lookup counts as not a game.
-- Game libraries are every Steam library in `libraryfolders.vdf` (its `steamapps\common`
-  folder; a missing or unreadable file leaves Steam's own library), the games drive `G:\`, and the Ubisoft Connect, Xbox app (`XboxGames`), Epic and
-  GOG folders. They are re-read at most once a minute.
-- Among the processes in a library, the one with the most frames in the 30 s window is named,
-  as long as it ran at 15 fps or more. `$FpsIgnoredApplications` still applies first, and
-  now also holds `DSX.exe` and `wallpaper64.exe`, which Steam installs into a library.
-- A game installed somewhere else is never named. Add its folder to `Get-FpsGameRoots` in
-  [`src/fps-summary.ps1`](src/fps-summary.ps1).
-- If a game does not appear after a deploy, first check that its executable is inside one of
-  these folders. Only then suspect PresentMon not seeing its frames (`fps-exporter.log`,
-  PresentMon issue 573 above), which is a separate problem.
-- [`tests/windows-game-lookup.check.ps1`](tests/windows-game-lookup.check.ps1) checks the two
-  Windows-only steps (the CIM path lookup and the library discovery) on a disposable Windows
-  machine. It is not part of `yarn nx test gaming-pc`.
+1. **Historical labels.** The **Game** filter lists `app` values that were ever written to
+   `gaming_pc_fps_average`. Windows recorded before this change name background apps and stay
+   in the list until they age out of retention; only new windows follow the rules below.
+2. **Path resolution.** PresentMon's `ProcessID` column is resolved to an executable path with
+   `Win32_Process.ExecutablePath`, which answers for protected processes when run as SYSTEM.
+   The answer is cached per process id and application name for one 30 s window, so a lookup
+   that failed is tried again in the next window. A failed lookup counts as not a game.
+3. **Frame eligibility.** A process counts when its executable is inside a game library: every
+   Steam library in `libraryfolders.vdf` (its `steamapps\common` folder, read with the parser
+   in [`src/vdf.ps1`](src/vdf.ps1) that `steam-library.ps1` also uses), the games drive
+   `G:\`, and the Ubisoft Connect, Xbox app (`XboxGames`), Epic and GOG folders. Roots are
+   re-read at most once a minute. A file that is missing or half-written leaves Steam's own
+   library, the fixed roots and the libraries found last time. `$FpsIgnoredApplications` still
+   applies first and holds `DSX.exe` and `wallpaper64.exe`, which Steam installs into a library.
+   Among eligible processes the one with the most frames in the window is named, if it ran at
+   15 fps or more. A game installed elsewhere is never named; add its folder to
+   `Get-FpsGameRoots` in [`src/fps-summary.ps1`](src/fps-summary.ps1).
+4. **Capture failures.** Only when the game's executable is in a library and it still never
+   appears is PresentMon not seeing its frames (`fps-exporter.log`, PresentMon issue 573
+   above).
+
+[`tests/windows-game-lookup.check.ps1`](tests/windows-game-lookup.check.ps1) checks steps 2
+and 3 on a disposable Windows machine, as an ordinary user, through the real summariser. It
+is not part of `yarn nx test gaming-pc`.
 
 Where things live: `C:\Program Files\windows_exporter`, `C:\Program Files\OhmGraphite`,
 `C:\Program Files\smartmontools` and `C:\ProgramData\gaming-pc\monitoring` (PresentMon,

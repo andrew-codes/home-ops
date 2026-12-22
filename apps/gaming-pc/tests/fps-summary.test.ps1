@@ -260,10 +260,26 @@ $result = Invoke-GameRun -Lines $retry
 Assert-Equal '' $result.Windows[0] 'a failed lookup names nothing in its window'
 Assert-Equal 'W40kSoulstorm.exe' (Get-Sample $result.Windows[1] 'gaming_pc_fps_average').App 'a failed lookup is retried in the next window'
 
-# A missing or unreadable libraryfolders.vdf leaves the fixed roots and Steam's own library.
-$fallback = Get-FpsCurrentGameRoots -SteamPath (Join-Path ([IO.Path]::GetTempPath()) "no-steam-$([guid]::NewGuid())")
-Assert-Equal $true ($fallback -contains 'G:\') 'a missing libraryfolders.vdf keeps the games drive root'
-Assert-Equal $true (@($fallback | Where-Object { $_ -like '*\steamapps\common\' }).Count -ge 1) 'a missing libraryfolders.vdf keeps steam library 0'
+# A missing, unreadable or half-written libraryfolders.vdf leaves the fixed roots and
+# Steam's own library, and keeps the libraries found the last time it parsed.
+$steamDir = Join-Path ([IO.Path]::GetTempPath()) "fake-steam-$([guid]::NewGuid())"
+New-Item -ItemType Directory -Path (Join-Path $steamDir 'config') | Out-Null
+$vdfFile = Join-Path $steamDir 'config' 'libraryfolders.vdf'
+try {
+    $fallback = Get-FpsCurrentGameRoots -SteamPath $steamDir
+    Assert-Equal $true ($fallback -contains 'G:\') 'a missing libraryfolders.vdf keeps the games drive root'
+    Assert-Equal $true ($fallback -contains ($steamDir + '\steamapps\common\')) 'a missing libraryfolders.vdf keeps steam library 0'
+
+    [IO.File]::WriteAllText($vdfFile, $vdf)
+    $found = Get-FpsCurrentGameRoots -SteamPath $steamDir
+    Assert-Equal $true ($found -contains 'D:\SteamLibrary\steamapps\common\') 'a readable libraryfolders.vdf adds its secondary library'
+
+    [IO.File]::WriteAllText($vdfFile, '"libraryfolders" { "0" { "path" "C:\\half')
+    $torn = Get-FpsCurrentGameRoots -SteamPath $steamDir
+    Assert-Equal $true ($torn -contains 'D:\SteamLibrary\steamapps\common\') 'a half-written libraryfolders.vdf keeps the libraries found before'
+    Assert-Equal $true ($torn -contains 'G:\') 'a half-written libraryfolders.vdf keeps the fixed roots'
+}
+finally { Remove-Item -LiteralPath $steamDir -Recurse -Force -ErrorAction SilentlyContinue }
 
 # A header without ProcessID cannot say which process presented, so it is an error.
 $threw = $false

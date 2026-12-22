@@ -1,18 +1,22 @@
-# Live check of the two Windows-only steps behind the FPS game picker, on a
-# disposable Windows machine. It is not part of `yarn nx test gaming-pc`, which
-# runs on Linux with fake process paths. Run it with PowerShell 7:
+# Live check of what the FPS summariser does with real Windows process data, on
+# a disposable Windows machine. It is not part of `yarn nx test gaming-pc`, which
+# runs on Linux with fake process paths. Run it from a checkout or copy with
+# PowerShell 7, as an ordinary user:
 #   pwsh -NoProfile -File apps\gaming-pc\tests\windows-game-lookup.check.ps1
-#   pwsh -NoProfile -File apps\gaming-pc\tests\windows-game-lookup.check.ps1 -AsSystem   # elevated; adds the SYSTEM run
 #
-# It checks that Win32_Process.ExecutablePath (Get-FpsProcessPath) returns a
-# real path for a process this script starts, and nothing without throwing for
-# the System process, a protected process and a process id that does not exist;
-# and that a libraryfolders.vdf pointing at a second library makes a program in
-# that library count as a game while the same program elsewhere does not.
-# Everything it creates is under a temporary folder and removed at the end. It
-# touches no Steam install, no registry and no scheduled task other than a
-# one-shot SYSTEM task it removes again under -AsSystem.
-param([switch]$AsSystem)
+# It starts two real programs, one inside a temporary Steam library that a
+# temporary libraryfolders.vdf lists and one outside it, then runs the real
+# Invoke-FpsSummariser over PresentMon-shaped rows carrying their real process
+# ids, with the real CIM path lookup and root discovery. It asserts on the
+# Prometheus file the summariser writes: the program inside the library is the
+# current application and the one outside is not. It also checks that the System
+# process, a protected process and an unknown process id are looked up without
+# an error and are not games.
+#
+# Not covered: running as SYSTEM, PresentMon and ETW. It never elevates, registers
+# a task or runs anything outside the temporary folder it deletes at the end; it
+# touches no Steam install and no registry.
+param()
 
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'This check needs Windows: it reads Win32_Process through CIM.' }
@@ -24,35 +28,7 @@ function Assert-Check {
     if ($Condition) { Write-Host "ok   $What" } else { Write-Host "FAIL $What"; $script:Failures++ }
 }
 
-$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-Write-Host "running as $($identity.Name), system=$($identity.IsSystem)"
-
-if ($AsSystem -and -not $identity.IsSystem) {
-    $work = Join-Path ([IO.Path]::GetTempPath()) "game-lookup-system-$([guid]::NewGuid())"
-    New-Item -ItemType Directory -Path $work | Out-Null
-    $taskName = "GameLookupCheck-$([guid]::NewGuid().ToString('N'))"
-    try {
-        $log = Join-Path $work 'out.txt'
-        $arguments = "-NoProfile -Command `"& '$PSCommandPath' *> '$log'; exit `$LASTEXITCODE`""
-        $action = New-ScheduledTaskAction -Execute (Get-Process -Id $PID).Path -Argument $arguments
-        Register-ScheduledTask -TaskName $taskName -Action $action `
-            -Principal (New-ScheduledTaskPrincipal -UserId 'SYSTEM' -RunLevel Highest) | Out-Null
-        Start-ScheduledTask -TaskName $taskName
-        $deadline = (Get-Date).AddSeconds(120)
-        while ((Get-ScheduledTask -TaskName $taskName).State -ne 'Ready' -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
-        $result = (Get-ScheduledTaskInfo -TaskName $taskName).LastTaskResult
-        Get-Content -LiteralPath $log
-        Write-Host "SYSTEM run exit code $result"
-        if ($result -ne 0) { $script:Failures++ }
-    }
-    finally {
-        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
-    }
-    if ($script:Failures -gt 0) { Write-Host "`n$script:Failures failure(s)"; exit 1 }
-    Write-Host "`nall passed"
-    exit 0
-}
+Write-Host "running as $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
 
 $work = Join-Path ([IO.Path]::GetTempPath()) "game-lookup-$([guid]::NewGuid())"
 $started = @()
@@ -100,6 +76,21 @@ try {
     catch { $threw = $true }
     Assert-Check (-not $threw) 'System, a protected process and an unknown process id do not throw'
     Assert-Check (@($results | Where-Object { $_ }).Count -eq 0) 'none of them is a game'
+
+    # PresentMon-shaped rows: the background program presents more frames than the game.
+    $header = 'Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,FrameType,CPUStartTime,MsBetweenPresents'
+    $rows = @($header)
+    for ($i = 0; $i -lt 400; $i++) {
+        $rows += "FakeBackground.exe,$($background.Id),0x1,DXGI,0,0,0,Hardware: Independent Flip,Application,0,13.889"
+        if ($i % 2 -eq 0) { $rows += "FakeGame.exe,$($game.Id),0x2,DXGI,0,0,0,Hardware: Independent Flip,Application,0,16.667" }
+    }
+    $out = Join-Path $work 'gaming-pc-fps.prom'
+    $script:clock = 0
+    Invoke-FpsSummariser -Reader ([IO.StringReader]::new(($rows -join "`n") + "`n")) -OutputPath $out `
+        -WindowSeconds 1 -IsGame $resolver -Now { $script:clock += 2; $script:clock } -OnWindow { param($Text) }
+    $written = [IO.File]::ReadAllText($out)
+    Assert-Check ($written -match 'gaming_pc_active_app_info\{app="FakeGame\.exe"\} 1') 'the file the summariser writes names the program inside the library'
+    Assert-Check ($written -notmatch 'FakeBackground') 'the file never names the program outside every library'
 
     $unreadable = Get-FpsCurrentGameRoots -SteamPath (Join-Path $work 'NoSteamHere')
     Assert-Check ($unreadable -contains 'G:\') 'a missing libraryfolders.vdf still leaves the fixed roots'
