@@ -32,7 +32,9 @@ WEIGHTS = {
     "test_unlock_keyring.UnlockKeyringTests": 263,
     "test_keyring_credential.KeyringCredentialTests": 211,
     "test_otel_collector.SpendPipelineTests": 40,
-    "test_otel_collector.AtMostOnceTests": 30,
+    "test_otel_collector.AtMostOnceTests": 40,
+    "test_otel_collector.ProvisionedDashboardTests": 25,
+    "test_otel_collector.PackageInstallInGuestTests": 25,
 }
 PREFIX_WEIGHTS = {"test_verify.": 20}
 DEFAULT_WEIGHT = 1

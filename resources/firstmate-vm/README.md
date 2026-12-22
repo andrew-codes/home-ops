@@ -566,10 +566,11 @@ by provider, model and token type. The path:
 The Collector is the release's own `.deb`, pinned by version and SHA-256 in
 [`vars/main.yml`](src/deployment/vars/main.yml) (`otelcol_version`, `otelcol_deb_sha256`), and runs as the
 package's `otelcol-contrib.service` as the `otelcol-contrib` user. Both its listeners, `127.0.0.1:4318`
-for Infinitary and `127.0.0.1:4319` for its own counters, are on the loopback address only. `deploy` unpacks the package into a scratch folder and checks the rendered config with its own
-`otelcol-contrib validate` before anything changes, because the package restarts the service itself as it
-installs. A config the Collector does not accept stops the deploy with the running config and service
-untouched. The config is written before the package, whose own config listens on every address. A newer pin installs over the old one.
+for Infinitary and `127.0.0.1:4319` for its own counters, are on the loopback address only. `deploy` unpacks the package into a root-only folder made for the run and removed after it, and checks the
+config with the package's own `otelcol-contrib validate` before anything changes: when the config changes, and
+again on every package change, so a new package that meets the same config bytes is checked too. The package
+restarts the service itself as it installs, so a config it does not accept stops the deploy with the running
+config and service untouched. The config is written before the package, whose own config listens on every address. A newer pin installs over the old one.
 
 - **Each batch is sent once.** The exporter's retry and queue are off. A retry would add a second copy
   after a slow answer or a restart, and Infinitary would not know. A batch the store refuses is lost, and

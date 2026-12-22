@@ -24,55 +24,61 @@
     mode: "0755"
 
 # The package's own postinstall restarts the service, so the configuration must be right before
-# apt runs. A package that has to be installed is unpacked into a scratch folder first, and its
-# own binary checks the rendered configuration before anything on the guest changes.
-- name: Download the Collector package
-  ansible.builtin.get_url:
-    url: "{{ otelcol_deb_url }}"
-    dest: "{{ otelcol_deb_path }}"
-    checksum: "sha256:{{ otelcol_deb_sha256 }}"
-    mode: "0644"
-  when: otelcol_install | bool
+# apt runs. A package that has to be installed is unpacked, in a root-only folder made for this run,
+# and its own binary checks the configuration first. Ansible's validate covers a configuration that
+# changes; the check after it covers a new package that meets the same configuration bytes.
+- name: Stage, check and install the Collector
+  block:
+    - name: Make a root-only folder for the package
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: otelcol-contrib-
+      register: otelcol_stage
+      when: otelcol_install | bool
 
-- name: Make a scratch folder for the packaged binary
-  ansible.builtin.file:
-    path: "{{ otelcol_unpack_dir }}"
-    state: directory
-    mode: "0700"
-  when: otelcol_install | bool
+    - name: Download the Collector package
+      ansible.builtin.get_url:
+        url: "{{ otelcol_deb_url }}"
+        dest: "{{ otelcol_stage.path }}/{{ otelcol_deb_name }}"
+        checksum: "sha256:{{ otelcol_deb_sha256 }}"
+        mode: "0600"
+      when: otelcol_install | bool
 
-- name: Unpack the packaged binary
-  ansible.builtin.command: dpkg-deb --extract {{ otelcol_deb_path }} {{ otelcol_unpack_dir }}
-  changed_when: false
-  when: otelcol_install | bool
+    - name: Unpack the packaged binary
+      ansible.builtin.command: dpkg-deb --extract {{ otelcol_stage.path }}/{{ otelcol_deb_name }} {{ otelcol_stage.path }}/unpacked
+      changed_when: false
+      when: otelcol_install | bool
 
-# Ansible renders to a temporary file and runs validate on it, replacing the config only when the
-# Collector accepts it. The file is written before the package: the package's own config listens
-# on every address, and it is a conffile that apt keeps as it finds it (Ansible passes
-# --force-confold), so a first install starts with this one.
-- name: Write the Collector's configuration
-  ansible.builtin.template:
-    src: "{{ otelcol_config_source }}"
-    dest: "{{ otelcol_config_file }}"
-    owner: "{{ system_file_owner }}"
-    group: "{{ system_file_group }}"
-    mode: "0644"
-    validate: "{{ otelcol_unpacked_binary if (otelcol_install | bool) else otelcol_binary }} validate --config=%s"
-  register: otelcol_config
+    # Ansible renders to a temporary file and runs validate on it, replacing the config only when the
+    # Collector accepts it. The file is written before the package: the package's own config listens
+    # on every address, and it is a conffile that apt keeps as it finds it (Ansible passes
+    # --force-confold), so a first install starts with this one.
+    - name: Write the Collector's configuration
+      ansible.builtin.template:
+        src: "{{ otelcol_config_source }}"
+        dest: "{{ otelcol_config_file }}"
+        owner: "{{ system_file_owner }}"
+        group: "{{ system_file_group }}"
+        mode: "0644"
+        validate: "{{ (otelcol_stage.path ~ '/unpacked' ~ otelcol_packaged_binary) if (otelcol_install | bool) else otelcol_binary }} validate --config=%s"
+      register: otelcol_config
 
-- name: Install the Collector package
-  ansible.builtin.apt:
-    deb: "{{ otelcol_deb_path }}"
-    state: present
-  when: otelcol_install | bool
+    - name: Check the configuration with the package about to be installed
+      ansible.builtin.command: "{{ otelcol_stage.path }}/unpacked{{ otelcol_packaged_binary }} validate --config={{ otelcol_config_file }}"
+      changed_when: false
+      when: otelcol_install | bool
 
-- name: Remove the downloaded Collector package and its scratch folder
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: absent
-  loop:
-    - "{{ otelcol_deb_path }}"
-    - "{{ otelcol_unpack_dir }}"
+    - name: Install the Collector package
+      ansible.builtin.apt:
+        deb: "{{ otelcol_stage.path }}/{{ otelcol_deb_name }}"
+        state: present
+      when: otelcol_install | bool
+  always:
+    - name: Remove the package folder
+      ansible.builtin.file:
+        path: "{{ otelcol_stage.path }}"
+        state: absent
+      when: (otelcol_stage | default({})).path is defined
 
 - name: Enable and start the Collector
   ansible.builtin.systemd:

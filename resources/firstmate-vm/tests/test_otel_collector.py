@@ -14,6 +14,7 @@ Needs docker (skipped without it) and ansible-playbook. The first run downloads 
 pulls the images. Run with `python3 -m unittest discover -s tests` from resources/firstmate-vm.
 """
 
+import base64
 import hashlib
 import json
 import os
@@ -77,6 +78,18 @@ def collector_binary(into):
 
     The download is shared between runs, but each stack copies it, checks the copy and unpacks that,
     so a parallel run cannot read it half written or run a binary that did not come from it."""
+    package = into / collector_package().name
+    shutil.copyfile(collector_package(), package)
+    found = hashlib.sha256(package.read_bytes()).hexdigest()
+    if found != VARS["otelcol_deb_sha256"]:
+        raise AssertionError(f"the package is {found}, not the pinned {VARS['otelcol_deb_sha256']}")
+    # As the test user, so that the unpacked files can be removed without root.
+    docker("run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "--volume", f"{into}:/work", UBUNTU, "dpkg-deb", "-x", f"/work/{package.name}", "/work/unpacked")
+    return into / "unpacked" / "usr" / "bin" / "otelcol-contrib"
+
+
+def collector_package():
+    """The pinned package's path in the shared cache, downloaded once and checked against the pin."""
     CACHE.mkdir(exist_ok=True)
     shared = CACHE / f"otelcol-contrib_{VARS['otelcol_version']}_linux_amd64.deb"
     if not shared.exists():
@@ -85,14 +98,7 @@ def collector_binary(into):
             partial = CACHE / f"{shared.name}.{uuid.uuid4().hex}"
             partial.write_bytes(answer.read())
         os.replace(partial, shared)
-    package = into / shared.name
-    shutil.copyfile(shared, package)
-    found = hashlib.sha256(package.read_bytes()).hexdigest()
-    if found != VARS["otelcol_deb_sha256"]:
-        shared.unlink(missing_ok=True)
-        raise AssertionError(f"the package is {found}, not the pinned {VARS['otelcol_deb_sha256']}")
-    docker("run", "--rm", "--volume", f"{into}:/work", UBUNTU, "dpkg-deb", "-x", f"/work/{package.name}", "/work/unpacked")
-    return into / "unpacked" / "usr" / "bin" / "otelcol-contrib"
+    return shared
 
 
 def render_config(into, **overrides):
@@ -176,11 +182,44 @@ class Stack:
             "the Collector to start",
         )
 
+    def start_grafana(self):
+        """A Grafana of the version the cluster's chart installs, provisioned the way the cluster provisions it:
+        the dashboard file from deployments/base/grafana/dashboards and the store as its default Prometheus datasource."""
+        self.grafana_name = f"otel-graf-{self.tag}"
+        (self.dir / "datasources.yaml").write_text(
+            "apiVersion: 1\ndatasources:\n  - name: victoriametrics\n    uid: vm\n    type: prometheus\n    orgId: 1\n"
+            "    url: http://vm:8428\n    access: proxy\n    isDefault: true\n"
+        )
+        (self.dir / "dashboards.yaml").write_text(
+            "apiVersion: 1\nproviders:\n  - name: custom\n    type: file\n    options: {path: /dashboards}\n"
+        )
+        docker(
+            "run", "--detach", "--name", self.grafana_name, "--network", self.network, "--publish", "127.0.0.1::3000",
+            "--env", "GF_SECURITY_ADMIN_PASSWORD=admin",
+            "--volume", f"{self.dir / 'datasources.yaml'}:/etc/grafana/provisioning/datasources/datasources.yaml:ro",
+            "--volume", f"{self.dir / 'dashboards.yaml'}:/etc/grafana/provisioning/dashboards/dashboards.yaml:ro",
+            "--volume", f"{DASHBOARD.parent}:/dashboards:ro",
+            "grafana/grafana:13.3.1",
+        )
+        port = docker("port", self.grafana_name, "3000/tcp").stdout.split()[0].rsplit(":", 1)[1]
+        self.grafana_url = f"http://127.0.0.1:{port}"
+        self.wait_for(lambda: self.grafana("/api/health").get("database") == "ok", "Grafana to answer", seconds=120)
+
+    def grafana(self, path, body=None):
+        request = urllib.request.Request(
+            self.grafana_url + path, json.dumps(body).encode() if body is not None else None,
+            {"Content-Type": "application/json", "Authorization": "Basic " + base64.b64encode(b"admin:admin").decode()},
+        )
+        with urllib.request.urlopen(request, timeout=60) as answer:
+            return json.loads(answer.read())
+
     def close(self):
-        for name in (self.collector_name, self.vm_name):
+        for name in (self.collector_name, self.vm_name, getattr(self, "grafana_name", None)):
+            if name is None:
+                continue
             docker("rm", "--force", name, check=False)
         docker("network", "rm", self.network, check=False)
-        shutil.rmtree(self.dir, ignore_errors=True)
+        shutil.rmtree(self.dir)
 
     def wait_for(self, condition, what, seconds=60):
         deadline = time.time() + seconds
@@ -511,3 +550,100 @@ class AtMostOnceTests(unittest.TestCase):
         answer = stack.get("/api/v1/query_range", query=trend, start=str(int(time.time()) - 3600), end=str(int(time.time())), step="300")
         (series,) = answer["data"]["result"]
         self.assertEqual(sum(float(v) for _, v in series["values"]), 5.0)
+
+
+GUEST_IMAGE = "firstmate-vm-tests-ansible:ubuntu-24.04"
+
+
+@unittest.skipUnless(docker_usable(), "docker is needed")
+class PackageInstallInGuestTests(unittest.TestCase):
+    """HOO-522 provider-spend: deploy's task file installs the real pinned package in a disposable Ubuntu guest.
+
+    The task tests in test_deploy.py that run apt and dpkg for real are skipped on a developer's machine;
+    this starts the container they run in. The guest has no systemd, so the service's own start is a
+    stand-in; the pinned package, its conffile handling and its binary are the real ones."""
+
+    def test_the_pinned_package_installs_over_the_config_and_a_newer_one_that_rejects_it_is_stopped(self):
+        if docker("image", "inspect", GUEST_IMAGE, check=False).returncode != 0:
+            docker(
+                "build", "--tag", GUEST_IMAGE, "-",
+                timeout=900,
+                stdin=f"FROM {UBUNTU}\nRUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "
+                "ansible-core python3-apt ca-certificates && rm -rf /var/lib/apt/lists/*\n",
+            )
+        with tempfile.TemporaryDirectory(prefix="otelcol-guest-") as folder:
+            package = pathlib.Path(folder) / f"otelcol-contrib_{VARS['otelcol_version']}_linux_amd64.deb"
+            shutil.copyfile(collector_package(), package)
+            done = docker(
+                "run", "--rm", "--volume", f"{ROOT}:/repo:ro", "--volume", f"{folder}:/pkg:ro",
+                "--env", "FIRSTMATE_TEST_GUEST=1", "--env", "PYTHONDONTWRITEBYTECODE=1", "--env", f"FIRSTMATE_TEST_DEB=file:///pkg/{package.name}",
+                "--workdir", "/repo/resources/firstmate-vm", GUEST_IMAGE,
+                "python3", "-m", "unittest", "tests.test_deploy.OtelCollectorPackageGuestTests", "-v",
+                check=False, timeout=900,
+            )
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn("skipped", done.stderr.split("Ran ")[-1], done.stderr)
+
+
+@unittest.skipUnless(docker_usable() and ANSIBLE, "docker and ansible-playbook are needed")
+class ProvisionedDashboardTests(unittest.TestCase):
+    """HOO-522 provider-spend: the dashboard file the cluster provisions answers every target at 30 days and one year.
+
+    A Grafana of the cluster chart's version loads deployments/base/grafana/dashboards as the cluster does,
+    and each panel's target is sent to it through its query API against the store the Collector fed."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.stack = Stack()
+        cls.addClassCleanup(cls.stack.close)
+        cls.now = int(time.time())
+        cls.kept = [
+            call("anthropic", "claude-opus-4-7", "firstmate", 1.25, 1000, 200, 50000, 3000, work_kind="plan"),
+            call("openai", "gpt-5", "crewmate", 0.5, 2000, 300, 7, 11, work_kind="implement", served=True),
+        ]
+        assert cls.stack.send(cls.kept, cls.now - 600) == 200
+        # A report the store refuses: one cost point and four token points are lost and counted.
+        cls.stack.stop_store()
+        cls.stack.send([call("anthropic", "claude-lost", "firstmate", 3.0, 1, 1, 1, 1)], cls.now - 5)
+        cls.stack.start_store()
+        cls.stack.start_grafana()
+        cls.stack.wait_for(lambda: cls.stack.query('sum(increase_pure(otelcol_exporter_send_failed_metric_points{exporter="otlp_http/victoriametrics"}[1h]))') != {}, "the failed-point count")
+
+    def provisioned(self):
+        found = self.stack.grafana("/api/dashboards/uid/infinitary-spend")
+        return found["dashboard"]
+
+    def run_target(self, target, days):
+        expr = target["expr"]
+        step = max(days * DAY // 1000, 15)
+        query = {
+            "refId": target["refId"], "datasource": {"type": "prometheus", "uid": "vm"}, "expr": expr,
+            "instant": bool(target.get("instant")), "range": bool(target.get("range", not target.get("instant"))),
+            "intervalMs": step * 1000, "maxDataPoints": 1000, "legendFormat": target.get("legendFormat", ""),
+        }
+        # Grafana aligns a time series' steps to the clock, so over a year (steps of 6 hours) the last
+        # step can come before a report from minutes ago. Ending one step later reads what the next step will show.
+        end = "now" if target.get("instant") else f"now+{step}s"
+        answer = self.stack.grafana("/api/ds/query", {"queries": [query], "from": f"now-{days}d", "to": end})
+        frames = answer["results"][target["refId"]].get("frames", [])
+        return [[v for v in frame["data"]["values"][-1] if v is not None] for frame in frames]
+
+    def test_the_cluster_provisions_the_dashboard_and_every_target_answers_over_30_days_and_a_year(self):
+        dashboard = self.provisioned()
+        self.assertEqual(dashboard["title"], "Infinitary spend")
+        panels = [p for p in dashboard["panels"] if p["type"] != "row"]
+        failure = {"Failed metric points", "Failed metric points over time"}
+        spend = sum(c["usd"] for c in self.kept)
+        for panel in panels:
+            for days in (30, 365):
+                (target,) = panel["targets"]
+                with self.subTest(panel=panel["title"], days=days):
+                    series = self.run_target(target, days)
+                    self.assertNotEqual(series, [], "the target returned nothing")
+                    if panel["title"] == "Estimated spend":
+                        self.assertAlmostEqual(sum(sum(s) for s in series), spend, places=6)
+                    if panel["title"] == "Failed metric points":
+                        self.assertEqual(sum(sum(s) for s in series), 5.0)
+                    if panel["title"] == "Failed metric points over time":
+                        self.assertEqual(sum(sum(s) for s in series), 5.0)
+        self.assertTrue(failure <= {p["title"] for p in panels})
