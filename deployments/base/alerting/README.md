@@ -47,6 +47,14 @@ It also adds a `cluster="home-ops"` label to everything it scrapes, because the 
 vmagent's own counters carry a `pod` label, because a rolling update runs two vmagents for a few seconds and
 both scrape themselves as `localhost:8429`. Aggregate a rule on those counters with `without (pod)`, so a
 rollout does not change the labels of its alert.
+While VictoriaMetrics is down or refuses writes, vmagent keeps the metrics in a queue on the node's disk, up to 50GB
+(`remoteWrite` in the same file). In the outage of December 21, 2026 that queue grew by about 13GB a day, so there is room
+for more than 3 days before vmagent drops the oldest metrics. That holds only while the pod stays. The queue is in the
+pod's `emptyDir`: a container restart keeps it, and a new pod starts with an empty one. A rollout, a changed flag or an
+eviction therefore deletes the metrics that still wait. vmagent's own counters wait in the queue too, so its rules cannot fire
+in the meantime. If VictoriaMetrics is up but refuses writes, the `KubeletTargetsMissing`, `CAdvisorTargetsMissing`,
+`NodeExporterTargetsMissing` and `KubeStateMetricsTargetsMissing` alerts fire after about 15 minutes instead. If it is down,
+no rule runs and Healthchecks.io reports the missing Watchdog ping.
 The kubelet and cAdvisor jobs (`kubernetes-nodes`, `kubernetes-nodes-cadvisor`) also set a `node` label
 from the Kubernetes node name, which the Nodes dashboard filters on for container and PVC volume series
 (`kubelet_volume_stats_*`). The kubelet reports those for PVC-backed volumes, NFS included, so the
@@ -449,6 +457,9 @@ Until the secret has both fields, the receiver cannot open work items and the `i
   `VMAgentScrapeErrorsHigh` (a rollout does not restart their 15 minute timer);
 - `vmalert-tool` tests of `VLAgentDroppingData` and `VLAgentQueueDroppingData` (each names vlagent and its node, a
   vlagent restart and its new address keep it one alert, and vmagent's full queue fires only `VMAgentQueueDroppingData`);
+- `vmalert-tool` tests of `VLAgentRemoteWriteRetries` (it fires after 15 minutes of failed writes, also on a node that
+  logs almost nothing, while other writes succeed and when the connection hangs, a vlagent restart does not restart the
+  timer, and a refusal of 12 minutes stays quiet, also while the queue drains for minutes after it);
 - two vmagents at once on the scrape job vmagent has for itself, as in a rolling update: none of their counters goes
   down within a series, and the series that tell when vmagent started stay shared.
 
