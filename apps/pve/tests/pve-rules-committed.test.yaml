@@ -1,0 +1,16 @@
+# The rule file exactly as committed (scripts/test-rules.sh runs it on the unmodified extract),
+# so a malformed record line, which the variants of the other files would filter out, fails here.
+rule_files:
+  - rules.yaml
+evaluation_interval: 1m
+
+tests:
+  - name: a healthy storage guard stays quiet whatever the record holds
+    interval: 1m
+    input_series:
+      - series: 'storage_guard_heartbeat_timestamp_seconds{host="pve-next",nic="nic1"}'
+        values: "1x120"
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: PVEStorageGuardSilent
+        exp_alerts: []

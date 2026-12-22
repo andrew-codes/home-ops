@@ -151,7 +151,8 @@ spec:
         # evaluator or remote write that was down, must not make the warning go quiet.
         # The record is the list of entries in the expression below, one line per guard.
         #  - Add a line only after the guard's first heartbeat has been seen in the store
-        #    (`storage_guard_heartbeat_timestamp_seconds`): the deploy of the guard says when.
+        #    (`storage_guard_heartbeat_timestamp_seconds`); the deploy does not query it, so look it
+        #    up in the store after the install.
         #    Until a line exists the alert stays quiet, so a deploy that never reported warns
         #    about nothing.
         #  - Delete the line when the guard is retired on purpose, after stopping it. That is

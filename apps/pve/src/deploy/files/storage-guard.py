@@ -448,7 +448,14 @@ class Guard:
         """
         bdf = identity["bdf"]
         if self.chip_present(identity) and (logged or self.lost_on_bus(bdf) is True):
-            if not self.exact(identity, ("match",)) or self.expired(deadline):
+            if not self.exact(identity, ("match",)):
+                return False
+            # Without a log line the all-ones read is the only evidence, and it is taken again
+            # after the identity probe, immediately before the clock check and the write.
+            if not logged and self.lost_on_bus(bdf) is not True:
+                self.say("not removing: the chip answers again")
+                return False
+            if self.expired(deadline):
                 return False
             if not self.host.write(self.device_dir(bdf) + "/remove", "1"):
                 return False
@@ -671,17 +678,21 @@ class Guard:
         verified, chip, topology = False, "unknown", "unknown"
         report = {"entries": [], "unknown": True, "on": 0}
         if identity:
-            verified = self.live_chip(identity)
+            present = os.path.isdir(self.device_dir(identity["bdf"]))
             topology = self.confirm(identity)[0]
-            reading = self.lost_on_bus(identity["bdf"]) if os.path.isdir(self.device_dir(identity["bdf"])) else None
-            chip = "missing" if not os.path.isdir(self.device_dir(identity["bdf"])) else "unreadable" if reading is None else "all-ones" if reading else "answering"
+            reading = self.lost_on_bus(identity["bdf"]) if present else None
+            verified = self.state["halted"] is None and topology == "match" and reading is False
             if verified:
                 report = self.power_report(identity)
-            # Every flag below describes one final snapshot: if the topology or the chip's identity
-            # changed between the reads, nothing is confirmed and power is unknown.
-            if self.confirm(identity)[0] != topology or (verified and not self.live_chip(identity)):
+            # One snapshot: the topology and the config reading are taken again after the power
+            # readback, and any difference between the two takes makes nothing confirmed.
+            again = self.confirm(identity)[0]
+            reading_again = self.lost_on_bus(identity["bdf"]) if os.path.isdir(self.device_dir(identity["bdf"])) else None
+            if again != topology or reading_again != reading:
                 topology, chip, verified = "changing", "unknown", False
                 report = {"entries": [], "unknown": True, "on": 0}
+            else:
+                chip = "missing" if not present else "unreadable" if reading is None else "all-ones" if reading else "answering"
         return {
             "nic": self.nic,
             "bridge": self.bridge,

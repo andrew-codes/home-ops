@@ -216,6 +216,15 @@ class PlaybookTaskTests(unittest.TestCase):
         self.assertIn("Power saving of the chip and its parent port: UNKNOWN", result.stdout)
         self.assertNotIn("STILL ON for 0", result.stdout)
 
+    def test_storage_guard_report_rejects_a_status_with_mixed_flags(self):
+        stale = self.root / "stale-status.py"
+        stale.write_text("import json\nprint(json.dumps({'identity_known': True, 'halted': None, 'power_saving_off': True,"
+                         " 'power_saving_unknown': False, 'power': [], 'chip': 'all-ones', 'topology': 'match', 'ethtool': {}}))\n")
+        result = self.guard_report(script=str(stale))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("UNKNOWN", result.stdout)
+        self.assertNotIn("OFF", result.stdout.split("Power saving")[1].splitlines()[0])
+
     def test_storage_guard_report_prints_a_verdict_even_when_the_status_command_fails(self):
         result = self.guard_report(script=str(self.root / "missing.py"))
         self.assertNotEqual(result.returncode, 0)

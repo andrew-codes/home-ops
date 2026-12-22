@@ -750,10 +750,21 @@ class ReviewRoundTwoTest(GuardTest):
         def lost_on_bus(bdf):
             result = original(bdf)
             reads.append(bdf)
-            if len(reads) == 2:  # the reading status takes for its chip field, after its first topology read
+            if len(reads) == 1:  # the first reading, after its topology read and before the second
                 (self.host.chip_dir / "net" / "nic1" / "address").write_text("de:ad:be:ef:00:01\n")
             return result
         guard.lost_on_bus = lost_on_bus
+        status = guard.status()
+        self.assertEqual((status["topology"], status["chip"]), ("changing", "unknown"))
+        self.assertFalse(status["identity_confirmed"])
+        self.assertFalse(status["power_saving_off"])
+        self.assertTrue(status["power_saving_unknown"])
+
+    def test_status_with_a_chip_that_flickers_answering_then_all_ones_then_answering_is_unusable(self):
+        self.cycle()
+        guard = self.guard()
+        readings = iter([False, True, False, False, False])
+        guard.lost_on_bus = lambda bdf: next(readings)
         status = guard.status()
         self.assertEqual((status["topology"], status["chip"]), ("changing", "unknown"))
         self.assertFalse(status["identity_confirmed"])
@@ -1059,6 +1070,20 @@ class HostChangesTest(GuardTest):
         guard.cycle()
         self.assertNotIn(CHIP_REMOVE, [w[0] for w in self.host.writes])
 
+    def test_a_chip_that_answers_during_the_identity_probe_is_not_removed_on_an_all_ones_read(self):
+        guard = self.learned()
+        identity = self.saved()["identity"]
+        self.host.fall_off()
+        exact = guard.exact
+
+        def exact_then_answer(*args, **kwargs):
+            result = exact(*args, **kwargs)
+            self.host.set_config(HEALTHY)
+            return result
+        guard.exact = exact_then_answer
+        guard.pci_steps(identity, self.host.monotonic() + 30, False)
+        self.assertNotIn(CHIP_REMOVE, [w[0] for w in self.host.writes])
+
     def test_a_kernel_loss_line_still_removes_a_chip_whose_config_reads_fine(self):
         self.learned()
         self.host.log("igc 0000:04:00.0 nic1: PCIe link lost, device now detached")
@@ -1074,7 +1099,7 @@ class HostChangesTest(GuardTest):
         self.host.fall_off()
         self.host.comes_back = "global"
         self.host.return_delay = 6
-        self.host.probe_delay = 1
+        self.host.probe_delay = 0.5
         self.host.clock += 16
         guard = self.cycle()
         self.assertEqual(guard.state["repairs_ok"], 1)

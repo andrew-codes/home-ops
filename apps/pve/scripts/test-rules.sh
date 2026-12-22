@@ -26,12 +26,21 @@ docker run --rm -i "$yq_image" '{"groups": .spec.groups}' <"$vmrule" >"$work/rul
 # lines the committed file has, so both variants are built from it here: no line at all, and
 # exactly one line for pve-next / nic1 (written as the operator would write it).
 entry='or label_replace(label_replace(vector(1), "host", "pve-next", "", ""), "nic", "nic1", "", "")'
+# The filter below deletes every line shaped like an entry, so a malformed entry in the
+# committed file must stop the run here instead of vanishing from both variants.
+if grep -E 'label_replace\(vector\(1\)' "$work/rules.yaml" | grep -vE '^ *(# )?or label_replace\(label_replace\(vector\(1\), "host", "[^"]+", "", ""\), "nic", "[^"]+", "", ""\)$'; then
+  echo "a line of the record of PVEStorageGuardSilent is malformed" >&2
+  exit 1
+fi
 grep -q 'vector(1) < 0' "$work/rules.yaml" || { echo "the record of PVEStorageGuardSilent was not found" >&2; exit 1; }
 grep -vE '^ *(# )?or label_replace\(label_replace\(vector\(1\), "host"' "$work/rules.yaml" >"$work/rules-empty.yaml"
 sed "s/^\( *\)vector(1) < 0\$/&\n\1$entry/" "$work/rules-empty.yaml" >"$work/rules-recorded.yaml"
 grep -qF "$entry" "$work/rules-recorded.yaml" || { echo "the record line was not added" >&2; exit 1; }
-cp "$root/tests/pve-rules.test.yaml" "$root/tests/pve-rules-recorded.test.yaml" "$root/tests/pve-rules-gap.test.yaml" "$work/"
+cp "$root/tests/pve-rules-committed.test.yaml" "$root/tests/pve-rules.test.yaml" "$root/tests/pve-rules-recorded.test.yaml" "$root/tests/pve-rules-gap.test.yaml" "$work/"
 
+# The rules as committed, whatever their record holds, load and keep a healthy guard quiet.
+docker run --rm -v "$work:/work:ro" -w /work "$image" \
+  unittest --disableAlertgroupLabel --files=/work/pve-rules-committed.test.yaml
 docker run --rm -v "$work:/work:ro" -w /work "$image" \
   unittest --disableAlertgroupLabel --files=/work/pve-rules.test.yaml
 docker run --rm -v "$work:/work:ro" -w /work "$image" \

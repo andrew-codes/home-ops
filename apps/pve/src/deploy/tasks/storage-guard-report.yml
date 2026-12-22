@@ -40,7 +40,12 @@
     storage_guard_runs: >-
       {{ storage_guard_timer_active | bool and storage_guard_status.identity_known | bool
          and storage_guard_status.halted is none }}
-    storage_guard_power_off: "{{ storage_guard_status.power_saving_off | bool }}"
+    # Power saving counts as off only for a chip that one status snapshot shows answering and
+    # matching; a mixed pair (for example all-ones with power off) is not a verdict.
+    storage_guard_power_off: >-
+      {{ storage_guard_status.power_saving_off | bool
+         and storage_guard_status.chip | default('') == 'answering'
+         and storage_guard_status.topology | default('') == 'match' }}
 
 - name: Say that the deploy failed
   ansible.builtin.debug:
@@ -51,7 +56,7 @@
   ansible.builtin.debug:
     msg:
       - "Storage guard: {{ 'RUNNING' if storage_guard_runs | bool else 'NOT RUNNING' }} (timer {{ storage_guard_timer_state.stdout | trim }}, chip identity {{ 'learned' if storage_guard_status.identity_known else 'NOT learned' }}, {{ 'halted: ' ~ storage_guard_status.halted.detail if storage_guard_status.halted else 'not halted' }})"
-      - "Power saving of the chip and its parent port: {{ 'OFF' if storage_guard_power_off | bool else ('UNKNOWN: the chip or a setting could not be verified' if storage_guard_status.power_saving_unknown | bool else 'STILL ON for ' ~ (storage_guard_status.power | rejectattr('value', 'equalto', '0') | rejectattr('value', 'equalto', 'on') | list | length) ~ ' setting(s)') }}"
+      - "Power saving of the chip and its parent port: {{ 'OFF' if storage_guard_power_off | bool else ('UNKNOWN: the chip or a setting could not be verified' if storage_guard_status.power_saving_unknown | bool or storage_guard_status.power_saving_off | bool else 'STILL ON for ' ~ (storage_guard_status.power | rejectattr('value', 'equalto', '0') | rejectattr('value', 'equalto', 'on') | list | length) ~ ' setting(s)') }}"
       - "NIC driver {{ storage_guard_status.ethtool.driver | default('unknown') }}, driver version {{ storage_guard_status.ethtool.version | default('unknown') }}, firmware {{ storage_guard_status.ethtool.firmware_version | default('unknown') }}"
 
 - name: Fail when the guard does not run or power saving is still on

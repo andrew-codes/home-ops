@@ -343,6 +343,25 @@ tests:
         alertname: PVEStoragePortRepaired
         exp_alerts: []
 
+  # The record without the line of a retired guard: the same input as the last case of
+  # pve-rules-recorded.test.yaml, where its line is present and the guard warns.
+  - name: a retired guard stays quiet through a silence, a late heartbeat and the silence after it
+    interval: 1m
+    input_series:
+      # Silent from minute 30 to 59, a late heartbeat of its own from 60 to 64, silent again after.
+      - series: 'storage_guard_heartbeat_timestamp_seconds{host="pve-next",nic="nic1"}'
+        values: "1x30 _x30 1x5 _x60"
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: PVEStorageGuardSilent
+        exp_alerts: []
+      - eval_time: 63m
+        alertname: PVEStorageGuardSilent
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: PVEStorageGuardSilent
+        exp_alerts: []
+
   # The gaming PC reports the same nvme_smart_* series (apps/gaming-pc, job
   # "gaming-pc"). Its own rules cover it, so none of these may fire for it.
   - name: the gaming pc's drives are not the proxmox host's
