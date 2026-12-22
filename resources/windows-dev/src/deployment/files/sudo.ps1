@@ -15,8 +15,9 @@ $SudoReadme = "See 'sudo' in resources/windows-dev/README.md."
 
 function Read-SudoValue {
   # The mode Enabled under $Key holds, 0 to 3; $null when the key or the value is missing; 'not a
-  # DWORD' otherwise. Any other failure to read it, such as access denied, throws, so a value deploy
-  # cannot read never counts as missing: a missing policy allows every mode.
+  # DWORD' otherwise, including a value the registry provider reads as $null (a type it does not
+  # support). Any other failure to read it, such as access denied, throws. Only a value that is not
+  # there counts as missing, because a missing policy allows every mode.
   # PowerShell reads a DWORD as a signed Int32, so one above 0x7FFFFFFF is negative here. sudo
   # reads it unsigned, so it counts as 3.
   param([string]$Key)
@@ -30,7 +31,6 @@ function Read-SudoValue {
   }
   if ($null -eq $item -or $item.PSObject.Properties.Name -notcontains 'Enabled') { return $null }
   $value = $item.Enabled
-  if ($null -eq $value) { return $null }
   if ($value -isnot [int]) { return 'not a DWORD' }
   if ($value -lt 0 -or $value -gt 3) { return 3 }
   $value

@@ -7,7 +7,8 @@ developers, a rerun is safe and changes nothing, and the deploy's check fails un
 Skipped without `ansible-playbook` and `pwsh`.
 
 The stand-in registry is a JSON file holding each value with its type, or "denied" for a key
-deploy may not read. Its Get-ItemProperty fails as the registry provider does: a missing key is
+deploy may not read. A value of type "unsupported" reads as $null, as the registry provider reads a
+type it does not support. Its Get-ItemProperty fails as the registry provider does: a missing key is
 an ItemNotFoundException, a missing value asked for by -Name a PSArgumentException, and a key it
 may not read a SecurityException. The stand-in sudo.exe does
 what `sudo config --enable <mode>` does in microsoft/sudo (sudo/src/main.rs, try_enable_sudo): it
@@ -53,7 +54,8 @@ function Get-ItemProperty { [CmdletBinding()] param($Path, $Name)
   foreach ($n in $values.Keys) {
     if ($Name -and $n -ne $Name) { continue }
     $v = $values[$n]
-    $item[$n] = if ($v.type -eq 'dword') { [BitConverter]::ToInt32([BitConverter]::GetBytes([uint32]$v.value), 0) } else { [string]$v.value }
+    $item[$n] = if ($v.type -eq 'dword') { [BitConverter]::ToInt32([BitConverter]::GetBytes([uint32]$v.value), 0) }
+      elseif ($v.type -eq 'unsupported') { $null } else { [string]$v.value }
   }
   [pscustomobject]$item }
 Set-Item -LiteralPath "function:global:$(Join-Path $env:SystemRoot 'System32/sudo.exe')" -Value {
@@ -81,6 +83,7 @@ Set-Item -LiteralPath "function:global:$(Join-Path $env:SystemRoot 'System32/sud
 
 
 DENIED = ("denied", None)
+UNSUPPORTED = ("unsupported", None)
 
 
 def registry(installed, setting, policy):
@@ -200,14 +203,15 @@ class SudoScriptTests(unittest.TestCase):
         return json.loads(done.stdout)
 
     # Every starting state: sudo.exe there or not, the setting missing, each mode, a value above 3,
-    # the largest DWORD, a string or unreadable, and the policy missing, each mode, a string or
-    # unreadable. The rule: deploy leaves sudo on, keeping a mode already on, or stops saying why;
-    # a rerun changes nothing; and, with everything else it checks passing, the final check passes
-    # exactly when sudo is on.
+    # the largest DWORD, a string, a type PowerShell reads as $null or unreadable, and the policy
+    # missing, each mode, a string, a type read as $null or unreadable. The rule: deploy leaves sudo
+    # on, keeping a mode already on, or stops saying why; a rerun changes nothing; and, with
+    # everything else it checks passing, the final check passes exactly when sudo is on.
     def test_every_starting_state_ends_with_sudo_on_or_a_reason_and_a_rerun_changes_nothing(self):
         settings = [None, ("dword", 0), ("dword", 1), ("dword", 2), ("dword", 3), ("dword", 4),
-                    ("dword", 0xFFFFFFFF), ("sz", "1"), DENIED]
-        policies = [None, ("dword", 0), ("dword", 1), ("dword", 2), ("dword", 3), ("sz", "1"), DENIED]
+                    ("dword", 0xFFFFFFFF), ("sz", "1"), UNSUPPORTED, DENIED]
+        policies = [None, ("dword", 0), ("dword", 1), ("dword", 2), ("dword", 3), ("sz", "1"),
+                    UNSUPPORTED, DENIED]
         states = [(i, s, p) for i in (True, False) for s in settings for p in policies]
         guests = [registry(*state) for state in states]
         results = self.run_cases(guests, ["check", "step", "step", "check"])
