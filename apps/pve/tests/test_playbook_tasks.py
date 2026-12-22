@@ -249,11 +249,13 @@ class PlaybookTaskTests(unittest.TestCase):
             (scratch / "etc" / "systemd" / "system").mkdir(parents=True)
 
         def timer(enabled_now, active_now):
-            if enabled_now == "absent":  # a clean host: systemd has no unit file to read
-                is_enabled = {"stdout": "", "rc": 1, "stderr": "Failed to get unit file state for storage-guard.timer: No such file or directory"}
-            else:
-                is_enabled = {"stdout": enabled_now + "\n", "rc": 0 if enabled_now == "enabled" else 1}
-            return {"systemctl is-enabled storage-guard.timer": is_enabled,
+            # A clean host: systemd has no unit file, and its is-enabled answer is an error whose text varies.
+            absent = enabled_now == "absent"
+            is_enabled = ({"stdout": "", "rc": 1, "stderr": "Failed to get unit file state"} if absent
+                          else {"stdout": enabled_now + "\n", "rc": 0 if enabled_now == "enabled" else 1})
+            return {"systemctl show --property=LoadState --value storage-guard.timer":
+                        {"stdout": ("not-found" if absent else "loaded") + "\n"},
+                    "systemctl is-enabled storage-guard.timer": is_enabled,
                     "systemctl is-active storage-guard.timer": {"stdout": active_now + "\n", "rc": 0 if active_now == "active" else 3}}
         for command, answer in timer(enabled, active).items():
             self.answers[command] = answer
@@ -1235,6 +1237,7 @@ class PlaybookModelTests(unittest.TestCase):
         self.assertEqual(self.commands_in(text), [
             ("systemctl", "is-enabled", "storage-guard.timer"),
             ("systemctl", "is-active", "storage-guard.timer"),
+            ("systemctl", "show", "--property=LoadState", "--value", "storage-guard.timer"),
             ("systemctl", "daemon-reload"),
             ("systemctl", "enable", "--now", "storage-guard.timer"),
             ("systemctl", "start", "storage-guard.service"),

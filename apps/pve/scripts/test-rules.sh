@@ -21,13 +21,15 @@ chmod 755 "$work"
 # The rules live in a VMRule, which vmalert-tool cannot read, so the rule groups
 # are extracted into a plain rules file first.
 docker run --rm -i "$yq_image" '{"groups": .spec.groups}' <"$vmrule" >"$work/rules.yaml"
-# The record of PVEStorageGuardSilent is empty as committed, with one commented example
-# line. The recorded copy uncomments that line, so the test runs the line an operator adds.
-sed 's/^\( *\)# \(or label_replace(label_replace(vector(1), "host", "pve-next"\)/\1\2/' "$work/rules.yaml" >"$work/rules-recorded.yaml"
-if cmp -s "$work/rules.yaml" "$work/rules-recorded.yaml"; then
-  echo "the example record line of PVEStorageGuardSilent was not found" >&2
-  exit 1
-fi
+# The record of PVEStorageGuardSilent is edited in production: an operator adds a line after
+# a guard's first heartbeat and deletes it on retirement. The tests must not depend on which
+# lines the committed file has, so both variants are built from it here: no line at all, and
+# exactly one line for pve-next / nic1 (written as the operator would write it).
+entry='or label_replace(label_replace(vector(1), "host", "pve-next", "", ""), "nic", "nic1", "", "")'
+grep -q 'vector(1) < 0' "$work/rules.yaml" || { echo "the record of PVEStorageGuardSilent was not found" >&2; exit 1; }
+grep -vE '^ *(# )?or label_replace\(label_replace\(vector\(1\), "host"' "$work/rules.yaml" >"$work/rules-empty.yaml"
+sed "s/^\( *\)vector(1) < 0\$/&\n\1$entry/" "$work/rules-empty.yaml" >"$work/rules-recorded.yaml"
+grep -qF "$entry" "$work/rules-recorded.yaml" || { echo "the record line was not added" >&2; exit 1; }
 cp "$root/tests/pve-rules.test.yaml" "$root/tests/pve-rules-recorded.test.yaml" "$root/tests/pve-rules-gap.test.yaml" "$work/"
 
 docker run --rm -v "$work:/work:ro" -w /work "$image" \

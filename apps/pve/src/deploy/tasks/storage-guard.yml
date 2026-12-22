@@ -33,16 +33,23 @@
   changed_when: false
   failed_when: false
 
-# Only a timer systemd positively reports as new may be undone by this run: disabled and
-# inactive, or no unit file at all (a clean host answers "No such file" to is-enabled).
-# Anything else, including an unreadable preflight, leaves the timer alone.
+# LoadState says whether systemd has a unit file at all; the text of is-enabled for a missing
+# unit differs between systemd versions and languages.
+- name: Check whether systemd knows the storage guard timer
+  ansible.builtin.command: systemctl show --property=LoadState --value storage-guard.timer
+  register: storage_guard_load_state
+  changed_when: false
+  failed_when: false
+
+# Only a timer systemd positively reports as new may be undone by this run: not loaded at all
+# (a clean host), or disabled; and inactive either way. Anything else, including an unreadable
+# preflight, leaves the timer alone.
 - name: Decide whether a failed install may disarm the timer
   ansible.builtin.set_fact:
     storage_guard_new_timer: >-
       {{ (storage_guard_was_active.stdout | trim == 'inactive') and
          ((storage_guard_was_enabled.stdout | trim == 'disabled') or
-          (storage_guard_was_enabled.rc != 0 and storage_guard_was_enabled.stdout | trim == ''
-           and 'No such file' in (storage_guard_was_enabled.stderr | default(''))))
+          (storage_guard_load_state.rc == 0 and storage_guard_load_state.stdout | trim == 'not-found'))
       }}
 
 # Everything from the first file written to the verdict is one block: a failure anywhere in

@@ -10,7 +10,8 @@ tests:
   - name: a guard whose samples are all gone keeps its warning
     interval: 1m
     input_series:
-      - series: 'storage_guard_heartbeat_timestamp_seconds{host="pve-next",nic="nic1"}'
+      # No series of the guard exists at the evaluation: only another job's series is in the store.
+      - series: "nvme_health_push_timestamp_seconds"
         values: "1x5"
     alert_rule_test:
       - eval_time: 800d

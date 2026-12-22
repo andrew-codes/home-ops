@@ -3,7 +3,7 @@
 # (src/deploy/files/nvme-health.py) pushes for a healthy drive and for each failure
 # the rules must catch.
 rule_files:
-  - rules.yaml
+  - rules-empty.yaml
 evaluation_interval: 1m
 
 tests:
