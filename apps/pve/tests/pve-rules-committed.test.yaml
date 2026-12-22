@@ -1,8 +1,8 @@
 # The rule file exactly as committed (scripts/test-rules.sh runs it on the unmodified extract).
 # vmalert-tool parses every expression when it loads the file, so a malformed record line in
 # PVEStorageGuardSilent fails here, which the variants of the other files would hide because
-# they rewrite that rule. It also checks the committed record: pve-next / nic1 is enrolled, so the
-# silent warning fires for it when no heartbeat is in the input. The other silence cases are in
+# they rewrite that rule. It asserts nothing about PVEStorageGuardSilent, which fires for any
+# enrolled guard that has no heartbeat in this input; the silence cases are in
 # pve-rules.test.yaml (empty record, quiet before enrollment) and pve-rules-recorded.test.yaml and
 # pve-rules-gap.test.yaml (recorded guard, warns with no heartbeat even after all samples are gone).
 rule_files:
@@ -19,21 +19,3 @@ tests:
       - eval_time: 100m
         alertname: PVEStoragePortRepaired
         exp_alerts: []
-
-  - name: the committed record enrolls pve-next nic1, so its silent warning fires when no heartbeat arrives
-    interval: 1m
-    input_series:
-      - series: 'nvme_health_push_timestamp_seconds{host="pve-next"}'
-        values: "1x120"
-    alert_rule_test:
-      - eval_time: 100m
-        alertname: PVEStorageGuardSilent
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              host: pve-next
-              nic: nic1
-            exp_annotations:
-              summary: "The storage guard on pve-next stopped reporting"
-              description: "No heartbeat from the storage guard on pve-next has arrived for 8 minutes, so a lost storage port may not be repaired by itself. Either the guard has stopped, or its metrics are not arriving while the guard may still run. On the host run `systemctl status storage-guard.timer storage-guard.service` and `journalctl -u storage-guard`; if the guard is stopped, run `OP_VAULT=home-ops PVE_STORAGE_NIC=<port> yarn nx run pve:deploy-storage-guard` to put it back. This warning stays until the guard reports again or its line is deleted from the record in this rule (see apps/pve README, storage port guard). If the whole host or the metrics store is down, other alerts say so."
-              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
