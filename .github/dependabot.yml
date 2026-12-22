@@ -9,4 +9,6 @@ updates:
     directory: "/" # Location of package manifests
     schedule:
       interval: "daily"
+    # The cap of ten is also described on the HA page Deploy Apps & Services,
+    # Dependabot pull requests section. Change both together.
     open-pull-requests-limit: 10
