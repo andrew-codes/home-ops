@@ -1,0 +1,67 @@
+---
+# The two nightly offsite backups: the Velero Schedule velero-offsite (04:30 UTC,
+# infrastructure/base/velero) and the pg_dump CronJob
+# home-assistant-postgres-backup (03:30 UTC, deployments/base/home-assistant-db).
+# Each run takes a few minutes at most. 26 hours is one missed night plus 2 hours,
+# the mark at which the Velero backups dashboard turns Hours since last backup
+# red, so a failed, partially failed or skipped night alerts about 2 hours after
+# its schedule. Neither source says whether the newest run failed: Velero resets
+# velero_backup_last_status to 1 every minute, and kube-state-metrics does not
+# export a Backup's phase.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: nightly-backup
+spec:
+  groups:
+    - name: nightly-backup
+      rules:
+        # Velero sets the gauge from its Backup objects every minute, so a Velero
+        # restart keeps it. The 2 day window keeps the last value while Velero is
+        # down or not scraped, so the age still grows and the alert still fires.
+        - alert: VeleroBackupStale
+          expr: >-
+            time() - max by (schedule) (max_over_time(velero_backup_last_successful_timestamp{schedule="velero-offsite"}[2d])) > 26 * 3600
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "No successful Velero backup in 26 hours"
+            description: "The last successful backup of the Velero schedule velero-offsite finished {{ $value | humanizeDuration }} ago. The nightly run at 04:30 UTC failed, partially failed or did not start, or Velero is down. Check `kubectl get backups,pods -n velero`, the Velero backups dashboard and its Backblaze location panel."
+            dashboard_url: https://grafana.smith-simms.family/d/velero-backups/velero-backups
+        # Velero is not running or not scraped, or no backup of the schedule has
+        # ever completed. absent with a wait, because absent_over_time is true at
+        # once on a metrics store with no history, such as after a rebuild.
+        - alert: VeleroBackupMissing
+          expr: >-
+            absent(velero_backup_last_successful_timestamp{schedule="velero-offsite"})
+          for: 26h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Velero reports no successful backup"
+            description: "For 26 hours Velero has reported no successful backup of the schedule velero-offsite. Velero is down or not scraped, or no backup of the schedule has completed. Check `kubectl get pods,schedules,backups -n velero` and the Flux Kustomization velero."
+            dashboard_url: https://grafana.smith-simms.family/d/velero-backups/velero-backups
+        # The CronJob's lastSuccessfulTime, from kube-state-metrics. The 2 day
+        # window keeps the last value after the CronJob is deleted.
+        - alert: HomeAssistantDatabaseBackupStale
+          expr: >-
+            time() - max by (namespace, cronjob) (max_over_time(kube_cronjob_status_last_successful_time{namespace="default",cronjob="home-assistant-postgres-backup"}[2d])) > 26 * 3600
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "No successful Home Assistant database dump in 26 hours"
+            description: "The last successful run of the CronJob home-assistant-postgres-backup finished {{ $value | humanizeDuration }} ago. The nightly pg_dump at 03:30 UTC failed or did not start, or the CronJob is suspended or gone. Check `kubectl get cronjob home-assistant-postgres-backup -n default`, its Jobs (`kubectl get jobs -n default -l app=home-assistant-postgres-backup`) and the logs of their pods."
+        # The CronJob is gone or has never succeeded. A new CronJob, as after a
+        # rebuild, has no success until its first run within 24 hours, which the
+        # 26 hour wait leaves quiet.
+        - alert: HomeAssistantDatabaseBackupMissing
+          expr: >-
+            absent(kube_cronjob_status_last_successful_time{namespace="default",cronjob="home-assistant-postgres-backup"})
+          for: 26h
+          labels:
+            severity: warning
+          annotations:
+            summary: "The Home Assistant database dump has no recorded success"
+            description: "For 26 hours kube-state-metrics has reported no successful run of the CronJob home-assistant-postgres-backup. The CronJob is gone or has never succeeded. Check that it exists (`kubectl get cronjob home-assistant-postgres-backup -n default`), that the Flux Kustomization home-assistant-db is ready, and the logs of its Jobs' pods."

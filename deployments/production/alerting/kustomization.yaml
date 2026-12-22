@@ -15,3 +15,4 @@ resources:
   - license-service-vmrules.yaml
   - home-guard-vmrules.yaml
   - etcd-backup-vmrules.yaml
+  - nightly-backup-vmrules.yaml

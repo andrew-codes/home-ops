@@ -8,7 +8,9 @@
       "executor": "nx:run-commands",
       "inputs": [
         "default",
-        "{workspaceRoot}/deployments/production/alerting/home-guard-vmrules.yaml"
+        "{workspaceRoot}/deployments/base/alerting/**/*",
+        "{workspaceRoot}/deployments/production/alerting/**/*",
+        "{workspaceRoot}/deployments/base/metrics/helm-release.yaml"
       ],
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
