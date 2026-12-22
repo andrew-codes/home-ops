@@ -6,41 +6,23 @@ on:
       - main
 
 jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml
+    secrets: inherit
+
   run_tests:
+    # A called workflow's jobs are named "tests / <job>", so the check people know by this name
+    # is this job. always() keeps it running, and failing, when a test job failed or was skipped.
     name: Verify PR - Tests
+    if: always()
+    needs:
+      - tests
     runs-on: ubuntu-latest
-    # Above the longest normal run and the test image builds' own limits (two images,
-    # each with two 10-minute archive builds), so a hang stops here, not at GitHub's default.
-    timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Use the Docker Hub cache
-        uses: ./.github/actions/docker-hub-cache
-      - name: Extract node version from package.json
-        id: node_version
-        run: |
-          version="$(jq -r '.engines.node | gsub(">="; "")' package.json)"
-          echo "value=$version" >> "$GITHUB_OUTPUT"
-      - name: Use Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "${{ steps.node_version.outputs.value }}"
-      - name: Use Yarn
-        run: corepack enable
-      - name: Install deps
-        run: yarn
-      - name: Run all tests
-        run: yarn run test/all
-      - name: Coverage
-        # Dependabot's runs get no Actions secrets, so they have no Codecov token, and
-        # Codecov rate limits uploads without one. Its runs skip the upload and so have
-        # no Codecov statuses; the tests above still run and fail the job.
-        if: always() && github.actor != 'dependabot[bot]'
-        run: yarn run test/coverage/all
+      - name: Fail unless every test job succeeded
+        run: '[ "$TESTS" = success ]'
         env:
-          CODECOV_TOKEN: ${{ secrets.CODE_COV_TOKEN }}
+          TESTS: ${{ needs.tests.result }}
 
   build:
     name: Verify PR - Package
