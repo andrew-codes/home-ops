@@ -82,7 +82,7 @@ ps5_route() {
   route "home-assistant" "${rule_labels[@]}" "$@"
 }
 ps5_route PlayStationSignInLost account=ExampleGamer stats_result=lost_sign_ins
-ps5_route PlayStationSignInFailing account_id=1000000000000000001 stats_result=failed_polls
+ps5_route PlayStationSignInFailing stats_result=failed_polls
 
 # The storage link push must not wait in the shared critical group (group_wait
 # 30s, group_interval 5m), which can hold a new member for minutes after another

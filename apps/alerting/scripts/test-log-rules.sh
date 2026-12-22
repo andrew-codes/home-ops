@@ -3,7 +3,7 @@
 # the logs vmalert evaluates against VictoriaLogs. vmalert-tool cannot run LogsQL
 # rules, so the rule expressions run against a real VictoriaLogs instead
 # (tests/log-rules.cjs), vmalert checks that it loads the group, and a real
-# vmalert runs PlayStationSignInLost every second. Needs docker.
+# vmalert runs both rules every second. Needs docker.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -28,11 +28,10 @@ chmod 755 "$work"
 
 docker run --rm -i "$yq_image" '{"groups": .spec.groups}' <"$vmrule" >"$work/ps5-rules.yaml"
 docker run --rm -i "$yq_image" -o=json '.spec.groups[0]' <"$vmrule" >"$work/ps5-group.json"
-# PlayStationSignInLost evaluated every second instead of every minute, so vmalert
-# runs restarts and a recovery in seconds.
-docker run --rm -i "$yq_image" '{"groups": [.spec.groups[0] | .interval |= sub("m$"; "s") |
-  .rules |= map(select(.alert == "PlayStationSignInLost"))]}' \
-  <"$vmrule" >"$work/ps5-lost-in-seconds.yaml"
+# The rules evaluated every second instead of every minute, so vmalert runs
+# restarts, a recovery and a change of summary in seconds.
+docker run --rm -i "$yq_image" '{"groups": [.spec.groups[0] | .interval |= sub("m$"; "s")]}' \
+  <"$vmrule" >"$work/ps5-in-seconds.yaml"
 
 echo "vmalert loads the rules"
 docker run --rm -v "$work:/work:ro" "$vmalert_image" -dryRun -rule=/work/ps5-rules.yaml
@@ -43,7 +42,7 @@ docker run -d --name "$run" --network "$run" -p 127.0.0.1::9428 "$victorialogs_i
 # -rule.evalDelay=0s: the lines the test writes are visible at once, so the
 # default delay of 30s would only slow the test down.
 docker run -d --name "$run-vmalert" --network "$run" -p 127.0.0.1::8880 -v "$work:/work:ro" "$vmalert_image" \
-  -rule=/work/ps5-lost-in-seconds.yaml -datasource.url="http://$run:9428" -notifier.blackhole \
+  -rule=/work/ps5-in-seconds.yaml -datasource.url="http://$run:9428" -notifier.blackhole \
   -rule.evalDelay=0s -httpListenAddr=:8880 >/dev/null
 port="$(docker port "$run" 9428/tcp | head -1 | sed 's/.*://')"
 vmalert_port="$(docker port "$run-vmalert" 8880/tcp | head -1 | sed 's/.*://')"
