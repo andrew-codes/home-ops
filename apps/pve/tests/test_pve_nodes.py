@@ -270,9 +270,11 @@ class SelectedNodeIsTheMachineReachedTests(unittest.TestCase):
     """Intent (review of HOO-529 part multi-node-deploy): a play aimed at the node of a 1Password
     item changes nothing on a machine with another host name, so a stale or mistyped address
     cannot land log, timer or metric-server changes on pve-next. Runs the real playbooks on
-    localhost, whose own host name is the machine reached."""
+    localhost, whose own host name is the machine reached. Check mode and an endpoint under
+    .invalid (which never resolves) keep every later task from changing this machine or reaching
+    a service, whatever the guard does, so a broken guard fails the test without side effects."""
 
-    def run_playbook(self, playbook, node_name, observability_host="k8s.example"):
+    def run_playbook(self, playbook, node_name, observability_host="k8s.invalid"):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             (root / "inventory.ini").write_text("localhost ansible_connection=local\n")
@@ -282,7 +284,7 @@ class SelectedNodeIsTheMachineReachedTests(unittest.TestCase):
                 "ansible_python_interpreter": sys.executable,
             }))
             result = subprocess.run(
-                [ANSIBLE, "-i", str(root / "inventory.ini"), "-e", f"@{root / 'vars.json'}", str(DEPLOY / playbook)],
+                [ANSIBLE, "--check", "-i", str(root / "inventory.ini"), "-e", f"@{root / 'vars.json'}", str(DEPLOY / playbook)],
                 env=dict(os.environ, ANSIBLE_HOME=tmp, ANSIBLE_LOCAL_TEMP=tmp, ANSIBLE_NOCOLOR="1",
                          ANSIBLE_STDOUT_CALLBACK="json", ANSIBLE_FILTER_PLUGINS=str(DEPLOY / "filter_plugins"),
                          ANSIBLE_LIBRARY=str(DEPLOY / "library"), ANSIBLE_LOCALHOST_WARNING="False",
@@ -305,16 +307,14 @@ class SelectedNodeIsTheMachineReachedTests(unittest.TestCase):
             self.assertIn("Nothing was changed", checks[0][1]["msg"])
             self.assertEqual(ran[-1][0], checks[0][0], f"{playbook} went on after the check")
 
-    def test_the_name_check_lets_the_machine_the_item_names_through_to_the_next_check(self):
-        # An empty address makes the same task fail on its other condition, so the play stops
-        # there and the run never goes on to write anything on this machine.
+    def test_the_name_check_lets_the_machine_the_item_names_through_to_the_next_task(self):
         here = socket.gethostname().split(".")[0]
         for playbook in ("observability.yml", "metrics.yml"):
-            ran = self.run_playbook(playbook, here, observability_host="")
-            (check,) = [host for name, host in ran if "observability node address is set" in name]
-            self.assertTrue(check.get("failed"), playbook)
-            self.assertIn("observability_host must be the address", check["msg"])
-            self.assertNotIn("Nothing was changed", check["msg"])
+            ran = self.run_playbook(playbook, here)
+            names = [name for name, _ in ran]
+            index = next(i for i, name in enumerate(names) if "observability node address is set" in name)
+            self.assertFalse(ran[index][1].get("failed"), playbook)
+            self.assertGreater(len(ran), index + 1, f"{playbook} stopped at the name check")
 
 
 if __name__ == "__main__":

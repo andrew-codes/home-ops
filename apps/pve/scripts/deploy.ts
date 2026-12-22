@@ -19,6 +19,16 @@ const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
   const node = await resolveNode(configurationApi, process.env)
+  if (
+    node.item !== defaultNode &&
+    process.env.PVE_NODE_RESERVATION !== "confirmed"
+  ) {
+    // The installer leaves the bridge with a fixed address and the first reload moves it to
+    // DHCP: without a reservation of that address the node can move and the play loses it.
+    throw new Error(
+      `${node.item} is deployed only after its router reservation is read back and equals the host field of its item. Set PVE_NODE_RESERVATION=confirmed once it does.`,
+    )
+  }
   logger.info(`Deploying ${node.item} host configuration`)
 
   const pveNextHost = node.host

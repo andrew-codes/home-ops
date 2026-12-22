@@ -2,7 +2,7 @@
   "annotations": {
     "list": []
   },
-  "description": "Proxmox VE hosts, one or all of them (the Node variable): CPU, memory, guests, storage, drive and sensors. Host, guest and storage series come from the Proxmox metric stream; temperatures and drive speed come from node_exporter in two containers that see the sensors of the host they run on, pve-next, so they stay about that host whichever node is picked; drive health comes from the nvme-health timer in apps/pve.",
+  "description": "Proxmox VE hosts, one or all of them (the Node variable): CPU, memory, guests, storage, drive and sensors. Host, guest and storage series come from the Proxmox metric stream; temperatures and drive speed come from node_exporter in two containers that see the sensors of the host they run on, pve-next, so they follow the containers, not the picked node (they run on pve-next today); drive health comes from the nvme-health timer in apps/pve.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -301,7 +301,7 @@
     },
     {
       "type": "stat",
-      "title": "CPU temperature (pve-next)",
+      "title": "CPU temperature (not per node)",
       "id": 5,
       "datasource": {
         "type": "prometheus",
@@ -370,11 +370,11 @@
         "textMode": "auto",
         "orientation": "auto"
       },
-      "description": "Always pve-next, whichever node is picked. CPU control temperature (k10temp Tctl) read by node_exporter in the tailscale and pihole-1 containers, which see the host's own sensors. PVECPUTemperatureHigh fires above 90 C for 15 minutes."
+      "description": "Not filtered by the Node picker: these series come from node_exporter in the tailscale and pihole-1 containers, which read the sensors and drive of the host they run on (pve-next while they run there), so the panel follows the containers, not the picked node. CPU control temperature (k10temp Tctl) read by node_exporter in the tailscale and pihole-1 containers, which see the host's own sensors. PVECPUTemperatureHigh fires above 90 C for 15 minutes."
     },
     {
       "type": "stat",
-      "title": "Drive write time (pve-next)",
+      "title": "Drive write time (not per node)",
       "id": 6,
       "datasource": {
         "type": "prometheus",
@@ -442,7 +442,7 @@
         "textMode": "auto",
         "orientation": "auto"
       },
-      "description": "Always pve-next, whichever node is picked. Average time a write to nvme0n1 takes, over 5 minutes. PVEDriveWriteSlow fires above 100 ms for 2 minutes; a healthy drive answers in about 1 ms."
+      "description": "Not filtered by the Node picker: these series come from node_exporter in the tailscale and pihole-1 containers, which read the sensors and drive of the host they run on (pve-next while they run there), so the panel follows the containers, not the picked node. Average time a write to nvme0n1 takes, over 5 minutes. PVEDriveWriteSlow fires above 100 ms for 2 minutes; a healthy drive answers in about 1 ms."
     },
     {
       "type": "stat",
@@ -1936,7 +1936,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Drive write time (pve-next)",
+      "title": "Drive write time (not per node)",
       "id": 26,
       "datasource": {
         "type": "prometheus",
@@ -2018,11 +2018,11 @@
           "sort": "desc"
         }
       },
-      "description": "Always pve-next, whichever node is picked. Average time a write to nvme0n1 takes. Read from node_exporter in the tailscale and pihole-1 containers, which see the host's own drive; max over both so either one is enough. The k8s-main alert that watches this drive from inside the guest does not see it."
+      "description": "Not filtered by the Node picker: these series come from node_exporter in the tailscale and pihole-1 containers, which read the sensors and drive of the host they run on (pve-next while they run there), so the panel follows the containers, not the picked node. Average time a write to nvme0n1 takes. Read from node_exporter in the tailscale and pihole-1 containers, which see the host's own drive; max over both so either one is enough. The k8s-main alert that watches this drive from inside the guest does not see it."
     },
     {
       "type": "timeseries",
-      "title": "Drive throughput (pve-next)",
+      "title": "Drive throughput (not per node)",
       "id": 27,
       "datasource": {
         "type": "prometheus",
@@ -2107,11 +2107,11 @@
           "sort": "desc"
         }
       },
-      "description": "Always pve-next, whichever node is picked. Bytes per second written to and read from nvme0n1."
+      "description": "Not filtered by the Node picker: these series come from node_exporter in the tailscale and pihole-1 containers, which read the sensors and drive of the host they run on (pve-next while they run there), so the panel follows the containers, not the picked node. Bytes per second written to and read from nvme0n1."
     },
     {
       "type": "timeseries",
-      "title": "Drive busy time (pve-next)",
+      "title": "Drive busy time (not per node)",
       "id": 28,
       "datasource": {
         "type": "prometheus",
@@ -2186,7 +2186,7 @@
           "sort": "desc"
         }
       },
-      "description": "Always pve-next, whichever node is picked. Share of time nvme0n1 had a request in flight."
+      "description": "Not filtered by the Node picker: these series come from node_exporter in the tailscale and pihole-1 containers, which read the sensors and drive of the host they run on (pve-next while they run there), so the panel follows the containers, not the picked node. Share of time nvme0n1 had a request in flight."
     },
     {
       "type": "timeseries",
@@ -2280,7 +2280,7 @@
     },
     {
       "type": "timeseries",
-      "title": "CPU temperatures (pve-next)",
+      "title": "CPU temperatures (not per node)",
       "id": 30,
       "datasource": {
         "type": "prometheus",
@@ -2372,11 +2372,11 @@
           "sort": "desc"
         }
       },
-      "description": "Always pve-next, whichever node is picked. k10temp readings of the CPU: Tctl is what the alert watches, Tccd1 and Tccd2 are the two core dies. The board's own CPU sensor is shown beside them."
+      "description": "Not filtered by the Node picker: these series come from node_exporter in the tailscale and pihole-1 containers, which read the sensors and drive of the host they run on (pve-next while they run there), so the panel follows the containers, not the picked node. k10temp readings of the CPU: Tctl is what the alert watches, Tccd1 and Tccd2 are the two core dies. The board's own CPU sensor is shown beside them."
     },
     {
       "type": "timeseries",
-      "title": "Board, memory, network and drive temperatures (pve-next)",
+      "title": "Board, memory, network and drive temperatures (not per node)",
       "id": 31,
       "datasource": {
         "type": "prometheus",
@@ -2450,7 +2450,7 @@
           "sort": "desc"
         }
       },
-      "description": "Always pve-next, whichever node is picked. Every temperature sensor of the host that the CPU chart does not show: GPU, mainboard, VRM, memory modules (hottest of four), network card and the drive. The mainboard's T_Sensor reads a constant -62 C when nothing is attached, so values below -40 C are left out. The case fan reads 0 and is not shown."
+      "description": "Not filtered by the Node picker: these series come from node_exporter in the tailscale and pihole-1 containers, which read the sensors and drive of the host they run on (pve-next while they run there), so the panel follows the containers, not the picked node. Every temperature sensor of the host that the CPU chart does not show: GPU, mainboard, VRM, memory modules (hottest of four), network card and the drive. The mainboard's T_Sensor reads a constant -62 C when nothing is attached, so values below -40 C are left out. The case fan reads 0 and is not shown."
     },
     {
       "type": "row",
@@ -2607,7 +2607,7 @@
     },
     {
       "type": "stat",
-      "title": "Sensor sources (pve-next)",
+      "title": "Sensor sources (not per node)",
       "id": 35,
       "datasource": {
         "type": "prometheus",
@@ -2674,7 +2674,7 @@
         "textMode": "auto",
         "orientation": "auto"
       },
-      "description": "Always pve-next, whichever node is picked. Containers whose node_exporter reads the host's own sensors and drive (tailscale and pihole-1). One is enough for the temperature and drive panels; zero empties them."
+      "description": "Not filtered by the Node picker: these series come from node_exporter in the tailscale and pihole-1 containers, which read the sensors and drive of the host they run on (pve-next while they run there), so the panel follows the containers, not the picked node. Containers whose node_exporter reads the host's own sensors and drive (tailscale and pihole-1). One is enough for the temperature and drive panels; zero empties them."
     },
     {
       "type": "stat",

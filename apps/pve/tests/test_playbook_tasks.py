@@ -952,9 +952,9 @@ class PlaybookTaskTests(unittest.TestCase):
     # Intent (review of HOO-529 part multi-node-deploy): every run has a one-host inventory, so a
     # node that has joined a cluster is always first of its cluster. Only pve-next, which owns the
     # cluster's objects, may then manage the shared metric server entry.
-    def metric_server_run(self, profile_vars, joined=True):
+    def metric_server_run(self, profile_vars, joined=True, corosync_text="totem {\n  cluster_name: homelab\n  version: 2\n}\n"):
         corosync = self.root / "corosync.conf"
-        corosync.write_text("totem {\n  cluster_name: homelab\n  version: 2\n}\n")
+        corosync.write_text(corosync_text)
         self.answer("pvesh get /cluster/metrics/server", "[]")
         variables = {"observability_host": "k8s.example", **profile_vars}
         variables["pve_corosync_conf"] = str(corosync if joined else self.root / "no-corosync.conf")
@@ -964,6 +964,10 @@ class PlaybookTaskTests(unittest.TestCase):
 
     def test_a_joined_node_leaves_the_shared_metric_server_to_pve_next(self):
         self.assertEqual(self.metric_server_run({"pve_node_cluster_objects": False}), [])
+
+    def test_a_node_whose_corosync_file_has_no_readable_cluster_name_counts_as_joined(self):
+        calls = self.metric_server_run({"pve_node_cluster_objects": False}, corosync_text="totem {\n  version: 2\n}\n")
+        self.assertEqual(calls, [])
 
     def test_the_first_node_of_a_cluster_manages_the_shared_metric_server(self):
         calls = self.metric_server_run({"pve_node_cluster_objects": True})

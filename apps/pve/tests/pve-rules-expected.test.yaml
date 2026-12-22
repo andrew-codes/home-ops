@@ -1,0 +1,39 @@
+# The expected node rule with the name of a node substituted ("second-node", the host name its
+# private secret would hold). Intent: a node named there is covered before its first sample and
+# after its history is gone; a node that reports, or is not named, does not fire.
+rule_files:
+  - rules-expected.yaml
+evaluation_interval: 1m
+
+tests:
+  - name: a named node that never reported fires while pve-next reports
+    interval: 1m
+    input_series:
+      - series: 'memory_memtotal{object="nodes",host="pve-next"}'
+        values: "132607143936x60"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PVEExpectedNodeMetricsMissing
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: PVEExpectedNodeMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: second-node
+            exp_annotations:
+              summary: "Proxmox node second-node is not reporting metrics"
+              description: "No host metrics have arrived from the Proxmox metric stream for second-node, a node named in the sealed secret pve-expected-nodes, for 10 minutes. It may never have been set up (run `deploy-metrics` with its PVE_NODE), be down, or have lost the InfluxDB metric server entry of its cluster."
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+
+  - name: a named node that reports stays quiet, and a node that is not named does not fire
+    interval: 1m
+    input_series:
+      - series: 'memory_memtotal{object="nodes",host="second-node"}'
+        values: "132607143936x60"
+      - series: 'memory_memtotal{object="nodes",host="unnamed"}'
+        values: "132607143936x10 _x50"
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: PVEExpectedNodeMetricsMissing
+        exp_alerts: []

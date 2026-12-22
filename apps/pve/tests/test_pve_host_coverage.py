@@ -79,8 +79,9 @@ class PveHostCoverageTests(unittest.TestCase):
         fixed = [p for p in dashboard["panels"] if p.get("targets") and not any("$node" in t["expr"] for t in p["targets"])]
         self.assertGreaterEqual(len(fixed), 8)
         for panel in fixed:
-            self.assertIn("(pve-next)", panel["title"], panel["title"])
-            self.assertTrue(panel["description"].startswith("Always pve-next, whichever node is picked."), panel["title"])
+            self.assertTrue(panel["title"].endswith("(not per node)"), panel["title"])
+            self.assertTrue(panel["description"].startswith("Not filtered by the Node picker:"), panel["title"])
+            self.assertNotIn("Always pve-next", panel["description"])
 
     def test_the_guest_table_shows_which_node_each_guest_runs_on(self):
         dashboard, _ = self.dashboard_queries()

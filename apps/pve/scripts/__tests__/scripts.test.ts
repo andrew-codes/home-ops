@@ -102,6 +102,10 @@ const pveNextOnlyTargets = [
 const hostsPlayed = () => run.mock.calls.map((call) => call[1])
 
 describe.each(nodeTargets)("%s", (_name, target) => {
+  beforeEach(() => {
+    process.env.PVE_NODE_RESERVATION = "confirmed"
+  })
+
   it("configures pve-next at its own address, with no node variables, without PVE_NODE", async () => {
     await target(configuration())
     const [, hosts, vars] = run.mock.calls[0]
@@ -186,6 +190,24 @@ describe.each(pveNextOnlyTargets)("%s", (_name, target) => {
 })
 
 describe("deploy", () => {
+  beforeEach(() => {
+    process.env.PVE_NODE_RESERVATION = "confirmed"
+  })
+
+  it("stops a node's deploy until its router reservation is confirmed, before any host contact", async () => {
+    process.env.PVE_NODE = "pve-node-2"
+    delete process.env.PVE_NODE_RESERVATION
+    await expect(deploy(configuration())).rejects.toThrow(/reservation/)
+    expect(identity).not.toHaveBeenCalled()
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it("needs no reservation for pve-next, whose address was never moved by it", async () => {
+    delete process.env.PVE_NODE_RESERVATION
+    await deploy(configuration())
+    expect(run).toHaveBeenCalledTimes(1)
+  })
+
   it("logs in to pve-next with its root password exactly as saved when no key logs in", async () => {
     await deploy(configuration())
     expect(run.mock.calls[0][4]).toMatchObject({

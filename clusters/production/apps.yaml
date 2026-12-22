@@ -281,6 +281,33 @@ spec:
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
+  name: pve-expected-nodes
+  namespace: default
+spec:
+  # Its own Kustomization, so the substitution of the private host names touches only this
+  # rule: the alerting manifests hold ${...} text that must stay as written.
+  dependsOn:
+    - name: alerting
+    - name: sealed-secrets
+    - name: secrets
+  interval: 10m0s
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./deployments/production/pve-expected-nodes
+  prune: true
+  wait: true
+  timeout: 5m0s
+  postBuild:
+    substituteFrom:
+      # Missing until the secret is sealed and committed: the rule's default then applies.
+      - kind: Secret
+        name: pve-expected-nodes
+        optional: true
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
   name: mqtt
   namespace: default
 spec:

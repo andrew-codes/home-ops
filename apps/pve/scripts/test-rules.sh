@@ -43,6 +43,16 @@ grep -q 'vector(1) < 0' "$work/rules.yaml" || { echo "the record of PVEStorageGu
 rewrite no >"$work/rules-empty.yaml"
 rewrite yes >"$work/rules-recorded.yaml"
 grep -qF "$entry" "$work/rules-recorded.yaml" || { echo "the record line was not added" >&2; exit 1; }
+# The rule of the expected nodes holds a Flux substitution for the private host name of a node
+# (deployments/production/pve-expected-nodes). It is tested with a made-up name and with the
+# default Flux applies when the secret does not exist.
+expected="$root/../../deployments/production/pve-expected-nodes/pve-expected-nodes-vmrule.yaml"
+placeholder='${PVE_EXPECTED_NODE_2:-pve-next}'
+grep -qF "$placeholder" "$expected" || { echo "the expected node placeholder was not found" >&2; exit 1; }
+sed "s|\${PVE_EXPECTED_NODE_2:-pve-next}|second-node|" "$expected" | docker run --rm -i "$yq_image" '{"groups": .spec.groups}' >"$work/rules-expected.yaml"
+sed "s|\${PVE_EXPECTED_NODE_2:-pve-next}|pve-next|" "$expected" | docker run --rm -i "$yq_image" '{"groups": .spec.groups}' >"$work/rules-expected-default.yaml"
+cp "$root/tests/pve-rules-expected.test.yaml" "$root/tests/pve-rules-expected-default.test.yaml" "$work/"
+
 cp "$root/tests/pve-rules-committed.test.yaml" "$root/tests/pve-rules.test.yaml" "$root/tests/pve-rules-recorded.test.yaml" "$root/tests/pve-rules-gap.test.yaml" "$work/"
 
 # The rules exactly as committed, whatever their record holds, load in the real parser and raise no repair warning without repair data (silence is asserted in the other files).
@@ -52,3 +62,5 @@ docker run --rm -v "$work:/work:ro" -w /work "$image" \
   unittest --disableAlertgroupLabel --files=/work/pve-rules.test.yaml
 docker run --rm -v "$work:/work:ro" -w /work "$image" \
   unittest --disableAlertgroupLabel --files=/work/pve-rules-recorded.test.yaml --files=/work/pve-rules-gap.test.yaml
+docker run --rm -v "$work:/work:ro" -w /work "$image" \
+  unittest --disableAlertgroupLabel --files=/work/pve-rules-expected.test.yaml --files=/work/pve-rules-expected-default.test.yaml

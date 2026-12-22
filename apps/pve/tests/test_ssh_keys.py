@@ -161,6 +161,25 @@ class SshKeyTaskTests(unittest.TestCase):
                 self.assertEqual(self.root_keys.read_text().splitlines(), [EXISTING, *landed])
                 self.assertFalse(self.dropin.exists())
 
+    # Intent: HOO-529 part multi-node-deploy. On a Proxmox VE node /root/.ssh/authorized_keys can be
+    # a link to a file in /etc/pve/priv. The keys land in the file the link points at, the keys
+    # already there stay, the link stays, and password logins go off only after that.
+    def test_hardening_writes_through_a_link_keeps_it_and_then_turns_passwords_off(self):
+        directory = self.root / "priv"
+        directory.mkdir(parents=True)
+        target = directory / "authorized_keys"
+        target.write_text(EXISTING + "\n")
+        target.chmod(0o600)
+        self.root_keys.parent.mkdir(parents=True)
+        self.root_keys.symlink_to(target)
+        for _ in range(2):
+            result = self.run_tasks(self.hardening(), KEYS)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(self.root_keys.is_symlink())
+            self.assertEqual(self.root_keys.resolve(), target.resolve())
+            self.assertEqual(target.read_text().splitlines(), [EXISTING, *KEYS])
+        self.assertIn("PasswordAuthentication no", self.dropin.read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

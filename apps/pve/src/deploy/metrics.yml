@@ -1,11 +1,12 @@
 ---
-# Points pve-next's external metric server at the VictoriaMetrics that runs on the
-# k8s-main VM, and nothing else. It is separate from index.yml because k8s-main is
+# Points the Proxmox external metric server at the VictoriaMetrics that runs on the
+# k8s-main VM, and nothing else. It is the cluster's entry: pve-next manages it, and a node
+# (PVE_NODE) only while it is on its own, see tasks/metrics-server.yml. It is separate from index.yml because k8s-main is
 # restored onto pve-next after the host is set up, so VictoriaMetrics is not there
 # yet when index.yml runs. Run it once k8s-main is up: it stops with a clear message
 # if the endpoint does not answer. Connects as the admin user pve_admin_user (andrew, in vars/pve-next.yml) that index.yml created, with
 # the operator's SSH key. See scripts/deploy-metrics.ts.
-- name: Send pve-next metrics to VictoriaMetrics on k8s-main
+- name: Send the metrics of the selected Proxmox node to VictoriaMetrics on k8s-main
   hosts: all
   become: yes
   become_method: ansible.builtin.sudo
