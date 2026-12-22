@@ -19,12 +19,12 @@ The `nx` commands on this page read 1Password. If the terminal loads an
 It follows `resources/k8s`: Ansible prepares the host, Terraform (Telmate `proxmox`
 provider, same pinned version, state in the shared bucket) defines the VM, Ansible sets up the guest.
 
-| Step | Tool      | File                                                     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| ---- | --------- | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml)       | Checks KVM on the host offers nested virtualization, checks the card is bound to `vfio-pci` in an IOMMU group of its own, creates the two PCI resource mappings, finds the two ISOs on `nas-iso`, builds the autounattend ISO, writes the volume ids for Terraform.                                                                                                                                                                                                                                                                                        |
-| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)             | Defines the VM: q35, OVMF with an EFI disk and TPM 2.0 state, VirtIO SCSI disk (discard, SSD emulation, I/O thread), virtio NIC, the three ISOs, the two GPU functions. The VM starts and Windows installs unattended.                                                                                                                                                                                                                                                                                                                                     |
-| 2b   | Ansible   | [`press-boot-key.yml`](src/provision/press-boot-key.yml) | Right after the VM starts, presses a key on its console (`qm sendkey`) to answer the Windows ISO's "Press any key to boot from CD or DVD" prompt, so the install starts with nobody there.                                                                                                                                                                                                                                                                                                                                                                 |
-| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, the NVIDIA driver and app, Remote Desktop on and UAC off, WSL, the [C++ tools](#c-tools) for Unreal Engine, a check that Windows sees the card, WSL answers and the C++ tools are there, [Tailscale](#tailscale) joined as `windows-dev`, Git for Windows, and the [devtools](#devtools) workbench installed and configured, [Hyper-V](#hyper-v-and-nested-virtualization) enabled and checked, and [Infinitary](#infinitary) installed with its daily updater and autologon, and the crew's commit signing. |
+| Step | Tool      | File                                                     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ---- | --------- | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml)       | Checks KVM on the host offers nested virtualization, checks the card is bound to `vfio-pci` in an IOMMU group of its own, creates the two PCI resource mappings, finds the two ISOs on `nas-iso`, builds the autounattend ISO, writes the volume ids for Terraform.                                                                                                                                                                                                                                                                                                          |
+| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)             | Defines the VM: q35, OVMF with an EFI disk and TPM 2.0 state, VirtIO SCSI disk (discard, SSD emulation, I/O thread), virtio NIC, the three ISOs, the two GPU functions. The VM starts and Windows installs unattended.                                                                                                                                                                                                                                                                                                                                                       |
+| 2b   | Ansible   | [`press-boot-key.yml`](src/provision/press-boot-key.yml) | Right after the VM starts, presses a key on its console (`qm sendkey`) to answer the Windows ISO's "Press any key to boot from CD or DVD" prompt, so the install starts with nobody there.                                                                                                                                                                                                                                                                                                                                                                                   |
+| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, the NVIDIA driver and app, Remote Desktop on, UAC off and [sudo](#sudo) on, WSL, the [C++ tools](#c-tools) for Unreal Engine, a check that Windows sees the card, WSL answers and the C++ tools are there, [Tailscale](#tailscale) joined as `windows-dev`, Git for Windows, and the [devtools](#devtools) workbench installed and configured, [Hyper-V](#hyper-v-and-nested-virtualization) enabled and checked, and [Infinitary](#infinitary) installed with its daily updater and autologon, and the crew's commit signing. |
 
 The split follows what each tool can do:
 
@@ -263,6 +263,27 @@ Microsoft Store package (Raycast) and Dia's own installer. See devtools'
   or when Visual Studio still waits for a restart. In both cases, run `deploy` again.
 - **Compiler version.** Read it from `cl.exe`, as Unreal does. The folder it is in keeps the name
   `14.44.35207`, a version Unreal refuses, when the compiler inside is a later one.
+
+## sudo
+
+`deploy` turns on **Enable sudo** in Settings, System, For developers, so `sudo <command>` works in a
+terminal on windows-dev ([`sudo.ps1`](src/deployment/files/sudo.ps1)):
+
+- **On.** When sudo is off, the play runs `sudo config --enable forceNewWindow`, Windows' documented
+  command for the setting, with the mode Settings starts sudo in, In a new window. A mode that is
+  already on (In a new window, With input disabled or Inline) is kept, so a mode picked in Settings
+  survives every `deploy`. It needs no reboot.
+- **Check.** The final check fails unless sudo is on, and lists its mode.
+- **Where Windows keeps it.** The DWORD `Enabled` under `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Sudo`:
+  0 off, 1 In a new window, 2 With input disabled, 3 Inline. A policy, the DWORD `Enabled` under
+  `HKLM\SOFTWARE\Policies\Microsoft\Windows\Sudo`, caps it.
+- **When it stops.** Windows 11 24H2 (build 26100) and later have sudo. On an older build
+  `C:\Windows\System32\sudo.exe` is missing and the step stops; update Windows and run `deploy` again.
+  It also stops when the policy turns sudo off or is not a DWORD, because `deploy` does not change a
+  policy: remove it and run `deploy` again.
+- **With UAC off.** The deploy user always runs elevated here (see the warning under
+  [What `deploy` sets up](#what-deploy-sets-up)), so sudo runs a command at once, with no prompt and
+  no new window, whatever the mode. The mode matters only if UAC is turned on again.
 
 ## Hyper-V and nested virtualization
 
@@ -510,6 +531,7 @@ Over SSH, idempotently, with at most one reboot:
   Skipped by the same test when installed. The app is left at its defaults and needs a manual first sign-in over RDP.
 - **Tailscale.** Installed and joined first of these, see [Tailscale](#tailscale).
 - **Remote Desktop and UAC.** See the warning below.
+- **sudo.** Turned on, see [sudo](#sudo).
 - **Hyper-V.** Enables the Windows features of Hyper-V (see [Hyper-V and nested virtualization](#hyper-v-and-nested-virtualization)).
 - **WSL.** Docker Desktop (installed by [devtools](#devtools)) runs its engine in WSL2 and stops with
   "WSL not installed" when WSL's userland is missing. Before the reboot, the play turns on the
@@ -523,7 +545,7 @@ Over SSH, idempotently, with at most one reboot:
 - **C++ tools.** What Unreal Engine compiles C++ projects with, see [C++ tools](#c-tools).
 - **Reboot.** `win_reboot` runs once, only when UAC, the Hyper-V features or the WSL install changed something, the C++ tools wait for a restart, or Windows reports a pending reboot.
 - **Check.** Fails unless the adapter's PnP status is `OK`, `nvidia-smi` reports an RTX 5080,
-  TCP 3389 listens, UAC is off, `wsl --status` succeeds and every C++ tool is there. A Code 43 or a missing `nvidia-smi` here points at the
+  TCP 3389 listens, UAC is off, sudo is on, `wsl --status` succeeds and every C++ tool is there. A Code 43 or a missing `nvidia-smi` here points at the
   passthrough (the guest driver refusing a card it can see, for instance because it detects the
   hypervisor), not at the playbook: see "If it goes wrong".
 - Git for Windows and devtools, as above.
@@ -712,3 +734,5 @@ Windows or `pve-next`. These have never run on windows-dev or its host:
 - **The automatic sign-in at boot.** `deploy` sets it up, but nobody has recorded a restart of the VM since then.
 - **A nightly Infinitary update that installs a release.** The first run, on Dec 16, 2026, found no newer stable
   release.
+- **Turning [sudo](#sudo) on.** The step and its check have run only against stand-ins of the registry and
+  `sudo.exe`, not in a `deploy` of windows-dev.

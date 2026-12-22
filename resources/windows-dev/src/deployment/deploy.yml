@@ -121,6 +121,18 @@
         - { name: ConsentPromptBehaviorAdmin, data: 0 }
       register: uac_setting
 
+    # Settings, System, For developers, Enable sudo. It takes effect at once, so it needs no reboot.
+    # A mode already on is kept (files/sudo.ps1), and the final check fails unless sudo is on.
+    - name: Turn sudo on in the developer settings
+      ansible.windows.win_powershell:
+        script: |
+          $Ansible.Changed = $false
+          $ErrorActionPreference = 'Stop'
+          {{ lookup('ansible.builtin.file', 'files/sudo.ps1') }}
+          $done = Enable-Sudo
+          $Ansible.Changed = $done.Changed
+          $Ansible.Result = $done.Message
+
     # The card is passed through and discovered here, never named in this repo. The
     # driver comes from NVIDIA's own driver lookup (the one the driver download page
     # uses) so the latest version is resolved at run time. The installer's Authenticode
@@ -370,10 +382,11 @@
     # Reports what Windows sees, and fails unless the driver is loaded and the card is
     # healthy. A Code 43 here, or a missing nvidia-smi, usually means the passthrough hides
     # the GPU from the driver (hypervisor not hidden, or a host binding problem): see the README.
-    # It also fails when WSL does not answer, which Docker Desktop needs.
-    - name: Check the NVIDIA driver, the RTX 5080, RDP and UAC
+    # It also fails when sudo is off, or when WSL does not answer, which Docker Desktop needs.
+    - name: Check the NVIDIA driver, the RTX 5080, RDP, UAC and sudo
       ansible.windows.win_powershell:
         script: |
+          {{ lookup('ansible.builtin.file', 'files/sudo.ps1') }}
           $Ansible.Changed = $false
           # win_powershell starts the result as a hashtable, which takes no .Add of a line.
           $Ansible.Result = [System.Collections.Generic.List[string]]::new()
@@ -403,6 +416,7 @@
           $lua = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System').EnableLUA
           if ($lua -ne 0) { throw "UAC is still on (EnableLUA=$lua)." }
           $Ansible.Result.Add('UAC is off (EnableLUA=0)')
+          $Ansible.Result.Add("sudo is on ($((Confirm-Sudo).Name))")
           # Docker Desktop's WSL2 engine needs WSL, installed before the reboot above.
           $env:WSL_UTF8 = '1'
           $ErrorActionPreference = 'Continue'
