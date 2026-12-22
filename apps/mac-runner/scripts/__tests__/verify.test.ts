@@ -212,7 +212,7 @@ suite("verify.yml", () => {
   })
 
   it("fails when another runner version than the pinned one answers", () => {
-    expect(failing(verify({ ...readings, ci_runner: { out: "2.338.0\n" } }).lines)).toEqual([
+    expect(failing(verify({ ...readings, ci_runner: { out: "2.339.10\n" } }).lines)).toEqual([
       "backroom-ci runs the GitHub Actions runner 2.339.1",
     ])
   })
