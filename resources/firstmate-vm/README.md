@@ -579,7 +579,7 @@ config and service untouched. The config is written before the package, whose ow
   `otelcol_exporter_send_failed_metric_points` to the store through a second exporter, so a failed push of the
   counter is not counted as a lost send. The unit is a metric point (a cost point or a token point), not a
   report. The count lives in the Collector's memory: a restart before the next push can erase it, and while the
-  store is down the counter cannot arrive either, so the dashboard's **Failed metric points** panels have a gap.
+  store is down the counter cannot arrive either, so the dashboard's **Failed points** panels have a gap.
   The counter shows only after the first failure, so an empty panel means none reported. A gap in the spend
   panels is the other sign of a loss.
 - **The email never leaves the VM.** `user.email` is removed from resources and points before the export.

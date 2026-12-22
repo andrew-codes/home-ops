@@ -436,15 +436,15 @@ class SpendPipelineTests(unittest.TestCase):
             with self.subTest(days=days):
                 wanted = {kind: sum(c["tokens"][kind] for c in calls) for kind in ("input", "output", "cache_read", "cache_creation")}
                 self.approx(self.run_panel("Tokens by type", days), wanted)
-                self.approx(self.run_panel("Tokens, sum of reported types", days), {"": sum(wanted.values())})
+                self.approx(self.run_panel("Tokens, all types", days), {"": sum(wanted.values())})
                 by_provider = {}
                 for c in calls:
                     by_provider[c["provider"]] = by_provider.get(c["provider"], 0) + sum(c["tokens"].values())
-                self.approx(self.run_panel("Tokens by provider, sum of reported types", days), by_provider)
+                self.approx(self.run_panel("Tokens by provider, all types", days), by_provider)
 
     def test_the_last_24_hours_hold_only_the_newest_batch(self):
         newest = self.batches[-1][1]
-        self.approx(self.run_panel("Estimated spend, last 24 hours", 30), {"": sum(c["usd"] for c in newest)})
+        self.approx(self.run_panel("Spend, last 24 h", 30), {"": sum(c["usd"] for c in newest)})
 
     def test_the_rolling_24_hours_follow_a_batch_in_and_out_of_the_window(self):
         at, calls = self.batches[1]
@@ -478,7 +478,7 @@ class SpendPipelineTests(unittest.TestCase):
                 self.approx(self.range_last("Tokens, rolling 24 hours", days), by_type)
 
     def test_every_panel_answers_over_30_days_and_a_year_and_none_of_the_two_failure_panels_has_a_failure_to_show(self):
-        failure = {"Failed metric points", "Failed metric points over time"}
+        failure = {"Failed points", "Failed points over time"}
         self.assertTrue(failure <= set(self.panels()))
         for title, panel in self.panels().items():
             for days in (30, 365):
@@ -543,8 +543,8 @@ class AtMostOnceTests(unittest.TestCase):
         stack.stop_store()
         stack.send([call("anthropic", "claude-lost", "firstmate", 3.0, 100, 20, 5000, 300)], int(time.time()) - 5)
         stack.start_store()
-        stat = self.panels()["Failed metric points"]["targets"][0]["expr"].replace("$__range", "1h")
-        trend = self.panels()["Failed metric points over time"]["targets"][0]["expr"].replace("$__interval", "5m")
+        stat = self.panels()["Failed points"]["targets"][0]["expr"].replace("$__range", "1h")
+        trend = self.panels()["Failed points over time"]["targets"][0]["expr"].replace("$__interval", "5m")
         # One cost point and four token points (one per token type) of the lost report.
         stack.wait_for(lambda: list(stack.query(stat).values()) == [5.0], "the failed-point count to arrive")
         answer = stack.get("/api/v1/query_range", query=trend, start=str(int(time.time()) - 3600), end=str(int(time.time())), step="300")
@@ -632,7 +632,7 @@ class ProvisionedDashboardTests(unittest.TestCase):
         dashboard = self.provisioned()
         self.assertEqual(dashboard["title"], "Infinitary spend")
         panels = [p for p in dashboard["panels"] if p["type"] != "row"]
-        failure = {"Failed metric points", "Failed metric points over time"}
+        failure = {"Failed points", "Failed points over time"}
         spend = sum(c["usd"] for c in self.kept)
         for panel in panels:
             for days in (30, 365):
@@ -642,11 +642,18 @@ class ProvisionedDashboardTests(unittest.TestCase):
                     self.assertNotEqual(series, [], "the target returned nothing")
                     if panel["title"] == "Estimated spend":
                         self.assertAlmostEqual(sum(sum(s) for s in series), spend, places=6)
-                    if panel["title"] == "Failed metric points":
+                    if panel["title"] == "Failed points":
                         self.assertEqual(sum(sum(s) for s in series), 5.0)
-                    if panel["title"] == "Failed metric points over time":
+                    if panel["title"] == "Failed points over time":
                         self.assertEqual(sum(sum(s) for s in series), 5.0)
         self.assertTrue(failure <= {p["title"] for p in panels})
+
+    def test_the_failure_trend_draws_a_mark_for_a_failure_that_stands_alone_in_the_default_range(self):
+        # Review HOO-546 at cdbf2b4: the legend read 5 but a line with its markers hidden draws nothing for one sample between gaps.
+        panel = next(p for p in self.provisioned()["panels"] if p["title"] == "Failed points over time")
+        self.assertIn(panel["fieldConfig"]["defaults"]["custom"]["showPoints"], ("auto", "always"))
+        (series,) = self.run_target(panel["targets"][0], 30)
+        self.assertEqual(series, [5.0], "one sample, with no neighbours to draw a line to")
 
 
 class DashboardWiringTests(unittest.TestCase):

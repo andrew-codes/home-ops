@@ -11,7 +11,7 @@
   "panels": [
     {
       "type": "row",
-      "title": "Spend",
+      "title": "Estimated spend and tokens",
       "id": 1,
       "gridPos": {
         "h": 1,
@@ -89,9 +89,9 @@
     },
     {
       "type": "stat",
-      "title": "Estimated spend, last 24 hours",
+      "title": "Spend, last 24 h",
       "id": 3,
-      "description": "The same estimate for the 24 hours before the end of the range.",
+      "description": "Estimated spend for the 24 hours before the end of the range, whatever the range is. The first panel covers the whole range.",
       "gridPos": {
         "h": 4,
         "w": 6,
@@ -154,9 +154,9 @@
     },
     {
       "type": "stat",
-      "title": "Tokens, sum of reported types",
+      "title": "Tokens, all types",
       "id": 4,
-      "description": "The sum of every token type Infinitary reports (input, output, cache read, cache creation) over the chosen range. The types can overlap, because a provider's input count may already include cache reads, so this is not a count of unique tokens.",
+      "description": "Tokens, the sum of every token type Infinitary reports (input, output, cache read, cache creation) over the chosen range. The types can overlap, because a provider's input count may already include cache reads, so this is not a count of unique tokens.",
       "gridPos": {
         "h": 4,
         "w": 6,
@@ -219,9 +219,9 @@
     },
     {
       "type": "stat",
-      "title": "Failed metric points",
+      "title": "Failed points",
       "id": 5,
-      "description": "Metric points of Infinitary's report (a cost point or a token point, many to a report) that the Collector could not pass to the metrics store and did not retry, over the chosen range. Each is lost usage. Empty means none reported. The Collector keeps this count in memory, so a restart before it was exported can erase it; look at the spend panels for a gap.",
+      "description": "Failed metric points: metric points of Infinitary's report (a cost point or a token point, many to a report) that the Collector could not pass to the metrics store and did not retry, over the chosen range. Each is lost usage. Empty means none reported. The Collector keeps this count in memory, so a restart before it was exported can erase it; look at the spend panels for a gap.",
       "gridPos": {
         "h": 4,
         "w": 6,
@@ -538,6 +538,7 @@
             "lineWidth": 2,
             "fillOpacity": 15,
             "showPoints": "never",
+            "pointSize": 5,
             "spanNulls": false,
             "stacking": {
               "mode": "normal",
@@ -641,7 +642,7 @@
     },
     {
       "type": "bargauge",
-      "title": "Tokens by provider, sum of reported types",
+      "title": "Tokens by provider, all types",
       "id": 14,
       "description": "The sum of every reported token type over the chosen range for each provider. The types can overlap (see Tokens by type), so this is not a count of unique tokens.",
       "gridPos": {
@@ -743,6 +744,7 @@
             "lineWidth": 2,
             "fillOpacity": 15,
             "showPoints": "never",
+            "pointSize": 5,
             "spanNulls": false,
             "stacking": {
               "mode": "normal",
@@ -783,7 +785,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Failed metric points over time",
+      "title": "Failed points over time",
       "id": 17,
       "description": "Metric points of Infinitary's report that did not reach the metrics store, in each interval. The Collector sends each report once, so these are lost, not late. A restart before the count was exported can erase it.",
       "gridPos": {
@@ -821,7 +823,8 @@
             "drawStyle": "line",
             "lineWidth": 2,
             "fillOpacity": 0,
-            "showPoints": "never",
+            "showPoints": "auto",
+            "pointSize": 8,
             "spanNulls": false,
             "stacking": {
               "mode": "none",
