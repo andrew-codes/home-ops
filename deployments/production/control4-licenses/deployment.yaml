@@ -43,7 +43,7 @@ spec:
       containers:
         - name: license-service
           # Pinned to the merged commit of control4-drivers that published it.
-          image: ghcr.io/andrew-codes/control4-license-service:d84de7fc2fa3ec25ef5791f582ac2e0f360f8f73
+          image: ghcr.io/andrew-codes/control4-license-service:67a00942a922c1688fd28c54c2c5e3d113b1b203
           imagePullPolicy: IfNotPresent
           # A required secret reference still accepts an empty value, and the
           # service would then make its own key on an empty volume, or start
@@ -107,6 +107,20 @@ spec:
                   optional: true
             - name: MICROSOFT_CLIENT_ID
               value: 1a90b08d-558a-4a0f-b44f-6998233df6aa
+            # Accounts at /account turn on only with all three of these. The token
+            # can only send email, through Cloudflare Email Sending for the
+            # drivers.andrew.codes domain. Optional, so a missing key leaves
+            # accounts off and the service as it was.
+            - name: MAIL_ACCOUNT_ID
+              value: df26713ab4b3b3517a9b13f01440bc68
+            - name: MAIL_FROM
+              value: accounts@drivers.andrew.codes
+            - name: MAIL_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: control4-licenses
+                  key: mail-api-token
+                  optional: true
           ports:
             - name: public
               containerPort: 8080

@@ -134,6 +134,9 @@ const sealedSecretNames = [
   // The Google client secret of the calendar sign-in (control4-drivers' contract).
   // Google renews calendar sign-ins with it. Microsoft needs none.
   "control4-licenses/google-client-secret",
+  // The Cloudflare API token that can only send email, which mails the account
+  // sign-in codes (control4-drivers' contract). Accounts stay off without it.
+  "control4-licenses/mail-api-token",
   // The password of the view-only UniFi user `unpoller`, which the UnPoller
   // collector signs in to the gateway with (deployments/base/exporters).
   "unpoller/password",
