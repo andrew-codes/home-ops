@@ -17,6 +17,13 @@
       ]
     },
     "test": {
+      "inputs": [
+        "default",
+        "^default",
+        "testShared",
+        "{workspaceRoot}/jest.preset.js",
+        "{workspaceRoot}/resources/sealed-secrets/keys/production.pub"
+      ],
       "executor": "nx:run-commands",
       "outputs": ["{workspaceRoot}/coverage/{projectRoot}"],
       "options": {

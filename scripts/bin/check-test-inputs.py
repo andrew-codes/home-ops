@@ -45,6 +45,8 @@ ALLOWED_TOOLS = {
     # The runner image's own system tools and C toolchain; ImageVersion in testTools stands for them.
     "df", "file", "findmnt", "ip", "ss", "nproc", "lsattr", "passwd", "run-parts", "dpkg-query", "loginctl",
     "systemctl", "systemd-escape", "sudo", "visudo", "gcc", "ld", "collect2", "objdump", "dbus-launch", "dbus-send",
+    "unzip", "sftp", "capsh", "dmidecode", "ethtool", "getopt", "lsb_release", "lsblk", "lspci", "sg_inq", "udevadm",
+    "ping", "sysctl", "apt-get", "mount", "umount", "chroot",
 }
 
 # Where installed packages live; yarn.lock and the tool versions stand for them.
@@ -126,9 +128,13 @@ def task_pids(calls, commands):
 
 
 def read_accesses(lines, start_dir, commands):
-    """Paths the target's commands read, as (path, kind) with kind 'read', 'exec' or 'link'.
+    """Paths the target's commands read, as (path, kind) with kind 'read', 'exec', 'link' or 'stat'.
 
-    A 'link' is a look at a symbolic link itself, which does not read what it points to.
+    A 'write' marks a file the test created, which is not an input: a program the test writes and
+    starts is its own stub, not a tool.
+
+    A 'link' is a look at a symbolic link itself, and a 'stat' is a look at a file's existence or size;
+    neither reads the content of what a link points to.
 
     A path opened for writing is the test's own output, so it does not count."""
     calls = list(parse_calls(lines))
@@ -159,11 +165,14 @@ def read_accesses(lines, start_dir, commands):
                     continue
                 base, path = cwd, unescape(arg.group(1))
             if name in ("openat", "open") and any(f in args for f in WRITE_FLAGS):
+                reads.append((os.path.normpath(os.path.join(base, path)), "write"))
                 continue
             if name.startswith("exec"):
                 kind = "exec"
             elif name in ("lstat", "readlink", "readlinkat") or "AT_SYMLINK_NOFOLLOW" in args:
                 kind = "link"
+            elif name not in ("open", "openat"):
+                kind = "stat"
             else:
                 kind = "read"
             reads.append((os.path.normpath(os.path.join(base, path)), kind))
@@ -236,7 +245,7 @@ def undeclared_files(reads, inputs, tracked):
             continue
         rel = path[len(root):]
         if os.path.islink(path):
-            if kind == "link":
+            if kind in ("link", "stat"):
                 continue
             real = os.path.realpath(path)
             if not real.startswith(root) or os.path.isdir(real):
@@ -254,9 +263,13 @@ def normalize_tool(name):
 def undeclared_tools(reads, declared):
     root = str(ROOT) + os.sep
     # Yarn starts the workspace's own binaries, such as jest, through shims in its temp folder.
-    # Programs a test writes into its own temp folder are its stubs, not tools.
+    written = {p for p, kind in reads if kind == "write"}
     own = (root, "/tmp/", "/var/tmp/", tempfile.gettempdir() + "/")
-    names = {normalize_tool(os.path.basename(p)) for p, kind in reads if kind == "exec" and not p.startswith(own)}
+    names = {
+        normalize_tool(os.path.basename(p))
+        for p, kind in reads
+        if kind == "exec" and p not in written and not p.startswith(own)
+    }
     # A declared tool covers its family: ssh covers ssh-keygen and sshd, python3 covers python3.13.
     return sorted(n for n in names if n not in ALLOWED_TOOLS and not n.startswith(tuple(declared)))
 

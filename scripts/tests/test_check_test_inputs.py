@@ -39,7 +39,7 @@ class ReadAccessesTests(unittest.TestCase):
             pathlib.Path(self.dir, name).write_text("x")
 
     def paths(self, command):
-        return {p for p, kind in trace(self.dir, command) if p.startswith(self.dir)}
+        return {p for p, kind in trace(self.dir, command) if kind != "write" and p.startswith(self.dir)}
 
     def test_a_relative_read_resolves_against_the_working_directory(self):
         self.assertIn(f"{self.dir}/in-cwd.txt", self.paths("cat in-cwd.txt"))

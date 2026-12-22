@@ -20,6 +20,12 @@
       }
     },
     "test": {
+      "inputs": [
+        "default",
+        "^default",
+        "testShared",
+        "{workspaceRoot}/deployments/production/alerting/pbs-vmrules.yaml"
+      ],
       "executor": "nx:run-commands",
       "options": {
         "commands": [
