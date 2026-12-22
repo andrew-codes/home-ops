@@ -148,6 +148,29 @@
         cache_valid_time: 3600
       tags: [metrics]
 
+    # apt installs prometheus-node-exporter-collectors as a Recommends, and its
+    # ipmitool-sensor timer starts every minute. Pi-hole 2 is a container on the
+    # NAS with no /dev/ipmi0, so each run fails and logs five lines. Only that
+    # timer is stopped and masked; the other collectors keep running. The probe
+    # reads the unit list because a host without the package has no such unit,
+    # and masking a missing unit fails. Only a clean no-match counts as absent.
+    - name: Look for the ipmitool sensor timer
+      ansible.builtin.command: systemctl list-unit-files --no-legend prometheus-node-exporter-ipmitool-sensor.timer
+      register: pihole_ipmitool_timer
+      changed_when: false
+      # Exit 1 with no output and no error text is systemctl's answer for a unit
+      # that does not exist; anything else is a real failure to surface.
+      failed_when: pihole_ipmitool_timer.rc not in [0, 1] or pihole_ipmitool_timer.stderr | length > 0
+      tags: [metrics]
+
+    - name: Stop and mask the ipmitool sensor timer
+      ansible.builtin.systemd:
+        name: prometheus-node-exporter-ipmitool-sensor.timer
+        masked: yes
+        state: stopped
+      when: pihole_ipmitool_timer.stdout | length > 0
+      tags: [metrics]
+
     - name: Ensure node exporter is enabled and running
       ansible.builtin.systemd:
         name: prometheus-node-exporter

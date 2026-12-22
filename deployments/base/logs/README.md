@@ -95,6 +95,22 @@ and logs compress well. Check `vl_data_size_bytes` for the `victoria-logs` job i
 If it is near the cap, shorten the retention, or leave a noisy namespace out with
 `spec.k8sCollector.excludeFilter` in `vlagent.yaml`.
 
+## Steady repeaters that were fixed at the source
+
+Five sources repeated the same lines every few seconds and showed up in error searches. Each was fixed where it
+logs, not by dropping lines in the pipeline:
+
+| Source | Cause | Fix |
+| --- | --- | --- |
+| VMSingle `resetting rollup result cache` | The TrueNAS exporter sends its pool usage and disk temperature charts 15 to 20 minutes late, and any sample older than `-search.cacheTimestampOffset` flushes the rollup cache | `search.cacheTimestampOffset: 30m` in `deployments/base/metrics/vmsingle.yaml` |
+| TrueNAS CSI driver and sidecars | Driver at `--v=4` and sidecars hardcoded at `--v=5` log every call and lease renewal | `logLevel: 2` and a post-renderer patch to `--v=2` in `infrastructure/base/truenas-csi/helm-release.yaml` |
+| snapshot-controller | `--v=5` logs every lease renewal and the standby's failed lease attempts | `--v=2` in `infrastructure/base/snapshot-controller/kustomization.yaml` |
+| Grafana `plugins.update.checker` | Logs `flag evaluation succeeded` at info, with `ErrorCode:` in each line | `plugins.update.checker:warn` in `log.filters` |
+| pihole-2 `ipmitool` | The node exporter collectors' ipmitool timer fails every minute in a container with no `/dev/ipmi0` | The play stops and masks that timer |
+
+To check them after a change, wait a full hour after Flux and the Pi-hole play have applied it, then count each message over that hour in the `victorialogs` data source; each should be 0. Also confirm each source still works, so one that stopped reporting does not read as quiet: its containers are ready in `kube_pod_container_status_ready`, and pihole-2 logged in the last 10 minutes.
+Left on purpose: etcd's `apply request took too long` (a real slow disk signal) and the Home Assistant database flood.
+
 ## vlagent memory and restarts
 
 `vlagent` reads every container log file from the beginning on its first start on a node, then keeps its read

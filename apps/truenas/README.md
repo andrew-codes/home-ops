@@ -251,7 +251,7 @@ VictoriaMetrics stores the exporter's metrics as dotted Graphite names with no l
 
 ### What the Graphite metrics cannot tell you
 
-The Graphite exporter has no pool health, vdev state or SMART result, and its pool usage series (`truenas.nas.truenas_pool.usage.*`) carries no pool name: with several pools, each of used, total and available is one series holding every pool's value, so any ratio of them mixes pools. It also pushes them about 15 minutes after their own timestamps. Pool health and pool capacity come from a separate source, the health cron job below.
+The Graphite exporter has no pool health, vdev state or SMART result, and its pool usage series (`truenas.nas.truenas_pool.usage.*`) carries no pool name: with several pools, each of used, total and available is one series holding every pool's value, so any ratio of them mixes pools. It also pushes them, and the disk temperature series, about 15 to 20 minutes after their own timestamps. VMSingle's `search.cacheTimestampOffset` is 30m for this reason: with the default 5m every such sample flushed the query cache. Pool health and pool capacity come from a separate source, the health cron job below.
 
 ## Pool and disk health
 

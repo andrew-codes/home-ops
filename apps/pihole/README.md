@@ -262,7 +262,7 @@ rsyslog ruleset, so they do not also fill `/var/log/syslog` on the Pi-hole.
    `pihole2-sealed.yaml` and adds them to that directory's `kustomization.yaml`. Commit the two new files and the
    kustomization change. Both Pi-holes use the one web password, the same one `deploy.ts` sets.
 
-2. **Deploy to the hosts.** `nx run pihole:deploy-observability` installs `prometheus-node-exporter` and the rsyslog
+2. **Deploy to the hosts.** `nx run pihole:deploy-observability` installs `prometheus-node-exporter` (and masks the ipmitool timer of its collectors, which fails in these containers) and the rsyslog
    forwarding of the two log files on both Pi-holes. It does not touch Pi-hole's configuration or need its password, and
    it is safe to run again. `nx run pihole:deploy` runs it as its last step. The Pi-hole hosts' OS logs need
    `nx run pve:deploy-guest-observability` to have run once, which sets the `pihole-1` and `pihole-2` host names the log
