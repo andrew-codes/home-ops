@@ -234,22 +234,28 @@ backups cannot be restored: the PBS holds only ciphertext. On pve-next the stora
 5. **Keep a checked copy of the key in 1Password, before the old host is wiped.** A host that
    loses `/etc/pve/priv/storage/pbs-nas.enc` cannot read its own backups either. The copy is the
    1Password document `pve-next VM backup encryption key` (file `pbs-nas.enc`) in vault `home-ops`.
-   To make one again, run this on a computer where 1Password and the SSH login to pve-next are
-   approved. The key goes straight from pve-next into the document and is never written to a file:
+   When it was made, its fingerprint matched the backups of all eight guests in `pbs-nas` (guests
+   9000, 20130, 20131, 20144, 20170, 30000, 30100 and 120144), so it opens every one of them.
+
+   **Check the copy** (repeat as needed) from the repository root, on a computer where 1Password
+   and the SSH login to pve-next are approved:
    ```bash
-   ssh root@<pve-next> 'cat /etc/pve/priv/storage/pbs-nas.enc' | op document create - --vault home-ops --title "pve-next VM backup encryption key" --file-name pbs-nas.enc
+   python3 -I apps/pve/scripts/check-key-copy.py andrew@pve-next home-ops
    ```
-   Then check it, from the repository root, on the same computer:
+   The check reads only the named document or the file `pbs-nas.enc` on that item. It compares the
+   fingerprint of the configured key file on pve-next with that copy, and reports separately which
+   fingerprint each backup in `pbs-nas` reports. It prints status words, fingerprints and guest IDs,
+   never the key, and it changes nothing. Exit 0 means the copy matches the configured key. Exit 1
+   means no copy matches it. Exit 3 means pve-next has no configured key file. Exit 4 means the
+   check stopped, and the `STOPPED` line names the step that failed.
+
+   **Make a copy** only when the check exits 1, which means no copy matches the configured key.
+   1Password does not stop a second document with the same title, so check first. The key goes
+   straight from pve-next into the document and is never written to a file:
    ```bash
-   python3 -I apps/pve/scripts/check-key-copy.py andrew@<pve-next> home-ops
+   ssh root@pve-next 'cat /etc/pve/priv/storage/pbs-nas.enc' | op document create - --vault home-ops --title "pve-next VM backup encryption key" --file-name pbs-nas.enc
    ```
-   The check compares the fingerprint of the key in use, read on pve-next, with the fingerprint of
-   each Proxmox Backup key it finds in the vault's items whose names mention `pbs`, `pve`,
-   `proxmox`, `backup`, `encrypt`, `truenas` or `.enc`. It prints names, fingerprints and `MATCH` or
-   `NO MATCH`, never the key, and it changes nothing. Exit 0 means a copy matches the key in use.
-   Exit 1 means none does, so make a copy again. Exit 3 means pve-next's backups are not encrypted,
-   and exit 4 means the check stopped, with the reason. Run it again after the copy changes, and
-   before the old host is wiped.
+   Then run the check again. Do this before the old host is wiped.
 
 The playbook never touches this file: nothing in `apps/pve` creates, copies, replaces or
 deletes it, and the storage is added without `--encryption-key`. The key is not read from

@@ -1,183 +1,191 @@
-"""Check, read-only, whether 1Password holds a copy of pve-next's VM backup key.
+"""Check, read-only, whether the 1Password copy of pve-next's VM backup key matches the key in use.
 
-    python3 -I apps/pve/scripts/check-key-copy.py <ssh target, such as andrew@pve-next> [vault, default home-ops]
+    python3 -I apps/pve/scripts/check-key-copy.py andrew@pve-next home-ops
 
-Run it on a computer where 1Password and its SSH agent are unlocked. It:
-  1. reads on pve-next, through sudo, the fingerprint saved on each backup in the
-     pbs-nas storage, and the fingerprint of the key file in use (never the key);
-  2. lists the vault's items and keeps those whose title, field labels or file
-     names mention pbs, pve, proxmox, backup, encrypt, truenas or .enc;
-  3. in those items only, reads attached files, documents, notes and fields
-     labelled like a key, works out the fingerprint of any Proxmox Backup key it
-     finds, and compares it with the one in use.
-It prints names, fingerprints and MATCH or NO MATCH. It never prints, saves or
-logs a key or any other value, and it changes nothing anywhere.
+Run it from the repository root on a computer where 1Password and its SSH login to
+pve-next are approved. It reads:
+  1. on pve-next, through sudo: the fingerprint of the configured key file
+     /etc/pve/priv/storage/pbs-nas.enc, and the fingerprint each backup in the pbs-nas
+     storage reports. The key itself is never read into the output.
+  2. in the vault, only the item titled "pve-next VM backup encryption key": its document,
+     or its file named pbs-nas.enc. No other item, file or field is read.
+It prints fixed status words, fingerprints and guest IDs only, and changes nothing.
+
+Exit status: 0 a copy matches the configured key; 1 no copy matches it; 3 pve-next has no
+configured key file; 4 the check stopped, and STOPPED names only the step that failed.
 """
 import base64
 import hashlib
 import json
-import re
 import subprocess
 import sys
 
 STORAGE = "pbs-nas"
 KEY_FILE = "/etc/pve/priv/storage/%s.enc" % STORAGE
-NAMES = re.compile(r"pbs|pve|proxmox|backup|encrypt|truenas|\.enc", re.I)
-KEYISH_FIELD = re.compile(r"key|enc|pbs|backup", re.I)
+ITEM_TITLE = "pve-next VM backup encryption key"
+FILE_NAME = "pbs-nas.enc"
 FINGERPRINT_INPUT = hashlib.sha256(b"Proxmox Backup Encryption Key Fingerprint").digest()
+SPLIT = "---KEY---"
 
 
-def run(argv, binary=False):
-    result = subprocess.run(argv, capture_output=True)
+class Stop(Exception):
+    """The check cannot go on. The message is fixed text, never output from a command."""
+
+
+def run(argv, what, stdin=None):
+    try:
+        result = subprocess.run(argv, input=stdin, capture_output=True)
+    except OSError:
+        raise Stop("%s could not start" % what)
     if result.returncode != 0:
-        # stderr of ssh, sudo and op carries no secret values
-        message = result.stderr.decode(errors="replace").strip().splitlines()
-        raise RuntimeError("%s failed: %s" % (argv[0], message[-1] if message else result.returncode))
-    return result.stdout if binary else result.stdout.decode()
+        # The command's own stderr is dropped: it could hold anything, key text included.
+        raise Stop("%s failed with status %d" % (what, result.returncode))
+    return result.stdout
 
 
-def json_documents(text):
-    decoder, at, found = json.JSONDecoder(), 0, []
-    while True:
-        start = text.find("{", at)
-        brace = text.find("[", at)
-        if start < 0 or (0 <= brace < start):
-            start = brace
-        if start < 0:
-            return found
-        try:
-            value, end = decoder.raw_decode(text, start)
-        except ValueError:
-            at = start + 1
-            continue
-        found.append(value)
-        at = end
+def load_json(raw, what):
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise Stop("%s did not answer with JSON" % what)
 
 
-def fingerprint_of(raw):
-    """(verdict, fingerprint) for text that may hold a key; never returns the key."""
-    text = raw.decode(errors="replace") if isinstance(raw, bytes) else raw
-    for config in json_documents(text):
-        if not isinstance(config, dict) or "data" not in config:
-            continue
-        if config.get("kdf") not in (None, "None", "none"):
-            return "PASSPHRASE", None
-        try:
-            key = base64.b64decode(config["data"], validate=True)
-        except Exception:
-            return "DAMAGED", None
-        if len(key) != 32:
-            return "DAMAGED", None
-        id_key = hashlib.pbkdf2_hmac("sha256", key, b"_id_key", 10)
-        digest = hashlib.sha256(FINGERPRINT_INPUT + id_key).hexdigest()
-        fingerprint = ":".join(digest[i:i + 2] for i in range(0, 64, 2))
-        stored = config.get("fingerprint")
-        if stored and stored.lower() != fingerprint:
-            return "DAMAGED", None
-        return "KEY", fingerprint
-    return "NOT A KEY", None
+def fingerprint_of(key):
+    """The Proxmox Backup fingerprint of a 32-byte key (the upstream formula)."""
+    id_key = hashlib.pbkdf2_hmac("sha256", key, b"_id_key", 10)
+    digest = hashlib.sha256(FINGERPRINT_INPUT + id_key).hexdigest()
+    return ":".join(digest[i:i + 2] for i in range(0, 64, 2))
 
 
-def in_use(target):
-    """Fingerprints: (the key in use, {older fingerprint: guests})."""
+def classify(raw):
+    """(status, fingerprint) for the bytes of a key file. The whole file must be one key config."""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return "DAMAGED", None
+    try:
+        config = json.loads(text)
+    except ValueError:
+        # Extra text after a key config, or a cut-off one, is damage, not a key.
+        return ("DAMAGED", None) if '"data"' in text else ("NOT A KEY", None)
+    if not isinstance(config, dict) or "data" not in config:
+        return "NOT A KEY", None
+    if config.get("kdf") not in (None, "None", "none"):
+        return "PASSPHRASE", None
+    try:
+        key = base64.b64decode(config["data"], validate=True)
+    except (TypeError, ValueError):
+        return "DAMAGED", None
+    if len(key) != 32:
+        return "DAMAGED", None
+    fingerprint = fingerprint_of(key)
+    stored = config.get("fingerprint")
+    if stored is not None and str(stored).lower() != fingerprint:
+        # A file whose stored fingerprint disagrees with its key is damaged even when the bytes match.
+        return "DAMAGED", None
+    return "KEY", fingerprint
+
+
+def read_pve_next(target):
     script = (
         "set -e; node=$(hostname); "
-        "pvesh get /nodes/$node/storage/%s/content --output-format json; echo; "
+        "pvesh get /nodes/$node/storage/%s/content --output-format json; echo '%s'; "
         "if [ -e %s ]; then proxmox-backup-client key show %s --output-format json; "
-        "else echo '{\"missing\": true}'; fi" % (STORAGE, KEY_FILE, KEY_FILE)
+        "else echo '{\"missing\": true}'; fi" % (STORAGE, SPLIT, KEY_FILE, KEY_FILE)
     )
-    out = run(["ssh", target, "sudo sh -c '%s'" % script.replace("'", "'\\''")])
-    docs = json_documents(out)
-    backups, keyinfo = docs[0], docs[1]
-    newest, by_key = {}, {}
+    out = run(["ssh", target, "sudo sh -c '%s'" % script.replace("'", "'\\''")], "the ssh login to pve-next")
+    if out.count(SPLIT.encode()) != 1:
+        raise Stop("pve-next answered in an unexpected shape")
+    backups_raw, key_raw = out.split(SPLIT.encode() + b"\n", 1)
+    backups = load_json(backups_raw, "the backup listing")
+    keyinfo = load_json(key_raw, "the key file query")
+    return backups, keyinfo
+
+
+def summarize_backups(backups):
+    """Backups grouped by the key each one reports; no time window, every backup counts."""
+    by_key = {}
     for item in backups:
-        vmid, mark = item.get("vmid"), (item.get("encrypted") or "not encrypted").lower()
-        by_key.setdefault(mark, set()).add(vmid)
-        if vmid not in newest or item.get("ctime", 0) > newest[vmid][0]:
-            newest[vmid] = (item.get("ctime", 0), mark)
-    print("Newest backup of each guest in %s:" % STORAGE)
-    for vmid in sorted(newest, key=int):
-        print("  %s: %s" % (vmid, newest[vmid][1]))
-    print("All backups, by key:")
-    for mark in sorted(by_key):
-        print("  %s: guests %s" % (mark, ", ".join(str(v) for v in sorted(by_key[mark], key=int))))
-    # The last backup run: every backup made within a day and a half of the newest one.
-    latest = max([item.get("ctime", 0) for item in backups] or [0])
-    last_run = {(item.get("encrypted") or "not encrypted").lower()
-                for item in backups if item.get("ctime", 0) >= latest - 36 * 3600}
-    if keyinfo.get("missing"):
-        print("Key file %s: missing" % KEY_FILE)
-        current = {mark for mark in last_run if ":" in mark}
-    else:
-        fingerprint = (keyinfo.get("fingerprint") or "").lower()
-        print("Key file %s: present, fingerprint %s" % (KEY_FILE, fingerprint or "not recorded"))
-        current = {fingerprint} if fingerprint else {mark for mark in last_run if ":" in mark}
-    older = {mark: guests for mark, guests in by_key.items() if ":" in mark and mark not in current}
-    return current, older
+        mark = (item.get("encrypted") or "not encrypted").lower()
+        by_key.setdefault(mark, set()).add(item.get("vmid"))
+    return by_key
 
 
-def copies(vault, current, older):
-    items = json.loads(run(["op", "item", "list", "--vault", vault, "--format", "json"]))
-    print("Items in %s: %d" % (vault, len(items)))
-    results = []
-    for summary in items:
-        item = json.loads(run(["op", "item", "get", summary["id"], "--vault", vault, "--format", "json"]))
-        title = item.get("title", "")
-        files = [f.get("name", "") for f in item.get("files") or []]
-        fields = item.get("fields") or []
-        labels = [f.get("label", "") for f in fields]
-        if not any(NAMES.search(name or "") for name in [title] + files + labels):
-            continue
-        print("Candidate: %s | files: %s | fields: %s" % (title, ", ".join(files) or "none", ", ".join(labels) or "none"))
-        places = []
+def copies_in_vault(vault):
+    items = load_json(run(["op", "item", "list", "--vault", vault, "--format", "json"], "the vault listing"),
+                      "the vault listing")
+    matches = [item for item in items if item.get("title") == ITEM_TITLE]
+    found = []
+    for summary in matches:
+        item = load_json(
+            run(["op", "item", "get", summary["id"], "--vault", vault, "--format", "json"], "an item read"),
+            "an item read",
+        )
         if item.get("category") == "DOCUMENT":
-            places.append(("document", run(["op", "document", "get", item["id"], "--vault", vault], binary=True)))
-        else:
-            for name in files:
-                places.append(("file " + name, run(["op", "read", "op://%s/%s/%s" % (vault, item["id"], name)], binary=True)))
-        for field in fields:
-            if field.get("purpose") == "NOTES" or KEYISH_FIELD.search(field.get("label") or ""):
-                if field.get("value"):
-                    places.append(("field " + (field.get("label") or "?"), field["value"]))
-        for where, content in places:
-            verdict, fingerprint = fingerprint_of(content)
-            if verdict == "KEY":
-                if fingerprint in current:
-                    verdict = "MATCH"
-                elif fingerprint in older:
-                    verdict = "OLDER KEY ONLY (opens older backups of guests %s)" % ", ".join(
-                        str(v) for v in sorted(older[fingerprint], key=int))
-                else:
-                    verdict = "NO MATCH (fingerprint %s)" % fingerprint
-            if verdict != "NOT A KEY":
-                results.append(verdict)
-                print("  %s: %s" % (where, verdict))
-    return results
+            found.append(("document", run(["op", "document", "get", summary["id"], "--vault", vault],
+                                          "a document read")))
+        elif any(f.get("name") == FILE_NAME for f in item.get("files") or []):
+            found.append(("file %s" % FILE_NAME, run(
+                ["op", "read", "op://%s/%s/%s" % (vault, summary["id"], FILE_NAME)], "a file read")))
+    return found
 
 
 def main():
     if len(sys.argv) < 2:
         print(__doc__)
-        sys.exit(2)
+        return 4
     target, vault = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 else "home-ops")
-    current, older = in_use(target)
-    if not current:
-        print("RESULT: pve-next uses no encryption key for %s, so its newest backups are not encrypted." % STORAGE)
-        sys.exit(3)
-    if len(current) > 1:
-        print("NOTE: the newest backups use more than one key: %s" % ", ".join(sorted(current)))
-    results = copies(vault, current, older)
-    if "MATCH" in results:
-        print("RESULT: a copy that matches the key in use is in %s." % vault)
-        sys.exit(0)
-    print("RESULT: no copy of the key in use is in %s." % vault)
-    sys.exit(1)
+    backups, keyinfo = read_pve_next(target)
+    by_key = summarize_backups(backups)
+
+    if keyinfo.get("missing"):
+        print("Configured key file %s: missing." % KEY_FILE)
+        print("RESULT: pve-next has no configured key file, so there is nothing to compare.")
+        return 3
+    configured = (keyinfo.get("fingerprint") or "").lower()
+    if not configured:
+        raise Stop("the key file query gave no fingerprint")
+    print("Configured key file %s: fingerprint %s." % (KEY_FILE, configured))
+    for mark in sorted(by_key):
+        guests = ", ".join(str(v) for v in sorted(by_key[mark], key=lambda v: int(v or 0)))
+        if mark == configured:
+            print("Backups that report the configured key: guests %s." % guests)
+        elif mark == "not encrypted":
+            print("Backups that are not encrypted: guests %s." % guests)
+        else:
+            print("Backups that report another key: guests %s." % guests)
+
+    found = copies_in_vault(vault)
+    if not found:
+        print("Vault %s: no item titled \"%s\" with its document or %s." % (vault, ITEM_TITLE, FILE_NAME))
+        print("RESULT: no copy of the configured key is in %s." % vault)
+        return 1
+    matched = False
+    for where, raw in found:
+        status, fingerprint = classify(raw)
+        if status == "KEY":
+            if fingerprint == configured:
+                status, matched = "MATCH", True
+            elif fingerprint in by_key:
+                guests = ", ".join(str(v) for v in sorted(by_key[fingerprint], key=lambda v: int(v or 0)))
+                status = "OLDER KEY ONLY (opens backups of guests %s)" % guests
+            else:
+                status = "NO MATCH"
+        print("%s: %s" % (where, status))
+    if matched:
+        print("RESULT: a copy that matches the configured key is in %s." % vault)
+        return 0
+    print("RESULT: no copy of the configured key is in %s." % vault)
+    return 1
 
 
-try:
-    main()
-except (RuntimeError, ValueError, IndexError, KeyError, OSError) as error:
-    # These messages name a command, a file or a position, never a value. OSError covers
-    # a missing ssh or op program, which would otherwise end in a traceback.
-    print("STOPPED: %s: %s" % (type(error).__name__, error))
-    sys.exit(4)
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Stop as stop:
+        print("STOPPED: %s." % stop)
+        sys.exit(4)
+    except Exception as error:
+        # Only the exception's type, never its text: a message could carry key material.
+        print("STOPPED: unexpected %s." % type(error).__name__)
+        sys.exit(4)
