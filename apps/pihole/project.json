@@ -42,6 +42,8 @@
     "test": {
       "executor": "nx:run-commands",
       "inputs": [
+        "^default",
+        "testShared",
         "default",
         "{workspaceRoot}/packages/configure-jest/src/**/*",
         "{workspaceRoot}/packages/test-leftovers/leftovers.*",

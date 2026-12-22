@@ -4,21 +4,33 @@
       "analyzeSourceFiles": true
     }
   },
-  "tasksRunnerOptions": {
-    "default": {
-      "runner": "nx/tasks-runners/default",
-      "options": {
-        "cacheableOperations": [
-          "compile",
-          "generate",
-          "lint",
-          "prepare",
-          "prestart",
-          "test",
-          "package"
-        ]
-      }
-    }
+  "namedInputs": {
+    "testShared": [
+      "testTools",
+      "testConfig",
+      "{workspaceRoot}/yarn.lock",
+      "{workspaceRoot}/package.json"
+    ],
+    "testConfig": [
+      "{workspaceRoot}/tsconfig*.json",
+      "{workspaceRoot}/jest.config.*",
+      "{workspaceRoot}/.nvmrc",
+      "{workspaceRoot}/.yarnrc.yml"
+    ],
+    "testTools": [
+      { "runtime": "node --version 2>&1 || echo missing" },
+      { "runtime": "python3 --version 2>&1 || echo missing" },
+      { "runtime": "bash --version 2>&1 || echo missing" },
+      { "runtime": "jq --version 2>&1 || echo missing" },
+      { "runtime": "docker --version 2>&1 || echo missing" },
+      { "runtime": "ansible --version 2>&1 || echo missing" },
+      { "runtime": "ssh -V 2>&1 || echo missing" },
+      { "runtime": "zsh --version 2>&1 || echo missing" },
+      { "runtime": "kubeseal --version 2>&1 || echo missing" },
+      { "env": "ImageVersion" },
+      { "runtime": "pwsh --version 2>&1 || echo missing" },
+      { "runtime": "git --version 2>&1 || echo missing" }
+    ]
   },
   "npmScope": "@ha",
   "extends": "nx/presets/npm.json",
@@ -76,6 +88,7 @@
       "dependsOn": ["^prepare", "prepare", "compile"]
     },
     "lint": {
+      "cache": false,
       "dependsOn": ["^prepare", "prepare"]
     },
     "prepare": {
@@ -88,7 +101,14 @@
       "dependsOn": ["^prepare", "prepare", "^generate", "generate", "prestart"]
     },
     "test": {
-      "dependsOn": ["^prepare", "prepare"]
+      "cache": true,
+      "dependsOn": ["^prepare", "prepare"],
+      "inputs": ["default", "^default", "testShared"]
+    },
+    "test/*": {
+      "cache": true,
+      "dependsOn": ["^prepare", "prepare"],
+      "inputs": ["default", "^default", "testShared"]
     },
     "@ha/nx-executors:upload-codecov": {
       "dependsOn": ["^prepare", "prepare"]

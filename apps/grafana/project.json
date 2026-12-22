@@ -7,6 +7,8 @@
     "test": {
       "executor": "nx:run-commands",
       "inputs": [
+        "^default",
+        "testShared",
         "{projectRoot}/**/*",
         "{workspaceRoot}/packages/test-leftovers/leftovers.*",
         "{workspaceRoot}/deployments/base/grafana/dashboards/hardware-health.json",

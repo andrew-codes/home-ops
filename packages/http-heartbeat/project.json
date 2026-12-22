@@ -17,7 +17,7 @@
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
         "command": "jest",
-        "cwd": "packages/mqtt-heartbeat"
+        "cwd": "{projectRoot}"
       }
     },
     "code-coverage": {

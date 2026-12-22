@@ -7,12 +7,14 @@
     "test": {
       "executor": "nx:run-commands",
       "inputs": [
+        "^default",
+        "testShared",
         "{projectRoot}/**/*",
+        "{workspaceRoot}/.github/**/*",
+        "{workspaceRoot}/nx.json",
+        "{workspaceRoot}/package.json",
+        "{workspaceRoot}/**/project.json",
         "{workspaceRoot}/packages/test-leftovers/leftovers.*",
-        "{workspaceRoot}/.github/workflows/pull-request-master.yml",
-        "{workspaceRoot}/.github/workflows/tests.yml",
-        "{workspaceRoot}/.github/workflows/commit-main.yml",
-        "{workspaceRoot}/.github/workflows/deploy-all.yml",
         "{workspaceRoot}/deployments/production/remodel/**/*",
         "{workspaceRoot}/deployments/production/remodel-gallery/**/*",
         "{workspaceRoot}/deployments/base/home-assistant-db/restore-check.sh",
@@ -23,11 +25,10 @@
         "{workspaceRoot}/packages/configuration-1password/**/*",
         "{workspaceRoot}/apps/andrew-mbp/src/setup.sh",
         "{workspaceRoot}/apps/dorri-mbp/src/setup.sh",
-        "{workspaceRoot}/**/project.json",
         "{workspaceRoot}/**/package.json"
       ],
       "options": {
-        "command": "./tests/tailscale-macos.test.sh && ./tests/cloudflare-access-azure-idp.test.sh && ./tests/remodel-gallery-publish-video.test.sh && ./tests/remodel-gallery-hide-eadir.test.sh && ./tests/remodel-gallery-layout.test.sh && ./tests/unpublished-apps.test.sh && ./tests/with-stream-token.test.sh && ./tests/rotate-control4-owner-password.test.sh && ./tests/dependabot-pull-request.test.sh && ./tests/invoke-builds-executors-first.test.mjs && ./tests/lint-ansible-input.test.sh && ./tests/home-assistant-restore-check.test.sh",
+        "command": "./tests/tailscale-macos.test.sh && ./tests/cloudflare-access-azure-idp.test.sh && ./tests/remodel-gallery-publish-video.test.sh && ./tests/remodel-gallery-hide-eadir.test.sh && ./tests/remodel-gallery-layout.test.sh && ./tests/unpublished-apps.test.sh && ./tests/with-stream-token.test.sh && ./tests/rotate-control4-owner-password.test.sh && ./tests/dependabot-pull-request.test.sh && ./tests/invoke-builds-executors-first.test.mjs && ./tests/lint-ansible-input.test.sh && ./tests/home-assistant-restore-check.test.sh && ./tests/nx-cloud-ci.test.sh",
         "cwd": "{projectRoot}"
       }
     }
