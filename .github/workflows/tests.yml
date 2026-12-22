@@ -35,7 +35,7 @@ jobs:
         working-directory: resources/firstmate-vm
 
   pve_windows_dev:
-    name: Tests - pve, windows-dev and firstmate-vm Jest
+    name: Tests - pve and windows-dev
     runs-on: ubuntu-latest
     # Above the longest normal run and the test image builds' own limits (two images,
     # each with two 10-minute archive builds), so a hang stops here, not at GitHub's default.
@@ -60,14 +60,8 @@ jobs:
         run: corepack enable
       - name: Install deps
         run: yarn
-      - name: Run pve, windows-dev and firstmate-vm Jest and rule tests
-        # Both commands run even when the first fails, so every failure shows in one run. The
-        # Jest and rule tests wait here, not in the longest job, which is already the slowest.
-        run: |
-          status=0
-          yarn nx run-many --target=test --parallel --projects=pve,windows-dev || status=1
-          yarn nx run firstmate-vm:test/not-python || status=1
-          exit "$status"
+      - name: Run pve and windows-dev tests
+        run: yarn nx run-many --target=test --parallel --projects=pve,windows-dev
 
   other:
     name: Tests - everything else
@@ -96,7 +90,15 @@ jobs:
       - name: Install deps
         run: yarn
       - name: Run all other tests
-        run: yarn nx run-many --target=test --parallel --all --exclude=firstmate-vm,pve,windows-dev
+        # The Jest and rule tests of firstmate-vm run beside the other projects, not after them, so
+        # the job takes no longer. Both commands are waited for, so every failure shows in one run.
+        run: |
+          status=0
+          yarn nx run firstmate-vm:test/not-python &
+          not_python=$!
+          yarn nx run-many --target=test --parallel --all --exclude=firstmate-vm,pve,windows-dev || status=1
+          wait "$not_python" || status=1
+          exit "$status"
       - name: Coverage
         # Dependabot's runs get no Actions secrets, so they have no Codecov token, and
         # Codecov rate limits uploads without one. Its runs skip the upload and so have
