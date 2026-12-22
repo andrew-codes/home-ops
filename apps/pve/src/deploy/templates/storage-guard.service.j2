@@ -8,5 +8,5 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 /usr/local/lib/storage-guard/storage-guard.py --nic {{ pve_storage_nic }} --bridge {{ pve_storage_bridge }} --state-dir /var/lib/storage-guard run http://{{ observability_host }}:{{ observability_influx_port }}/api/v1/import/prometheus
-# The guard budgets about 45 seconds a try; this only stops a hang before the next run starts.
+# The guard budgets about 40 seconds a try; this only stops a hang before the next run starts.
 TimeoutStartSec=120

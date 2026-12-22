@@ -27,49 +27,51 @@
   changed_when: false
   failed_when: false
 
-- name: Create the storage guard directory
-  ansible.builtin.file:
-    path: /usr/local/lib/storage-guard
-    state: directory
-    owner: root
-    group: root
-    mode: "0755"
-
-- name: Install the storage guard script
-  ansible.builtin.copy:
-    src: storage-guard.py
-    dest: /usr/local/lib/storage-guard/storage-guard.py
-    owner: root
-    group: root
-    mode: "0755"
-
-- name: Install the storage guard service
-  ansible.builtin.template:
-    src: storage-guard.service.j2
-    dest: /etc/systemd/system/storage-guard.service
-    owner: root
-    group: root
-    mode: "0644"
-  register: storage_guard_service
-
-- name: Install the storage guard timer
-  ansible.builtin.copy:
-    src: storage-guard.timer
-    dest: /etc/systemd/system/storage-guard.timer
-    owner: root
-    group: root
-    mode: "0644"
-  register: storage_guard_timer
-
-- name: Reload systemd units after a storage guard unit change
-  ansible.builtin.systemd:
-    daemon_reload: yes
-  when: storage_guard_service is changed or storage_guard_timer is changed
-
-# Everything from arming the timer to the verdict is one block: a failure anywhere in it
-# ends in the rescue, which disarms a timer this run started and then fails the play.
+# Everything from the first file written to the verdict is one block: a failure anywhere in
+# it ends in the rescue, which tries to disarm a timer this run started, reads back what
+# systemd says and fails the play. storage_guard_root is empty on the host; a test points it
+# at a scratch folder.
 - name: Start the storage guard and report
   block:
+    - name: Create the storage guard directory
+      ansible.builtin.file:
+        path: "{{ storage_guard_root | default('') }}/usr/local/lib/storage-guard"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the storage guard script
+      ansible.builtin.copy:
+        src: storage-guard.py
+        dest: "{{ storage_guard_root | default('') }}/usr/local/lib/storage-guard/storage-guard.py"
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the storage guard service
+      ansible.builtin.template:
+        src: storage-guard.service.j2
+        dest: "{{ storage_guard_root | default('') }}/etc/systemd/system/storage-guard.service"
+        owner: root
+        group: root
+        mode: "0644"
+      register: storage_guard_service
+
+    - name: Install the storage guard timer
+      ansible.builtin.copy:
+        src: storage-guard.timer
+        dest: "{{ storage_guard_root | default('') }}/etc/systemd/system/storage-guard.timer"
+        owner: root
+        group: root
+        mode: "0644"
+      register: storage_guard_timer
+
+    - name: Reload systemd units after a storage guard unit change
+      ansible.builtin.systemd:
+        daemon_reload: yes
+      when: storage_guard_service is changed or storage_guard_timer is changed
+
     - name: Ensure the storage guard timer is enabled and running
       ansible.builtin.systemd:
         name: storage-guard.timer
@@ -111,13 +113,27 @@
       register: storage_guard_disarm
       ignore_errors: true
 
-    - name: Say what happened to the timer
+    # What the play says about the timer is what systemd answers now, not what the play meant to do.
+    - name: Read the timer's enablement after the failure
+      ansible.builtin.command: systemctl is-enabled storage-guard.timer
+      register: storage_guard_enabled_after
+      changed_when: false
+      failed_when: false
+
+    - name: Read the timer's activity after the failure
+      ansible.builtin.command: systemctl is-active storage-guard.timer
+      register: storage_guard_active_after
+      changed_when: false
+      failed_when: false
+
+    - name: Say what the timer is now
       ansible.builtin.set_fact:
         storage_guard_failure_note: >-
-          {{ ('The timer could NOT be disarmed: stop it with `systemctl disable --now storage-guard.timer`.' if storage_guard_disarm is failed
-              else 'The timer was disarmed because this was the first install.')
-             if storage_guard_was_enabled.stdout | trim != 'enabled'
-             else 'The timer that was already installed keeps running.' }}
+          The timer was {{ 'enabled' if storage_guard_was_enabled.stdout | trim == 'enabled' else 'not enabled' }} before this run;
+          systemd now says it is {{ storage_guard_enabled_after.stdout | trim | default('unknown', true) }} and
+          {{ storage_guard_active_after.stdout | trim | default('unknown', true) }}.
+          {{ 'It is still armed: stop it with `systemctl disable --now storage-guard.timer` if this first install is not wanted.'
+             if storage_guard_was_enabled.stdout | trim != 'enabled' and storage_guard_active_after.stdout | trim == 'active' else '' }}
 
     # The verdict is printed even when the failure came before the report was reached.
     - name: Print the verdict after a failure

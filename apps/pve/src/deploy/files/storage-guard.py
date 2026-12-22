@@ -47,11 +47,12 @@ import urllib.request
 CHIP_ID = ("0x8086", "0x125c")  # Intel I226-V
 BDF = re.compile(r"^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$")
 MAX_TRIES = 3
-# The kernel line igc writes when it reads all ones from the chip.
+# The kernel line igc writes when it reads all ones from the chip: "igc <address> <nic>: <payload>".
 LOG_MARK = "PCIe link lost"
+LOG_PAYLOAD = "PCIe link lost, device now detached"
 # Seconds one repair attempt may take in all, measured on the monotonic clock, and the most
 # each wait inside it may take. The service's TimeoutStartSec must stay above the budget.
-REPAIR_BUDGET = 45
+REPAIR_BUDGET = 40  # plus up to 15 s of timer wait and 1 s of timer accuracy stays under a minute
 WAIT_DEVICE = 8
 WAIT_DRIVER = 8
 WAIT_LINK = 10
@@ -327,7 +328,7 @@ class Guard:
             if entry["value"] != entry["wanted"]:
                 if deadline is not None and self.host.monotonic() >= deadline:
                     break
-                if not self.exact(identity, ("match",)):
+                if not self.exact(identity, ("match",), answering=True):
                     break
                 self.host.write(self.device_dir(entry["device"]) + "/" + entry["file"], entry["wanted"])
         after = self.power_report(identity)
@@ -354,7 +355,7 @@ class Guard:
         return bool(applied) and applied["boot"] == self.boot_id() and applied["bdf"] == identity["bdf"]
 
     # Kernel log --------------------------------------------------------------------------
-    def read_journal(self, bdf: str) -> bool:
+    def read_journal(self, bdf: str, driver: str) -> bool:
         """Read the kernel records after the saved position once, and say whether one is a fresh loss of this chip."""
         cursor = self.state["journal_cursor"]
         if not cursor and not self.state["journal_floor_us"]:
@@ -368,7 +369,7 @@ class Guard:
         threshold = max(self.state["journal_floor_us"], self.state["last_repair_start_us"])
         # The kernel writes "<driver> <address>: <message>", and netdev_err adds the interface
         # name ("igc <address> nic1: <message>"): only a line this chip emitted counts.
-        mine = re.compile(r"^\S+ " + re.escape(bdf) + r"( \S+)?: " + re.escape(LOG_MARK))
+        mine = re.compile("^" + re.escape(driver) + " " + re.escape(bdf) + r"( \S+)?: " + re.escape(LOG_PAYLOAD) + "$")
         lost = False
         for line in text.splitlines():
             try:
@@ -411,13 +412,21 @@ class Guard:
             return True
         return False
 
-    def exact(self, identity: dict, allowed: tuple) -> bool:
-        """Recheck the learned topology before a write; another device halts, an ambiguous one just stops this try."""
+    def exact(self, identity: dict, allowed: tuple, answering: bool = False) -> bool:
+        """Recheck the learned topology before a write; another device halts, an ambiguous one just stops this try.
+
+        `answering` also requires the chip's config space to read as a live device: the writes
+        that follow a recovery (power, bridge, up) belong to a chip that is back, not to one
+        that is silent or whose config cannot be read.
+        """
         status, detail = self.confirm(identity)
         if status == "mismatch":
             self.halt("identity_mismatch", detail)
         elif status not in allowed:
             self.say("not writing: the chip is %s, which does not prove it is the learned one" % status)
+        elif answering and self.lost_on_bus(identity["bdf"]) is not False:
+            self.say("not writing: the chip does not answer")
+            return False
         return status in allowed
 
     def run_within(self, argv: list[str], deadline: float) -> tuple[int, str]:
@@ -435,7 +444,7 @@ class Guard:
         """
         bdf = identity["bdf"]
         if self.chip_present(identity) and (evidence or self.lost_on_bus(bdf) is True):
-            if self.expired(deadline) or not self.exact(identity, ("match", "gone")):
+            if self.expired(deadline) or not self.exact(identity, ("match",)):
                 return False
             if not self.host.write(self.device_dir(bdf) + "/remove", "1"):
                 return False
@@ -473,17 +482,17 @@ class Guard:
             self.say("the driver did not bind the chip again")
             return False
         # Every write below follows a fresh check that the chip and its port are the learned ones.
-        if self.expired(deadline) or not self.exact(identity, ("match",)):
+        if self.expired(deadline) or not self.exact(identity, ("match",), answering=True):
             return False
         self.power_off(identity, deadline)
         if self.master_of(self.nic) != self.bridge:
-            if self.expired(deadline) or not self.exact(identity, ("match",)):
+            if self.expired(deadline) or not self.exact(identity, ("match",), answering=True):
                 return False
             code, text = self.run_within(["ip", "link", "set", self.nic, "master", self.bridge], deadline)
             if code != 0:
                 self.say("could not put %s back into %s: %s" % (self.nic, self.bridge, text.strip()))
                 return False
-        if self.expired(deadline) or not self.exact(identity, ("match",)):
+        if self.expired(deadline) or not self.exact(identity, ("match",), answering=True):
             return False
         code, text = self.run_within(["ip", "link", "set", self.nic, "up"], deadline)
         if code != 0:
@@ -512,7 +521,7 @@ class Guard:
         self.wait(WAIT_LINK, deadline, lambda: self.link()["carrier"] == 1 and self.link()["speed"] > 0)
         link = self.link()
         # The endpoint is read again after the last write: a swapped device is not a repair.
-        structural = (self.confirm(identity)[0] == "match" and self.driver_of(identity["bdf"]) == identity["driver"]
+        structural = (self.exact(identity, ("match",), answering=True) and self.driver_of(identity["bdf"]) == identity["driver"]
                       and self.master_of(self.nic) == self.bridge and self.admin_up())
         healthy = link["carrier"] == 1 and link["speed"] > 0
         self.say("after the repair: driver %s, bridge %s, up %s, carrier %d, %d Mbit/s: %s" % (
@@ -582,7 +591,7 @@ class Guard:
             self.reason = halted["detail"]
             self.save()
             return
-        logged = self.read_journal(identity["bdf"])
+        logged = self.read_journal(identity["bdf"], identity["driver"])
         lost = self.lost_on_bus(identity["bdf"]) if status != "gone" else None
         fault = self.state["fault"]
         if (logged or lost) and not fault and status == "partial":

@@ -4,7 +4,7 @@ Intent (the second review of the storage port repair): a repair must reach the w
 receiver as its own alert, also when two repairs happen while the metrics store cannot be
 reached. The guard's real `run` command pushes into a throwaway VictoriaMetrics, a
 throwaway vmalert evaluates the real rules from deployments/production/alerting/pve-vmrules.yaml
-against it, and a local HTTP server stands in for Alertmanager and records what it is sent.
+against it, a real Alertmanager routes them, and a receiver container on the same disposable network records what it is sent.
 
 What this cannot show: the physical I226-V falling off a real bus, the time from loss to
 iSCSI recovery, or the real alert receivers. Those stay unproven until the guard runs on
@@ -12,14 +12,12 @@ the host.
 """
 
 import contextlib
-import http.server
 import io
 import json
 import pathlib
 import socket
 import subprocess
 import tempfile
-import threading
 import time
 import unittest
 import urllib.request
@@ -35,6 +33,7 @@ VMALERT_IMAGE = "victoriametrics/vmalert:v1.156.0"
 YQ_IMAGE = "mikefarah/yq:4.54.3"
 # Keep in step with apps/alerting/scripts/test-alertmanager.sh.
 ALERTMANAGER_IMAGE = "prom/alertmanager:v0.34.1"
+RECEIVER_IMAGE = "python:3.13-alpine"
 ALERTMANAGER = ROOT.parent.parent / "deployments" / "base" / "alerting" / "vmalertmanager.yaml"
 
 
@@ -54,9 +53,8 @@ def docker_works():
 @unittest.skipUnless(docker_works(), "docker is not available")
 class StorageGuardStackTest(unittest.TestCase):
     # Containers sit on their own docker network, never the host's: the metrics store is
-    # published on loopback only, vmalert reaches it by name, and the receiver (a plain
-    # server in this process) listens on the network's gateway address only, so no other
-    # machine can reach it and the test needs no host networking.
+    # published on loopback only, vmalert reaches it by name, and the receiver is a
+    # container of the same network with no published port, so no host listener exists.
     @classmethod
     def setUpClass(cls):
         cls.work = tempfile.TemporaryDirectory()
@@ -75,33 +73,19 @@ class StorageGuardStackTest(unittest.TestCase):
         cls.network = "sg-test-net-" + cls.suffix
         subprocess.run(["docker", "network", "create", cls.network], capture_output=True, text=True, check=True)
         cls.addClassCleanup(subprocess.run, ["docker", "network", "rm", cls.network], capture_output=True)
-        cls.notifications = []
-        notifications = cls.notifications
-
-        class Receiver(http.server.BaseHTTPRequestHandler):
-            def do_POST(handler):
-                body = handler.rfile.read(int(handler.headers["Content-Length"]))
-                notifications.append(json.loads(body))
-                handler.send_response(200)
-                handler.end_headers()
-                handler.wfile.write(b"{}")
-
-            def log_message(handler, *args):
-                pass
-        gateway = subprocess.run(["docker", "network", "inspect", "-f", "{{(index .IPAM.Config 0).Gateway}}", cls.network],
-                                 capture_output=True, text=True, check=True).stdout.strip()
-        try:
-            cls.receiver = http.server.HTTPServer((gateway, 0), Receiver)
-        except OSError as error:
-            # Docker Desktop's gateway address is not an address of this machine.
-            raise unittest.SkipTest("the docker network gateway cannot be bound here: %s" % error)
-        cls.receiver_host = gateway
-        cls.receiver_port = cls.receiver.server_address[1]
-        threading.Thread(target=cls.receiver.serve_forever, daemon=True).start()
-        cls.addClassCleanup(cls.receiver.server_close)
-        cls.addClassCleanup(cls.receiver.shutdown)
+        # The receiver is a container on the same network that prints each notification as
+        # one line, read back with docker logs, so nothing listens on the host.
+        server = ("import http.server,sys\n"
+                  "class H(http.server.BaseHTTPRequestHandler):\n"
+                  " def do_POST(s):\n"
+                  "  print(s.rfile.read(int(s.headers['Content-Length'])).decode().replace(chr(10),' '),flush=True)\n"
+                  "  s.send_response(200);s.end_headers();s.wfile.write(b'{}')\n"
+                  " def log_message(s,*a):pass\n"
+                  "http.server.HTTPServer(('0.0.0.0',8080),H).serve_forever()\n")
+        cls.receiver = cls.start("recv", RECEIVER_IMAGE, ["python", "-u", "-c", server])
+        cls.receiver_port = 8080
         # The real routes and grouping, with every receiver replaced by a webhook to this process.
-        receivers = ", ".join('{"name": "%s", "webhook_configs": [{"url": "http://%s:%d/"}]}' % (name, gateway, cls.receiver_port)
+        receivers = ", ".join('{"name": "%s", "webhook_configs": [{"url": "http://%s:%d/"}]}' % (name, cls.receiver, cls.receiver_port)
                               for name in ("home-assistant", "healthchecks", "jira-incidents"))
         with open(work / "alertmanager.template.yaml") as source:
             rendered = subprocess.run(["docker", "run", "--rm", "-i", YQ_IMAGE, "del(.global) | .receivers = [%s]" % receivers],
@@ -126,6 +110,11 @@ class StorageGuardStackTest(unittest.TestCase):
         cls.addClassCleanup(subprocess.run, ["docker", "rm", "-f", container], capture_output=True)
         subprocess.run(command + [image] + args, capture_output=True, text=True, check=True)
         return container
+
+    @property
+    def notifications(self):
+        logs = subprocess.run(["docker", "logs", self.receiver], capture_output=True, text=True).stdout
+        return [json.loads(line) for line in logs.splitlines() if line.startswith("{")]
 
     @classmethod
     def up(cls, port, path):

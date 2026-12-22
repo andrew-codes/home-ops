@@ -259,7 +259,7 @@ tests:
               nic: nic1
               repair: "1700000000"
             exp_annotations:
-              summary: "Proxmox host pve-next repaired its storage port nic1"
+              summary: "Proxmox host pve-next attempted to repair its storage port nic1"
               description: 'The storage guard on pve-next tried to repair the network chip of nic1 after it fell off the PCIe bus. This alert does not say whether the repair worked: on the host run `journalctl -u storage-guard` and check `storage_guard_last_repair_verified` to see; the guard stops after three failed tries in a row (`storage_guard_state{state="halted"}`) until `storage-guard.py reset`.'
               dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
       - eval_time: 80m
@@ -283,7 +283,7 @@ tests:
               nic: nic1
               repair: "1700000000"
             exp_annotations:
-              summary: "Proxmox host pve-next repaired its storage port nic1"
+              summary: "Proxmox host pve-next attempted to repair its storage port nic1"
               description: 'The storage guard on pve-next tried to repair the network chip of nic1 after it fell off the PCIe bus. This alert does not say whether the repair worked: on the host run `journalctl -u storage-guard` and check `storage_guard_last_repair_verified` to see; the guard stops after three failed tries in a row (`storage_guard_state{state="halted"}`) until `storage-guard.py reset`.'
               dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
           - exp_labels:
@@ -292,7 +292,7 @@ tests:
               nic: nic1
               repair: "1700000300"
             exp_annotations:
-              summary: "Proxmox host pve-next repaired its storage port nic1"
+              summary: "Proxmox host pve-next attempted to repair its storage port nic1"
               description: 'The storage guard on pve-next tried to repair the network chip of nic1 after it fell off the PCIe bus. This alert does not say whether the repair worked: on the host run `journalctl -u storage-guard` and check `storage_guard_last_repair_verified` to see; the guard stops after three failed tries in a row (`storage_guard_state{state="halted"}`) until `storage-guard.py reset`.'
               dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
 
@@ -312,7 +312,7 @@ tests:
               nic: nic1
               repair: "1700000000"
             exp_annotations:
-              summary: "Proxmox host pve-next repaired its storage port nic1"
+              summary: "Proxmox host pve-next attempted to repair its storage port nic1"
               description: 'The storage guard on pve-next tried to repair the network chip of nic1 after it fell off the PCIe bus. This alert does not say whether the repair worked: on the host run `journalctl -u storage-guard` and check `storage_guard_last_repair_verified` to see; the guard stops after three failed tries in a row (`storage_guard_state{state="halted"}`) until `storage-guard.py reset`.'
               dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
 
@@ -347,7 +347,7 @@ tests:
               nic: nic1
             exp_annotations:
               summary: "The storage guard on pve-next stopped reporting"
-              description: "No heartbeat from the storage guard on pve-next has arrived for 8 minutes, so a lost storage port may not be repaired by itself. Either the guard has stopped, or its metrics are not arriving while the guard may still run. On the host run `systemctl status storage-guard.timer storage-guard.service` and `journalctl -u storage-guard`; if the guard is stopped, run `OP_VAULT=home-ops PVE_STORAGE_NIC=<port> yarn nx run pve:deploy-storage-guard` to put it back. This warning stays until the guard reports again or its record is deleted (see apps/pve README, storage port guard). If the whole host or the metrics store is down, other alerts say so."
+              description: "No heartbeat from the storage guard on pve-next has arrived for 8 minutes, so a lost storage port may not be repaired by itself. Either the guard has stopped, or its metrics are not arriving while the guard may still run. On the host run `systemctl status storage-guard.timer storage-guard.service` and `journalctl -u storage-guard`; if the guard is stopped, run `OP_VAULT=home-ops PVE_STORAGE_NIC=<port> yarn nx run pve:deploy-storage-guard` to put it back. This warning stays until the guard reports again or the host is put on the retired list of this rule (see apps/pve README, storage port guard). If the whole host or the metrics store is down, other alerts say so."
               dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
 
   # The marker pve:storage_guard_reported renews itself, so the warning does not end
@@ -367,7 +367,7 @@ tests:
               nic: nic1
             exp_annotations:
               summary: "The storage guard on pve-next stopped reporting"
-              description: "No heartbeat from the storage guard on pve-next has arrived for 8 minutes, so a lost storage port may not be repaired by itself. Either the guard has stopped, or its metrics are not arriving while the guard may still run. On the host run `systemctl status storage-guard.timer storage-guard.service` and `journalctl -u storage-guard`; if the guard is stopped, run `OP_VAULT=home-ops PVE_STORAGE_NIC=<port> yarn nx run pve:deploy-storage-guard` to put it back. This warning stays until the guard reports again or its record is deleted (see apps/pve README, storage port guard). If the whole host or the metrics store is down, other alerts say so."
+              description: "No heartbeat from the storage guard on pve-next has arrived for 8 minutes, so a lost storage port may not be repaired by itself. Either the guard has stopped, or its metrics are not arriving while the guard may still run. On the host run `systemctl status storage-guard.timer storage-guard.service` and `journalctl -u storage-guard`; if the guard is stopped, run `OP_VAULT=home-ops PVE_STORAGE_NIC=<port> yarn nx run pve:deploy-storage-guard` to put it back. This warning stays until the guard reports again or the host is put on the retired list of this rule (see apps/pve README, storage port guard). If the whole host or the metrics store is down, other alerts say so."
               dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
 
   - name: a silent guard that reports again ends its warning
@@ -385,7 +385,7 @@ tests:
               nic: nic1
             exp_annotations:
               summary: "The storage guard on pve-next stopped reporting"
-              description: "No heartbeat from the storage guard on pve-next has arrived for 8 minutes, so a lost storage port may not be repaired by itself. Either the guard has stopped, or its metrics are not arriving while the guard may still run. On the host run `systemctl status storage-guard.timer storage-guard.service` and `journalctl -u storage-guard`; if the guard is stopped, run `OP_VAULT=home-ops PVE_STORAGE_NIC=<port> yarn nx run pve:deploy-storage-guard` to put it back. This warning stays until the guard reports again or its record is deleted (see apps/pve README, storage port guard). If the whole host or the metrics store is down, other alerts say so."
+              description: "No heartbeat from the storage guard on pve-next has arrived for 8 minutes, so a lost storage port may not be repaired by itself. Either the guard has stopped, or its metrics are not arriving while the guard may still run. On the host run `systemctl status storage-guard.timer storage-guard.service` and `journalctl -u storage-guard`; if the guard is stopped, run `OP_VAULT=home-ops PVE_STORAGE_NIC=<port> yarn nx run pve:deploy-storage-guard` to put it back. This warning stays until the guard reports again or the host is put on the retired list of this rule (see apps/pve README, storage port guard). If the whole host or the metrics store is down, other alerts say so."
               dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
       - eval_time: 9d12h
         alertname: PVEStorageGuardSilent

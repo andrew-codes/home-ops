@@ -904,5 +904,96 @@ class HostChangesTest(GuardTest):
         self.assertEqual(len([w for w in self.host.writes if "/link/" in w[0] or "/power/" in w[0]]), 1)
 
 
+    def test_only_the_igc_loss_payload_of_the_learned_chip_counts(self):
+        self.learned()
+        for message in ("igc 0000:04:00.0 nic1: PCIe link lost counter reset",
+                        "e1000e 0000:04:00.0 nic1: PCIe link lost, device now detached",
+                        "igc 0000:04:00.0 nic1: PCIe link lost, device now detached again"):
+            self.host.log(message)
+        self.cycle()
+        self.assertEqual(self.saved()["repairs"], 0)
+
+    def test_power_writes_stop_when_the_chip_stops_answering_between_two_writes(self):
+        self.learned()
+        self.host.boot = "boot-2"
+        for name in ("l1_aspm", "l1_2_aspm"):
+            (self.host.chip_dir / "link" / name).write_text("1\n")
+        original = self.host.write
+        writes = []
+
+        def go_silent_after_first_write(path, value):
+            writes.append(path)
+            result = original(path, value)
+            if len(writes) == 1:
+                self.host.fall_off()
+            return result
+        self.host.write = go_silent_after_first_write
+        self.cycle()
+        self.assertEqual(len(writes), 1)
+
+    def go_silent_after(self, word):
+        """Make the chip read all ones right after the `ip link set` command that carries `word`."""
+        original = self.host.run
+
+        def run(argv, timeout=10):
+            result = original(argv, timeout)
+            if argv[:3] == ["ip", "link", "set"] and word in argv:
+                self.host.fall_off()
+            return result
+        self.host.run = run
+
+    def test_the_chip_going_silent_after_the_bridge_command_stops_the_repair_before_up(self):
+        self.learned()
+        self.host.fall_off()
+        self.go_silent_after("master")
+        self.cycle()
+        self.assertNotIn(["ip", "link", "set", "nic1", "up"], self.host.commands)
+
+    def test_the_chip_going_silent_after_a_power_write_stops_the_repair_before_the_bridge(self):
+        self.learned()
+        for name in ("l1_aspm", "l1_2_aspm"):
+            (self.host.chip_dir / "link" / name).write_text("1\n")
+        self.host.fall_off()
+        original = self.host.write
+
+        def write(path, value):
+            result = original(path, value)
+            if "/link/" in path:
+                self.host.fall_off()
+            return result
+        self.host.write = write
+        self.cycle()
+        self.assertFalse([c for c in self.host.commands if c[:3] == ["ip", "link", "set"] and "master" in c])
+
+    def test_a_repair_is_not_counted_when_the_chip_goes_silent_after_the_up_command(self):
+        self.learned()
+        self.host.fall_off()
+        self.go_silent_after("up")
+        guard = self.cycle()
+        self.assertEqual(guard.state["repairs_ok"], 0)
+
+    def test_a_late_poll_with_a_slow_fallback_still_recovers_in_under_a_minute(self):
+        self.learned()
+        lost_at = self.host.clock
+        self.host.fall_off()
+        self.host.comes_back = "global"
+        self.host.return_delay = 6
+        self.host.clock += 15  # the timer was just missed: the check starts 15 s after the loss
+        self.host.clock += 1   # the timer's own accuracy
+        guard = self.cycle()
+        self.assertEqual(guard.state["repairs_ok"], 1)
+        self.assertLess(self.host.clock - lost_at, 60)
+
+
+    def test_a_try_that_never_succeeds_ends_within_a_minute_of_the_loss(self):
+        self.learned()
+        lost_at = self.host.clock
+        self.host.fall_off()
+        self.host.comes_back = "never"
+        self.host.clock += 16
+        self.cycle()
+        self.assertLess(self.host.clock - lost_at, 60)
+
+
 if __name__ == "__main__":
     unittest.main()

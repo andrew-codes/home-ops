@@ -223,44 +223,46 @@ class PlaybookTaskTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("STILL ON for 1 setting(s)", result.stdout)
 
-    def guard_install_from_the_start(self, first_install, failing=None):
-        """Runs storage-guard.yml from the task that arms the timer, with a healthy fake host."""
+    def guard_install_that_fails_on_its_first_file(self, was_enabled, active):
+        """Runs storage-guard.yml with a scratch root that cannot hold the install, so the first file write fails."""
         host = FakeHost(self.root / "guard")
         state_dir = str(self.root / "guard-state")
         guard = guard_module.Guard(host, "nic1", "vmbr1", state_dir)
         guard.say = lambda message: None
         guard.cycle()
-        self.answer("systemctl is-active storage-guard.timer", "active\n")
-        if failing:
-            self.answer(failing, rc=1, stderr="Job failed")
+        not_a_folder = self.root / "not-a-folder"
+        not_a_folder.write_text("a file, so nothing can be created below it")
+        self.answer("systemctl is-enabled storage-guard.timer", ("enabled" if was_enabled else "disabled") + "\n", rc=0 if was_enabled else 1)
+        self.answer("systemctl is-active storage-guard.timer", active + "\n")
+        self.answer("ethtool -i nic1", "driver: igc\nversion: 6.14.11-2-pve\nfirmware-version: 2.17, 0x80000308\nbus-info: 0000:04:00.0\n")
         return self.run_tasks("storage-guard.yml", {
             "pve_storage_nic": "nic1",
+            "pve_storage_bridge": "vmbr1",
+            "observability_host": "metrics.invalid",
+            "storage_guard_root": str(not_a_folder),
             "storage_guard_script": str(DEPLOY / "files" / "storage-guard.py"),
             "storage_guard_state_dir": state_dir,
             "storage_guard_sys_root": str(host.sys_dir),
-            "storage_guard_was_enabled": {"stdout": "" if first_install else "enabled\n"},
-        }, start_at="Ensure the storage guard timer is enabled and running")
+        })
 
-    def test_storage_guard_first_install_that_fails_prints_the_verdict_and_disarms_the_timer(self):
-        result = self.guard_install_from_the_start(first_install=True, failing="systemctl start storage-guard.service")
+    def test_storage_guard_failure_during_install_prints_the_verdict_and_what_systemd_says(self):
+        result = self.guard_install_that_fails_on_its_first_file(was_enabled=False, active="active")
         output = result.stdout + result.stderr
         self.assertNotEqual(result.returncode, 0, output)
-        self.assertIn("Storage guard:", output)
         self.assertIn("The deploy FAILED before it finished", output)
-        # The test host has no systemd, so the disarm itself fails and the message must not claim it worked.
-        self.assertIn("The timer could NOT be disarmed", output)
-        self.assertNotIn("The timer was disarmed", output)
-        # Without systemd in the test the disarm itself fails; the verdict still follows it.
-        self.assertRegex(result.stdout, r"(?s)Disarm the storage guard timer.*?Print whether the guard runs.*?Fail the play")
-        self.assertNotRegex(result.stdout, r"(?s)Disarm the storage guard timer[^\n]*\*+\s+skipping")
+        self.assertIn("Storage guard:", output)
+        # The note comes from the stand-in systemd answers, not from the play's intent.
+        self.assertIn("The timer was not enabled before this run", output)
+        self.assertIn("systemd now says it is disabled and active", output)
+        self.assertIn("It is still armed", output)
+        self.assertNotIn("was disarmed", output)
 
-    def test_storage_guard_rerun_that_fails_leaves_the_installed_timer_running(self):
-        result = self.guard_install_from_the_start(first_install=False, failing="systemctl start storage-guard.service")
+    def test_storage_guard_failure_during_a_rerun_says_the_installed_timer_stays(self):
+        result = self.guard_install_that_fails_on_its_first_file(was_enabled=True, active="active")
         output = result.stdout + result.stderr
         self.assertNotEqual(result.returncode, 0, output)
-        self.assertIn("Storage guard:", output)
-        self.assertIn("The timer that was already installed keeps running.", output)
-        self.assertRegex(result.stdout, r"(?s)Disarm the storage guard timer[^\n]*\*+\s+skipping")
+        self.assertIn("The timer was enabled before this run", output)
+        self.assertNotIn("It is still armed", output)
 
     def test_storage_guard_report_fails_when_the_timer_is_not_active(self):
         result = self.guard_report(timer="inactive")
@@ -1147,7 +1149,7 @@ class PlaybookModelTests(unittest.TestCase):
         modules = set(re.findall(r"^\s+(?:- )?ansible\.builtin\.(\w+):", text, re.M))
         self.assertLessEqual(modules, {"assert", "file", "copy", "template", "systemd", "command", "set_fact",
                                        "debug", "fail", "import_tasks"})
-        destinations = re.findall(r"^\s+(?:dest|path): (\S+)", text, re.M)
+        destinations = [d.replace("\"{{ storage_guard_root | default('') }}", "").strip('"') for d in re.findall(r"^\s+(?:dest|path): (\S.*)$", text, re.M)]
         self.assertTrue(destinations)
         for destination in destinations:
             self.assertRegex(destination, r"^/(usr/local/lib/storage-guard|etc/systemd/system/storage-guard\.(service|timer))(/|$)")
@@ -1155,6 +1157,8 @@ class PlaybookModelTests(unittest.TestCase):
             ("systemctl", "is-enabled", "storage-guard.timer"),
             ("/usr/bin/python3", "/usr/local/lib/storage-guard/storage-guard.py", "--nic", "{{ pve_storage_nic }}",
              "--bridge", "{{ pve_storage_bridge }}", "power"),
+            ("systemctl", "is-enabled", "storage-guard.timer"),
+            ("systemctl", "is-active", "storage-guard.timer"),
             ("systemctl", "is-active", "storage-guard.timer"),
             ("/usr/bin/python3", "{{ storage_guard_script }}", "--nic", "{{ pve_storage_nic }}",
              "--bridge", "{{ pve_storage_bridge }}", "--state-dir", "{{ storage_guard_state_dir }}",
