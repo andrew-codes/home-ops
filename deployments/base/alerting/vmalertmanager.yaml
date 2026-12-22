@@ -69,7 +69,6 @@ spec:
           group_by: ["..."]
           group_wait: 0s
           group_interval: 1m
-        # One push per storage port repair: the guard labels each repair's alert with
         # One notification per storage port repair: the guard labels each repair's alert with
         # its start time (repair="..."), and grouping by every label keeps two repairs
         # minutes apart from merging into one notification.
