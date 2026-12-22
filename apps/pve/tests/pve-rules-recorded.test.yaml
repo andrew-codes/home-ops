@@ -1,0 +1,115 @@
+# PVEStorageGuardSilent with a line in its record for pve-next / nic1 (scripts/test-rules.sh
+# adds the line to the rule for this file). Intent: a guard that reported once
+# and then stopped keeps its warning until it reports again or its line is deleted, however
+# long the silence, the evaluator gaps and the store's own retention.
+rule_files:
+  - rules-recorded.yaml
+evaluation_interval: 1m
+
+tests:
+  - name: a healthy guard stays quiet
+    interval: 1m
+    input_series:
+      - series: 'storage_guard_heartbeat_timestamp_seconds{host="pve-next",nic="nic1"}'
+        values: "1x120"
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: PVEStorageGuardSilent
+        exp_alerts: []
+
+  - name: a guard that reported and then went silent fires, once the silence has lasted
+    interval: 1m
+    input_series:
+      - series: 'storage_guard_heartbeat_timestamp_seconds{host="pve-next",nic="nic1"}'
+        values: "1x30 _x60"
+    alert_rule_test:
+      - eval_time: 34m
+        alertname: PVEStorageGuardSilent
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: PVEStorageGuardSilent
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: pve-next
+              nic: nic1
+            exp_annotations:
+              summary: "The storage guard on pve-next stopped reporting"
+              description: "No heartbeat from the storage guard on pve-next has arrived for 8 minutes, so a lost storage port may not be repaired by itself. Either the guard has stopped, or its metrics are not arriving while the guard may still run. On the host run `systemctl status storage-guard.timer storage-guard.service` and `journalctl -u storage-guard`; if the guard is stopped, run `OP_VAULT=home-ops PVE_STORAGE_NIC=<port> yarn nx run pve:deploy-storage-guard` to put it back. This warning stays until the guard reports again or its line is deleted from the record in this rule (see apps/pve README, storage port guard). If the whole host or the metrics store is down, other alerts say so."
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+
+  - name: a silent guard that reports again ends its warning
+    interval: 10m
+    input_series:
+      - series: 'storage_guard_heartbeat_timestamp_seconds{host="pve-next",nic="nic1"}'
+        values: "1x30 _x1200 1x200"
+    alert_rule_test:
+      - eval_time: 8d
+        alertname: PVEStorageGuardSilent
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: pve-next
+              nic: nic1
+            exp_annotations:
+              summary: "The storage guard on pve-next stopped reporting"
+              description: "No heartbeat from the storage guard on pve-next has arrived for 8 minutes, so a lost storage port may not be repaired by itself. Either the guard has stopped, or its metrics are not arriving while the guard may still run. On the host run `systemctl status storage-guard.timer storage-guard.service` and `journalctl -u storage-guard`; if the guard is stopped, run `OP_VAULT=home-ops PVE_STORAGE_NIC=<port> yarn nx run pve:deploy-storage-guard` to put it back. This warning stays until the guard reports again or its line is deleted from the record in this rule (see apps/pve README, storage port guard). If the whole host or the metrics store is down, other alerts say so."
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+      - eval_time: 9d12h
+        alertname: PVEStorageGuardSilent
+        exp_alerts: []
+
+  - name: a host without a line in the record stays quiet while a recorded guard that stopped fires
+    interval: 1m
+    input_series:
+      - series: 'storage_guard_heartbeat_timestamp_seconds{host="pve-next",nic="nic1"}'
+        values: "1x30 _x60"
+      - series: 'storage_guard_heartbeat_timestamp_seconds{host="example-other-host",nic="nic1"}'
+        values: "1x30 _x60"
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: PVEStorageGuardSilent
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: pve-next
+              nic: nic1
+            exp_annotations:
+              summary: "The storage guard on pve-next stopped reporting"
+              description: "No heartbeat from the storage guard on pve-next has arrived for 8 minutes, so a lost storage port may not be repaired by itself. Either the guard has stopped, or its metrics are not arriving while the guard may still run. On the host run `systemctl status storage-guard.timer storage-guard.service` and `journalctl -u storage-guard`; if the guard is stopped, run `OP_VAULT=home-ops PVE_STORAGE_NIC=<port> yarn nx run pve:deploy-storage-guard` to put it back. This warning stays until the guard reports again or its line is deleted from the record in this rule (see apps/pve README, storage port guard). If the whole host or the metrics store is down, other alerts say so."
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+
+  # The same input as the retirement case in pve-rules.test.yaml, where the record has no line
+  # for the guard: with its line the guard warns, without it nothing fires, late write or not.
+  - name: a recorded guard warns through a silence, a late heartbeat and the silence after it
+    interval: 1m
+    input_series:
+      # Silent from minute 30 to 59, a late heartbeat of its own from 60 to 64, silent again after.
+      - series: 'storage_guard_heartbeat_timestamp_seconds{host="pve-next",nic="nic1"}'
+        values: "1x30 _x30 1x5 _x60"
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: PVEStorageGuardSilent
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: pve-next
+              nic: nic1
+            exp_annotations:
+              summary: "The storage guard on pve-next stopped reporting"
+              description: "No heartbeat from the storage guard on pve-next has arrived for 8 minutes, so a lost storage port may not be repaired by itself. Either the guard has stopped, or its metrics are not arriving while the guard may still run. On the host run `systemctl status storage-guard.timer storage-guard.service` and `journalctl -u storage-guard`; if the guard is stopped, run `OP_VAULT=home-ops PVE_STORAGE_NIC=<port> yarn nx run pve:deploy-storage-guard` to put it back. This warning stays until the guard reports again or its line is deleted from the record in this rule (see apps/pve README, storage port guard). If the whole host or the metrics store is down, other alerts say so."
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+      - eval_time: 63m
+        alertname: PVEStorageGuardSilent
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: PVEStorageGuardSilent
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: pve-next
+              nic: nic1
+            exp_annotations:
+              summary: "The storage guard on pve-next stopped reporting"
+              description: "No heartbeat from the storage guard on pve-next has arrived for 8 minutes, so a lost storage port may not be repaired by itself. Either the guard has stopped, or its metrics are not arriving while the guard may still run. On the host run `systemctl status storage-guard.timer storage-guard.service` and `journalctl -u storage-guard`; if the guard is stopped, run `OP_VAULT=home-ops PVE_STORAGE_NIC=<port> yarn nx run pve:deploy-storage-guard` to put it back. This warning stays until the guard reports again or its line is deleted from the record in this rule (see apps/pve README, storage port guard). If the whole host or the metrics store is down, other alerts say so."
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host

@@ -3,7 +3,7 @@
 # (src/deploy/files/nvme-health.py) pushes for a healthy drive and for each failure
 # the rules must catch.
 rule_files:
-  - rules.yaml
+  - rules-empty.yaml
 evaluation_interval: 1m
 
 tests:
@@ -221,6 +221,145 @@ tests:
     alert_rule_test:
       - eval_time: 30d
         alertname: PVETrimStale
+        exp_alerts: []
+
+  # The storage guard (src/deploy/files/storage-guard.py) pushes every 15 seconds; the
+  # tests sample every minute, which is enough for the 10 minute and 3 minute windows.
+  - name: a healthy storage guard stays quiet
+    interval: 1m
+    input_series:
+      - series: 'storage_guard_heartbeat_timestamp_seconds{host="pve-next",nic="nic1"}'
+        values: "1x120"
+      - series: 'storage_guard_repairs_total{host="pve-next",nic="nic1"}'
+        values: "3x120"
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: PVEStoragePortRepaired
+        exp_alerts: []
+
+  - name: a repair fires its own warning for as long as its event series is pushed
+    interval: 1m
+    input_series:
+      # The guard pushes the event for 30 minutes after the repair that started at 1700000000.
+      - series: 'storage_guard_repair_event{host="pve-next",nic="nic1",repair="1700000000"}'
+        values: "_x30 1x30"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: PVEStoragePortRepaired
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: PVEStoragePortRepaired
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: pve-next
+              nic: nic1
+              repair: "1700000000"
+            exp_annotations:
+              summary: "Proxmox host pve-next attempted to repair its storage port nic1"
+              description: 'The storage guard on pve-next tried to repair the network chip of nic1 after it fell off the PCIe bus. This alert does not say whether the repair worked: on the host run `journalctl -u storage-guard` and check `storage_guard_last_repair_verified` to see; the guard stops after three failed tries in a row (`storage_guard_state{state="halted"}`) until `storage-guard.py reset`.'
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+      - eval_time: 80m
+        alertname: PVEStoragePortRepaired
+        exp_alerts: []
+
+  - name: two repairs minutes apart are two warnings
+    interval: 1m
+    input_series:
+      - series: 'storage_guard_repair_event{host="pve-next",nic="nic1",repair="1700000000"}'
+        values: "_x10 1x30"
+      - series: 'storage_guard_repair_event{host="pve-next",nic="nic1",repair="1700000300"}'
+        values: "_x15 1x30"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: PVEStoragePortRepaired
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: pve-next
+              nic: nic1
+              repair: "1700000000"
+            exp_annotations:
+              summary: "Proxmox host pve-next attempted to repair its storage port nic1"
+              description: 'The storage guard on pve-next tried to repair the network chip of nic1 after it fell off the PCIe bus. This alert does not say whether the repair worked: on the host run `journalctl -u storage-guard` and check `storage_guard_last_repair_verified` to see; the guard stops after three failed tries in a row (`storage_guard_state{state="halted"}`) until `storage-guard.py reset`.'
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+          - exp_labels:
+              severity: warning
+              host: pve-next
+              nic: nic1
+              repair: "1700000300"
+            exp_annotations:
+              summary: "Proxmox host pve-next attempted to repair its storage port nic1"
+              description: 'The storage guard on pve-next tried to repair the network chip of nic1 after it fell off the PCIe bus. This alert does not say whether the repair worked: on the host run `journalctl -u storage-guard` and check `storage_guard_last_repair_verified` to see; the guard stops after three failed tries in a row (`storage_guard_state{state="halted"}`) until `storage-guard.py reset`.'
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+
+  - name: samples that arrive late still fire the repair warning
+    interval: 1m
+    input_series:
+      # The first sample of the event only reaches the metric store 20 minutes after the repair.
+      - series: 'storage_guard_repair_event{host="pve-next",nic="nic1",repair="1700000000"}'
+        values: "_x20 1x10"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: PVEStoragePortRepaired
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: pve-next
+              nic: nic1
+              repair: "1700000000"
+            exp_annotations:
+              summary: "Proxmox host pve-next attempted to repair its storage port nic1"
+              description: 'The storage guard on pve-next tried to repair the network chip of nic1 after it fell off the PCIe bus. This alert does not say whether the repair worked: on the host run `journalctl -u storage-guard` and check `storage_guard_last_repair_verified` to see; the guard stops after three failed tries in a row (`storage_guard_state{state="halted"}`) until `storage-guard.py reset`.'
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+
+  - name: a guard that starts with earlier repairs on record does not fire by itself
+    interval: 1m
+    input_series:
+      - series: 'storage_guard_repairs_total{host="pve-next",nic="nic1"}'
+        values: "4x60"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: PVEStoragePortRepaired
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: PVEStoragePortRepaired
+        exp_alerts: []
+
+  # No line in the record of PVEStorageGuardSilent (the variant the script builds with the entry lines removed): nothing fires,
+  # whatever the heartbeat did. The recorded cases are in pve-rules-recorded.test.yaml.
+  - name: a guard with no line in the record stays quiet, silent or never deployed
+    interval: 1m
+    input_series:
+      - series: 'storage_guard_heartbeat_timestamp_seconds{host="pve-next",nic="nic1"}'
+        values: "1x30 _x60"
+      - series: "nvme_health_push_timestamp_seconds"
+        values: "1x120"
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: PVEStorageGuardSilent
+        exp_alerts: []
+      - eval_time: 80m
+        alertname: PVEStoragePortRepaired
+        exp_alerts: []
+
+  # The record without the line of a retired guard: the same input as the last case of
+  # pve-rules-recorded.test.yaml, where its line is present and the guard warns.
+  - name: a retired guard stays quiet through a silence, a late heartbeat and the silence after it
+    interval: 1m
+    input_series:
+      # Silent from minute 30 to 59, a late heartbeat of its own from 60 to 64, silent again after.
+      - series: 'storage_guard_heartbeat_timestamp_seconds{host="pve-next",nic="nic1"}'
+        values: "1x30 _x30 1x5 _x60"
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: PVEStorageGuardSilent
+        exp_alerts: []
+      - eval_time: 63m
+        alertname: PVEStorageGuardSilent
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: PVEStorageGuardSilent
         exp_alerts: []
 
   # The gaming PC reports the same nvme_smart_* series (apps/gaming-pc, job

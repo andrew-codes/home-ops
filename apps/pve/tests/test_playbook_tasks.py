@@ -16,6 +16,7 @@ tested in test_pve_host.py and test_pve_host_network.py; the tasks themselves ar
 syntax-checked by `nx run pve:lint`.
 """
 
+import grp
 import json
 import os
 import pathlib
@@ -28,6 +29,7 @@ import sys
 import tempfile
 import unittest
 
+from fake_storage_sysfs import FakeHost, guard_module
 from fake_sysfs import FakeSysfs
 
 APP = pathlib.Path(__file__).resolve().parent.parent
@@ -51,6 +53,9 @@ for length in range(len(argv), -1, -1):
     if answer is not None:
         break
 answer = answer or {{}}
+for other, changed in answer.get("after", {{}}).items():
+    answers[other] = changed
+json.dump(answers, open(os.environ["STUB_ANSWERS"], "w"))
 sys.stdout.write(answer.get("stdout", ""))
 sys.stderr.write(answer.get("stderr", ""))
 sys.exit(answer.get("rc", 0))
@@ -79,7 +84,7 @@ class PlaybookTaskTests(unittest.TestCase):
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         for command in ("pveversion", "pvesh", "pvesm", "ifreload", "lspci", "proxmox-boot-tool",
-                        "reboot", "shutdown", "systemctl", "poweroff", "apparmor_parser"):
+                        "reboot", "shutdown", "systemctl", "poweroff", "apparmor_parser", "ethtool"):
             stub = bin_dir / command
             stub.write_text(STUB)
             stub.chmod(0o755)
@@ -168,6 +173,191 @@ class PlaybookTaskTests(unittest.TestCase):
         result = self.run_tasks("version.yml")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("refuses to configure", result.stdout)
+
+    # storage-guard-report.yml, the last step of storage-guard.yml
+
+    def guard_report(self, power_on=False, timer="active", power_unreadable=False, script=None, extra=None):
+        root = self.root
+        host = FakeHost(root / "guard")
+        state_dir = str(root / "guard-state")
+        guard = guard_module.Guard(host, "nic1", "vmbr1", state_dir)
+        guard.say = lambda message: None
+        guard.cycle()
+        if power_on:
+            (host.port / "link" / "l1_aspm").write_text("1\n")
+        if power_unreadable:
+            os.unlink(str(host.chip_dir / "power" / "control"))
+        self.answer("systemctl is-active storage-guard.timer", timer + "\n")
+        self.answer("ethtool -i nic1", "driver: igc\nversion: 6.14.11-2-pve\nfirmware-version: 2.17, 0x80000308\nbus-info: 0000:04:00.0\n")
+        return self.run_tasks("storage-guard-report.yml", {
+            "pve_storage_nic": "nic1",
+            "storage_guard_script": script or str(DEPLOY / "files" / "storage-guard.py"),
+            "storage_guard_state_dir": state_dir,
+            "storage_guard_sys_root": str(host.sys_dir),
+            **(extra or {}),
+        })
+
+    def test_storage_guard_report_says_the_guard_runs_and_power_saving_is_off(self):
+        result = self.guard_report()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Storage guard: RUNNING", result.stdout)
+        self.assertIn("Power saving of the chip and its parent port: OFF", result.stdout)
+        self.assertIn("firmware 2.17, 0x80000308", result.stdout)
+        self.assertNotIn("0000:04:00.0", result.stdout)
+
+    def test_storage_guard_report_fails_while_power_saving_is_on(self):
+        result = self.guard_report(power_on=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("STILL ON for 1 setting(s)", result.stdout)
+
+    def test_storage_guard_report_says_unknown_when_a_power_setting_cannot_be_read(self):
+        result = self.guard_report(power_unreadable=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Power saving of the chip and its parent port: UNKNOWN", result.stdout)
+        self.assertNotIn("STILL ON for 0", result.stdout)
+
+    def test_storage_guard_report_rejects_a_status_with_mixed_flags(self):
+        stale = self.root / "stale-status.py"
+        stale.write_text("import json\nprint(json.dumps({'identity_known': True, 'halted': None, 'power_saving_off': True,"
+                         " 'power_saving_unknown': False, 'power': [], 'chip': 'all-ones', 'topology': 'match', 'ethtool': {}}))\n")
+        result = self.guard_report(script=str(stale))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("UNKNOWN", result.stdout)
+        self.assertNotIn("OFF", result.stdout.split("Power saving")[1].splitlines()[0])
+
+    def test_storage_guard_report_prints_a_verdict_even_when_the_status_command_fails(self):
+        result = self.guard_report(script=str(self.root / "missing.py"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Storage guard: NOT RUNNING", result.stdout)
+        self.assertIn("Power saving of the chip and its parent port: UNKNOWN", result.stdout)
+
+    def test_storage_guard_report_after_a_failure_prints_without_failing_again(self):
+        result = self.guard_report(power_on=True, extra={"storage_guard_report_assert": False})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("STILL ON for 1 setting(s)", result.stdout)
+
+    def guard_install(self, enabled="disabled", active="inactive", fails_at=None, disable_fails=False):
+        """Runs storage-guard.yml against a systemctl stand-in that changes its answers when the play changes the timer.
+
+        fails_at is "first file" (the scratch root cannot hold the install), "service start"
+        (the install works and the timer is armed before the first run fails) or None (success).
+        The power command and the report run on a fake sysfs tree and a scratch state folder.
+        """
+        self.installs = getattr(self, "installs", 0) + 1
+        run = "install%d" % self.installs
+        host = FakeHost(self.root / run / "guard")
+        state_dir = str(self.root / run / "guard-state")
+        guard = guard_module.Guard(host, "nic1", "vmbr1", state_dir)
+        guard.say = lambda message: None
+        guard.cycle()
+        scratch = self.root / run / "scratch"
+        scratch.parent.mkdir(exist_ok=True)
+        if fails_at == "first file":
+            scratch.write_text("a file, so nothing can be created below it")
+        else:
+            (scratch / "etc" / "systemd" / "system").mkdir(parents=True)
+
+        def timer(enabled_now, active_now):
+            # A clean host: systemd has no unit file, and its is-enabled answer is an error whose text varies.
+            absent = enabled_now == "absent"
+            is_enabled = ({"stdout": "", "rc": 1, "stderr": "Failed to get unit file state"} if absent
+                          else {"stdout": enabled_now + "\n", "rc": 0 if enabled_now == "enabled" else 1})
+            return {"systemctl show --property=LoadState --value storage-guard.timer":
+                        {"stdout": ("not-found" if absent else "loaded") + "\n"},
+                    "systemctl is-enabled storage-guard.timer": is_enabled,
+                    "systemctl is-active storage-guard.timer": {"stdout": active_now + "\n", "rc": 0 if active_now == "active" else 3}}
+        for command, answer in timer(enabled, active).items():
+            self.answers[command] = answer
+        self.answers["systemctl enable --now storage-guard.timer"] = {"after": timer("enabled", "active")}
+        self.answers["systemctl disable --now storage-guard.timer"] = (
+            {"rc": 1, "stderr": "cannot disable"} if disable_fails else {"after": timer("disabled", "inactive")})
+        if fails_at == "service start":
+            self.answer("systemctl start storage-guard.service", rc=1, stderr="Job failed")
+        self.answer("ethtool -i nic1", "driver: igc\nversion: 6.14.11-2-pve\nfirmware-version: 2.17, 0x80000308\nbus-info: 0000:04:00.0\n")
+        self.guard_state_dir = state_dir
+        self.guard_host = host
+        if fails_at is None:
+            (host.chip_dir / "link" / "l1_aspm").write_text("1\n")
+        return self.run_tasks("storage-guard.yml", {
+            "pve_storage_nic": "nic1",
+            "pve_storage_bridge": "vmbr1",
+            "observability_host": "metrics.invalid",
+            "storage_guard_root": str(scratch),
+            "storage_guard_owner": pwd.getpwuid(os.getuid()).pw_name,
+            "storage_guard_group": grp.getgrgid(os.getgid()).gr_name,
+            "storage_guard_script": str(DEPLOY / "files" / "storage-guard.py"),
+            "storage_guard_state_dir": state_dir,
+            "storage_guard_sys_root": str(host.sys_dir),
+        })
+
+    DISARM = ["systemctl", "disable", "--now", "storage-guard.timer"]
+
+    def test_storage_guard_failure_before_the_timer_is_touched_prints_the_verdict_and_leaves_any_timer(self):
+        for enabled, active in (("disabled", "active"), ("disabled", "inactive")):
+            with self.subTest(active=active):
+                self.calls_file.unlink(missing_ok=True)
+                result = self.guard_install(enabled, active, fails_at="first file")
+                output = result.stdout + result.stderr
+                self.assertNotEqual(result.returncode, 0, output)
+                self.assertIn("The deploy FAILED before it finished", output)
+                self.assertIn("Storage guard:", output)
+                self.assertNotIn(self.DISARM, self.calls())
+
+    def test_storage_guard_first_install_that_fails_after_arming_disarms_the_timer_and_the_note_shows_it_stopped(self):
+        result = self.guard_install(fails_at="service start")
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn(self.DISARM, self.calls())
+        self.assertIn("systemd now says it is disabled and inactive", output)
+        self.assertNotIn("It is still armed", output)
+
+    def test_storage_guard_first_install_on_a_clean_host_that_fails_after_arming_disarms_the_new_timer(self):
+        result = self.guard_install("absent", "inactive", fails_at="service start")
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn(self.DISARM, self.calls())
+        self.assertIn("systemd now says it is disabled and inactive", output)
+        self.assertNotIn("left the timer alone", output)
+
+    def test_storage_guard_clean_host_install_with_a_failed_disarm_says_the_timer_is_still_armed(self):
+        result = self.guard_install("absent", "inactive", fails_at="service start", disable_fails=True)
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn(self.DISARM, self.calls())
+        self.assertIn("It is still armed", output)
+
+    def test_storage_guard_failed_disarm_prints_the_verdict_and_says_the_timer_is_still_armed(self):
+        result = self.guard_install(fails_at="service start", disable_fails=True)
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn(self.DISARM, self.calls())
+        self.assertIn("systemd now says it is enabled and active", output)
+        self.assertIn("It is still armed", output)
+        self.assertIn("The storage guard is not fully in place", output)
+
+    def test_storage_guard_failed_run_leaves_every_timer_it_cannot_show_it_started(self):
+        for enabled, active in (("enabled", "active"), ("enabled", "inactive"), ("disabled", "active"),
+                                ("enabled-runtime", "inactive"), ("disabled", "activating"), ("", "")):
+            with self.subTest(enabled=enabled, active=active):
+                self.calls_file.unlink(missing_ok=True)
+                result = self.guard_install(enabled, active, fails_at="service start")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn(self.DISARM, self.calls())
+                self.assertIn("left the timer alone", result.stdout + result.stderr)
+
+    def test_storage_guard_successful_install_runs_the_power_step_on_the_isolated_state_and_sysfs(self):
+        result = self.guard_install()
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertNotIn(self.DISARM, self.calls())
+        # The play's power step reached the fake sysfs tree, not the real /sys.
+        self.assertEqual((self.guard_host.chip_dir / "link" / "l1_aspm").read_text().strip(), "0")
+        self.assertIn("Storage guard: RUNNING", output)
+
+    def test_storage_guard_report_fails_when_the_timer_is_not_active(self):
+        result = self.guard_report(timer="inactive")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Storage guard: NOT RUNNING", result.stdout)
 
     # storage-pbs.yml
 
@@ -1013,6 +1203,69 @@ class PlaybookModelTests(unittest.TestCase):
         self.assertIn("Run the checks", tasks)
         self.assertNotIn("Load the vfio modules", tasks)
         self.assertNotIn("Add the kernel parameters", tasks)
+
+    # storage-guard.yml: its own playbook, and its last step
+
+    @staticmethod
+    def commands_in(text):
+        """Every command task's whole argument list, in file order, as written in the task text."""
+        commands = []
+        lines = text.splitlines()
+        for number, line in enumerate(lines):
+            match = re.match(r"^(\s+)ansible\.builtin\.command:(.*)$", line)
+            if not match:
+                continue
+            if match.group(2).strip():
+                commands.append(tuple(match.group(2).split()))
+                continue
+            argv = []
+            for item in lines[number + 2:]:
+                found = re.match(r"^\s+- (.*)$", item)
+                if not found:
+                    break
+                argv.append(found.group(1).strip().strip('"'))
+            commands.append(tuple(argv))
+        return commands
+
+    def test_storage_guard_is_its_own_playbook_and_touches_nothing_else(self):
+        listing = self.list_tasks("storage-guard.yml")
+        task_lines = [line for line in listing.splitlines() if "TAGS:" in line and line.startswith("      ")]
+        self.assertGreater(len(task_lines), 5)
+        for line in task_lines:
+            self.assertIn("TAGS: [storage-guard]", line)
+        # What the tasks may do, read from the task files themselves: the modules they use,
+        # where they write files, and which programs they run.
+        text = "".join((DEPLOY / "tasks" / name).read_text() for name in ("storage-guard.yml", "storage-guard-report.yml"))
+        modules = set(re.findall(r"^\s+(?:- )?ansible\.builtin\.(\w+):", text, re.M))
+        self.assertLessEqual(modules, {"assert", "file", "copy", "template", "systemd", "command", "set_fact",
+                                       "debug", "fail", "import_tasks"})
+        destinations = [d.replace("\"{{ storage_guard_root | default('') }}", "").strip('"') for d in re.findall(r"^\s+(?:dest|path): (\S.*)$", text, re.M)]
+        self.assertTrue(destinations)
+        for destination in destinations:
+            self.assertRegex(destination, r"^/(usr/local/lib/storage-guard|etc/systemd/system/storage-guard\.(service|timer))(/|$)")
+        self.assertEqual(self.commands_in(text), [
+            ("systemctl", "is-enabled", "storage-guard.timer"),
+            ("systemctl", "is-active", "storage-guard.timer"),
+            ("systemctl", "show", "--property=LoadState", "--value", "storage-guard.timer"),
+            ("systemctl", "daemon-reload"),
+            ("systemctl", "enable", "--now", "storage-guard.timer"),
+            ("systemctl", "start", "storage-guard.service"),
+            ("/usr/bin/python3", "{{ storage_guard_script }}", "--nic", "{{ pve_storage_nic }}",
+             "--bridge", "{{ pve_storage_bridge }}", "--state-dir", "{{ storage_guard_state_dir }}",
+             "--sys-root", "{{ storage_guard_sys_root }}", "power"),
+            ("systemctl", "disable", "--now", "storage-guard.timer"),
+            ("systemctl", "is-enabled", "storage-guard.timer"),
+            ("systemctl", "is-active", "storage-guard.timer"),
+            ("systemctl", "is-active", "storage-guard.timer"),
+            ("/usr/bin/python3", "{{ storage_guard_script }}", "--nic", "{{ pve_storage_nic }}",
+             "--bridge", "{{ pve_storage_bridge }}", "--state-dir", "{{ storage_guard_state_dir }}",
+             "--sys-root", "{{ storage_guard_sys_root }}", "status"),
+        ])
+        systemd_units = set(re.findall(r"^\s+name: (storage-guard\.\w+|\S+\.service)$", text, re.M))
+        self.assertLessEqual(systemd_units, {"storage-guard.timer", "storage-guard.service"})
+        index = self.list_tasks("index.yml").lower()
+        self.assertNotIn("storage guard", index)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -69,6 +69,13 @@ spec:
           group_by: ["..."]
           group_wait: 0s
           group_interval: 1m
+        # One notification per storage port repair: the guard labels each repair's alert with
+        # its start time (repair="..."), and grouping by every label keeps two repairs
+        # minutes apart from merging into one notification.
+        - receiver: home-assistant
+          matchers:
+            - alertname = "PVEStoragePortRepaired"
+          group_by: ["..."]
         # Everything else, and every incident alert again: the push. This route
         # must stay last, a matching child route replaces the default receiver, and
         # a route below this one would never be reached (the storage link push above

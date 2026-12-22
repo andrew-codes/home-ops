@@ -1,0 +1,20 @@
+---
+# Installs the storage port guard on pve-next, and nothing else: the network, storage
+# bridge, GPU, metrics and backup steps are not run. Same login as observability.yml
+# (the admin user with the operator's SSH key, then sudo). Ends by printing whether the
+# guard runs and power saving is off. See tasks/storage-guard.yml and README.md.
+- name: Install the storage port guard on pve-next
+  hosts: all
+  become: yes
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: no
+  connection: ssh
+  remote_user: "{{ pve_admin_user }}"
+  vars_files:
+    - vars/pve-next.yml
+
+  tasks:
+    - name: Install the storage port guard
+      ansible.builtin.import_tasks: tasks/storage-guard.yml
+      tags: [storage-guard]

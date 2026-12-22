@@ -1,0 +1,11 @@
+# Managed by apps/pve (src/deploy/tasks/storage-guard.yml). Edits are overwritten.
+[Unit]
+Description=Check the storage port's network chip every 15 seconds
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=15s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

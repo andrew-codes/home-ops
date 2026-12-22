@@ -14,6 +14,7 @@
           "ansible-playbook --syntax-check src/deploy/storage-bridge.yml",
           "ansible-playbook --syntax-check src/deploy/storage-verify.yml",
           "ansible-playbook --syntax-check src/deploy/storage-probe.yml",
+          "ansible-playbook --syntax-check src/deploy/storage-guard.yml",
           "ansible-playbook --syntax-check src/deploy/metrics.yml",
           "ansible-playbook --syntax-check src/deploy/observability.yml",
           "ansible-playbook --syntax-check src/deploy/guest-observability.yml"
@@ -96,6 +97,14 @@
       "dependsOn": ["^prepare", "prepare"],
       "options": {
         "module": "scripts/deploy-guest-observability.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "deploy-storage-guard": {
+      "executor": "@ha/nx-executors:invoke",
+      "dependsOn": ["^prepare", "prepare"],
+      "options": {
+        "module": "scripts/deploy-storage-guard.ts",
         "cwd": "{projectRoot}"
       }
     }

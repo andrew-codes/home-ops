@@ -1,0 +1,71 @@
+---
+# The last step of storage-guard.yml, and read-only: says whether the guard runs and
+# whether power saving is off for the chip and its parent port, prints the NIC driver and
+# firmware version from `ethtool -i` (the PCI address stays out of it), and fails the play
+# when either is not so. The state directory and sysfs root are play variables only so the
+# tests can point them at a fake tree.
+- name: Check that the storage guard timer is active
+  ansible.builtin.command: systemctl is-active storage-guard.timer
+  register: storage_guard_timer_state
+  changed_when: false
+  failed_when: false
+
+- name: Read the state of the storage guard
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - "{{ storage_guard_script }}"
+      - --nic
+      - "{{ pve_storage_nic }}"
+      - --bridge
+      - "{{ pve_storage_bridge }}"
+      - --state-dir
+      - "{{ storage_guard_state_dir }}"
+      - --sys-root
+      - "{{ storage_guard_sys_root }}"
+      - status
+  register: storage_guard_status_raw
+  changed_when: false
+  failed_when: false
+
+- name: Work out what the guard does
+  ansible.builtin.set_fact:
+    storage_guard_status: >-
+      {{ (storage_guard_status_raw.stdout | from_json) if storage_guard_status_raw.rc == 0
+         else {'identity_known': false, 'halted': none, 'power_saving_off': false, 'power_saving_unknown': true, 'power': [], 'ethtool': {}} }}
+    storage_guard_timer_active: "{{ storage_guard_timer_state.stdout | trim == 'active' }}"
+
+- name: Work out the verdict
+  ansible.builtin.set_fact:
+    storage_guard_runs: >-
+      {{ storage_guard_timer_active | bool and storage_guard_status.identity_known | bool
+         and storage_guard_status.halted is none }}
+    # Power saving counts as off only for a chip that one status snapshot shows answering and
+    # matching; a mixed pair (for example all-ones with power off) is not a verdict.
+    storage_guard_power_off: >-
+      {{ storage_guard_status.power_saving_off | bool
+         and storage_guard_status.chip | default('') == 'answering'
+         and storage_guard_status.topology | default('') == 'match' }}
+
+- name: Say that the deploy failed
+  ansible.builtin.debug:
+    msg: "The deploy FAILED before it finished. {{ storage_guard_failure_note | default('') }} This is the state it found, not the state it wanted."
+  when: not (storage_guard_report_assert | default(true) | bool)
+
+- name: Print whether the guard runs and power saving is off
+  ansible.builtin.debug:
+    msg:
+      - "Storage guard: {{ 'RUNNING' if storage_guard_runs | bool else 'NOT RUNNING' }} (timer {{ storage_guard_timer_state.stdout | trim }}, chip identity {{ 'learned' if storage_guard_status.identity_known else 'NOT learned' }}, {{ 'halted: ' ~ storage_guard_status.halted.detail if storage_guard_status.halted else 'not halted' }})"
+      - "Power saving of the chip and its parent port: {{ 'OFF' if storage_guard_power_off | bool else ('UNKNOWN: the chip or a setting could not be verified' if storage_guard_status.power_saving_unknown | bool or storage_guard_status.power_saving_off | bool else 'STILL ON for ' ~ (storage_guard_status.power | rejectattr('value', 'equalto', '0') | rejectattr('value', 'equalto', 'on') | list | length) ~ ' setting(s)') }}"
+      - "NIC driver {{ storage_guard_status.ethtool.driver | default('unknown') }}, driver version {{ storage_guard_status.ethtool.version | default('unknown') }}, firmware {{ storage_guard_status.ethtool.firmware_version | default('unknown') }}"
+
+- name: Fail when the guard does not run or power saving is still on
+  ansible.builtin.assert:
+    that:
+      - storage_guard_runs | bool
+      - storage_guard_power_off | bool
+    fail_msg: >-
+      The storage guard is not fully in place (see the lines above). `journalctl -u storage-guard`
+      on the host says why; `nx run pve:deploy-storage-guard` is safe to run again.
+    quiet: true
+  when: storage_guard_report_assert | default(true) | bool
