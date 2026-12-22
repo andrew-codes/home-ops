@@ -76,8 +76,11 @@ XSESSION_ORDER = (
     "/etc/X11/Xsession.d/99x11-common_start\n"
 )
 
+# The file the README walk-through writes, for the healthy case. The failing cases start from
+# KUBECONFIG_FIXTURE instead, so an edit of the README's whitespace cannot change what they test.
 KUBECONFIG = walkthrough.kubeconfig().replace("$SERVER", "https://192.0.2.1:6443").replace("$CA", "c3RhbmQtaW4gQ0E=")
-HELPER_LINE = "        interactiveMode: Never\n"
+# The same file as `kind delete cluster` rewrites it: keys sorted, and no current-context once it
+# named the deleted cluster.
 KUBECONFIG_AFTER_KIND = """apiVersion: v1
 clusters:
 - cluster:
@@ -99,6 +102,8 @@ users:
       command: kubectl-keyring-credential
       interactiveMode: Never
 """
+KUBECONFIG_FIXTURE = KUBECONFIG_AFTER_KIND + "current-context: firstmate@home-ops\n"
+FIXTURE_HELPER_LINE = "      interactiveMode: Never\n"
 
 MOUNT_UNIT = "mnt-home\\x2dassistant\\x2dconfig.automount"
 FSTAB_OPTIONS = (
@@ -651,19 +656,24 @@ class VerifyTests(unittest.TestCase):
         self.profile.write_text("personal\n")
         self.write_kubeconfig(KUBECONFIG)
         result = self.run_play()
+        self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.failing(result), [], result.stdout)
+        passing = [line for line in self.lines(result) if line.startswith("PASS")]
+        for row in ("gives every user only the keyring exec helper", "can be read by dev",
+                    "names firstmate@home-ops as its current context", "is read-only (mode 0400)"):
+            self.assertTrue(any(row in line for line in passing), (row, result.stdout))
         self.assertNotIn("does not exist yet", result.stdout)
 
     def test_reports_a_kubeconfig_that_holds_a_credential(self):
         for line in (
-            "      token: abc.def.ghi",
-            "      tokenFile: /home/dev/token",
-            "      client-key-data: LS0tLS1CRUdJTg==",
-            "      client-key: /home/dev/key.pem",
-            "      password: hunter2",
-            "      auth-provider:\n        config:\n          id-token: abc.def.ghi",
+            "    token: abc.def.ghi",
+            "    tokenFile: /home/dev/token",
+            "    client-key-data: LS0tLS1CRUdJTg==",
+            "    client-key: /home/dev/key.pem",
+            "    password: hunter2",
+            "    auth-provider:\n      config:\n        id-token: abc.def.ghi",
         ):
-            self.write_kubeconfig(KUBECONFIG.replace(HELPER_LINE, HELPER_LINE + line + "\n"))
+            self.write_kubeconfig(KUBECONFIG_FIXTURE.replace(FIXTURE_HELPER_LINE, FIXTURE_HELPER_LINE + line + "\n"))
             result = self.run_play()
             self.only_failure("gives every user only the keyring exec helper")
             self.assertNotIn("abc.def.ghi", result.stdout + result.stderr)
@@ -682,22 +692,32 @@ class VerifyTests(unittest.TestCase):
         self.only_failure("gives every user only the keyring exec helper")
 
     def test_reports_a_kubeconfig_whose_current_context_is_not_firstmate(self):
-        # The first text is the file as `kind delete cluster` left it: kind drops current-context
-        # when it named the deleted cluster, and plain kubectl then tries localhost:8080.
         for text in (
             KUBECONFIG_AFTER_KIND,
-            KUBECONFIG.replace("current-context: firstmate@home-ops", 'current-context: ""'),
-            KUBECONFIG.replace("current-context: firstmate@home-ops", "current-context: kind-rm-probe"),
-            KUBECONFIG.replace("  - name: firstmate@home-ops", "  - name: firstmate@elsewhere"),
-            KUBECONFIG.replace("contexts:\n  - name: firstmate@home-ops", "contexts:\n  -"),
+            KUBECONFIG_FIXTURE.replace("current-context: firstmate@home-ops", 'current-context: ""'),
+            KUBECONFIG_FIXTURE.replace("current-context: firstmate@home-ops", "current-context: kind-rm-probe"),
+            KUBECONFIG_FIXTURE.replace("  name: firstmate@home-ops", "  name: firstmate@elsewhere"),
+            KUBECONFIG_FIXTURE.replace("  name: firstmate@home-ops\n", ""),
         ):
             self.write_kubeconfig(text)
             self.only_failure("names firstmate@home-ops as its current context")
 
     def test_reports_a_kubeconfig_that_can_be_written(self):
         for mode in (0o600, 0o644):
-            self.write_kubeconfig(KUBECONFIG, mode)
+            self.write_kubeconfig(KUBECONFIG_FIXTURE, mode)
             self.only_failure("is read-only (mode 0400)")
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a file whatever its mode")
+    def test_reports_a_kubeconfig_the_admin_user_cannot_read(self):
+        # Present but unreadable is not the missing file's INFO: plain kubectl cannot use it.
+        self.profile.write_text("personal\n")
+        self.write_kubeconfig(KUBECONFIG_FIXTURE, 0o000)
+        result = self.run_play({"devtools_enabled": True})
+        failing = self.failing(result)
+        self.assertEqual(len(failing), 3, result.stdout)
+        for row in ("can be read by dev", "names firstmate@home-ops as its current context", "is read-only (mode 0400)"):
+            self.assertTrue(any(row in line for line in failing), (row, failing))
+        self.assertNotIn("does not exist yet", result.stdout)
 
     def test_reports_a_missing_autologin_drop_in(self):
         self.autologin.unlink()

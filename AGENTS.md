@@ -41,7 +41,7 @@ If kubectl says the keyring is locked or the token is missing, stop and report i
 That `~/.kube/config` is read-only on purpose: never chmod, edit or replace it. If plain kubectl says `current-context is not set` or tries `localhost:8080`, stop and report it (resources/firstmate-vm/README.md, "Cluster access and Grafana").
 Everywhere else keep the 1Password read-only path below.
 
-On every computer, give a throwaway cluster (kind, k3d, minikube) its own kubeconfig: `kind create cluster --kubeconfig <temp file>`, or export `KUBECONFIG=<temp file>` first. Without one, kind makes its context current in `~/.kube/config`, and `kind delete cluster` leaves that file with no current context.
+On every computer, give a throwaway cluster (kind, k3d, minikube) its own kubeconfig and pass it to every command until the cluster is deleted: `kind create cluster --kubeconfig <temp file>`, `kubectl --kubeconfig <temp file>` and `kind delete cluster --kubeconfig <temp file>`, or export `KUBECONFIG=<temp file>` in a subshell that runs them all. Without one, kind makes its context current in `~/.kube/config`, and `kind delete cluster` leaves that file with no current context.
 
 The rest of this section is for every computer except firstmate-vm.
 

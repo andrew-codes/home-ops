@@ -457,10 +457,12 @@
       check_mode: false
       when: ha_config_git.stat.exists | default(false)
 
+    # As the admin user: root can read a file that plain kubectl, which runs as the admin user, cannot.
     - name: Read the admin user's kubeconfig
       ansible.builtin.slurp:
         src: "{{ kubeconfig_file }}"
       register: kubeconfig
+      become: false
       failed_when: false
       check_mode: false
       no_log: true
@@ -546,7 +548,8 @@
 
     - name: Work out whether the kubeconfig holds a credential and names the firstmate context
       ansible.builtin.set_fact:
-        kubeconfig_present: "{{ kubeconfig.content is defined }}"
+        kubeconfig_present: "{{ kubeconfig_stat.stat.exists | default(false) }}"
+        kubeconfig_read: "{{ kubeconfig.content is defined }}"
         kubeconfig_has_secret: >-
           {{ ((kubeconfig_data.users | default([]))
               | map(attribute='user') | map('default', {}, true) | map('list') | flatten
@@ -785,6 +788,8 @@
             ok: "{{ gcx_answer.rc | default(1) == 0 and 'no Grafana token' not in (gcx_answer.stderr | default('')) }}"
           - name: "{{ kubeconfig_file }} gives every user only the keyring exec helper (no token, key or password)"
             ok: "{{ not kubeconfig_has_secret }}"
+          - name: "{{ kubeconfig_file }} can be read by {{ admin_username }}"
+            ok: "{{ not kubeconfig_present or kubeconfig_read }}"
           - name: "{{ kubeconfig_file }} names {{ kubeconfig_context }} as its current context (without one, plain kubectl tries localhost:8080)"
             ok: "{{ not kubeconfig_present or kubeconfig_names_context }}"
           - name: "{{ kubeconfig_file }} is read-only (mode 0400), so kind and kubectl config cannot rewrite it"
