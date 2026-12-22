@@ -50,14 +50,15 @@ It also adds a `cluster="home-ops"` label to everything it scrapes, because the 
 vmagent's own counters carry a `pod` label, because a rolling update runs two vmagents for a few seconds and
 both scrape themselves as `localhost:8429`. Aggregate a rule on those counters with `without (pod)`, so a
 rollout does not change the labels of its alert.
-While VictoriaMetrics is down or refuses writes, vmagent keeps the metrics in a queue on the node's disk, up to 50GB
-(`remoteWrite` in the same file). In the outage of December 21, 2026 that queue grew by about 13GB a day, so there is room
+While the main VictoriaMetrics is down or refuses writes, vmagent keeps the metrics in a queue on the node's disk, up to 50GB
+(the first `remoteWrite` in the same file; the second, to the storage link store, has its own 600 MiB queue). In the outage of December 21, 2026 that queue grew by about 13GB a day, so there is room
 for more than 3 days before vmagent drops the oldest metrics. That holds only while the pod stays. The queue is in the
 pod's `emptyDir`: a container restart keeps it, and a new pod starts with an empty one. A rollout, a changed flag or an
 eviction therefore deletes the metrics that still wait. vmagent's own counters wait in the queue too, so its rules cannot fire
 in the meantime. If VictoriaMetrics is up but refuses writes, the `KubeletTargetsMissing`, `CAdvisorTargetsMissing`,
 `NodeExporterTargetsMissing` and `KubeStateMetricsTargetsMissing` alerts fire after about 15 minutes instead. If it is down,
-no rule runs and Healthchecks.io reports the missing Watchdog ping.
+no rule of the main vmalert runs and Healthchecks.io reports the missing Watchdog ping; the independent `StorageLinkDown`
+rule (section Storage link) keeps evaluating against its own store.
 The kubelet and cAdvisor jobs (`kubernetes-nodes`, `kubernetes-nodes-cadvisor`) also set a `node` label
 from the Kubernetes node name, which the Nodes dashboard filters on for container and PVC volume series
 (`kubelet_volume_stats_*`). The kubelet reports those for PVC-backed volumes, NFS included, so the
