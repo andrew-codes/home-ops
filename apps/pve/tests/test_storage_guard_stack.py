@@ -180,7 +180,6 @@ class StorageGuardStackTest(unittest.TestCase):
         self.assertEqual([len(p) for p in repair_pushes], [1, 1])
         self.assertEqual(len({p[0]["repair"] for p in repair_pushes}), 2)
         self.assertFalse([p for p in pushes() if any(l["alertname"] == "PVEStorageGuardSilent" for l in p)])
-        self.wait_for(lambda: self.query("pve:storage_guard_reported"), "the reported marker written by vmalert")
 
 
 if __name__ == "__main__":

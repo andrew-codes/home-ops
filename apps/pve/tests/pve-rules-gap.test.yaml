@@ -1,20 +1,26 @@
-# The silence record across gaps in evaluation, run with scripts/test-rules.sh. Evaluating
-# every 100 days makes each evaluation a return from an evaluator that was away for far
-# longer than any window the record used to have. Intent: the warning for a guard that
-# reported once stays until it reports again or its host is retired, whatever the gaps.
+# A recorded guard whose samples are gone, run with scripts/test-rules.sh on the rules with
+# a line in the record. Evaluating every 100 days makes each evaluation a return from an
+# evaluator that was away for longer than any window a rule could use, and 800 days is past
+# the store's 2 year retention. Intent: the warning for a guard in the record stays.
 rule_files:
-  - rules.yaml
+  - rules-recorded.yaml
 evaluation_interval: 100d
 
 tests:
-  - name: a guard silent across evaluator gaps of 100 days keeps its record
+  - name: a guard whose samples are all gone keeps its warning
     interval: 1m
     input_series:
       - series: 'storage_guard_heartbeat_timestamp_seconds{host="pve-next",nic="nic1"}'
         values: "1x5"
-    metricsql_expr_test:
-      - expr: pve:storage_guard_reported
-        eval_time: 300d
-        exp_samples:
-          - labels: 'pve:storage_guard_reported{host="pve-next",nic="nic1"}'
-            value: 1
+    alert_rule_test:
+      - eval_time: 800d
+        alertname: PVEStorageGuardSilent
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: pve-next
+              nic: nic1
+            exp_annotations:
+              summary: "The storage guard on pve-next stopped reporting"
+              description: "No heartbeat from the storage guard on pve-next has arrived for 8 minutes, so a lost storage port may not be repaired by itself. Either the guard has stopped, or its metrics are not arriving while the guard may still run. On the host run `systemctl status storage-guard.timer storage-guard.service` and `journalctl -u storage-guard`; if the guard is stopped, run `OP_VAULT=home-ops PVE_STORAGE_NIC=<port> yarn nx run pve:deploy-storage-guard` to put it back. This warning stays until the guard reports again or its line is deleted from the record in this rule (see apps/pve README, storage port guard). If the whole host or the metrics store is down, other alerts say so."
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
