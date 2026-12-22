@@ -293,7 +293,6 @@ class PvePrepareTests(unittest.TestCase):
             [])
 
     def test_closes_a_keyring_password_file_that_others_could_read(self):
-        self.fail("deliberate break for gate proof")
         self.credential().parent.mkdir(mode=0o755)
         self.credential().write_text("old")
         self.credential().chmod(0o644)
