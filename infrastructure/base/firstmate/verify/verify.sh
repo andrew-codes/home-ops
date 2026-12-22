@@ -58,8 +58,8 @@ if ! kind create cluster --name "$cluster" --image "$node_image" --kubeconfig "$
   exit 1
 fi
 own_cluster=1
-curl -sSL "https://github.com/fluxcd/flux2/releases/download/$flux_version/install.yaml" -o "$work/flux.yaml"
-curl -sSL "https://github.com/vmware-tanzu/velero/releases/download/$velero_version/velero-$velero_version-linux-amd64.tar.gz" | tar xz -C "$work"
+curl -sSfL --max-time 300 "https://github.com/fluxcd/flux2/releases/download/$flux_version/install.yaml" -o "$work/flux.yaml"
+curl -sSfL --max-time 300 "https://github.com/vmware-tanzu/velero/releases/download/$velero_version/velero-$velero_version-linux-amd64.tar.gz" | tar xz -C "$work"
 "$work/velero-$velero_version-linux-amd64/velero" install --crds-only --dry-run -o yaml >"$work/velero-crds.yaml"
 # Only the CRDs: the controllers are not needed and would not start.
 kubectl create --dry-run=client -f "$work/flux.yaml" -o json |
@@ -69,19 +69,14 @@ kubectl apply --server-side -f "$work/velero-crds.yaml" >/dev/null
 # The other CRD groups this repository installs, so can-i covers them too.
 # external-snapshotter is a kustomize remote in infrastructure/base/snapshot-controller.
 # kustomize's own git fetch of it gives up after 27 seconds, so curl fetches the
-# folder's kustomization and the files it lists, and kustomize reads them from disk.
-snapshotter_crds=https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/$snapshotter_version/client/config/crd
-mkdir "$work/snapshotter-crds"
-curl -sSfL "$snapshotter_crds/kustomization.yaml" -o "$work/snapshotter-crds/kustomization.yaml"
-snapshotter_files=$(awk '/^  - / { print $2 }' "$work/snapshotter-crds/kustomization.yaml")
-for f in $snapshotter_files; do
-  curl -sSfL "$snapshotter_crds/$f" -o "$work/snapshotter-crds/$f"
-done
-kubectl apply --server-side -k "$work/snapshotter-crds" >/dev/null
+# tag's archive and kustomize builds the same folder from disk.
+curl -sSfL --max-time 300 "https://github.com/kubernetes-csi/external-snapshotter/archive/refs/tags/$snapshotter_version.tar.gz" |
+  tar xz -C "$work" --wildcards '*/client/config/crd/*'
+kubectl apply --server-side -k "$work/external-snapshotter-${snapshotter_version#v}/client/config/crd" >/dev/null
 mkdir "$work/traefik" "$work/tailscale"
-curl -sSL "https://traefik.github.io/charts/traefik/traefik-$traefik_chart_version.tgz" | tar xz -C "$work/traefik"
+curl -sSfL --max-time 300 "https://traefik.github.io/charts/traefik/traefik-$traefik_chart_version.tgz" | tar xz -C "$work/traefik"
 kubectl apply --server-side -f "$work/traefik/traefik/crds" >/dev/null
-curl -sSL "https://pkgs.tailscale.com/helmcharts/$tailscale_chart.tgz" | tar xz -C "$work/tailscale"
+curl -sSfL --max-time 300 "https://pkgs.tailscale.com/helmcharts/$tailscale_chart.tgz" | tar xz -C "$work/tailscale"
 # The chart wraps each CRD in one `{{- if ... }}` and one `{{- end }}` line.
 for f in "$work"/tailscale/tailscale-operator/templates/tailscale.com_*.yaml; do
   grep -v '^{{' "$f" | kubectl apply --server-side -f - >/dev/null
