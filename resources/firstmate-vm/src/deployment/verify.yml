@@ -465,6 +465,12 @@
       check_mode: false
       no_log: true
 
+    - name: Look at the admin user's kubeconfig
+      ansible.builtin.stat:
+        path: "{{ kubeconfig_file }}"
+      register: kubeconfig_stat
+      check_mode: false
+
     - name: Pick out the node's state and name
       ansible.builtin.set_fact:
         tailscale_state: >-
@@ -538,14 +544,20 @@
               | reject('match', '#') | list)
              if phone_unlock_key is defined else [] }}
 
-    - name: Work out whether the kubeconfig holds a credential
+    - name: Work out whether the kubeconfig holds a credential and names the firstmate context
       ansible.builtin.set_fact:
         kubeconfig_present: "{{ kubeconfig.content is defined }}"
         kubeconfig_has_secret: >-
-          {{ (((kubeconfig.content | default('e30=') | b64decode | from_yaml | default({}, true)).users | default([]))
+          {{ ((kubeconfig_data.users | default([]))
               | map(attribute='user') | map('default', {}, true) | map('list') | flatten
               | difference(['exec']) | length) > 0 }}
+        kubeconfig_names_context: >-
+          {{ (kubeconfig_data['current-context'] | default('', true)) == kubeconfig_context and
+             kubeconfig_context in (kubeconfig_data.contexts | default([], true)
+                                    | map('default', {}, true) | map(attribute='name', default='') | list) }}
         keyring_tool_facts: "{{ dict(keyring_tools.stdout_lines | default([]) | map('split', '=') | list) }}"
+      vars:
+        kubeconfig_data: "{{ kubeconfig.content | default('e30=') | b64decode | from_yaml | default({}, true) }}"
       no_log: true
 
     - name: Work out the desktop session facts
@@ -773,6 +785,10 @@
             ok: "{{ gcx_answer.rc | default(1) == 0 and 'no Grafana token' not in (gcx_answer.stderr | default('')) }}"
           - name: "{{ kubeconfig_file }} gives every user only the keyring exec helper (no token, key or password)"
             ok: "{{ not kubeconfig_has_secret }}"
+          - name: "{{ kubeconfig_file }} names {{ kubeconfig_context }} as its current context (without one, plain kubectl tries localhost:8080)"
+            ok: "{{ not kubeconfig_present or kubeconfig_names_context }}"
+          - name: "{{ kubeconfig_file }} is read-only (mode 0400), so kind and kubectl config cannot rewrite it"
+            ok: "{{ not kubeconfig_present or (kubeconfig_stat.stat.mode | default('')) == '0400' }}"
           - name: "devtools personal profile is applied"
             ok: >-
               {{ (devtools_record.content | default('') | b64decode | trim) == devtools_profile }}

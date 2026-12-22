@@ -12,7 +12,6 @@ The first run builds the image (ubuntu_image.py and kubectl, needs the network).
 
 import json
 import pathlib
-import re
 import shutil
 import subprocess
 import tempfile
@@ -20,11 +19,11 @@ import uuid
 import unittest
 
 import ubuntu_image
+import walkthrough
 
 APP = pathlib.Path(__file__).resolve().parent.parent
 HELPER = APP / "src" / "deployment" / "files" / "kubectl-keyring-credential"
 FIXTURES = APP / "tests" / "fixtures"
-README = APP / "README.md"
 DOCKER = shutil.which("docker")
 IMAGE = "firstmate-vm-keyring-test:ubuntu-24.04-v3"
 TOKEN = "test-token-0123456789"
@@ -49,13 +48,6 @@ LOCKED_MESSAGE = (
 )
 
 
-def readme_kubeconfig():
-    """The kubeconfig the README's walk-through writes, with $SERVER and $CA still in it."""
-    match = re.search(r"<<EOF\n(apiVersion: v1\nkind: Config\n.*?)\nEOF\n", README.read_text(), re.S)
-    assert match, "the README no longer has the kubeconfig heredoc"
-    return match.group(1) + "\n"
-
-
 def docker_usable():
     return bool(DOCKER) and subprocess.run([DOCKER, "info"], capture_output=True, stdin=subprocess.DEVNULL).returncode == 0
 
@@ -72,7 +64,7 @@ class KeyringCredentialTests(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         kubeconfig = pathlib.Path(scratch.name) / "kubeconfig.template"
-        kubeconfig.write_text(readme_kubeconfig())
+        kubeconfig.write_text(walkthrough.kubeconfig())
         name = f"keyring-test-{uuid.uuid4().hex[:12]}"
         command = [
             DOCKER, "run", "--rm", "--name", name,

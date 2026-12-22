@@ -19,6 +19,8 @@ import sys
 import tempfile
 import unittest
 
+import walkthrough
+
 APP = pathlib.Path(__file__).resolve().parent.parent
 PLAYBOOK = APP / "src" / "deployment" / "verify.yml"
 ANSIBLE = shutil.which("ansible-playbook")
@@ -73,6 +75,30 @@ XSESSION_ORDER = (
     "/etc/X11/Xsession.d/20dbus_xdg-runtime\n"
     "/etc/X11/Xsession.d/99x11-common_start\n"
 )
+
+KUBECONFIG = walkthrough.kubeconfig().replace("$SERVER", "https://192.0.2.1:6443").replace("$CA", "c3RhbmQtaW4gQ0E=")
+HELPER_LINE = "        interactiveMode: Never\n"
+KUBECONFIG_AFTER_KIND = """apiVersion: v1
+clusters:
+- cluster:
+    certificate-authority-data: c3RhbmQtaW4gQ0E=
+    server: https://192.0.2.1:6443
+  name: home-ops
+contexts:
+- context:
+    cluster: home-ops
+    namespace: default
+    user: firstmate
+  name: firstmate@home-ops
+kind: Config
+users:
+- name: firstmate
+  user:
+    exec:
+      apiVersion: client.authentication.k8s.io/v1
+      command: kubectl-keyring-credential
+      interactiveMode: Never
+"""
 
 MOUNT_UNIT = "mnt-home\\x2dassistant\\x2dconfig.automount"
 FSTAB_OPTIONS = (
@@ -615,21 +641,20 @@ class VerifyTests(unittest.TestCase):
         self.assertIn("INFO - ", result.stdout)
         self.assertIn("does not exist yet", result.stdout)
 
+    def write_kubeconfig(self, text, mode=0o400):
+        if self.kubeconfig.exists():
+            self.kubeconfig.chmod(0o600)
+        self.kubeconfig.write_text(text)
+        self.kubeconfig.chmod(mode)
+
     def test_a_kubeconfig_that_only_names_the_helper_passes_without_information(self):
         self.profile.write_text("personal\n")
-        self.kubeconfig.write_text(
-            "users:\n  - name: firstmate\n    user:\n      exec:\n"
-            "        apiVersion: client.authentication.k8s.io/v1\n        command: kubectl-keyring-credential\n"
-            "        interactiveMode: Never\n"
-        )
+        self.write_kubeconfig(KUBECONFIG)
         result = self.run_play()
         self.assertEqual(self.failing(result), [], result.stdout)
         self.assertNotIn("does not exist yet", result.stdout)
 
     def test_reports_a_kubeconfig_that_holds_a_credential(self):
-        users = (
-            "users:\n  - name: firstmate\n    user:\n      exec:\n        command: kubectl-keyring-credential\n"
-        )
         for line in (
             "      token: abc.def.ghi",
             "      tokenFile: /home/dev/token",
@@ -638,17 +663,42 @@ class VerifyTests(unittest.TestCase):
             "      password: hunter2",
             "      auth-provider:\n        config:\n          id-token: abc.def.ghi",
         ):
-            self.kubeconfig.write_text(users + line + "\n")
+            self.write_kubeconfig(KUBECONFIG.replace(HELPER_LINE, HELPER_LINE + line + "\n"))
             result = self.run_play()
             self.only_failure("gives every user only the keyring exec helper")
             self.assertNotIn("abc.def.ghi", result.stdout + result.stderr)
             self.assertNotIn("hunter2", result.stdout + result.stderr)
 
     def test_reports_a_credential_in_any_user_of_a_json_kubeconfig(self):
-        self.kubeconfig.write_text(
-            json.dumps({"users": [{"name": "a", "user": {"exec": {}}}, {"name": "b", "user": {"token": "abc.def.ghi"}}]})
+        self.write_kubeconfig(
+            json.dumps(
+                {
+                    "current-context": "firstmate@home-ops",
+                    "contexts": [{"name": "firstmate@home-ops", "context": {"cluster": "home-ops", "user": "a"}}],
+                    "users": [{"name": "a", "user": {"exec": {}}}, {"name": "b", "user": {"token": "abc.def.ghi"}}],
+                }
+            )
         )
         self.only_failure("gives every user only the keyring exec helper")
+
+    def test_reports_a_kubeconfig_whose_current_context_is_not_firstmate(self):
+        # The first text is the file as `kind delete cluster` left it: kind drops current-context
+        # when it named the deleted cluster, and plain kubectl then tries localhost:8080.
+        for text in (
+            KUBECONFIG_AFTER_KIND,
+            KUBECONFIG.replace("current-context: firstmate@home-ops", 'current-context: ""'),
+            KUBECONFIG.replace("current-context: firstmate@home-ops", "current-context: kind-rm-probe"),
+            KUBECONFIG.replace("  - name: firstmate@home-ops", "  - name: firstmate@elsewhere"),
+            KUBECONFIG.replace("contexts:\n  - name: firstmate@home-ops", "contexts:\n  -"),
+        ):
+            self.write_kubeconfig(text)
+            self.only_failure("names firstmate@home-ops as its current context")
+
+    def test_reports_a_kubeconfig_that_can_be_written(self):
+        for mode in (0o600, 0o644):
+            self.write_kubeconfig(KUBECONFIG, mode)
+            self.only_failure("is read-only (mode 0400)")
+
     def test_reports_a_missing_autologin_drop_in(self):
         self.autologin.unlink()
         failing = self.failing(self.run_play())
