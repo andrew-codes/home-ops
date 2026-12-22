@@ -266,8 +266,9 @@ Microsoft Store package (Raycast) and Dia's own installer. See devtools'
 
 ## sudo
 
-`deploy` turns on **Enable sudo** in Settings, System, For developers, so `sudo <command>` works in a
-terminal on windows-dev ([`sudo.ps1`](src/deployment/files/sudo.ps1)):
+`deploy` turns on **Enable sudo** in Settings, System, For developers
+([`sudo.ps1`](src/deployment/files/sudo.ps1)). While UAC is off, as `deploy` leaves it, sudo itself runs
+no command: see the last point.
 
 - **On.** When sudo is off, the play runs `sudo config --enable forceNewWindow`, Windows' documented
   command for the setting, with the mode Settings starts sudo in, In a new window. A mode that is
@@ -282,9 +283,11 @@ terminal on windows-dev ([`sudo.ps1`](src/deployment/files/sudo.ps1)):
   It also stops when the policy turns sudo off or is not a DWORD, because `deploy` does not change a
   policy: remove it and run `deploy` again. When `deploy` cannot read either key, for instance
   because access is denied, it stops and names the key rather than guess.
-- **With UAC off.** The deploy user always runs elevated here (see the warning under
-  [What `deploy` sets up](#what-deploy-sets-up)), so sudo runs a command at once, with no prompt and
-  no new window, whatever the mode. The mode matters only if UAC is turned on again.
+- **With UAC off, sudo runs nothing.** sudo elevates only a user whose token UAC splits into a limited
+  and a full half. With UAC off (see the warning under [What `deploy` sets up](#what-deploy-sets-up))
+  nobody's token is split, so sudo refuses every command with `You are not allowed to run sudo`, in any
+  session. The deploy user already runs elevated here, so run the command without `sudo`. The setting and
+  its mode take effect only if UAC is turned on again.
 
 ## Hyper-V and nested virtualization
 
@@ -735,5 +738,6 @@ Windows or `pve-next`. These have never run on windows-dev or its host:
 - **The automatic sign-in at boot.** `deploy` sets it up, but nobody has recorded a restart of the VM since then.
 - **A nightly Infinitary update that installs a release.** The first run, on Dec 16, 2026, found no newer stable
   release.
-- **Turning [sudo](#sudo) on.** The step and its check have run only against stand-ins of the registry and
-  `sudo.exe`, not in a `deploy` of windows-dev.
+- **[sudo](#sudo) with UAC on.** Two `deploy` runs on Dec 22, 2026 turned sudo on from off, kept Inline, and
+  their checks passed. With UAC off, `sudo whoami` over SSH printed `You are not allowed to run sudo`. No run
+  has used sudo with UAC on.
