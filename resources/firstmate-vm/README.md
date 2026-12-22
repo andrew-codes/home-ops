@@ -639,11 +639,34 @@ reaches stderr, a log or a file.
 **After a restart the keyring opens by itself** (see [The keyring opens by itself](#the-keyring-opens-by-itself)).
 If `kubectl` says it is locked, use [the phone button](#the-phone-button) or [the console](#at-the-console).
 
+**`~/.kube/config` is read-only (mode 0400).** Plain `kubectl` needs `current-context: firstmate@home-ops`. Without it,
+`kubectl` says `current-context is not set` or tries `localhost:8080`. `kind create cluster` adds its cluster to
+the file and makes it the current context. `kind delete cluster` then removes it and leaves no current context.
+On Dec 21, 2026 a test session made and deleted a kind cluster that way, without `--kubeconfig`. A read-only file
+refuses those writes with `permission denied` and stays as it is. `kubectl config` is refused too when it would
+change the file, such as `use-context` with another context. `use-context` with the context already current
+changes nothing and succeeds.
+
+- Give a throwaway cluster its own file, and pass that file to every command until the cluster is deleted:
+  `kind create cluster --name <name> --kubeconfig <file>`, `kubectl --kubeconfig <file> ...` and
+  `kind delete cluster --name <name> --kubeconfig <file>`. Or export `KUBECONFIG=<file>` in a subshell that runs
+  all of them, so `kubectl` after the subshell uses `~/.kube/config` again.
+- If `kind create cluster` stops at `~/.kube/config` with `permission denied`, the cluster still runs. Delete it
+  with `kind delete cluster --name <name> --kubeconfig <file>`, which leaves `~/.kube/config` alone.
+- If plain `kubectl` has no current context, set it back. The `trap` makes the file read-only again when the
+  subshell ends, whether `use-context` worked or not. The command fails when `use-context` fails or when the file
+  could not be made read-only again:
+
+  ```sh
+  (trap 'chmod 400 ~/.kube/config || exit 1' EXIT; chmod 600 ~/.kube/config && kubectl --kubeconfig ~/.kube/config config use-context firstmate@home-ops)
+  ```
+
 **Walk-through (once, from the Mac).** Run it in a terminal where `kubectl` uses your admin context, with
 the VM's keyring unlocked and `deploy` already run (it installs `secret-tool` and the helper). The token
 goes from the cluster to the keyring through a pipe; it is never shown, written to disk or put on a
-command line. `~/.kube/config` is written with no secret in it. Replace `andrew@firstmate` with the VM's
-SSH user and name.
+command line. `~/.kube/config` is written with no secret in it, read-only, and replaces any file already
+there. The new file is written under a temporary name first, so an interrupted run leaves the old file as it was
+and can run again. Replace `andrew@firstmate` with the VM's SSH user and name.
 
 ```sh
 (
@@ -654,7 +677,7 @@ kubectl -n default get secret firstmate-token -o go-template='{{.data.token | ba
   | ssh andrew@firstmate 'export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus; secret-tool store --label="Kubernetes home-ops firstmate" service kubernetes cluster home-ops user firstmate'
 SERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
 CA=$(kubectl -n default get secret firstmate-token -o jsonpath='{.data.ca\.crt}')
-ssh andrew@firstmate 'mkdir -p ~/.kube && umask 077 && cat > ~/.kube/config' <<EOF
+ssh andrew@firstmate 'mkdir -p ~/.kube && umask 077 && new=$(mktemp ~/.kube/config.XXXXXX) && trap "rm -f $new" EXIT && cat > "$new" && chmod 400 "$new" && mv -fT "$new" ~/.kube/config' <<EOF
 apiVersion: v1
 kind: Config
 clusters:
@@ -732,7 +755,8 @@ To cut this VM off without touching Grafana, empty the field and delete the keyr
 `verify` reports `secret-tool`, `kubectl-keyring-credential` and `gcx` as PASS or FAIL, prints an `INFO`
 line when `~/.kube/config` does not exist yet, and FAILs when any user in that file holds anything besides
 the `exec` helper (a `token`, `tokenFile`, `client-key-data`, `client-key`, `password` or `auth-provider`
-puts a credential on disk and defeats the keyring). It also FAILs when the launcher is missing, differs
+puts a credential on disk and defeats the keyring). It also FAILs when the admin user cannot read the file,
+when its current context is not `firstmate@home-ops` or its mode is not 0400, when the launcher is missing, differs
 from the template or is not what plain `gcx` starts, and when `gcx api /api/org` does not read Grafana with
 the token from the Default keyring.
 

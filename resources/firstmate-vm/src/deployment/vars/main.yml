@@ -116,9 +116,11 @@ devtools_tools:
 devtools_path: "{{ admin_home }}/.nix-profile/bin:/etc/profiles/per-user/{{ admin_username }}/bin:{{ admin_home }}/.local/bin:{{ admin_home }}/.volta/bin:{{ admin_home }}/go/bin:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin"
 
 # The kubectl exec plugin that reads the firstmate cluster token from the GNOME keyring
-# (src/deployment/files/kubectl-keyring-credential), and the kubeconfig that names it.
+# (src/deployment/files/kubectl-keyring-credential), the kubeconfig that names it, and the
+# context that file must keep current, so plain kubectl reaches the cluster.
 kubectl_keyring_helper: /usr/local/bin/kubectl-keyring-credential
 kubeconfig_file: "{{ admin_home }}/.kube/config"
+kubeconfig_context: firstmate@home-ops
 
 # gcx after a restart (tasks/gcx.yml): devtools' program, the launcher that stands before it on the
 # PATH, the Secret Service attributes of the token in the Default keyring, and the one server that
