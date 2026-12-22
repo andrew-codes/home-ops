@@ -128,6 +128,108 @@ $bad = @($text -split "`n" | Where-Object { $_ -ne '' -and $_ -notmatch '^(#.*|[
 Assert-Equal 0 $bad.Count 'every line is a comment or a well-formed sample'
 Assert-Equal $true $text.EndsWith("`n") 'the text ends with a line feed'
 
+# Game folders (HOO-568): PresentMon lists background apps that present 72 fps all
+# day. Only a process whose executable is inside a game library may be named.
+$vdf = @'
+"libraryfolders"
+{
+	"0"
+	{
+		"path"		"C:\\Program Files (x86)\\Steam"
+		"label"		""
+		"apps"
+		{
+			"480"		"1"
+		}
+	}
+	"1"
+	{
+		"path"		"D:\\SteamLibrary"
+		"label"		""
+	}
+}
+'@
+$roots = Get-FpsGameRoots -SteamVdfText $vdf -FixedDriveLetters @('C', 'D')
+Assert-Equal $true ($roots -contains 'C:\Program Files (x86)\Steam\steamapps\common\') 'steam library 0 is a game root with its backslashes unescaped'
+Assert-Equal $true ($roots -contains 'D:\SteamLibrary\steamapps\common\') 'every steam library in libraryfolders.vdf is a game root'
+foreach ($expected in 'G:\', 'C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\games\', 'D:\XboxGames\', 'C:\Program Files\Epic Games\', 'C:\GOG Games\') {
+    Assert-Equal $true ($roots -contains $expected) "game root $expected"
+}
+Assert-Equal $false (Test-FpsPathInRoots -Path 'C:\Program Files (x86)\Steam\steamwebhelper.exe' -Roots $roots) 'the steam client itself is not a game'
+Assert-Equal $true (Test-FpsPathInRoots -Path 'd:\steamlibrary\STEAMAPPS\common\Dawn of War\W40k.exe' -Roots $roots) 'the match ignores case'
+Assert-Equal $false (Test-FpsPathInRoots -Path 'G:\..\x' -Roots @('D:\')) 'a path outside every root is not a game'
+Assert-Equal $false (Test-FpsPathInRoots -Path $null -Roots $roots) 'no path is not a game'
+
+# Process id to executable, as Win32_Process would answer; 99 is a process the lookup cannot read.
+$paths = @{
+    '10' = 'D:\SteamLibrary\steamapps\common\Dawn of War - Soulstorm\W40kSoulstorm.exe'
+    '20' = 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application\msedgewebview2.exe'
+    '30' = 'C:\Program Files\LogiOptionsPlus\logioptionsplus_agent.exe'
+    '40' = 'C:\Program Files (x86)\Steam\steamapps\common\DSX\DSX.exe'
+}
+$resolver = New-FpsGameResolver -GetRoots { $roots } -GetProcessPath {
+    param($ProcessId)
+    if ($ProcessId -eq '99') { throw 'access denied' }
+    $paths[[string]$ProcessId]
+}
+function New-PidRow { param($App, $ProcessId, $Ms) "$App,$ProcessId,0x1,DXGI,0,0,0,Hardware: Independent Flip,Application,0,$Ms" }
+function Invoke-GameRun {
+    param([string[]]$Lines)
+    $script:clock = 0
+    $script:windows = [Collections.Generic.List[string]]::new()
+    $out = Join-Path ([IO.Path]::GetTempPath()) ("fps-test-{0}.prom" -f [guid]::NewGuid())
+    try {
+        Invoke-FpsSummariser -Reader ([IO.StringReader]::new(($Lines -join "`n") + "`n")) `
+            -OutputPath $out -WindowSeconds 1 -IsGame $resolver `
+            -Now { $script:clock += 10; $script:clock } `
+            -OnWindow { param($Text) $script:windows.Add($Text) }
+        return @{ Windows = $script:windows; File = [IO.File]::ReadAllText($out) }
+    }
+    finally { Remove-Item -LiteralPath $out, "$out.tmp" -Force -ErrorAction SilentlyContinue }
+}
+
+# Per 10 rows the game presents 2, webview2 and the Logitech agent 3 each and
+# DSX 2, so each background app out-presents the game and only the folder check
+# keeps them from being named.
+$mixed = @($header)
+for ($i = 0; $i -lt 300; $i++) {
+    if ($i % 10 -lt 3) { $mixed += New-PidRow 'msedgewebview2.exe' 20 '13.889' }
+    elseif ($i % 10 -lt 6) { $mixed += New-PidRow 'logioptionsplus_agent.exe' 30 '13.889' }
+    elseif ($i % 10 -lt 8) { $mixed += New-PidRow 'DSX.exe' 40 '13.889' }
+    else { $mixed += New-PidRow 'W40kSoulstorm.exe' 10 '16.667' }
+}
+$result = Invoke-GameRun -Lines $mixed
+Assert-Equal 3 $result.Windows.Count 'three windows with a game beside background apps'
+Assert-Equal 'W40kSoulstorm.exe' (Get-Sample $result.Windows[1] 'gaming_pc_fps_average').App 'the game is named although background apps present more frames'
+Assert-Equal 'W40kSoulstorm.exe' (Get-Sample $result.Windows[1] 'gaming_pc_active_app_info').App 'active_app_info names the game, not a background app'
+
+# Background apps alone, an unreadable process and an unknown process id: nothing is named.
+$background = @($header)
+for ($i = 0; $i -lt 300; $i++) {
+    switch ($i % 4) {
+        0 { $background += New-PidRow 'msedgewebview2.exe' 20 '13.889' }
+        1 { $background += New-PidRow 'logioptionsplus_agent.exe' 30 '13.889' }
+        2 { $background += New-PidRow 'Unreadable.exe' 99 '13.889' }
+        3 { $background += New-PidRow 'DSX.exe' 40 '13.889' }
+    }
+}
+$result = Invoke-GameRun -Lines $background
+Assert-Equal 3 $result.Windows.Count 'three windows of background apps'
+Assert-Equal '' ($result.Windows -join '') 'background apps alone name nothing'
+Assert-Equal '' $result.File 'the textfile is empty when only background apps present'
+
+# A process id that Windows reuses for a different program is looked up again.
+$reused = @($header)
+for ($i = 0; $i -lt 100; $i++) { $reused += New-PidRow 'msedgewebview2.exe' 10 '13.889' }
+for ($i = 0; $i -lt 100; $i++) { $reused += New-PidRow 'W40kSoulstorm.exe' 10 '16.667' }
+$result = Invoke-GameRun -Lines $reused
+Assert-Equal 'W40kSoulstorm.exe' (Get-Sample $result.Windows[1] 'gaming_pc_fps_average').App 'a reused process id is checked again for the new program'
+
+# A header without ProcessID cannot say which process presented, so it is an error.
+$threw = $false
+try { Invoke-Run -Lines @('Application,MsBetweenPresents', 'a,1') | Out-Null } catch { $threw = $true }
+Assert-Equal $true $threw 'a header with no ProcessID throws'
+
 if ($script:Failures -gt 0) {
     Write-Host "`n$script:Failures failure(s)"
     exit 1
