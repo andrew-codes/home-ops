@@ -25,11 +25,11 @@
 #   terminating  an item whose deletion already started stops the Job, and the
 #                Secret it owns stays.
 #   by-hand      remove.sh with the Job's token, through a stand-in kubectl: an item
-#                that changes between the check and its patch keeps its
-#                finalizers, an item that gains a finalizer after the check stops
-#                it before the CRD, an item created after the items' delete stops
-#                it before the CRD, and a refused CRD read fails it instead of
-#                reading as "gone".
+#                whose deletion starts between the check and its patch keeps its
+#                finalizer and the Secret it owns stays, an item that gains a
+#                finalizer after the check stops it before the CRD, an item
+#                created after the items' delete stops it before the CRD, and a
+#                refused CRD read fails it instead of reading as "gone".
 #
 # It makes a cluster of its own and deletes it on exit; RM_KEEP=1 keeps it.
 # Needs docker, kind, kubectl, curl and jq.
@@ -586,21 +586,26 @@ check "item-090 keeps both finalizers" "[\"$finalizer\",\"example.com/keep\"]" "
 echo "fail-closed: $pass passed, $fail failed so far"
 
 # --- terminating -------------------------------------------------------------
+owned_secret() { # owned_secret <item>: a Secret of the same name that names the item as owner
+  local uid
+  uid=$(item_uid "$1")
+  kubectl apply -f - >/dev/null <<EOF
+apiVersion: v1
+kind: Secret
+metadata:
+  name: $1
+  namespace: default
+  ownerReferences:
+    - {apiVersion: onepassword.com/v1, kind: OnePasswordItem, name: $1, uid: $uid}
+stringData: {password: fixture}
+EOF
+}
+
 # An item whose deletion started with background propagation, which the
 # operator's finalizer holds, and a Secret that names it as owner.
 reset
 seed
-uid_020=$(item_uid item-020)
-kubectl apply -f - >/dev/null <<EOF
-apiVersion: v1
-kind: Secret
-metadata:
-  name: item-020
-  namespace: default
-  ownerReferences:
-    - {apiVersion: onepassword.com/v1, kind: OnePasswordItem, name: item-020, uid: $uid_020}
-stringData: {password: fixture}
-EOF
+owned_secret item-020
 kubectl delete onepassworditem item-020 -n default --cascade=background --wait=false >/dev/null
 run_job terminating
 check "run with an item already being deleted" Failed "$job_state"
@@ -614,16 +619,18 @@ echo "terminating: $pass passed, $fail failed so far"
 # remove.sh with the Job's token, through stand-ins for kubectl that change the
 # answer of one call, as the cluster could between two of the script's calls.
 real_kubectl=$(command -v kubectl)
+# The change leaves the finalizers as they were, so only the resourceVersion
+# test in the patch can catch it.
 early=$work/early
 mkdir -p "$early"
 cat >"$early/kubectl" <<EOF
 #!/usr/bin/env bash
-# Right before the script's first item patch, another controller adds its
-# finalizer to that item.
+# Right before the script's first item patch, someone starts the deletion of
+# item-030 with background propagation.
 if [ "\$1" = patch ] && [ ! -e "$early/done" ]; then
   touch "$early/done"
-  "$real_kubectl" --kubeconfig "$KUBECONFIG" patch onepassworditem "\$3" -n default --type json \\
-    -p '[{"op":"add","path":"/metadata/finalizers/-","value":"example.com/early"}]' >/dev/null
+  "$real_kubectl" --kubeconfig "$KUBECONFIG" delete onepassworditem item-030 -n default \\
+    --cascade=background --wait=false >/dev/null
 fi
 exec "$real_kubectl" "\$@"
 EOF
@@ -667,12 +674,15 @@ chmod +x "$early/kubectl" "$late/kubectl" "$late_item/kubectl" "$refuse/kubectl"
 
 reset
 seed
+owned_secret item-030
 run_script changed-before-patch "$early"
 check "run with an item changed before its patch" 1 "$script_rc"
 check "changed-before-patch: CRD kept, not deleting" "$crd" "$(crd_state)"
 check "changed-before-patch: items kept" "$item_count" "$(kubectl get onepassworditems -n default -o name | wc -l)"
-check "changed-before-patch: the item keeps both finalizers" 1 \
-  "$(count_items_with "$(jq -cn --arg f "$finalizer" '[$f, "example.com/early"]')")"
+check "changed-before-patch: item-030 being deleted, held by the operator's finalizer" "$finalizer deleting" \
+  "$(kubectl get onepassworditem item-030 -n default -o jsonpath='{.metadata.finalizers[*]}{" "}{.metadata.deletionTimestamp}' |
+    sed 's/[0-9]\{4\}-.*$/deleting/')"
+check "changed-before-patch: Secret item-030 kept, owned by item-030" '["item-030"]' "$(owned_state secret item-030 | jq -c '.[2]')"
 
 reset
 seed
