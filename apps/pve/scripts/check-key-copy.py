@@ -8,17 +8,20 @@ pve-next are approved. It reads:
      /etc/pve/priv/storage/pbs-nas.enc. The key itself is never printed. It also reads
      the backup inventory of the pbs-nas storage. An inventory outage is reported on its
      own line and does not stop the comparison.
-  2. in the vault, only items titled "pve-next VM backup encryption key" that hold a file
-     named pbs-nas.enc: a document of that name, or a file of that name on the item.
+  2. in the vault: the one item titled "pve-next VM backup encryption key". It must be a
+     Document, and the Document must hold a file named pbs-nas.enc. Two items with that
+     title stop the check, and another kind of item with that title is not read.
      No other item, file or field is read.
-It prints status words, validated fingerprints, item IDs and guest IDs only, and changes
-nothing.
+Every 1Password call names the item by its title, so no item ID is printed or used.
+It prints status words, validated fingerprints and guest IDs only, and changes nothing.
 
-Exit status: 0 a copy matches the configured key; 1 no copy matches it; 3 pve-next has no
+Exit status: 0 the copy matches the configured key; 1 no copy matches it; 3 pve-next has no
 configured key file (backup lines may still show what the backups report); 4 the check
 stopped, and the STOPPED line names only the step that failed.
 """
 import base64
+import calendar
+import datetime
 import hashlib
 import json
 import re
@@ -32,21 +35,22 @@ ITEM_TITLE = "pve-next VM backup encryption key"
 FILE_NAME = "pbs-nas.enc"
 FINGERPRINT_INPUT = hashlib.sha256(b"Proxmox Backup Encryption Key Fingerprint").digest()
 FINGERPRINT = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){31}$")
-# Proxmox writes key dates as Unix seconds. Anything before 2001, or after a day from now, is not a date it wrote.
+# Proxmox writes the key's created and modified dates as RFC 3339 strings (proxmox_serde::epoch_as_rfc3339).
+RFC3339 = re.compile(r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})$")
+# Dates before 2001, or more than a day ahead, are not dates Proxmox wrote.
 EARLIEST = 978307200
 INVENTORY_MARK = "---INVENTORY---"
 KEY_MARK = "---KEY---"
 INVENTORY_FAILED = "INVENTORY-FAILED"
-ITEM_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class Stop(Exception):
     """The check cannot go on. The message is fixed text, never output from a command."""
 
 
-def run(argv, what, stdin=None):
+def run(argv, what):
     try:
-        result = subprocess.run(argv, input=stdin, capture_output=True)
+        result = subprocess.run(argv, capture_output=True)
     except OSError:
         raise Stop("%s could not start" % what)
     if result.returncode != 0:
@@ -71,7 +75,27 @@ def valid_fingerprint(value):
 
 
 def valid_date(value, now):
-    return isinstance(value, int) and not isinstance(value, bool) and EARLIEST <= value <= now + 86400
+    """True for an RFC 3339 string that names a real moment between 2001 and a day from now."""
+    if not isinstance(value, str):
+        return False
+    found = RFC3339.match(value)
+    if not found:
+        return False
+    year, month, day, hour, minute, second = (int(g) for g in found.groups()[:6])
+    zone = found.group(7)
+    try:
+        datetime.date(year, month, day)
+    except ValueError:
+        return False
+    if hour > 23 or minute > 59 or second > 60:
+        return False
+    if zone == "Z":
+        offset = 0
+    else:
+        sign = 1 if zone[0] == "+" else -1
+        offset = sign * (int(zone[1:3]) * 3600 + int(zone[4:6]) * 60)
+    moment = calendar.timegm((year, month, day, hour, minute, second, 0, 0, 0)) - offset
+    return EARLIEST <= moment <= now + 86400
 
 
 def fingerprint_of(key):
@@ -102,9 +126,8 @@ def classify(raw, now):
         return "DAMAGED", None
     if len(key) != 32:
         return "DAMAGED", None
-    if not valid_date(config.get("created"), now):
-        return "DAMAGED", None
-    if "modified" in config and not valid_date(config["modified"], now):
+    # Both dates are required, and each must be a date Proxmox writes.
+    if not (valid_date(config.get("created"), now) and valid_date(config.get("modified"), now)):
         return "DAMAGED", None
     fingerprint = fingerprint_of(key)
     stored = config.get("fingerprint")
@@ -168,32 +191,28 @@ def guests(vmids):
     return ", ".join(str(v) for v in sorted(vmids))
 
 
-def copies_in_vault(vault):
-    """(item ID, document or file label, bytes) for each titled item holding a file named pbs-nas.enc."""
+def named_document(vault):
+    """The raw bytes of the one Document titled as the copy, or None when there is no such copy.
+
+    Stops when two items carry the title. A titled item that is not a Document holding a file
+    named pbs-nas.enc is reported and not read.
+    """
     listing = load_json(run(["op", "item", "list", "--vault", vault, "--format", "json"], "the vault listing"),
                         "the vault listing")
     if not isinstance(listing, list):
         raise Stop("the vault listing did not answer with a list")
-    found = []
-    for summary in listing:
-        if not isinstance(summary, dict) or summary.get("title") != ITEM_TITLE:
-            continue
-        item_id = summary.get("id")
-        if not isinstance(item_id, str) or not ITEM_ID.match(item_id):
-            raise Stop("the vault listing gave an item ID that is not valid")
-        item = load_json(run(["op", "item", "get", item_id, "--vault", vault, "--format", "json"], "an item read"),
-                         "an item read")
-        names = [f.get("name") for f in item.get("files") or [] if isinstance(f, dict)]
-        if FILE_NAME not in names:
-            found.append((item_id, None, None))
-            continue
-        if item.get("category") == "DOCUMENT":
-            raw = run(["op", "document", "get", item_id, "--vault", vault], "a document read")
-            found.append((item_id, "document", raw))
-        else:
-            raw = run(["op", "read", "op://%s/%s/%s" % (vault, item_id, FILE_NAME)], "a file read")
-            found.append((item_id, "file %s" % FILE_NAME, raw))
-    return found
+    titled = [s for s in listing if isinstance(s, dict) and s.get("title") == ITEM_TITLE]
+    if not titled:
+        return None
+    if len(titled) > 1:
+        raise Stop("more than one item has the copy's title, so none is checked; leave one")
+    item = load_json(run(["op", "item", "get", ITEM_TITLE, "--vault", vault, "--format", "json"], "the item read"),
+                     "the item read")
+    names = [f.get("name") for f in item.get("files") or [] if isinstance(f, dict)]
+    if item.get("category") != "DOCUMENT" or names.count(FILE_NAME) != 1:
+        print("The item titled as the copy is not a Document holding %s, so it is not checked." % FILE_NAME)
+        return None
+    return run(["op", "document", "get", ITEM_TITLE, "--vault", vault], "the document read")
 
 
 def main():
@@ -224,26 +243,21 @@ def main():
         raise Stop("the key file query gave no valid fingerprint")
     print("Configured key file %s: fingerprint %s." % (KEY_FILE, configured))
 
-    found = copies_in_vault(vault)
-    if not found:
-        print("Vault %s: no item titled \"%s\" holds a file named %s." % (vault, ITEM_TITLE, FILE_NAME))
+    raw = named_document(vault)
+    if raw is None:
+        print("Vault %s: no Document titled \"%s\" holds a file named %s." % (vault, ITEM_TITLE, FILE_NAME))
         print("RESULT: no copy of the configured key is in %s." % vault)
         return 1
-    matched = False
-    for item_id, label, raw in found:
-        if label is None:
-            print("item %s: no file named %s, not checked" % (item_id, FILE_NAME))
-            continue
-        status, fingerprint = classify(raw, now)
-        if status == "KEY":
-            if fingerprint == configured:
-                status, matched = "MATCH", True
-            elif fingerprint in grouped:
-                status = "OLDER KEY ONLY (opens backups of guests %s)" % guests(grouped[fingerprint])
-            else:
-                status = "NO MATCH"
-        print("item %s, %s: %s" % (item_id, label, status))
-    if matched:
+    status, fingerprint = classify(raw, now)
+    if status == "KEY":
+        if fingerprint == configured:
+            status = "MATCH"
+        elif fingerprint in grouped:
+            status = "OLDER KEY ONLY (opens backups of guests %s)" % guests(grouped[fingerprint])
+        else:
+            status = "NO MATCH"
+    print("Named Document, file %s: %s" % (FILE_NAME, status))
+    if status == "MATCH":
         print("RESULT: a copy that matches the configured key is in %s." % vault)
         return 0
     print("RESULT: no copy of the configured key is in %s." % vault)

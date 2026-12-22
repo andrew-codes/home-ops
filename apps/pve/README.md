@@ -242,18 +242,19 @@ backups cannot be restored: the PBS holds only ciphertext. On pve-next the stora
    ```bash
    python3 -I apps/pve/scripts/check-key-copy.py andrew@pve-next home-ops
    ```
-   The check reads only the items titled `pve-next VM backup encryption key` that hold a file named
-   `pbs-nas.enc`, as a document or as a file on the item. It compares the fingerprint of the
-   configured key file on pve-next with each such copy. It reports the backup inventory on its own
-   lines, and an inventory outage does not stop the comparison. It prints status words, validated
-   fingerprints, item IDs and guest IDs, never the key, and it changes nothing. Exit 0 means a copy
-   matches the configured key. Exit 1 means no copy matches it. Exit 3 means pve-next has no
-   configured key file; the backups may still be encrypted, and the backup lines show what they
+   The check reads only the one Document titled `pve-next VM backup encryption key` that holds a
+   file named `pbs-nas.enc`. Two items with that title stop the check, and another kind of item
+   with that title is not read. It compares the fingerprint of the configured key file on pve-next
+   with that Document's key, and it requires both of the key's Proxmox dates. It reports the backup
+   inventory on its own lines, and an inventory outage does not stop the comparison. It prints
+   status words, validated fingerprints and guest IDs, never the key or an item ID, and it changes
+   nothing. Exit 0 means the copy matches the configured key. Exit 1 means it does not match, or
+   there is no such Document. Exit 3 means pve-next has no configured key file, whatever the backups
    report. Exit 4 means the check stopped, and the `STOPPED` line names the step that failed.
 
-   If the check exits 1, no copy matches the configured key, and a new copy must be made before the
-   old host is wiped. This README does not give the command that makes one: it writes the key into
-   the vault, so it is kept out of the recheck.
+   **Do not wipe the old host** until the check exits 0. Exit 1 or 3 means no copy in the vault is
+   confirmed, so the old host may still hold the only copy of the key. This README does not give a
+   command that writes a new copy: that writes the key into the vault and is not part of this check.
 
 The playbook never touches this file: nothing in `apps/pve` creates, copies, replaces or
 deletes it, and the storage is added without `--encryption-key`. The key is not read from
