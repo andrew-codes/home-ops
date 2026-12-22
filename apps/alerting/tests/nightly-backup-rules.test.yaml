@@ -38,7 +38,7 @@ tests:
           - exp_labels: { severity: warning, schedule: velero-offsite }
             exp_annotations:
               summary: "No successful Velero backup in 26 hours"
-              description: "The last successful backup of the Velero schedule velero-offsite finished 1d 2h 20m 0s ago. The nightly run at 04:30 UTC failed, partially failed or did not start, or Velero is down. Check `kubectl get backups,pods -n velero`, the Velero backups dashboard and its Backblaze location panel."
+              description: "The last successful backup of the Velero schedule velero-offsite finished 1d 2h 20m 0s ago. The nightly run at 04:30 UTC failed, partially failed, did not start or is still running, or Velero is down. Check `kubectl get backups,pods -n velero`, the Velero backups dashboard and its Backblaze location panel."
               dashboard_url: https://grafana.smith-simms.family/d/velero-backups/velero-backups
       - { eval_time: 26h20m, alertname: VeleroBackupMissing, exp_alerts: [] }
 
@@ -57,7 +57,7 @@ tests:
           - exp_labels: { severity: warning, schedule: velero-offsite }
             exp_annotations:
               summary: "No successful Velero backup in 26 hours"
-              description: "The last successful backup of the Velero schedule velero-offsite finished 1d 2h 20m 0s ago. The nightly run at 04:30 UTC failed, partially failed or did not start, or Velero is down. Check `kubectl get backups,pods -n velero`, the Velero backups dashboard and its Backblaze location panel."
+              description: "The last successful backup of the Velero schedule velero-offsite finished 1d 2h 20m 0s ago. The nightly run at 04:30 UTC failed, partially failed, did not start or is still running, or Velero is down. Check `kubectl get backups,pods -n velero`, the Velero backups dashboard and its Backblaze location panel."
               dashboard_url: https://grafana.smith-simms.family/d/velero-backups/velero-backups
       - { eval_time: 27h55m, alertname: VeleroBackupMissing, exp_alerts: [] }
       - eval_time: 28h30m
@@ -65,8 +65,8 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning, schedule: velero-offsite }
             exp_annotations:
-              summary: "Velero reports no successful backup"
-              description: "For 26 hours Velero has reported no successful backup of the schedule velero-offsite. Velero is down or not scraped, or no backup of the schedule has completed. Check `kubectl get pods,schedules,backups -n velero` and the Flux Kustomization velero."
+              summary: "Velero last-success reporting unavailable"
+              description: "For 26 hours Velero has reported no successful backup of the schedule velero-offsite. Velero is down or not scraped, or no backup of the schedule has completed. Check `kubectl get pods,schedules,backups -n velero` and the Flux Kustomization velero. This alert resolves when Velero reports again, which does not mean a backup succeeded: VeleroBackupStale judges the age of the last success."
               dashboard_url: https://grafana.smith-simms.family/d/velero-backups/velero-backups
       - { eval_time: 50h30m, alertname: VeleroBackupStale, exp_alerts: [] }
       - eval_time: 50h30m
@@ -74,8 +74,37 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning, schedule: velero-offsite }
             exp_annotations:
-              summary: "Velero reports no successful backup"
-              description: "For 26 hours Velero has reported no successful backup of the schedule velero-offsite. Velero is down or not scraped, or no backup of the schedule has completed. Check `kubectl get pods,schedules,backups -n velero` and the Flux Kustomization velero."
+              summary: "Velero last-success reporting unavailable"
+              description: "For 26 hours Velero has reported no successful backup of the schedule velero-offsite. Velero is down or not scraped, or no backup of the schedule has completed. Check `kubectl get pods,schedules,backups -n velero` and the Flux Kustomization velero. This alert resolves when Velero reports again, which does not mean a backup succeeded: VeleroBackupStale judges the age of the last success."
+              dashboard_url: https://grafana.smith-simms.family/d/velero-backups/velero-backups
+
+  # Velero stops reporting at 2h and comes back at 74h with the same old success.
+  # Missing resolves at once, before the stale rule's 15 minute wait ends, so the
+  # push says the reporting is back, not the backup.
+  - name: Velero back with an old success resolves Missing, then Stale fires
+    interval: 5m
+    input_series:
+      - series: 'velero_backup_last_successful_timestamp{job="velero",instance="a",schedule="velero-offsite"}'
+        values: "946684800x24 _x863 946684800x24"
+    alert_rule_test:
+      - eval_time: 73h55m
+        alertname: VeleroBackupMissing
+        exp_alerts:
+          - exp_labels: { severity: warning, schedule: velero-offsite }
+            exp_annotations:
+              summary: "Velero last-success reporting unavailable"
+              description: "For 26 hours Velero has reported no successful backup of the schedule velero-offsite. Velero is down or not scraped, or no backup of the schedule has completed. Check `kubectl get pods,schedules,backups -n velero` and the Flux Kustomization velero. This alert resolves when Velero reports again, which does not mean a backup succeeded: VeleroBackupStale judges the age of the last success."
+              dashboard_url: https://grafana.smith-simms.family/d/velero-backups/velero-backups
+      - { eval_time: 73h55m, alertname: VeleroBackupStale, exp_alerts: [] }
+      - { eval_time: 74h10m, alertname: VeleroBackupMissing, exp_alerts: [] }
+      - { eval_time: 74h10m, alertname: VeleroBackupStale, exp_alerts: [] }
+      - eval_time: 74h20m
+        alertname: VeleroBackupStale
+        exp_alerts:
+          - exp_labels: { severity: warning, schedule: velero-offsite }
+            exp_annotations:
+              summary: "No successful Velero backup in 26 hours"
+              description: "The last successful backup of the Velero schedule velero-offsite finished 3d 2h 20m 0s ago. The nightly run at 04:30 UTC failed, partially failed, did not start or is still running, or Velero is down. Check `kubectl get backups,pods -n velero`, the Velero backups dashboard and its Backblaze location panel."
               dashboard_url: https://grafana.smith-simms.family/d/velero-backups/velero-backups
 
   # A restart gives the Velero pod a new address, so the gauge continues in a new
@@ -94,7 +123,7 @@ tests:
           - exp_labels: { severity: warning, schedule: velero-offsite }
             exp_annotations:
               summary: "No successful Velero backup in 26 hours"
-              description: "The last successful backup of the Velero schedule velero-offsite finished 1d 2h 20m 0s ago. The nightly run at 04:30 UTC failed, partially failed or did not start, or Velero is down. Check `kubectl get backups,pods -n velero`, the Velero backups dashboard and its Backblaze location panel."
+              description: "The last successful backup of the Velero schedule velero-offsite finished 1d 2h 20m 0s ago. The nightly run at 04:30 UTC failed, partially failed, did not start or is still running, or Velero is down. Check `kubectl get backups,pods -n velero`, the Velero backups dashboard and its Backblaze location panel."
               dashboard_url: https://grafana.smith-simms.family/d/velero-backups/velero-backups
 
   - name: Velero has never completed a backup of the schedule
@@ -109,8 +138,8 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning, schedule: velero-offsite }
             exp_annotations:
-              summary: "Velero reports no successful backup"
-              description: "For 26 hours Velero has reported no successful backup of the schedule velero-offsite. Velero is down or not scraped, or no backup of the schedule has completed. Check `kubectl get pods,schedules,backups -n velero` and the Flux Kustomization velero."
+              summary: "Velero last-success reporting unavailable"
+              description: "For 26 hours Velero has reported no successful backup of the schedule velero-offsite. Velero is down or not scraped, or no backup of the schedule has completed. Check `kubectl get pods,schedules,backups -n velero` and the Flux Kustomization velero. This alert resolves when Velero reports again, which does not mean a backup succeeded: VeleroBackupStale judges the age of the last success."
               dashboard_url: https://grafana.smith-simms.family/d/velero-backups/velero-backups
       - { eval_time: 26h05m, alertname: VeleroBackupStale, exp_alerts: [] }
 
@@ -164,7 +193,7 @@ tests:
               }
             exp_annotations:
               summary: "No successful Home Assistant database dump in 26 hours"
-              description: "The last successful run of the CronJob home-assistant-postgres-backup finished 1d 2h 20m 0s ago. The nightly pg_dump at 03:30 UTC failed or did not start, or the CronJob is suspended or gone. Check `kubectl get cronjob home-assistant-postgres-backup -n default`, its Jobs (`kubectl get jobs -n default -l app=home-assistant-postgres-backup`) and the logs of their pods."
+              description: "The last successful run of the CronJob home-assistant-postgres-backup finished 1d 2h 20m 0s ago. The nightly pg_dump at 03:30 UTC failed, did not start or is still running, or the CronJob is suspended or gone. Check `kubectl get cronjob home-assistant-postgres-backup -n default`, its Jobs (`kubectl get jobs -n default -l app=home-assistant-postgres-backup`) and the logs of their pods."
       - {
           eval_time: 26h20m,
           alertname: HomeAssistantDatabaseBackupMissing,
@@ -189,7 +218,7 @@ tests:
               }
             exp_annotations:
               summary: "No successful Home Assistant database dump in 26 hours"
-              description: "The last successful run of the CronJob home-assistant-postgres-backup finished 1d 2h 20m 0s ago. The nightly pg_dump at 03:30 UTC failed or did not start, or the CronJob is suspended or gone. Check `kubectl get cronjob home-assistant-postgres-backup -n default`, its Jobs (`kubectl get jobs -n default -l app=home-assistant-postgres-backup`) and the logs of their pods."
+              description: "The last successful run of the CronJob home-assistant-postgres-backup finished 1d 2h 20m 0s ago. The nightly pg_dump at 03:30 UTC failed, did not start or is still running, or the CronJob is suspended or gone. Check `kubectl get cronjob home-assistant-postgres-backup -n default`, its Jobs (`kubectl get jobs -n default -l app=home-assistant-postgres-backup`) and the logs of their pods."
       - {
           eval_time: 27h55m,
           alertname: HomeAssistantDatabaseBackupMissing,
@@ -205,8 +234,8 @@ tests:
                 cronjob: home-assistant-postgres-backup,
               }
             exp_annotations:
-              summary: "The Home Assistant database dump has no recorded success"
-              description: "For 26 hours kube-state-metrics has reported no successful run of the CronJob home-assistant-postgres-backup. The CronJob is gone or has never succeeded. Check that it exists (`kubectl get cronjob home-assistant-postgres-backup -n default`), that the Flux Kustomization home-assistant-db is ready, and the logs of its Jobs' pods."
+              summary: "Home Assistant database dump last-success reporting unavailable"
+              description: "For 26 hours kube-state-metrics has reported no successful run of the CronJob home-assistant-postgres-backup. The CronJob is gone or has never succeeded. Check that it exists (`kubectl get cronjob home-assistant-postgres-backup -n default`), that the Flux Kustomization home-assistant-db is ready, and the logs of its Jobs' pods. This alert resolves when a success is reported again, which does not mean it is recent: HomeAssistantDatabaseBackupStale judges its age."
       - {
           eval_time: 50h30m,
           alertname: HomeAssistantDatabaseBackupStale,
@@ -234,5 +263,5 @@ tests:
                 cronjob: home-assistant-postgres-backup,
               }
             exp_annotations:
-              summary: "The Home Assistant database dump has no recorded success"
-              description: "For 26 hours kube-state-metrics has reported no successful run of the CronJob home-assistant-postgres-backup. The CronJob is gone or has never succeeded. Check that it exists (`kubectl get cronjob home-assistant-postgres-backup -n default`), that the Flux Kustomization home-assistant-db is ready, and the logs of its Jobs' pods."
+              summary: "Home Assistant database dump last-success reporting unavailable"
+              description: "For 26 hours kube-state-metrics has reported no successful run of the CronJob home-assistant-postgres-backup. The CronJob is gone or has never succeeded. Check that it exists (`kubectl get cronjob home-assistant-postgres-backup -n default`), that the Flux Kustomization home-assistant-db is ready, and the logs of its Jobs' pods. This alert resolves when a success is reported again, which does not mean it is recent: HomeAssistantDatabaseBackupStale judges its age."
