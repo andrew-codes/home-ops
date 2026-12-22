@@ -59,6 +59,13 @@ route "jira-incidents,home-assistant" severity=critical incident=true alertname=
 route "home-assistant" severity=warning alertname=KubePodCrashLooping
 route "healthchecks" severity=none alertname=Watchdog
 route "jira-incidents,home-assistant" severity=critical alertname=StorageLinkDown
+# The nightly backup warnings, with the labels they carry, push and open no work item.
+for name in VeleroBackupStale VeleroBackupMissing; do
+  route "home-assistant" severity=warning alertname="$name" schedule=velero-offsite
+done
+for name in HomeAssistantDatabaseBackupStale HomeAssistantDatabaseBackupMissing; do
+  route "home-assistant" severity=warning alertname="$name" namespace=default cronjob=home-assistant-postgres-backup
+done
 
 # The storage link push must not wait in the shared critical group (group_wait
 # 30s, group_interval 5m), which can hold a new member for minutes after another

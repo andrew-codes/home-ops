@@ -360,6 +360,24 @@ The `EtcdBackupStale` and `EtcdBackupMissing` rules (both warnings) are the `etc
 - **Limits.** A run that uploads but fails its read-back leaves no success, so it alerts. A run that never starts because the node is down leaves the old success in place, so the first alert comes 13 hours after it.
 - **Unit tests.** `apps/alerting/tests/etcd-backup-rules.test.yaml` (`yarn nx test alerting`, needs Docker).
 
+## Nightly backups
+
+The two nightly offsite backups each have a `Stale` and a `Missing` rule, all warnings, in the `nightly-backup` VMRule (`deployments/production/alerting/nightly-backup-vmrules.yaml`). A warning pushes to everyone and opens no Jira work item.
+
+| Alert                                | Backup                                                                                                                          | Fires when                                                                           |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `VeleroBackupStale`                  | Velero Schedule `velero-offsite`, 04:30 UTC ([`infrastructure/base/velero`](../../../infrastructure/base/velero/README.md))     | the last successful backup finished over 26 hours ago, for 15 minutes                |
+| `VeleroBackupMissing`                | the same                                                                                                                        | `velero_backup_last_successful_timestamp` of `velero-offsite` is absent for 26 hours |
+| `HomeAssistantDatabaseBackupStale`   | `pg_dump` CronJob `home-assistant-postgres-backup`, 03:30 UTC ([`home-assistant-db`](../home-assistant-db/backup-cronjob.yaml)) | the last successful run finished over 26 hours ago, for 15 minutes                   |
+| `HomeAssistantDatabaseBackupMissing` | the same                                                                                                                        | `kube_cronjob_status_last_successful_time` of the CronJob is absent for 26 hours     |
+
+- **What they read.** `VeleroBackupStale` reads Velero's `velero_backup_last_successful_timestamp`, the gauge the `Hours since last backup` panel of the Velero backups dashboard shows. Velero sets it from its Backup objects every minute, so a Velero restart keeps it. `HomeAssistantDatabaseBackupStale` reads the CronJob's `lastSuccessfulTime` from kube-state-metrics, `kube_cronjob_status_last_successful_time`.
+- **26 hours.** It is one missed night plus 2 hours, the mark at which the dashboard panel turns red. The stale rules then wait 15 more minutes before they fire. Each run takes a few minutes at most, so a failed, partially failed or skipped night alerts about 2 hours 15 minutes after its schedule. The age alone cannot tell a failed run from one that is still running, so the description names both. A Velero backup started by hand from the schedule (`--from-schedule velero-offsite`) counts as a success of the schedule, and so does a Job created by hand from the CronJob (`kubectl create job --from=cronjob/home-assistant-postgres-backup`), so a successful manual run near the nightly slot can hide a failed or skipped night.
+- **Failure has no rule of its own.** Neither source says whether the newest run failed: Velero sets `velero_backup_last_status` back to 1 every minute, and kube-state-metrics does not export a Backup's phase. A failed night leaves the last success in place, so the stale rule is the failure alert.
+- **A source that goes away.** Both stale rules take the newest value of the last 2 days, so the age keeps growing and the alert still fires on time while Velero is down or after the CronJob is deleted. The `Missing` rules fire after 26 hours without the series, and keep firing once the 2 day window is empty. They also cover a schedule or CronJob that has never succeeded: a new one, as after a rebuild, gets its first success within 24 hours, before the wait ends. A `Missing` alert resolves as soon as the series is back, even when its success is old. While the 2 day window still holds the old samples, a stale rule whose success is over 26 hours old is already firing and goes on firing. After more than 2 days without the series the window is empty, so the stale rule fires again only after a fresh 15 minute wait. So the summary of a `Missing` alert says that last-success reporting is unavailable, and its resolved push means the reporting is back, not the backup.
+- **Limits.** A Velero backup that Velero calls `Completed` counts as a success, even when it moved no volume data (see the Velero README's troubleshooting). The upload of the dumps to Backblaze is the TrueNAS cloud sync task, which `TrueNASTaskFailed` and `TrueNASTaskOverdue` cover.
+- **Unit tests.** `apps/alerting/tests/nightly-backup-rules.test.yaml` (`yarn nx test alerting`, needs Docker): a success every night stays quiet, a failed night fires once the 26 hours and the 15 minute wait have passed, a Velero that stops reporting and a deleted CronJob still fire on time and then hand over to `Missing`, a Velero that comes back with an old success after 3 days resolves `Missing` before `Stale` fires, a Velero restart gives one alert, and a schedule or CronJob that never succeeded fires `Missing`. `scripts/test-alertmanager.sh` checks that the four alerts reach the push only.
+
 ## Incidents in Jira
 
 A push says something is wrong. It does not say who is on it or whether it is fixed. So a critical alert, and
@@ -498,6 +516,7 @@ Until the secret has both fields, the receiver cannot open work items and the `i
   (a critical alert and `TargetDown` both reach Jira and Home Assistant, a warning only Home Assistant), and the
   work item's summary, priority, labels and description render for a sample alert;
 - `vmalert-tool` tests of `TargetDown`, `IncidentAckSyncFailing`, `DoorLockUnavailable`, `LicenseServiceUnreachable`, `EtcdBackupStale`, `EtcdBackupMissing`,
+  `VeleroBackupStale`, `VeleroBackupMissing`, `HomeAssistantDatabaseBackupStale`, `HomeAssistantDatabaseBackupMissing`,
   `ProcessRestartingTooOften` (a planned rollout counts as one restart, in whatever order the readings of the old and
   new pods arrive, and three restarts in 30 minutes fire),
   `VMAgentDroppingData` and `VMAgentQueueDroppingData` (a rollout does not fire them for data dropped long before, and
