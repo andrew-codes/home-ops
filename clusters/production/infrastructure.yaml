@@ -236,32 +236,6 @@ spec:
   prune: true
   wait: true
 ---
-# A one-off Job that removes what the 1Password Connect Helm release left in the
-# cluster. Once it has completed, delete this entry with its directories: prune
-# then deletes the Job and its access.
-#
-# wait holds the Kustomization not Ready until the Job completes, so a failed
-# run shows. force lets Flux recreate the Job when its script changes, since a
-# Job's pod template cannot be changed in place.
-#
-# See infrastructure/base/onepassword-connect-removal/README.md.
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata:
-  name: onepassword-connect-removal
-  namespace: default
-spec:
-  interval: 1h
-  retryInterval: 1m
-  timeout: 10m
-  sourceRef:
-    kind: OCIRepository
-    name: default-oci
-  path: ./infrastructure/production/onepassword-connect-removal
-  prune: true
-  wait: true
-  force: true
----
 # The external snapshot controller and the VolumeSnapshot CRDs, which the
 # truenas-csi driver needs for VolumeSnapshots.
 #
