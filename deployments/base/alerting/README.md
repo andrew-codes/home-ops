@@ -13,6 +13,9 @@ vmagent -> VMSingle <- vmalert -> Alertmanager -+-> Home Assistant webhook -> co
 vmagent -> VMSingle "storage-link" (emptyDir, 1 day) <- vmalert "storage-link" -> Alertmanager (same receivers)
           (vmagent feeds it the storage port counters; the vmalert reads them and writes its alert state there, see Storage link)
 
+vlagent -> VictoriaLogs <- vmalert "logs" -> Alertmanager (same receivers)
+          (LogsQL rules; the vmalert writes its alert state to the main VMSingle, see PS5 bridge PlayStation sign-in)
+
 Jira (status In Progress) -> incident-ack-sync (every minute) -> Alertmanager silence for that one alert
                                                   \-> moves new incident work items from the backlog onto the board
 ```
@@ -378,6 +381,22 @@ The two nightly offsite backups each have a `Stale` and a `Missing` rule, all wa
 - **Limits.** A Velero backup that Velero calls `Completed` counts as a success, even when it moved no volume data (see the Velero README's troubleshooting). The upload of the dumps to Backblaze is the TrueNAS cloud sync task, which `TrueNASTaskFailed` and `TrueNASTaskOverdue` cover.
 - **Unit tests.** `apps/alerting/tests/nightly-backup-rules.test.yaml` (`yarn nx test alerting`, needs Docker): a success every night stays quiet, a failed night fires once the 26 hours and the 15 minute wait have passed, a Velero that stops reporting and a deleted CronJob still fire on time and then hand over to `Missing`, a Velero that comes back with an old success after 3 days resolves `Missing` before `Stale` fires, a Velero restart gives one alert, and a schedule or CronJob that never succeeded fires `Missing`. `scripts/test-alertmanager.sh` checks that the four alerts reach the push only.
 
+## PS5 bridge PlayStation sign-in
+
+The `PlayStationSignInLost` and `PlayStationSignInFailing` rules (both warnings) are the `ps5` VMRule in `deployments/production/alerting/ps5-vmrules.yaml`. They read the log of the PS5 bridge (`ps5-mqtt`, [`deployments/base/ps5`](../ps5)) in VictoriaLogs, so the logs vmalert evaluates them. A warning pushes to everyone and opens no Jira work item. Both say to renew the NPSSO token and link to the [token renewal page](https://smithsimms.atlassian.net/wiki/spaces/HA/pages/333971458) (`runbook_url`), and the push's Dashboard button opens the Logs dashboard on the bridge's container.
+
+| Alert                      | Fires when                                                                                                                                       | Push                                                            |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| `PlayStationSignInLost`    | the newest bridge container logged `Account '<account>' retrieval failed. Activity for this account will not be tracked.`, one alert per account | about 2 minutes after a start whose sign-in PlayStation refused |
+| `PlayStationSignInFailing` | the newest bridge container logged `Is your NPSSO code valid?` at least once in every 30 minutes for an hour                                     | about an hour after the running bridge's first refused sign-in  |
+
+- **Why the log.** On 2026-12-08 PlayStation refused the sign-in at a start, and nothing alerted for 13 days. The bridge logged the line within a second of the start. Home Assistant's availability of the account's entities misses it: it drops to unavailable a few minutes after the failed start, but every Home Assistant restart shows the last values as available again for about 3 minutes, so an availability rule would resolve and fire again. The age of the values misses it too: in normal operation they went 37 hours without a change.
+- **At start.** The bridge signs in to each account once, logs the line for each refused one, and does not try again until it restarts. `PlayStationSignInLost` reads only the newest container, the one with the latest log line of the last 14 days, so a restart that signs in resolves it. A new container logs a few lines before its sign-in result, so the alert keeps firing for 10 minutes without a result (`keep_firing_for`). In production every restart logged its result within 2 minutes, including the starts that crashed before the sign-in (`getaddrinfo EAI_AGAIN mqtt`). The resolved push therefore comes about 10 minutes after a good start.
+- **While running.** When its access token expires, every hour in production, the bridge renews its sign-in with a refresh token. When PlayStation refuses that, for example after a password change or when Sony ends the session, the bridge tries the NPSSO token at every account poll, and when that is refused too every poll logs `There was a problem retrieving your PSN access code. Is your NPSSO code valid?`. A failed start logs that line once and a short PlayStation outage stops logging it, so only an hour of refused sign-ins fires (`for: 1h` over a 30 minute window). The push therefore comes within about 2 hours of the loss. The bridge then keeps running without the account until it restarts with a renewed token.
+- **The logs vmalert** (`logs`, `vmalert-logs.yaml`). vmalert reads one data source, so the LogsQL rules get their own vmalert, on VictoriaLogs (`vlsingle`). It selects only VMRules with the label `home-ops/rule-engine: logs`, and the main `vmalert` skips them. Their groups need `type: vlogs`: without it the operator reads the expression as MetricsQL, rejects the VMRule, and no vmalert loads it. It writes and restores its alert state on the main VMSingle, so a restart keeps the `for:` timer and the Alert history dashboard records these alerts. It sends to the same Alertmanager. Its scrape job `vmalert-logs` makes `TargetDown` and `VMAlertRuleErrors` cover it. While VictoriaLogs is down, every evaluation fails and `VMAlertRuleErrors` fires after 10 minutes.
+- **Limits.** The rules match upstream's log text, so an image that rewords it silences them. `apps/alerting/tests/ps5-bridge-log.json` holds the lines. VictoriaLogs keeps 14 days, fewer when it reaches its disk limit, so a bridge that runs that long after a failed start without restarting resolves `PlayStationSignInLost` while the account is still lost. The Alert rules page in Grafana does not list these rules, see [Alerts in Grafana](#alerts-in-grafana).
+- **Unit tests.** `apps/alerting/scripts/test-log-rules.sh` (`yarn nx test alerting`, needs Docker) checks that vmalert loads the group and runs both expressions against a real VictoriaLogs on the bridge's own log lines (`apps/alerting/tests/ps5-bridge-log.json`, from production and from the bridge image against a stand-in for PlayStation). For `PlayStationSignInLost` it reads every sequence of 1 to 3 starts, each a crash before the sign-in or either of two accounts signed in or lost, at every moment that matters, against the answer the rule sentence gives: the accounts the newest container lost. For `PlayStationSignInFailing` it checks that an hour of refused sign-ins keeps a row at every evaluation, and that a failed start, a restart and a signed-in bridge give none. `scripts/test-alertmanager.sh` checks that the two alerts reach the push only.
+
 ## Incidents in Jira
 
 A push says something is wrong. It does not say who is on it or whether it is fixed. So a critical alert, and
@@ -528,7 +547,9 @@ Until the secret has both fields, the receiver cannot open work items and the `i
   logs almost nothing, while other writes succeed and when the connection hangs, a vlagent restart does not restart the
   timer, and a refusal of 12 minutes stays quiet, also while the queue drains for minutes after it);
 - two vmagents at once on the scrape job vmagent has for itself, as in a rolling update: none of their counters goes
-  down within a series, and the series that tell when vmagent started stay shared.
+  down within a series, and the series that tell when vmagent started stay shared;
+- the LogsQL rules `PlayStationSignInLost` and `PlayStationSignInFailing` against a real VictoriaLogs, on the PS5
+  bridge's own log lines (see [PS5 bridge PlayStation sign-in](#ps5-bridge-playstation-sign-in)).
 
 ### Limits
 
@@ -557,7 +578,7 @@ Until the secret has both fields, the receiver cannot open work items and the `i
 Rules stay in git (`VMRule` objects, tested with `vmalert-tool`) and vmalert and Alertmanager keep doing the
 work. Grafana's Alerting menu is a read-only window onto them, on `https://grafana.smith-simms.family`:
 
-- **Alert rules** (Alerting > Alert rules, "Data source-managed" section) lists every rule of the main vmalert (all but `StorageLinkDown`, see [Storage link](#storage-link)) with its
+- **Alert rules** (Alerting > Alert rules, "Data source-managed" section) lists every rule of the main vmalert (all but `StorageLinkDown`, see [Storage link](#storage-link), and the PS5 bridge's LogsQL rules, see below) with its
   state: firing, pending (the `for:` timer is running) or normal. Open a rule for its query and graph, its
   instances (labels and when it became active) and its `summary` and `description`. It is read-only: rules
   are edited in git. It works through the `victoriametrics` data source (`type: prometheus`, `manageAlerts`
@@ -578,7 +599,8 @@ work. Grafana's Alerting menu is a read-only window onto them, on `https://grafa
 - **See source** on an alert in Alert groups opens Grafana Explore on the `victoriametrics` data source with the
   rule's expression, over a range that starts an hour before the alert became active. vmalert builds the link
   from `external.url` and `external.alert.source` in `vmalert.yaml`. The Explore link names the data source
-  (`victoriametrics`), so keep that name stable too, like the `alertmanager` name below.
+  (`victoriametrics`), so keep that name stable too, like the `alertmanager` name below. For the PS5 bridge's
+  LogsQL rules the link opens Explore on the `victorialogs` data source instead (`vmalert-logs.yaml`).
 
 ### Alert history
 
@@ -823,6 +845,9 @@ At most a few more checks (for example backup jobs that ping on success) are exp
    should list the rule groups (an empty `groups` list means `vmalert.proxyURL` is missing or vmalert is down), and
    Alerting > Alert rules should show the "Data source-managed" groups with Watchdog firing. On Alert groups, "See
    source" on an alert opens Explore with the rule's expression.
+10. The PS5 bridge's sign-in rules. Through a port-forward to `svc/vmalert-logs` (8080), `curl -s localhost:8080/api/v1/rules`
+    should list the `ps5` group with both rules and no `lastError`, and `curl -s localhost:8080/api/v1/alerts` should list
+    no alert while the bridge is signed in.
 
 ## Known limits
 
@@ -831,6 +856,9 @@ At most a few more checks (for example backup jobs that ping on success) are exp
 - Alertmanager keeps silences and notification history in memory. A restart forgets them, including silences
   created in Grafana. `incident-ack-sync` recreates its own silences once the alert fires again.
 - `StorageLinkDown` is not on the Alert rules page or the Alert history dashboard, see [Storage link](#storage-link).
+- The PS5 bridge's LogsQL rules are not on the Alert rules page: Grafana reads rules from the `victoriametrics` data
+  source, which lists the main vmalert's only. Read their state from the logs vmalert's `/api/v1/alerts`
+  (`svc/vmalert-logs`, port 8080). Alert groups, the push and the Alert history dashboard show them like any other.
 - The Alert rules page and its source links depend on VMSingle (`vmalert.proxyURL`) and vmalert being up. If
   vmalert is down the page shows an error for the data source, while Alert groups keeps working.
 - The alert source link uses the production Grafana URL (`external.url`), like the

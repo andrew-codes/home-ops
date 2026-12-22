@@ -5,6 +5,7 @@ resources:
   - vmalertmanager.yaml
   - vmalert.yaml
   - vmalert-storage-link.yaml
+  - vmalert-logs.yaml
   - storage-link-vmrule.yaml
   - vmrules.yaml
   - incident-sync.yaml

@@ -1,0 +1,107 @@
+{
+  "source": "Log lines of the ps5-mqtt bridge as vlagent stored them in production on December 14 and 22, 2026 (a start that crashed before its sign-in, a start whose sign-in PlayStation refused, a start that signed in), and of the same bridge image refusing a sign-in while it runs, logged against a stand-in for PlayStation. Offsets are milliseconds: crashedBeforeSignIn's from the start's first line (starting), every other block's from its own first line. {time} is the line's own time, {account} the account's username and {accountId} its PlayStation id; the console id is made up.",
+  "starting": {
+    "lines": [[0, "Starting PS5-MQTT..."]]
+  },
+  "crashedBeforeSignIn": {
+    "lines": [
+      [5561, "node:internal/process/promises:394"],
+      [5561, "    triggerUncaughtException(err, true /* fromPromise */);"],
+      [5561, "    ^"],
+      [5561, "Error: getaddrinfo EAI_AGAIN mqtt"],
+      [
+        5561,
+        "    at GetAddrInfoReqWrap.onlookupall [as oncomplete] (node:dns:122:26) {"
+      ],
+      [5561, "  errno: -3001,"],
+      [5561, "  code: 'EAI_AGAIN',"],
+      [5561, "  syscall: 'getaddrinfo',"],
+      [5561, "  hostname: 'mqtt'"],
+      [5561, "}"],
+      [5561, "Node.js v22.23.5"]
+    ]
+  },
+  "lost": {
+    "lines": [
+      [
+        0,
+        "{time} @ha:ps5:error Unable to authenticate with PSN for account '{account}'. The configured NPSSO has expired. Generate a new NPSSO token (https://ca.account.sony.com/api/v1/ssocookie) and update your configuration."
+      ],
+      [0, "{time} @ha:ps5:error Error: "],
+      [
+        0,
+        "      There was a problem retrieving your PSN access code. Is your NPSSO code valid?"
+      ],
+      [
+        0,
+        "      To get a new NPSSO code, visit https://ca.account.sony.com/api/v1/ssocookie."
+      ],
+      [0, "    "],
+      [
+        0,
+        "    at Module.U (/app/ps5-mqtt/server/node_modules/psn-api/dist/index.cjs:1:1140)"
+      ],
+      [
+        0,
+        "    at process.processTicksAndRejections (node:internal/process/task_queues:103:5)"
+      ],
+      [0, "    at async el (/app/ps5-mqtt/server/dist/index.js:1:4355)"],
+      [
+        0,
+        "    at async Object.exchangeNpssoForPsnAccount (/app/ps5-mqtt/server/dist/index.js:1:7167)"
+      ],
+      [0, "    at async tI (/app/ps5-mqtt/server/dist/index.js:1:20550)"],
+      [0, "    at async /app/ps5-mqtt/server/dist/index.js:1:25223"],
+      [
+        0,
+        "{time} @ha:ps5:error Account '{account}' retrieval failed. Activity for this account will not be tracked."
+      ]
+    ]
+  },
+  "signedIn": {
+    "lines": [
+      [
+        0,
+        "{time} @ha:ps5:psn-auth-store Persisted PSN auth store to '/root/.config/ps5-mqtt/psn-auth.json'."
+      ]
+    ]
+  },
+  "afterSignIn": {
+    "lines": [
+      [0, "{time} @ha:ps5:mqtt MQTT Message received ps5-mqtt/0123456789AB"],
+      [
+        1,
+        "{time} @ha:ps5:mqtt MQTT Message received ps5-mqtt/account/{accountId}"
+      ],
+      [
+        1,
+        "{time} @ha:ps5:mqtt MQTT Message received ps5-mqtt/account/{accountId}/availability"
+      ],
+      [7, "{time} @ha:ps5:webserver Server listening on PORT: 8080"],
+      [3007, "{time} @ha:ps5:mqtt MQTT Message received ps5-mqtt/0123456789AB"]
+    ]
+  },
+  "runningSignInRefused": {
+    "lines": [
+      [0, "{time} @ha:ps5:error Error: "],
+      [
+        0,
+        "      There was a problem retrieving your PSN access code. Is your NPSSO code valid?"
+      ],
+      [
+        0,
+        "      To get a new NPSSO code, visit https://ca.account.sony.com/api/v1/ssocookie."
+      ],
+      [0, "    "],
+      [
+        0,
+        "    at Module.U (/app/ps5-mqtt/server/node_modules/psn-api/dist/index.cjs:1:1140)"
+      ],
+      [0, "    at async ey (/app/ps5-mqtt/server/dist/index.js:1:6575)"],
+      [
+        0,
+        "    at async a.updateAccount (/app/ps5-mqtt/server/dist/index.js:1:7541)"
+      ]
+    ]
+  }
+}

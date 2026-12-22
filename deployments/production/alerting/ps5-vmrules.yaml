@@ -1,0 +1,93 @@
+---
+# The PS5 bridge's PlayStation sign-in, from the bridge's own log in VictoriaLogs.
+# These are LogsQL rules, so the label below sends them to the logs vmalert
+# (deployments/base/alerting/vmalert-logs.yaml) and the main vmalert skips them.
+#
+# Home Assistant's availability of the account's entities is not used: it drops
+# to unavailable a few minutes after a failed start, but every Home Assistant
+# restart shows the last values as available again for about 3 minutes. Nor is
+# the age of the values: in normal operation they went 37 hours without a change.
+#
+# Both rules read only the newest bridge container, the one with the latest log
+# line, so a restart that signs in clears them. The bridge's log lines are
+# upstream text (ps5-mqtt); a new image that rewords them silences these rules,
+# and apps/alerting/tests/ps5-bridge-log.json holds the lines they match.
+#
+# VictoriaLogs keeps 14 days, which bounds both windows: a bridge that runs for
+# 14 days after a failed start without logging the line again resolves the alert.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: ps5
+  labels:
+    home-ops/rule-engine: logs
+spec:
+  groups:
+    - name: ps5
+      type: vlogs
+      interval: 1m
+      rules:
+        # At start the bridge signs in to each account once and never tries again.
+        # A refused sign-in logs this line for the account, and its entities stay
+        # unavailable until the next start. A restart is a new container whose
+        # first lines come before its sign-in result, so the alert keeps firing
+        # for 10 minutes without a result: restarts in production logged it within
+        # 2 minutes, including crash loops. That also delays the resolved push of
+        # a good start by 10 minutes.
+        - alert: PlayStationSignInLost
+          expr: |-
+            _time:14d {kubernetes.pod_namespace="default", kubernetes.container_name="ps5"}
+              "Activity for this account will not be tracked"
+              kubernetes.container_id:in(
+                _time:14d {kubernetes.pod_namespace="default", kubernetes.container_name="ps5"}
+                | sort by (_time desc) | limit 1 | fields kubernetes.container_id
+              )
+            | extract "Account '<account>' retrieval failed"
+            | stats by (account) count() as lost_sign_ins
+          keep_firing_for: 10m
+          labels:
+            severity: warning
+            namespace: default
+          annotations:
+            summary: "PS5 bridge lost the PlayStation sign-in of {{ $labels.account }}: renew its token"
+            description: >-
+              When the PS5 bridge last started, PlayStation refused the sign-in of account {{ $labels.account }}
+              and the bridge logged "Activity for this account will not be tracked". It does not try again until
+              it restarts, so the account's PlayStation entities in Home Assistant stay unavailable. Renew the
+              NPSSO token in the psn-accounts secret and restart the bridge, as
+              https://smithsimms.atlassian.net/wiki/spaces/HA/pages/333971458 says. If the lines before it in the
+              bridge's log name another cause than an expired NPSSO, such as a network error, a restart alone
+              (kubectl rollout restart deploy/ps5) may be enough.
+            runbook_url: https://smithsimms.atlassian.net/wiki/spaces/HA/pages/333971458
+            dashboard_url: https://grafana.smith-simms.family/d/logs/logs?orgId=1&from=now-24h&to=now&var-namespace=default&var-container=ps5
+        # While running, the bridge renews its sign-in with a refresh token. When
+        # PlayStation refuses that too, for example after a password change, the
+        # bridge falls back to the NPSSO token at every poll, and once that is also
+        # refused every poll logs this line. A failed start logs it once, and a
+        # short outage at PlayStation stays under the hour, so neither fires.
+        # stats without "by" returns a row of 0 when no line matches, which vmalert
+        # would read as firing, hence the filter.
+        - alert: PlayStationSignInFailing
+          expr: |-
+            _time:30m {kubernetes.pod_namespace="default", kubernetes.container_name="ps5"}
+              "Is your NPSSO code valid?"
+              kubernetes.container_id:in(
+                _time:14d {kubernetes.pod_namespace="default", kubernetes.container_name="ps5"}
+                | sort by (_time desc) | limit 1 | fields kubernetes.container_id
+              )
+            | stats count() as failed_sign_ins
+            | filter failed_sign_ins:>0
+          for: 1h
+          labels:
+            severity: warning
+            namespace: default
+          annotations:
+            summary: "PS5 bridge cannot sign in to PlayStation: renew its token"
+            description: >-
+              For an hour the running PS5 bridge has failed to sign in to PlayStation ({{ $value }} failed
+              sign-ins in the last 30 minutes): PlayStation refused its saved sign-in and the NPSSO token, and its
+              log says "Is your NPSSO code valid?". The PlayStation entities in Home Assistant stay unavailable.
+              Renew the NPSSO token in the psn-accounts secret and restart the bridge, as
+              https://smithsimms.atlassian.net/wiki/spaces/HA/pages/333971458 says.
+            runbook_url: https://smithsimms.atlassian.net/wiki/spaces/HA/pages/333971458
+            dashboard_url: https://grafana.smith-simms.family/d/logs/logs?orgId=1&from=now-24h&to=now&var-namespace=default&var-container=ps5

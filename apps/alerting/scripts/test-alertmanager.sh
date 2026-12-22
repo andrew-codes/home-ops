@@ -66,6 +66,10 @@ done
 for name in HomeAssistantDatabaseBackupStale HomeAssistantDatabaseBackupMissing; do
   route "home-assistant" severity=warning alertname="$name" namespace=default cronjob=home-assistant-postgres-backup
 done
+# The PS5 bridge's PlayStation sign-in alerts (logs vmalert), with the labels they
+# carry, push and open no work item.
+route "home-assistant" severity=warning alertname=PlayStationSignInLost namespace=default account=ExampleGamer stats_result=lost_sign_ins
+route "home-assistant" severity=warning alertname=PlayStationSignInFailing namespace=default stats_result=failed_sign_ins
 
 # The storage link push must not wait in the shared critical group (group_wait
 # 30s, group_interval 5m), which can hold a new member for minutes after another
