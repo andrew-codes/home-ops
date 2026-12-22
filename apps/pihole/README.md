@@ -269,7 +269,7 @@ rsyslog ruleset, so they do not also fill `/var/log/syslog` on the Pi-hole.
    files reuse.
 3. **Restart vmagent** (delete its pod in the `default` namespace and let the Deployment recreate it)
    after the secrets exist. vmagent reads `PIHOLE_1_IP` and `PIHOLE_2_IP` from its environment at startup, and the secret
-   references are optional, so a pod started before the secrets existed has no addresses and skips the Pi-hole targets.
+   references are optional, so a pod started before the secrets existed has no addresses and its DNS and web probe jobs drop their targets.
 4. **Check** the `pihole-exporter`, `pihole-host`, `pihole-dns` and `pihole-web-api` targets are `up` in the vmagent targets page, `probe_success` is 1 for both Pi-holes in the
    `pihole-web-api` and `pihole-dns` jobs (a target is `up` even when the probe says the Pi-hole's web API or DNS is down), the
    `Pi-hole` dashboard fills, and `app_name:=pihole-FTL` returns lines in Explore on the `victorialogs` data source.
@@ -280,4 +280,5 @@ Pi-hole web password, which the exporter holds only in its pod environment.
 ### Tests
 
 `nx test pihole` runs Jest for the DNS records, the deploy play (`src/__tests__/deployment.test.ts` runs the real `src/deployment/index.yml` against stand-in `pihole`, `pihole-FTL`, `systemctl`, `sqlite3` and installer commands: the installer is not run and `setupVars.conf` is not written on a host that has Pi-hole, `pihole-FTL` is left running when a step fails, a fresh Debian 13 host needs the skip variable; needs `ansible-playbook`) and, through `scripts/test-rules.sh`, the `vmalert-tool` tests for the alert
-rules in `tests/pihole-rules.test.yaml` (needs Docker). `nx lint pihole` checks every playbook's syntax.
+rules in `tests/pihole-rules.test.yaml`, and, through `scripts/test-scrape.sh`, the `pihole-dns` job in vmagent with each
+Pi-hole's address set, unset and empty, which must probe only a set address (both need Docker). `nx lint pihole` checks every playbook's syntax.

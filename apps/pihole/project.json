@@ -41,9 +41,14 @@
     },
     "test": {
       "executor": "nx:run-commands",
+      "inputs": [
+        "default",
+        "{workspaceRoot}/deployments/production/alerting/pihole-vmrules.yaml",
+        "{workspaceRoot}/deployments/production/metrics/pihole-scrape.yaml"
+      ],
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
-        "command": "jest && scripts/test-rules.sh",
+        "command": "jest && scripts/test-rules.sh && scripts/test-scrape.sh",
         "cwd": "{projectRoot}"
       }
     },
