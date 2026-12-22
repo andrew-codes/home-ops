@@ -44,6 +44,14 @@ const SECRET_TARGETS: Record<string, { namespace: string; directory: string }> =
 // and never the value, because most values are secrets.
 export class SecretValueError extends Error {}
 
+// Thrown when kubeseal cannot seal a secret. It stops the run instead of
+// skipping the secret: a run that skipped it and exited 0 would keep the old
+// sealed file while the vault holds the new value, and a script calling the
+// generator would carry on as if the new value were sealed. Nx writes no file
+// when a generator throws, which the message relies on when it says no file
+// changed.
+class SealError extends Error {}
+
 // The Velero fields that end up in a config file or a Helm value, where
 // whitespace is always wrong. A value pasted into 1Password often carries a
 // stray newline at either end, which silently shifts every later line of the
@@ -168,7 +176,12 @@ const secretManifest = (
 // process's arguments, where any user of the machine could read it.
 // What kubeseal writes to stderr is withheld, because it can repeat the values
 // it was handed. Only its stdout, the sealed Secret, is kept.
-const seal = (name: string, manifest: object, certificate: string) => {
+const seal = (
+  name: string,
+  sealedPath: string,
+  manifest: object,
+  certificate: string,
+) => {
   const result = spawnSync(
     "kubeseal",
     ["--format=yaml", `--cert=${certificate}`],
@@ -178,7 +191,9 @@ const seal = (name: string, manifest: object, certificate: string) => {
     const reason =
       (result.error as NodeJS.ErrnoException | undefined)?.code ??
       `exit status ${result.status}`
-    throw new Error(`kubeseal could not seal ${name}: ${reason}`)
+    throw new SealError(
+      `kubeseal could not seal ${name}: ${reason}\n${sealedPath} was not updated, and the generator stopped without changing any file.`,
+    )
   }
   return result.stdout
 }
@@ -272,8 +287,14 @@ export async function secretsSealGenerator(
         )
       }
 
+      const sealedPath = path.join(
+        infrastructureDir,
+        directory,
+        `${k8sName}-sealed.yaml`,
+      )
       const sealedSecret = seal(
         k8sName,
+        sealedPath,
         manifest,
         path.join(
           __dirname,
@@ -281,10 +302,7 @@ export async function secretsSealGenerator(
         ),
       )
 
-      tree.write(
-        path.join(infrastructureDir, directory, `${k8sName}-sealed.yaml`),
-        sealedSecret,
-      )
+      tree.write(sealedPath, sealedSecret)
       if (directory !== DEFAULT_DIRECTORY) {
         addKustomizationResource(
           tree,
@@ -293,7 +311,7 @@ export async function secretsSealGenerator(
         )
       }
     } catch (error) {
-      if (error instanceof SecretValueError) {
+      if (error instanceof SecretValueError || error instanceof SealError) {
         throw error
       }
       console.error(`Error creating secret for ${k8sName}:`, error)

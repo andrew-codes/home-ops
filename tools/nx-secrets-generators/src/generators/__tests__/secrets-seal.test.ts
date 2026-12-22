@@ -74,6 +74,30 @@ const writeIssuersKustomization = (tree: Tree, env: string) => {
 
 const hasBinary = (name: string) => spawnSync("which", [name]).status === 0
 
+// Puts a kubeseal stand-in that runs this shell script first on PATH for each
+// test of the enclosing describe. A kubeseal failure stops the whole run, so a
+// test that must reach a later secret cannot depend on whether kubeseal is
+// installed: CI has none.
+const useKubesealStandIn = (script: string) => {
+  let bin: string
+  let oldPath: string | undefined
+
+  beforeEach(() => {
+    bin = mkdtempSync(path.join(tmpdir(), "seal-"))
+    writeFileSync(path.join(bin, "kubeseal"), `#!/bin/sh\n${script}`)
+    chmodSync(path.join(bin, "kubeseal"), 0o755)
+    oldPath = process.env.PATH
+    process.env.PATH = `${bin}:${oldPath}`
+  })
+
+  afterEach(() => {
+    process.env.PATH = oldPath
+    rmSync(bin, { recursive: true, force: true })
+  })
+}
+
+const fakeSealedSecret = `printf 'apiVersion: bitnami.com/v1alpha1\\nkind: SealedSecret\\n'\n`
+
 //  These tests can only be run locally as they require a kubectl context and 1Password CLI.
 describe("secrets-seal generator", () => {
   let tree: Tree
@@ -155,12 +179,17 @@ describe("secrets-seal generator handing values to other programs", () => {
       `infrastructure/${env}/tailscale-operator/kustomization.yaml`,
       "resources:\n  - ../../base/tailscale-operator\n",
     )
-    await secretsSealGenerator(tree, { env })
+    let thrown = ""
+    await secretsSealGenerator(tree, { env }).catch((error: Error) => {
+      thrown = error.message
+    })
 
     const value = "dummy-value-of-dummy-app-token"
     const encoded = Buffer.from(value).toString("base64")
     const args = readFileSync(path.join(bin, "args"), "utf8")
-    const errors = consoleError.mock.calls.flat().map(String).join("\n")
+    const errors = [thrown, ...consoleError.mock.calls.flat().map(String)].join(
+      "\n",
+    )
     expect(errors).toContain("kubeseal could not seal dummy-app: exit status 1")
     for (const secret of [value, encoded]) {
       expect(args).not.toContain(secret)
@@ -170,9 +199,45 @@ describe("secrets-seal generator handing values to other programs", () => {
   })
 })
 
+// Intent (a bug fix): a run where kubeseal fails must fail and say which sealed
+// file was not updated, so neither a person nor a script calling the generator
+// goes on with the old sealed file as if the new value were sealed.
+describe("secrets-seal generator when kubeseal fails for one secret", () => {
+  const oldSealed = `apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: regcred
+  namespace: default
+spec:
+  encryptedData:
+    .dockerconfigjson: AgBy3i4OJSWK+PiTySYZZA9rO43cGDEqAgBy3i4OJSWK
+`
+  // Refuses regcred and echoes its input to stderr, as kubeseal reporting a
+  // bad input can, and seals every other secret.
+  useKubesealStandIn(`input="$(cat)"
+case "$input" in
+  *'"name":"regcred"'*) printf '%s\\n' "$input" >&2; exit 1 ;;
+esac
+${fakeSealedSecret}`)
+
+  test("fails, names the sealed file it did not update and leaves that file as it was.", async () => {
+    const env = "production"
+    const tree = createTreeWithEmptyWorkspace()
+    writeIssuersKustomization(tree, env)
+    const sealedPath = `infrastructure/${env}/secrets/regcred-sealed.yaml`
+    tree.write(sealedPath, oldSealed)
+
+    await expect(secretsSealGenerator(tree, { env })).rejects.toThrow(
+      "kubeseal could not seal regcred: exit status 1\ninfrastructure/production/secrets/regcred-sealed.yaml was not updated, and the generator stopped without changing any file.",
+    )
+    expect(tree.read(sealedPath)?.toString()).toBe(oldSealed)
+  })
+})
+
 // Intent: a regcred missing its server, username or password is refused, as
 // `kubectl create secret docker-registry` refused it, and nothing is written.
 describe("secrets-seal generator with a registry credential field missing", () => {
+  useKubesealStandIn(`cat >/dev/null\n${fakeSealedSecret}`)
   afterEach(() => mockBlank.clear())
 
   test.each(["server", "username", "password"])(
@@ -221,8 +286,6 @@ describeWithBinaries("secrets-seal generator without a kubeconfig", () => {
       writeIssuersKustomization(tree, env)
       await secretsSealGenerator(tree, { env })
 
-      // kubeseal refuses a secret that does not declare a namespace, in which
-      // case the generator logs the error and writes no file.
       expect(consoleError).not.toHaveBeenCalled()
       for (const secret of ["dummy-app", "regcred"]) {
         const sealed = tree
