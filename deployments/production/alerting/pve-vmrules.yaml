@@ -157,13 +157,13 @@ spec:
         #    about nothing.
         #  - Delete the line when the guard is retired on purpose, after stopping it. That is
         #    final: no late heartbeat or queued write brings the warning back.
-        # The empty first term only gives the list a start; the lines below it are
-        # alternatives joined with `or`, and the commented one is the shape of an entry.
+        # The empty first term only gives the list a start; each entry below it is an
+        # alternative joined with `or`, and the pve-next nic1 entry is the shape of one.
         - alert: PVEStorageGuardSilent
           expr: |
             (
               vector(1) < 0
-              # or label_replace(label_replace(vector(1), "host", "pve-next", "", ""), "nic", "nic1", "", "")
+              or label_replace(label_replace(vector(1), "host", "pve-next", "", ""), "nic", "nic1", "", "")
             )
             unless on (host, nic) last_over_time(storage_guard_heartbeat_timestamp_seconds[3m])
           for: 5m
