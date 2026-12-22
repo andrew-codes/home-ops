@@ -25,6 +25,7 @@
       { "runtime": "docker --version 2>&1 || echo missing" },
       { "runtime": "ansible --version 2>&1 || echo missing" },
       { "runtime": "ssh -V 2>&1 || echo missing" },
+      { "runtime": "curl --version 2>&1 || echo missing" },
       { "runtime": "yq --version 2>&1 || echo missing" },
       { "runtime": "kubectl version --client 2>&1 || echo missing" },
       { "runtime": "openssl version 2>&1 || echo missing" },
@@ -117,7 +118,7 @@
       "dependsOn": ["^prepare", "prepare"]
     },
     "@nx/js:tsc": {
-      "cache": true,
+      "cache": false,
       "dependsOn": ["^build"],
       "inputs": ["default", "^default"]
     }
