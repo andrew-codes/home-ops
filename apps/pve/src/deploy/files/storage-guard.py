@@ -213,7 +213,8 @@ class Guard:
         """One config read, no wait: True for all ones, False when it answers, None if unreadable.
 
         The slow `lost_on_bus` confirms a loss; this one sits directly after the last identity
-        probe, so nothing can change between the two without the read seeing it.
+        probe and avoids any deliberate sleep before the write. It rechecks that the chip is
+        still silent. It does not make the reads atomic and cannot see a name or MAC change.
         """
         head = self.host.config_head(bdf)
         if head is None or len(head) < 4:
@@ -464,7 +465,7 @@ class Guard:
             # Without a log line the all-ones read is the only evidence, and it is taken again
             # once more, with no wait, directly after the identity probe and before the clock check and the write.
             if not logged and self.lost_now(bdf) is not True:
-                self.say("not removing: the chip answers again")
+                self.say("not removing: a current all-ones read could not be confirmed")
                 return False
             if self.expired(deadline):
                 return False

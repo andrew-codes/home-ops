@@ -45,7 +45,7 @@ rewrite yes >"$work/rules-recorded.yaml"
 grep -qF "$entry" "$work/rules-recorded.yaml" || { echo "the record line was not added" >&2; exit 1; }
 cp "$root/tests/pve-rules-committed.test.yaml" "$root/tests/pve-rules.test.yaml" "$root/tests/pve-rules-recorded.test.yaml" "$root/tests/pve-rules-gap.test.yaml" "$work/"
 
-# The rules exactly as committed, whatever their record holds, load and fire nothing without data.
+# The rules exactly as committed, whatever their record holds, load in the real parser and raise no repair warning without repair data (silence is asserted in the other files).
 docker run --rm -v "$work:/work:ro" -w /work "$image" \
   unittest --disableAlertgroupLabel --files=/work/pve-rules-committed.test.yaml
 docker run --rm -v "$work:/work:ro" -w /work "$image" \

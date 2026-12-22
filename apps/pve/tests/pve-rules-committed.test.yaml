@@ -2,7 +2,9 @@
 # vmalert-tool parses every expression when it loads the file, so a malformed record line in
 # PVEStorageGuardSilent fails here, which the variants of the other files would hide because
 # they rewrite that rule. It asserts nothing about PVEStorageGuardSilent, which fires for any
-# enrolled guard that has no heartbeat in this input.
+# enrolled guard that has no heartbeat in this input; the silence cases are in
+# pve-rules.test.yaml (empty record, quiet before enrollment) and pve-rules-recorded.test.yaml and
+# pve-rules-gap.test.yaml (recorded guard, warns with no heartbeat even after all samples are gone).
 rule_files:
   - rules.yaml
 evaluation_interval: 1m

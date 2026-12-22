@@ -760,7 +760,7 @@ class ReviewRoundTwoTest(GuardTest):
         self.assertFalse(status["power_saving_off"])
         self.assertTrue(status["power_saving_unknown"])
 
-    def test_status_with_a_chip_that_flickers_answering_then_all_ones_then_answering_is_unusable(self):
+    def test_status_is_unusable_when_the_slow_read_answers_and_the_current_read_is_all_ones(self):
         self.cycle()
         guard = self.guard()
         guard.lost_on_bus = lambda bdf: False
