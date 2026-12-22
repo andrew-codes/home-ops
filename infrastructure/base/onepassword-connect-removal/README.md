@@ -8,7 +8,7 @@ A one-off Job that removes what an old Helm release of 1Password Connect (chart 
 | ServiceAccount `onepassword-connect-operator` (default)           | Anyone who can start a pod in `default` could run as it and use that access                                                                                |
 | CRD `onepassworditems.onepassword.com` and its OnePasswordItems   | No operator reads them. Each holds the path of a 1Password item and the finalizer `onepassword.com/finalizer.secret`, which only the operator would remove |
 
-Before the merge, a read as firstmate of every kind it can list found these three objects labelled `app.kubernetes.io/instance=connect` and no others. firstmate cannot list Secrets, and kube-state-metrics reports a Secret's name and owner but not this label. The release was installed with Connect's credentials and an operator token, so the chart made two labelled Secrets under its default names, `op-credentials` and `onepassword-token`. Over the 30 days before the merge, kube-state-metrics showed neither of them, and no Secret whose name holds `connect` or `onepassword`, a Helm release record included. A Secret under another name that carries the label is not ruled out. The CRD came from the chart's `crds/` folder, which Helm does not label.
+Before the merge, a read as firstmate of every kind it can list found these three objects labelled `app.kubernetes.io/instance=connect` and no others. firstmate cannot list Secrets, and kube-state-metrics reports a Secret's name and owner but not this label. The release was installed with Connect's credentials and an operator token, so the chart made two labelled Secrets under its default names, `op-credentials` and `onepassword-token`. Over the 30 days before the merge, kube-state-metrics showed neither of them, and no Secret whose name holds `connect` or `onepassword`, a Helm release record included. A Secret under another name that carries the label is not ruled out. Only an identity that can list Secrets can rule it out, with `kubectl get secrets --all-namespaces -l app.kubernetes.io/instance=connect -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name` against the production context. It prints names only, and an empty answer counts only when the command exits 0. The CRD came from the chart's `crds/` folder, which Helm does not label.
 
 # What the Job does
 
@@ -49,20 +49,20 @@ Nothing else: no Secrets, no other names, no create.
 - held-access: with a finalizer on the ClusterRoleBinding, the Job fails and names it, and the CRD and every item stay as they were.
 - fail-closed: with another finalizer on one item, the Job fails and names the item. The operator's access is gone, and the CRD and every item stay as they were.
 - terminating: with one item's deletion started and a Secret that the item owns, the Job fails and names the item. The CRD and every item stay as they were, and the Secret stays.
-- by-hand: `remove.sh` with the Job's token, through a stand-in kubectl. When an item gains a finalizer between step 2 and its patch, the patch fails and the item keeps both finalizers. When an item gains a finalizer after step 2, the script stops before the CRD. When an item is created after step 5, the script stops before the CRD. When the CRD read is refused, the script fails instead of reporting the CRD gone.
+- by-hand: `remove.sh` with the Job's token, through a stand-in kubectl. When an item's deletion starts between step 2 and its patch, the patch fails, the item keeps the operator's finalizer and the Secret it owns stays. When an item gains a finalizer after step 2, the script stops before the CRD. When an item is created after step 5, the script stops before the CRD. When the CRD read is refused, the script fails instead of reporting the CRD gone.
 
 It needs docker, kind, kubectl, curl and jq, and takes about nine minutes. `RM_BREAK=<name>` breaks the manifests first (`wide-names`, `read-secrets`, `strip-any-finalizer`, `no-rerun`, `unconfirmed-deletes`, `unchecked-crd-read`, `no-recheck`, `no-orphan`, `crd-cascade`, `no-recount`, `no-terminating-check` or `no-version-test`); the run must then fail.
 
 # After it has run
 
 1. `flux get kustomization onepassword-connect-removal -n default` is Ready, and `kubectl get job onepassword-connect-removal -n default` shows it completed. `kubectl logs job/onepassword-connect-removal -n default` lists what it removed.
-2. `kubectl get crd onepassworditems.onepassword.com` is not found, and no object is labelled `app.kubernetes.io/instance=connect`.
+2. `kubectl get crd onepassworditems.onepassword.com` is not found, and no object of a kind firstmate can list is labelled `app.kubernetes.io/instance=connect`. That read leaves out Secrets, as above.
 3. Remove this directory, `infrastructure/production/onepassword-connect-removal` and the Kustomization in `clusters/production/infrastructure.yaml` in a PR. Flux's prune then deletes the Job, its ConfigMap and its access.
 
 If the Job failed, its log names the object or the item that stopped it. What stays depends on the step where it stopped:
 
 - Step 1 or 2: every item and the CRD are as they were. After step 2, the operator's access is already gone.
 - Step 3 or 4: some items have already lost the operator's finalizer, and the CRD stays.
-- Step 6: the items are gone, what they owned stays, and the CRD stays.
+- Step 6: the items that step 5 deleted are gone, and what they owned stays. The item that the log names was created after step 5, and it stays with the CRD.
 
 A rerun starts again at step 1 and skips what is already done. The Kustomization stays not Ready until a run completes.
