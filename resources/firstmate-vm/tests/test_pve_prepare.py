@@ -212,7 +212,6 @@ class PvePrepareTests(unittest.TestCase):
         self.assertNotIn("pihole2", result.stdout.split("Running guests:")[1].split("=")[0])
 
     def test_a_rerun_with_the_vm_already_there_does_not_count_it_twice(self):
-        self.fail("deliberate break for gate proof")
         self.answer("qm config 30100", "name: firstmate\nmemory: 49152\n")
         self.guests(RESIZED + [guest(30100, "firstmate", 49152)])
         result = self.run_play({"vm_in_state": True})
@@ -253,6 +252,7 @@ class PvePrepareTests(unittest.TestCase):
         self.assertIn("has 100 GiB free", result.stdout + result.stderr)
 
     def test_a_second_run_changes_nothing(self):
+        self.fail("deliberate break for gate proof")
         self.assertEqual(self.run_play().returncode, 0)
         second = self.run_play()
         self.assertEqual(second.returncode, 0)
