@@ -68,7 +68,16 @@ kubectl create --dry-run=client -f "$work/flux.yaml" -o json |
 kubectl apply --server-side -f "$work/velero-crds.yaml" >/dev/null
 # The other CRD groups this repository installs, so can-i covers them too.
 # external-snapshotter is a kustomize remote in infrastructure/base/snapshot-controller.
-kubectl apply --server-side -k "github.com/kubernetes-csi/external-snapshotter/client/config/crd?ref=$snapshotter_version" >/dev/null
+# kustomize's own git fetch of it gives up after 27 seconds, so curl fetches the
+# folder's kustomization and the files it lists, and kustomize reads them from disk.
+snapshotter_crds=https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/$snapshotter_version/client/config/crd
+mkdir "$work/snapshotter-crds"
+curl -sSfL "$snapshotter_crds/kustomization.yaml" -o "$work/snapshotter-crds/kustomization.yaml"
+snapshotter_files=$(awk '/^  - / { print $2 }' "$work/snapshotter-crds/kustomization.yaml")
+for f in $snapshotter_files; do
+  curl -sSfL "$snapshotter_crds/$f" -o "$work/snapshotter-crds/$f"
+done
+kubectl apply --server-side -k "$work/snapshotter-crds" >/dev/null
 mkdir "$work/traefik" "$work/tailscale"
 curl -sSL "https://traefik.github.io/charts/traefik/traefik-$traefik_chart_version.tgz" | tar xz -C "$work/traefik"
 kubectl apply --server-side -f "$work/traefik/traefik/crds" >/dev/null
