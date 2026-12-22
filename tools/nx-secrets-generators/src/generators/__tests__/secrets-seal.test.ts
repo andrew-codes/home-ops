@@ -74,6 +74,30 @@ const writeIssuersKustomization = (tree: Tree, env: string) => {
 
 const hasBinary = (name: string) => spawnSync("which", [name]).status === 0
 
+// Puts a kubeseal stand-in that runs this shell script first on PATH for each
+// test of the enclosing describe. A kubeseal failure stops the whole run, so a
+// test that must reach a later secret cannot depend on whether kubeseal is
+// installed: CI has none.
+const useKubesealStandIn = (script: string) => {
+  let bin: string
+  let oldPath: string | undefined
+
+  beforeEach(() => {
+    bin = mkdtempSync(path.join(tmpdir(), "seal-"))
+    writeFileSync(path.join(bin, "kubeseal"), `#!/bin/sh\n${script}`)
+    chmodSync(path.join(bin, "kubeseal"), 0o755)
+    oldPath = process.env.PATH
+    process.env.PATH = `${bin}:${oldPath}`
+  })
+
+  afterEach(() => {
+    process.env.PATH = oldPath
+    rmSync(bin, { recursive: true, force: true })
+  })
+}
+
+const fakeSealedSecret = `printf 'apiVersion: bitnami.com/v1alpha1\\nkind: SealedSecret\\n'\n`
+
 //  These tests can only be run locally as they require a kubectl context and 1Password CLI.
 describe("secrets-seal generator", () => {
   let tree: Tree
@@ -188,32 +212,13 @@ spec:
   encryptedData:
     .dockerconfigjson: AgBy3i4OJSWK+PiTySYZZA9rO43cGDEqAgBy3i4OJSWK
 `
-  let bin: string
-  let oldPath: string | undefined
-
-  beforeEach(() => {
-    bin = mkdtempSync(path.join(tmpdir(), "seal-"))
-    // Refuses regcred and echoes its input to stderr, as kubeseal reporting a
-    // bad input can, and seals every other secret.
-    writeFileSync(
-      path.join(bin, "kubeseal"),
-      `#!/bin/sh
-input="$(cat)"
+  // Refuses regcred and echoes its input to stderr, as kubeseal reporting a
+  // bad input can, and seals every other secret.
+  useKubesealStandIn(`input="$(cat)"
 case "$input" in
   *'"name":"regcred"'*) printf '%s\\n' "$input" >&2; exit 1 ;;
 esac
-printf 'apiVersion: bitnami.com/v1alpha1\\nkind: SealedSecret\\n'
-`,
-    )
-    chmodSync(path.join(bin, "kubeseal"), 0o755)
-    oldPath = process.env.PATH
-    process.env.PATH = `${bin}:${oldPath}`
-  })
-
-  afterEach(() => {
-    process.env.PATH = oldPath
-    rmSync(bin, { recursive: true, force: true })
-  })
+${fakeSealedSecret}`)
 
   test("fails, names the sealed file it did not update and leaves that file as it was.", async () => {
     const env = "production"
@@ -232,6 +237,7 @@ printf 'apiVersion: bitnami.com/v1alpha1\\nkind: SealedSecret\\n'
 // Intent: a regcred missing its server, username or password is refused, as
 // `kubectl create secret docker-registry` refused it, and nothing is written.
 describe("secrets-seal generator with a registry credential field missing", () => {
+  useKubesealStandIn(`cat >/dev/null\n${fakeSealedSecret}`)
   afterEach(() => mockBlank.clear())
 
   test.each(["server", "username", "password"])(
