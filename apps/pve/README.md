@@ -242,20 +242,18 @@ backups cannot be restored: the PBS holds only ciphertext. On pve-next the stora
    ```bash
    python3 -I apps/pve/scripts/check-key-copy.py andrew@pve-next home-ops
    ```
-   The check reads only the named document or the file `pbs-nas.enc` on that item. It compares the
-   fingerprint of the configured key file on pve-next with that copy, and reports separately which
-   fingerprint each backup in `pbs-nas` reports. It prints status words, fingerprints and guest IDs,
-   never the key, and it changes nothing. Exit 0 means the copy matches the configured key. Exit 1
-   means no copy matches it. Exit 3 means pve-next has no configured key file. Exit 4 means the
-   check stopped, and the `STOPPED` line names the step that failed.
+   The check reads only the items titled `pve-next VM backup encryption key` that hold a file named
+   `pbs-nas.enc`, as a document or as a file on the item. It compares the fingerprint of the
+   configured key file on pve-next with each such copy. It reports the backup inventory on its own
+   lines, and an inventory outage does not stop the comparison. It prints status words, validated
+   fingerprints, item IDs and guest IDs, never the key, and it changes nothing. Exit 0 means a copy
+   matches the configured key. Exit 1 means no copy matches it. Exit 3 means pve-next has no
+   configured key file; the backups may still be encrypted, and the backup lines show what they
+   report. Exit 4 means the check stopped, and the `STOPPED` line names the step that failed.
 
-   **Make a copy** only when the check exits 1, which means no copy matches the configured key.
-   1Password does not stop a second document with the same title, so check first. The key goes
-   straight from pve-next into the document and is never written to a file:
-   ```bash
-   ssh root@pve-next 'cat /etc/pve/priv/storage/pbs-nas.enc' | op document create - --vault home-ops --title "pve-next VM backup encryption key" --file-name pbs-nas.enc
-   ```
-   Then run the check again. Do this before the old host is wiped.
+   If the check exits 1, no copy matches the configured key, and a new copy must be made before the
+   old host is wiped. This README does not give the command that makes one: it writes the key into
+   the vault, so it is kept out of the recheck.
 
 The playbook never touches this file: nothing in `apps/pve` creates, copies, replaces or
 deletes it, and the storage is added without `--encryption-key`. The key is not read from
