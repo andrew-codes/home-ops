@@ -38,6 +38,8 @@ Accounts are on only when all three are set. The pod reads the token only at sta
 
 **Free plan.** Cloudflare sends only to verified destination addresses (Email Service, Email Routing, Destination addresses), each confirmed by a link mailed to it. Sending to anyone needs Workers Paid. Add an address there before adding it on the owner page, or its codes never arrive.
 
+**HTTPS only.** The Cloudflare redirect rule "Account HTTP to HTTPS" on the `andrew.codes` zone sends `http://drivers.andrew.codes/account` and `/account/*` to HTTPS with a 301, as the calendar rule does for `/calendar`. Like it, it is made by hand in Cloudflare, outside this repo, drops the query string and covers only those paths. The service does not check the scheme itself, so keep the rule in place.
+
 **Closed registration.** Only addresses added on the owner page can sign in, and every other address sees the same page and gets no mail. Leave Anyone may register off until the service has moved off the home cluster (HOO-450). The owner page stays on the tailnet: `/owner` answers 404 at the public address.
 
 **Rotating the token.** Make a new token in Cloudflare (My Profile, API Tokens) with Email Sending: Edit, put it in the 1Password field `mail-api-token` of the item `control4-licenses`, seal it as under [Secrets](#secrets) keeping only the `mail-api-token` line, merge, restart the pod, then delete the old token in Cloudflare.
