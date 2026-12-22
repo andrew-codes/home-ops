@@ -1,0 +1,43 @@
+---
+# The newest macOS 27: every pending 27.x update. Later major versions are out of scope, so an
+# update of another major version is listed and left alone. On Apple silicon softwareupdate needs
+# the password of a user who owns the disk, read from stdin (never an argument) in a pipelined task
+# so Ansible writes it to no temporary file. A restart ends the connection; the play waits for it.
+- name: List the pending macOS updates
+  ansible.builtin.shell: |
+    softwareupdate -l 2>&1 | awk '
+      /^\* Label: / { label = substr($0, 10) }
+      /^\tTitle: / && label != "" && $0 ~ /Version: 27\./ && label !~ /^Command Line Tools/ { print label; label = "" }
+    '
+  register: macos_updates
+  changed_when: false
+  check_mode: false
+
+- name: Install the pending macOS 27 updates
+  when: macos_updates.stdout | trim | length > 0
+  block:
+    - name: Require the admin password
+      ansible.builtin.assert:
+        that:
+          - admin_password is defined
+        fail_msg: >-
+          A macOS update is pending and installing it needs the admin password
+          (MAC_RUNNER_PASSWORD or mac-runner/password).
+        quiet: true
+      no_log: true
+
+    - name: Install the updates
+      ansible.builtin.shell: softwareupdate --install {{ macos_updates.stdout_lines | map('quote') | join(' ') }} --agree-to-license --restart --user {{ admin_username }} --stdinpass
+      args:
+        stdin: "{{ admin_password }}"
+      vars:
+        ansible_pipelining: true
+      no_log: true
+      async: 7200
+      poll: 0
+      register: macos_update_job
+
+    - name: Wait for the Mac to restart and answer again
+      ansible.builtin.wait_for_connection:
+        delay: 120
+        timeout: 5400

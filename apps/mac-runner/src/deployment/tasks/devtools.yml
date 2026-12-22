@@ -1,0 +1,74 @@
+---
+# devtools' personal profile for the admin user: clone the repository, then `./setup.sh --profile
+# personal`, which on macOS installs Determinate Nix, nix-darwin and, through nix-homebrew,
+# Homebrew and the casks it lists, Infinitary among them. Nothing here joins Infinitary to a
+# first mate. Skipped with `--devtools=false`.
+- name: Say that devtools is skipped
+  ansible.builtin.debug:
+    msg: "devtools is NOT applied (devtools_enabled is false, --devtools=false). Run deploy again without it."
+  when: not (devtools_enabled | bool)
+
+- name: Apply devtools
+  when: devtools_enabled | bool
+  become: false
+  block:
+    - name: Create the repos directory
+      ansible.builtin.file:
+        path: "{{ devtools_repos_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Clone devtools
+      ansible.builtin.command: git clone {{ devtools_url }} {{ devtools_dir }}
+      args:
+        creates: "{{ devtools_dir }}/.git"
+
+    - name: Check whether the devtools checkout has local work
+      ansible.builtin.command: git -C {{ devtools_dir }} status --porcelain
+      register: devtools_status
+      changed_when: false
+      check_mode: false
+
+    - name: Fast-forward devtools when the checkout is clean
+      ansible.builtin.command: git -C {{ devtools_dir }} pull --ff-only
+      register: devtools_pull
+      changed_when: "'Already up to date' not in devtools_pull.stdout"
+      when: devtools_status.stdout | trim | length == 0
+
+    - name: Say that devtools was not pulled
+      ansible.builtin.debug:
+        msg: "{{ devtools_dir }} has local changes, so deploy left it as it was and the setup runs from them."
+      when: devtools_status.stdout | trim | length > 0
+
+    - name: Look for what devtools installs
+      ansible.builtin.stat:
+        path: "{{ devtools_homebrew }}"
+      register: devtools_brew
+
+    # The setup is safe to repeat but slow and noisy (Nix evaluates the whole flake), so a Mac that
+    # already has Homebrew and Infinitary from it skips the run; `devtools-rebuild` keeps it current.
+    - name: Look for Infinitary
+      ansible.builtin.stat:
+        path: "{{ infinitary_app }}"
+      register: devtools_infinitary
+
+    - name: Create the log directory
+      ansible.builtin.file:
+        path: "{{ devtools_log | dirname }}"
+        state: directory
+        mode: "0700"
+
+    - name: "Install and configure devtools (watch it: tail -f {{ devtools_log }})"
+      ansible.builtin.shell: |
+        set -o pipefail
+        cd {{ devtools_dir }}
+        ./setup.sh --profile {{ devtools_profile }} 2>&1 | tee {{ devtools_log }}
+      args:
+        executable: /bin/bash
+      environment:
+        HOME: "{{ admin_home }}"
+        PATH: /usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/nix/var/nix/profiles/default/bin
+      async: "{{ devtools_timeout }}"
+      poll: 30
+      changed_when: true
+      when: not (devtools_brew.stat.exists and devtools_infinitary.stat.exists)

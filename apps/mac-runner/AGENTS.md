@@ -1,0 +1,24 @@
+This project sets up the dedicated Mac mini that runs backroom's CI and, later, Infinitary work. Read [README.md](README.md) before changing anything here.
+
+# Never Run `deploy` Or `verify` Without The Captain's Say
+
+`nx run mac-runner:deploy` installs software and changes system settings, sudo and SSH on a real Mac that others reach. `verify` logs in to it. Validate with `nx run mac-runner:test` and `nx run mac-runner:lint`, which contact no Mac. A deploy of a Careful change runs once, after its review, as the task's proof.
+
+# The Admin Password Stays Out Of Command Lines, Files And Output
+
+The deploy reads `MAC_RUNNER_PASSWORD` (the app's Secrets hands it over) or `mac-runner/password` and passes it only in `runPlaybook`'s `secretVars`. It is sudo's password until the sudoers file exists, and `softwareupdate`'s on stdin. Keep `no_log: true` and `ansible_pipelining: true` on every task that touches it, and never write it to a file or print it. `scripts/__tests__/scripts.test.ts` fails if it reaches the play's plain variables or `verify`.
+
+# The CI User Is Not An Administrator And Cannot Read The Admin's Home
+
+`backroom-ci` is a standard user with a random password nobody keeps. `verify.yml` checks that it is outside the admin group and cannot read the admin's SSH keys, keychains or documents. Do not add it to a group that grants sudo, SSH or Screen Sharing.
+
+# Deploy Never Joins Infinitary Or Starts The Runner
+
+Infinitary comes from devtools' cask, and joining is the captain's click in Settings. The runner is only unpacked; BACK-22 registers it for each job and BACK-23 removes the sudoers file.
+
+# Maintaining this file
+
+Keep this file for knowledge useful to almost every future agent session in this project.
+Do not repeat what the codebase already shows; point to the authoritative file or command instead.
+Prefer rewriting or pruning existing entries over appending new ones.
+When updating this file, preserve this bar for all agents and keep entries concise.

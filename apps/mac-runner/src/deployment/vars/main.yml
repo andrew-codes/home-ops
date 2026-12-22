@@ -1,0 +1,65 @@
+---
+# Settings of the Mac that are not secrets and do not change per run. Connection settings and the
+# admin account come from scripts/host.ts.
+
+# The Mac's names. ComputerName is the label people read; HostName and LocalHostName are the DNS
+# names. They must differ from any backroom guest name (BACK-34).
+mac_computer_name: Mac runner
+mac_host_name: mac-runner
+
+# Power. `sleep 0` is never sleep, `autorestart 1` starts the Mac again after a power cut.
+# displaysleep 0 keeps the (virtual) display on, so a Screen Sharing connection finds a drawn desktop.
+mac_power_settings:
+  sleep: "0"
+  disksleep: "0"
+  displaysleep: "0"
+  autorestart: "1"
+
+# The one sudoers file. BACK-23 removes it when the launcher takes over.
+sudoers_file: /etc/sudoers.d/90-mac-runner-admin
+
+# sshd reads its drop-ins in file name order and the first value wins, so this name sorts before
+# Apple's own 100-macos.conf.
+sshd_dropin: /etc/ssh/sshd_config.d/050-mac-runner.conf
+
+# devtools' personal profile for the admin user (same repository the other computers use).
+devtools_enabled: true
+devtools_url: https://github.com/andrew-codes/devtools.git
+devtools_profile: personal
+devtools_repos_dir: "{{ admin_home }}/developer/repos"
+devtools_dir: "{{ devtools_repos_dir }}/devtools"
+devtools_log: "{{ admin_home }}/Library/Logs/mac-runner-devtools.log"
+# Seconds. A first run builds Nix packages and installs casks.
+devtools_timeout: 7200
+# What a finished devtools setup leaves on the path; Homebrew and Infinitary come with it.
+devtools_homebrew: /opt/homebrew/bin/brew
+infinitary_app: /Applications/Infinitary.app
+
+admin_home: "/Users/{{ admin_username }}"
+
+# The user backroom's CI runner runs as: a standard account, not in the admin group, with no
+# password anyone knows (the deploy sets a random one it never keeps). Its home is closed to
+# every other account.
+ci_username: backroom-ci
+ci_full_name: Backroom CI runner
+ci_home: "/Users/{{ ci_username }}"
+
+# GitHub Actions runner, unpacked and not registered (BACK-22 registers it per job). The checksum
+# is the one the release publishes in its notes for actions-runner-osx-arm64-<version>.tar.gz.
+actions_runner_version: "2.339.1"
+actions_runner_sha256: 7858ee3f0b31047857e4d2a5ab1858ac57dc585152033cc3c806434376826962
+actions_runner_url: "https://github.com/actions/runner/releases/download/v{{ actions_runner_version }}/actions-runner-osx-arm64-{{ actions_runner_version }}.tar.gz"
+actions_runner_dir: "{{ ci_home }}/actions-runner"
+
+# What backroom's CI needs on the Mac, installed by Homebrew from files/Brewfile. Each name is the
+# program verify asks for its version (swtpm and packer print it too). make and git come with the
+# Xcode command line tools.
+ci_programs:
+  - go
+  - packer
+  - qemu-system-aarch64
+  - xz
+  - swtpm
+
+# The PATH a shell of the CI user gets: Homebrew first.
+ci_path: /opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin

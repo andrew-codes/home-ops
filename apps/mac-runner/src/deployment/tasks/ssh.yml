@@ -1,0 +1,40 @@
+---
+# Key-only SSH. The authorized keys come first, so no moment exists where neither a key nor a
+# password works. The list holds the key the deploy signed in with (scripts/host.ts picks that
+# key from the same list), so writing it exactly cannot lock the operator out.
+- name: Require an operator key list
+  ansible.builtin.assert:
+    that:
+      - admin_ssh_public_keys is defined
+      - admin_ssh_public_keys | length > 0
+    fail_msg: No operator SSH public keys reached the play.
+    quiet: true
+
+- name: Make sure the .ssh directory is private
+  ansible.builtin.file:
+    path: "{{ admin_home }}/.ssh"
+    state: directory
+    owner: "{{ admin_username }}"
+    mode: "0700"
+  become: false
+
+- name: Make the operator's keys the authorised keys
+  ansible.builtin.copy:
+    content: "{{ admin_ssh_public_keys | map('trim') | join('\n') }}\n"
+    dest: "{{ admin_home }}/.ssh/authorized_keys"
+    owner: "{{ admin_username }}"
+    mode: "0600"
+  become: false
+
+# sshd parses the file before the Mac keeps it, and the drop-in goes in place only when it passes.
+- name: Turn the password sign-in off
+  ansible.builtin.copy:
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+    dest: "{{ sshd_dropin }}"
+    owner: root
+    group: wheel
+    mode: "0644"
+    validate: /usr/sbin/sshd -t -f %s

@@ -1,0 +1,42 @@
+---
+# Before Ansible has Python: the CLT's python3 does not exist yet on a Mac that was just set up.
+# `raw` needs only the shell. First the sudoers file, so every later task has passwordless sudo,
+# then the Xcode command line tools.
+- name: Say whether the sudoers file is in place
+  ansible.builtin.raw: grep -qxF '{{ admin_username }} ALL=(ALL) NOPASSWD:ALL' {{ sudoers_file }} && echo present || echo absent
+  register: sudoers_state
+  changed_when: false
+  check_mode: false
+  become: true
+
+# visudo checks a temporary copy first: a broken sudoers file locks sudo for everyone.
+- name: Write the sudoers file
+  ansible.builtin.raw: |
+    set -e
+    tmp="$(mktemp)"
+    printf '%s\n' '{{ admin_username }} ALL=(ALL) NOPASSWD:ALL' > "$tmp"
+    /usr/sbin/visudo -cf "$tmp"
+    install -o root -g wheel -m 0440 "$tmp" {{ sudoers_file }}
+    rm -f "$tmp"
+  when: "'absent' in sudoers_state.stdout"
+  become: true
+
+- name: Look for the Xcode command line tools
+  ansible.builtin.raw: xcode-select -p >/dev/null 2>&1 && echo present || echo absent
+  register: clt_state
+  changed_when: false
+  check_mode: false
+
+# The touch file makes softwareupdate list the tools; this is the unattended way, and it needs no
+# Apple Account and no window.
+- name: Install the Xcode command line tools
+  ansible.builtin.raw: |
+    set -e
+    marker=/tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress
+    touch "$marker"
+    label="$(softwareupdate -l 2>/dev/null | sed -n 's/^\* Label: \(Command Line Tools.*\)$/\1/p' | sort -V | tail -n 1)"
+    if [ -z "$label" ]; then rm -f "$marker"; echo "softwareupdate lists no Command Line Tools" >&2; exit 1; fi
+    softwareupdate -i "$label" --verbose
+    rm -f "$marker"
+  when: "'absent' in clt_state.stdout"
+  become: true

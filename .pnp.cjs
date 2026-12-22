@@ -43,6 +43,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:apps/grafana"\
     },\
     {\
+      "name": "@ha/mac-runner",\
+      "reference": "workspace:apps/mac-runner"\
+    },\
+    {\
       "name": "@ha/manual-deployment",\
       "reference": "workspace:apps/manual-deployment"\
     },\
@@ -272,6 +276,7 @@ const RAW_RUNTIME_STATE =
     ["@ha/jsonnet", ["workspace:packages/jsonnet"]],\
     ["@ha/kubectl", ["workspace:packages/kubectl"]],\
     ["@ha/logger", ["workspace:packages/logger"]],\
+    ["@ha/mac-runner", ["workspace:apps/mac-runner"]],\
     ["@ha/manual-deployment", ["workspace:apps/manual-deployment"]],\
     ["@ha/mqtt-client", ["virtual:6f91e7b0bde71c6cb901ab70791e8fb603ca9d11b29a28717f53661d1ac75d552cf24389ad50b592d98ad4c71c07045310c0baa14b2e87b9ada5b45041f150b1#workspace:packages/mqtt-client", "workspace:packages/mqtt-client"]],\
     ["@ha/mqtt-heartbeat", ["workspace:packages/mqtt-heartbeat"]],\
@@ -4620,6 +4625,28 @@ const RAW_RUNTIME_STATE =
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.9"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"],\
           ["winston", "npm:3.17.0"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
+    ["@ha/mac-runner", [\
+      ["workspace:apps/mac-runner", {\
+        "packageLocation": "./apps/mac-runner/",\
+        "packageDependencies": [\
+          ["@ha/ansible", "workspace:packages/ansible"],\
+          ["@ha/configuration-api", "workspace:packages/configuration-api"],\
+          ["@ha/configuration-workspace", "workspace:packages/configuration-workspace"],\
+          ["@ha/configure-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest"],\
+          ["@ha/logger", "workspace:packages/logger"],\
+          ["@ha/mac-runner", "workspace:apps/mac-runner"],\
+          ["@ha/nx-executors", "workspace:packages/nx-executors"],\
+          ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
+          ["@types/jest", "npm:29.5.14"],\
+          ["@types/node", "npm:18.19.76"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
+          ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.9"],\
+          ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"]\
         ],\
         "linkType": "SOFT"\
       }]\

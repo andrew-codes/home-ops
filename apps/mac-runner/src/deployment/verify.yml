@@ -1,0 +1,171 @@
+---
+# Check of the Mac runner: PASS or FAIL for each item, then the play fails when any item failed.
+# It changes nothing and needs no password: what needs root runs through `sudo -n`, which is
+# itself the first check. Run it with `nx run mac-runner:verify`.
+- name: Verify the Mac runner
+  hosts: all
+  become: false
+  gather_facts: false
+
+  vars_files:
+    - vars/main.yml
+
+  vars:
+    ansible_python_interpreter: /usr/bin/python3
+    ansible_pipelining: true
+    # A shell of the CI user, as the launcher starts one: its own PATH file, run from a folder it can read.
+    as_ci: "sudo -n -u {{ ci_username }} -H /bin/zsh -l -c"
+    probes:
+      sudo_works: sudo -n true
+      sudoers_files: "sudo -n ls /etc/sudoers.d"
+      sudoers_text: "sudo -n cat {{ sudoers_file }}"
+      sudoers_mode: "sudo -n stat -f '%Sp %Su' {{ sudoers_file }}"
+      password_ssh: "sudo -n /usr/sbin/sshd -T | grep -E '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin) '"
+      remote_login: sudo -n launchctl print system/com.openssh.sshd
+      authorized_keys: "cat {{ admin_home }}/.ssh/authorized_keys"
+      computer_name: scutil --get ComputerName
+      host_name: scutil --get HostName
+      local_host_name: scutil --get LocalHostName
+      power: pmset -g
+      filevault: fdesetup status
+      macos_version: sw_vers --productVersion
+      macos_pending: "softwareupdate -l 2>&1"
+      clt: xcode-select -p
+      clt_works: "clang --version"
+      homebrew: "{{ devtools_homebrew }} --version"
+      brew_tools: "{{ devtools_homebrew }} bundle check --file {{ admin_home }}/.config/mac-runner/Brewfile"
+      infinitary: "test -d {{ infinitary_app }} && /usr/bin/codesign --verify --deep --strict {{ infinitary_app }}"
+      devtools: "test -L {{ admin_home }}/.dotfiles && test -d {{ devtools_dir }}/.git"
+      admin_home_mode: "stat -f '%Lp' {{ admin_home }}"
+      ci_exists: "id -Gn {{ ci_username }}"
+      ci_hidden: "dscl . -read /Users/{{ ci_username }} IsHidden"
+      ci_home_mode: "stat -f '%Lp %Su' {{ ci_home }}"
+      ci_reads_ssh: "{{ as_ci }} 'cat {{ admin_home }}/.ssh/authorized_keys' 2>&1"
+      ci_reads_keychains: "{{ as_ci }} 'ls {{ admin_home }}/Library/Keychains' 2>&1"
+      ci_reads_documents: "{{ as_ci }} 'ls {{ admin_home }}/Documents' 2>&1"
+      ci_ssh_group: "dseditgroup -o checkmember -m {{ ci_username }} com.apple.access_ssh"
+      ci_sudo: "sudo -n -l -U {{ ci_username }} 2>&1"
+      ci_go: "{{ as_ci }} 'cd / && go version'"
+      ci_packer: "{{ as_ci }} 'cd / && packer version'"
+      ci_qemu: "{{ as_ci }} 'cd / && qemu-system-aarch64 --version'"
+      ci_xz: "{{ as_ci }} 'cd / && xz --version'"
+      ci_swtpm: "{{ as_ci }} 'cd / && swtpm --version'"
+      ci_runner: "{{ as_ci }} 'cd / && {{ actions_runner_dir }}/bin/Runner.Listener --version'"
+      screen_members: "dscl . -read /Groups/com.apple.access_screensharing GroupMembership"
+      screen_port: "sleep 1 | nc -w 3 127.0.0.1 5900 | head -c 3"
+
+  tasks:
+    - name: Require the admin account and its keys
+      ansible.builtin.assert:
+        that:
+          - admin_username is defined
+          - admin_ssh_public_keys is defined
+          - admin_ssh_public_keys | length > 0
+        quiet: true
+
+    - name: Read the Mac
+      ansible.builtin.shell: "{{ item.value }}"
+      loop: "{{ probes | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      register: probed
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Index the readings
+      ansible.builtin.set_fact:
+        r: "{{ dict(probed.results | map(attribute='item.key') | zip(probed.results)) }}"
+
+    - name: Work out each check
+      ansible.builtin.set_fact:
+        results:
+          - name: "{{ admin_username }} has passwordless sudo"
+            ok: "{{ r.sudo_works.rc == 0 }}"
+          - name: "exactly one sudoers file ({{ sudoers_file | basename }}), owned by root and read-only"
+            ok: >-
+              {{ r.sudoers_files.stdout_lines == [sudoers_file | basename] and
+                 r.sudoers_text.stdout | trim == admin_username ~ ' ALL=(ALL) NOPASSWD:ALL' and
+                 r.sudoers_mode.stdout | trim == '-r--r----- root' }}
+          - name: SSH takes keys only (no password, no keyboard-interactive, no root)
+            ok: >-
+              {{ 'passwordauthentication no' in r.password_ssh.stdout and
+                 'kbdinteractiveauthentication no' in r.password_ssh.stdout and
+                 'permitrootlogin no' in r.password_ssh.stdout }}
+          - name: Remote Login is on
+            ok: "{{ r.remote_login.rc == 0 }}"
+          - name: "authorized_keys holds the operator's keys, and no other"
+            ok: >-
+              {{ (r.authorized_keys.stdout_lines | map('trim') | reject('equalto', '') | sort | list) ==
+                 (admin_ssh_public_keys | map('trim') | sort | list) }}
+          - name: "the names are {{ mac_computer_name }} and {{ mac_host_name }}"
+            ok: >-
+              {{ r.computer_name.stdout | trim == mac_computer_name and
+                 r.host_name.stdout | trim == mac_host_name and
+                 r.local_host_name.stdout | trim == mac_host_name }}
+          - name: the Mac never sleeps and restarts after a power cut
+            ok: >-
+              {{ (mac_power_settings.items() | map('join', ' ') | list) is subset(
+                   r.power.stdout_lines | map('trim') | map('regex_replace', '^(\S+)\s+(\S+).*$', '\1 \2') | list) }}
+          - name: FileVault is off
+            ok: "{{ 'FileVault is Off' in r.filevault.stdout }}"
+          - name: "macOS is 27 and no 27 update is waiting"
+            ok: >-
+              {{ r.macos_version.stdout | trim is match('^27\.') and
+                 not (r.macos_pending.stdout is search('Version: 27\.')) }}
+          - name: the Xcode command line tools are installed and compile
+            ok: "{{ r.clt.rc == 0 and r.clt_works.rc == 0 }}"
+          - name: "{{ admin_home }} is closed to other accounts (mode 700)"
+            ok: "{{ r.admin_home_mode.stdout | trim == '700' }}"
+          - name: Homebrew is installed
+            ok: "{{ r.homebrew.rc == 0 }}"
+          - name: devtools is applied
+            ok: "{{ not (devtools_enabled | bool) or r.devtools.rc == 0 }}"
+          - name: Infinitary is installed and its signature holds (not joined to a first mate)
+            ok: "{{ not (devtools_enabled | bool) or r.infinitary.rc == 0 }}"
+          - name: "{{ ci_username }} is a standard user (not an administrator)"
+            ok: "{{ r.ci_exists.rc == 0 and 'admin' not in r.ci_exists.stdout.split() }}"
+          - name: "{{ ci_username }} is hidden from the login window and cannot use SSH"
+            ok: "{{ r.ci_hidden.stdout | trim is search('1$') and r.ci_ssh_group.rc != 0 }}"
+          - name: "{{ ci_home }} is private to {{ ci_username }}"
+            ok: "{{ r.ci_home_mode.stdout | trim == '700 ' ~ ci_username }}"
+          - name: "{{ ci_username }} cannot read {{ admin_username }}'s SSH keys, keychains or documents"
+            ok: >-
+              {{ r.ci_reads_ssh.rc != 0 and r.ci_reads_keychains.rc != 0 and r.ci_reads_documents.rc != 0 and
+                 'Permission denied' in r.ci_reads_ssh.stdout and
+                 'Permission denied' in r.ci_reads_keychains.stdout and
+                 'Permission denied' in r.ci_reads_documents.stdout }}
+          - name: "{{ ci_username }} has no sudo rights"
+            ok: "{{ r.ci_sudo.stdout is search('is not allowed to run sudo') }}"
+          - name: Homebrew's CI tools are installed (Brewfile satisfied)
+            ok: "{{ r.brew_tools.rc == 0 }}"
+          - name: "{{ ci_username }} runs Go"
+            ok: "{{ r.ci_go.rc == 0 }}"
+          - name: "{{ ci_username }} runs Packer"
+            ok: "{{ r.ci_packer.rc == 0 }}"
+          - name: "{{ ci_username }} runs QEMU"
+            ok: "{{ r.ci_qemu.rc == 0 }}"
+          - name: "{{ ci_username }} runs xz"
+            ok: "{{ r.ci_xz.rc == 0 }}"
+          - name: "{{ ci_username }} runs swtpm"
+            ok: "{{ r.ci_swtpm.rc == 0 }}"
+          - name: "{{ ci_username }} runs the GitHub Actions runner {{ actions_runner_version }}"
+            ok: "{{ r.ci_runner.rc == 0 and actions_runner_version in r.ci_runner.stdout }}"
+          - name: Screen Sharing answers on port 5900
+            ok: "{{ r.screen_port.stdout | trim == 'RFB' }}"
+          - name: "only {{ admin_username }} may share the screen"
+            ok: "{{ (r.screen_members.stdout | regex_replace('^GroupMembership:', '') | trim) == admin_username }}"
+
+    - name: Report each check
+      ansible.builtin.debug:
+        msg: "{{ 'PASS' if item.ok | bool else 'FAIL' }} - {{ item.name }}"
+      loop: "{{ results }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Fail when a check failed
+      ansible.builtin.fail:
+        msg: >-
+          {{ results | rejectattr('ok') | list | length }} of {{ results | length }}
+          Mac runner checks failed.
+      when: results | rejectattr('ok') | list | length > 0

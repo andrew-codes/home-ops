@@ -1,0 +1,87 @@
+---
+# Backroom's CI tools, installed by the admin user through Homebrew (which devtools brought) into
+# /opt/homebrew, where the CI user reads them, and the GitHub Actions runner unpacked in the CI
+# user's home. The runner is not registered: BACK-22 registers it for each job.
+- name: Look for Homebrew
+  ansible.builtin.stat:
+    path: "{{ devtools_homebrew }}"
+  register: homebrew
+
+- name: Require Homebrew
+  ansible.builtin.assert:
+    that: homebrew.stat.exists
+    fail_msg: >-
+      Homebrew is not installed. devtools installs it, so run deploy without --devtools=false first.
+    quiet: true
+
+- name: Create the Brewfile's folder
+  ansible.builtin.file:
+    path: "{{ admin_home }}/.config/mac-runner"
+    state: directory
+    mode: "0755"
+  become: false
+
+- name: Copy the Brewfile
+  ansible.builtin.copy:
+    src: Brewfile
+    dest: "{{ admin_home }}/.config/mac-runner/Brewfile"
+    mode: "0644"
+  become: false
+
+- name: Check the tools
+  ansible.builtin.command: "{{ devtools_homebrew }} bundle check --file {{ admin_home }}/.config/mac-runner/Brewfile"
+  register: brew_check
+  failed_when: false
+  changed_when: false
+  check_mode: false
+  become: false
+  environment:
+    HOMEBREW_NO_AUTO_UPDATE: "1"
+
+- name: Install the tools
+  ansible.builtin.command: "{{ devtools_homebrew }} bundle install --file {{ admin_home }}/.config/mac-runner/Brewfile"
+  when: brew_check.rc != 0
+  become: false
+  environment:
+    HOMEBREW_NO_AUTO_UPDATE: "1"
+    HOMEBREW_NO_ANALYTICS: "1"
+  async: 7200
+  poll: 30
+
+- name: Download the GitHub Actions runner
+  ansible.builtin.get_url:
+    url: "{{ actions_runner_url }}"
+    dest: "/tmp/actions-runner-{{ actions_runner_version }}.tar.gz"
+    checksum: "sha256:{{ actions_runner_sha256 }}"
+    mode: "0644"
+  register: runner_download
+
+- name: Create the runner's folder
+  ansible.builtin.file:
+    path: "{{ actions_runner_dir }}"
+    state: directory
+    owner: "{{ ci_username }}"
+    mode: "0755"
+
+# The marker names the unpacked version, so moving the pin in vars/main.yml unpacks the new one.
+- name: Look for the unpacked runner
+  ansible.builtin.stat:
+    path: "{{ actions_runner_dir }}/.unpacked-{{ actions_runner_version }}"
+  register: runner_unpacked
+
+# BSD tar, as the CI user, so every file is its own. A folder that still holds an older unpacked
+# runner is overwritten file by file.
+- name: Unpack the runner
+  ansible.builtin.command: tar -xzf /tmp/actions-runner-{{ actions_runner_version }}.tar.gz -C {{ actions_runner_dir }}
+  become_user: "{{ ci_username }}"
+  args:
+    chdir: /
+  when: not runner_unpacked.stat.exists
+
+- name: Mark the unpacked version
+  ansible.builtin.file:
+    path: "{{ actions_runner_dir }}/.unpacked-{{ actions_runner_version }}"
+    state: touch
+    owner: "{{ ci_username }}"
+    mode: "0644"
+  when: not runner_unpacked.stat.exists
