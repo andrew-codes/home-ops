@@ -38,3 +38,25 @@
     group: wheel
     mode: "0644"
     validate: /usr/sbin/sshd -t -f %s
+
+# macOS lets every account use SSH until the group com.apple.access_ssh exists, and then only its
+# members (nested groups count). The group holds the admin user alone, so the CI user cannot sign in.
+- name: Make the admin user the only account that may use SSH
+  ansible.builtin.shell: |
+    set -e
+    group=com.apple.access_ssh
+    dseditgroup -o read "$group" >/dev/null 2>&1 || dseditgroup -o create -q "$group"
+    changed=no
+    for nested in $(dscl . -read /Groups/$group NestedGroups 2>/dev/null | sed 's/^NestedGroups://'); do
+      dscl . -delete /Groups/$group NestedGroups "$nested"; changed=yes
+    done
+    for member in $(dscl . -read /Groups/$group GroupMembership 2>/dev/null | sed 's/^GroupMembership://'); do
+      [ "$member" = "{{ admin_username }}" ] && continue
+      dseditgroup -o edit -d "$member" -t user "$group"; changed=yes
+    done
+    if ! dseditgroup -o checkmember -m {{ admin_username | quote }} "$group" | grep -q '^yes'; then
+      dseditgroup -o edit -a {{ admin_username | quote }} -t user "$group"; changed=yes
+    fi
+    echo "$changed"
+  register: ssh_group
+  changed_when: ssh_group.stdout | trim == 'yes'

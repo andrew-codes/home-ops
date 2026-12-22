@@ -54,10 +54,21 @@
     owner: "{{ ci_username }}"
     mode: "0700"
 
+# Written as the CI user, so a link in its home cannot aim this write elsewhere as root.
 - name: Give the CI user Homebrew's tools on its PATH
-  ansible.builtin.copy:
-    content: |
-      export PATH="{{ ci_path }}"
-    dest: "{{ ci_home }}/.zprofile"
-    owner: "{{ ci_username }}"
-    mode: "0644"
+  ansible.builtin.command:
+    argv:
+      - sudo
+      - -n
+      - -u
+      - "{{ ci_username }}"
+      - -H
+      - /bin/zsh
+      - -c
+      - |
+        want='export PATH="{{ ci_path }}"'
+        if [ "$(cat ~/.zprofile 2>/dev/null)" != "$want" ]; then
+          print -r -- "$want" > ~/.zprofile.new && mv -f ~/.zprofile.new ~/.zprofile && echo changed
+        fi
+  register: ci_profile
+  changed_when: "'changed' in ci_profile.stdout"

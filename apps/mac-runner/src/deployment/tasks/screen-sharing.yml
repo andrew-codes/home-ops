@@ -6,14 +6,22 @@
 - name: Make the admin user the only one allowed to share the screen
   ansible.builtin.shell: |
     set -e
-    dseditgroup -o read com.apple.access_screensharing >/dev/null 2>&1 || dseditgroup -o create -q com.apple.access_screensharing
-    members="$(dscl . -read /Groups/com.apple.access_screensharing GroupMembership 2>/dev/null | sed 's/^GroupMembership://' | xargs)"
-    if [ "$members" = "{{ admin_username }}" ]; then echo unchanged; exit 0; fi
-    for member in $members; do dseditgroup -o edit -d "$member" -t user com.apple.access_screensharing; done
-    dseditgroup -o edit -a {{ admin_username }} -t user com.apple.access_screensharing
-    echo changed
+    group=com.apple.access_screensharing
+    dseditgroup -o read "$group" >/dev/null 2>&1 || dseditgroup -o create -q "$group"
+    changed=no
+    for nested in $(dscl . -read /Groups/$group NestedGroups 2>/dev/null | sed 's/^NestedGroups://'); do
+      dscl . -delete /Groups/$group NestedGroups "$nested"; changed=yes
+    done
+    for member in $(dscl . -read /Groups/$group GroupMembership 2>/dev/null | sed 's/^GroupMembership://'); do
+      [ "$member" = "{{ admin_username }}" ] && continue
+      dseditgroup -o edit -d "$member" -t user "$group"; changed=yes
+    done
+    if ! dseditgroup -o checkmember -m {{ admin_username | quote }} "$group" | grep -q '^yes'; then
+      dseditgroup -o edit -a {{ admin_username | quote }} -t user "$group"; changed=yes
+    fi
+    echo "$changed"
   register: screen_group
-  changed_when: "'changed' in screen_group.stdout and 'unchanged' not in screen_group.stdout"
+  changed_when: screen_group.stdout | trim == 'yes'
 
 - name: Look for the Screen Sharing service
   ansible.builtin.command: launchctl print system/com.apple.screensharing
@@ -33,18 +41,22 @@
   register: screen_enable
   failed_when: false
 
+# A port that is open is not enough: the service must answer with its protocol banner.
 - name: Check that the screen answers
-  ansible.builtin.wait_for:
-    host: 127.0.0.1
-    port: 5900
-    timeout: 20
-  register: screen_port
-  failed_when: false
+  ansible.builtin.shell: "sleep 1 | nc -w 3 127.0.0.1 5900 | head -c 3"
+  register: screen_banner
+  changed_when: false
+  check_mode: false
+  until: screen_banner.stdout | trim == 'RFB'
+  retries: 10
+  delay: 3
+  ignore_errors: true
 
 - name: Say what to click when macOS refused
   ansible.builtin.fail:
     msg: >-
-      macOS did not turn Screen Sharing on from the command line. Turn it on once, in
-      System Settings, General, Sharing: switch Screen Sharing on, click its info button, and under
-      "Allow access for" choose "Only these users" and add {{ admin_username }}. Then run deploy again.
-  when: screen_port.failed | default(false)
+      Screen Sharing does not answer. macOS may have refused to turn it on from the command line.
+      Turn it on once, in System Settings, General, Sharing: switch Screen Sharing on, click its
+      info button, and under "Allow access for" choose "Only these users" and add {{ admin_username }}.
+      Then run deploy again.
+  when: screen_banner.stdout | default('') | trim != 'RFB'

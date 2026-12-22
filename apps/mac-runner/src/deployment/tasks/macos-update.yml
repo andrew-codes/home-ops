@@ -1,20 +1,27 @@
 ---
 # The newest macOS 27: every pending 27.x update. Later major versions are out of scope, so an
 # update of another major version is listed and left alone. On Apple silicon softwareupdate needs
-# the password of a user who owns the disk, read from stdin (never an argument) in a pipelined task
-# so Ansible writes it to no temporary file. A restart ends the connection; the play waits for it.
-- name: List the pending macOS updates
-  ansible.builtin.shell: |
-    softwareupdate -l 2>&1 | awk '
-      /^\* Label: / { label = substr($0, 10) }
-      /^\tTitle: / && label != "" && $0 ~ /Version: 27\./ && label !~ /^Command Line Tools/ { print label; label = "" }
-    '
-  register: macos_updates
+# the password of a user who owns the disk. It is read from stdin, which a pipelined task hands over
+# through ssh without writing it to a file or an argument; an async task would stage it in a file, so
+# the install starts in the background from this one task and the play polls for the restart.
+- name: List the software updates
+  ansible.builtin.shell: softwareupdate -l 2>&1
+  register: macos_list
   changed_when: false
   check_mode: false
 
+- name: Refuse a listing that is not one
+  ansible.builtin.assert:
+    that: "'No new software available' in macos_list.stdout or 'Label:' in macos_list.stdout"
+    fail_msg: "softwareupdate -l did not list updates or say there are none: {{ macos_list.stdout }}"
+    quiet: true
+
+- name: Pick the pending macOS 27 updates
+  ansible.builtin.set_fact:
+    macos_updates: "{{ macos_list.stdout | regex_findall(softwareupdate_pending) | reject('match', '^Command Line Tools') | list }}"
+
 - name: Install the pending macOS 27 updates
-  when: macos_updates.stdout | trim | length > 0
+  when: macos_updates | length > 0
   block:
     - name: Require the admin password
       ansible.builtin.assert:
@@ -22,22 +29,58 @@
           - admin_password is defined
         fail_msg: >-
           A macOS update is pending and installing it needs the admin password
-          (MAC_RUNNER_PASSWORD or mac-runner/password).
+          (the MAC_RUNNER_PASSWORD secret of the app).
         quiet: true
       no_log: true
 
-    - name: Install the updates
-      ansible.builtin.shell: softwareupdate --install {{ macos_updates.stdout_lines | map('quote') | join(' ') }} --agree-to-license --restart --user {{ admin_username }} --stdinpass
+    - name: Read when the Mac last started
+      ansible.builtin.shell: "{{ macos_boot_probe }}"
+      register: macos_boot_before
+      changed_when: false
+
+    - name: Start the install, which restarts the Mac when it is done
+      ansible.builtin.shell: |
+        exec 3<&0
+        nohup softwareupdate --install {{ macos_updates | map('quote') | join(' ') }} --agree-to-license --restart --user {{ admin_username | quote }} --stdinpass <&3 >{{ macos_update_log | quote }} 2>&1 &
       args:
         stdin: "{{ admin_password }}"
       vars:
         ansible_pipelining: true
       no_log: true
-      async: 7200
-      poll: 0
-      register: macos_update_job
 
-    - name: Wait for the Mac to restart and answer again
-      ansible.builtin.wait_for_connection:
-        delay: 120
-        timeout: 5400
+    # Unreachable is expected while the Mac restarts. The wait ends at a new boot, or when the
+    # installer stopped without one, which the next task reports.
+    - name: Wait for the install to end and the Mac to come back
+      ansible.builtin.shell: "{{ macos_boot_probe }}; pgrep -x softwareupdate >/dev/null && echo running || echo idle"
+      register: macos_after
+      ignore_unreachable: true
+      changed_when: false
+      until: >-
+        not (macos_after.unreachable | default(false)) and
+        macos_after.stdout_lines | length == 2 and
+        (macos_after.stdout_lines[0] != macos_boot_before.stdout | trim or macos_after.stdout_lines[1] == 'idle')
+      retries: 240
+      delay: "{{ macos_poll_delay }}"
+
+    - name: Read the installer's log
+      ansible.builtin.command: tail -n 20 {{ macos_update_log | quote }}
+      register: macos_update_tail
+      changed_when: false
+      failed_when: false
+
+    - name: Require a restart
+      ansible.builtin.assert:
+        that: macos_after.stdout_lines[0] != macos_boot_before.stdout | trim
+        fail_msg: "The Mac did not restart after the update. The installer said: {{ macos_update_tail.stdout }}"
+        quiet: true
+
+    - name: List the software updates again
+      ansible.builtin.shell: softwareupdate -l 2>&1
+      register: macos_list_after
+      changed_when: false
+
+    - name: Require the update to be gone
+      ansible.builtin.assert:
+        that: macos_list_after.stdout | regex_findall(softwareupdate_pending) | reject('match', '^Command Line Tools') | list | length == 0
+        fail_msg: "A macOS 27 update is still pending after the restart: {{ macos_list_after.stdout }}"
+        quiet: true

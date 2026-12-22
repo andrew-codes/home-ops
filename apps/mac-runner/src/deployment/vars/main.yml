@@ -63,3 +63,17 @@ ci_programs:
 
 # The PATH a shell of the CI user gets: Homebrew first.
 ci_path: /opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+
+# One reading of `softwareupdate -l` for deploy and verify: the label of each pending macOS 27 update
+# (the line after "* Label:" names its version). Anything else, such as Command Line Tools, is left out.
+softwareupdate_pending: '(?m)^\* Label: (.+)\n\tTitle: [^\n]*Version: 27\.'
+macos_boot_probe: sysctl -n kern.boottime
+# Seconds between looks at whether the update has ended and the Mac is back.
+macos_poll_delay: 30
+macos_update_log: /var/log/mac-runner-softwareupdate.log
+
+# Root-owned, so the runner download stays out of reach of the CI user.
+ci_staging_dir: /Library/Application Support/mac-runner
+
+# Written after a finished devtools setup: the devtools revision and profile it applied.
+devtools_stamp: "{{ admin_home }}/.local/state/mac-runner/devtools-applied"

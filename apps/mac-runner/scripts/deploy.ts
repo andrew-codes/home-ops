@@ -21,10 +21,10 @@ const run = async (
   _context?: unknown,
   options?: Record<string, unknown>,
 ): Promise<void> => {
-  const password = await optionalPassword(configurationApi)
+  const password = optionalPassword()
   if (!password) {
     logger.info(
-      "No admin password was given (MAC_RUNNER_PASSWORD or mac-runner/password), so the play relies on the passwordless sudo an earlier deploy set up.",
+      "No admin password was given (MAC_RUNNER_PASSWORD), so the play relies on the passwordless sudo an earlier deploy set up.",
     )
   }
 
@@ -40,6 +40,7 @@ const run = async (
           ? { ansible_become_password: password, admin_password: password }
           : {}),
       },
+      { strictHostKeys: true },
     )
   })
 

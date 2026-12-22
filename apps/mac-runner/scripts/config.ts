@@ -25,26 +25,17 @@ const requireValue = async (
 }
 
 /**
- * The account password: the environment first, because the app's Secrets hands a
- * secret to a program that way, then 1Password. Never required: once the
- * sudoers file the deploy writes is in place, sudo asks for nothing, and the
- * play stops by itself when sudo does ask and there is no password. Nothing
+ * The account password, from the environment the app's Secrets fills when it
+ * hands a secret to a program. Never required: once the sudoers file the deploy
+ * writes is in place, sudo asks for nothing, and the play stops by itself when
+ * sudo does ask and there is no password. 1Password is not a source. Nothing
  * about the value is logged.
  */
-const optionalPassword = async (
-  configurationApi: ConfigurationApi<Configuration>,
+const optionalPassword = (
   environment: NodeJS.ProcessEnv = process.env,
-): Promise<string | undefined> => {
-  const fromEnvironment = environment.MAC_RUNNER_PASSWORD
-  if (fromEnvironment !== undefined && fromEnvironment !== "") {
-    return fromEnvironment
-  }
-  try {
-    const value: unknown = await configurationApi.get("mac-runner/password")
-    return typeof value === "string" && value !== "" ? value : undefined
-  } catch {
-    return undefined
-  }
+): string | undefined => {
+  const value = environment.MAC_RUNNER_PASSWORD
+  return value !== undefined && value !== "" ? value : undefined
 }
 
 export { optionalPassword, requireValue }

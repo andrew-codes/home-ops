@@ -43,7 +43,11 @@
       ci_reads_ssh: "{{ as_ci }} 'cat {{ admin_home }}/.ssh/authorized_keys' 2>&1"
       ci_reads_keychains: "{{ as_ci }} 'ls {{ admin_home }}/Library/Keychains' 2>&1"
       ci_reads_documents: "{{ as_ci }} 'ls {{ admin_home }}/Documents' 2>&1"
-      ci_ssh_group: "dseditgroup -o checkmember -m {{ ci_username }} com.apple.access_ssh"
+      ssh_acl: "dseditgroup -o read com.apple.access_ssh"
+      admin_ssh_member: "dseditgroup -o checkmember -m {{ admin_username }} com.apple.access_ssh"
+      ci_ssh_member: "dseditgroup -o checkmember -m {{ ci_username }} com.apple.access_ssh"
+      admin_screen_member: "dseditgroup -o checkmember -m {{ admin_username }} com.apple.access_screensharing"
+      ci_screen_member: "dseditgroup -o checkmember -m {{ ci_username }} com.apple.access_screensharing"
       ci_sudo: "sudo -n -l -U {{ ci_username }} 2>&1"
       ci_go: "{{ as_ci }} 'cd / && go version'"
       ci_packer: "{{ as_ci }} 'cd / && packer version'"
@@ -112,7 +116,9 @@
           - name: "macOS is 27 and no 27 update is waiting"
             ok: >-
               {{ r.macos_version.stdout | trim is match('^27\.') and
-                 not (r.macos_pending.stdout is search('Version: 27\.')) }}
+                 r.macos_pending.rc == 0 and
+                 ('No new software available' in r.macos_pending.stdout or 'Label:' in r.macos_pending.stdout) and
+                 (r.macos_pending.stdout | regex_findall(softwareupdate_pending) | reject('match', '^Command Line Tools') | list | length == 0) }}
           - name: the Xcode command line tools are installed and compile
             ok: "{{ r.clt.rc == 0 and r.clt_works.rc == 0 }}"
           - name: "{{ admin_home }} is closed to other accounts (mode 700)"
@@ -120,13 +126,17 @@
           - name: Homebrew is installed
             ok: "{{ r.homebrew.rc == 0 }}"
           - name: devtools is applied
-            ok: "{{ not (devtools_enabled | bool) or r.devtools.rc == 0 }}"
+            ok: "{{ r.devtools.rc == 0 }}"
           - name: Infinitary is installed and its signature holds (not joined to a first mate)
-            ok: "{{ not (devtools_enabled | bool) or r.infinitary.rc == 0 }}"
+            ok: "{{ r.infinitary.rc == 0 }}"
           - name: "{{ ci_username }} is a standard user (not an administrator)"
             ok: "{{ r.ci_exists.rc == 0 and 'admin' not in r.ci_exists.stdout.split() }}"
           - name: "{{ ci_username }} is hidden from the login window and cannot use SSH"
-            ok: "{{ r.ci_hidden.stdout | trim is search('1$') and r.ci_ssh_group.rc != 0 }}"
+            ok: >-
+              {{ r.ci_hidden.stdout | trim is search('1$') and
+                 r.ssh_acl.rc == 0 and
+                 r.admin_ssh_member.stdout is match('yes') and
+                 r.ci_ssh_member.stdout is match('no') }}
           - name: "{{ ci_home }} is private to {{ ci_username }}"
             ok: "{{ r.ci_home_mode.stdout | trim == '700 ' ~ ci_username }}"
           - name: "{{ ci_username }} cannot read {{ admin_username }}'s SSH keys, keychains or documents"
@@ -154,7 +164,10 @@
           - name: Screen Sharing answers on port 5900
             ok: "{{ r.screen_port.stdout | trim == 'RFB' }}"
           - name: "only {{ admin_username }} may share the screen"
-            ok: "{{ (r.screen_members.stdout | regex_replace('^GroupMembership:', '') | trim) == admin_username }}"
+            ok: >-
+              {{ (r.screen_members.stdout | regex_replace('^GroupMembership:', '') | trim) == admin_username and
+                 r.admin_screen_member.stdout is match('yes') and
+                 r.ci_screen_member.stdout is match('no') }}
 
     - name: Report each check
       ansible.builtin.debug:

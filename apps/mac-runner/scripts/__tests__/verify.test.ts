@@ -52,6 +52,38 @@ const readings = healthy as Record<string, Reading>
 const failing = (lines: { verdict: string; name: string }[]) =>
   lines.filter((line) => line.verdict === "FAIL").map((line) => line.name)
 
+// Typed from the captain's list of what the Mac must be, so a deleted check shows up here.
+const expectedItems = [
+  "andrew has passwordless sudo",
+  "exactly one sudoers file (90-mac-runner-admin), owned by root and read-only",
+  "SSH takes keys only (no password, no keyboard-interactive, no root)",
+  "Remote Login is on",
+  "authorized_keys holds the operator's keys, and no other",
+  "the names are Mac runner and mac-runner",
+  "the Mac never sleeps and restarts after a power cut",
+  "FileVault is off",
+  "macOS is 27 and no 27 update is waiting",
+  "the Xcode command line tools are installed and compile",
+  "/Users/andrew is closed to other accounts (mode 700)",
+  "Homebrew is installed",
+  "devtools is applied",
+  "Infinitary is installed and its signature holds (not joined to a first mate)",
+  "backroom-ci is a standard user (not an administrator)",
+  "backroom-ci is hidden from the login window and cannot use SSH",
+  "/Users/backroom-ci is private to backroom-ci",
+  "backroom-ci cannot read andrew's SSH keys, keychains or documents",
+  "backroom-ci has no sudo rights",
+  "Homebrew's CI tools are installed (Brewfile satisfied)",
+  "backroom-ci runs Go",
+  "backroom-ci runs Packer",
+  "backroom-ci runs QEMU",
+  "backroom-ci runs xz",
+  "backroom-ci runs swtpm",
+  "backroom-ci runs the GitHub Actions runner 2.339.1",
+  "Screen Sharing answers on port 5900",
+  "only andrew may share the screen",
+]
+
 // Intent: the captain's "Done when verify prints PASS for every item". The ansible suite is
 // skipped on a computer without ansible-playbook, which the project's CI image may be.
 const suite = hasAnsible ? describe : describe.skip
@@ -63,7 +95,7 @@ suite("verify.yml", () => {
       failing: [],
       output: "",
     })
-    expect(lines.length).toBeGreaterThanOrEqual(25)
+    expect(lines.map((line) => line.name)).toEqual(expectedItems)
   })
 
   // Intent: "no sleep" and "restart after a power cut".
@@ -123,5 +155,44 @@ suite("verify.yml", () => {
     const { status, lines } = verify({ ...readings, screen_port: { out: "" } })
     expect(status).not.toBe(0)
     expect(failing(lines)).toEqual(["Screen Sharing answers on port 5900"])
+  })
+
+  // Intent: "verify prints PASS for every item": a skipped devtools or an unreadable access list is no PASS.
+  it("fails when devtools is not applied", () => {
+    const { lines } = verify({ ...readings, devtools: { out: "", rc: 1 }, infinitary: { out: "", rc: 1 } })
+    expect(failing(lines)).toEqual([
+      "devtools is applied",
+      "Infinitary is installed and its signature holds (not joined to a first mate)",
+    ])
+  })
+
+  it("fails when the SSH access list does not exist, so every account may sign in", () => {
+    const { lines } = verify({ ...readings, ssh_acl: { out: "", rc: 1 } })
+    expect(failing(lines)).toEqual(["backroom-ci is hidden from the login window and cannot use SSH"])
+  })
+
+  it("fails when the CI user may share the screen through a nested group", () => {
+    const { lines } = verify({
+      ...readings,
+      ci_screen_member: { out: "yes backroom-ci is a member of com.apple.access_screensharing\n" },
+    })
+    expect(failing(lines)).toEqual(["only andrew may share the screen"])
+  })
+
+  it("fails when the update list cannot be read, and when a macOS 27 update is pending", () => {
+    expect(failing(verify({ ...readings, macos_pending: { out: "", rc: 1 } }).lines)).toEqual([
+      "macOS is 27 and no 27 update is waiting",
+    ])
+    const pending = [
+      "Software Update Tool",
+      "",
+      "Software Update found the following new or updated software:",
+      "* Label: macOS Tahoe 27.4-27E100",
+      "\tTitle: macOS Tahoe 27.4, Version: 27.4, Size: 5000000KiB, Recommended: YES, Action: restart,",
+      "",
+    ].join("\n")
+    expect(failing(verify({ ...readings, macos_pending: { out: pending } }).lines)).toEqual([
+      "macOS is 27 and no 27 update is waiting",
+    ])
   })
 })

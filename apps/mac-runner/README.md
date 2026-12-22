@@ -12,11 +12,11 @@ Run as the admin account, over SSH, through [`@ha/ansible`](../../packages/ansib
 | Xcode command line tools | Installs them with `softwareupdate`, with no window and no Apple Account.                                                                                                                                         |
 | SSH                 | Writes the admin's `authorized_keys` from the operator key list, then a drop-in that turns password and keyboard-interactive sign-in and root login off.                                                                |
 | Settings            | Computer name `Mac runner`, host name `mac-runner`, no sleep (`pmset sleep 0`, `disksleep 0`, `displaysleep 0`), restart after a power cut (`autorestart 1`). It requires FileVault to be off and stops when it is on. |
-| macOS               | Installs any pending macOS 27 update (needs the admin password on stdin, restarts, and the play waits for the Mac). Other major versions are left alone.                                                                  |
+| macOS               | Installs any pending macOS 27 update (needs the admin password on stdin; the install runs in the background, restarts the Mac, and the play waits for a new boot and checks that the update is gone). Other major versions are left alone.                                                                  |
 | CI user             | Creates `backroom-ci`, a standard user (not in the admin group), hidden from the login window, with a random password nobody keeps. The admin's home becomes mode 700 and the CI user's home is its own.            |
-| devtools            | Clones [devtools](https://github.com/andrew-codes/devtools) and runs `./setup.sh --profile personal`: Determinate Nix, nix-darwin, Homebrew (through nix-homebrew), the casks it lists, and Infinitary (its cask). |
+| devtools            | Clones [devtools](https://github.com/andrew-codes/devtools) and runs devtools' macOS setup for the `personal` profile, without its Mac App Store step (this Mac has no Apple Account) and answering its one prompt: Determinate Nix, nix-darwin, Homebrew (through nix-homebrew), the casks it lists, and Infinitary (its cask). |
 | CI tools            | `brew bundle` from [`src/deployment/files/Brewfile`](src/deployment/files/Brewfile): Go, Packer (HashiCorp's tap), QEMU, xz and swtpm. The GitHub Actions runner is unpacked, unregistered, in the CI user's home.      |
-| Screen Sharing      | Turns Screen Sharing (VNC) on with `launchctl` and limits it to the admin account. See below.                                                                                                                          |
+| Screen Sharing      | Turns Screen Sharing (VNC) on with `launchctl` and limits it to the admin account (SSH too: the account is the only member of both access groups). See below.                                                                                                                          |
 
 Infinitary is installed by devtools' cask in `/Applications`. The deploy does not join the Mac to a first mate. When an Infinitary joins this Mac by its address it copies its own app into `~/Applications` of the signed-in account, replacing any copy there, and never touches the account's data, so the cask's copy and the joined copy are separate files. Join the Mac from Infinitary's Settings once `verify` passes.
 
@@ -34,7 +34,7 @@ Both read the Mac's address, the admin account and the operator keys the way the
 | Address       | `--host=<ipv4>`                          | `mac-runner/ip`                                    |
 | Admin account | `--user=<name>`                          | `mac-runner/username`                              |
 | Operator keys | `--sshPublicKeysFile=<file of keys>`     | `firstmate-vm/public`, the list firstmate uses     |
-| Password      | environment `MAC_RUNNER_PASSWORD`        | `mac-runner/password` (optional)                   |
+| Password      | environment `MAC_RUNNER_PASSWORD`        | none: only the app's Secrets hands it over         |
 
 The password is never an option and is never written to a file or a command line. It is sudo's password until the sudoers file exists (the first deploy), and `softwareupdate`'s when a macOS update is pending. The app's Secrets hands it to the program through the environment. `--devtools=false` skips the long devtools step.
 
@@ -50,9 +50,9 @@ Apple's first screens cannot be answered by Ansible, so a person at a display an
 4. Agree to Apple's terms. Skip or turn off Location Services, Analytics, Screen Time, Siri and Apple Intelligence. At FileVault, click Not Now.
 5. In System Settings, General, Sharing, turn on Remote Login. Note the address it shows.
 6. In Terminal on the Mac, type this line, which authorises only firstmate's key (the `squ` filter keeps the account's other keys out): `mkdir .ssh; curl https://github.com/andrew-codes.keys | grep squ | tee .ssh/authorized_keys`. Exactly one line starting with `ssh-ed25519` must appear.
-7. Run the deploy from a computer that holds the password through the app's Secrets. The deploy then replaces `authorized_keys` with the operator list.
+After step 6 the by-hand part is over. Everything else, the deploy included, is the crew's: it runs `nx run mac-runner:deploy` with the password from the app's Secrets, and the deploy replaces `authorized_keys` with the operator list. Pairing the Mac with Infinitary stays the captain's click in Settings.
 
-After a wipe the Mac has a new host key. The deploy trusts no host key (its probe and Ansible both ignore `known_hosts`), but a plain `ssh` still refuses the changed key, so forget the old one first: `ssh-keygen -R <address>`.
+The deploy and `verify` remember the Mac's host key the first time and refuse a different one, because the deploy sends the admin password over that connection. After a wipe the Mac has a new host key, so the crew forgets the old one on the computer that runs the deploy before the next run: `ssh-keygen -R <address>`.
 
 ## Screen Sharing and the missing monitor
 

@@ -92,8 +92,9 @@ const runPlaybook = async (
   vars?: Record<string, any> | undefined,
   privateKeyPath?: string | undefined,
   secretVars?: Record<string, any> | undefined,
+  { strictHostKeys = false }: { strictHostKeys?: boolean } = {},
 ): Promise<void> => {
-  sh.env["ANSIBLE_HOST_KEY_CHECKING"] = "False"
+  sh.env["ANSIBLE_HOST_KEY_CHECKING"] = strictHostKeys ? "True" : "False"
   sh.env["OBJC_DISABLE_INITIALIZE_FORK_SAFETY"] = "YES"
 
   logger.info(`Running playbook ${playbookPath} on hosts ${hosts.join(",")}`)

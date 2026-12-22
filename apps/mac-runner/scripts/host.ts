@@ -92,7 +92,7 @@ const withHost = async <T>(
       const identity = await select((args) => canLogin(ip, username, args))
       if (!identity.found) {
         throw new Error(
-          `SSH to ${username}@${ip} rejects every key in the operator list, or the Mac does not answer. Check that Remote Login is on and that one of the keys is in the account's authorized_keys (README, "After a wipe").`,
+          `SSH to ${username}@${ip} rejects every key in the operator list, the Mac does not answer, or its host key changed. Check that Remote Login is on and that one of the keys is in the account's authorized_keys; after a wipe, forget the old host key (README, "After a wipe").`,
         )
       }
       return use({
@@ -108,7 +108,7 @@ const withHost = async <T>(
         },
       })
     },
-    { destination: `${username}@${ip}` },
+    { destination: `${username}@${ip}`, strictHostKeys: true },
   )
 }
 

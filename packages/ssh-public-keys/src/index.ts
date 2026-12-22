@@ -337,6 +337,24 @@ const acceptedFingerprint = (log: string): string | undefined => {
 }
 
 /**
+ * The host key options of a connection. Off, as the deploys of the other machines
+ * run: nothing is checked or remembered. Strict, a first sight of a host is
+ * remembered in the user's known_hosts and a later different key is refused, so a
+ * password never goes to an impostor. A probe that is not strict also leaves
+ * known_hosts alone.
+ */
+const hostKeyArgs = (strict: boolean, probe: boolean): string[] => {
+  if (!strict) {
+    return [
+      "-o",
+      "StrictHostKeyChecking=no",
+      ...(probe ? ["-o", "UserKnownHostsFile=/dev/null"] : []),
+    ]
+  }
+  return ["-o", "StrictHostKeyChecking=accept-new"]
+}
+
+/**
  * Whether one fresh, non-interactive connection to `destination` (user@host) logs
  * in with the one identity in `sshCommonArgs`. Trusts no host key, writes no
  * known_hosts entry and never shares a connection; a rejected key, no route or a
@@ -349,7 +367,12 @@ const probeSshLogin = async (
   {
     connectTimeoutSeconds = 5,
     sshCommand = "ssh",
-  }: { connectTimeoutSeconds?: number; sshCommand?: string } = {},
+    strictHostKeys = false,
+  }: {
+    connectTimeoutSeconds?: number
+    sshCommand?: string
+    strictHostKeys?: boolean
+  } = {},
 ): Promise<boolean> => {
   const selectedFile = identityFileOf(sshCommonArgs)
   if (selectedFile === undefined) {
@@ -380,10 +403,7 @@ const probeSshLogin = async (
       "BatchMode=yes",
       "-o",
       `ConnectTimeout=${connectTimeoutSeconds}`,
-      "-o",
-      "StrictHostKeyChecking=no",
-      "-o",
-      "UserKnownHostsFile=/dev/null",
+      ...hostKeyArgs(strictHostKeys, true),
       destination,
       "exit",
     ],
@@ -550,6 +570,7 @@ const openConnection = async (
   identityArgs: string[],
   controlPath: string,
   fingerprint: string,
+  strictHostKeys: boolean,
 ): Promise<Connection> => {
   const child = spawn(
     sshCommand,
@@ -568,10 +589,7 @@ const openConnection = async (
       "BatchMode=yes",
       "-o",
       "ConnectTimeout=10",
-      // The deploy runs with Ansible's host key checking off; the connection it
-      // shares must not be stricter than the one it replaces.
-      "-o",
-      "StrictHostKeyChecking=no",
+      ...hostKeyArgs(strictHostKeys, false),
       destination,
     ],
     { stdio: ["ignore", "ignore", "pipe"], env: process.env },
@@ -630,6 +648,8 @@ type Isolation = {
    * other key, and a node whose key changed is refused until the new key is verified.
    */
   hostKey?: string
+  /** Keep ssh's own host key check on the shared connection: a host seen before must present the same key. */
+  strictHostKeys?: boolean
 }
 
 /**
@@ -664,7 +684,7 @@ const withSshPublicKeyIdentities = async <T>(
       login: (sshCommonArgs: string) => Promise<boolean>,
     ) => Promise<SshIdentity>,
   ) => Promise<T>,
-  { destination, sshCommand = "ssh", hostKey }: Isolation,
+  { destination, sshCommand = "ssh", hostKey, strictHostKeys = false }: Isolation,
 ): Promise<T> => {
   const directory = await mkdtemp(join(tmpdir(), "operator-keys-"))
   // A unix socket path is limited to 104 characters on macOS, and this folder, the
@@ -777,6 +797,7 @@ const withSshPublicKeyIdentities = async <T>(
             identityArgs,
             controlPath,
             fingerprintOf(blob),
+            strictHostKeys,
           )
           const sshCommonArgs = `${args} -o ControlPath=${controlPath}`
           return {

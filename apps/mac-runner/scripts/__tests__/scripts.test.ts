@@ -37,6 +37,20 @@ describe("deploy and verify", () => {
     })
   })
 
+  // Intent: the deploy sends the admin password over SSH, so a Mac whose host key changed is refused.
+  it.each(["deploy", "verify"])("%s keeps ssh's host key check on", async (name) => {
+    const { default: run } = await import(`../${name}`)
+    await run(api, undefined, {})
+    expect(jest.mocked(runPlaybook).mock.calls[0][5]).toEqual({ strictHostKeys: true })
+  })
+
+  // Intent: "verify prints PASS for every item": devtools is read from the Mac even after a deploy with --devtools=false.
+  it("does not let verify skip devtools", async () => {
+    const { default: verify } = await import("../verify")
+    await verify(api, undefined, { devtools: false })
+    expect(jest.mocked(runPlaybook).mock.calls[0][2]).not.toHaveProperty("devtools_enabled")
+  })
+
   // Intent: verify "uses no password": it must still run when none is available.
   it("runs verify with no password at all", async () => {
     process.env.MAC_RUNNER_PASSWORD = "never used by verify"
@@ -54,16 +68,14 @@ describe("deploy and verify", () => {
 
 describe("optionalPassword", () => {
   // Intent: "safe to run again": after the first deploy there is no password, and deploy still runs.
-  it("is undefined when neither the environment nor 1Password has one", async () => {
-    await expect(optionalPassword(api, {})).resolves.toBeUndefined()
+  it("is undefined when the app's Secrets handed over none", () => {
+    expect(optionalPassword({})).toBeUndefined()
+    expect(optionalPassword({ MAC_RUNNER_PASSWORD: "" })).toBeUndefined()
   })
 
-  it("prefers the environment over 1Password", async () => {
-    const withValue = { get: jest.fn().mockResolvedValue("from 1Password") } as any
-    await expect(
-      optionalPassword(withValue, { MAC_RUNNER_PASSWORD: "from Secrets" }),
-    ).resolves.toBe("from Secrets")
-    expect(withValue.get).not.toHaveBeenCalled()
+  // Intent: the captain asked for the password through the app's Secrets, never 1Password.
+  it("reads only the environment the app's Secrets fills", () => {
+    expect(optionalPassword({ MAC_RUNNER_PASSWORD: "from Secrets" })).toBe("from Secrets")
   })
 })
 
@@ -79,10 +91,10 @@ describe("what may reach a command line or a file name", () => {
       expect(() => assertAccountName(name, "account")).toThrow()
     },
   )
-  it.each(["10.6.241.69", "192.0.2.1"])("accepts the address %s", (ip) => {
+  it.each(["192.0.2.10", "192.0.2.1"])("accepts the address %s", (ip) => {
     expect(assertIpv4(ip)).toBe(ip)
   })
-  it.each(["", "mac.local", "10.6.241", "10.6.241.256", "10.6.241.1; id", "::1"])(
+  it.each(["", "mac.local", "192.0.2", "192.0.2.256", "192.0.2.1; id", "::1"])(
     "refuses the address %j",
     (ip) => {
       expect(() => assertIpv4(ip)).toThrow()

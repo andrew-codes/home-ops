@@ -6,7 +6,7 @@ This project sets up the dedicated Mac mini that runs backroom's CI and, later, 
 
 # The Admin Password Stays Out Of Command Lines, Files And Output
 
-The deploy reads `MAC_RUNNER_PASSWORD` (the app's Secrets hands it over) or `mac-runner/password` and passes it only in `runPlaybook`'s `secretVars`. It is sudo's password until the sudoers file exists, and `softwareupdate`'s on stdin. Keep `no_log: true` and `ansible_pipelining: true` on every task that touches it, and never write it to a file or print it. `scripts/__tests__/scripts.test.ts` fails if it reaches the play's plain variables or `verify`.
+The deploy reads `MAC_RUNNER_PASSWORD` (the app's Secrets hands it over; 1Password is not a source) and passes it only in `runPlaybook`'s `secretVars`. It is sudo's password until the sudoers file exists, and `softwareupdate`'s on stdin. Keep `no_log: true` and `ansible_pipelining: true` on every task that touches it, never make such a task `async` (Ansible then stages the arguments in a file), and never write it to a file or print it. `scripts/__tests__/scripts.test.ts` fails if it reaches the play's plain variables or `verify`, and `scripts/__tests__/update-password.test.ts` runs the update task with a canary password and fails if it reaches an argument, a log or a temporary file.
 
 # The CI User Is Not An Administrator And Cannot Read The Admin's Home
 

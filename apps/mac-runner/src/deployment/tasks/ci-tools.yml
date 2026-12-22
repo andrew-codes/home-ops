@@ -48,40 +48,54 @@
   async: 7200
   poll: 30
 
+# The download sits in a folder only root writes. Everything under the CI user's home is then done
+# as that user, never by root, so a link the CI user plants there cannot aim a root write elsewhere.
+- name: Create the staging folder
+  ansible.builtin.file:
+    path: "{{ ci_staging_dir }}"
+    state: directory
+    owner: root
+    group: wheel
+    mode: "0755"
+
 - name: Download the GitHub Actions runner
   ansible.builtin.get_url:
     url: "{{ actions_runner_url }}"
-    dest: "/tmp/actions-runner-{{ actions_runner_version }}.tar.gz"
+    dest: "{{ ci_staging_dir }}/actions-runner-{{ actions_runner_version }}.tar.gz"
     checksum: "sha256:{{ actions_runner_sha256 }}"
+    owner: root
+    group: wheel
     mode: "0644"
-  register: runner_download
 
-- name: Create the runner's folder
-  ansible.builtin.file:
-    path: "{{ actions_runner_dir }}"
-    state: directory
-    owner: "{{ ci_username }}"
-    mode: "0755"
+# The installed runner itself says which version it is, so a deleted or damaged runner is unpacked
+# again and an intact one is left alone.
+- name: Ask the installed runner for its version
+  ansible.builtin.command:
+    argv:
+      - sudo
+      - -n
+      - -u
+      - "{{ ci_username }}"
+      - -H
+      - /bin/zsh
+      - -c
+      - "cd / && {{ actions_runner_dir }}/bin/Runner.Listener --version"
+  register: runner_installed
+  failed_when: false
+  changed_when: false
+  check_mode: false
 
-# The marker names the unpacked version, so moving the pin in vars/main.yml unpacks the new one.
-- name: Look for the unpacked runner
-  ansible.builtin.stat:
-    path: "{{ actions_runner_dir }}/.unpacked-{{ actions_runner_version }}"
-  register: runner_unpacked
-
-# BSD tar, as the CI user, so every file is its own. A folder that still holds an older unpacked
-# runner is overwritten file by file.
+# BSD tar, as the CI user, so every file is its own. A folder that holds another version is
+# overwritten file by file.
 - name: Unpack the runner
-  ansible.builtin.command: tar -xzf /tmp/actions-runner-{{ actions_runner_version }}.tar.gz -C {{ actions_runner_dir }}
-  become_user: "{{ ci_username }}"
-  args:
-    chdir: /
-  when: not runner_unpacked.stat.exists
-
-- name: Mark the unpacked version
-  ansible.builtin.file:
-    path: "{{ actions_runner_dir }}/.unpacked-{{ actions_runner_version }}"
-    state: touch
-    owner: "{{ ci_username }}"
-    mode: "0644"
-  when: not runner_unpacked.stat.exists
+  ansible.builtin.command:
+    argv:
+      - sudo
+      - -n
+      - -u
+      - "{{ ci_username }}"
+      - -H
+      - /bin/zsh
+      - -c
+      - "mkdir -p {{ actions_runner_dir | quote }} && tar -xzf {{ (ci_staging_dir ~ '/actions-runner-' ~ actions_runner_version ~ '.tar.gz') | quote }} -C {{ actions_runner_dir | quote }}"
+  when: runner_installed.rc != 0 or (runner_installed.stdout | trim) != actions_runner_version
