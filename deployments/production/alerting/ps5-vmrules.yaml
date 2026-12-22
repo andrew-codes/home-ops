@@ -37,7 +37,13 @@ spec:
         # "Server listening" line comes after its refusals, so it does not count
         # for them, and the deployment's Recreate strategy keeps two starts from
         # overlapping. running_stats adds the lines up in time order, the line
-        # itself included.
+        # itself included. Both rules make _time the microseconds since 1970 and
+        # sort by it before running_stats, for two of its sharp edges in
+        # VictoriaLogs v1.54: it orders the lines by the text of _time, where a
+        # time on the second, 08:00:01Z, comes after 08:00:01.5Z, and 16 digits,
+        # true until 2286, order as text as they do in time; and it does not ask
+        # for _time, so a block that the time filter covers whole can reach it
+        # without one, which the sort's request prevents.
         - alert: PlayStationSignInLost
           expr: |-
             _time:14d {kubernetes.pod_namespace="default", kubernetes.container_name="ps5"}
@@ -46,6 +52,8 @@ spec:
             | format if (finish:="") "0" as finish
             | total_stats sum(finish) as finishes
             | total_stats by (kubernetes.container_id) sum(finish) as own_finishes
+            | math round(_time / 1000) as _time
+            | sort by (_time)
             | running_stats sum(finish) as finishes_so_far
             | filter "Activity for this account will not be tracked"
             | math finishes - finishes_so_far - own_finishes as later_finishes
@@ -73,19 +81,23 @@ spec:
         # token expires. When PlayStation refuses that, for example after a
         # password change, the bridge falls back to the NPSSO token at every poll,
         # and once that is also refused the poll logs "Is your NPSSO code valid?".
-        # Every poll publishes the account's availability over MQTT, a refused one
-        # milliseconds after that line, and a good poll publishes its state just
-        # before it. The bridge logs each message it receives. An account is
-        # failing now when none of its polls in the last 5 minutes was good, or its
-        # newest poll came more than 2 seconds after its newest good one: a good
-        # poll's two messages are milliseconds apart, and polls at least 5 seconds.
-        # It fails on a refusal when its newest poll also came at most 2 seconds
-        # after the newest refusal, so an error of PlayStation's presence service
-        # does not count, even in the minutes after another account's refusals.
-        # The rule gives one row for the bridge while an account fails that way,
-        # valued at the failed polls of every failing account, and the refused
-        # account's first good poll clears it, which starts the hour of `for:`
-        # over. An account refused at start is never polled, which
+        # Every poll ends by publishing the account's availability over MQTT, a
+        # refused one milliseconds after that line, and a good poll publishes its
+        # state just before it. The bridge logs each message it receives and polls
+        # its accounts one after the other, so the lines of one poll come between
+        # the availability of the poll before it and its own. The rule numbers
+        # the polls in log order and gives each line the poll it belongs to: a
+        # refusal belongs to the next availability, never to a later poll, so an
+        # error of PlayStation's presence service on another account does not
+        # count. A refusal at start, which the bridge follows with "Activity for
+        # this account will not be tracked", belongs to no poll. A poll counts
+        # once its availability is logged; until then a new refusal changes
+        # nothing. An account fails now when its newest counted poll in the last
+        # 5 minutes was not good, and fails on a refusal when that poll was
+        # refused. The rule gives one row for the bridge while an account fails
+        # that way, valued at the failed polls of every failing account, and the
+        # refused account's first good poll clears it, which starts the hour of
+        # `for:` over. An account refused at start is never polled, which
         # PlayStationSignInLost covers.
         #
         # The row has no account label, because the refusal line does not name its
@@ -95,28 +107,39 @@ spec:
         - alert: PlayStationSignInFailing
           expr: |-
             _time:5m {kubernetes.pod_namespace="default", kubernetes.container_name="ps5"}
-              ("MQTT Message received ps5-mqtt/account/" OR "Is your NPSSO code valid?")
+              ("MQTT Message received ps5-mqtt/account/" OR "Is your NPSSO code valid?"
+                OR "Activity for this account will not be tracked")
               kubernetes.container_id:in(
                 _time:14d {kubernetes.pod_namespace="default", kubernetes.container_name="ps5"}
                 | sort by (_time desc) | limit 1 | fields kubernetes.container_id
               )
             | extract_regexp "ps5-mqtt/account/(?P<account_id>[0-9]+)(?P<topic>/availability)?$"
+            | format if (topic:"/availability") "1" as completes
+            | format if (completes:="") "0" as completes
+            | math round(_time / 1000) as _time
+            | sort by (_time)
+            | running_stats sum(completes) as completed_so_far
+            | math completed_so_far + 1 - completes as poll
+            | stats by (poll, account_id)
+                count() if (topic:"/availability") as availability,
+                count() if (account_id:!"" topic:"") as good,
+                count() if ("Is your NPSSO code valid?") as refusals,
+                count() if ("Activity for this account will not be tracked") as start_refusals
+            | total_stats by (poll) sum(refusals) as poll_refusals, sum(start_refusals) as poll_start_refusals
+            | filter account_id:!"" availability:>0
+            | math poll_refusals - poll_start_refusals as refused
             | stats by (account_id)
-                count() if (topic:"/availability") as polls,
-                count() if (topic:"") as good_polls,
-                max(_time) if (topic:"/availability") as last_poll,
-                max(_time) if (topic:"") as last_good_poll,
-                max(_time) if ("Is your NPSSO code valid?") as last_refusal
-            | total_stats max(last_refusal) as newest_refusal
-            | filter account_id:!""
+                count() as polls,
+                count() if (good:>0) as good_polls,
+                max(poll) as last_poll,
+                max(poll) if (good:>0) as last_good_poll,
+                max(poll) if (good:=0 refused:>0) as last_refused_poll
             | math polls - good_polls as failed_polls,
-                (last_poll - last_good_poll) / 1000000000 as seconds_since_good_poll,
-                (last_poll - newest_refusal) / 1000000000 as seconds_after_refusal
-            | filter good_polls:=0 or seconds_since_good_poll:>2
-            | stats
-                count() if (seconds_after_refusal:>=0 seconds_after_refusal:<=2) as failing_after_refusal,
-                sum(failed_polls) as failed_polls
-            | filter failing_after_refusal:>0
+                last_poll - last_good_poll as polls_since_good,
+                last_poll - last_refused_poll as polls_since_refused
+            | filter good_polls:=0 or polls_since_good:>0
+            | stats count() if (polls_since_refused:=0) as refused_now, sum(failed_polls) as failed_polls
+            | filter refused_now:>0
             | fields failed_polls
           for: 1h
           labels:
