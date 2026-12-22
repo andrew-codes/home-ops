@@ -252,7 +252,6 @@ class PvePrepareTests(unittest.TestCase):
         self.assertIn("has 100 GiB free", result.stdout + result.stderr)
 
     def test_a_second_run_changes_nothing(self):
-        self.fail("deliberate break for gate proof")
         self.assertEqual(self.run_play().returncode, 0)
         second = self.run_play()
         self.assertEqual(second.returncode, 0)
@@ -294,6 +293,7 @@ class PvePrepareTests(unittest.TestCase):
             [])
 
     def test_closes_a_keyring_password_file_that_others_could_read(self):
+        self.fail("deliberate break for gate proof")
         self.credential().parent.mkdir(mode=0o755)
         self.credential().write_text("old")
         self.credential().chmod(0o644)
