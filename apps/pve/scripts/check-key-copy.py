@@ -1,22 +1,26 @@
-"""Check, read-only, whether the 1Password copy of pve-next's VM backup key matches the configured key.
+"""Check, read-only, whether the 1Password copy of pve-next's VM backup key is the configured key file.
 
     python3 -I apps/pve/scripts/check-key-copy.py andrew@pve-next home-ops
 
 Run it from the repository root on a computer where 1Password and its SSH login to
 pve-next are approved. It reads:
-  1. on pve-next, through sudo: the fingerprint of the configured key file
-     /etc/pve/priv/storage/pbs-nas.enc. The key itself is never printed. It also reads
+  1. on pve-next, through sudo: a SHA-256 digest of the configured key file
+     /etc/pve/priv/storage/pbs-nas.enc, computed there from its bytes. The key file is
+     never copied off pve-next, and its stored fingerprint is not trusted. It also reads
      the backup inventory of the pbs-nas storage. An inventory outage is reported on its
      own line and does not stop the comparison.
   2. in the vault: the one item titled "pve-next VM backup encryption key". It must be a
-     Document, and the Document must hold a file named pbs-nas.enc. Two items with that
-     title stop the check, and another kind of item with that title is not read.
+     Document that holds a file named pbs-nas.enc. The check downloads that named file
+     itself, not the Document's primary payload. Two items with that title stop the check.
      No other item, file or field is read.
 Every 1Password call names the item by its title, so no item ID is printed or used.
-It prints status words, validated fingerprints and guest IDs only, and changes nothing.
 
-Exit status: 0 the copy matches the configured key; 1 no copy matches it; 3 pve-next has no
-configured key file (backup lines may still show what the backups report); 4 the check
+A match means the copy is byte for byte the configured key file, and that the file holds a
+valid Proxmox Backup key with valid dates. It does not show that every old backup opens.
+The check prints status words, guest IDs and the backup inventory only, and changes nothing.
+
+Exit status: 0 the copy is byte for byte the configured key file; 1 it is not, or there is no
+such Document; 3 pve-next has no configured key file, whatever the backups report; 4 the check
 stopped, and the STOPPED line names only the step that failed.
 """
 import base64
@@ -35,13 +39,16 @@ ITEM_TITLE = "pve-next VM backup encryption key"
 FILE_NAME = "pbs-nas.enc"
 FINGERPRINT_INPUT = hashlib.sha256(b"Proxmox Backup Encryption Key Fingerprint").digest()
 FINGERPRINT = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){31}$")
-# Proxmox writes the key's created and modified dates as RFC 3339 strings (proxmox_serde::epoch_as_rfc3339).
-RFC3339 = re.compile(r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})$")
+DIGEST = re.compile(r"^([0-9a-f]{64}) ")
+# Proxmox writes the key's created and modified dates as RFC 3339 strings, the form its own loader
+# reads: whole seconds, then Z or a numeric offset at byte 19 onwards, with hours up to 23 and minutes up to 59.
+RFC3339 = re.compile(r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(Z|[+-](\d{2}):(\d{2}))$")
 # Dates before 2001, or more than a day ahead, are not dates Proxmox wrote.
 EARLIEST = 978307200
 INVENTORY_MARK = "---INVENTORY---"
 KEY_MARK = "---KEY---"
 INVENTORY_FAILED = "INVENTORY-FAILED"
+MISSING = "MISSING"
 
 
 class Stop(Exception):
@@ -75,25 +82,27 @@ def valid_fingerprint(value):
 
 
 def valid_date(value, now):
-    """True for an RFC 3339 string that names a real moment between 2001 and a day from now."""
+    """True for a whole-second RFC 3339 string with a zone that names a moment from 2001 to a day from now."""
     if not isinstance(value, str):
         return False
     found = RFC3339.match(value)
     if not found:
         return False
     year, month, day, hour, minute, second = (int(g) for g in found.groups()[:6])
-    zone = found.group(7)
+    if hour > 23 or minute > 59 or second > 59:
+        return False
+    if found.group(8) is not None and (int(found.group(8)) > 23 or int(found.group(9)) > 59):
+        return False
     try:
         datetime.date(year, month, day)
     except ValueError:
         return False
-    if hour > 23 or minute > 59 or second > 60:
-        return False
+    zone = found.group(7)
     if zone == "Z":
         offset = 0
     else:
         sign = 1 if zone[0] == "+" else -1
-        offset = sign * (int(zone[1:3]) * 3600 + int(zone[4:6]) * 60)
+        offset = sign * (int(found.group(8)) * 3600 + int(found.group(9)) * 60)
     moment = calendar.timegm((year, month, day, hour, minute, second, 0, 0, 0)) - offset
     return EARLIEST <= moment <= now + 86400
 
@@ -138,16 +147,15 @@ def classify(raw, now):
 
 
 def read_pve_next(target):
-    """(inventory or None, key info). The inventory may fail on its own; the key query may not."""
+    """(inventory or None, configured key file digest or None). The inventory may fail on its own."""
     script = (
         "node=$(hostname); "
         "echo '%s'; "
         "if out=$(pvesh get /nodes/$node/storage/%s/content --output-format json 2>/dev/null); "
         "then printf '%%s\\n' \"$out\"; else echo '%s'; fi; "
         "echo '%s'; "
-        "if [ -e %s ]; then proxmox-backup-client key show %s --output-format json; "
-        "else echo '{\"missing\": true}'; fi"
-        % (INVENTORY_MARK, STORAGE, INVENTORY_FAILED, KEY_MARK, KEY_FILE, KEY_FILE)
+        "if [ -e %s ]; then sha256sum %s; else echo '%s'; fi"
+        % (INVENTORY_MARK, STORAGE, INVENTORY_FAILED, KEY_MARK, KEY_FILE, KEY_FILE, MISSING)
     )
     out = run(["ssh", target, "sudo sh -c '%s'" % script.replace("'", "'\\''")], "the ssh login to pve-next")
     text = out.decode("utf-8", errors="replace")
@@ -161,10 +169,13 @@ def read_pve_next(target):
             inventory = json.loads(inventory_part)
         except ValueError:
             inventory = None
-    keyinfo = load_json(key_part.encode("utf-8"), "the key file query")
-    if not isinstance(keyinfo, dict):
-        raise Stop("the key file query did not answer with an object")
-    return inventory, keyinfo
+    key_part = key_part.strip()
+    if key_part == MISSING:
+        return inventory, None
+    found = DIGEST.match(key_part)
+    if not found:
+        raise Stop("the key file digest was not a SHA-256 digest")
+    return inventory, found.group(1)
 
 
 def inventory_by_key(inventory):
@@ -191,11 +202,12 @@ def guests(vmids):
     return ", ".join(str(v) for v in sorted(vmids))
 
 
-def named_document(vault):
-    """The raw bytes of the one Document titled as the copy, or None when there is no such copy.
+def named_copy(vault):
+    """The bytes of pbs-nas.enc from the one Document titled as the copy, or None when there is no such copy.
 
     Stops when two items carry the title. A titled item that is not a Document holding a file
-    named pbs-nas.enc is reported and not read.
+    named pbs-nas.enc is reported and not read. The file is read by its own name, so the
+    Document's primary payload is never used.
     """
     listing = load_json(run(["op", "item", "list", "--vault", vault, "--format", "json"], "the vault listing"),
                         "the vault listing")
@@ -212,7 +224,8 @@ def named_document(vault):
     if item.get("category") != "DOCUMENT" or names.count(FILE_NAME) != 1:
         print("The item titled as the copy is not a Document holding %s, so it is not checked." % FILE_NAME)
         return None
-    return run(["op", "document", "get", ITEM_TITLE, "--vault", vault], "the document read")
+    reference = "op://%s/%s/%s" % (vault, ITEM_TITLE, FILE_NAME)
+    return run(["op", "read", reference], "the file read")
 
 
 def main():
@@ -220,7 +233,7 @@ def main():
         print(__doc__)
         return 4
     target, vault = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 else "home-ops")
-    inventory, keyinfo = read_pve_next(target)
+    inventory, configured_digest = read_pve_next(target)
     grouped = inventory_by_key(inventory)
 
     if grouped is None:
@@ -233,34 +246,31 @@ def main():
             else:
                 print("Backups that report key %s: guests %s." % (mark, guests(grouped[mark])))
 
-    now = int(time.time())
-    if keyinfo.get("missing"):
+    if configured_digest is None:
         print("Configured key file %s: missing." % KEY_FILE)
         print("RESULT: pve-next has no configured key file, so there is nothing to compare.")
         return 3
-    configured = valid_fingerprint(keyinfo.get("fingerprint"))
-    if configured is None:
-        raise Stop("the key file query gave no valid fingerprint")
-    print("Configured key file %s: fingerprint %s." % (KEY_FILE, configured))
+    print("Configured key file %s: present; its bytes were digested on pve-next." % KEY_FILE)
 
-    raw = named_document(vault)
+    raw = named_copy(vault)
     if raw is None:
         print("Vault %s: no Document titled \"%s\" holds a file named %s." % (vault, ITEM_TITLE, FILE_NAME))
-        print("RESULT: no copy of the configured key is in %s." % vault)
+        print("RESULT: no copy of the configured key file is in %s." % vault)
         return 1
-    status, fingerprint = classify(raw, now)
+    status, fingerprint = classify(raw, int(time.time()))
     if status == "KEY":
-        if fingerprint == configured:
+        if hashlib.sha256(raw).hexdigest() == configured_digest:
             status = "MATCH"
         elif fingerprint in grouped:
-            status = "OLDER KEY ONLY (opens backups of guests %s)" % guests(grouped[fingerprint])
+            status = "NOT THE CONFIGURED FILE (its key is one the backups report, for guests %s)" % guests(
+                grouped[fingerprint])
         else:
-            status = "NO MATCH"
-    print("Named Document, file %s: %s" % (FILE_NAME, status))
+            status = "NOT THE CONFIGURED FILE"
+    print("Named file %s: %s" % (FILE_NAME, status))
     if status == "MATCH":
-        print("RESULT: a copy that matches the configured key is in %s." % vault)
+        print("RESULT: the copy is byte for byte the configured key file. It does not show that every old backup opens.")
         return 0
-    print("RESULT: no copy of the configured key is in %s." % vault)
+    print("RESULT: no copy of the configured key file is in %s." % vault)
     return 1
 
 

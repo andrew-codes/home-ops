@@ -1,12 +1,13 @@
 """Runs scripts/check-key-copy.py against stand-in ssh and op commands on PATH.
 
-Intent: HOO-452, HOO-508, HOO-511. The check must say MATCH only for the one Document titled as the
-copy that holds a file named pbs-nas.enc, and only when that key matches the configured key and
-carries both Proxmox dates as RFC 3339 strings. It must stop when two items carry the title, read
-nothing else, print no item IDs or unvalidated values, keep a backup-inventory outage apart from the
-comparison, report exit 3 for a missing configured key whatever the backups report, and never print
-key material, also on an error path. The stand-ins answer from files in a temp directory, so no
-pve-next and no 1Password are reached.
+Intent: HOO-452, HOO-508, HOO-511. The check must say MATCH only when the file named pbs-nas.enc
+on the one Document titled as the copy is byte for byte the configured key file on pve-next, and
+that file is a valid key with Proxmox-format dates. It must read that named file, not the Document's
+primary payload; must not trust a stored fingerprint in place of the configured file's bytes; must
+stop on two items with the copy's title; must print no item IDs or key text; must keep a backup
+inventory outage apart from the comparison; and must report exit 3 for a missing configured key
+whatever the backups report. The stand-ins answer from files in a temp directory, so no pve-next
+and no 1Password are reached.
 
 Fixtures: the in-use key is the upstream proxmox-backup test key (bytes 0..31); its fingerprint
 0e:ab:d4:... is the one the upstream pbs-key-config test asserts. The other two keys are
@@ -14,6 +15,7 @@ disposable, and their fingerprints are worked out from the same published formul
 """
 
 import base64
+import hashlib
 import json
 import os
 import pathlib
@@ -35,8 +37,8 @@ OLDER = bytes(range(1, 33))
 OLDER_FP = "8a:be:5c:66:9a:08:fd:ed:54:03:9a:88:73:89:2b:e4:9a:7c:bb:ee:42:49:76:2d:c4:4e:1c:2b:84:95:4a:87"
 UNRELATED = bytes(range(2, 34))
 
-# Stand-in op: a listing of titled items; item and document reads answer by title. op_fail makes
-# every read after the listing fail with its own stderr.
+# Stand-in op: a listing of titled items. Item reads answer by title; the named file is read by its
+# reference op://vault/title/file, and the Document's primary payload by document get.
 FAKE_OP = r"""#!/usr/bin/env python3
 import os, sys
 from pathlib import Path
@@ -51,6 +53,9 @@ elif args[:2] == ["item", "get"]:
     sys.stdout.write((root / "items" / (args[2] + ".json")).read_text())
 elif args[:2] == ["document", "get"]:
     sys.stdout.buffer.write((root / "docs" / (args[2] + ".bin")).read_bytes())
+elif args[0] == "read":
+    vault, item, name = args[1][len("op://"):].split("/", 2)
+    sys.stdout.buffer.write((root / "files" / (item + "__" + name)).read_bytes())
 else:
     sys.exit(2)
 """
@@ -76,21 +81,25 @@ def key_json(raw, fingerprint, data=None, created=CREATED, modified=CREATED):
     return json.dumps(config).encode()
 
 
+# The configured key file on pve-next, and the copy that is byte for byte the same file.
+CONFIGURED = key_json(IN_USE, IN_USE_FP)
+
+
 class CheckKeyCopy(unittest.TestCase):
     def setUp(self):
         self.dir = pathlib.Path(tempfile.mkdtemp(prefix="check-key-copy-"))
         self.addCleanup(shutil.rmtree, self.dir, True)
-        for sub in ["bin", "items", "docs"]:
+        for sub in ["bin", "items", "docs", "files"]:
             (self.dir / sub).mkdir()
         for name, body in [("op", FAKE_OP), ("ssh", FAKE_SSH)]:
             path = self.dir / "bin" / name
             path.write_text(body)
             path.chmod(0o755)
         self.listing = []
-        self.set_backups(encrypted=IN_USE_FP, configured=IN_USE_FP)
+        self.set_backups(encrypted=IN_USE_FP, configured=CONFIGURED)
 
-    def set_backups(self, encrypted, configured, older_guests=(), inventory_text=None, keyinfo_text=None):
-        """Canned ssh answer: the backup inventory section, then the key file section."""
+    def set_backups(self, encrypted, configured, older_guests=(), inventory_text=None):
+        """Canned ssh answer: the backup inventory section, then the digest of the configured file."""
         if inventory_text is None:
             backups = [
                 {"vmid": vmid, "encrypted": OLDER_FP if vmid in older_guests else encrypted}
@@ -100,22 +109,26 @@ class CheckKeyCopy(unittest.TestCase):
                 if backup["encrypted"] is None:
                     del backup["encrypted"]
             inventory_text = json.dumps(backups)
-        if keyinfo_text is None:
-            keyinfo_text = json.dumps({"fingerprint": configured} if configured else {"missing": True})
-        text = "---INVENTORY---\n" + inventory_text + "\n---KEY---\n" + keyinfo_text + "\n"
+        if configured is None:
+            key_text = "MISSING"
+        else:
+            key_text = hashlib.sha256(configured).hexdigest() + "  /etc/pve/priv/storage/pbs-nas.enc"
+        text = "---INVENTORY---\n" + inventory_text + "\n---KEY---\n" + key_text + "\n"
         (self.dir / "ssh_out.txt").write_text(text)
 
-    def titled(self, item_id, title, category="DOCUMENT", files=(FILE_NAME,), content=None):
-        """Adds one item to the vault listing. A reading of its title answers with the given item."""
+    def titled(self, item_id, title, category="DOCUMENT", files=(FILE_NAME,), primary=None, named=None):
+        """Adds one item to the vault listing. `primary` is the Document's own payload, `named` the file pbs-nas.enc."""
         self.listing.append({"id": item_id, "title": title})
         item = {"id": item_id, "title": title, "category": category, "files": [{"name": n} for n in files]}
         (self.dir / "items" / (title + ".json")).write_text(json.dumps(item))
-        if content is not None:
-            (self.dir / "docs" / (title + ".bin")).write_bytes(content)
+        if primary is not None:
+            (self.dir / "docs" / (title + ".bin")).write_bytes(primary)
+        if named is not None:
+            (self.dir / "files" / (title + "__" + FILE_NAME)).write_bytes(named)
 
     def other_item(self, item_id, title, content=None):
         """An item under another title, which the check must not read."""
-        self.titled(item_id, title, content=content)
+        self.titled(item_id, title, primary=content, named=content)
 
     def run_check(self):
         (self.dir / "op_list.json").write_text(json.dumps(self.listing))
@@ -145,126 +158,173 @@ class CheckKeyCopy(unittest.TestCase):
         self.other_item(ID_OTHER, "Grafana")
         code, out = self.run_check()
         self.assertEqual(code, 1, out)
-        self.assertIn("RESULT: no copy of the configured key is in home-ops.", out)
+        self.assertIn("RESULT: no copy of the configured key file is in home-ops.", out)
 
-    def test_named_document_with_configured_key_matches(self):
-        self.titled(ID_COPY, TITLE, content=key_json(IN_USE, IN_USE_FP))
+    def test_named_file_byte_for_byte_the_configured_file_matches(self):
+        self.titled(ID_COPY, TITLE, primary=CONFIGURED, named=CONFIGURED)
         code, out = self.run_check()
         self.assertEqual(code, 0, out)
-        self.assertIn("Named Document, file pbs-nas.enc: MATCH", out)
+        self.assertIn("Named file pbs-nas.enc: MATCH", out)
+        self.assertIn("does not show that every old backup opens", out)
 
-    def test_date_with_an_offset_is_accepted(self):
-        self.titled(ID_COPY, TITLE, content=key_json(IN_USE, IN_USE_FP, created="2026-06-01T09:30:00+02:00"))
+    def test_the_named_file_is_read_not_the_documents_primary_payload(self):
+        # The Document's own payload holds the configured key; the file named pbs-nas.enc holds an older key.
+        self.titled(ID_COPY, TITLE, primary=CONFIGURED, named=key_json(OLDER, OLDER_FP))
         code, out = self.run_check()
-        self.assertEqual(code, 0, out)
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("MATCH", out.replace("NOT THE CONFIGURED FILE", ""))
+
+    def test_a_valid_copy_with_different_bytes_from_the_configured_file_is_not_a_match(self):
+        # Same key and same stored fingerprint, but a different modified date, so different bytes.
+        other = key_json(IN_USE, IN_USE_FP, modified="2026-02-01T00:00:00Z")
+        self.titled(ID_COPY, TITLE, primary=other, named=other)
+        code, out = self.run_check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("Named file pbs-nas.enc: NOT THE CONFIGURED FILE", out)
+
+    def test_a_configured_file_with_a_stored_fingerprint_that_matches_but_other_bytes_is_not_a_match(self):
+        # The copy is valid, and its stored fingerprint matches the key, but the configured file is other bytes.
+        configured_other = key_json(IN_USE, IN_USE_FP, created="2026-03-03T03:03:03Z")
+        self.set_backups(encrypted=IN_USE_FP, configured=configured_other)
+        self.titled(ID_COPY, TITLE, primary=CONFIGURED, named=CONFIGURED)
+        code, out = self.run_check()
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("MATCH", out.replace("NOT THE CONFIGURED FILE", "").replace("NO MATCH", ""))
 
     def test_titled_login_with_the_file_is_not_a_copy(self):
-        self.titled(ID_COPY, TITLE, category="LOGIN", files=(FILE_NAME,))
+        self.titled(ID_COPY, TITLE, category="LOGIN", named=CONFIGURED)
         code, out = self.run_check()
         self.assertEqual(code, 1, out)
         self.assertIn("not a Document holding pbs-nas.enc, so it is not checked", out)
 
     def test_document_without_the_named_file_is_not_checked(self):
-        self.titled(ID_COPY, TITLE, files=("other.enc",), content=key_json(IN_USE, IN_USE_FP))
+        self.titled(ID_COPY, TITLE, files=("other.enc",), primary=CONFIGURED, named=CONFIGURED)
         code, out = self.run_check()
         self.assertEqual(code, 1, out)
         self.assertIn("not a Document holding pbs-nas.enc, so it is not checked", out)
         self.assertNotIn("MATCH", out.replace("NO MATCH", ""))
 
     def test_two_items_with_the_copy_title_stop_the_check(self):
-        self.titled(ID_COPY, TITLE, content=key_json(IN_USE, IN_USE_FP))
-        self.titled(ID_OTHER, TITLE, content=key_json(IN_USE, IN_USE_FP))
+        self.titled(ID_COPY, TITLE, primary=CONFIGURED, named=CONFIGURED)
+        self.titled(ID_OTHER, TITLE, primary=CONFIGURED, named=CONFIGURED)
         code, out = self.run_check()
         self.assertEqual(code, 4, out)
         self.assertIn("STOPPED: more than one item has the copy's title, so none is checked; leave one.", out)
         self.assertNotIn("MATCH", out)
 
-    def test_only_the_named_document_is_read(self):
-        # The same key in two places the check must not read: a document under another title and a
-        # note field on an item with the copy's title.
-        self.other_item(ID_OTHER, "Grafana", content=key_json(IN_USE, IN_USE_FP))
+    def test_only_the_named_file_is_read(self):
+        # The same key in a document under another title, and in a note field on the copy's title.
+        self.other_item(ID_OTHER, "Grafana", content=CONFIGURED)
         self.listing.append({"id": ID_COPY, "title": TITLE})
         (self.dir / "items" / (TITLE + ".json")).write_text(json.dumps({
             "id": ID_COPY, "title": TITLE, "category": "SECURE_NOTE", "files": [],
-            "fields": [{"label": "notesPlain", "purpose": "NOTES", "value": key_json(IN_USE, IN_USE_FP).decode()}],
+            "fields": [{"label": "notesPlain", "purpose": "NOTES", "value": CONFIGURED.decode()}],
         }))
         code, out = self.run_check()
         self.assertEqual(code, 1, out)
-        self.assertNotIn("MATCH", out.replace("NO MATCH", ""))
+        self.assertNotIn("MATCH", out.replace("NO MATCH", "").replace("NOT THE CONFIGURED FILE", ""))
         self.assertNotIn("notesPlain", out)
 
     def test_document_with_older_key_is_named_not_matched(self):
-        self.set_backups(encrypted=IN_USE_FP, configured=IN_USE_FP, older_guests=(20130, 20131))
-        self.titled(ID_COPY, TITLE, content=key_json(OLDER, OLDER_FP))
+        self.set_backups(encrypted=IN_USE_FP, configured=CONFIGURED, older_guests=(20130, 20131))
+        older = key_json(OLDER, OLDER_FP)
+        self.titled(ID_COPY, TITLE, primary=older, named=older)
         code, out = self.run_check()
         self.assertEqual(code, 1, out)
-        self.assertIn("Named Document, file pbs-nas.enc: OLDER KEY ONLY (opens backups of guests 20130, 20131)", out)
+        self.assertIn("Named file pbs-nas.enc: NOT THE CONFIGURED FILE (its key is one the backups report, for guests 20130, 20131)", out)
 
     def test_document_with_unrelated_key_is_no_match(self):
-        self.titled(ID_COPY, TITLE, content=key_json(UNRELATED, None))
+        unrelated = key_json(UNRELATED, None)
+        self.titled(ID_COPY, TITLE, primary=unrelated, named=unrelated)
         code, out = self.run_check()
         self.assertEqual(code, 1, out)
-        self.assertIn("Named Document, file pbs-nas.enc: NO MATCH", out)
+        self.assertIn("Named file pbs-nas.enc: NOT THE CONFIGURED FILE", out)
 
     def test_damaged_file_is_rejected_even_when_key_bytes_match(self):
         # The key bytes are right, but the file has text after the key config.
-        self.titled(ID_COPY, TITLE, content=key_json(IN_USE, IN_USE_FP) + b"\n{}\n")
+        damaged = CONFIGURED + b"\n{}\n"
+        self.set_backups(encrypted=IN_USE_FP, configured=damaged)
+        self.titled(ID_COPY, TITLE, primary=damaged, named=damaged)
         code, out = self.run_check()
         self.assertEqual(code, 1, out)
-        self.assertIn("Named Document, file pbs-nas.enc: DAMAGED", out)
-        self.assertNotIn("a copy that matches", out)
+        self.assertIn("Named file pbs-nas.enc: DAMAGED", out)
+        self.assertNotIn("is byte for byte", out)
 
     def test_wrong_stored_fingerprint_is_damaged_even_when_key_bytes_match(self):
-        self.titled(ID_COPY, TITLE, content=key_json(IN_USE, OLDER_FP))
+        bad = key_json(IN_USE, OLDER_FP)
+        self.set_backups(encrypted=IN_USE_FP, configured=bad)
+        self.titled(ID_COPY, TITLE, primary=bad, named=bad)
         code, out = self.run_check()
         self.assertEqual(code, 1, out)
-        self.assertIn("Named Document, file pbs-nas.enc: DAMAGED", out)
+        self.assertIn("Named file pbs-nas.enc: DAMAGED", out)
 
-    def test_dates_that_are_not_proxmox_rfc3339_strings_are_not_reported_as_a_match(self):
+    def test_dates_that_the_proxmox_loader_rejects_are_not_a_match(self):
         bad_dates = [
             ("created", 0),
             ("created", 1767000000),
             ("created", "2026-12-22"),
+            ("created", "2026-01-05T09:30:00"),
+            ("created", "2026-01-05 09:30:00Z"),
+            ("created", "2026-01-05T09:30:00.5Z"),
+            ("created", "2026-01-05T09:30:00z"),
             ("created", "2026-02-30T00:00:00Z"),
+            ("created", "2026-01-05T09:30:00+99:00"),
+            ("created", "2026-01-05T09:30:00+02:60"),
             ("created", "2100-01-01T00:00:00Z"),
             ("created", True),
             ("modified", None),
             ("modified", "not a date"),
+            ("modified", "2026-01-05T09:30:00.123+01:00"),
         ]
         for field, value in bad_dates:
             with self.subTest(field=field, value=value):
                 self.listing = []
                 kwargs = {"created": CREATED, "modified": CREATED}
                 kwargs[field] = value
-                self.titled(ID_COPY, TITLE, content=key_json(IN_USE, IN_USE_FP, **kwargs))
+                copy = key_json(IN_USE, IN_USE_FP, **kwargs)
+                self.set_backups(encrypted=IN_USE_FP, configured=copy)
+                self.titled(ID_COPY, TITLE, primary=copy, named=copy)
                 code, out = self.run_check()
                 self.assertEqual(code, 1, out)
-                self.assertIn("Named Document, file pbs-nas.enc: DAMAGED", out)
-                self.assertNotIn("a copy that matches", out)
+                self.assertIn("Named file pbs-nas.enc: DAMAGED", out)
+                self.assertNotIn("is byte for byte", out)
+
+    def test_dates_the_loader_accepts_are_a_match(self):
+        for value in ["2026-06-01T09:30:00+02:00", "2026-06-01T09:30:00-23:59", "2026-06-01T09:30:00Z"]:
+            with self.subTest(value=value):
+                self.listing = []
+                copy = key_json(IN_USE, IN_USE_FP, created=value, modified=value)
+                self.set_backups(encrypted=IN_USE_FP, configured=copy)
+                self.titled(ID_COPY, TITLE, primary=copy, named=copy)
+                code, out = self.run_check()
+                self.assertEqual(code, 0, out)
 
     def test_missing_modified_date_is_damaged(self):
-        self.titled(ID_COPY, TITLE, content=key_json(IN_USE, IN_USE_FP, modified=None))
+        copy = key_json(IN_USE, IN_USE_FP, modified=None)
+        self.set_backups(encrypted=IN_USE_FP, configured=copy)
+        self.titled(ID_COPY, TITLE, primary=copy, named=copy)
         code, out = self.run_check()
         self.assertEqual(code, 1, out)
-        self.assertIn("Named Document, file pbs-nas.enc: DAMAGED", out)
+        self.assertIn("Named file pbs-nas.enc: DAMAGED", out)
 
     def test_cut_off_copy_is_damaged_not_matched(self):
         cut = base64.b64encode(IN_USE).decode()[:-6]
-        self.titled(ID_COPY, TITLE, content=key_json(IN_USE, IN_USE_FP, data=cut))
+        copy = key_json(IN_USE, IN_USE_FP, data=cut)
+        self.set_backups(encrypted=IN_USE_FP, configured=copy)
+        self.titled(ID_COPY, TITLE, primary=copy, named=copy)
         code, out = self.run_check()
         self.assertEqual(code, 1, out)
-        self.assertIn("Named Document, file pbs-nas.enc: DAMAGED", out)
+        self.assertIn("Named file pbs-nas.enc: DAMAGED", out)
 
     def test_encrypted_backups_without_configured_key_exit_3_and_are_not_called_unencrypted(self):
         self.set_backups(encrypted=IN_USE_FP, configured=None)
-        self.titled(ID_COPY, TITLE, content=key_json(IN_USE, IN_USE_FP))
+        self.titled(ID_COPY, TITLE, primary=CONFIGURED, named=CONFIGURED)
         code, out = self.run_check()
         self.assertEqual(code, 3, out)
-        self.assertIn("Configured key file", out)
-        self.assertIn("missing", out)
+        self.assertIn("Configured key file %s: missing." % "/etc/pve/priv/storage/pbs-nas.enc", out)
         self.assertIn("Backups that report key %s: guests 9000, 20130, 20131, 30000." % IN_USE_FP, out)
         self.assertNotIn("not encrypted", out)
-        self.assertNotIn("MATCH", out)
+        self.assertNotIn("MATCH", out.replace("NO MATCH", "").replace("NOT THE CONFIGURED FILE", ""))
 
     def test_unencrypted_backups_without_configured_key_exit_3(self):
         self.set_backups(encrypted=None, configured=None)
@@ -273,29 +333,31 @@ class CheckKeyCopy(unittest.TestCase):
         self.assertIn("Backups that are not encrypted: guests 9000, 20130, 20131, 30000.", out)
 
     def test_inventory_outage_does_not_stop_the_comparison(self):
-        self.set_backups(encrypted=None, configured=IN_USE_FP, inventory_text="INVENTORY-FAILED")
-        self.titled(ID_COPY, TITLE, content=key_json(IN_USE, IN_USE_FP))
+        self.set_backups(encrypted=None, configured=CONFIGURED, inventory_text="INVENTORY-FAILED")
+        self.titled(ID_COPY, TITLE, primary=CONFIGURED, named=CONFIGURED)
         code, out = self.run_check()
         self.assertEqual(code, 0, out)
         self.assertIn("Backup inventory: unavailable", out)
-        self.assertIn("Named Document, file pbs-nas.enc: MATCH", out)
+        self.assertIn("Named file pbs-nas.enc: MATCH", out)
 
     def test_invalid_backup_fingerprint_is_not_printed_and_does_not_stop_the_comparison(self):
         bogus = "bogus<script>x"
         inventory = json.dumps([{"vmid": 9000, "encrypted": bogus}])
-        self.set_backups(encrypted=None, configured=IN_USE_FP, inventory_text=inventory)
-        self.titled(ID_COPY, TITLE, content=key_json(IN_USE, IN_USE_FP))
+        self.set_backups(encrypted=None, configured=CONFIGURED, inventory_text=inventory)
+        self.titled(ID_COPY, TITLE, primary=CONFIGURED, named=CONFIGURED)
         code, out = self.run_check()
         self.assertEqual(code, 0, out)
         self.assertIn("Backup inventory: unavailable", out)
         self.assertNotIn(bogus, out)
 
-    def test_invalid_configured_fingerprint_stops_and_is_not_printed(self):
-        bogus = "not-a-fingerprint<b>"
-        self.set_backups(encrypted=None, configured=None, keyinfo_text=json.dumps({"fingerprint": bogus}))
+    def test_a_key_file_digest_that_is_not_a_digest_stops_the_check(self):
+        bogus = "not-a-digest<b>"
+        (self.dir / "ssh_out.txt").write_text(
+            "---INVENTORY---\n[]\n---KEY---\n" + bogus + "\n"
+        )
         code, out = self.run_check()
         self.assertEqual(code, 4, out)
-        self.assertIn("STOPPED: the key file query gave no valid fingerprint.", out)
+        self.assertIn("STOPPED: the key file digest was not a SHA-256 digest.", out)
         self.assertNotIn(bogus, out)
 
     def test_unreadable_answer_from_op_stops_with_exit_4(self):
@@ -318,8 +380,8 @@ class CheckKeyCopy(unittest.TestCase):
 
     def test_no_key_material_escapes_when_op_fails(self):
         # op fails with its own message, which carries key text; the check must not repeat it.
-        leak = "error: " + base64.b64encode(IN_USE).decode() + " " + key_json(IN_USE, IN_USE_FP).decode()
-        self.titled(ID_COPY, TITLE, content=key_json(IN_USE, IN_USE_FP))
+        leak = "error: " + base64.b64encode(IN_USE).decode() + " " + CONFIGURED.decode()
+        self.titled(ID_COPY, TITLE, primary=CONFIGURED, named=CONFIGURED)
         (self.dir / "op_list.json").write_text(json.dumps(self.listing))
         (self.dir / "op_fail").write_text(leak)
         result = self.run_script()
