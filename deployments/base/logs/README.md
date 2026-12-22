@@ -108,7 +108,7 @@ logs, not by dropping lines in the pipeline:
 | Grafana `plugins.update.checker` | Logs `flag evaluation succeeded` at info, with `ErrorCode:` in each line | `plugins.update.checker:warn` in `log.filters` |
 | pihole-2 `ipmitool` | The node exporter collectors' ipmitool timer fails every minute in a container with no `/dev/ipmi0` | The play stops and masks that timer |
 
-To check them after a change, count each pattern over one hour in the `victorialogs` data source; each should be 0.
+To check them after a change, wait a full hour after Flux and the Pi-hole play have applied it, then count each message over that hour in the `victorialogs` data source; each should be 0. Also confirm each source still logged in that hour (a restart at the apply logs its startup lines), so a source that stopped reporting does not read as quiet.
 Left on purpose: etcd's `apply request took too long` (a real slow disk signal) and the Home Assistant database flood.
 
 ## vlagent memory and restarts
