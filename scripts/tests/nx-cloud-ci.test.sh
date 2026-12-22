@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+#
+# Checks how the workflows and nx.json use the Nx Cloud cache: only test targets are cacheable,
+# no workspace ID is committed, main alone can write to the cache, and the jobs that publish,
+# deploy or hold a secret use no cloud at all. Needs docker (for yq), jq and yarn.
+#
+#   scripts/tests/nx-cloud-ci.test.sh
+
+set -uo pipefail
+
+TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$TESTS_DIR/../.."
+WORKFLOWS="$ROOT/.github/workflows"
+# Pinned as in dependabot-pull-request.test.sh.
+yq_image="mikefarah/yq:4.54.3"
+
+read_yaml() { # file
+  tr -d '\r' <"$1" | docker run --rm -i "$yq_image" -o=json '.' || {
+    echo "FAIL  could not parse $1" >&2
+    return 1
+  }
+}
+tests_json="$(read_yaml "$WORKFLOWS/tests.yml")" || exit 1
+main_json="$(read_yaml "$WORKFLOWS/commit-main.yml")" || exit 1
+all_json="$(read_yaml "$WORKFLOWS/deploy-all.yml")" || exit 1
+manual_json="$(read_yaml "$WORKFLOWS/manual-deploy.yml")" || exit 1
+pr_json="$(read_yaml "$WORKFLOWS/pull-request-master.yml")" || exit 1
+graph="$(cd "$ROOT" && NX_DAEMON=false NX_NO_CLOUD=true yarn nx graph --print 2>/dev/null)" || {
+  echo "FAIL  could not read the project graph" >&2
+  exit 1
+}
+
+failures=0
+check() { # name, expected, jq filter, name of the document variable
+  if ! actual="$(jq -er "$3" <<<"${!4}" 2>&1)"; then
+    actual="jq failed: $actual"
+  fi
+  if [ "$actual" = "$2" ]; then
+    echo "ok    $1"
+  else
+    echo "FAIL  $1"
+    echo "      expected: $2"
+    echo "      actual:   $actual"
+    failures=$((failures + 1))
+  fi
+}
+
+# Nx 24 ignores the old cacheableOperations list, so each target says whether it caches.
+check "only test targets are cacheable" "" \
+  '[.graph.nodes[].data.targets | to_entries[] | select(.value.cache == true) | .key | select(. != "test" and (startswith("test/") | not))] | unique | join(",")' graph
+
+check "no deploy, provision, plan, publish, coverage or verify target is cacheable" "0" \
+  '[.graph.nodes[].data.targets | to_entries[] | select(.value.cache == true) | .key | select(test("deploy|provision|plan|publish|coverage|verify|image|package"))] | length' graph
+
+check "every project's test target is cacheable, except firstmate-vm's, which CI runs in parts" "firstmate-vm" \
+  '[.graph.nodes[] | select(.data.targets.test != null and (.data.targets.test.cache != true)) | .name] | join(",")' graph
+
+if (cd "$ROOT" && git grep -nE 'nxCloudId|nxCloudAccessToken|NX_CLOUD_ID' -- nx.json package.json '**/project.json' .github) | grep -q .; then
+  echo "FAIL  a workspace ID or token is committed"
+  failures=$((failures + 1))
+else
+  echo "ok    no nxCloudId or committed token anywhere in the repository"
+fi
+
+if (cd "$ROOT" && git grep -nE 'start-ci-run|distribute-on|NX_CLOUD_DISTRIBUTED|nx-cloud (start|stop)' -- .github package.json nx.json '**/project.json') | grep -q .; then
+  echo "FAIL  a workflow starts Nx Cloud machines"
+  failures=$((failures + 1))
+else
+  echo "ok    no workflow or script uses Nx Cloud machines"
+fi
+
+# Pull requests get the read-only repository secret; only main's call names the environment
+# that holds the read-write one, and that environment accepts main's ref alone.
+check "main's call names the write environment" "nx-cloud-main" \
+  '.jobs.test.with.cache_environment // "none"' main_json
+check "the pull request workflow does not name a write environment" "none" \
+  '.jobs.tests.with.cache_environment // "none"' pr_json
+check "deploy-all does not name a write environment" "none" \
+  '.jobs.test.with.cache_environment // "none"' all_json
+check "every test job takes its environment from the caller" "3" \
+  '[.jobs[] | select(.environment == "${{ inputs.cache_environment }}")] | length' tests_json
+check "no workflow but tests.yml reads a Nx Cloud token secret" "0" \
+  '[.. | strings | select(test("NX_CLOUD_(ACCESS|READ)"))] | length' main_json
+check "the pull request workflow reads no Nx Cloud token secret" "0" \
+  '[.. | strings | select(test("NX_CLOUD_(ACCESS|READ)"))] | length' pr_json
+check "the read-write secret is read only where the token is set" "NX_CLOUD_ACCESS_TOKEN" \
+  '[.jobs[].steps[]? | select(.env != null) | .env | to_entries[] | select(.value | tostring | test("secrets.NX_CLOUD_ACCESS_TOKEN")) | .key] | unique | join(",")' tests_json
+check "the token goes only to steps that run test targets" "firstmate-vm Python tests,pve and windows-dev tests,all other tests" \
+  '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | .name | sub("^Run "; "")] | join(",")' tests_json
+check "the coverage step, which holds the Codecov token, uses no cloud" "true" \
+  '[.jobs.other.steps[] | select(.name == "Coverage") | .env.NX_NO_CLOUD] | first' tests_json
+
+check "the publish job uses no cloud" "true" '.jobs.publish.env.NX_NO_CLOUD' main_json
+check "deploy-all's publish job uses no cloud" "true" '.jobs.deploy.env.NX_NO_CLOUD' all_json
+check "the manual publish job uses no cloud" "true" '.jobs.deploy.env.NX_NO_CLOUD' manual_json
+check "the pull request package job uses no cloud" "true" '.jobs.build.env.NX_NO_CLOUD' pr_json
+
+if [ "$failures" -ne 0 ]; then
+  echo "$failures check(s) failed" >&2
+  exit 1
+fi

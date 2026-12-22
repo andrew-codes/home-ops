@@ -3,6 +3,16 @@ name: "Run all tests"
 # The tests, split over parallel jobs. The Python tests of firstmate-vm are most of the work, so
 # they run in four parts (resources/firstmate-vm/tests/ci_parts.py). Every test runs in exactly one
 # job; the last job fails unless every job succeeded, and publishing waits for the call.
+#
+# Test tasks reuse earlier passes from the Nx Cloud cache, with no Nx Cloud machines. Which token a
+# run gets decides what it may do:
+#   - main names the nx-cloud-main environment, which only main's ref may use, and its
+#     NX_CLOUD_ACCESS_TOKEN secret reads and writes the cache;
+#   - every other run falls back to the repository secret NX_CLOUD_READ_ONLY_TOKEN, which only reads;
+#   - Dependabot and fork pull requests get neither secret, so Nx finds no token, makes no cloud
+#     call and runs every test.
+# Only the steps that run test targets get the token. Coverage uploads set NX_NO_CLOUD, because
+# they hold the Codecov token.
 on:
   workflow_call:
     inputs:
@@ -10,11 +20,21 @@ on:
         description: "The commit to test. Empty tests what the calling event checks out."
         type: string
         default: ""
+      cache_environment:
+        description: "The environment whose Nx Cloud token may write to the cache. Only main's workflow names one."
+        type: string
+        default: ""
+
+      check_inputs_base:
+        description: "The commit to compare with, to trace the tests whose inputs changed. Empty traces every test."
+        type: string
+        default: ""
 
 jobs:
   firstmate_vm:
     name: Tests - firstmate-vm (part ${{ matrix.part }} of 4)
     runs-on: ubuntu-latest
+    environment: ${{ inputs.cache_environment }}
     # Above the longest normal run and the test image builds' own limits (two images,
     # each with two 10-minute archive builds), so a hang stops here, not at GitHub's default.
     timeout-minutes: 120
@@ -22,7 +42,6 @@ jobs:
       fail-fast: false
       matrix:
         part: [1, 2, 3, 4]
-    # The Python tests use neither Node nor Yarn, so these jobs skip installing them.
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,13 +49,29 @@ jobs:
           ref: ${{ inputs.ref }}
       - name: Use the Docker Hub cache
         uses: ./.github/actions/docker-hub-cache
+      - name: Extract node version from package.json
+        id: node_version
+        run: |
+          version="$(jq -r '.engines.node | gsub(">="; "")' package.json)"
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "${{ steps.node_version.outputs.value }}"
+      - name: Use Yarn
+        run: corepack enable
+      - name: Install deps
+        run: yarn
       - name: Run firstmate-vm Python tests
-        run: python3 tests/ci_parts.py --part $((${{ matrix.part }} - 1)) --parts ${{ strategy.job-total }} --processes 4
-        working-directory: resources/firstmate-vm
+        # The part's number is in the target's configuration name; ci_parts.py splits the tests.
+        run: yarn nx run firstmate-vm:test/ci-part:part-${{ matrix.part }}
+        env:
+          NX_CLOUD_ACCESS_TOKEN: ${{ secrets.NX_CLOUD_ACCESS_TOKEN || secrets.NX_CLOUD_READ_ONLY_TOKEN }}
 
   pve_windows_dev:
     name: Tests - pve and windows-dev
     runs-on: ubuntu-latest
+    environment: ${{ inputs.cache_environment }}
     # Above the longest normal run and the test image builds' own limits (two images,
     # each with two 10-minute archive builds), so a hang stops here, not at GitHub's default.
     timeout-minutes: 120
@@ -62,10 +97,13 @@ jobs:
         run: yarn
       - name: Run pve and windows-dev tests
         run: yarn nx run-many --target=test --parallel --projects=pve,windows-dev
+        env:
+          NX_CLOUD_ACCESS_TOKEN: ${{ secrets.NX_CLOUD_ACCESS_TOKEN || secrets.NX_CLOUD_READ_ONLY_TOKEN }}
 
   other:
     name: Tests - everything else
     runs-on: ubuntu-latest
+    environment: ${{ inputs.cache_environment }}
     # Above the longest normal run and the test image builds' own limits (two images,
     # each with two 10-minute archive builds), so a hang stops here, not at GitHub's default.
     timeout-minutes: 120
@@ -113,6 +151,8 @@ jobs:
           yarn nx run-many --target=test --parallel --all --exclude=firstmate-vm,pve,windows-dev || status=1
           wait "$not_python" || status=1
           exit "$status"
+        env:
+          NX_CLOUD_ACCESS_TOKEN: ${{ secrets.NX_CLOUD_ACCESS_TOKEN || secrets.NX_CLOUD_READ_ONLY_TOKEN }}
       - name: Coverage
         # Dependabot's runs get no Actions secrets, so they have no Codecov token, and
         # Codecov rate limits uploads without one. Its runs skip the upload and so have
@@ -121,6 +161,46 @@ jobs:
         run: yarn run test/coverage/all
         env:
           CODECOV_TOKEN: ${{ secrets.CODE_COV_TOKEN }}
+          # This step holds a secret, so Nx sends nothing to the cloud and caches nothing here.
+          NX_NO_CLOUD: "true"
+
+  trace_inputs:
+    name: Tests - inputs cover every read (part ${{ matrix.part }} of 4)
+    runs-on: ubuntu-latest
+    # A test that replays from the cache reads nothing new, so only the targets whose inputs changed
+    # since the base are traced, in uncached runs split over four jobs. The test steps are
+    # not given the Nx Cloud token.
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.ref }}
+      - name: Use the Docker Hub cache
+        uses: ./.github/actions/docker-hub-cache
+      - name: Extract node version from package.json
+        id: node_version
+        run: |
+          version="$(jq -r '.engines.node | gsub(">="; "")' package.json)"
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "${{ steps.node_version.outputs.value }}"
+      - name: Use Yarn
+        run: corepack enable
+      - name: Install deps
+        run: yarn
+      - name: Install strace
+        run: sudo apt-get install --yes strace
+      - name: Fail on a test input that is not declared
+        run: python3 scripts/bin/check-test-inputs.py --changed "$BASE" --shard ${{ matrix.part }}/4
+        env:
+          BASE: ${{ inputs.check_inputs_base }}
 
   verify:
     name: All test jobs succeeded
@@ -131,6 +211,7 @@ jobs:
       - firstmate_vm
       - pve_windows_dev
       - other
+      - trace_inputs
     runs-on: ubuntu-latest
     steps:
       - name: Fail unless every test job succeeded
@@ -138,8 +219,10 @@ jobs:
           echo "firstmate-vm: $FIRSTMATE_VM"
           echo "pve and windows-dev: $PVE_WINDOWS_DEV"
           echo "everything else: $OTHER"
-          [ "$FIRSTMATE_VM" = success ] && [ "$PVE_WINDOWS_DEV" = success ] && [ "$OTHER" = success ]
+          echo "inputs cover every read: $INPUTS"
+          [ "$FIRSTMATE_VM" = success ] && [ "$PVE_WINDOWS_DEV" = success ] && [ "$OTHER" = success ] && [ "$INPUTS" = success ]
         env:
           FIRSTMATE_VM: ${{ needs.firstmate_vm.result }}
           PVE_WINDOWS_DEV: ${{ needs.pve_windows_dev.result }}
           OTHER: ${{ needs.other.result }}
+          INPUTS: ${{ needs.trace_inputs.result }}

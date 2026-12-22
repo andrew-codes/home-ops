@@ -9,6 +9,8 @@ jobs:
   tests:
     uses: ./.github/workflows/tests.yml
     secrets: inherit
+    with:
+      check_inputs_base: ${{ github.event.pull_request.base.sha }}
 
   run_tests:
     # A called workflow's jobs are named "tests / <job>", so the check people know by this name
@@ -27,6 +29,8 @@ jobs:
   build:
     name: Verify PR - Package
     runs-on: ubuntu-latest
+    env:
+      NX_NO_CLOUD: "true"
     steps:
       - uses: actions/checkout@v4
         with:
