@@ -22,9 +22,9 @@
 # sealed secrets (key `ip`, from 1Password pihole/ip and pihole2/ip) through the
 # PIHOLE_1_IP and PIHOLE_2_IP environment variables, and vmagent expands
 # `%{PIHOLE_1_IP}` in the scrape config. The secrets are optional: until they
-# exist vmagent keeps running every other job and the host, DNS and web probe jobs
-# drop their targets, and it picks the addresses up only when the pod is recreated
-# after the secrets exist (the variables are read at startup).
+# exist vmagent keeps running every other job and the host scrape and the DNS and
+# web probe jobs drop their targets, and it picks the addresses up only when the pod
+# is recreated after the secrets exist (the variables are read at startup).
 #
 # This patch appends to the env and extraScrapeConfigs lists that
 # gaming-pc-scrape.yaml creates, so it must stay after that patch in

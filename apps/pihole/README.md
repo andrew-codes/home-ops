@@ -269,7 +269,7 @@ rsyslog ruleset, so they do not also fill `/var/log/syslog` on the Pi-hole.
    files reuse.
 3. **Restart vmagent** (delete its pod in the `default` namespace and let the Deployment recreate it)
    after the secrets exist. vmagent reads `PIHOLE_1_IP` and `PIHOLE_2_IP` from its environment at startup, and the secret
-   references are optional, so a pod started before the secrets existed has no addresses and its `pihole-host`, DNS and web probe jobs drop their targets.
+   references are optional, so a pod started before the secrets existed has no addresses and its `pihole-host` scrape and DNS and web probe jobs drop their targets.
 4. **Check** the `pihole-exporter`, `pihole-host`, `pihole-dns` and `pihole-web-api` targets are `up` in the vmagent targets page, `probe_success` is 1 for both Pi-holes in the
    `pihole-web-api` and `pihole-dns` jobs (a target is `up` even when the probe says the Pi-hole's web API or DNS is down), the
    `Pi-hole` dashboard fills, and `app_name:=pihole-FTL` returns lines in Explore on the `victorialogs` data source.
