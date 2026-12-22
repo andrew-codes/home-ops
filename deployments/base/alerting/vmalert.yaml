@@ -10,6 +10,20 @@ spec:
   replicaCount: 1
   evaluationInterval: 30s
   selectAllByDefault: true
+  # Every VMRule in every namespace, as selectAllByDefault alone selected, except
+  # the ones labelled for the storage-link vmalert (vmalert-storage-link.yaml),
+  # which read the second store instead. Without the exclusion the storage link
+  # rule would also run here, against the store that goes dark with the link, and
+  # fire twice. NotIn also matches a rule with no such label or another value. An
+  # empty ruleNamespaceSelector keeps all namespaces: a ruleSelector alone would
+  # narrow it to this namespace.
+  ruleNamespaceSelector: {}
+  ruleSelector:
+    matchExpressions:
+      - key: home-ops/rule-engine
+        operator: NotIn
+        values:
+          - storage-link
   disableSelfServiceScrape: true
   datasource:
     url: http://vmsingle-vmsingle.default.svc.cluster.local:8428

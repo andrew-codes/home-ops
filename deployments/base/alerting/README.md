@@ -10,6 +10,9 @@ vmagent -> VMSingle <- vmalert -> Alertmanager -+-> Home Assistant webhook -> co
                                                 +-> Jira work item (critical and service-down alerts only)
                                                 +-> Healthchecks.io ping (Watchdog only, dead-man's switch)
 
+vmagent -> VMSingle "storage-link" (emptyDir, 1 day) <- vmalert "storage-link" -> Alertmanager (same receivers)
+          (vmagent feeds it the storage port counters; the vmalert reads them and writes its alert state there, see Storage link)
+
 Jira (status In Progress) -> incident-ack-sync (every minute) -> Alertmanager silence for that one alert
                                                   \-> moves new incident work items from the backlog onto the board
 ```
@@ -22,7 +25,7 @@ Jira (status In Progress) -> incident-ack-sync (every minute) -> Alertmanager si
 - Alertmanager config is in `vmalertmanager.yaml`. It contains no secrets: the receiver URLs, the Jira user
   and the Jira API token are read from the `alertmanager-receivers` secret (`url_file`, `username_file`,
   `password_file`).
-- Alerts are grouped by severity, so one outage reads as one push listing everything affected. A
+- Alerts are grouped by severity, so one outage reads as one push listing everything affected. The exception is `StorageLinkDown`, which has its own push (see [Storage link](#storage-link)). A
   `critical` push is an iOS critical alert (bypasses silent mode and Do Not Disturb). A resolved push is
   sent when the alerts clear. Incident alerts also open a Jira work item, see [Incidents in Jira](#incidents-in-jira).
 - Per-machine and per-service checks are vmalert rules. They do not use Healthchecks.io checks. Only the
@@ -47,14 +50,15 @@ It also adds a `cluster="home-ops"` label to everything it scrapes, because the 
 vmagent's own counters carry a `pod` label, because a rolling update runs two vmagents for a few seconds and
 both scrape themselves as `localhost:8429`. Aggregate a rule on those counters with `without (pod)`, so a
 rollout does not change the labels of its alert.
-While VictoriaMetrics is down or refuses writes, vmagent keeps the metrics in a queue on the node's disk, up to 50GB
-(`remoteWrite` in the same file). In the outage of December 21, 2026 that queue grew by about 13GB a day, so there is room
+While the main VictoriaMetrics is down or refuses writes, vmagent keeps the metrics in a queue on the node's disk, up to 50GB
+(the first `remoteWrite` in the same file; the second, to the storage link store, has its own 600 MiB queue). In the outage of December 21, 2026 that queue grew by about 13GB a day, so there is room
 for more than 3 days before vmagent drops the oldest metrics. That holds only while the pod stays. The queue is in the
 pod's `emptyDir`: a container restart keeps it, and a new pod starts with an empty one. A rollout, a changed flag or an
 eviction therefore deletes the metrics that still wait. vmagent's own counters wait in the queue too, so its rules cannot fire
 in the meantime. If VictoriaMetrics is up but refuses writes, the `KubeletTargetsMissing`, `CAdvisorTargetsMissing`,
 `NodeExporterTargetsMissing` and `KubeStateMetricsTargetsMissing` alerts fire after about 15 minutes instead. If it is down,
-no rule runs and Healthchecks.io reports the missing Watchdog ping.
+no rule of the main vmalert runs and Healthchecks.io reports the missing Watchdog ping; the independent `StorageLinkDown`
+rule (section Storage link) keeps evaluating against its own store.
 The kubelet and cAdvisor jobs (`kubernetes-nodes`, `kubernetes-nodes-cadvisor`) also set a `node` label
 from the Kubernetes node name, which the Nodes dashboard filters on for container and PVC volume series
 (`kubelet_volume_stats_*`). The kubelet reports those for PVC-backed volumes, NFS included, so the
@@ -97,6 +101,31 @@ The disk rules skip `tmpfs`, `overlay`, `squashfs`, read-only and network file s
 (PVCs) are covered by the `PersistentVolume*` rules from the kubelet volume stats. A scrape target that
 is present but down is already caught by `TargetDown`, except the gaming PC's, which is off for much of
 the day (see [Gaming PC](#gaming-pc)).
+
+## Storage link
+
+The cluster's disks sit on the NAS, over a separate storage network (VLAN 20). When that link stops, the main VMSingle stops answering too, because its disk is on the NAS. Every rule that reads it goes silent with it: on 2026-12-21 the storage port of the node lost its connection to the host at 2:46 AM, nothing alerted until 9:10 AM, and the apps crashed an hour in. So one rule reads a second store that does not depend on the link.
+
+- **Second VMSingle** (`storage-link`, `deployments/base/metrics/vmsingle-storage-link.yaml`): one day of retention on an `emptyDir` of the node's own disk, never on `truenas-iscsi`. vmagent writes to it through a second `remoteWrite` in `deployments/base/metrics/helm-release.yaml` whose `urlRelabelConfig` keeps only the receive and transmit packet and byte counters of the storage port (`node_network_{receive,transmit}_{packets,bytes}_total`, device `enp6s19`, node `k8s-main`, job `node-exporter`). vmagent writes nothing else to it; the only other writer is the second vmalert, which stores the `ALERTS` and `ALERTS_FOR_STATE` series of its own rule there. Its feed queue on the node's disk is limited to 600 MiB (vmagent raises any value under 536,871,040 bytes, a little over 512 MiB, up to that, so 600 MiB is a supported value above that floor; the feed itself needs far less than 2 MiB a day). Each `remoteWrite` has its own queue, so a stuck main VMSingle does not hold it back. The store starts empty after a pod restart and refills within a minute.
+- **Second VMAlert** (`storage-link`, `vmalert-storage-link.yaml`): reads, writes alert state to and evaluates against only that store, and notifies the same Alertmanager, so the push and the Jira work item follow the routes above. It selects only VMRules with the label `home-ops/rule-engine: storage-link`. The main `vmalert` has a `ruleSelector` that skips those, so the rule is not evaluated twice and never reads the main store. `StorageLinkDown` and its history are the exception to "every rule is in Grafana": the Alert rules page and the Alert history dashboard read the main store and main vmalert, so they do not list it and never record it, and its state is kept only in the second store for one day and lost with that pod. Read its state from the second vmalert's `/api/v1/alerts`. A firing alert is in Alertmanager (Alert groups, silences, the push and Jira) like any other, and its See source link opens Explore on the main store, which also holds the same port counters, so it draws only while the main store answers.
+- **Rule** (`storage-link-vmrule.yaml`): `StorageLinkDown`, critical, `increase(node_network_receive_packets_total{job="node-exporter",node="k8s-main",device="enp6s19"}[1m]) == 0` for 2 minutes, evaluated every 15 seconds. The port never went a full minute without receiving in the 88 hours before the drop (the quietest minute had 29 packets), so a stopped counter means a lost link. The 1 minute window and the 2 minute wait together keep a drop that is repaired within a minute quiet. Alertmanager gives this alert its own push route (its own group, no group wait) so another critical alert that already notified cannot hold the push back; it arrives about 3.5 minutes after the drop, and the critical severity also opens the Jira work item. `node_network_carrier` is not used: it stayed 1 for the whole outage. There is no Healthchecks.io check for this.
+- **Warning** `StorageLinkAlertingDown` (in `vmrules.yaml`, evaluated by the main vmalert): the second store or the second vmalert has not answered scrapes for 5 minutes. The scrape jobs are `victoria-metrics-storage-link` and `vmalert-storage-link`, and `TargetDown` leaves them to this rule. `VMAlertRuleErrors` and `VMAlertSendErrors` also read the second vmalert's counters.
+- **What it does not cover.** If the node itself or its node-exporter is down, `StorageLinkDown` has no series and stays quiet; `TargetDown` and the node rules cover that. The warning cannot be evaluated while the storage link is down (the main VMSingle is gone then), so a second store that died during an outage is not reported until the link is back.
+- **Changing the port.** The device name `enp6s19` and the node `k8s-main` are in the rule and in the `remoteWrite` filter, and have to change in both. The 600 MiB limit is `maxDiskUsagePerURL` on the second `remoteWrite` only; the main store's queue policy is not touched. If the VM's storage NIC gets another PCI slot, the name changes with it.
+- **Tests.** `apps/alerting/tests/storage-link-rules.test.yaml` replays the recorded counter of the 2026-12-21 outage and a drop repaired after 50 seconds.
+
+**Repair by hand.** The apps wait 60 minutes for their disks, so a repair within that time keeps them running. Run this in the Proxmox host's Shell (`D` is the PCI address of the storage NIC `nic1`, `vmbr1` is the storage bridge):
+
+```sh
+D=0000:0b:00.0
+readlink -f /sys/class/net/nic1/device | grep -q "$D" && echo 1 > /sys/bus/pci/devices/$D/remove
+sleep 3; echo 1 > /sys/class/pci_bus/0000:0b/rescan; sleep 5
+[ -e /sys/bus/pci/devices/$D ] || echo 1 > /sys/bus/pci/rescan; sleep 8
+ip link set nic1 master vmbr1; ip link set nic1 up; sleep 10
+echo "speed: $(cat /sys/class/net/nic1/speed)"
+```
+
+The alert resolves by itself once the node receives packets again.
 
 ## TrueNAS
 
@@ -509,7 +538,7 @@ Until the secret has both fields, the receiver cannot open work items and the `i
 Rules stay in git (`VMRule` objects, tested with `vmalert-tool`) and vmalert and Alertmanager keep doing the
 work. Grafana's Alerting menu is a read-only window onto them, on `https://grafana.smith-simms.family`:
 
-- **Alert rules** (Alerting > Alert rules, "Data source-managed" section) lists every vmalert rule with its
+- **Alert rules** (Alerting > Alert rules, "Data source-managed" section) lists every rule of the main vmalert (all but `StorageLinkDown`, see [Storage link](#storage-link)) with its
   state: firing, pending (the `for:` timer is running) or normal. Open a rule for its query and graph, its
   instances (labels and when it became active) and its `summary` and `description`. It is read-only: rules
   are edited in git. It works through the `victoriametrics` data source (`type: prometheus`, `manageAlerts`
@@ -535,7 +564,7 @@ work. Grafana's Alerting menu is a read-only window onto them, on `https://grafa
 ### Alert history
 
 Grafana's own alert state history only records Grafana-managed rules, so it shows nothing for vmalert rules.
-What fired in the past stays on the `Alert history` dashboard at
+What fired in the past, except `StorageLinkDown` (its state is written to the second store only, see [Storage link](#storage-link)), stays on the `Alert history` dashboard at
 `https://grafana.smith-simms.family/d/alert-history`:
 
 - **Alert history** (`deployments/base/grafana/dashboards/alert-history.json`) shows what fired over a time
@@ -782,6 +811,7 @@ At most a few more checks (for example backup jobs that ping on success) are exp
   report that, so a node outage arrives as the Healthchecks.io email or SMS rather than a push.
 - Alertmanager keeps silences and notification history in memory. A restart forgets them, including silences
   created in Grafana. `incident-ack-sync` recreates its own silences once the alert fires again.
+- `StorageLinkDown` is not on the Alert rules page or the Alert history dashboard, see [Storage link](#storage-link).
 - The Alert rules page and its source links depend on VMSingle (`vmalert.proxyURL`) and vmalert being up. If
   vmalert is down the page shows an error for the data source, while Alert groups keeps working.
 - The alert source link uses the production Grafana URL (`external.url`), like the

@@ -724,3 +724,48 @@ tests:
               summary: "Many scrapes are failing"
               description: "40% of vmagent scrapes failed over the last 10 minutes. Several targets may be down; see which ones in the TargetDown alerts or the vmagent dashboard."
               dashboard_url: https://grafana.smith-simms.family/dashboards?query=vmagent
+
+  # The storage link alert runs on its own store and rule engine. The main
+  # vmalert warns when either stops answering scrapes, and TargetDown leaves
+  # those two jobs to this alert so one outage is one warning.
+  - name: the storage link alert's store being down warns once
+    interval: 1m
+    input_series:
+      - series: 'up{job="victoria-metrics-storage-link",instance="vmsingle-storage-link.default.svc.cluster.local:8428"}'
+        values: "1x5 0x20"
+      - series: 'up{job="vmalert-storage-link",instance="vmalert-storage-link.default.svc.cluster.local:8080"}'
+        values: "1x25"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: StorageLinkAlertingDown
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: StorageLinkAlertingDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: victoria-metrics-storage-link
+              instance: vmsingle-storage-link.default.svc.cluster.local:8428
+            exp_annotations:
+              summary: "The storage link alert cannot fire: victoria-metrics-storage-link is down"
+              description: "The small metrics store behind the critical StorageLinkDown alert (vmsingle-storage-link.default.svc.cluster.local:8428, job victoria-metrics-storage-link) has not answered scrapes for 5 minutes. Until it is back, a lost storage link raises no alert. Check the pods of the VMSingle and VMAlert named storage-link."
+      - eval_time: 15m
+        alertname: TargetDown
+        exp_alerts: []
+
+  - name: the storage link alert's rule engine being down names the rule engine
+    interval: 1m
+    input_series:
+      - series: 'up{job="vmalert-storage-link",instance="vmalert-storage-link.default.svc.cluster.local:8080"}'
+        values: "0x25"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: StorageLinkAlertingDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: vmalert-storage-link
+              instance: vmalert-storage-link.default.svc.cluster.local:8080
+            exp_annotations:
+              summary: "The storage link alert cannot fire: vmalert-storage-link is down"
+              description: "The rule engine behind the critical StorageLinkDown alert (vmalert-storage-link.default.svc.cluster.local:8080, job vmalert-storage-link) has not answered scrapes for 5 minutes. Until it is back, a lost storage link raises no alert. Check the pods of the VMSingle and VMAlert named storage-link."

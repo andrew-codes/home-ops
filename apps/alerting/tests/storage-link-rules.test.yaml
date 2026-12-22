@@ -1,0 +1,86 @@
+# vmalert-tool unit tests for deployments/base/alerting/storage-link-vmrule.yaml.
+# scripts/test-rules.sh extracts its groups into storage-link-rules.yaml.
+#
+# The first test is the real receive counter of k8s-main's storage port from the
+# night of 2026-12-21, read from VictoriaMetrics every 10 s from 02:44:00 (time 0
+# here): the chip lost its connection to the host at 02:46:10, and the counter
+# never moved again until the hand repair at 08:57. The `_` samples are the gap
+# in that recording (02:46:20 to 02:46:50). vmalert-tool starts its clock at
+# 2000-01-01T00:00:00Z, so only the time since the start matters.
+rule_files:
+  - storage-link-rules.yaml
+
+evaluation_interval: 15s
+
+tests:
+  - name: the lost storage link of 2026-12-21 fires a critical alert within 5 minutes
+    interval: 10s
+    input_series:
+      - series: 'node_network_receive_packets_total{job="node-exporter",device="enp6s19",node="k8s-main",instance="node-exporter:9100"}'
+        values: >-
+          33183199 33183676 33184280 33185451 33186135 33186854 33188069 33189989 33191365 33192074
+          33192736 33193568 33195245 33195245 _ _ _ _ 33195957 33195957
+          33195957+0x32
+    alert_rule_test:
+      # 02:46:10 is the last sample before the counter froze. A minute and a half
+      # later, with the 2 minute wait still running, nothing is firing yet.
+      - eval_time: 4m
+        alertname: StorageLinkDown
+        exp_alerts: []
+      # 02:50:00, 3 minutes 50 seconds after the drop: firing. Alertmanager sends
+      # this alert's own push group at once (vmalertmanager.yaml), so the push comes
+      # then, not after the shared critical group's wait.
+      - eval_time: 6m
+        alertname: StorageLinkDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: node-exporter
+              device: enp6s19
+              node: k8s-main
+              instance: "node-exporter:9100"
+            exp_annotations:
+              summary: "Storage link down: node k8s-main has received nothing from the NAS for 3 minutes"
+              description: "The storage port (enp6s19) of node k8s-main received no packets for 3 minutes. Disks on the NAS stall and apps wait up to 60 minutes for them before they crash. Repair the port by hand within that time: in the Proxmox host's Shell, remove the storage NIC's PCI device, rescan the bus, put the NIC back into the storage bridge and check its speed. The commands are in deployments/base/alerting/README.md (Storage link) and in Confluence, Storage network (VLAN 20)."
+
+  # The intent of the 1 minute window with a 2 minute wait: a drop that the repair
+  # (20 seconds by hand on 2026-12-21, under a minute by the automatic repair)
+  # fixes in time never reaches Alertmanager.
+  - name: a drop repaired within a minute stays quiet
+    interval: 10s
+    input_series:
+      - series: 'node_network_receive_packets_total{job="node-exporter",device="enp6s19",node="k8s-main"}'
+        # Traffic, 50 seconds with the counter frozen, then traffic again.
+        values: "100+40x12 580x5 620+40x60"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: StorageLinkDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: StorageLinkDown
+        exp_alerts: []
+
+  # The same interface name on another node is not this node's storage port.
+  - name: the same port name standing still on another node does not fire it
+    interval: 10s
+    input_series:
+      - series: 'node_network_receive_packets_total{job="node-exporter",device="enp6s19",node="k8s-main"}'
+        values: "100+40x90"
+      - series: 'node_network_receive_packets_total{job="node-exporter",device="enp6s19",node="k8s-other"}'
+        values: "700x90"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: StorageLinkDown
+        exp_alerts: []
+
+  - name: another network port standing still does not fire it
+    interval: 10s
+    input_series:
+      - series: 'node_network_receive_packets_total{job="node-exporter",device="enp6s19",node="k8s-main"}'
+        values: "100+40x90"
+      - series: 'node_network_receive_packets_total{job="node-exporter",device="enp5s0",node="k8s-main"}'
+        values: "700x90"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: StorageLinkDown
+        exp_alerts: []

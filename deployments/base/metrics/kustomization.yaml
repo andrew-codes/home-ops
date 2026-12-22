@@ -5,4 +5,5 @@ resources:
   - services.yaml
   - volumes.yaml
   - vmsingle.yaml
+  - vmsingle-storage-link.yaml
   - helm-release.yaml

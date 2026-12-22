@@ -4,6 +4,8 @@ namespace: default
 resources:
   - vmalertmanager.yaml
   - vmalert.yaml
+  - vmalert-storage-link.yaml
+  - storage-link-vmrule.yaml
   - vmrules.yaml
   - incident-sync.yaml
 # The script is a file so it can be tested (apps/alerting) and linted. kustomize
