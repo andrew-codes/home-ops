@@ -231,13 +231,46 @@ backups cannot be restored: the PBS holds only ciphertext. On pve-next the stora
    read the old backups, and the old key is the only copy of them.
 4. New backups made on pve-next, including the `daily-pbs` job, are then encrypted with the
    same key, so one key covers old and new backups.
-5. **Keep a copy of the key in 1Password** (vault `home-ops`, as a file attachment or a secure
-   note), and check it opens, before the old host is wiped. A host that loses
-   `/etc/pve/priv/storage/pbs-nas.enc` cannot read its own backups either.
+5. **Keep a checked copy of the key in 1Password, before the old host is wiped.** A host that
+   loses `/etc/pve/priv/storage/pbs-nas.enc` cannot read its own backups either. The copy is the
+   1Password document `pve-next VM backup encryption key` (file `pbs-nas.enc`) in vault `home-ops`.
+   When it was made, its fingerprint matched the backups of all eight guests in `pbs-nas` (guests
+   9000, 20130, 20131, 20144, 20170, 30000, 30100 and 120144). That is a fingerprint check made at
+   one time, not a restore test: no guest was restored to prove the key opens its backups.
+
+   **Check the copy** (repeat as needed) from the repository root, on a computer where 1Password
+   and the SSH login to pve-next are approved. `pve-next` in the command is the example name of the
+   Proxmox host: if it does not resolve, substitute an approved destination that is reachable from
+   that computer, keeping `andrew@` and the vault name:
+   ```bash
+   python3 -I apps/pve/scripts/check-key-copy.py andrew@pve-next home-ops
+   ```
+   The check reads only the one Document titled `pve-next VM backup encryption key` that holds a
+   file named `pbs-nas.enc`, and it downloads that named file itself. Two items with that title stop
+   the check, and a titled item that is not such a Document is not read. On pve-next it takes a
+   SHA-256 digest of the configured key file's bytes, so the stored fingerprint inside a key file is
+   not trusted. It then compares the two digests byte for byte, and the copy must also be a valid
+   key whose created and modified dates are both in the form Proxmox writes. It prints the backup
+   inventory on its own lines, and an inventory outage does not stop the comparison. It prints
+   status words, guest IDs and backup fingerprints, and it changes nothing.
+
+   The check never prints key contents on any path, including a failure: not the key bytes, the
+   key's base64 data or its digest, and never the raw text of a failed command. It prints no item ID
+   either. Its tests run each exit path with a disposable key and check the output for it.
+
+   Exit 0 means the copy is byte for byte the configured key file. It does not show that every old
+   backup opens: only a restore does that. Exit 1 means the copy is not that file, or there is no
+   such Document. Exit 3 means pve-next has no configured key file, whatever the backups report.
+   Exit 4 means the check stopped, and the `STOPPED` line names the step that failed.
+
+   **Do not wipe the old host** until the check exits 0. Exit 1 or 3 means no copy in the vault is
+   confirmed, so the old host may still hold the only copy of the key. Even at exit 0, keep the old
+   host until a guest from the old backups has been restored on pve-next. This README does not give a
+   command that writes a new copy: that writes the key into the vault and is not part of this check.
 
 The playbook never touches this file: nothing in `apps/pve` creates, copies, replaces or
-deletes it, and the storage is added without `--encryption-key`. The key is also not read from
-1Password by any task. This is a manual step, and it is not run or verified here.
+deletes it, and the storage is added without `--encryption-key`. The key is not read from
+1Password by the playbook or any task; only the check above reads it.
 
 ### 6. Backup job ([`tasks/backup-job.yml`](src/deploy/tasks/backup-job.yml))
 
