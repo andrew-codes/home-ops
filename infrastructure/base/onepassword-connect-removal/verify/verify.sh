@@ -12,8 +12,10 @@
 #                resource the API server lists, in two namespaces and across all,
 #                answers yes only for those and for asking about its own access.
 #   removed      the Job removes the leftovers. An inventory of every object before
-#                and after differs by exactly them and the Job's own objects, and
-#                every Secret keeps its resourceVersion. No object is labelled
+#                and after differs by exactly them and the Job's own objects. A
+#                Secret and a ConfigMap that items own stay, with their data, and
+#                no longer name the items as owners. Every other Secret keeps its
+#                resourceVersion. No object is labelled
 #                app.kubernetes.io/instance=connect.
 #   rerun        the Job runs again after a removal, and on a half-done state.
 #   held-access  a finalizer that holds the ClusterRoleBinding stops the Job before
@@ -22,6 +24,7 @@
 #                Job: the operator's access is gone, every item and the CRD stay.
 #   by-hand      remove.sh with the Job's token, through a stand-in kubectl: an item
 #                that gains a finalizer after the check stops it before the CRD,
+#                an item created after the items' delete stops it before the CRD,
 #                and a refused CRD read fails it instead of reading as "gone".
 #
 # It makes a cluster of its own and deletes it on exit; RM_KEEP=1 keeps it.
@@ -121,6 +124,15 @@ apply_break() {
   no-recheck)
     # shellcheck disable=SC2016  # the script's own variables, matched as text
     sed -i 's/^  if \[ -n "\$finalizers" \]; then$/  if false; then/' "$script"
+    ;;
+  # Script: the items go with background propagation, and what they own with them.
+  no-orphan) sed -i 's/ --cascade=orphan / /' "$script" ;;
+  # Script: no delete of the items; the CRD's deletion takes them and what they own.
+  crd-cascade) sed -i '/^kubectl delete onepassworditems /d' "$script" ;;
+  # Script: no read of the items between their delete and the CRD's.
+  no-recount)
+    # shellcheck disable=SC2016  # the script's own variables, matched as text
+    sed -i 's/^if \[ -n "\$remaining" \]; then$/if false; then/' "$script"
     ;;
   "") ;;
   *) echo "unknown break $1" >&2; exit 2 ;;
@@ -309,8 +321,8 @@ check_untouched() { # check_untouched <label> <items not holding only the operat
 # Asked with a token of the Job's own ServiceAccount. The expected answers are
 # written from README.md, not read from the roles: get and delete of the three
 # operator objects and the CRD by name, list and watch of the CRD by name (kubectl
-# watches it to wait for its deletion), get, list and patch of OnePasswordItems,
-# and nothing else.
+# watches it to wait for its deletion), get, list, watch, patch and delete of
+# OnePasswordItems, and nothing else.
 kubectl apply -f "$manifests/rbac.yaml" >/dev/null
 kubectl create serviceaccount rm-baseline -n default >/dev/null
 seed
@@ -342,7 +354,7 @@ expected_rules() { # expected_rules <namespace>: the grants beyond no bindings
     echo "clusterrolebindings.rbac.authorization.k8s.io [] [$operator] [get delete]"
     echo "clusterroles.rbac.authorization.k8s.io [] [$operator] [get delete]"
     echo "customresourcedefinitions.apiextensions.k8s.io [] [$crd] [get list watch delete]"
-    echo "$crd [] [] [get list patch]"
+    echo "$crd [] [] [get list watch patch delete]"
     [ "$1" != default ] || echo "serviceaccounts [] [$operator] [get delete]"
   } | sort
 }
@@ -357,7 +369,7 @@ can() { kubectl --kubeconfig "$job_kubeconfig" auth can-i "$@" 2>/dev/null || tr
 verbs=(get list watch create update patch delete deletecollection)
 expected_unnamed() { # <resource> <verb>
   case "$1:$2" in
-  "$crd:get" | "$crd:list" | "$crd:patch") echo yes ;;
+  "$crd:get" | "$crd:list" | "$crd:watch" | "$crd:patch" | "$crd:delete") echo yes ;;
   # Every authenticated user may ask about its own access (system:basic-user).
   selfsubjectreviews.authentication.k8s.io:create) echo yes ;;
   selfsubjectaccessreviews.authorization.k8s.io:create) echo yes ;;
@@ -392,7 +404,8 @@ expected_named() { # <namespace/resource/name or resource/name> <verb>
   "customresourcedefinitions/$crd:watch" | "customresourcedefinitions/$crd:delete") echo yes ;;
   "default/serviceaccounts/$operator:get" | "default/serviceaccounts/$operator:delete") echo yes ;;
   "default/onepassworditems/item-001:get" | "default/onepassworditems/item-001:list") echo yes ;;
-  "default/onepassworditems/item-001:patch") echo yes ;;
+  "default/onepassworditems/item-001:watch" | "default/onepassworditems/item-001:patch") echo yes ;;
+  "default/onepassworditems/item-001:delete") echo yes ;;
   *) echo no ;;
   esac
 }
@@ -444,6 +457,39 @@ metadata:
   namespace: default
 stringData: {password: fixture}
 EOF
+# What the operator made for an item: a Secret named like it that names the item
+# as its owner. Production has none today. The ConfigMap shows that the same
+# holds for an object of any kind.
+item_uid() { kubectl get onepassworditem "$1" -n default -o jsonpath='{.metadata.uid}'; }
+uid_011=$(item_uid item-011)
+uid_012=$(item_uid item-012)
+kubectl apply -f - >/dev/null <<EOF
+apiVersion: v1
+kind: Secret
+metadata:
+  name: item-011
+  namespace: default
+  ownerReferences:
+    - {apiVersion: onepassword.com/v1, kind: OnePasswordItem, name: item-011, uid: $uid_011}
+stringData: {password: fixture}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: item-012
+  namespace: default
+  ownerReferences:
+    - {apiVersion: onepassword.com/v1, kind: OnePasswordItem, name: item-012, uid: $uid_012}
+data: {setting: fixture}
+EOF
+owned_state() { # owned_state <kind> <name>: its uid, its data and the items it names as owners
+  local json
+  json=$(kubectl get "$1" "$2" -n default -o json)
+  jq -c '[.metadata.uid, .data, [.metadata.ownerReferences // [] | .[] | select(.kind == "OnePasswordItem") | .name]]' <<<"$json"
+}
+secret_011_before=$(owned_state secret item-011)
+configmap_012_before=$(owned_state configmap item-012)
+check "Secret item-011 seeded with its item as owner" '["item-011"]' "$(jq -c '.[2]' <<<"$secret_011_before")"
 before=$(inventory)
 check "items seeded" "$item_count" "$(awk -F'\t' -v k="$crd" '$1 == k' <<<"$before" | wc -l)"
 run_job first
@@ -469,9 +515,15 @@ added=$(comm -13 <(cut -f1-4 <<<"$before" | sort) <(cut -f1-4 <<<"$after" | sort
   sed -E "s/\t($job)-[a-z0-9]+$/\t\1-<suffix>/" | sort)
 expected_added=$(printf 'configmaps\tdefault\t%s-<suffix>\njobs.batch\tdefault\t%s\npods\tdefault\t%s-<suffix>\n' "$job" "$job" "$job" | sort)
 check "objects added" "$expected_added" "$added"
-secrets_of() { awk -F'\t' '$1 == "secrets"' <<<"$1"; }
+# The garbage collector takes the item out of their owner references, which
+# changes their resourceVersion and nothing else.
+check "Secret item-011 kept with its data, owned by no item" "$(jq -c '.[2] = []' <<<"$secret_011_before")" \
+  "$(owned_state secret item-011)"
+check "ConfigMap item-012 kept with its data, owned by no item" "$(jq -c '.[2] = []' <<<"$configmap_012_before")" \
+  "$(owned_state configmap item-012)"
+secrets_of() { awk -F'\t' '$1 == "secrets" && $3 != "item-011"' <<<"$1"; }
 check "Secrets seen" yes "$([ -n "$(secrets_of "$before")" ] && echo yes || echo no)"
-check "every Secret unchanged" "$(secrets_of "$before")" "$(secrets_of "$after")"
+check "every other Secret unchanged" "$(secrets_of "$before")" "$(secrets_of "$after")"
 check "Secret item-007 kept" item-007 "$(kubectl get secret item-007 -n default -o jsonpath='{.metadata.name}')"
 check "Secret item-042 kept" item-042 "$(kubectl get secret item-042 -n default -o jsonpath='{.metadata.name}')"
 labelled=$(labelled_connect)
@@ -535,6 +587,18 @@ if [ "\$1" = patch ] && [ ! -e "$late/done" ]; then
     -p '[{"op":"add","path":"/metadata/finalizers","value":["example.com/late"]}]' >/dev/null
 fi
 EOF
+late_item=$work/late-item
+mkdir -p "$late_item"
+cat >"$late_item/kubectl" <<EOF
+#!/usr/bin/env bash
+# Right after the script deletes the items, something creates another one.
+"$real_kubectl" "\$@" || exit
+if [ "\$1 \$2" = "delete onepassworditems" ]; then
+  printf '%s\n' "apiVersion: onepassword.com/v1" "kind: OnePasswordItem" "metadata:" \\
+    "  name: item-late" "  namespace: default" "spec:" "  itemPath: vaults/fixture-vault/items/item-late" |
+    "$real_kubectl" --kubeconfig "$KUBECONFIG" apply -f - >/dev/null
+fi
+EOF
 refuse=$work/refuse
 mkdir -p "$refuse"
 cat >"$refuse/kubectl" <<EOF
@@ -546,7 +610,7 @@ if [ "\$1 \$2" = "get crd" ]; then
 fi
 exec "$real_kubectl" "\$@"
 EOF
-chmod +x "$late/kubectl" "$refuse/kubectl"
+chmod +x "$late/kubectl" "$late_item/kubectl" "$refuse/kubectl"
 
 reset
 seed
@@ -556,6 +620,15 @@ check_has "remove.sh names the late finalizer" 'has finalizers ["example.com/lat
 check "late-finalizer: CRD kept, not deleting" "$crd" "$(crd_state)"
 check "late-finalizer: items kept" "$item_count" "$(kubectl get onepassworditems -n default -o name | wc -l)"
 check "late-finalizer: the item holds the late finalizer" 1 "$(count_items_with '["example.com/late"]')"
+
+reset
+seed
+run_script late-item "$late_item"
+check "run with an item created after the items' delete" 1 "$script_rc"
+check_has "remove.sh names the late item" "default item-late" "$script_out"
+check_has "remove.sh leaves the CRD" "OnePasswordItems are still there after their delete; leaving the CRD in place:" "$script_out"
+check "late-item: CRD kept, not deleting" "$crd" "$(crd_state)"
+check "late-item: only the late item left" "onepassworditem.onepassword.com/item-late" "$(kubectl get onepassworditems -n default -o name)"
 
 reset
 seed

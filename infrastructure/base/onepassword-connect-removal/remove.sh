@@ -76,7 +76,7 @@ EOF
 echo "removed $finalizer from $held OnePasswordItems"
 
 # The patches guard only the items they change. An item that gained a finalizer
-# since the check, or was created since, would hold the CRD's deletion, so read
+# since the check, or was created since, would hold its delete below, so read
 # them all again right before it.
 items=$(list_items)
 while read -r namespace name finalizers; do
@@ -89,5 +89,19 @@ done <<EOF
 $items
 EOF
 
-# Deleting the CRD deletes every remaining item with it.
+# Deleting the CRD would delete the items with background propagation, and the
+# garbage collector would then delete every object whose owner reference names
+# one. Orphan propagation keeps those objects: the collector takes the item out
+# of their owner references before the item goes. kubectl waits until every
+# item is gone.
+kubectl delete onepassworditems --all --all-namespaces --cascade=orphan --timeout=5m >/dev/null
+echo "deleted every OnePasswordItem; what they owned stays"
+
+# An item created since that delete would go with the CRD, and so would what it owns.
+remaining=$(list_items)
+if [ -n "$remaining" ]; then
+  echo "OnePasswordItems are still there after their delete; leaving the CRD in place:" >&2
+  echo "$remaining" >&2
+  exit 1
+fi
 kubectl delete crd "$crd" --timeout=5m

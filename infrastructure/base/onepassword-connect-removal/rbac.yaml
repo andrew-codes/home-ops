@@ -1,5 +1,5 @@
 # The Job's access: delete the release's leftovers by name, and remove the
-# finalizer from OnePasswordItems. Nothing else, and no Secrets.
+# finalizer from OnePasswordItems and delete them. Nothing else, and no Secrets.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -20,9 +20,10 @@ rules:
     resources: [customresourcedefinitions]
     resourceNames: [onepassworditems.onepassword.com]
     verbs: [get, list, watch, delete]
+  # watch because kubectl delete watches each item to wait for it to go.
   - apiGroups: [onepassword.com]
     resources: [onepassworditems]
-    verbs: [get, list, patch]
+    verbs: [get, list, watch, patch, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

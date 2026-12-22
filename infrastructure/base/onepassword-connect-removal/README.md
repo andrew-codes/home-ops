@@ -18,11 +18,13 @@ Before the merge, a read as firstmate of every kind it can list found these thre
 2. Reads every OnePasswordItem and checks its finalizers. If any item holds a finalizer other than the operator's, the Job stops: another controller owns that one. The operator's access from step 1 is gone by then, and every item and the CRD stay as they were.
 3. Removes the operator's finalizer from each item. The patch carries a JSON Patch `test`, so the API server refuses it if the finalizers changed since step 2.
 4. Reads every item again. If any holds a finalizer, the Job stops and the CRD stays: an item gained one after step 2, or was created since.
-5. Deletes the CRD, which deletes the items with it, and waits until it is gone.
+5. Deletes every item with orphan propagation and waits until they are gone. The garbage collector takes each item out of the owner references of what it owns, so those objects stay.
+6. Reads the items again. If any is there, the Job stops and the CRD stays: an item was created after step 5.
+7. Deletes the CRD, now empty, and waits until it is gone.
 
 Every step is safe to run again: a deleted object is skipped, and once the CRD is gone the Job only deletes what is already gone. A kubectl call that fails stops the Job, so a refused read never counts as an object that is gone.
 
-No Secret goes. The operator's finalizer handler would have deleted each item's Secret; removing the finalizer skips that. Before the merge, kube-state-metrics showed no Secret owned by a OnePasswordItem, so garbage collection removes none either. Two Secrets share a name with an item, `home-assistant-token` and `psn-accounts`; their owner is a SealedSecret.
+No object that an item owns goes. The operator's finalizer handler would have deleted each item's Secret, and removing the finalizer skips that. Deleting the CRD first would delete the items with background propagation, and garbage collection would then delete every object that names an item as its owner. Step 5 deletes the items with orphan propagation instead, so those objects stay, whatever their kind. Before the merge, kube-state-metrics showed no Secret owned by a OnePasswordItem. Two Secrets share a name with an item, `home-assistant-token` and `psn-accounts`; their owner is a SealedSecret.
 
 The kubectl image has no shell, so an init container copies busybox's static musl build in as `sh`. The script uses only shell builtins and kubectl.
 
@@ -30,10 +32,10 @@ The kubectl image has no shell, so an init container copies busybox's static mus
 
 ServiceAccount `onepassword-connect-removal` (default), bound to:
 
-| Role                                         | Grants                                                                                                                                                                                                                                                                                      |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ClusterRole `onepassword-connect-removal`    | `get` and `delete` on the ClusterRoleBinding and ClusterRole named `onepassword-connect-operator`. `get`, `list`, `watch` and `delete` on the CRD named `onepassworditems.onepassword.com` (kubectl watches it by name to wait for it to go). `get`, `list` and `patch` on OnePasswordItems |
-| Role `onepassword-connect-removal` (default) | `get` and `delete` on the ServiceAccount named `onepassword-connect-operator`                                                                                                                                                                                                               |
+| Role                                         | Grants                                                                                                                                                                                                                                                                                                                                                          |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ClusterRole `onepassword-connect-removal`    | `get` and `delete` on the ClusterRoleBinding and ClusterRole named `onepassword-connect-operator`. `get`, `list`, `watch` and `delete` on the CRD named `onepassworditems.onepassword.com` (kubectl watches it by name to wait for it to go). `get`, `list`, `watch`, `patch` and `delete` on OnePasswordItems (kubectl watches each item to wait for it to go) |
+| Role `onepassword-connect-removal` (default) | `get` and `delete` on the ServiceAccount named `onepassword-connect-operator`                                                                                                                                                                                                                                                                                   |
 
 Nothing else: no Secrets, no other names, no create.
 
@@ -42,13 +44,13 @@ Nothing else: no Secrets, no other names, no create.
 [`verify/verify.sh`](verify/verify.sh) builds a throwaway kind cluster of its own at Kubernetes 1.32, seeds it with the leftovers in the shape production stores them (the chart's CRD and ClusterRole rules, 181 items with the operator's finalizer and a Ready status), applies the production overlay as Flux does and checks:
 
 - access: with a token of the Job's ServiceAccount, `kubectl auth can-i --list` shows exactly the grants above beyond what a ServiceAccount with no bindings has. `kubectl auth can-i` for 8 verbs on every resource the API server lists, in two namespaces and across all, and by name for each leftover and for objects beside them, answers yes only for those grants.
-- removed: the Job completes. An inventory of every object before and after differs by exactly the leftovers (and the APIService that the CRD's group had) and the Job's own ConfigMap, Job and pod. Every Secret keeps its resourceVersion, and nothing is labelled `app.kubernetes.io/instance=connect`.
+- removed: the Job completes. An inventory of every object before and after differs by exactly the leftovers (and the APIService that the CRD's group had) and the Job's own ConfigMap, Job and pod. A Secret and a ConfigMap that items own stay with their data, and no longer name the items as owners. Every other Secret keeps its resourceVersion, and nothing is labelled `app.kubernetes.io/instance=connect`.
 - rerun: the Job completes again after a removal, and on a half-done state where some items have no finalizer and the access objects are gone.
 - held-access: with a finalizer on the ClusterRoleBinding, the Job fails and names it, and the CRD and every item stay as they were.
 - fail-closed: with another finalizer on one item, the Job fails and names the item. The operator's access is gone, and the CRD and every item stay as they were.
-- by-hand: `remove.sh` with the Job's token, through a stand-in kubectl. When an item gains a finalizer after step 2, the script stops before the CRD. When the CRD read is refused, the script fails instead of reporting the CRD gone.
+- by-hand: `remove.sh` with the Job's token, through a stand-in kubectl. When an item gains a finalizer after step 2, the script stops before the CRD. When an item is created after step 5, the script stops before the CRD. When the CRD read is refused, the script fails instead of reporting the CRD gone.
 
-It needs docker, kind, kubectl, curl and jq, and takes about six minutes. `RM_BREAK=<name>` breaks the manifests first (`wide-names`, `read-secrets`, `strip-any-finalizer`, `no-rerun`, `unconfirmed-deletes`, `unchecked-crd-read` or `no-recheck`); the run must then fail.
+It needs docker, kind, kubectl, curl and jq, and takes about nine minutes. `RM_BREAK=<name>` breaks the manifests first (`wide-names`, `read-secrets`, `strip-any-finalizer`, `no-rerun`, `unconfirmed-deletes`, `unchecked-crd-read`, `no-recheck`, `no-orphan`, `crd-cascade` or `no-recount`); the run must then fail.
 
 # After it has run
 
@@ -56,4 +58,4 @@ It needs docker, kind, kubectl, curl and jq, and takes about six minutes. `RM_BR
 2. `kubectl get crd onepassworditems.onepassword.com` is not found, and no object is labelled `app.kubernetes.io/instance=connect`.
 3. Remove this directory, `infrastructure/production/onepassword-connect-removal` and the Kustomization in `clusters/production/infrastructure.yaml` in a PR. Flux's prune then deletes the Job, its ConfigMap and its access.
 
-If the Job failed, its log names the object or the item that stopped it. A stop on an item's finalizers comes after step 1, so the operator's access is already gone while the items and the CRD are as they were. The Kustomization stays not Ready until a run completes.
+If the Job failed, its log names the object or the item that stopped it. A stop on an item's finalizers comes after step 1, so the operator's access is already gone while the items and the CRD are as they were. A stop at step 6 comes after the items are gone, and the CRD stays until a run completes. The Kustomization stays not Ready until a run completes.
