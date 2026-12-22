@@ -209,6 +209,17 @@ class Guard:
                 self.host.sleep(0.5)
         return True
 
+    def lost_now(self, bdf: str) -> bool | None:
+        """One config read, no wait: True for all ones, False when it answers, None if unreadable.
+
+        The slow `lost_on_bus` confirms a loss; this one sits directly after the last identity
+        probe, so nothing can change between the two without the read seeing it.
+        """
+        head = self.host.config_head(bdf)
+        if head is None or len(head) < 4:
+            return None
+        return head == b"\xff\xff\xff\xff"
+
     def driver_of(self, bdf: str) -> str | None:
         link = self.device_dir(bdf) + "/driver"
         return os.path.basename(os.path.realpath(link)) if os.path.islink(link) else None
@@ -451,8 +462,8 @@ class Guard:
             if not self.exact(identity, ("match",)):
                 return False
             # Without a log line the all-ones read is the only evidence, and it is taken again
-            # after the identity probe, immediately before the clock check and the write.
-            if not logged and self.lost_on_bus(bdf) is not True:
+            # once more, with no wait, directly after the identity probe and before the clock check and the write.
+            if not logged and self.lost_now(bdf) is not True:
                 self.say("not removing: the chip answers again")
                 return False
             if self.expired(deadline):
@@ -684,10 +695,11 @@ class Guard:
             verified = self.state["halted"] is None and topology == "match" and reading is False
             if verified:
                 report = self.power_report(identity)
-            # One snapshot: the topology and the config reading are taken again after the power
-            # readback, and any difference between the two takes makes nothing confirmed.
+            # One snapshot: the identity is read again after the slow config confirmation and the
+            # config once more directly after it, with no wait between them; any difference from the
+            # first take makes nothing confirmed.
             again = self.confirm(identity)[0]
-            reading_again = self.lost_on_bus(identity["bdf"]) if os.path.isdir(self.device_dir(identity["bdf"])) else None
+            reading_again = self.lost_now(identity["bdf"]) if os.path.isdir(self.device_dir(identity["bdf"])) else None
             if again != topology or reading_again != reading:
                 topology, chip, verified = "changing", "unknown", False
                 report = {"entries": [], "unknown": True, "on": 0}

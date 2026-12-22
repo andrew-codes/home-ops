@@ -326,7 +326,7 @@ tests:
         alertname: PVEStoragePortRepaired
         exp_alerts: []
 
-  # No line in the record of PVEStorageGuardSilent (the rules as committed): nothing fires,
+  # No line in the record of PVEStorageGuardSilent (the variant the script builds with the entry lines removed): nothing fires,
   # whatever the heartbeat did. The recorded cases are in pve-rules-recorded.test.yaml.
   - name: a guard with no line in the record stays quiet, silent or never deployed
     interval: 1m

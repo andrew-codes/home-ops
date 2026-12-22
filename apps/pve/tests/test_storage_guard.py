@@ -763,8 +763,8 @@ class ReviewRoundTwoTest(GuardTest):
     def test_status_with_a_chip_that_flickers_answering_then_all_ones_then_answering_is_unusable(self):
         self.cycle()
         guard = self.guard()
-        readings = iter([False, True, False, False, False])
-        guard.lost_on_bus = lambda bdf: next(readings)
+        guard.lost_on_bus = lambda bdf: False
+        guard.lost_now = lambda bdf: True
         status = guard.status()
         self.assertEqual((status["topology"], status["chip"]), ("changing", "unknown"))
         self.assertFalse(status["identity_confirmed"])
@@ -1069,6 +1069,56 @@ class HostChangesTest(GuardTest):
         guard.recover = recover
         guard.cycle()
         self.assertNotIn(CHIP_REMOVE, [w[0] for w in self.host.writes])
+
+    def test_a_network_identity_that_changes_during_the_slow_all_ones_confirmation_is_not_removed(self):
+        guard = self.learned()
+        identity = self.saved()["identity"]
+        self.host.fall_off()
+        original = guard.lost_on_bus
+
+        def lost_then_replaced(bdf):
+            result = original(bdf)
+            (self.host.chip_dir / "net" / "nic1" / "address").write_text("de:ad:be:ef:00:01\n")
+            return result
+        guard.lost_on_bus = lost_then_replaced
+        self.assertFalse(guard.pci_steps(identity, self.host.monotonic() + 30, False))
+        self.assertNotIn(CHIP_REMOVE, [w[0] for w in self.host.writes])
+
+    def test_no_wait_separates_the_last_identity_check_from_the_removal_write(self):
+        guard = self.learned()
+        identity = self.saved()["identity"]
+        self.host.fall_off()
+        events = []
+        exact, sleep, write = guard.exact, self.host.sleep, self.host.write
+
+        def logged_exact(*args, **kwargs):
+            events.append("exact")
+            return exact(*args, **kwargs)
+
+        def logged_sleep(seconds):
+            events.append("sleep")
+            return sleep(seconds)
+
+        def logged_write(path, value):
+            events.append("remove" if path.endswith("/remove") else "write")
+            return write(path, value)
+        guard.exact, self.host.sleep, self.host.write = logged_exact, logged_sleep, logged_write
+        guard.pci_steps(identity, self.host.monotonic() + 30, False)
+        before_removal = events[:events.index("remove")]
+        self.assertEqual(before_removal[-1], "exact")
+
+    def test_status_of_a_lost_chip_is_unusable_when_the_network_identity_changes_during_the_confirmation(self):
+        guard = self.learned()
+        self.host.fall_off()
+        original = guard.lost_on_bus
+
+        def lost_then_replaced(bdf):
+            result = original(bdf)
+            (self.host.chip_dir / "net" / "nic1" / "address").write_text("de:ad:be:ef:00:01\n")
+            return result
+        guard.lost_on_bus = lost_then_replaced
+        status = guard.status()
+        self.assertEqual((status["topology"], status["chip"], status["identity_confirmed"]), ("changing", "unknown", False))
 
     def test_a_chip_that_answers_during_the_identity_probe_is_not_removed_on_an_all_ones_read(self):
         guard = self.learned()

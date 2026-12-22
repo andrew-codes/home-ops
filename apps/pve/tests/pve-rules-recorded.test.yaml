@@ -1,5 +1,5 @@
 # PVEStorageGuardSilent with a line in its record for pve-next / nic1 (scripts/test-rules.sh
-# uncomments the example line of the rule for this file). Intent: a guard that reported once
+# adds the line to the rule for this file). Intent: a guard that reported once
 # and then stopped keeps its warning until it reports again or its line is deleted, however
 # long the silence, the evaluator gaps and the store's own retention.
 rule_files:

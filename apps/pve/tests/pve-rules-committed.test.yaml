@@ -1,16 +1,19 @@
-# The rule file exactly as committed (scripts/test-rules.sh runs it on the unmodified extract),
-# so a malformed record line, which the variants of the other files would filter out, fails here.
+# The rule file exactly as committed (scripts/test-rules.sh runs it on the unmodified extract).
+# vmalert-tool parses every expression when it loads the file, so a malformed record line in
+# PVEStorageGuardSilent fails here, which the variants of the other files would hide because
+# they rewrite that rule. It asserts nothing about PVEStorageGuardSilent, which fires for any
+# enrolled guard that has no heartbeat in this input.
 rule_files:
   - rules.yaml
 evaluation_interval: 1m
 
 tests:
-  - name: a healthy storage guard stays quiet whatever the record holds
+  - name: the committed rules load and a host with no storage guard series raises no repair warning
     interval: 1m
     input_series:
-      - series: 'storage_guard_heartbeat_timestamp_seconds{host="pve-next",nic="nic1"}'
+      - series: 'nvme_health_push_timestamp_seconds{host="pve-next"}'
         values: "1x120"
     alert_rule_test:
       - eval_time: 100m
-        alertname: PVEStorageGuardSilent
+        alertname: PVEStoragePortRepaired
         exp_alerts: []
