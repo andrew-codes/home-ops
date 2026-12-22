@@ -154,7 +154,7 @@
     },
     {
       "type": "stat",
-      "title": "Tokens, all types",
+      "title": "Token sum",
       "id": 4,
       "description": "Tokens, the sum of every token type Infinitary reports (input, output, cache read, cache creation) over the chosen range. The types can overlap, because a provider's input count may already include cache reads, so this is not a count of unique tokens.",
       "gridPos": {
@@ -642,7 +642,7 @@
     },
     {
       "type": "bargauge",
-      "title": "Tokens by provider, all types",
+      "title": "Token sum by provider",
       "id": 14,
       "description": "The sum of every reported token type over the chosen range for each provider. The types can overlap (see Tokens by type), so this is not a count of unique tokens.",
       "gridPos": {

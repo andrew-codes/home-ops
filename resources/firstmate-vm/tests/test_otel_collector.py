@@ -436,11 +436,11 @@ class SpendPipelineTests(unittest.TestCase):
             with self.subTest(days=days):
                 wanted = {kind: sum(c["tokens"][kind] for c in calls) for kind in ("input", "output", "cache_read", "cache_creation")}
                 self.approx(self.run_panel("Tokens by type", days), wanted)
-                self.approx(self.run_panel("Tokens, all types", days), {"": sum(wanted.values())})
+                self.approx(self.run_panel("Token sum", days), {"": sum(wanted.values())})
                 by_provider = {}
                 for c in calls:
                     by_provider[c["provider"]] = by_provider.get(c["provider"], 0) + sum(c["tokens"].values())
-                self.approx(self.run_panel("Tokens by provider, all types", days), by_provider)
+                self.approx(self.run_panel("Token sum by provider", days), by_provider)
 
     def test_the_last_24_hours_hold_only_the_newest_batch(self):
         newest = self.batches[-1][1]
