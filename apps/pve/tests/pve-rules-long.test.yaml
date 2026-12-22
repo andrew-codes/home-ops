@@ -14,8 +14,9 @@ tests:
     input_series:
       - series: 'storage_guard_heartbeat_timestamp_seconds{host="pve-next",nic="nic1"}'
         values: "1x30 _x28770"
+      # A late write from the retired host, after its warning would have started.
       - series: 'storage_guard_heartbeat_timestamp_seconds{host="example-retired-host",nic="nic1"}'
-        values: "1x30 _x28770"
+        values: "1x30 _x20000 1x30 _x8740"
     alert_rule_test:
       - eval_time: 200d
         alertname: PVEStorageGuardSilent

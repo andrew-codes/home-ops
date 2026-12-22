@@ -149,8 +149,9 @@ spec:
         # stopped guard and an evaluator that was down, because a stopped guard must keep
         # warning until someone brings it back or retires it. This rule is that record: 1
         # for each host and nic that pushed a heartbeat or already had a record, looked up
-        # over 730 days, the 2 year retention of the metrics store (vmsingle.yaml), so it
-        # only ends when the store itself no longer holds the history. It is empty before
+        # over 10 years, far past the 2 year retention of the metrics store (vmsingle.yaml), so
+        # no window of this rule ends it, however long the evaluator or the guard was away;
+        # only the store dropping all its samples of the guard does. It is empty before
         # the first deploy, which keeps PVEStorageGuardSilent quiet until a guard has
         # reported once.
         # Retiring a guard for good is a change to this file, not a deletion in the store:
@@ -160,9 +161,9 @@ spec:
         # stays quiet until the guard pushes again.
         - record: pve:storage_guard_reported
           expr: |
-            max by (host, nic) (last_over_time(pve:storage_guard_reported[730d]))
+            max by (host, nic) (last_over_time(pve:storage_guard_reported[3650d]))
             or
-            max by (host, nic) (last_over_time(storage_guard_heartbeat_timestamp_seconds[730d])) * 0 + 1
+            max by (host, nic) (last_over_time(storage_guard_heartbeat_timestamp_seconds[3650d])) * 0 + 1
         - alert: PVEStorageGuardSilent
           # The host pattern is the retired list: replace example-retired-host with a pipe-separated list of hosts whose guard was retired on purpose.
           expr: last_over_time(pve:storage_guard_reported{host!~"example-retired-host"}[30m]) unless on (host, nic) last_over_time(storage_guard_heartbeat_timestamp_seconds[3m])

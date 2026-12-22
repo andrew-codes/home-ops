@@ -20,41 +20,47 @@
     quiet: true
 
 # Read before anything is installed: a failed first install disarms the timer it started,
-# a failed re-run leaves an installed guard running.
+# but never a timer that was already enabled or running before this run.
 - name: Check whether the storage guard timer was enabled before this run
   ansible.builtin.command: systemctl is-enabled storage-guard.timer
   register: storage_guard_was_enabled
   changed_when: false
   failed_when: false
 
+- name: Check whether the storage guard timer was running before this run
+  ansible.builtin.command: systemctl is-active storage-guard.timer
+  register: storage_guard_was_active
+  changed_when: false
+  failed_when: false
+
 # Everything from the first file written to the verdict is one block: a failure anywhere in
 # it ends in the rescue, which tries to disarm a timer this run started, reads back what
-# systemd says and fails the play. storage_guard_root is empty on the host; a test points it
-# at a scratch folder.
+# systemd says and fails the play. storage_guard_root is empty and the owner is root on the
+# host; a test points them at a scratch folder and its own user.
 - name: Start the storage guard and report
   block:
     - name: Create the storage guard directory
       ansible.builtin.file:
         path: "{{ storage_guard_root | default('') }}/usr/local/lib/storage-guard"
         state: directory
-        owner: root
-        group: root
+        owner: "{{ storage_guard_owner | default('root') }}"
+        group: "{{ storage_guard_group | default('root') }}"
         mode: "0755"
 
     - name: Install the storage guard script
       ansible.builtin.copy:
         src: storage-guard.py
         dest: "{{ storage_guard_root | default('') }}/usr/local/lib/storage-guard/storage-guard.py"
-        owner: root
-        group: root
+        owner: "{{ storage_guard_owner | default('root') }}"
+        group: "{{ storage_guard_group | default('root') }}"
         mode: "0755"
 
     - name: Install the storage guard service
       ansible.builtin.template:
         src: storage-guard.service.j2
         dest: "{{ storage_guard_root | default('') }}/etc/systemd/system/storage-guard.service"
-        owner: root
-        group: root
+        owner: "{{ storage_guard_owner | default('root') }}"
+        group: "{{ storage_guard_group | default('root') }}"
         mode: "0644"
       register: storage_guard_service
 
@@ -62,28 +68,27 @@
       ansible.builtin.copy:
         src: storage-guard.timer
         dest: "{{ storage_guard_root | default('') }}/etc/systemd/system/storage-guard.timer"
-        owner: root
-        group: root
+        owner: "{{ storage_guard_owner | default('root') }}"
+        group: "{{ storage_guard_group | default('root') }}"
         mode: "0644"
       register: storage_guard_timer
 
     - name: Reload systemd units after a storage guard unit change
-      ansible.builtin.systemd:
-        daemon_reload: yes
+      ansible.builtin.command: systemctl daemon-reload
       when: storage_guard_service is changed or storage_guard_timer is changed
 
+    # Set before the timer is touched: the rescue may only undo what this run could have started.
+    - name: Note that this run reached the step that arms the timer
+      ansible.builtin.set_fact:
+        storage_guard_arm_reached: true
+
     - name: Ensure the storage guard timer is enabled and running
-      ansible.builtin.systemd:
-        name: storage-guard.timer
-        enabled: yes
-        state: started
+      ansible.builtin.command: systemctl enable --now storage-guard.timer
 
     # One run now: it learns the chip while the port is healthy and pushes the first
     # heartbeat, and a script or unit that does not work fails the deploy.
     - name: Run the storage guard once
-      ansible.builtin.systemd:
-        name: storage-guard.service
-        state: started
+      ansible.builtin.command: systemctl start storage-guard.service
 
     # A failure here must not stop the play before the report: the report prints the real state.
     - name: Report, then turn off, the power saving of the chip and its parent port
@@ -104,11 +109,11 @@
       ansible.builtin.import_tasks: storage-guard-report.yml
   rescue:
     - name: Disarm the storage guard timer after an unsuccessful first install
-      ansible.builtin.systemd:
-        name: storage-guard.timer
-        enabled: no
-        state: stopped
-      when: storage_guard_was_enabled.stdout | trim != 'enabled'
+      ansible.builtin.command: systemctl disable --now storage-guard.timer
+      when:
+        - storage_guard_arm_reached | default(false)
+        - storage_guard_was_enabled.stdout | trim != 'enabled'
+        - storage_guard_was_active.stdout | trim != 'active'
       # A disarm that fails must not hide the verdict that follows.
       register: storage_guard_disarm
       ignore_errors: true

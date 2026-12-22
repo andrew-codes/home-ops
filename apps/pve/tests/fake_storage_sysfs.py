@@ -49,6 +49,7 @@ class FakeHost(guard_module.Host):
         self.journal_fails = False
         self.timeouts = []
         self.ip_noop = False
+        self.probe_delay = 0.0  # seconds one read of the chip's config space takes
         self.unbridge_on_up = False
         self.new_flags = "0x1003"
         self.ip_delay = 0
@@ -224,6 +225,10 @@ class FakeHost(guard_module.Host):
 
     def monotonic(self):
         return self.clock
+
+    def config_head(self, bdf):
+        self.clock += self.probe_delay
+        return super().config_head(bdf)
 
     def read(self, path):
         if path == "/proc/sys/kernel/random/boot_id":

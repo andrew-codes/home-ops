@@ -16,6 +16,7 @@ tested in test_pve_host.py and test_pve_host_network.py; the tasks themselves ar
 syntax-checked by `nx run pve:lint`.
 """
 
+import grp
 import json
 import os
 import pathlib
@@ -223,46 +224,92 @@ class PlaybookTaskTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("STILL ON for 1 setting(s)", result.stdout)
 
-    def guard_install_that_fails_on_its_first_file(self, was_enabled, active):
-        """Runs storage-guard.yml with a scratch root that cannot hold the install, so the first file write fails."""
+    def guard_install(self, was_enabled, active, fails_at=None, disable_fails=False):
+        """Runs storage-guard.yml against stand-in systemctl answers.
+
+        fails_at is "first file" (the scratch root cannot hold the install) or "service start"
+        (the install works and the timer is armed before the first run fails).
+        """
         host = FakeHost(self.root / "guard")
         state_dir = str(self.root / "guard-state")
         guard = guard_module.Guard(host, "nic1", "vmbr1", state_dir)
         guard.say = lambda message: None
         guard.cycle()
-        not_a_folder = self.root / "not-a-folder"
-        not_a_folder.write_text("a file, so nothing can be created below it")
+        scratch = self.root / "scratch"
+        if fails_at == "first file":
+            scratch.write_text("a file, so nothing can be created below it")
+        else:
+            (scratch / "etc" / "systemd" / "system").mkdir(parents=True)
         self.answer("systemctl is-enabled storage-guard.timer", ("enabled" if was_enabled else "disabled") + "\n", rc=0 if was_enabled else 1)
-        self.answer("systemctl is-active storage-guard.timer", active + "\n")
+        self.answer("systemctl is-active storage-guard.timer", active + "\n", rc=0 if active == "active" else 3)
+        if fails_at == "service start":
+            self.answer("systemctl start storage-guard.service", rc=1, stderr="Job failed")
+        if disable_fails:
+            self.answer("systemctl disable --now storage-guard.timer", rc=1, stderr="cannot disable")
         self.answer("ethtool -i nic1", "driver: igc\nversion: 6.14.11-2-pve\nfirmware-version: 2.17, 0x80000308\nbus-info: 0000:04:00.0\n")
         return self.run_tasks("storage-guard.yml", {
             "pve_storage_nic": "nic1",
             "pve_storage_bridge": "vmbr1",
             "observability_host": "metrics.invalid",
-            "storage_guard_root": str(not_a_folder),
+            "storage_guard_root": str(scratch),
+            "storage_guard_owner": pwd.getpwuid(os.getuid()).pw_name,
+            "storage_guard_group": grp.getgrgid(os.getgid()).gr_name,
             "storage_guard_script": str(DEPLOY / "files" / "storage-guard.py"),
             "storage_guard_state_dir": state_dir,
             "storage_guard_sys_root": str(host.sys_dir),
         })
 
-    def test_storage_guard_failure_during_install_prints_the_verdict_and_what_systemd_says(self):
-        result = self.guard_install_that_fails_on_its_first_file(was_enabled=False, active="active")
+    DISARM = ["systemctl", "disable", "--now", "storage-guard.timer"]
+
+    def test_storage_guard_failure_before_the_timer_is_touched_prints_the_verdict_and_leaves_a_running_timer(self):
+        result = self.guard_install(was_enabled=False, active="active", fails_at="first file")
         output = result.stdout + result.stderr
         self.assertNotEqual(result.returncode, 0, output)
         self.assertIn("The deploy FAILED before it finished", output)
         self.assertIn("Storage guard:", output)
-        # The note comes from the stand-in systemd answers, not from the play's intent.
         self.assertIn("The timer was not enabled before this run", output)
-        self.assertIn("systemd now says it is disabled and active", output)
         self.assertIn("It is still armed", output)
-        self.assertNotIn("was disarmed", output)
+        self.assertNotIn(self.DISARM, self.calls())
 
-    def test_storage_guard_failure_during_a_rerun_says_the_installed_timer_stays(self):
-        result = self.guard_install_that_fails_on_its_first_file(was_enabled=True, active="active")
+    def test_storage_guard_failure_before_arming_does_not_stop_anything_even_on_a_stopped_timer(self):
+        result = self.guard_install(was_enabled=False, active="inactive", fails_at="first file")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn(self.DISARM, self.calls())
+
+    def test_storage_guard_first_install_that_fails_after_arming_disarms_the_timer_and_prints_what_systemd_says(self):
+        result = self.guard_install(was_enabled=False, active="inactive", fails_at="service start")
         output = result.stdout + result.stderr
         self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn(self.DISARM, self.calls())
+        self.assertIn("systemd now says it is disabled and inactive", output)
+        self.assertNotIn("It is still armed", output)
+        self.assertIn("Storage guard:", output)
+
+    def test_storage_guard_failed_disarm_still_prints_the_verdict(self):
+        result = self.guard_install(was_enabled=False, active="inactive", fails_at="service start", disable_fails=True)
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn(self.DISARM, self.calls())
+        self.assertIn("Storage guard:", output)
+        self.assertIn("The storage guard is not fully in place", output)
+
+    def test_storage_guard_failed_rerun_leaves_the_enabled_running_timer_alone(self):
+        result = self.guard_install(was_enabled=True, active="active", fails_at="service start")
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertNotIn(self.DISARM, self.calls())
         self.assertIn("The timer was enabled before this run", output)
         self.assertNotIn("It is still armed", output)
+
+    def test_storage_guard_failed_rerun_leaves_an_enabled_but_stopped_timer_alone(self):
+        result = self.guard_install(was_enabled=True, active="inactive", fails_at="service start")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn(self.DISARM, self.calls())
+
+    def test_storage_guard_failed_run_leaves_a_timer_that_was_running_before_even_if_not_enabled(self):
+        result = self.guard_install(was_enabled=False, active="active", fails_at="service start")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn(self.DISARM, self.calls())
 
     def test_storage_guard_report_fails_when_the_timer_is_not_active(self):
         result = self.guard_report(timer="inactive")
@@ -1155,8 +1202,13 @@ class PlaybookModelTests(unittest.TestCase):
             self.assertRegex(destination, r"^/(usr/local/lib/storage-guard|etc/systemd/system/storage-guard\.(service|timer))(/|$)")
         self.assertEqual(self.commands_in(text), [
             ("systemctl", "is-enabled", "storage-guard.timer"),
+            ("systemctl", "is-active", "storage-guard.timer"),
+            ("systemctl", "daemon-reload"),
+            ("systemctl", "enable", "--now", "storage-guard.timer"),
+            ("systemctl", "start", "storage-guard.service"),
             ("/usr/bin/python3", "/usr/local/lib/storage-guard/storage-guard.py", "--nic", "{{ pve_storage_nic }}",
              "--bridge", "{{ pve_storage_bridge }}", "power"),
+            ("systemctl", "disable", "--now", "storage-guard.timer"),
             ("systemctl", "is-enabled", "storage-guard.timer"),
             ("systemctl", "is-active", "storage-guard.timer"),
             ("systemctl", "is-active", "storage-guard.timer"),

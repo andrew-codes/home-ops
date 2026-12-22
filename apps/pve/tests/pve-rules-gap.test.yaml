@@ -1,0 +1,20 @@
+# The silence record across gaps in evaluation, run with scripts/test-rules.sh. Evaluating
+# every 100 days makes each evaluation a return from an evaluator that was away for far
+# longer than any window the record used to have. Intent: the warning for a guard that
+# reported once stays until it reports again or its host is retired, whatever the gaps.
+rule_files:
+  - rules.yaml
+evaluation_interval: 100d
+
+tests:
+  - name: a guard silent across evaluator gaps of 100 days keeps its record
+    interval: 1m
+    input_series:
+      - series: 'storage_guard_heartbeat_timestamp_seconds{host="pve-next",nic="nic1"}'
+        values: "1x5"
+    metricsql_expr_test:
+      - expr: pve:storage_guard_reported
+        eval_time: 300d
+        exp_samples:
+          - labels: 'pve:storage_guard_reported{host="pve-next",nic="nic1"}'
+            value: 1

@@ -326,12 +326,16 @@ class Guard:
                 entry["device"], entry["file"], entry["value"], "" if entry["value"] == entry["wanted"] else " (will be %s)" % entry["wanted"]))
         for entry in found["entries"]:
             if entry["value"] != entry["wanted"]:
-                if deadline is not None and self.host.monotonic() >= deadline:
-                    break
+                # The probe can itself cross the deadline, so the clock is read after it.
                 if not self.exact(identity, ("match",), answering=True):
+                    break
+                if deadline is not None and self.host.monotonic() >= deadline:
                     break
                 self.host.write(self.device_dir(entry["device"]) + "/" + entry["file"], entry["wanted"])
         after = self.power_report(identity)
+        # Values read from a chip that stopped answering after the last write prove nothing.
+        if not self.exact(identity, ("match",), answering=True):
+            after["unknown"] = True
         for entry in after["entries"]:
             if entry["value"] != entry["wanted"]:
                 self.say("power saving still on: %s %s = %s" % (entry["device"], entry["file"], entry["value"]))
@@ -661,9 +665,10 @@ class Guard:
 
     def status(self) -> dict:
         identity = self.state["identity"] or self.learn()[0]
-        verified, chip = False, "unknown"
+        verified, chip, topology = False, "unknown", "unknown"
         if identity:
             verified = self.live_chip(identity)
+            topology = self.confirm(identity)[0]
             reading = self.lost_on_bus(identity["bdf"]) if os.path.isdir(self.device_dir(identity["bdf"])) else None
             chip = "missing" if not os.path.isdir(self.device_dir(identity["bdf"])) else "unreadable" if reading is None else "all-ones" if reading else "answering"
         report = self.power_report(identity) if verified else {"entries": [], "unknown": True, "on": 0}
@@ -673,6 +678,9 @@ class Guard:
             "identity_known": identity is not None,
             "identity": identity,
             "identity_confirmed": verified,
+            # What the learned ids, parent port and network name say, whether or not the chip answers:
+            # match, gone (absent below the learned parent), partial or mismatch.
+            "topology": topology,
             "chip": chip,
             "halted": self.state["halted"],
             "fault": self.state["fault"],

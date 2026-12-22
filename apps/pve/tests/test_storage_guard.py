@@ -732,6 +732,21 @@ class ReviewRoundTwoTest(GuardTest):
         self.host.fall_off()
         self.assertEqual(self.guard().status()["chip"], "all-ones")
 
+    def test_status_tells_a_lost_chip_that_is_the_learned_one_from_one_that_is_not(self):
+        self.cycle()
+        self.host.fall_off()
+        status = self.guard().status()
+        self.assertEqual((status["chip"], status["topology"], status["identity_confirmed"]), ("all-ones", "match", False))
+        (self.host.chip_dir / "net" / "nic1" / "address").write_text("de:ad:be:ef:00:01\n")
+        self.assertEqual(self.guard().status()["topology"], "mismatch")
+
+    def test_status_says_gone_for_a_chip_that_is_absent_below_the_learned_parent(self):
+        self.cycle()
+        self.host.fall_off()
+        self.host.write(str(self.host.sys_dir / "bus" / "pci" / "devices" / self.host.bdf / "remove"), "1")
+        status = self.guard().status()
+        self.assertEqual((status["chip"], status["topology"]), ("missing", "gone"))
+
     def test_a_saved_fault_cannot_remove_a_chip_whose_network_port_is_missing(self):
         self.drop()
         self.host.fail_writes = {"remove"}
@@ -930,6 +945,46 @@ class HostChangesTest(GuardTest):
         self.host.write = go_silent_after_first_write
         self.cycle()
         self.assertEqual(len(writes), 1)
+
+    def test_power_is_not_recorded_as_applied_when_the_chip_goes_silent_after_the_last_write(self):
+        self.learned()
+        self.host.boot = "boot-2"
+        (self.host.chip_dir / "link" / "l1_aspm").write_text("1\n")
+        original = self.host.write
+
+        def write(path, value):
+            result = original(path, value)
+            if path.endswith("/link/l1_aspm"):
+                self.host.fall_off()
+            return result
+        self.host.write = write
+        self.cycle()
+        self.assertIsNone(self.saved()["power"])
+
+    def test_a_chip_that_vanishes_between_the_presence_check_and_the_remove_gate_is_not_written_to(self):
+        self.learned()
+        self.host.fall_off()
+        guard = self.guard()
+        original = guard.chip_present
+        calls = []
+
+        def chip_present(identity):
+            result = original(identity)
+            if result and not calls:
+                calls.append(1)
+                shutil.rmtree(self.host.chip_dir)
+            return result
+        guard.chip_present = chip_present
+        guard.cycle()
+        self.assertNotIn(CHIP_REMOVE, [w[0] for w in self.host.writes])
+
+    def test_no_power_write_starts_when_the_probe_before_it_crosses_the_deadline(self):
+        guard = self.learned()
+        for name in ("l0s_aspm", "l1_aspm"):
+            (self.host.chip_dir / "link" / name).write_text("1\n")
+        self.host.probe_delay = 1
+        guard.power_off(self.saved()["identity"], self.host.monotonic() + 0.5)
+        self.assertEqual([w for w in self.host.writes if "/link/" in w[0]], [])
 
     def go_silent_after(self, word):
         """Make the chip read all ones right after the `ip link set` command that carries `word`."""
