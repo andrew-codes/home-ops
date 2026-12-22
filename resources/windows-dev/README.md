@@ -137,7 +137,9 @@ cores again included:
    guest `Get-CimInstance Win32_ComputerSystem | % TotalPhysicalMemory` is about the new size,
    `Get-CimInstance Win32_ComputerSystem | % NumberOfLogicalProcessors` is the new core count,
    `Get-PnpDevice -Class Display` lists the NVIDIA card, and Remote Desktop and `ssh` work.
-4. **Roll back.** Do step 2 again with the `memory`, `balloon` and `cores` values from step 1.
+4. **Roll back.** Before the **Reboot**, while the new values are only pending, run
+   `qm set 30000 --revert memory,balloon,cores` on `pve-next` and put the values from step 1 back in `provision.tf`.
+   Nothing needs applying then. After the **Reboot**, do step 2 again with the values from step 1.
 
 ## The unattended install
 
