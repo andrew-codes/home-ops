@@ -6,28 +6,13 @@
   ansible.builtin.set_fact:
     primary_bridge: "{{ ansible_facts['default_ipv4']['interface'] }}"
 
-# A static address (pve_network_mode: static, from the node's 1Password item) only pins what
-# the node has now. Another address or gateway would cut the SSH connection running this play
-# at the reload, and the wait for SSH afterwards would probe the old address.
 - name: Fail if the detected primary interface is not a Proxmox bridge
   ansible.builtin.fail:
     msg: >-
-      {% if not primary_bridge.startswith("vmbr") -%}
       Default route interface {{ primary_bridge }} does not look like a Proxmox
       bridge (expected a name starting with "vmbr"). Refusing to guess - inspect
       /etc/network/interfaces by hand and adjust this playbook's assumptions.
-      {%- else -%}
-      The static address {{ pve_static_address }} with gateway {{ pve_static_gateway }} is not
-      the address {{ ansible_facts['default_ipv4']['address'] }} and gateway
-      {{ ansible_facts['default_ipv4']['gateway'] }} this node has now on {{ primary_bridge }}.
-      Refusing to change them in a play that connects through them: install the node with its
-      final address and gateway, then pin them. Nothing was changed.
-      {%- endif %}
-  when: >-
-    not primary_bridge.startswith("vmbr")
-    or (pve_network_mode | default('dhcp') == 'static'
-        and (pve_static_address.split('/')[0] != ansible_facts['default_ipv4']['address']
-             or pve_static_gateway != ansible_facts['default_ipv4']['gateway']))
+  when: not primary_bridge.startswith("vmbr")
 
 - name: Capture the bridge's current bridge-ports so physical NIC binding is preserved
   ansible.builtin.shell: |

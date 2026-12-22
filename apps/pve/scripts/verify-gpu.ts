@@ -4,6 +4,7 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import path from "path"
 
+import { requirePveNext } from "./node"
 import { withOperatorIdentity } from "./operator-identity"
 
 /**
@@ -17,6 +18,7 @@ import { withOperatorIdentity } from "./operator-identity"
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
+  requirePveNext(process.env, "verify-gpu")
   logger.info("Verifying the GPU passthrough on pve-next")
 
   const pveNextHost = await configurationApi.get("pve-next/host")

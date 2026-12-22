@@ -4,6 +4,7 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import path from "path"
 
+import { requirePveNext } from "./node"
 import { storageVars } from "./storage-vars"
 
 /**
@@ -18,6 +19,7 @@ import { storageVars } from "./storage-vars"
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
+  requirePveNext(process.env, "deploy-storage-guard")
   logger.info("Installing the storage port guard on pve-next")
 
   const observabilityHost = await configurationApi.get("k8s/ip")

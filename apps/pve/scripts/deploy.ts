@@ -5,7 +5,7 @@ import { logger } from "@ha/logger"
 import { ansibleKeyList } from "@ha/ssh-public-keys"
 import path from "path"
 
-import { resolveNode } from "./node"
+import { defaultNode, resolveNode } from "./node"
 import { withOperatorIdentity } from "./operator-identity"
 
 /**
@@ -18,22 +18,36 @@ import { withOperatorIdentity } from "./operator-identity"
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
-  const node = await resolveNode(configurationApi, process.env, {
-    network: true,
-  })
+  const node = await resolveNode(configurationApi, process.env)
   logger.info(`Deploying ${node.item} host configuration`)
 
   const pveNextHost = node.host
   const rootPassword = await node.rootPassword()
   const operatorKeys = await configurationApi.get("proxmox-ssh-key/public")
   const truenasHost = await configurationApi.get("truenas/ip")
-  const isoShare = await configurationApi.get("pve-next-iso/share")
-  const isoUsername = await configurationApi.get("pve-next-iso/username")
-  const isoPassword = await configurationApi.get("pve-next-iso/password")
-  const pbsHost = await configurationApi.get("pbs/ip")
-  const pbsUsername = await configurationApi.get("pbs/backup-username")
-  const pbsPassword = await configurationApi.get("pbs/backup-password")
-  const pbsFingerprint = await configurationApi.get("pbs/fingerprint")
+  // The ISO and PBS storages and the backup job are pve-next's, so a node that skips them
+  // neither needs their credentials nor hands them to Ansible.
+  const clusterObjects =
+    node.item === defaultNode
+      ? {
+          vars: {
+            nas_iso_host: truenasHost,
+            nas_iso_share: await configurationApi.get("pve-next-iso/share"),
+            nas_iso_username: await configurationApi.get(
+              "pve-next-iso/username",
+            ),
+            pbs_host: await configurationApi.get("pbs/ip"),
+            pbs_username: await configurationApi.get("pbs/backup-username"),
+            pbs_fingerprint: await configurationApi.get("pbs/fingerprint"),
+          },
+          secretVars: {
+            nas_iso_password: await configurationApi.get(
+              "pve-next-iso/password",
+            ),
+            pbs_password: await configurationApi.get("pbs/backup-password"),
+          },
+        }
+      : { vars: {}, secretVars: {} }
   const nutMonitorUsername = await configurationApi.get("nut/monitor-username")
   const nutMonitorPassword = await configurationApi.get("nut/monitor-password")
 
@@ -51,12 +65,7 @@ const run = async (
           // only the password, and once the playbook has run, root accepts keys only.
           ...login.vars,
           ...node.vars,
-          nas_iso_host: truenasHost,
-          nas_iso_share: isoShare,
-          nas_iso_username: isoUsername,
-          pbs_host: pbsHost,
-          pbs_username: pbsUsername,
-          pbs_fingerprint: pbsFingerprint,
+          ...clusterObjects.vars,
           // The UPS (NUT) server is the TrueNAS box, see apps/truenas.
           nut_server_host: truenasHost,
           nut_server_port: 3493,
@@ -69,8 +78,7 @@ const run = async (
           // holding a quote or a colon cannot break it.
           ...login.secretVars,
           ssh_public_keys: ansibleKeyList(sshPublicKeys),
-          nas_iso_password: isoPassword,
-          pbs_password: pbsPassword,
+          ...clusterObjects.secretVars,
           nut_monitor_password: nutMonitorPassword,
         },
       ),

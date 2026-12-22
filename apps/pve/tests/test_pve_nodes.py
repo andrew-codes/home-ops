@@ -16,6 +16,7 @@ import json
 import os
 import pathlib
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -65,13 +66,11 @@ PVE_NEXT_VARS = {
 }
 PVE_NEXT_PROFILE = {
     "pve_node_gpu": True,
-    "pve_node_storage_bridge": True,
-    "pve_node_storage_guard": True,
     "pve_node_cluster_objects": True,
 }
 MEMBER_PROFILE = {key: False for key in PVE_NEXT_PROFILE}
 PROFILE_TEMPLATE = "vars/nodes/{{ pve_node_profile | default('pve-next') }}.yml"
-PLAYBOOKS_WITH_NODE_VARS = ("index.yml",)
+PLAYBOOKS_WITH_NODE_VARS = ("index.yml", "observability.yml", "metrics.yml")
 
 # The imports a node other than pve-next must skip, with the switch each one sits behind.
 PVE_NEXT_ONLY = {
@@ -132,8 +131,10 @@ class PveNextKeepsItsSettingsTests(unittest.TestCase):
         for playbook in PLAYBOOKS_WITH_NODE_VARS:
             self.assertIn(PROFILE_TEMPLATE, load(DEPLOY / playbook)[0]["vars_files"])
 
-    def test_the_other_playbooks_resolve_the_same_variables_as_before(self):
-        for playbook in ("observability.yml", "metrics.yml", "gpu-passthrough.yml", "storage-guard.yml"):
+    def test_the_other_playbooks_resolve_the_same_variables_as_before_and_the_profile_where_they_load_it(self):
+        for playbook in ("observability.yml", "metrics.yml"):
+            self.assertEqual(self.resolved_vars(playbook), {**PVE_NEXT_VARS, **PVE_NEXT_PROFILE}, playbook)
+        for playbook in ("gpu-passthrough.yml", "storage-guard.yml"):
             self.assertEqual(self.resolved_vars(playbook), PVE_NEXT_VARS, playbook)
 
     def test_a_member_node_has_every_switch_off(self):
@@ -262,6 +263,58 @@ class MemberNodeSkipsWhatOnlyPveNextHasTests(unittest.TestCase):
         for task_file, switch in PVE_NEXT_ONLY.items():
             self.assertIn(switch, PVE_NEXT_PROFILE)
             self.assertEqual(self.import_of(task_file)["when"], f"{switch} | bool")
+
+
+@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+class SelectedNodeIsTheMachineReachedTests(unittest.TestCase):
+    """Intent (review of HOO-529 part multi-node-deploy): a play aimed at the node of a 1Password
+    item changes nothing on a machine with another host name, so a stale or mistyped address
+    cannot land log, timer or metric-server changes on pve-next. Runs the real playbooks on
+    localhost, whose own host name is the machine reached."""
+
+    def run_playbook(self, playbook, node_name, observability_host="k8s.example"):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "inventory.ini").write_text("localhost ansible_connection=local\n")
+            (root / "vars.json").write_text(json.dumps({
+                "observability_host": observability_host, "pve_node_profile": "member",
+                "pve_node_name": node_name, "ansible_become": False,
+                "ansible_python_interpreter": sys.executable,
+            }))
+            result = subprocess.run(
+                [ANSIBLE, "-i", str(root / "inventory.ini"), "-e", f"@{root / 'vars.json'}", str(DEPLOY / playbook)],
+                env=dict(os.environ, ANSIBLE_HOME=tmp, ANSIBLE_LOCAL_TEMP=tmp, ANSIBLE_NOCOLOR="1",
+                         ANSIBLE_STDOUT_CALLBACK="json", ANSIBLE_FILTER_PLUGINS=str(DEPLOY / "filter_plugins"),
+                         ANSIBLE_LIBRARY=str(DEPLOY / "library"), ANSIBLE_LOCALHOST_WARNING="False",
+                         ANSIBLE_INVENTORY_UNPARSED_WARNING="False", ANSIBLE_ROLES_PATH=str(DEPLOY)),
+                capture_output=True, text=True, cwd=str(DEPLOY),
+            )
+        report = json.loads(result.stdout[result.stdout.index("{"):])
+        return [
+            (task["task"]["name"], host)
+            for play_report in report["plays"] for task in play_report["tasks"] for host in task["hosts"].values()
+        ]
+
+    def test_the_observability_and_metrics_plays_stop_before_their_first_write_on_another_machine(self):
+        for playbook in ("observability.yml", "metrics.yml"):
+            ran = self.run_playbook(playbook, "not-this-machine")
+            checks = [(name, host) for name, host in ran if "observability node address is set" in name]
+            self.assertEqual(len(checks), 1, playbook)
+            self.assertTrue(checks[0][1].get("failed"), playbook)
+            self.assertIn("not-this-machine", checks[0][1]["msg"])
+            self.assertIn("Nothing was changed", checks[0][1]["msg"])
+            self.assertEqual(ran[-1][0], checks[0][0], f"{playbook} went on after the check")
+
+    def test_the_name_check_lets_the_machine_the_item_names_through_to_the_next_check(self):
+        # An empty address makes the same task fail on its other condition, so the play stops
+        # there and the run never goes on to write anything on this machine.
+        here = socket.gethostname().split(".")[0]
+        for playbook in ("observability.yml", "metrics.yml"):
+            ran = self.run_playbook(playbook, here, observability_host="")
+            (check,) = [host for name, host in ran if "observability node address is set" in name]
+            self.assertTrue(check.get("failed"), playbook)
+            self.assertIn("observability_host must be the address", check["msg"])
+            self.assertNotIn("Nothing was changed", check["msg"])
 
 
 if __name__ == "__main__":

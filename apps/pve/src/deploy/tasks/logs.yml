@@ -4,14 +4,20 @@
 # Proxmox guests (guest-observability.yml), so the host and every guest send the
 # same RFC 5424 stream and show up in VictoriaLogs with hostname, app_name and
 # level fields. The node address comes from observability_host and the port from
-# observability_syslog_port, both play variables. Nothing here touches the
+# observability_syslog_port, both play variables. pve_node_name, set when the run selects a
+# node other than pve-next, must be the host name of the machine reached, so a stale address
+# changes nothing. Nothing here touches the
 # network, GRUB or the guests, so it is safe to re-run on its own.
 - name: Check that the observability node address is set
   ansible.builtin.assert:
     that:
       - observability_host is defined
       - observability_host | string | length > 0
-    fail_msg: observability_host must be the address of the Kubernetes node.
+      - pve_node_name is not defined or ansible_facts['hostname'] == pve_node_name
+    fail_msg: >-
+      {{ 'The host at this address is named "' ~ ansible_facts['hostname'] ~ '", not "' ~ pve_node_name ~ '", the name in the vault item of the selected node. Nothing was changed.'
+         if pve_node_name is defined and ansible_facts['hostname'] != pve_node_name
+         else 'observability_host must be the address of the Kubernetes node.' }}
     quiet: true
 
 - name: Install rsyslog (Proxmox VE, Debian and Ubuntu log to journald only unless rsyslog is installed)

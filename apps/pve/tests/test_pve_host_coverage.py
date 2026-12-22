@@ -14,7 +14,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 RULES = ROOT / "deployments" / "production" / "alerting" / "pve-vmrules.yaml"
 DASHBOARD = ROOT / "deployments" / "base" / "grafana" / "dashboards" / "pve.json"
-PER_NODE_ALERTS = ("PVEHostMetricsMissing", "PVEMemoryHigh", "PVELocalLVMHigh", "PVELocalLVMCritical")
+PER_NODE_ALERTS = ("PVEMemoryHigh", "PVELocalLVMHigh", "PVELocalLVMCritical")
 
 
 class PveHostCoverageTests(unittest.TestCase):
@@ -32,6 +32,13 @@ class PveHostCoverageTests(unittest.TestCase):
             self.assertIn(alert, expressions)
             self.assertNotRegex(expressions[alert], r'(host|nodename)="pve', alert)
             self.assertNotIn("pve-next", expressions[alert], alert)
+
+    def test_missing_metrics_expects_pve_next_and_finds_any_other_node_by_its_label(self):
+        expr = self.expressions()["PVEHostMetricsMissing"]
+        self.assertIn('absent_over_time(memory_memtotal{object="nodes",host="pve-next"}[5m])', expr)
+        # Every other node is found from its own series: no other node name may be typed in.
+        others = expr.split(" or ", 1)[1]
+        self.assertNotRegex(others.replace("pve-next", "").replace('host!~"pve|"', ""), r'host="')
 
     def test_the_per_node_alerts_keep_the_host_label_so_each_node_is_its_own_alert(self):
         text = RULES.read_text()
@@ -66,6 +73,21 @@ class PveHostCoverageTests(unittest.TestCase):
         self.assertGreater(len(selected), 20)
         for query in selected:
             self.assertRegex(query, r'(host|nodename)=~"\$node"', query)
+
+    def test_a_panel_that_ignores_the_node_variable_says_it_is_about_pve_next(self):
+        dashboard, _ = self.dashboard_queries()
+        fixed = [p for p in dashboard["panels"] if p.get("targets") and not any("$node" in t["expr"] for t in p["targets"])]
+        self.assertGreaterEqual(len(fixed), 8)
+        for panel in fixed:
+            self.assertIn("(pve-next)", panel["title"], panel["title"])
+            self.assertTrue(panel["description"].startswith("Always pve-next, whichever node is picked."), panel["title"])
+
+    def test_the_guest_table_shows_which_node_each_guest_runs_on(self):
+        dashboard, _ = self.dashboard_queries()
+        table = next(p for p in dashboard["panels"] if p["title"] == "Guests" and p["type"] == "table")
+        organize = next(t for t in table["transformations"] if t["id"] == "organize")["options"]
+        self.assertNotIn("nodename", organize.get("excludeByName", {}))
+        self.assertEqual(organize["renameByName"]["nodename"], "Node")
 
 
 if __name__ == "__main__":

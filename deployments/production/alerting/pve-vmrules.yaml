@@ -178,13 +178,14 @@ spec:
         # The Proxmox metric stream sends every 10 seconds. If Grafana and this
         # alert are down too (k8s-main runs on the host), the Healthchecks.io
         # heartbeat is what notices.
-        # Every node is covered by the host label of its own series: a node that reported
-        # within the last 90 days and not within the last 5 minutes fires, so a node that joins
-        # needs no line here. A node that has never reported cannot fire, no series exists for
-        # it. The old host reported as host="pve" and left the cluster for good, so that one
-        # name is left out, as in PVEContainerTrimStale.
+        # pve-next is expected: it fires when its series is absent, also when it never
+        # reported. Any other node is covered by the host label of its own series, so a node that
+        # joins needs no line here: one that reported within the last 14 days and not within the
+        # last 5 minutes fires. A node that never reported has no series to find and its name is
+        # not in this repository. The old host reported as host="pve" and left the cluster for
+        # good, so that one name is left out, as in PVEContainerTrimStale.
         - alert: PVEHostMetricsMissing
-          expr: last_over_time(memory_memtotal{object="nodes",host!="pve"}[90d]) unless on (host) last_over_time(memory_memtotal{object="nodes"}[5m])
+          expr: absent_over_time(memory_memtotal{object="nodes",host="pve-next"}[5m]) or (last_over_time(memory_memtotal{object="nodes",host!~"pve|pve-next"}[14d]) unless on (host) last_over_time(memory_memtotal{object="nodes"}[5m]))
           for: 5m
           labels:
             severity: warning

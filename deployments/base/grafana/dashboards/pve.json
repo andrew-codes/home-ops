@@ -301,7 +301,7 @@
     },
     {
       "type": "stat",
-      "title": "CPU temperature",
+      "title": "CPU temperature (pve-next)",
       "id": 5,
       "datasource": {
         "type": "prometheus",
@@ -370,11 +370,11 @@
         "textMode": "auto",
         "orientation": "auto"
       },
-      "description": "CPU control temperature (k10temp Tctl) read by node_exporter in the tailscale and pihole-1 containers, which see the host's own sensors. PVECPUTemperatureHigh fires above 90 C for 15 minutes."
+      "description": "Always pve-next, whichever node is picked. CPU control temperature (k10temp Tctl) read by node_exporter in the tailscale and pihole-1 containers, which see the host's own sensors. PVECPUTemperatureHigh fires above 90 C for 15 minutes."
     },
     {
       "type": "stat",
-      "title": "Drive write time",
+      "title": "Drive write time (pve-next)",
       "id": 6,
       "datasource": {
         "type": "prometheus",
@@ -442,7 +442,7 @@
         "textMode": "auto",
         "orientation": "auto"
       },
-      "description": "Average time a write to nvme0n1 takes, over 5 minutes. PVEDriveWriteSlow fires above 100 ms for 2 minutes; a healthy drive answers in about 1 ms."
+      "description": "Always pve-next, whichever node is picked. Average time a write to nvme0n1 takes, over 5 minutes. PVEDriveWriteSlow fires above 100 ms for 2 minutes; a healthy drive answers in about 1 ms."
     },
     {
       "type": "stat",
@@ -1078,7 +1078,7 @@
           "format": "table"
         }
       ],
-      "description": "Every guest with its type, uptime, CPU use and memory use. A guest with an uptime of 0 is stopped; stopped guests are listed so a guest that should be running is easy to spot. Per-guest disk use is not reported for virtual machines, so it is not shown.",
+      "description": "Every guest with the node it runs on, its type, uptime, CPU use and memory use. A guest with an uptime of 0 is stopped; stopped guests are listed so a guest that should be running is easy to spot. Per-guest disk use is not reported for virtual machines, so it is not shown.",
       "fieldConfig": {
         "defaults": {
           "custom": {
@@ -1231,17 +1231,17 @@
           "options": {
             "excludeByName": {
               "Time": true,
-              "nodename": true,
               "__name__": true
             },
             "indexByName": {
               "host": 0,
-              "object": 1,
-              "vmid": 2,
-              "Value #A": 3,
-              "Value #B": 4,
-              "Value #C": 5,
-              "Value #D": 6
+              "nodename": 1,
+              "object": 2,
+              "vmid": 3,
+              "Value #A": 4,
+              "Value #B": 5,
+              "Value #C": 6,
+              "Value #D": 7
             },
             "renameByName": {
               "host": "Guest",
@@ -1250,7 +1250,8 @@
               "Value #A": "Uptime",
               "Value #B": "CPU",
               "Value #C": "Memory used",
-              "Value #D": "Memory assigned"
+              "Value #D": "Memory assigned",
+              "nodename": "Node"
             }
           }
         }
@@ -1935,7 +1936,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Drive write time",
+      "title": "Drive write time (pve-next)",
       "id": 26,
       "datasource": {
         "type": "prometheus",
@@ -2017,11 +2018,11 @@
           "sort": "desc"
         }
       },
-      "description": "Average time a write to nvme0n1 takes. Read from node_exporter in the tailscale and pihole-1 containers, which see the host's own drive; max over both so either one is enough. The k8s-main alert that watches this drive from inside the guest does not see it."
+      "description": "Always pve-next, whichever node is picked. Average time a write to nvme0n1 takes. Read from node_exporter in the tailscale and pihole-1 containers, which see the host's own drive; max over both so either one is enough. The k8s-main alert that watches this drive from inside the guest does not see it."
     },
     {
       "type": "timeseries",
-      "title": "Drive throughput",
+      "title": "Drive throughput (pve-next)",
       "id": 27,
       "datasource": {
         "type": "prometheus",
@@ -2106,11 +2107,11 @@
           "sort": "desc"
         }
       },
-      "description": "Bytes per second written to and read from nvme0n1."
+      "description": "Always pve-next, whichever node is picked. Bytes per second written to and read from nvme0n1."
     },
     {
       "type": "timeseries",
-      "title": "Drive busy time",
+      "title": "Drive busy time (pve-next)",
       "id": 28,
       "datasource": {
         "type": "prometheus",
@@ -2185,7 +2186,7 @@
           "sort": "desc"
         }
       },
-      "description": "Share of time nvme0n1 had a request in flight."
+      "description": "Always pve-next, whichever node is picked. Share of time nvme0n1 had a request in flight."
     },
     {
       "type": "timeseries",
@@ -2279,7 +2280,7 @@
     },
     {
       "type": "timeseries",
-      "title": "CPU temperatures",
+      "title": "CPU temperatures (pve-next)",
       "id": 30,
       "datasource": {
         "type": "prometheus",
@@ -2371,11 +2372,11 @@
           "sort": "desc"
         }
       },
-      "description": "k10temp readings of the CPU: Tctl is what the alert watches, Tccd1 and Tccd2 are the two core dies. The board's own CPU sensor is shown beside them."
+      "description": "Always pve-next, whichever node is picked. k10temp readings of the CPU: Tctl is what the alert watches, Tccd1 and Tccd2 are the two core dies. The board's own CPU sensor is shown beside them."
     },
     {
       "type": "timeseries",
-      "title": "Board, memory, network and drive temperatures",
+      "title": "Board, memory, network and drive temperatures (pve-next)",
       "id": 31,
       "datasource": {
         "type": "prometheus",
@@ -2449,7 +2450,7 @@
           "sort": "desc"
         }
       },
-      "description": "Every temperature sensor of the host that the CPU chart does not show: GPU, mainboard, VRM, memory modules (hottest of four), network card and the drive. The mainboard's T_Sensor reads a constant -62 C when nothing is attached, so values below -40 C are left out. The case fan reads 0 and is not shown."
+      "description": "Always pve-next, whichever node is picked. Every temperature sensor of the host that the CPU chart does not show: GPU, mainboard, VRM, memory modules (hottest of four), network card and the drive. The mainboard's T_Sensor reads a constant -62 C when nothing is attached, so values below -40 C are left out. The case fan reads 0 and is not shown."
     },
     {
       "type": "row",
@@ -2606,7 +2607,7 @@
     },
     {
       "type": "stat",
-      "title": "Sensor sources",
+      "title": "Sensor sources (pve-next)",
       "id": 35,
       "datasource": {
         "type": "prometheus",
@@ -2673,7 +2674,7 @@
         "textMode": "auto",
         "orientation": "auto"
       },
-      "description": "Containers whose node_exporter reads the host's own sensors and drive (tailscale and pihole-1). One is enough for the temperature and drive panels; zero empties them."
+      "description": "Always pve-next, whichever node is picked. Containers whose node_exporter reads the host's own sensors and drive (tailscale and pihole-1). One is enough for the temperature and drive panels; zero empties them."
     },
     {
       "type": "stat",

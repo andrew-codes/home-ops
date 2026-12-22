@@ -31,6 +31,7 @@ const run = async (
     "observability.yml",
   )
   await runPlaybook(playbook, [pveNextHost], {
+    ...node.vars,
     observability_host: observabilityHost,
   })
 }

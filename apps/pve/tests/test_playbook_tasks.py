@@ -193,94 +193,36 @@ class PlaybookTaskTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('node-b reports "pve-manager/8.3.4', result.stdout)
 
-    # interfaces.j2 and the address guard of network.yml. Intent: with DHCP the network file stays
-    # as it is; the plan card's static-address answer writes inet static from the node's values.
-
-    NETWORK_VARS = {
-        "primary_bridge": "vmbr0",
-        "bridge_ports_lookup": {"stdout": "nic0\n"},
-        "dns_servers": ["1.1.1.1", "8.8.8.8"],
-        "search_domain": "example.test",
-        "ansible_managed": "Ansible managed",
-    }
-    DHCP_INTERFACES = (
-        "#\n# Ansible managed\n#\n"
-        "# Managed by apps/pve (home-ops). The address comes from DHCP. The physical NIC\n"
-        "# binding on vmbr0 was discovered at apply time and is preserved\n"
-        "# below - do not hand-edit bridge-ports here, change it in /etc/network/interfaces\n"
-        "# on the host and re-run the playbook to pick it up.\n"
-        "#\n"
-        "# The post-up line keeps /etc/hosts and /etc/resolv.conf in step with the lease\n"
-        "# each time the bridge comes up. Proxmox needs the host name to resolve to the\n"
-        "# host's own address, and this host uses its own DNS servers, not DHCP's.\n"
-        "\n"
-        "auto lo\n"
-        "iface lo inet loopback\n"
-        "\n"
-        "iface nic0 inet manual\n"
-        "\n"
-        "auto vmbr0\n"
-        "iface vmbr0 inet dhcp\n"
-        "    bridge-ports nic0\n"
-        "    bridge-stp off\n"
-        "    bridge-fd 0\n"
-        "    post-up /usr/local/lib/pve-host-network/pve-host-network.py refresh --bridge vmbr0 --domain example.test --nameserver 1.1.1.1 --nameserver 8.8.8.8 || true\n"
-        "\n"
-        "source /etc/network/interfaces.d/*\n"
+    # network.yml and interfaces.j2 on a node the installer left with a fixed address.
+    # Intent (review of HOO-529 part multi-node-deploy): the installer writes the management
+    # bridge with a fixed address even when DHCP prefilled its fields, and the first deploy
+    # moves it to DHCP, keeping the physical port. The address then stays only with the router's
+    # reservation, which the README makes a step before the first deploy.
+    INSTALLER_INTERFACES = (
+        "auto lo\niface lo inet loopback\n\niface nic0 inet manual\n\n"
+        "auto vmbr0\niface vmbr0 inet static\n\taddress 192.0.2.10/24\n\tgateway 192.0.2.1\n"
+        "\tbridge-ports nic0\n\tbridge-stp off\n\tbridge-fd 0\n\nsource /etc/network/interfaces.d/*\n"
     )
 
-    def render_interfaces(self, variables):
-        tasks = self.root / "render.yml"
-        out = self.root / "interfaces.out"
-        tasks.write_text(
-            "- ansible.builtin.template:\n    src: interfaces.j2\n"
-            f"    dest: {out}\n"
-        )
-        result = self.run_tasks(str(tasks), {**self.NETWORK_VARS, **variables})
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        return out.read_text()
-
-    def test_dhcp_interfaces_are_what_they_were_before_static_addresses_existed(self):
-        self.assertEqual(self.render_interfaces({}), self.DHCP_INTERFACES)
-        self.assertEqual(self.render_interfaces({"pve_network_mode": "dhcp"}), self.DHCP_INTERFACES)
-
-    def test_a_static_node_gets_inet_static_with_its_address_and_gateway(self):
-        text = self.render_interfaces({
-            "pve_network_mode": "static", "pve_static_address": "192.0.2.10/24", "pve_static_gateway": "192.0.2.1",
-        })
-        self.assertIn("auto vmbr0\niface vmbr0 inet static\n    address 192.0.2.10/24\n    gateway 192.0.2.1\n    bridge-ports nic0\n", text)
-        self.assertNotIn("dhcp", text.replace("from DHCP", "").replace("DHCP's", ""))
-        self.assertIn("The address is fixed", text)
-
-    def network_guard(self, variables):
+    def test_a_node_installed_with_a_fixed_address_is_written_back_on_dhcp_keeping_its_port(self):
         text = (DEPLOY / "tasks" / "network.yml").read_text()
-        block = re.search(r"(?ms)^- name: Fail if the detected primary interface.*?(?=^# |^- name: (?!Fail if the detected))", text).group(0)
-        tasks = self.root / "guard.yml"
-        tasks.write_text(block)
-        return self.run_tasks(str(tasks), {
-            "primary_bridge": "vmbr0",
-            "ansible_facts": {"default_ipv4": {"interface": "vmbr0", "address": "192.0.2.10", "gateway": "192.0.2.1"}},
-            **variables,
+        lookup = re.search(r"(?ms)^- name: Capture the bridge's current bridge-ports.*?shell: \|\n(.*?)^  args:", text).group(1)
+        installed = self.root / "installer-interfaces"
+        installed.write_text(self.INSTALLER_INTERFACES)
+        script = lookup.replace("{{ primary_bridge }}", "vmbr0").replace("/etc/network/interfaces", str(installed))
+        ports = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout
+        out = self.root / "interfaces.out"
+        tasks = self.root / "render.yml"
+        tasks.write_text(f"- ansible.builtin.template:\n    src: interfaces.j2\n    dest: {out}\n")
+        result = self.run_tasks(str(tasks), {
+            "primary_bridge": "vmbr0", "bridge_ports_lookup": {"stdout": ports},
+            "dns_servers": ["1.1.1.1", "8.8.8.8"], "search_domain": "example.test", "ansible_managed": "Ansible managed",
         })
-
-    def test_the_address_guard_lets_dhcp_and_a_static_pin_of_the_current_address_through(self):
-        self.assertEqual(self.network_guard({}).returncode, 0)
-        static = {"pve_network_mode": "static", "pve_static_address": "192.0.2.10/24", "pve_static_gateway": "192.0.2.1"}
-        result = self.network_guard(static)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-    def test_the_address_guard_refuses_a_static_address_or_gateway_the_node_does_not_have(self):
-        for changed in ({"pve_static_address": "192.0.2.11/24"}, {"pve_static_gateway": "192.0.2.254"}):
-            variables = {"pve_network_mode": "static", "pve_static_address": "192.0.2.10/24",
-                         "pve_static_gateway": "192.0.2.1", **changed}
-            result = self.network_guard(variables)
-            self.assertNotEqual(result.returncode, 0, changed)
-            self.assertIn("Nothing was changed", result.stdout)
-
-    def test_the_address_guard_still_refuses_a_default_route_that_is_not_a_bridge(self):
-        result = self.network_guard({"primary_bridge": "eno1"})
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("does not look like a Proxmox", result.stdout)
+        rendered = out.read_text()
+        self.assertIn("auto vmbr0\niface vmbr0 inet dhcp\n    bridge-ports nic0\n", rendered)
+        self.assertNotIn("inet static", rendered)
+        self.assertNotIn("192.0.2.10", rendered)
 
     # storage-guard-report.yml, the last step of storage-guard.yml
 
@@ -1006,6 +948,30 @@ class PlaybookTaskTests(unittest.TestCase):
         self.assertEqual(write[write.index("--server") + 1], "k8s.example")
         self.assertEqual(write[write.index("--port") + 1], "30080")
         self.assertEqual(write[write.index("--influxdbproto") + 1], "http")
+
+    # Intent (review of HOO-529 part multi-node-deploy): every run has a one-host inventory, so a
+    # node that has joined a cluster is always first of its cluster. Only pve-next, which owns the
+    # cluster's objects, may then manage the shared metric server entry.
+    def metric_server_run(self, profile_vars, joined=True):
+        corosync = self.root / "corosync.conf"
+        corosync.write_text("totem {\n  cluster_name: homelab\n  version: 2\n}\n")
+        self.answer("pvesh get /cluster/metrics/server", "[]")
+        variables = {"observability_host": "k8s.example", **profile_vars}
+        variables["pve_corosync_conf"] = str(corosync if joined else self.root / "no-corosync.conf")
+        result = self.run_tasks("metrics-server.yml", variables, inventory=["host-a"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return self.calls()
+
+    def test_a_joined_node_leaves_the_shared_metric_server_to_pve_next(self):
+        self.assertEqual(self.metric_server_run({"pve_node_cluster_objects": False}), [])
+
+    def test_the_first_node_of_a_cluster_manages_the_shared_metric_server(self):
+        calls = self.metric_server_run({"pve_node_cluster_objects": True})
+        self.assertEqual([c[1] for c in calls if c[1] in ("create", "set")], ["create"])
+
+    def test_a_standalone_node_manages_its_own_metric_server(self):
+        calls = self.metric_server_run({"pve_node_cluster_objects": False}, joined=False)
+        self.assertEqual([c[1] for c in calls if c[1] in ("create", "set")], ["create"])
 
     # gpu-precheck.yml and gpu-verify.yml (read-only, on a fake sysfs)
 

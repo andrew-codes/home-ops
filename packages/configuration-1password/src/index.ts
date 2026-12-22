@@ -214,13 +214,10 @@ const secretNames = [
   "pve-next-iso/password",
   // The second Proxmox VE node, installed by hand with Proxmox VE 9.3.1 (apps/pve,
   // PVE_NODE=pve-node-2). hostname is its host name, host the address the deploy
-  // connects to, password its root password. address (IPv4 with prefix length) and gateway
-  // are read only with PVE_NODE_ADDRESSING=static; leave them empty while it keeps DHCP.
+  // connects to (kept by a router reservation), password its root password.
   "pve-node-2/hostname",
   "pve-node-2/host",
   "pve-node-2/password",
-  "pve-node-2/address",
-  "pve-node-2/gateway",
   // The windows-dev VM (resources/windows-dev). The address is the DHCP
   // reservation of the VM. The account is the local administrator the
   // unattended install creates. `public` is the operator's SSH public key

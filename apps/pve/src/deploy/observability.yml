@@ -15,6 +15,7 @@
   remote_user: "{{ pve_admin_user }}"
   vars_files:
     - vars/pve-next.yml
+    - "vars/nodes/{{ pve_node_profile | default('pve-next') }}.yml"
   handlers:
     - import_tasks: handlers/main.yml
 

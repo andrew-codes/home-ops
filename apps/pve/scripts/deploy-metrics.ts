@@ -24,6 +24,7 @@ const run = async (
 
   const playbook = path.join(__dirname, "..", "src", "deploy", "metrics.yml")
   await runPlaybook(playbook, [pveNextHost], {
+    ...node.vars,
     observability_host: observabilityHost,
   })
 }

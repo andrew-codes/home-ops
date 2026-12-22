@@ -6,13 +6,9 @@
 # The RTX 5080: tasks/gpu-passthrough.yml fails on a host with no NVIDIA card.
 pve_node_gpu: true
 
-# The storage bridge (vmbr1) and the storage port guard of the storage network between
-# the NAS and k8s-main. Their own playbooks (storage-bridge.yml, storage-guard.yml) are
-# pve-next's only: scripts/deploy-storage.ts and deploy-storage-guard.ts take no PVE_NODE.
-pve_node_storage_bridge: true
-pve_node_storage_guard: true
-
 # The datacenter objects: the nas-iso and pbs-nas storages, the daily-pbs job and the
 # failure mail target and matcher. A join replaces the joining node's copies with the
-# cluster's, so pve-next, the cluster's first node, is the one that owns them.
+# cluster's, so pve-next, the cluster's first node, is the one that owns them. It also owns the cluster's metric server
+# entry (tasks/metrics-server.yml). The storage bridge and its port guard have no switch: their
+# own targets refuse a PVE_NODE other than pve-next (scripts/node.ts requirePveNext).
 pve_node_cluster_objects: true
