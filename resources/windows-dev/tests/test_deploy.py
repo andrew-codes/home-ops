@@ -11,6 +11,7 @@ import itertools
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -46,6 +47,31 @@ def plays_of(path):
     return json.loads(out[out.index("=>") + 2 :])["msg"]
 
 
+def with_files(script):
+    """A task's script with each file it looks up put in, as Ansible's lookup puts it."""
+    return re.sub(
+        r"\{\{ lookup\('ansible\.builtin\.file', '(files/[^']+)'\) \}\}",
+        lambda m: (PLAYBOOK.parent / m.group(1)).read_text(),
+        script)
+
+
+def final_check_stand_ins(smi, cards=("OK",), wsl_exit=0):
+    """Stand-ins for what the final check reads besides the registry: one RTX 5080 for each status
+    in `cards`, nvidia-smi as the shell script `smi` (written here), RDP listening and wsl.exe."""
+    smi.write_text("#!/bin/sh\n" + "echo 'NVIDIA GeForce RTX 5080, 570.00'\n" * len(cards))
+    smi.chmod(0o755)
+    devices = ", ".join(
+        "[pscustomobject]@{ InstanceId = 'PCI\\VEN_10DE&DEV_2C02'; FriendlyName = 'NVIDIA GeForce RTX 5080'; Status = '%s' }" % status
+        for status in cards)
+    return (
+        f"function Get-PnpDevice {{ [CmdletBinding()] param($Class) @({devices}) }}\n"
+        "function Get-PnpDeviceProperty { [CmdletBinding()] param($InstanceId, $KeyName) [pscustomobject]@{ Data = 43 } }\n"
+        f"function Get-Command {{ [CmdletBinding()] param($Name) [pscustomobject]@{{ Source = '{smi}' }} }}\n"
+        "function Get-NetTCPConnection { [CmdletBinding()] param($LocalPort, $State) [pscustomobject]@{ LocalPort = 3389 } }\n"
+        f"function wsl.exe {{ 'WSL stand-in output'; $global:LASTEXITCODE = {wsl_exit} }}\n"
+    )
+
+
 @unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
 class DevtoolsTasksTests(unittest.TestCase):
     def names(self):
@@ -75,7 +101,7 @@ class DevtoolsTasksTests(unittest.TestCase):
             "Install the NVIDIA app",
             "Enable the Hyper-V Windows features",
             "Reboot once when UAC or Hyper-V changed or Windows asks for it",
-            "Check the NVIDIA driver, the RTX 5080, RDP and UAC",
+            "Check the NVIDIA driver, the RTX 5080, RDP, UAC and sudo",
         ]
         positions = [names.index(name) for name in wanted]
         self.assertEqual(positions, sorted(positions))
@@ -131,7 +157,7 @@ class DevtoolsTasksTests(unittest.TestCase):
             "Install WSL without a distribution",
             "Check whether Windows needs a reboot",
             "Reboot once when UAC or Hyper-V changed or Windows asks for it",
-            "Check the NVIDIA driver, the RTX 5080, RDP and UAC",
+            "Check the NVIDIA driver, the RTX 5080, RDP, UAC and sudo",
             "Say how to follow the devtools setup",
             "Install and configure devtools",
         ]
@@ -154,28 +180,29 @@ class DevtoolsTasksTests(unittest.TestCase):
     def run_final_check(self, wsl_exit=0, cards=("OK",)):
         """Runs the real final-check script as win_powershell does, in a runspace of its own whose
         $Ansible.Result starts as an empty object, with stand-ins for the Windows cmdlets and one
-        RTX 5080 for each status in `cards`. Prints the result as the JSON the module returns."""
+        RTX 5080 for each status in `cards`, on a guest with UAC off and sudo on as deploy leaves
+        it and no sudo policy, whose key Get-ItemProperty cannot find as on Windows. Prints the
+        result as the JSON the module returns."""
         (task,) = [t for t in self.tasks() if t.get("name", "").startswith("Check the NVIDIA driver")]
-        script = task["ansible.windows.win_powershell"]["script"]
-        devices = ", ".join(
-            "[pscustomobject]@{ InstanceId = 'PCI\\VEN_10DE&DEV_2C02'; FriendlyName = 'NVIDIA GeForce RTX 5080'; Status = '%s' }" % status
-            for status in cards)
+        script = with_files(task["ansible.windows.win_powershell"]["script"])
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            smi = root / "nvidia-smi.exe"
-            smi.write_text("#!/bin/sh\n" + "echo 'NVIDIA GeForce RTX 5080, 570.00'\n" * len(cards))
-            smi.chmod(0o755)
+            (root / "System32").mkdir()
+            (root / "System32" / "sudo.exe").write_text("")
             harness = root / "harness.ps1"
             harness.write_text(
+                f"$env:SystemRoot = '{root}'\n"
                 "$ps = [PowerShell]::Create()\n"
                 "$ps.Runspace.SessionStateProxy.SetVariable('Ansible', [pscustomobject]@{ Changed = $true; Result = @{} })\n"
                 "$null = $ps.AddScript(@'\n"
-                f"function Get-PnpDevice {{ [CmdletBinding()] param($Class) @({devices}) }}\n"
-                "function Get-PnpDeviceProperty { [CmdletBinding()] param($InstanceId, $KeyName) [pscustomobject]@{ Data = 43 } }\n"
-                f"function Get-Command {{ [CmdletBinding()] param($Name) [pscustomobject]@{{ Source = '{smi}' }} }}\n"
-                "function Get-NetTCPConnection { [CmdletBinding()] param($LocalPort, $State) [pscustomobject]@{ LocalPort = 3389 } }\n"
-                "function Get-ItemProperty { [CmdletBinding()] param($Path) [pscustomobject]@{ EnableLUA = 0 } }\n"
-                f"function wsl.exe {{ 'WSL stand-in output'; $global:LASTEXITCODE = {wsl_exit} }}\n"
+                + final_check_stand_ins(root / "nvidia-smi.exe", cards, wsl_exit)
+                + "function Get-ItemProperty { [CmdletBinding()] param($Path, $Name)\n"
+                "  switch ($Path) {\n"
+                "    'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System' { [pscustomobject]@{ EnableLUA = 0 } }\n"
+                "    'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Sudo' { [pscustomobject]@{ Enabled = 1 } }\n"
+                "    default { $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new(\n"
+                "      [System.Management.Automation.ItemNotFoundException]::new(\"Cannot find path '$Path' because it does not exist.\"),\n"
+                "      'PathNotFound', 'ObjectNotFound', $Path)) } } }\n"
                 "'@).Invoke()\n"
                 "$ps.Commands.Clear()\n"
                 f"$null = $ps.AddScript(@'\n{script}\n'@)\n"
@@ -215,6 +242,7 @@ class DevtoolsTasksTests(unittest.TestCase):
                         "nvidia-smi: " + " ".join(["NVIDIA GeForce RTX 5080, 570.00"] * len(cards)),
                         "RDP listens on 3389",
                         "UAC is off (EnableLUA=0)",
+                        "sudo is on (In a new window)",
                         "WSL answers wsl --status",
                         cpp_tools,
                     ])
