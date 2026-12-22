@@ -67,9 +67,9 @@
     group: wheel
     mode: "0644"
 
-# The installed runner itself says which version it is, so a deleted or damaged runner is unpacked
-# again and an intact one is left alone.
-- name: Ask the installed runner for its version
+# The runner must be whole: its entry points and the pinned version, the check verify makes too.
+# A deleted or damaged runner is unpacked again and an intact one is left alone.
+- name: Ask the installed runner whether it is ready
   ansible.builtin.command:
     argv:
       - sudo
@@ -79,7 +79,7 @@
       - -H
       - /bin/zsh
       - -c
-      - "cd / && {{ actions_runner_dir }}/bin/Runner.Listener --version"
+      - "{{ runner_ready_command }}"
   register: runner_installed
   failed_when: false
   changed_when: false

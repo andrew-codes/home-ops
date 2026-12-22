@@ -64,16 +64,26 @@ ci_programs:
 # The PATH a shell of the CI user gets: Homebrew first.
 ci_path: /opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 
-# One reading of `softwareupdate -l` for deploy and verify: the label of each pending macOS 27 update
-# (the line after "* Label:" names its version). Anything else, such as Command Line Tools, is left out.
-softwareupdate_pending: '(?m)^\* Label: (.+)\n\tTitle: [^\n]*Version: 27\.'
+# Reading of `softwareupdate -l` (tasks/interpret-updates.yml): every "* Label:" line must come with
+# a Title line that names its version, or the listing is refused rather than read as "no update".
+softwareupdate_labels: '(?m)^\* Label: (.+)$'
+softwareupdate_entries: '(?m)^\* Label: (.+)\n\tTitle: [^\n]*?Version: ([^,\n]+),'
 macos_boot_probe: sysctl -n kern.boottime
 # Seconds between looks at whether the update has ended and the Mac is back.
 macos_poll_delay: 30
-macos_update_log: /var/log/mac-runner-softwareupdate.log
+# Seconds the Mac gets to finish starting after a restart before the play uses it again.
+macos_post_reboot_delay: 60
+# Holds only the installer's exit status: its output is never kept, because it consumes the password.
+macos_update_status: /var/log/mac-runner-softwareupdate.status
+macos_restart_command: shutdown -r now
 
 # Root-owned, so the runner download stays out of reach of the CI user.
 ci_staging_dir: /Library/Application Support/mac-runner
 
 # Written after a finished devtools setup: the devtools revision and profile it applied.
 devtools_stamp: "{{ admin_home }}/.local/state/mac-runner/devtools-applied"
+
+# One readiness check of the runner for deploy and verify: the entry points the launcher needs and the pinned version.
+runner_ready_command: >-
+  cd / && test -x {{ actions_runner_dir | quote }}/config.sh && test -x {{ actions_runner_dir | quote }}/run.sh &&
+  {{ actions_runner_dir | quote }}/bin/Runner.Listener --version

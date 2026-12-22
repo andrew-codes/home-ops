@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process"
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -13,6 +14,7 @@ import {
 import { tmpdir } from "node:os"
 import path from "node:path"
 
+const deployment = path.join(__dirname, "..", "..", "src", "deployment")
 const play = path.join(__dirname, "fixtures", "update-play.yml")
 const hasAnsible =
   spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
@@ -54,7 +56,6 @@ case "$1" in
     ${mode === "install-fails" ? 'echo "Install failed: authentication was refused"; exit 1' : ""}
     ${mode === "install-hangs" ? "sleep 60" : ""}
     printf 'Software Update Tool\\n\\nFinding available software\\nNo new software available.\\n' > "$d/pending.txt"
-    echo 2000 > "$d/boot"
     ;;
 esac
 `,
@@ -73,21 +74,36 @@ const updateOnce = (mode: Mode, { interruptAfterMs }: { interruptAfterMs?: numbe
   const directory = mkdtempSync(path.join(tmpdir(), "mac-runner-update-"))
   try {
     const bin = stub(directory, mode)
+    // Ansible's reboot module refuses a local connection, so the copy under test restarts with the
+    // stub's own command instead; every other task is the deployed one.
+    const copy = path.join(directory, "deployment")
+    cpSync(deployment, copy, { recursive: true, dereference: true })
+    const updateTasks = path.join(copy, "tasks", "macos-update.yml")
+    const patched = readFileSync(updateTasks, "utf8").replace(
+      /ansible\.builtin\.reboot:[\s\S]*?post_reboot_delay:[^\n]*\n/,
+      'ansible.builtin.shell: "{{ macos_restart_command }}"\n',
+    )
+    if (patched.includes("ansible.builtin.reboot")) throw new Error("the restart task was not replaced")
+    writeFileSync(updateTasks, patched)
+    writeFileSync(path.join(copy, "play.yml"), readFileSync(play, "utf8").replace(/\.\.\/\.\.\/\.\.\/src\/deployment\//g, ""))
     const vars = path.join(directory, "vars.json")
     writeFileSync(
       vars,
       JSON.stringify({
         admin_username: "andrew",
-        admin_password: canary,
+        // The play must work without a password when nothing is pending, so that case omits it.
+        ...(mode === "nothing-pending" ? {} : { admin_password: canary }),
+        macos_update_status: `${directory}/update.status`,
+        macos_restart_command: `echo 2000 > ${directory}/boot`,
+        macos_post_reboot_delay: 0,
         macos_boot_probe: `cat ${directory}/boot`,
-        macos_update_log: `${directory}/update.log`,
         macos_poll_delay: 1,
       }),
       { mode: 0o600 },
     )
     const run = spawnSync(
       "ansible-playbook",
-      ["--connection", "local", "--inventory", "localhost,", "--extra-vars", `@${vars}`, play],
+      ["--connection", "local", "--inventory", "localhost,", "--extra-vars", `@${vars}`, path.join(copy, "play.yml")],
       {
         encoding: "utf8",
         timeout: interruptAfterMs,
@@ -110,7 +126,8 @@ const updateOnce = (mode: Mode, { interruptAfterMs }: { interruptAfterMs?: numbe
       .map((file) => readFileSync(file, "utf8"))
       .join("\n")
     const leaked = [run.stdout, run.stderr, argv, everythingElse].some((text) => (text ?? "").includes(canary))
-    return { status: run.status, output: `${run.stdout}${run.stderr}`, argv, stdin, leaked, boot: readFileSync(path.join(directory, "boot"), "utf8").trim() }
+    const interrupted = (run.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT"
+    return { status: run.status, interrupted, output: `${run.stdout}${run.stderr}`, argv, stdin, leaked, boot: readFileSync(path.join(directory, "boot"), "utf8").trim() }
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
@@ -124,26 +141,32 @@ const suite = hasAnsible ? describe : describe.skip
 suite("the macOS update task and the admin password", () => {
   it("installs a pending update, waits for the new boot, and leaves the password only in the installer's input", () => {
     const result = updateOnce("installs")
-    expect({ status: result.status, boot: result.boot, stdin: result.stdin.trim() === canary, leaked: result.leaked }).toEqual({
+    expect({ status: result.status, why: result.status === 0 ? "" : result.output, boot: result.boot, stdin: result.stdin.trim() === canary, leaked: result.leaked }).toEqual({
       status: 0,
+      why: "",
       boot: "2000",
       stdin: true,
       leaked: false,
     })
     expect(result.argv).toContain("macOS Tahoe 27.4-27E100")
-    expect(result.argv).toContain("--restart")
+    expect(result.argv).not.toContain("--restart")
   })
 
   it("fails without leaking the password when the installer refuses it", () => {
     const result = updateOnce("install-fails")
     expect(result.status).not.toBe(0)
-    expect(result.output).toContain("did not restart")
+    expect(result.output).toContain("did not finish the install")
+    expect(result.output).not.toContain("authentication was refused")
     expect(result.leaked).toBe(false)
   })
 
   it("leaks nothing when the run is interrupted during the install", () => {
     const result = updateOnce("install-hangs", { interruptAfterMs: 15_000 })
-    expect(result.status).not.toBe(0)
+    // The installer had the password on its input when the run was interrupted.
+    expect({ interrupted: result.interrupted, installerGotPassword: result.stdin.trim() === canary }).toEqual({
+      interrupted: true,
+      installerGotPassword: true,
+    })
     expect(result.leaked).toBe(false)
   })
 

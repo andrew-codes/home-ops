@@ -70,6 +70,7 @@ const expectedItems = [
   "Infinitary is installed and its signature holds (not joined to a first mate)",
   "backroom-ci is a standard user (not an administrator)",
   "backroom-ci is hidden from the login window and cannot use SSH",
+  "only andrew may use SSH",
   "/Users/backroom-ci is private to backroom-ci",
   "backroom-ci cannot read andrew's SSH keys, keychains or documents",
   "backroom-ci has no sudo rights",
@@ -167,8 +168,35 @@ suite("verify.yml", () => {
   })
 
   it("fails when the SSH access list does not exist, so every account may sign in", () => {
-    const { lines } = verify({ ...readings, ssh_acl: { out: "", rc: 1 } })
-    expect(failing(lines)).toEqual(["backroom-ci is hidden from the login window and cannot use SSH"])
+    const { lines } = verify({ ...readings, ssh_group: { out: "", rc: 56 } })
+    expect(failing(lines)).toEqual(["only andrew may use SSH"])
+  })
+
+  it("fails when another account or a nested group is in the SSH access list", () => {
+    const another = verify({ ...readings, ssh_group: { out: "GroupMembership: andrew guest\n" } })
+    expect(failing(another.lines)).toEqual(["only andrew may use SSH"])
+    const nested = verify({
+      ...readings,
+      ssh_group: { out: "GroupMembership: andrew\nNestedGroups: ABCDEF01-2345-6789-ABCD-EF0123456780\n" },
+    })
+    expect(failing(nested.lines)).toEqual(["only andrew may use SSH"])
+  })
+
+  it("fails when the Screen Sharing list cannot be read or holds a nested group", () => {
+    expect(failing(verify({ ...readings, screen_group: { out: "", rc: 56 } }).lines)).toEqual([
+      "only andrew may share the screen",
+    ])
+    const nested = verify({
+      ...readings,
+      screen_group: { out: "GroupMembership: andrew\nNestedGroups: ABCDEF01-2345-6789-ABCD-EF0123456780\n" },
+    })
+    expect(failing(nested.lines)).toEqual(["only andrew may share the screen"])
+  })
+
+  it("fails when the runner's entry points are missing", () => {
+    expect(failing(verify({ ...readings, ci_runner: { out: "", rc: 1 } }).lines)).toEqual([
+      "backroom-ci runs the GitHub Actions runner 2.339.1",
+    ])
   })
 
   it("fails when the CI user may share the screen through a nested group", () => {
@@ -181,6 +209,11 @@ suite("verify.yml", () => {
 
   it("fails when the update list cannot be read, and when a macOS 27 update is pending", () => {
     expect(failing(verify({ ...readings, macos_pending: { out: "", rc: 1 } }).lines)).toEqual([
+      "macOS is 27 and no 27 update is waiting",
+    ])
+    // A listing whose entry names no version is not read as "nothing pending".
+    const unreadable = "Software Update found the following new or updated software:\n* Label: macOS Tahoe 27.4-27E100\n\tTitle: macOS\n"
+    expect(failing(verify({ ...readings, macos_pending: { out: unreadable } }).lines)).toEqual([
       "macOS is 27 and no 27 update is waiting",
     ])
     const pending = [

@@ -23,24 +23,35 @@
       args:
         creates: "{{ devtools_dir }}/.git"
 
-    # setup rewrites the user and uid lines of flake.nix for this account, so that one file is
-    # expected to differ and is put back before a pull; any other change is the operator's own work.
+    # setup rewrites the user and uid lines of flake.nix for this account. Only those two lines are
+    # setup's own; any other change, in flake.nix or elsewhere, is the operator's work and is kept.
     - name: Check whether the devtools checkout has local work
-      ansible.builtin.command: git -C {{ devtools_dir }} status --porcelain -- . ':(exclude)flake.nix'
+      ansible.builtin.shell: |
+        git -C {{ devtools_dir | quote }} status --porcelain -- . ':(exclude)flake.nix'
+        git -C {{ devtools_dir | quote }} diff -U0 -- flake.nix | grep -E '^[+-][^+-]' | grep -vE '^[+-][[:space:]]*(user|uid) = ' || true
       register: devtools_status
       changed_when: false
       check_mode: false
 
+    - name: Look for a newer devtools revision
+      ansible.builtin.shell: |
+        git -C {{ devtools_dir | quote }} fetch --quiet
+        git -C {{ devtools_dir | quote }} rev-list --count HEAD..@{u}
+      register: devtools_behind
+      changed_when: false
+      check_mode: false
+
+    # flake.nix goes back to the upstream text only to let the pull in, and setup then writes this
+    # account's user and uid again. A run with nothing to pull leaves it as setup wrote it.
     - name: Put flake.nix back before updating
       ansible.builtin.command: git -C {{ devtools_dir }} checkout -- flake.nix
       changed_when: false
-      when: devtools_status.stdout | trim | length == 0
+      when: devtools_status.stdout | trim | length == 0 and devtools_behind.stdout | trim != '0'
 
-    - name: Fast-forward devtools when the checkout is clean
+    - name: Fast-forward devtools
       ansible.builtin.command: git -C {{ devtools_dir }} pull --ff-only
-      register: devtools_pull
-      changed_when: "'Already up to date' not in devtools_pull.stdout"
-      when: devtools_status.stdout | trim | length == 0
+      changed_when: true
+      when: devtools_status.stdout | trim | length == 0 and devtools_behind.stdout | trim != '0'
 
     - name: Say that devtools was not pulled
       ansible.builtin.debug:
@@ -96,14 +107,14 @@
     # the script stops when it cannot find the step to drop, so a change upstream shows up as a failure.
     - name: "Install and configure devtools (watch it: tail -f {{ devtools_log }})"
       ansible.builtin.shell: |
-        set -o pipefail
+        set -euo pipefail
         cd {{ devtools_dir }}
         script="$(mktemp)"
         trap 'rm -f "$script"' EXIT
         sed -e 's#^SCRIPT_DIR=.*#SCRIPT_DIR={{ devtools_dir | quote }}#' \
             -e '/^echo "==> Step 5:/,/^echo "==> Step 6:/{/^echo "==> Step 6:/!d;}' setup/macOS.sh > "$script"
         grep -q '^echo "==> Step 6:' "$script"
-        ! grep -q 'mas get' "$script"
+        if grep -q 'mas get' "$script"; then exit 1; fi
         printf 'y\n' | bash "$script" --profile {{ devtools_profile }} 2>&1 | tee {{ devtools_log | quote }}
         printf '%s\n' {{ devtools_wanted | quote }} > {{ devtools_stamp | quote }}
       args:

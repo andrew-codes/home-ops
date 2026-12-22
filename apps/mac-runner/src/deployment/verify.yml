@@ -35,7 +35,7 @@
       homebrew: "{{ devtools_homebrew }} --version"
       brew_tools: "{{ devtools_homebrew }} bundle check --file {{ admin_home }}/.config/mac-runner/Brewfile"
       infinitary: "test -d {{ infinitary_app }} && /usr/bin/codesign --verify --deep --strict {{ infinitary_app }}"
-      devtools: "test -L {{ admin_home }}/.dotfiles && test -d {{ devtools_dir }}/.git"
+      devtools: "test -L {{ admin_home }}/.dotfiles && test \"$(cat {{ devtools_stamp | quote }})\" = \"$(git -C {{ devtools_dir | quote }} rev-parse HEAD) {{ devtools_profile }}\""
       admin_home_mode: "stat -f '%Lp' {{ admin_home }}"
       ci_exists: "id -Gn {{ ci_username }}"
       ci_hidden: "dscl . -read /Users/{{ ci_username }} IsHidden"
@@ -43,7 +43,7 @@
       ci_reads_ssh: "{{ as_ci }} 'cat {{ admin_home }}/.ssh/authorized_keys' 2>&1"
       ci_reads_keychains: "{{ as_ci }} 'ls {{ admin_home }}/Library/Keychains' 2>&1"
       ci_reads_documents: "{{ as_ci }} 'ls {{ admin_home }}/Documents' 2>&1"
-      ssh_acl: "dseditgroup -o read com.apple.access_ssh"
+      ssh_group: "dscl . -read /Groups/com.apple.access_ssh"
       admin_ssh_member: "dseditgroup -o checkmember -m {{ admin_username }} com.apple.access_ssh"
       ci_ssh_member: "dseditgroup -o checkmember -m {{ ci_username }} com.apple.access_ssh"
       admin_screen_member: "dseditgroup -o checkmember -m {{ admin_username }} com.apple.access_screensharing"
@@ -54,8 +54,8 @@
       ci_qemu: "{{ as_ci }} 'cd / && qemu-system-aarch64 --version'"
       ci_xz: "{{ as_ci }} 'cd / && xz --version'"
       ci_swtpm: "{{ as_ci }} 'cd / && swtpm --version'"
-      ci_runner: "{{ as_ci }} 'cd / && {{ actions_runner_dir }}/bin/Runner.Listener --version'"
-      screen_members: "dscl . -read /Groups/com.apple.access_screensharing GroupMembership"
+      ci_runner: "{{ as_ci }} {{ runner_ready_command | quote }}"
+      screen_group: "dscl . -read /Groups/com.apple.access_screensharing"
       screen_port: "sleep 1 | nc -w 3 127.0.0.1 5900 | head -c 3"
 
   tasks:
@@ -80,6 +80,12 @@
     - name: Index the readings
       ansible.builtin.set_fact:
         r: "{{ dict(probed.results | map(attribute='item.key') | zip(probed.results)) }}"
+
+    - name: Read the update listing
+      ansible.builtin.include_tasks: tasks/interpret-updates.yml
+      vars:
+        listing_out: "{{ r.macos_pending.stdout }}"
+        listing_rc: "{{ r.macos_pending.rc }}"
 
     - name: Work out each check
       ansible.builtin.set_fact:
@@ -116,9 +122,7 @@
           - name: "macOS is 27 and no 27 update is waiting"
             ok: >-
               {{ r.macos_version.stdout | trim is match('^27\.') and
-                 r.macos_pending.rc == 0 and
-                 ('No new software available' in r.macos_pending.stdout or 'Label:' in r.macos_pending.stdout) and
-                 (r.macos_pending.stdout | regex_findall(softwareupdate_pending) | reject('match', '^Command Line Tools') | list | length == 0) }}
+                 listing_valid | bool and listing_pending | length == 0 }}
           - name: the Xcode command line tools are installed and compile
             ok: "{{ r.clt.rc == 0 and r.clt_works.rc == 0 }}"
           - name: "{{ admin_home }} is closed to other accounts (mode 700)"
@@ -132,11 +136,13 @@
           - name: "{{ ci_username }} is a standard user (not an administrator)"
             ok: "{{ r.ci_exists.rc == 0 and 'admin' not in r.ci_exists.stdout.split() }}"
           - name: "{{ ci_username }} is hidden from the login window and cannot use SSH"
+            ok: "{{ r.ci_hidden.stdout | trim is search('1$') and r.ci_ssh_member.stdout is match('no') }}"
+          - name: "only {{ admin_username }} may use SSH"
             ok: >-
-              {{ r.ci_hidden.stdout | trim is search('1$') and
-                 r.ssh_acl.rc == 0 and
-                 r.admin_ssh_member.stdout is match('yes') and
-                 r.ci_ssh_member.stdout is match('no') }}
+              {{ r.ssh_group.rc == 0 and
+                 (r.ssh_group.stdout | regex_findall('(?m)^GroupMembership: *(.*)$') | first | default('') | split) == [admin_username] and
+                 'NestedGroups:' not in r.ssh_group.stdout and
+                 r.admin_ssh_member.stdout is match('yes') }}
           - name: "{{ ci_home }} is private to {{ ci_username }}"
             ok: "{{ r.ci_home_mode.stdout | trim == '700 ' ~ ci_username }}"
           - name: "{{ ci_username }} cannot read {{ admin_username }}'s SSH keys, keychains or documents"
@@ -165,7 +171,9 @@
             ok: "{{ r.screen_port.stdout | trim == 'RFB' }}"
           - name: "only {{ admin_username }} may share the screen"
             ok: >-
-              {{ (r.screen_members.stdout | regex_replace('^GroupMembership:', '') | trim) == admin_username and
+              {{ r.screen_group.rc == 0 and
+                 (r.screen_group.stdout | regex_findall('(?m)^GroupMembership: *(.*)$') | first | default('') | split) == [admin_username] and
+                 'NestedGroups:' not in r.screen_group.stdout and
                  r.admin_screen_member.stdout is match('yes') and
                  r.ci_screen_member.stdout is match('no') }}
 

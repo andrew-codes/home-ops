@@ -769,6 +769,9 @@ const withSshPublicKeyIdentities = async <T>(
       })
       return [
         ...pinArgs,
+        // First on the line, so it outranks a permissive user configuration and is carried
+        // into Ansible's own reconnects through ansible_ssh_common_args.
+        ...(strictHostKeys ? ["-o", "StrictHostKeyChecking=accept-new"] : []),
         "-o",
         "IdentitiesOnly=yes",
         "-o",

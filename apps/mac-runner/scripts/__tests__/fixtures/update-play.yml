@@ -4,6 +4,6 @@
   hosts: localhost
   gather_facts: false
   vars_files:
-    - ../../../src/deployment/vars/main.yml
+    - vars/main.yml
   tasks:
-    - ansible.builtin.import_tasks: ../../../src/deployment/tasks/macos-update.yml
+    - ansible.builtin.import_tasks: tasks/macos-update.yml

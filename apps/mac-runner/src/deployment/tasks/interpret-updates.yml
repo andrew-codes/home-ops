@@ -1,0 +1,19 @@
+---
+# One interpretation of `softwareupdate -l` for deploy (before and after the update) and verify.
+# Input: listing_out and listing_rc. Output: listing_valid and listing_pending, the labels of the
+# pending macOS 27 updates. A listing is valid when softwareupdate succeeded and either says there is
+# nothing new or every entry in it names its version.
+- name: Read the listing
+  ansible.builtin.set_fact:
+    listing_labels: "{{ listing_out | regex_findall(softwareupdate_labels) }}"
+    listing_entries: "{{ listing_out | regex_findall(softwareupdate_entries) }}"
+
+- name: Judge the listing
+  ansible.builtin.set_fact:
+    listing_valid: >-
+      {{ listing_rc | int == 0 and
+         (('No new software available' in listing_out and listing_labels | length == 0) or
+          (listing_labels | length > 0 and listing_labels | length == listing_entries | length)) }}
+    listing_pending: >-
+      {{ listing_entries | selectattr('1', 'match', '^27\.') | map(attribute='0')
+         | reject('match', '^Command Line Tools') | list }}
