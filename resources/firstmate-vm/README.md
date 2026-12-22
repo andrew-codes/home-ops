@@ -18,8 +18,7 @@ it, run `deploy` again and then `verify`.
 
 `provision` stops before it changes anything if the VM does not fit in the host's memory next to k8s-main
 and windows-dev. Both were made smaller on 2026-12-14, so it fit. windows-dev's configuration is 48 GiB again
-since 2026-12-22, so once windows-dev runs with that, it fits only without k8s-main on `pve-next`, see
-[Memory budget](#memory-budget).
+since 2026-12-22, so once windows-dev runs with that, `provision` stops, see [Memory budget](#memory-budget).
 
 The `nx` commands read 1Password. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot
 see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
@@ -91,14 +90,16 @@ by GPU passthrough, the host takes about 6.3 GiB, the two containers about 5 GiB
 windows-dev's configuration went back to 48 GiB (and 32 cores) on 2026-12-22, so once it runs with that, the
 maximums no longer fit. While the host is above 80%, Proxmox holds firstmate near its 24 GiB balloon floor, and
 busy moments lean on the host's 8 GiB of swap; the measurements are in windows-dev's
-[Room on `pve-next`](../windows-dev/README.md#room-on-pve-next). Without k8s-main on `pve-next` the total is
-107.3 GiB, with about 16 GiB to spare.
+[Room on `pve-next`](../windows-dev/README.md#room-on-pve-next). Without k8s-main on `pve-next`, the host's
+own use and the other claims add up to 107.3 GiB, with about 16 GiB to spare.
 
 `pve-prepare.yml` is stricter on purpose: it adds the **configured maximum** of every running guest
 (not the 6.3 GiB the host really takes), this VM's maximum and an 8 GiB reserve, and stops when the
 sum is above the host's memory. It reads the guests live, so it notices when one of them grows again.
 Once windows-dev runs with its 48 GiB (48 + 24 + 5 + 48 + 8 = 133 GiB), or with k8s-main back at 64 GiB, it
-fails, names the numbers and changes nothing. Without k8s-main on `pve-next` it passes again (109 GiB).
+fails, names the numbers and changes nothing. It reads the guests of every node in the Proxmox cluster
+(`pvesh get /cluster/resources`), so it still counts k8s-main after k8s-main moves to another node of the
+cluster, and keeps failing although `pve-next` then has the room.
 
 - k8s-main uses about 6.8 GiB at the worst sustained moment (27 days of node and container
   metrics) and 21 GiB at the single worst working-set peak, so 24 GiB is generous. Its old 64 GiB let the

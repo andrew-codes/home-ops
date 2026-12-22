@@ -67,12 +67,15 @@ The VM id is `30000` ([`scripts/vm.ts`](scripts/vm.ts)), outside the ranges the 
 **Neither `provision` nor `finish-install` restarts the running VM.** `provision.tf` sets `automatic_reboot = false`,
 because the provider would otherwise restart the VM to apply a setting, and unsaved work would be lost.
 
-1. Change [`provision.tf`](src/provision/provision.tf), then run `OP_VAULT=home-ops nx run windows-dev:finish-install`.
+1. Change [`provision.tf`](src/provision/provision.tf), then run `OP_VAULT=home-ops nx run windows-dev:plan`. It
+   changes nothing and prints each planned change. It must say `proxmox_vm_qemu.windows_dev update`, never create,
+   delete or replace. If it says anything else, stop. `finish-install` applies its plan without printing it first.
+2. Run `OP_VAULT=home-ops nx run windows-dev:finish-install`.
    Do not use `provision` on an installed VM. It builds the autounattend ISO again and adds the install media to the VM's
    settings. If you ran it, `finish-install` takes both back.
-2. A setting that needs a restart, such as the memory, the cores or an ISO, stays pending. The run succeeds and the VM
+3. A setting that needs a restart, such as the memory, the cores or an ISO, stays pending. The run succeeds and the VM
    keeps its old value. On `pve-next`, `qm pending 30000` lists what waits.
-3. Save open work, then press **Reboot** on the VM in Proxmox, or run `qm reboot 30000` on `pve-next`. A restart from
+4. Save open work, then press **Reboot** on the VM in Proxmox, or run `qm reboot 30000` on `pve-next`. A restart from
    inside Windows does not apply a pending setting. If the guest is hung and the reboot times out, run
    `qm stop 30000`, then `qm start 30000`.
 
@@ -109,30 +112,32 @@ Grafana (the Proxmox metric stream) on 2026-12-22, while the VM still had 32 GiB
   about 115 GiB most of the time and the whole 123.5 GiB at busy moments, which then lean on swap. Ballooning
   cannot help: firstmate and k8s-main were already held at their floors, and firstmate's host footprint was
   41 GiB while ballooned to 24 GiB (38 GiB on average over four days). The firstmate VM's provision check
-  refuses to run while this lasts; see its [Memory budget](../firstmate-vm/README.md#memory-budget).
+  then refuses to run, see its [Memory budget](../firstmate-vm/README.md#memory-budget).
 - **CPU.** `pve-next` has 32 threads, the most vCPUs Proxmox starts one VM with, and firstmate already
   has 32. Its CPU sensors show two core dies, which fits 16 cores with two threads each. All guests together
   have 85 vCPUs, up from 69. The host averaged 26% CPU over the week before, 78% at the 95th percentile, with
   peaks at 100%. When windows-dev and firstmate are both busy they share the threads, and windows-dev gets
   twice firstmate's share (firstmate's CPU `units` are 50, half the default).
 
-The running VM was resized from 48 GiB to 32 GiB on 2026-12-14. For another size, 48 GiB again included:
+The running VM was resized from 48 GiB to 32 GiB on 2026-12-14. For another size or core count, 48 GiB and 32
+cores again included:
 
 1. **Pre-flight.** In the guest, check what it really uses now and over the last days, and that nothing
    running needs more than the new size (Task Manager, Performance, Memory; or over SSH
    `Get-CimInstance Win32_OperatingSystem | % { [math]::Round(($_.TotalVisibleMemorySize - $_.FreePhysicalMemory)/1MB,1) }`
    for GiB in use). Save open work, and stop Hyper-V guests and WSL (`wsl --shutdown`). On `pve-next`:
-   `qm config 30000 --current | grep -E '^(memory|balloon|hostpci)'` (the running `memory` and `balloon`, and two
-   `hostpci` lines) and `free -g`. Note the two memory values for step 4. If the new size is larger, check
-   that the host has the difference free.
-2. **Resize.** Set `memory` and `balloon` in `provision.tf`, in MiB, and follow
+   `qm config 30000 --current | grep -E '^(memory|balloon|cores|hostpci)'` (the running `memory`, `balloon` and
+   `cores`, and two `hostpci` lines) and `free -g`. Note the `memory`, `balloon` and `cores` values for step 4.
+   If the new size is larger, check that the host has the difference free.
+2. **Resize.** Set `memory` and `balloon` (in MiB) and `cores` in `provision.tf`, and follow
    [Changing a setting of the VM](#changing-a-setting-of-the-vm). The OVMF start with the card attached is slow, so
    wait for the guest agent after the **Reboot** (`qm agent 30000 ping`).
-3. **Verify.** `qm config 30000 --current | grep -E '^(memory|balloon)'` shows the new values (without `--current`
-   it also shows pending ones as if they applied); `free -g` on the host shows the difference; in the guest
-   `Get-CimInstance Win32_ComputerSystem | % TotalPhysicalMemory` is about the new size,
+3. **Verify.** `qm config 30000 --current | grep -E '^(memory|balloon|cores)'` shows the new values (without
+   `--current` it also shows pending ones as if they applied); `free -g` on the host shows the difference; in the
+   guest `Get-CimInstance Win32_ComputerSystem | % TotalPhysicalMemory` is about the new size,
+   `Get-CimInstance Win32_ComputerSystem | % NumberOfLogicalProcessors` is the new core count,
    `Get-PnpDevice -Class Display` lists the NVIDIA card, and Remote Desktop and `ssh` work.
-4. **Roll back.** Do step 2 again with the values from step 1.
+4. **Roll back.** Do step 2 again with the `memory`, `balloon` and `cores` values from step 1.
 
 ## The unattended install
 

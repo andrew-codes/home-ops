@@ -38,8 +38,8 @@ const cpuUnits = 50
 
 /**
  * Maximum memory, MiB (48 GiB). It fit beside k8s-main at 24 GiB and windows-dev at
- * 32 GiB; with windows-dev at 48 GiB it fits only without k8s-main on the host (see
- * the README's memory budget). 64 GiB does not fit.
+ * 32 GiB. With windows-dev at 48 GiB the guests' maximums are more than the host's
+ * memory, so pve-prepare.yml stops (see the README's memory budget). 64 GiB does not fit.
  */
 const memoryMiB = 49152
 
