@@ -721,8 +721,10 @@ or device was found`.** The key press missed the prompt (or the VM was created b
 ## Not verified
 
 `provision` and `finish-install` built the VM on Dec 11, 2026, and a full `deploy` ended without a failed step
-on Dec 17, 2026. The local tests (`nx run windows-dev:test`) run the scripts against stand-ins, not against
-Windows or `pve-next`. These have never run on windows-dev or its host:
+on Dec 17, 2026. Two more ended without a failed step on Dec 22, 2026. SSH did not answer before the first, so
+`deploy` ran `enable-ssh` through the guest agent, and it set up the SSH server. The local tests
+(`nx run windows-dev:test`) run the scripts against stand-ins, not against Windows or `pve-next`. These have never
+run on windows-dev or its host:
 
 - **48 GiB and 32 cores.** Set in `provision.tf` on 2026-12-22. Nobody has recorded applying them with
   `finish-install` and a **Reboot**, or Windows and the card starting with 32 cores.
@@ -731,8 +733,6 @@ Windows or `pve-next`. These have never run on windows-dev or its host:
   apply that leaves the running VM alone.
 - **The first sign-in as it is now.** Windows was installed with an earlier answer file. SSH first and then the
   guest tools, as two commands of their own, have not run in a Windows setup.
-- **`enable-ssh` as it is now.** An older version ran on windows-dev on Dec 16, 2026. The present one ran on a
-  throwaway Windows 11 VM only.
 - **The Tailscale join with the key in `TAILSCALE_AUTH_KEY`.** No recorded `deploy` has joined windows-dev that way.
   It is unknown whether windows-dev removes its temporary key file when the deploy is killed during the join.
 - **The automatic sign-in at boot.** `deploy` sets it up, but nobody has recorded a restart of the VM since then.
