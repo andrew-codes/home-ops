@@ -26,11 +26,14 @@ Never ask for, print or handle the token. gcx keeps it in the OS keychain. On fi
 ```sh
 timeout 20 gcx datasources list                             # datasource UIDs; the victoriametrics UID is generated, so look it up
 timeout 20 gcx metrics query 'up == 0' --since 1h           # PromQL; default datasource is VictoriaMetrics
-timeout 20 gcx metrics query 'ALERTS{alertstate="firing"}'  # alerts firing now
+timeout 20 gcx metrics query 'ALERTS{alertstate="firing"}'  # alerts the main vmalert has firing now; StorageLinkDown is not here (see below)
 # vmalert's rules are data source-managed: `gcx alert rules list` and `gcx alert groups list` return only
 # Grafana-managed rules, which this cluster does not use, so they return no rows here. For each vmalert rule's
 # state, health and lastError, substitute the victoriametrics UID from `gcx datasources list` for
 # <victoriametrics-uid> and keep the quotes. Filter with --jq: gcx writes a large response to /tmp and prints only a reference.
+# That list covers the main vmalert only. StorageLinkDown runs in a second vmalert on its own store, so it is in
+# neither this list nor the ALERTS series above; see "Storage link" in deployments/base/alerting/README.md, and
+# look for it in Grafana's Alertmanager alert groups.
 timeout 20 gcx api "/api/prometheus/<victoriametrics-uid>/api/v1/rules" --jq '.data.groups[].rules[] | {name,state,health,lastError}'
 # Logs: gcx logs query is Loki-only, so call VictoriaLogs (LogsQL) through Grafana's datasource proxy.
 # Substitute the victorialogs UID from `gcx datasources list` for <victorialogs-uid> and keep the quotes.
