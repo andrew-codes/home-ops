@@ -58,7 +58,7 @@
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
         "commands": [
-          "python3 -m unittest discover -s tests",
+          "python3 tests/run_in_parallel.py",
           "bash scripts/test-not-python.sh"
         ],
         "parallel": false,

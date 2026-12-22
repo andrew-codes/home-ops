@@ -36,6 +36,10 @@ see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 | `verify`                          | Checks over SSH. Exits non-zero when any check fails. Its only write is one probe file, created and removed in the share's `.git`.                                    | Probe file only   |
 | `clean/provision`, `lint`, `test` | Drop the clone's Terraform working files, check syntax and formatting, run the jest, Python and alert rule tests (the last need Docker). None of them touches a host. | Local only        |
 
+`test` runs the Python tests several at a time with [`tests/run_in_parallel.py`](tests/run_in_parallel.py),
+one per processor it may use unless `FIRSTMATE_VM_TEST_JOBS` sets how many. Most of them run a whole
+Ansible play, so one after another they take about an hour.
+
 ## How it is built
 
 It follows [`resources/k8s`](../k8s/README.md) and [`resources/windows-dev`](../windows-dev/README.md):
