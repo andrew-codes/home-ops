@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 #
 # Checks the parts of the Verify workflow that decide whether a pull request opened by
-# dependabot[bot] can pass, and that main and deploy-all publish only after every test. GitHub
-# gives Dependabot's runs no Actions secrets, and its login contains brackets, which a Docker
-# image name cannot hold. The tests run in the reusable workflow tests.yml, which the three
+# dependabot[bot] can pass, that a run without secrets, as a fork's is, uploads no coverage, and
+# that main and deploy-all publish only after every test. GitHub gives Dependabot's runs no
+# Actions secrets, and its login contains brackets, which a Docker image name cannot hold. The tests run in the reusable workflow tests.yml, which the three
 # callers share. Needs docker and jq.
 #
 #   scripts/tests/dependabot-pull-request.test.sh [pull request workflow] [reusable tests workflow]
@@ -117,5 +117,22 @@ check "the only Actions secrets in tests.yml are the Coverage step's Codecov tok
       | select(.value == \"\${{ secrets.CODE_COV_TOKEN }}\") | .key] | .[0] // \"missing\")] | join(\" \")" tests_json
 check "the pull request workflow names no secret and passes them to tests.yml" " inherit" \
   "[($uses), (.jobs.tests.secrets // \"missing\")] | join(\" \")"
+
+# Intent: a fork's pull request has no Codecov token, so Coverage uploads nothing. The step's own
+# script runs with and without a token; a stand-in yarn, ahead on PATH, records the upload it would start.
+coverage_run="$(jq -r '[.jobs.other.steps[] | select(.name == "Coverage") | .run] | .[0] // ""' <<<"$tests_json")"
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+printf '#!/bin/sh\necho "$*" >>"%s/uploads"\n' "$scratch" >"$scratch/yarn"
+chmod +x "$scratch/yarn"
+coverage_case() { # token
+  rm -f "$scratch/uploads"
+  PATH="$scratch:$PATH" CODECOV_TOKEN="$1" bash -c "$coverage_run" >/dev/null 2>&1
+  echo "exit $? uploads $(cat "$scratch/uploads" 2>/dev/null || echo none)"
+}
+coverage_cases="$(coverage_case "")|$(coverage_case "a-codecov-token")"
+export coverage_cases
+check "Coverage uploads only when it has a Codecov token" \
+  "exit 0 uploads none|exit 0 uploads run test/coverage/all" 'env.coverage_cases'
 
 [ "$failures" -eq 0 ]

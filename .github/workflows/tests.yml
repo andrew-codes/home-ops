@@ -208,9 +208,15 @@ jobs:
       - name: Coverage
         # Dependabot's runs get no Actions secrets, so they have no Codecov token, and
         # Codecov rate limits uploads without one. Its runs skip the upload and so have
-        # no Codecov statuses; the tests above still run and fail the job.
+        # no Codecov statuses; the tests above still run and fail the job. A fork's pull
+        # request gets no secrets either, so the step uploads only with a token.
         if: always() && github.actor != 'dependabot[bot]'
-        run: yarn run test/coverage/all
+        run: |
+          if [ -z "$CODECOV_TOKEN" ]; then
+            echo "No Codecov token, as in a fork's pull request, so no coverage is uploaded"
+            exit 0
+          fi
+          yarn run test/coverage/all
         env:
           CODECOV_TOKEN: ${{ secrets.CODE_COV_TOKEN }}
           # This step holds a secret, so Nx sends nothing to the cloud and caches nothing here.
