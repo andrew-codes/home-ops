@@ -185,18 +185,18 @@
           - name: devtools is applied
             ok: "{{ r.devtools.rc == 0 }}"
           # Each runtime answers from devtools' own install: the first line is where the login shell
-          # found it, which is never the system's /usr/bin, and the last is what it printed.
+          # found it, which must be devtools' path for it, and the last is what it printed.
           - name: "{{ admin_username }} runs devtools' Node.js"
             ok: >-
-              {{ r.admin_node.rc == 0 and (r.admin_node.stdout_lines | first | default('')) is not match('/usr/bin/') and
+              {{ r.admin_node.rc == 0 and (r.admin_node.stdout_lines | first | default('')) == devtools_runtimes.node and
                  (r.admin_node.stdout_lines | last | default('')) | trim == '2' }}
           - name: "{{ admin_username }} runs devtools' Python"
             ok: >-
-              {{ r.admin_python.rc == 0 and (r.admin_python.stdout_lines | first | default('')) is not match('/usr/bin/') and
+              {{ r.admin_python.rc == 0 and (r.admin_python.stdout_lines | first | default('')) == devtools_runtimes.python3 and
                  (r.admin_python.stdout_lines | last | default('')) | trim == '2' }}
           - name: "{{ admin_username }} runs devtools' Go"
             ok: >-
-              {{ r.admin_go.rc == 0 and (r.admin_go.stdout_lines | first | default('')) is not match('/usr/bin/') and
+              {{ r.admin_go.rc == 0 and (r.admin_go.stdout_lines | first | default('')) == devtools_runtimes.go and
                  (r.admin_go.stdout_lines | last | default('')) is match('go version go') }}
           - name: Infinitary is installed and its signature holds (not joined to a first mate)
             ok: "{{ r.infinitary.rc == 0 }}"

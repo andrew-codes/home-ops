@@ -31,6 +31,12 @@ devtools_dir: "{{ devtools_repos_dir }}/devtools"
 devtools_log: "{{ admin_home }}/Library/Logs/mac-runner-devtools.log"
 # Seconds. A first run builds Nix packages and installs casks.
 devtools_timeout: 7200
+# Where devtools' personal profile puts each runtime for the admin: Volta's shim for Node.js, the
+# account's nix-darwin profile for Python and Go. verify requires the login shell to find each there.
+devtools_runtimes:
+  node: "{{ admin_home }}/.volta/bin/node"
+  python3: "/etc/profiles/per-user/{{ admin_username }}/bin/python3"
+  go: "/etc/profiles/per-user/{{ admin_username }}/bin/go"
 # What a finished devtools setup leaves on the path; Homebrew and Infinitary come with it.
 devtools_homebrew: /opt/homebrew/bin/brew
 infinitary_app: /Applications/Infinitary.app

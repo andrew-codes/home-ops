@@ -253,16 +253,31 @@ suite("verify.yml", () => {
 
   // Intent: "The installation of devtools, infinitary, runtimes, etc. need to be deployed": the admin's
   // runtimes are devtools' own, and the command line tools build a program. Each reading is the probe's
-  // real output on a Mac where that runtime is missing or only the system's answers, or where the
-  // program does not build.
+  // real output on a Mac where that runtime is missing, or answers from the system or another install
+  // (Homebrew's formula, the go.dev installer), or where the program does not build.
   it.each([
     ["andrew runs devtools' Node.js", "admin_node", { out: "", rc: 1 }],
+    [
+      "andrew runs devtools' Node.js",
+      "admin_node",
+      { out: "/opt/homebrew/bin/node\n2\n" },
+    ],
     [
       "andrew runs devtools' Python",
       "admin_python",
       { out: "/usr/bin/python3\n2\n" },
     ],
+    [
+      "andrew runs devtools' Python",
+      "admin_python",
+      { out: "/opt/homebrew/bin/python3\n2\n" },
+    ],
     ["andrew runs devtools' Go", "admin_go", { out: "", rc: 1 }],
+    [
+      "andrew runs devtools' Go",
+      "admin_go",
+      { out: "/usr/local/go/bin/go\ngo version go1.26.10 darwin/arm64\n" },
+    ],
     [
       "the Xcode command line tools are installed and compile",
       "clt_works",
