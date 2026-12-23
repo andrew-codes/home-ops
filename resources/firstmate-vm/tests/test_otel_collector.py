@@ -227,6 +227,9 @@ class Stack:
         docker(
             "run", "--detach", "--name", self.grafana_name, "--network", self.network, "--publish", "127.0.0.1::3000",
             "--env", "GF_SECURITY_ADMIN_PASSWORD=admin",
+            # Grafana otherwise downloads newer copies of its bundled plugins after it starts, and a plugin is
+            # unregistered while its copy is replaced: a query then answers 404 plugin.notRegistered.
+            "--env", "GF_PLUGINS_PREINSTALL_DISABLED=true",
             "--volume", f"{self.dir / 'datasources.yaml'}:/etc/grafana/provisioning/datasources/datasources.yaml:ro",
             "--volume", f"{self.dir / 'dashboards.yaml'}:/etc/grafana/provisioning/dashboards/dashboards.yaml:ro",
             "--volume", f"{DASHBOARD.parent}:/dashboards:ro",
@@ -790,17 +793,6 @@ class ExporterPanelsTests(unittest.TestCase):
             and cls.stack.query("count(infinitary_cost_export_confirmed_through_seconds)", end) != {},
             "the samples to be readable",
         )
-        # Grafana answers its health before its data source plugins are registered.
-        cls.stack.wait_for(lambda: cls.queryable(), "the cost data source to answer")
-
-    @classmethod
-    def queryable(cls):
-        query = {"refId": "A", "datasource": {"type": "prometheus", "uid": "victoriametrics-cost"}, "expr": "vector(1)", "instant": True}
-        try:
-            cls.stack.grafana("/api/ds/query", {"queries": [query], "from": "0", "to": str(int(time.time()) * 1000)})
-        except AssertionError:
-            return False
-        return True
 
     def panel(self, title):
         dashboard = self.stack.grafana("/api/dashboards/uid/infinitary-spend")["dashboard"]
