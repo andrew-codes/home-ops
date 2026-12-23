@@ -1,4 +1,4 @@
-"""Runs the Hardware health dashboard's pve NVMe reports queries in VictoriaMetrics. Needs docker."""
+"""Runs the Hardware health dashboard's pve NVMe reports query in VictoriaMetrics. Needs docker."""
 
 import concurrent.futures
 import itertools
@@ -64,6 +64,10 @@ EDGE = RECORD_WINDOW + READ_LAG
 # a reading that takes up to MAY_TAKE seconds still lands inside for the first.
 INSIDE_EDGE, OUTSIDE_EDGE = EDGE - 20, EDGE + 20
 MAY_TAKE = 15
+# Grafana sends each query of a panel as its own request, and VictoriaMetrics evaluates a read
+# stamped near now at that request's own arrival less READ_LAG, so one refresh can read at several
+# times. Here they are a second apart, which puts a cutoff half a second past the first between them.
+REQUESTS_APART = 1
 
 
 def panel(title):
@@ -72,14 +76,15 @@ def panel(title):
 
 
 def mapped_text(panel, ref_id, value):
-    """The text a value of the query ref_id shows, by the value mappings of its override."""
+    """The text a value of the query ref_id shows: by the value mappings of an override for that
+    query if it has one, as Grafana applies them in place of the panel's own, otherwise by the panel's."""
+    mappings = panel["fieldConfig"]["defaults"].get("mappings", [])
     for override in panel["fieldConfig"]["overrides"]:
         if override["matcher"] == {"id": "byFrameRefID", "options": ref_id}:
-            for prop in override["properties"]:
-                if prop["id"] == "mappings":
-                    for mapping in prop["value"]:
-                        if mapping["type"] == "value" and format(value, "g") in mapping["options"]:
-                            return mapping["options"][format(value, "g")]["text"]
+            mappings = next((prop["value"] for prop in override["properties"] if prop["id"] == "mappings"), mappings)
+    for mapping in mappings:
+        if mapping["type"] == "value" and format(value, "g") in mapping["options"]:
+            return mapping["options"][format(value, "g")]["text"]
     return value
 
 
@@ -93,12 +98,13 @@ def expected_tiles(states):
     return {node: ages.get(node, NO_RECENT_PUSH) for node in listed}
 
 
-def shown(reports, store, reading):
-    """The panel's tiles at reading as {name: value or mapped text}, or a list if a name shows twice."""
+def shown(reports, store, reading, apart=0):
+    """The panel's tiles at reading as {name: value or mapped text}, or a list if a name shows twice.
+    Each query after the first is read apart seconds after the one before it."""
     tiles = [(re.sub(r"\{\{(\w+)\}\}", lambda name: labels.get(name[1], ""), target["legendFormat"]),
               mapped_text(reports, target["refId"], value))
-             for target in reports["targets"]
-             for labels, value in store.instant(target["expr"], reading)]
+             for number, target in enumerate(reports["targets"])
+             for labels, value in store.instant(target["expr"], reading + number * apart)]
     # A name shown twice would be two tiles for one node.
     return dict(tiles) if len({name for name, _ in tiles}) == len(tiles) else tiles
 
@@ -194,6 +200,54 @@ class NVMeReportAgeNearNow(unittest.TestCase):
                 got = shown(reports, store, time.time())
                 took = time.time() - began
                 self.assertLess(took, MAY_TAKE, "the reading came too late for the cases either side of the edge")
+                kinds = ({tile: "age" if isinstance(value, float) else value for tile, value in got.items()}
+                         if isinstance(got, dict) else got)
+                self.assertEqual(kinds, expected)
+
+
+class NVMeReportOneRefresh(unittest.TestCase):
+    """Intent, from the captain's choice on the panel's review: one refresh shows each node once,
+    with one state, even when its reads land on both sides of a cutoff."""
+
+    def test_a_refresh_read_across_a_cutoff_shows_each_node_once(self):
+        """The refresh's reads are REQUESTS_APART seconds apart and a cutoff falls half a second
+        after the first: a listed node's last push leaving the 7 days, or the record's newest
+        sample leaving its 2 minutes. Each node shows once, as it stood at the first read."""
+        reports = panel("pve NVMe reports")
+        cases = {
+            "a listed node's last push leaves the 7 days": (
+                {"pve-next": (120, 30), "second-node": (KEPT_FOR - 0.5, 30)},
+                {"pve-next": "age", "second-node": "age"}),
+            "the record's newest sample leaves its 2 minutes": (
+                {"pve-next": (120, RECORD_WINDOW - 0.5), "second-node": (KEPT_FOR + DAY, RECORD_WINDOW - 0.5)},
+                {"pve-next": "age", "second-node": NO_RECENT_PUSH}),
+        }
+        self.check(reports, cases, REQUESTS_APART)
+
+    def test_a_pushing_node_whose_clock_runs_ahead_shows_its_age(self):
+        """A push VictoriaMetrics takes 5 seconds before a read, from a node whose clock runs 6
+        seconds ahead, carries a time 1 second after the read: the node still shows an age, not a state."""
+        reports = panel("pve NVMe reports")
+        cases = {"pve-next's clock runs ahead": ({"pve-next": (5, 30, 6)}, {"pve-next": "age"})}
+        self.check(reports, cases, 0)
+
+    def check(self, reports, cases, apart):
+        store = Store(self.addCleanup)
+        lines = []
+        readings = {}
+        for number, (name, (nodes, _)) in enumerate(cases.items()):
+            reading = readings[name] = FIRST_READING + number * CASE_EVERY
+            for node, (pushed_ago, recorded_ago, *ahead) in nodes.items():
+                newest = reading - recorded_ago
+                lines += [f'{MEMBERSHIP}{{host="{node}"}} 1 {round((newest - back) * 1000)}' for back in range(0, 901, RECORDED_EVERY)]
+                last = reading - pushed_ago
+                # The value is the node's own clock; the timestamp is when VictoriaMetrics took it.
+                lines += [f'{HEARTBEAT}{{host="{node}"}} {last - back + sum(ahead)} {round((last - back) * 1000)}'
+                          for back in range(0, 3601, EVERY)]
+        store.push(lines)
+        for name, (_, expected) in cases.items():
+            with self.subTest(name):
+                got = shown(reports, store, readings[name], apart)
                 kinds = ({tile: "age" if isinstance(value, float) else value for tile, value in got.items()}
                          if isinstance(got, dict) else got)
                 self.assertEqual(kinds, expected)

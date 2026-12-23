@@ -2003,33 +2003,9 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "(time() - max by (host) (last_over_time(nvme_health_push_timestamp_seconds[7d]))) and on (host) last_over_time(pve:expected_node[2m]) or (time() - max by (host) (last_over_time(nvme_health_push_timestamp_seconds[7d]))) unless on () last_over_time(pve:expected_node[2m])",
+          "expr": "(clamp_min(time() - max by (host) (last_over_time(nvme_health_push_timestamp_seconds[7d])), 0) and on (host) last_over_time(pve:expected_node[2m])) or (clamp_min(time() - max by (host) (last_over_time(nvme_health_push_timestamp_seconds[7d])), 0) unless on () last_over_time(pve:expected_node[2m])) or -(max by (host) (last_over_time(pve:expected_node[2m])) unless on (host) last_over_time(nvme_health_push_timestamp_seconds[7d])) or label_replace(-2 * absent_over_time(pve:expected_node[2m]), \"host\", \"node list\", \"\", \"\")",
           "legendFormat": "{{host}}",
           "refId": "A",
-          "range": false,
-          "instant": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "editorMode": "code",
-          "expr": "max by (host) (last_over_time(pve:expected_node[2m])) unless on (host) last_over_time(nvme_health_push_timestamp_seconds[7d])",
-          "legendFormat": "{{host}}",
-          "refId": "B",
-          "range": false,
-          "instant": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "editorMode": "code",
-          "expr": "absent_over_time(pve:expected_node[2m])",
-          "legendFormat": "node list",
-          "refId": "C",
           "range": false,
           "instant": true
         }
@@ -2067,59 +2043,27 @@
                   "color": "text"
                 }
               }
+            },
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "none in 7 days",
+                  "color": "red",
+                  "index": 0
+                },
+                "-2": {
+                  "text": "missing",
+                  "color": "orange",
+                  "index": 1
+                }
+              }
             }
           ],
           "decimals": 0,
           "noValue": "never"
         },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byFrameRefID",
-              "options": "B"
-            },
-            "properties": [
-              {
-                "id": "mappings",
-                "value": [
-                  {
-                    "type": "value",
-                    "options": {
-                      "1": {
-                        "text": "none in 7 days",
-                        "color": "red",
-                        "index": 0
-                      }
-                    }
-                  }
-                ]
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byFrameRefID",
-              "options": "C"
-            },
-            "properties": [
-              {
-                "id": "mappings",
-                "value": [
-                  {
-                    "type": "value",
-                    "options": {
-                      "1": {
-                        "text": "missing",
-                        "color": "orange",
-                        "index": 0
-                      }
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
+        "overrides": []
       },
       "options": {
         "reduceOptions": {
