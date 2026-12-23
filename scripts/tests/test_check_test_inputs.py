@@ -110,6 +110,9 @@ class ContainerMountsBoundedTests(unittest.TestCase):
         (["--mount", "type=bind,target=/no-source"], None), (["--mount", "type=npipe,source=p,target=/p"], None),
         (["--mount", "type=volume,source=data,target=/d,volume-opt=o=bind,volume-opt=device=/repo/apps"], None),
         (["--mount", 'type=bind,"source=/repo/apps/h,i",target=/h'], None),
+        (["--mount", "Type=Bind,Source=/repo/apps/k,Target=/k"], ["/repo/apps/k"]),
+        (["--mount", "type=bind,source=/repo/apps/l,src=/repo/apps/m,target=/m"], ["/repo/apps/m"]),
+        (["--mount", "Type=Volume,Source=data,Volume-Opt=o=bind,Target=/d"], None),
     ]
     PREFIXES = [[], ["--context", "default"], ["-H", "unix:///run/docker.sock"], ["--debug"]]
     SUBCOMMANDS = [["run"], ["create"], ["container", "run"]]
@@ -200,12 +203,15 @@ class ExecModeTests(unittest.TestCase):
             self.assertEqual(0, result.returncode, f"audit={audit}: {result.stderr}")
 
     def test_a_read_through_a_folder_link_the_test_removed_counts_as_the_file_it_reached(self):
-        # Review finding: the playbook tests link a temporary folder to repository files, and the
-        # folder is gone by the time the trace is judged. A shell redirect opens the file and looks
-        # at nothing else, so only the path strace gives the descriptor names the file it reached.
-        result = self.run_task('d="$(mktemp -d)" && ln -s "$(pwd)/../../apps/pve" "$d/pve" && : < "$d/pve/project.json"; rm -rf "$d"')
-        self.assertEqual(1, result.returncode, result.stderr)
-        self.assertIn("reads apps/pve/project.json, which its inputs do not declare", result.stderr)
+        # Review findings: the playbook tests link a temporary folder to repository files, and the
+        # folder is gone by the time the trace is judged; an open for reading and writing reads too.
+        # A shell redirect opens the file and looks at nothing else, so only the path strace gives
+        # the descriptor names the file it reached. <> opens without truncating.
+        for redirect in ("<", "<>"):
+            with self.subTest(redirect=redirect):
+                result = self.run_task(f'd="$(mktemp -d)" && ln -s "$(pwd)/../../apps/pve" "$d/pve" && : {redirect} "$d/pve/project.json"; rm -rf "$d"')
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn("reads apps/pve/project.json, which its inputs do not declare", result.stderr)
 
     def test_a_look_through_a_tracked_folder_link_counts_as_the_file_it_reaches(self):
         # Review finding: apps/pve/src/deploy/library is a tracked link to packages/ansible/library.
@@ -307,6 +313,10 @@ class CacheKeyTests(unittest.TestCase):
                 subprocess.run(["sh", "-c", docker[0]], env={**os.environ, **extra}, text=True, capture_output=True).stdout
                 for extra in ({}, {"DOCKER_HOST": f"unix://{folder}/no-daemon.sock"})
             ]
+        self.assertIn("Server:", answers[0], "this check needs a Docker daemon that answers")
+        self.assertNotIn("Server:", answers[1])
+        # Docker 29 says "check if ... the daemon is running"; earlier clients "Is the docker daemon running?".
+        self.assertRegex(answers[1], r"daemon (is )?running")
         self.assertNotEqual(answers[0], answers[1], answers)
 
 
