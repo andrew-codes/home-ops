@@ -819,8 +819,16 @@ fails the deploy:
   driver (`HKLM:\SYSTEM\CurrentControlSet\Services\PawnIO`) and
   `C:\Program Files\OhmGraphite\OhmGraphite.log`.
 - PresentMon accepts `--no_track_display --no_track_gpu --no_track_input`
-  together (documented, not yet run) and writes `Application` and
-  `MsBetweenPresents` columns. `fps-exporter.log` records its messages.
+  together (documented, not yet run) and writes `Application`, `ProcessID` and
+  `MsBetweenPresents` columns. The summariser needs all three: without `ProcessID` it
+  cannot tell which program presented and stops with an error that `fps-exporter.log`
+  records, then PresentMon restarts. The log also holds PresentMon's own messages.
+- The game picker works on the machine: run
+  [`tests/windows-game-lookup.check.ps1`](tests/windows-game-lookup.check.ps1) as an
+  ordinary user on a disposable Windows machine (it checks the CIM path lookup,
+  library discovery and the file the summariser writes), then play a game and confirm it
+  appears in the dashboard's **Game** filter. The SYSTEM-context lookup is only proved by
+  that session; see [Which application is the game](#which-application-is-the-game).
 - vmagent's scrapes arrive from the cluster node's address. The firewall rules
   allow only `k8s/ip`; if the cluster's network does not source-NAT pod traffic,
   the scrape is blocked and the rules need the pod network instead.
