@@ -134,10 +134,12 @@ check "windows-dev's tests run cloud-free beside pve's and both results count" "
 # own skip line runs here against a cache that an ordinary run has just filled; the run between
 # them shows the cache would otherwise replay the pass.
 skip_line="$(jq -r '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | .run | split("\n")[] | select(contains("skip=\"--skip-nx-cache\""))] | unique | if length == 1 then .[0] elif length == 0 then error("no token step has a skip line") else error("the token steps differ in their skip line") end' <<<"$tests_json")" || skip_line=""
-run_cached() { # label, then the script to run
-  (cd "$ROOT" && NX_DAEMON=false NX_NO_CLOUD=true NX_CACHE_DIRECTORY="$scratch/cache" NX_CLOUD_ACCESS_TOKEN="" AUDIT_TEST_INPUTS="" \
-    bash -c "$2" >"$scratch/$1.txt" 2>&1) || echo "      $1 run failed: $(tail -5 "$scratch/$1.txt")" >&2
-  if grep -q "1/1 hit\|read the output from the cache" "$scratch/$1.txt"; then echo hit; else echo ran; fi
+run_cached() { # label, then the script to run; prints hit, ran or failed
+  if ! (cd "$ROOT" && NX_DAEMON=false NX_NO_CLOUD=true NX_CACHE_DIRECTORY="$scratch/cache" NX_CLOUD_ACCESS_TOKEN="" AUDIT_TEST_INPUTS="" \
+    bash -c "$2" >"$scratch/$1.txt" 2>&1); then
+    echo "      $1 run failed: $(tail -5 "$scratch/$1.txt")" >&2
+    echo failed
+  elif grep -q "1/1 hit\|read the output from the cache" "$scratch/$1.txt"; then echo hit; else echo ran; fi
 }
 if [ -z "$skip_line" ]; then
   echo "FAIL  the token steps hold no single skip line to run"
