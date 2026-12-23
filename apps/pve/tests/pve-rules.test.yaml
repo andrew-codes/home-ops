@@ -49,24 +49,23 @@ tests:
 
   # Each node pushes its own heartbeat under its host label. "second-node" stands in for the
   # private name of the second node, which pushes the same series (apps/pve, PVE_NODE). Intent: a
-  # silent pve-next raises the alert while another node keeps pushing, 25 minutes after its last
-  # push. The second node's own rule is tested in pve-rules-expected.test.yaml.
+  # silent pve-next raises the alert while another node keeps pushing: first at the evaluation 25
+  # minutes after its last push (20 minutes without a push, held for 5), or 5 minutes after the
+  # rule starts when it never pushed. The second node's own rule is tested in
+  # pve-rules-expected.test.yaml.
   - name: pve-next's timer that stopped pushing fires while another node keeps pushing
     interval: 1m
     input_series:
-      # Last push at minute 10.
+      # Last push at minute 10, so the first firing evaluation is minute 35.
       - series: 'nvme_health_push_timestamp_seconds{host="pve-next"}'
         values: "1x10 _x60"
       - series: 'nvme_health_push_timestamp_seconds{host="second-node"}'
         values: "1x70"
     alert_rule_test:
-      - eval_time: 20m
-        alertname: PVENVMeHealthMetricsMissing
-        exp_alerts: []
       - eval_time: 34m
         alertname: PVENVMeHealthMetricsMissing
         exp_alerts: []
-      - eval_time: 36m
+      - eval_time: 35m
         alertname: PVENVMeHealthMetricsMissing
         exp_alerts:
           - exp_labels:
@@ -83,7 +82,10 @@ tests:
       - series: 'nvme_health_push_timestamp_seconds{host="second-node"}'
         values: "1x30"
     alert_rule_test:
-      - eval_time: 10m
+      - eval_time: 4m
+        alertname: PVENVMeHealthMetricsMissing
+        exp_alerts: []
+      - eval_time: 5m
         alertname: PVENVMeHealthMetricsMissing
         exp_alerts:
           - exp_labels:
