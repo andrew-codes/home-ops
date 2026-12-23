@@ -93,6 +93,13 @@
       }
     },
     "test/ci-part": {
+      "inputs": [
+        "default",
+        "^default",
+        "testShared",
+        "{workspaceRoot}/deployments/base/grafana/**/*",
+        "{workspaceRoot}/deployments/base/metrics/vmsingle.yaml"
+      ],
       "executor": "nx:run-commands",
       "options": {
         "cwd": "{projectRoot}",

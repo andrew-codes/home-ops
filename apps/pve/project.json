@@ -30,7 +30,11 @@
         "default",
         "^default",
         "testShared",
-        "{workspaceRoot}/deployments/production/alerting/pve-vmrules.yaml"
+        "{workspaceRoot}/deployments/production/alerting/pve-vmrules.yaml",
+        "{workspaceRoot}/deployments/base/alerting/vmalertmanager.yaml",
+        "{workspaceRoot}/deployments/base/grafana/dashboards/pve.json",
+        "{workspaceRoot}/deployments/production/pve-expected-nodes/**/*",
+        "{workspaceRoot}/clusters/production/apps.yaml"
       ],
       "executor": "nx:run-commands",
       "options": {
