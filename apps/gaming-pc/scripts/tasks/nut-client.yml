@@ -5,6 +5,17 @@
 # nut_client_tools_dir, the folder the deploy copied src/ to, and the NUT values
 # deploy.ts passes. See README.md#nut-ups-monitoring.
 
+# deploy.ts sets nut_client_enabled to false while both NUT monitor fields are
+# blank in 1Password, as they are until the UPS is installed.
+# tests/nut-client.check.yml leaves it unset, so the step runs there.
+- name: Skip WinNUT-Client, UPS monitoring is not set up
+  ansible.builtin.debug:
+    msg: >-
+      WinNUT-Client step skipped: nut/monitor-username and nut/monitor-password
+      are blank in 1Password, so UPS monitoring is not set up. Fill in both once
+      the UPS is installed, then run the deploy again.
+  when: not (nut_client_enabled | default(true) | bool)
+
 # become, as the deploy's other per-user steps use it: the play signs in over
 # SSH with a key, and that logon has no password to unlock DPAPI, which the
 # script needs to encrypt NutLogin and NutPassword for WinNUT-Client. become
@@ -14,6 +25,7 @@
   ansible.windows.win_shell: |
     pwsh -NoProfile -File "{{ nut_client_tools_dir }}\configure-nut-client.ps1"
   register: nut_client_config
+  when: nut_client_enabled | default(true) | bool
   # A failure of become or of the module itself may leave no stdout, only
   # a message or stderr.
   changed_when: (nut_client_config.stdout | default('')) is search('RESULT configure=Configured|autostart=Configured| start=(Started|Restarted)| stopped=[1-9]')
@@ -42,6 +54,7 @@
 # stderr or stdout, in any letter case and with whitespace collapsed, so a
 # value an excerpt cuts in two is still found.
 - name: Report the WinNUT-Client step
+  when: nut_client_enabled | default(true) | bool
   ansible.builtin.assert:
     # A result Ansible could not read, such as one cut short, keeps the exit
     # code, which can be 0, and has no stdout; win_shell's own result always has one.

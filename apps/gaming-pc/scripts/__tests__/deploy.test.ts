@@ -32,7 +32,10 @@ const values: Record<string, string> = {
   "k8s/ip": "10.2.0.10",
 }
 
-const configurationApi = (overrides: Record<string, string> = {}) => {
+// An override of undefined leaves that item out, as if it were not in 1Password.
+const configurationApi = (
+  overrides: Record<string, string | undefined> = {},
+) => {
   const all = { ...values, ...overrides }
   return {
     get: jest.fn(async (name: string) => {
@@ -83,6 +86,7 @@ describe("deploy", () => {
       nut_ups_name: "ups",
       nut_battery_charge_floor: 30,
       nut_monitor_username: "monitor",
+      nut_client_enabled: true,
       k8s_node_ip: "10.2.0.10",
       gaming_pc_storage_wipe: false,
       gaming_pc_storage_required: false,
@@ -123,6 +127,36 @@ describe("deploy", () => {
 
     expect(runPlaybook).not.toHaveBeenCalled()
   })
+
+  // The gaming PC deploy must not wait on the UPS installation, and both NUT
+  // monitor fields stay blank until then. op read gives a blank field as "".
+  it("turns the WinNUT-Client step off while both NUT monitor fields are blank, without needing truenas/ip", async () => {
+    await deploy(
+      configurationApi({
+        "nut/monitor-username": "",
+        "nut/monitor-password": "",
+        "truenas/ip": undefined,
+      }),
+    )
+
+    expect(runPlaybook).toHaveBeenCalledTimes(1)
+    expect((runPlaybook as jest.Mock).mock.calls[0][2]).toMatchObject({
+      nut_client_enabled: false,
+    })
+  })
+
+  // Windows PowerShell drops an environment variable set to an empty string,
+  // so a single blank value reaches configure-nut-client.ps1 as "not set".
+  it.each(["nut/monitor-username", "nut/monitor-password", "truenas/ip"])(
+    "stops before the play when only %s is blank in 1Password",
+    async (field) => {
+      await expect(deploy(configurationApi({ [field]: "" }))).rejects.toThrow(
+        `${field} is empty in 1Password`,
+      )
+
+      expect(runPlaybook).not.toHaveBeenCalled()
+    },
+  )
 
   it("leaves no file in the project holding a password or a key", async () => {
     await deploy(configurationApi())

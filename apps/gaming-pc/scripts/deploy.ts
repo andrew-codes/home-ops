@@ -34,8 +34,33 @@ const run = async (
   ])
   const nutMonitorUsername = await configurationApi.get("nut/monitor-username")
   const nutMonitorPassword = await configurationApi.get("nut/monitor-password")
-  // The UPS (NUT) server is the TrueNAS box, see apps/truenas.
-  const nutServerAddress = await configurationApi.get("truenas/ip")
+  // Both monitor fields stay blank until the UPS is installed, and the
+  // WinNUT-Client step is skipped until then. The step hands these values to
+  // its script as environment variables, and Windows PowerShell drops a
+  // variable set to an empty string, so a single blank one would reach the
+  // script as "not set", at the end of the play.
+  const nutClientEnabled =
+    nutMonitorUsername !== "" || nutMonitorPassword !== ""
+  let nutServerAddress = ""
+  if (nutClientEnabled) {
+    for (const [field, value, other] of [
+      ["nut/monitor-username", nutMonitorUsername, "nut/monitor-password"],
+      ["nut/monitor-password", nutMonitorPassword, "nut/monitor-username"],
+    ]) {
+      if (value === "") {
+        throw new Error(
+          `${field} is empty in 1Password, but ${other} is filled in. The WinNUT-Client step needs both, and the other hosts' NUT clients share this account: fill in ${field}, then run the deploy again. The deploy skips the step only while both are blank, as they are before the UPS is installed.`,
+        )
+      }
+    }
+    // The UPS (NUT) server is the TrueNAS box, see apps/truenas.
+    nutServerAddress = await configurationApi.get("truenas/ip")
+    if (nutServerAddress === "") {
+      throw new Error(
+        "truenas/ip is empty in 1Password. The WinNUT-Client step needs it to reach the NUT server: fill it in, then run the deploy again.",
+      )
+    }
+  }
   // The cluster node scrapes the exporters this deploy installs, so the
   // firewall rules for their ports name this address and no other.
   const k8sNodeIp = await configurationApi.get("k8s/ip")
@@ -65,6 +90,7 @@ const run = async (
       nut_ups_name: "ups",
       nut_battery_charge_floor: 30,
       nut_monitor_username: nutMonitorUsername,
+      nut_client_enabled: nutClientEnabled,
       k8s_node_ip: k8sNodeIp,
       gaming_pc_storage_wipe: storageWipe,
       gaming_pc_storage_required: storageRequired,

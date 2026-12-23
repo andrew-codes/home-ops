@@ -473,7 +473,8 @@ monitoring plus auto-shutdown, not just alerting.
 - **Last in the playbook, and a failure stops the deploy.** A misconfigured client
   here can shut this host down unexpectedly, so silently tolerating a bad config
   would be worse than blocking the deploy; being last lets every other task
-  complete first.
+  complete first. This holds while the step is on; see
+  [skipped until the UPS is installed](#nut-ups-monitoring) below.
 - **Runs as its own Ansible task, `no_log`'d**, separate from the software.ps1
   install task above, so the NUT monitor credentials never appear in Ansible's
   output while the existing Microsoft Store warning visibility
@@ -507,7 +508,8 @@ monitoring plus auto-shutdown, not just alerting.
   (in the test target) checks the lookup, the hiding of the NUT settings, which
   clients the step stops and starts, the sign-in task comparison, that the restart
   marker comes before any setting, the load errors, and the Ansible tasks around
-  the script with a stand-in `win_shell`. It also runs the real "Report the
+  the script with a stand-in `win_shell`, including the skip while
+  `nut_client_enabled` is false. It also runs the real "Report the
   WinNUT-Client step" task for every monitor password up to 3 characters made of
   `q` and a space against every text up to 3 characters made of `q`, `Q` and a
   line break, in Ansible's message, stderr, stdout and a `FAILED` line. It checks
@@ -524,6 +526,19 @@ monitoring plus auto-shutdown, not just alerting.
   `nut/monitor-username` / `nut/monitor-password` 1Password fields via
   `configurationApi` in [`scripts/deploy.ts`](scripts/deploy.ts) - one monitor
   account for every client, matching how the NAS itself models it.
+- **Skipped until the UPS is installed.** While `nut/monitor-username` and
+  `nut/monitor-password` are both blank in 1Password, `deploy.ts` turns the step
+  off (`nut_client_enabled: false`). The deploy then prints
+  `WinNUT-Client step skipped: nut/monitor-username and nut/monitor-password are blank in 1Password`
+  and finishes, without reading `truenas/ip`. winget still installs WinNUT-Client,
+  but nothing configures or starts it. To turn the step on, fill in both fields,
+  then run the deploy again.
+- **A single blank NUT value stops the deploy before the play starts.** When only
+  one of the two monitor fields is blank, or both are filled in and `truenas/ip` is
+  blank, `deploy.ts` stops and names that field. The step hands those values to its
+  script as environment variables, and Windows PowerShell drops a variable set to an
+  empty string. Without this check the play ran to its last step and failed with
+  `Required environment variable NUT_MONITOR_USERNAME is not set`.
 
 ### The Microsoft Store apps are best-effort
 
