@@ -3,6 +3,31 @@
 # a check of the storages and the backup key on the new node, and the third vote. HA stays
 # off: nothing here enables ha-manager or adds a resource (see README.md).
 
+# The same two-node quorum on both nodes, before anything is written to the shared files or
+# either vote is added.
+- name: Read the votes on both nodes
+  ansible.builtin.command: pvecm status
+  delegate_to: "{{ item }}"
+  environment: "{{ hostvars[item].cluster_environment | default({}) }}"
+  loop:
+    - "{{ cluster_first_host }}"
+    - "{{ cluster_new_host }}"
+  register: cluster_pair_status
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Fail unless both nodes are quorate in the two-node cluster
+  ansible.builtin.fail:
+    msg: "{{ item.item }} is not quorate in the two-node cluster {{ cluster_name }}. Read pvecm status on both nodes and see the README's rollback."
+  loop: "{{ cluster_pair_status.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: >-
+    item.rc != 0 or not (item.stdout | pvecm_status).quorate
+    or (item.stdout | pvecm_status).nodes != 2
+    or (item.stdout | pvecm_status).cluster_name != cluster_name
+
 # /etc/pve/priv/authorized_keys is the file every node's /root/.ssh/authorized_keys links to
 # once it is in the cluster. pmxcfs cannot take the temporary file lineinfile renames over a
 # file, so the line is written in place.
@@ -23,9 +48,8 @@
   environment: "{{ hostvars[cluster_new_host].cluster_environment | default({}) }}"
   register: cluster_new_storages
   until: >-
-    cluster_expected_storages | difference(
-      cluster_new_storages.stdout | from_json | selectattr('active', 'equalto', 1) | map(attribute='storage') | list
-    ) | length == 0
+    cluster_new_storages.rc == 0
+    and cluster_expected_storages | difference(cluster_new_storages.stdout | pve_active_storages) | length == 0
   retries: 12
   delay: 5
   changed_when: false
@@ -35,12 +59,12 @@
 - name: Fail when a storage is not active on the new node
   ansible.builtin.fail:
     msg: >-
-      The new node does not show {{ cluster_expected_storages | join(' and ') }} as active.
+      {% if cluster_new_storages.rc != 0 %}Reading the storages of the new node failed with status {{ cluster_new_storages.rc }}: {{ cluster_new_storages.stderr | default('') | truncate(300) }}
+      {% else %}The new node does not show {{ cluster_expected_storages | join(' and ') }} as active.{% endif %}
       Read pvesh get /nodes/{{ hostvars[cluster_new_host].cluster_facts.hostname }}/storage on it.
   when: >-
-    cluster_new_storages.rc != 0 or cluster_expected_storages | difference(
-      cluster_new_storages.stdout | from_json | selectattr('active', 'equalto', 1) | map(attribute='storage') | list
-    ) | length > 0
+    cluster_new_storages.rc != 0
+    or cluster_expected_storages | difference(cluster_new_storages.stdout | pve_active_storages) | length > 0
 
 - name: Stat the backup key on the new node
   ansible.builtin.stat:
@@ -53,6 +77,40 @@
   ansible.builtin.fail:
     msg: The new node cannot read the PBS backup key {{ cluster_backup_key_file }}, so it could not restore an encrypted backup.
   when: not (cluster_backup_key.stat.exists and cluster_backup_key.stat.readable | default(false) and cluster_backup_key.stat.size > 0)
+
+# The join replaced the new node's storage.cfg with the cluster's. When local-lvm was restricted
+# to pve-next because this node has no thin pool, the directory storages it had before are put
+# back, restricted to it; another kind is named, never guessed.
+- name: Read the storages the cluster has now
+  ansible.builtin.command: pvesh get /storage --output-format json
+  register: cluster_storages_now
+  changed_when: false
+  check_mode: false
+  when: cluster_restrict_local_lvm | bool and not hostvars[cluster_new_host].cluster_facts.thin_pool
+
+- name: Put back the new node's own directory storages
+  ansible.builtin.command:
+    argv: "{{ ['pvesm', 'add', 'dir', item.storage, '--path', item.path, '--content', item.content | default('images,rootdir'), '--nodes', hostvars[cluster_new_host].cluster_facts.hostname] }}"
+  loop: >-
+    {{ hostvars[cluster_new_host].cluster_own_storages | default([])
+       | selectattr('type', 'equalto', 'dir')
+       | rejectattr('storage', 'in', (cluster_storages_now.stdout | from_json | map(attribute='storage') | list))
+       | list }}
+  loop_control:
+    label: "{{ item.storage }}"
+  when: cluster_storages_now is not skipped
+
+- name: Fail when a storage of another kind was lost
+  ansible.builtin.fail:
+    msg: "The new node had the storage {{ item.storage }} ({{ item.type }}) before the join, and the cluster does not have it now. Add it back by hand, with --nodes set to the new node."
+  loop: >-
+    {{ hostvars[cluster_new_host].cluster_own_storages | default([])
+       | rejectattr('type', 'equalto', 'dir')
+       | rejectattr('storage', 'in', (cluster_storages_now.stdout | from_json | map(attribute='storage') | list))
+       | list }}
+  loop_control:
+    label: "{{ item.storage }}"
+  when: cluster_storages_now is not skipped
 
 - name: The third vote on the PBS VM
   ansible.builtin.import_tasks: cluster-qdevice.yml

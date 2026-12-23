@@ -69,6 +69,7 @@ const run = async (deps: RunDeps): Promise<boolean> => {
     await listKnownClients(session),
     networks,
     nodes,
+    plan.clients,
   )
   for (const check of verified) {
     out(`${check.ok ? "PASS" : "FAIL"} - ${check.name}`)

@@ -62,10 +62,18 @@ let keyLogsIn = true
 beforeEach(() => {
   jest.clearAllMocks()
   keyLogsIn = true
-  jest
-    .mocked(withSshPublicKeyIdentities)
-    .mockImplementation((async (_keys, _methods, use) =>
-      use(async () => ({ ansibleVars: {}, found: keyLogsIn }))) as never)
+  jest.mocked(withSshPublicKeyIdentities).mockImplementation((async (
+    _keys,
+    _methods,
+    use,
+    isolation,
+  ) =>
+    use(async () => ({
+      ansibleVars: {
+        ansible_ssh_common_args: `-o ControlPath=/cp/${isolation.destination}`,
+      },
+      found: keyLogsIn,
+    }))) as never)
   jest
     .mocked(withUnifiSession)
     .mockImplementation((async (_transport, _credentials, use) =>
@@ -113,11 +121,29 @@ describe("cluster", () => {
     })
   })
 
+  // Review finding ssh-isolation: both inventory hosts shared pve-next's control connection.
+  it("gives each node its own ssh connection, chosen per host by the play", async () => {
+    await cluster(configuration(), undefined, { mode: "check" })
+
+    const vars = run.mock.calls[0][2]
+    expect(vars.cluster_ssh).toEqual({
+      "192.0.2.5": {
+        ansible_ssh_common_args: "-o ControlPath=/cp/root@192.0.2.5",
+      },
+      "192.0.2.6": {
+        ansible_ssh_common_args: "-o ControlPath=/cp/root@192.0.2.6",
+      },
+    })
+    expect(vars.ansible_ssh_common_args).toBe(
+      '{{ cluster_ssh[inventory_hostname]["ansible_ssh_common_args"] }}',
+    )
+  })
+
   it("passes the router's reservations by address, only the reserved ones of the two nodes", async () => {
     await cluster(configuration(), undefined, { mode: "check" })
 
     expect(run.mock.calls[0][2]).toMatchObject({
-      cluster_reservations: { "192.0.2.5": { mac: "aa:bb:cc:00:00:01" } },
+      cluster_reservations: { "192.0.2.5": { macs: ["aa:bb:cc:00:00:01"] } },
     })
   })
 
@@ -132,18 +158,19 @@ describe("cluster", () => {
     expect(JSON.stringify(vars)).not.toContain("node two root password")
   })
 
-  it("does not read the PBS address for a check, or without the PBS vote", async () => {
-    const check = configuration()
-    await cluster(check, undefined, { mode: "check" })
-    process.env.PVE_CLUSTER_THIRD_VOTE = "two-votes"
-    const join = configuration()
-    await cluster(join, undefined, { mode: "join" })
+  it("reads the PBS address for the check too and not for two votes", async () => {
+    await cluster(configuration(), undefined, { mode: "check" })
+    expect(run.mock.calls[0][2]).toMatchObject({
+      cluster_qdevice_host: "192.0.2.21",
+    })
 
-    for (const api of [check, join]) {
-      expect(
-        (api.get as jest.Mock).mock.calls.map(([name]) => name),
-      ).not.toContain("pbs/ip")
-    }
+    process.env.PVE_CLUSTER_THIRD_VOTE = "two-votes"
+    const twoVotes = configuration()
+    await cluster(twoVotes, undefined, { mode: "join" })
+
+    expect(
+      (twoVotes.get as jest.Mock).mock.calls.map(([name]) => name),
+    ).not.toContain("pbs/ip")
     expect(run.mock.calls[1][2]).toMatchObject({
       cluster_third_vote: "two-votes",
     })

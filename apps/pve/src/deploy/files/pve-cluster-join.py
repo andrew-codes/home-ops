@@ -1,11 +1,12 @@
 #!/usr/bin/python3
-"""Joins this node to a cluster with `pvesh create /cluster/config/join`.
+"""Joins this node to a cluster with `pvecm add`.
 
-The settings arrive as one JSON object on standard input: hostname, fingerprint, password and
-link0. Ansible hands them over through a pipelined, no_log task, so they are in no argument of
-that task and in no file it stages. pvesh takes the password only as an argument, so it is in
-the argument list of that one process, visible to local users of this node, until pvesh
-returns. Nothing is printed: a failure carries pvesh's own message with the password removed.
+The settings arrive as one JSON object on standard input: hostname, fingerprint, password, link0
+and an optional timeout. Ansible hands them over through a pipelined, no_log task, so they are in
+no argument of that task and in no file it stages. `pvecm add` reads the root password of the
+cluster's node from its own standard input, so the password is in no argument list either, here
+or on the node. Nothing is printed: a failure carries the command's own message with the password
+removed.
 """
 import json
 import subprocess
@@ -15,17 +16,26 @@ settings = json.load(sys.stdin)
 for key in ("hostname", "fingerprint", "password", "link0"):
     if not settings.get(key):
         sys.exit("the join setting %s is missing" % key)
-result = subprocess.run(
-    [
-        "pvesh", "create", "/cluster/config/join",
-        "--hostname", settings["hostname"],
-        "--fingerprint", settings["fingerprint"],
-        "--password", settings["password"],
-        "--link0", settings["link0"],
-    ],
-    capture_output=True,
-    text=True,
-)
+timeout = int(settings.get("timeout") or 300)
+try:
+    result = subprocess.run(
+        [
+            "pvecm", "add", settings["hostname"],
+            "--fingerprint", settings["fingerprint"],
+            "--link0", settings["link0"],
+        ],
+        input=settings["password"] + "\n",
+        capture_output=True,
+        text=True,
+        # pvecm add waits inside the command for the node to become quorate, so a wait loop
+        # after it cannot bound a hung join.
+        timeout=timeout,
+    )
+except subprocess.TimeoutExpired:
+    sys.exit(
+        "pvecm add did not return in %d seconds. The node may already be partly in the cluster: read pvecm status on both nodes and see the README's rollback before running it again."
+        % timeout
+    )
 if result.returncode != 0:
     message = (result.stderr or result.stdout).replace(settings["password"], "***").strip()
-    sys.exit("pvesh create /cluster/config/join failed with status %d: %s" % (result.returncode, message))
+    sys.exit("pvecm add failed with status %d: %s" % (result.returncode, message))

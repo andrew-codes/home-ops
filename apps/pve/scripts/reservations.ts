@@ -8,14 +8,14 @@ import {
 
 /**
  * The router's DHCP reservation of each address, read-only, with the captain's UniFi login:
- * for each address that a client holds with use_fixedip, the client's MAC. The cluster check
+ * for each address that a client holds with use_fixedip, the MAC of every such client. The cluster check
  * compares it with the MAC of the node's bridge.
  */
 const readReservations = async (
   configurationApi: ConfigurationApi<Configuration>,
   addresses: string[],
   env: NodeJS.ProcessEnv,
-): Promise<Record<string, { mac: string }>> => {
+): Promise<Record<string, { macs: string[] }>> => {
   const get = configurationApi.get as (name: string) => Promise<string>
   const transport = createHttpsTransport({
     host: (await get("unifi/ip")).trim(),
@@ -30,16 +30,20 @@ const readReservations = async (
     },
     listKnownClients,
   )
-  return Object.fromEntries(
-    clients
-      .filter(
-        (client) =>
-          client.use_fixedip === true &&
-          client.fixed_ip !== undefined &&
-          addresses.includes(client.fixed_ip),
-      )
-      .map((client) => [client.fixed_ip, { mac: client.mac }]),
-  )
+  // Every holder of an address is kept: two records for one address is an ambiguity the check
+  // refuses, never one the last record settles.
+  const byAddress: Record<string, { macs: string[] }> = {}
+  for (const client of clients) {
+    if (
+      client.use_fixedip === true &&
+      client.fixed_ip !== undefined &&
+      addresses.includes(client.fixed_ip)
+    ) {
+      byAddress[client.fixed_ip] ??= { macs: [] }
+      byAddress[client.fixed_ip].macs.push(client.mac)
+    }
+  }
+  return byAddress
 }
 
 export { readReservations }

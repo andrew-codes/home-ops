@@ -17,6 +17,7 @@
     # The cluster's third vote is opt-in too: deploy.ts sets pbs_qdevice_enabled, the two
     # node addresses and the cluster root key only when PBS_QDEVICE=1. See README.md#cluster-qdevice.
     pbs_qdevice_enabled: false
+    pbs_qdevice_revoke: false
     pbs_qdevice_port: 5403
     nut_server_port: 3493
     nut_ups_name: ups
@@ -669,7 +670,9 @@
     # The third vote of the Proxmox VE cluster of pve-next and its second node: a corosync
     # QNet daemon that votes for whichever side it can still reach. It holds no cluster data.
     # `pvecm qdevice setup`, run once on a node, logs in to this host as root with the key
-    # authorized here, copies the certificates and starts the vote.
+    # authorized here, copies the certificates and starts the vote. The vote itself does not
+    # need that login, so the key is for setup only: the cluster play revokes it when the setup
+    # is done, and PBS_QDEVICE=revoke removes it from here (pbs_qdevice_revoke).
     - name: Check that the Qdevice settings are set when the Qdevice is enabled
       ansible.builtin.assert:
         that:
@@ -685,14 +688,14 @@
       ansible.builtin.apt:
         name: corosync-qnetd
         state: present
-      when: pbs_qdevice_enabled | bool
+      when: pbs_qdevice_enabled | bool and not (pbs_qdevice_revoke | bool)
       tags: [qdevice]
 
-    - name: Authorize the cluster root key for root, for pvecm qdevice setup
+    - name: Authorize the cluster root key for root for the setup, or revoke it afterward
       ansible.posix.authorized_key:
         user: root
         key: "{{ pbs_cluster_root_key }}"
-        state: present
+        state: "{{ 'absent' if pbs_qdevice_revoke | bool else 'present' }}"
       when: pbs_qdevice_enabled | bool
       tags: [qdevice]
 
@@ -704,7 +707,7 @@
         from_ip: "{{ item }}"
         comment: corosync QNet from a Proxmox VE node
       loop: "{{ pbs_qdevice_nodes | default([]) }}"
-      when: pbs_qdevice_enabled | bool
+      when: pbs_qdevice_enabled | bool and not (pbs_qdevice_revoke | bool)
       tags: [qdevice]
 
     - name: Ensure the QNet daemon is enabled and running
@@ -712,7 +715,7 @@
         name: corosync-qnetd
         enabled: yes
         state: started
-      when: pbs_qdevice_enabled | bool
+      when: pbs_qdevice_enabled | bool and not (pbs_qdevice_revoke | bool)
       tags: [qdevice]
 
     - name: Allow SSH in UFW

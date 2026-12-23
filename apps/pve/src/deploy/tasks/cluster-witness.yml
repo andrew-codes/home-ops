@@ -1,0 +1,62 @@
+---
+# Before anything changes membership: the PBS VM the third vote needs is reachable from both
+# nodes (corosync-qnetd's TCP port) and pve-next can log in to it as root with its own key,
+# which pvecm qdevice setup does on first contact. Only the login's host key is not judged
+# here: trusting it is written by cluster-create.yml, in join mode only. Changes nothing.
+- name: Test the qnetd port of the PBS VM from each node
+  ansible.builtin.wait_for:
+    host: "{{ cluster_qdevice_reach }}"
+    port: "{{ cluster_qdevice_port }}"
+    timeout: 5
+  delegate_to: "{{ item }}"
+  loop:
+    - "{{ cluster_first_host }}"
+    - "{{ cluster_new_host }}"
+  register: cluster_witness_tcp
+  ignore_errors: true
+  changed_when: false
+  check_mode: false
+  run_once: true
+
+- name: Log in to the PBS VM from pve-next with its root key
+  ansible.builtin.command:
+    argv:
+      [
+        ssh,
+        -o,
+        BatchMode=yes,
+        -o,
+        ConnectTimeout=10,
+        -o,
+        StrictHostKeyChecking=no,
+        -o,
+        UserKnownHostsFile=/dev/null,
+        "root@{{ cluster_qdevice_host }}",
+        "true",
+      ]
+  delegate_to: "{{ cluster_first_host }}"
+  environment: "{{ hostvars[cluster_first_host].cluster_environment | default({}) }}"
+  register: cluster_witness_login
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  run_once: true
+
+# After the setup the root key is revoked (cluster-qdevice.yml), so a later run does not need it.
+- name: Read whether the Qdevice talks to the PBS VM already
+  ansible.builtin.command: corosync-qdevice-tool -s
+  delegate_to: "{{ cluster_first_host }}"
+  environment: "{{ hostvars[cluster_first_host].cluster_environment | default({}) }}"
+  register: cluster_witness_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  run_once: true
+
+- name: Keep what it showed
+  ansible.builtin.set_fact:
+    cluster_witness:
+      tcp: "{{ cluster_witness_tcp.results | rejectattr('failed') | list | length == 2 }}"
+      login: "{{ cluster_witness_login.rc == 0 }}"
+      configured: "{{ cluster_witness_state.rc == 0 and (cluster_qdevice_host ~ ':') in cluster_witness_state.stdout }}"
+  run_once: true

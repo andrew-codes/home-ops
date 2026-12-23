@@ -89,8 +89,11 @@ def settings(**override):
         "name": "home",
         "first_host": "192.0.2.5",
         "new_host": "192.0.2.6",
-        "reservations": {"192.0.2.5": {"mac": "aa:bb:cc:00:00:01"}, "192.0.2.6": {"mac": "aa:bb:cc:00:00:02"}},
+        "reservations": {"192.0.2.5": {"macs": ["aa:bb:cc:00:00:01"]}, "192.0.2.6": {"macs": ["aa:bb:cc:00:00:02"]}},
         "reach": {},
+        "corosync_hosts": [],
+        "witness": None,
+        "api_peer": True,
         "api_login": True,
         "resume": False,
         "restrict_local_lvm": False,
@@ -129,15 +132,17 @@ class ClusterProblemTests(unittest.TestCase):
         in_cluster = {"present": True, "cluster_name": "home", "config_version": 2, "nodes": [{"name": "node-a", "address": "192.0.2.5", "votes": 1}, {"name": "node-b", "address": "192.0.2.6", "votes": 1}]}
         first = facts("node-a", "192.0.2.5", corosync=in_cluster)
         new = facts("node-b", "192.0.2.6", corosync=in_cluster, bridge={"method": "dhcp", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"})
-        self.assertEqual(len(self.problems(first, new)), 1)
-        self.assertIn("already has a corosync.conf", self.problems(first, new)[0])
+        refused = self.problems(first, new)
+        self.assertIn("already has a corosync.conf", refused[0])
+        self.assertIn("pve-next's cluster lists", refused[1])
         self.assertEqual(self.problems(first, new, resume=True), [])
 
     def test_a_new_node_in_another_cluster_is_refused_even_when_resuming(self):
         foreign = {"present": True, "cluster_name": "other", "config_version": 1, "nodes": [{"name": "node-b", "address": "192.0.2.6", "votes": 1}]}
         new = facts("node-b", "192.0.2.6", corosync=foreign, bridge={"method": "dhcp", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"})
-        (problem,) = self.problems(new=new, resume=True)
-        self.assertIn("already has a corosync.conf", problem)
+        problems = self.problems(new=new, resume=True)
+        self.assertIn("pve-next is in no cluster", problems[0])
+        self.assertIn("not the two-node cluster", problems[1])
 
     def test_pve_next_in_a_cluster_of_another_name_is_refused(self):
         other = {"present": True, "cluster_name": "other", "config_version": 1, "nodes": [{"name": "node-a", "address": "192.0.2.5", "votes": 1}]}
@@ -167,16 +172,69 @@ class ClusterProblemTests(unittest.TestCase):
         }
         self.assertEqual(
             self.problems(reach=reach),
-            ["TCP 8006 does not reach from a to b.", "UDP 5407, 5410 does not reach from a to b."],
+            ["TCP 8006 does not reach from a to b.", "UDP 5407, 5410 does not reach from a to b.", "UDP 5405 does not reach from b to a."],
         )
 
+    # Review finding udp-fail-open: a bound port on a node in no cluster is not corosync's.
+    def test_a_bound_udp_port_counts_only_on_a_node_that_is_in_a_cluster(self):
+        reach = {"b to a": {"tcp": {}, "udp": {"expected": [5405], "received": [], "busy": [5405]}}}
+        self.assertEqual(self.problems(reach=reach, corosync_hosts=["a"]), [])
+        self.assertEqual(self.problems(reach=reach, corosync_hosts=["b"]), ["UDP 5405 does not reach from b to a."])
+
+    # Review finding resume-topology: the same short name at another address is another cluster.
+    def test_a_resume_needs_exactly_the_two_named_nodes_at_their_addresses(self):
+        def cluster(*members):
+            return {"present": True, "cluster_name": "home", "config_version": 2, "nodes": [{"name": n, "address": a, "votes": 1} for n, a in members]}
+
+        both = cluster(("node-a", "192.0.2.5"), ("node-b", "192.0.2.6"))
+        new = facts("node-b", "192.0.2.6", corosync=both, bridge={"method": "dhcp", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"})
+        for wrong in (
+            cluster(("node-a", "192.0.2.5"), ("node-b", "192.0.2.77")),
+            cluster(("node-a", "192.0.2.5"), ("node-b", "192.0.2.6"), ("node-c", "192.0.2.9")),
+            cluster(("node-a", "192.0.2.5")),
+        ):
+            problems = self.problems(first=facts("node-a", "192.0.2.5", corosync=wrong), new=new, resume=True)
+            self.assertTrue(any("pve-next's cluster lists" in problem for problem in problems), problems)
+        stranger = facts("node-b", "192.0.2.6", corosync=cluster(("node-a", "192.0.2.5"), ("node-b", "192.0.2.77")), bridge={"method": "dhcp", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"})
+        problems = self.problems(first=facts("node-a", "192.0.2.5", corosync=both), new=stranger, resume=True)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("not the two-node cluster", problems[0])
+
+    def test_a_fresh_join_refuses_a_named_cluster_with_unrelated_members(self):
+        crowd = {"present": True, "cluster_name": "home", "config_version": 3, "nodes": [{"name": "node-a", "address": "192.0.2.5", "votes": 1}, {"name": "node-c", "address": "192.0.2.9", "votes": 1}]}
+        (problem,) = self.problems(first=facts("node-a", "192.0.2.5", corosync=crowd))
+        self.assertIn("pve-next's cluster lists", problem)
+
+    def test_the_api_peer_must_present_pve_nexts_certificate_before_a_password_counts(self):
+        (problem,) = self.problems(api_peer=False, api_login=False)
+        self.assertIn("did not present pve-next's certificate", problem)
+
+    def test_the_pbs_witness_must_answer_both_nodes_and_take_pve_nexts_key(self):
+        self.assertEqual(self.problems(witness={"tcp": True, "login": True}), [])
+        problems = self.problems(witness={"tcp": False, "login": False})
+        self.assertEqual(len(problems), 2)
+
+    # Review finding reservation-proof.
+    def test_two_reservations_of_one_address_or_an_unreadable_mac_refuse_the_node(self):
+        (problem,) = self.problems(reservations={"192.0.2.5": {"macs": ["aa:bb:cc:00:00:01"]}, "192.0.2.6": {"macs": ["aa:bb:cc:00:00:02", "aa:bb:cc:00:00:03"]}})
+        self.assertIn("ambiguous", problem)
+        blind = facts("node-b", "192.0.2.6", bridge={"method": "dhcp", "address": "192.0.2.6", "mac": None})
+        (problem,) = self.problems(new=blind)
+        self.assertIn("could not be read", problem)
+
+    # Review finding storage-probe-errors.
+    def test_active_storages_come_only_from_a_json_list(self):
+        self.assertEqual(CLUSTER.pve_active_storages('[{"storage": "a", "active": 1}, {"storage": "b", "active": 0}]'), ["a"])
+        for text in ("", "pvesh: connection refused", "{}", "null"):
+            self.assertEqual(CLUSTER.pve_active_storages(text), [])
+
     def test_a_dhcp_address_without_a_reservation_is_refused(self):
-        (problem,) = self.problems(reservations={"192.0.2.5": {"mac": "aa:bb:cc:00:00:01"}})
+        (problem,) = self.problems(reservations={"192.0.2.5": {"macs": ["aa:bb:cc:00:00:01"]}})
         self.assertIn("no DHCP reservation", problem)
         self.assertIn("unifi:node-address-apply", problem)
 
     def test_a_reservation_for_another_mac_is_refused(self):
-        (problem,) = self.problems(reservations={"192.0.2.5": {"mac": "aa:bb:cc:00:00:01"}, "192.0.2.6": {"mac": "aa:bb:cc:00:00:99"}})
+        (problem,) = self.problems(reservations={"192.0.2.5": {"macs": ["aa:bb:cc:00:00:01"]}, "192.0.2.6": {"macs": ["aa:bb:cc:00:00:99"]}})
         self.assertIn("reserves the address", problem)
 
     def test_a_dhcp_lease_that_is_not_the_1password_address_is_refused(self):
@@ -186,7 +244,7 @@ class ClusterProblemTests(unittest.TestCase):
 
     def test_a_static_address_needs_no_reservation_but_must_match(self):
         static = facts("node-b", "192.0.2.6", bridge={"method": "static", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"})
-        self.assertEqual(self.problems(new=static, reservations={"192.0.2.5": {"mac": "aa:bb:cc:00:00:01"}}), [])
+        self.assertEqual(self.problems(new=static, reservations={"192.0.2.5": {"macs": ["aa:bb:cc:00:00:01"]}}), [])
         wrong = facts("node-b", "192.0.2.6", bridge={"method": "static", "address": "192.0.2.60", "mac": "aa:bb:cc:00:00:02"})
         (problem,) = self.problems(new=wrong)
         self.assertIn("static address 192.0.2.60", problem)

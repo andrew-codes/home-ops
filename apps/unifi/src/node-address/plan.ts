@@ -18,12 +18,16 @@ type Plan = {
   /** One line per node: what the controller shows now. */
   checks: Array<{ ok: boolean; name: string }>
   steps: Step[]
+  /** The controller client found for each node, by node name; verification reads these again. */
+  clients: Record<string, { id: string; mac: string }>
 }
 
 const ipv4 = (text: string): number | undefined => {
   const parts = text.split(".")
   if (parts.length !== 4) return undefined
-  const octets = parts.map((part) => (/^\d{1,3}$/.test(part) ? Number(part) : NaN))
+  const octets = parts.map((part) =>
+    /^\d{1,3}$/.test(part) ? Number(part) : NaN,
+  )
   if (octets.some((octet) => !(octet >= 0 && octet <= 255))) return undefined
   return octets.reduce((total, octet) => total * 256 + octet, 0)
 }
@@ -64,7 +68,7 @@ const buildPlan = (
   networks: UnifiNetwork[],
   nodes: NodeAddress[],
 ): Plan => {
-  const plan: Plan = { checks: [], steps: [] }
+  const plan: Plan = { checks: [], steps: [], clients: {} }
   for (const node of nodes) {
     const label = `${node.hostname}`
     const matches = known.filter((client) => named(client, node.hostname))
@@ -79,6 +83,21 @@ const buildPlan = (
       continue
     }
     const [client] = matches
+    const twin = nodes.find(
+      (other) =>
+        other !== node &&
+        plan.clients[other.hostname] !== undefined &&
+        (plan.clients[other.hostname].id === client._id ||
+          sameMac(plan.clients[other.hostname].mac, client.mac)),
+    )
+    if (twin) {
+      plan.checks.push({
+        ok: false,
+        name: `${label} and ${twin.hostname} are two different controller clients (one record matches both names)`,
+      })
+      continue
+    }
+    plan.clients[node.hostname] = { id: client._id, mac: client.mac }
     const network = networkOf(networks, node.address)
     if (!network) {
       plan.checks.push({
@@ -136,16 +155,19 @@ const verifyReservations = (
   known: UnifiKnownClient[],
   networks: UnifiNetwork[],
   nodes: NodeAddress[],
+  clients: Plan["clients"],
 ): Plan["checks"] =>
   nodes.map((node) => {
-    const matches = known.filter((client) => named(client, node.hostname))
+    const client = known.find(
+      (other) => other._id === clients[node.hostname]?.id,
+    )
     const network = networkOf(networks, node.address)
     const ok =
-      matches.length === 1 &&
-      matches[0].use_fixedip === true &&
-      matches[0].fixed_ip === node.address &&
+      client !== undefined &&
+      client.use_fixedip === true &&
+      client.fixed_ip === node.address &&
       network !== undefined &&
-      matches[0].network_id === network._id
+      client.network_id === network._id
     return { ok, name: `${node.hostname} has its address reserved` }
   })
 

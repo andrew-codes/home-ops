@@ -64,3 +64,59 @@
     or (cluster_votes_after.stdout | pvecm_status).total != 3
     or not (cluster_votes_after.stdout | pvecm_status).quorate
     or 'Qdevice' not in (cluster_votes_after.stdout | pvecm_status).flags
+
+# The flag shows that some Qdevice is set up; the witness it talks to must be the PBS VM.
+- name: Read the witness the Qdevice talks to
+  ansible.builtin.command: corosync-qdevice-tool -s
+  register: cluster_qdevice_state
+  changed_when: false
+  check_mode: false
+
+- name: Fail unless the witness is the PBS VM
+  ansible.builtin.fail:
+    msg: The Qdevice does not talk to the PBS VM ({{ cluster_qdevice_host }}). Remove it with pvecm qdevice remove and set it up again.
+  when: cluster_qdevice_state.rc != 0 or (cluster_qdevice_host ~ ':') not in cluster_qdevice_state.stdout
+
+# pvecm qdevice setup was the only thing that needed root on the PBS VM; the vote does not. The
+# cluster root key is taken away again, and the login must then fail.
+- name: Read the cluster root key of pve-next
+  ansible.builtin.command: awk '{print $2}' /root/.ssh/id_rsa.pub
+  register: cluster_root_key_blob
+  changed_when: false
+  check_mode: false
+
+- name: Revoke the cluster root key on the PBS VM
+  ansible.builtin.command:
+    argv:
+      [
+        ssh,
+        -o,
+        BatchMode=yes,
+        -o,
+        ConnectTimeout=10,
+        -o,
+        StrictHostKeyChecking=yes,
+        "root@{{ cluster_qdevice_host }}",
+        "sed -i '\\#{{ cluster_root_key_blob.stdout | trim }}#d' /root/.ssh/authorized_keys",
+      ]
+  register: cluster_root_key_revoked
+  failed_when: false
+
+- name: Check that the PBS VM no longer takes the key
+  ansible.builtin.command:
+    argv:
+      [
+        ssh,
+        -o,
+        BatchMode=yes,
+        -o,
+        ConnectTimeout=10,
+        -o,
+        StrictHostKeyChecking=yes,
+        "root@{{ cluster_qdevice_host }}",
+        "true",
+      ]
+  register: cluster_root_key_gone
+  changed_when: false
+  # Permission denied is the key being gone; any other failure proves nothing.
+  failed_when: cluster_root_key_gone.rc == 0 or 'Permission denied' not in cluster_root_key_gone.stderr

@@ -91,48 +91,69 @@ const run = async (
     process.env,
   )
   const qdeviceHost =
-    mode === "join" && thirdVote === "qdevice"
-      ? await configurationApi.get("pbs/ip")
+    thirdVote === "qdevice"
+      ? (await configurationApi.get("pbs/ip")).trim()
       : undefined
 
+  // One login per node: each has its own control connection and agent socket, so a task
+  // for the new node never rides the connection that is open to pve-next.
   await withOperatorIdentity(
     operatorKeys,
     first.host,
     rootPassword,
-    (login, sshPublicKeys) => {
-      // Both nodes are reached with the operator key: a node that still takes only the
-      // password has not been deployed, and a deploy comes first.
-      if (Object.keys(login.secretVars).length > 0) {
-        throw new Error(
-          "pve-next does not accept an operator key yet. Deploy it first (nx run pve:deploy).",
+    (firstLogin, sshPublicKeys) =>
+      withOperatorIdentity(operatorKeys, second.host, "", (secondLogin) => {
+        // Both nodes are reached with the operator key: a node that still takes only the
+        // password has not been deployed, and a deploy comes first.
+        for (const [name, login] of [
+          ["pve-next", firstLogin],
+          [item, secondLogin],
+        ] as const) {
+          if (Object.keys(login.secretVars).length > 0) {
+            throw new Error(
+              `${name} does not accept an operator key yet. Deploy it first (nx run pve:deploy).`,
+            )
+          }
+        }
+        const byHost: Record<string, Record<string, string>> = {
+          [first.host]: firstLogin.vars,
+          [second.host]: secondLogin.vars,
+        }
+        // Extra vars are templated per host, so every connection variable picks its own
+        // host's login, delegated tasks included.
+        const connection = Object.fromEntries(
+          Object.keys(firstLogin.vars).map((name) => [
+            name,
+            `{{ cluster_ssh[inventory_hostname]["${name}"] }}`,
+          ]),
         )
-      }
-      return runPlaybook(
-        path.join(__dirname, "..", "src", "deploy", "cluster.yml"),
-        [first.host, second.host],
-        {
-          ...login.vars,
-          cluster_mode: mode,
-          cluster_name: process.env.PVE_CLUSTER_NAME?.trim() || "home",
-          cluster_first_host: first.host,
-          cluster_new_host: second.host,
-          cluster_third_vote: thirdVote,
-          cluster_resume: resume === "after-join",
-          cluster_restrict_local_lvm:
-            process.env.PVE_CLUSTER_RESTRICT_LOCAL_LVM === "confirmed",
-          cluster_reservations: reservations,
-          cluster_probe_token: randomUUID(),
-          ...(qdeviceHost ? { cluster_qdevice_host: qdeviceHost } : {}),
-        },
-        undefined,
-        {
-          // Held back from the command line and every log: the password logs in to
-          // pve-next's API and joins the new node.
-          cluster_first_root_password: rootPassword,
-          ssh_public_keys: ansibleKeyList(sshPublicKeys),
-        },
-      )
-    },
+        return runPlaybook(
+          path.join(__dirname, "..", "src", "deploy", "cluster.yml"),
+          [first.host, second.host],
+          {
+            ...connection,
+            cluster_ssh: byHost,
+            cluster_mode: mode,
+            cluster_name: process.env.PVE_CLUSTER_NAME?.trim() || "home",
+            cluster_first_host: first.host,
+            cluster_new_host: second.host,
+            cluster_third_vote: thirdVote,
+            cluster_resume: resume === "after-join",
+            cluster_restrict_local_lvm:
+              process.env.PVE_CLUSTER_RESTRICT_LOCAL_LVM === "confirmed",
+            cluster_reservations: reservations,
+            cluster_probe_token: randomUUID(),
+            ...(qdeviceHost ? { cluster_qdevice_host: qdeviceHost } : {}),
+          },
+          undefined,
+          {
+            // Held back from the command line and every log: the password logs in to
+            // pve-next's API and joins the new node.
+            cluster_first_root_password: rootPassword,
+            ssh_public_keys: ansibleKeyList(sshPublicKeys),
+          },
+        )
+      }),
   )
 }
 

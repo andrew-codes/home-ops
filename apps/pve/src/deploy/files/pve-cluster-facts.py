@@ -82,10 +82,15 @@ def thin_pool(pool):
     return False
 
 
-def fingerprint(cert):
-    code, out = run(["openssl", "x509", "-in", cert, "-noout", "-fingerprint", "-sha256"])
-    match = re.search(r"=([0-9A-Fa-f:]+)\s*$", out)
-    return match.group(1).upper() if code == 0 and match else None
+def fingerprint(certs):
+    """The SHA-256 fingerprint of the certificate pveproxy serves: the first file that exists, since a custom certificate (pveproxy-ssl.pem) replaces the node's own."""
+    for cert in certs:
+        if not os.path.isfile(cert):
+            continue
+        code, out = run(["openssl", "x509", "-in", cert, "-noout", "-fingerprint", "-sha256"])
+        match = re.search(r"=([0-9A-Fa-f:]+)\s*$", out)
+        return match.group(1).upper() if code == 0 and match else None
+    return None
 
 
 def main():
@@ -95,7 +100,7 @@ def main():
     parser.add_argument("--net-root", default="/sys/class/net")
     parser.add_argument("--bridge", default="vmbr0")
     parser.add_argument("--thin-pool", default="pve/data")
-    parser.add_argument("--cert", default="/etc/pve/local/pve-ssl.pem")
+    parser.add_argument("--cert", action="append")
     args = parser.parse_args()
     code, version = run(["pveversion"])
     match = re.search(r"pve-manager/(\d+)\.(\d+)(?:\.(\d+))?", version)
@@ -108,7 +113,7 @@ def main():
             "epoch": time.time(),
             "bridge": bridge(args.interfaces, args.net_root, args.bridge),
             "thin_pool": thin_pool(args.thin_pool),
-            "fingerprint": fingerprint(args.cert),
+            "fingerprint": fingerprint(args.cert or ["/etc/pve/local/pveproxy-ssl.pem", "/etc/pve/local/pve-ssl.pem"]),
         },
         sys.stdout,
     )

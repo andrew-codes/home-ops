@@ -2,18 +2,31 @@
 # Joins the new node to the cluster pve-next holds, only when it has no corosync.conf. The
 # fingerprint is pve-next's API certificate (read in cluster-create.yml), so the join trusts
 # the node the captain named and no other. The password goes to the node on the standard
-# input of the helper, in a pipelined task with no_log: it is on no command line of this play
-# and in no file Ansible stages. See files/pve-cluster-join.py for the one process that
-# still holds it.
+# input of the helper, in a pipelined task with no_log, and from there to the standard input of
+# pvecm add: it is on no command line and in no file Ansible stages.
 
-- name: Join with pvesh create /cluster/config/join
+# A join replaces the node's storage.cfg, so what a node without a thin pool had of its own is
+# read first and put back after the join (cluster-after.yml).
+- name: Read the new node's own storages before the join
+  ansible.builtin.command: pvesh get /storage --output-format json
+  register: cluster_own_read
+  changed_when: false
+  check_mode: false
+  when: cluster_restrict_local_lvm | bool and not cluster_facts.thin_pool and not cluster_facts.corosync.present
+
+- name: Keep them
+  ansible.builtin.set_fact:
+    cluster_own_storages: "{{ cluster_own_read.stdout | from_json }}"
+  when: cluster_own_read is not skipped
+
+- name: Join with pvecm add
   when: not cluster_facts.corosync.present
   ansible.builtin.command:
     argv:
       - "{{ cluster_helper_python }}"
       - -c
       - "{{ lookup('ansible.builtin.file', 'files/pve-cluster-join.py') }}"
-    stdin: "{{ {'hostname': cluster_first_address, 'fingerprint': hostvars[cluster_first_host].cluster_first_fingerprint, 'password': cluster_first_root_password, 'link0': cluster_new_address} | to_json }}"
+    stdin: "{{ {'hostname': cluster_first_address, 'fingerprint': hostvars[cluster_first_host].cluster_first_fingerprint, 'password': cluster_first_root_password, 'link0': cluster_new_address, 'timeout': cluster_join_timeout} | to_json }}"
   vars:
     ansible_pipelining: true
   no_log: true
@@ -36,3 +49,7 @@
   ansible.builtin.fail:
     msg: "The new node is not quorate in a cluster of two nodes after the join. Read pvecm status on both nodes and see the README's rollback before running it again."
   when: not ((cluster_new_status.stdout | pvecm_status).quorate and (cluster_new_status.stdout | pvecm_status).nodes == 2)
+
+- name: Record that the new node is in the cluster
+  ansible.builtin.set_fact:
+    cluster_joined: true

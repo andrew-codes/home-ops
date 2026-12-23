@@ -16,12 +16,16 @@ cluster_new_address: "{{ cluster_new_host }}"
 # Where the probes of cluster-reach.yml send to; only the tests differ from the addresses above.
 cluster_first_reach: "{{ cluster_first_address }}"
 cluster_new_reach: "{{ cluster_new_address }}"
-cluster_api_base: "https://{{ cluster_first_address }}:8006"
+cluster_api_host: "{{ cluster_first_address }}"
+cluster_api_port: 8006
 
 # The management bridge both nodes take their address on.
 cluster_bridge: vmbr0
 cluster_thin_pool: pve/data
-cluster_cert_file: /etc/pve/local/pve-ssl.pem
+# The certificate pveproxy serves: a custom one, when installed, replaces the node's own.
+cluster_cert_files:
+  - /etc/pve/local/pveproxy-ssl.pem
+  - /etc/pve/local/pve-ssl.pem
 
 # qdevice (corosync-qnetd on the PBS VM) or two-votes (pve-next holds two). scripts/cluster.ts
 # passes it from PVE_CLUSTER_THIRD_VOTE.
@@ -40,3 +44,17 @@ cluster_corosync_file: /etc/pve/corosync.conf
 # cluster_environment and cluster_facts_args are host variables with no default here: a play's
 # vars_files would override the inventory's value.
 cluster_helper_python: /usr/bin/python3
+
+# What the node-reading task runs; cluster_facts_args is a host variable (see above).
+cluster_facts_argv: >-
+  {{ [cluster_helper_python, '-c', lookup('ansible.builtin.file', 'files/pve-cluster-facts.py'),
+      '--bridge', cluster_bridge, '--thin-pool', cluster_thin_pool]
+     + (cluster_cert_files | map('regex_replace', '^', '--cert=') | list)
+     + (cluster_facts_args | default([])) }}
+
+# Seconds the join command may take; it waits for quorum itself.
+cluster_join_timeout: 300
+
+# Where the nodes reach corosync-qnetd on the PBS VM; only the tests change the first.
+cluster_qdevice_reach: "{{ cluster_qdevice_host | default('') }}"
+cluster_qdevice_port: 5403

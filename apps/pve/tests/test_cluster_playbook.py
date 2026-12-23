@@ -2,14 +2,14 @@
 
 Intent (the captain's words, HOO-529 part form-cluster): `pve:cluster-check` is read-only and refuses unless
 the nodes can form the cluster; `pve:cluster-join` runs `pvecm create <name> --link0 <pve-next address>` on
-pve-next only when it has no corosync.conf, then `pvesh create /cluster/config/join` on the new node with
-pve-next's API fingerprint and its own link0 address, the password no_log, and waits for quorate; after it
+pve-next only when it has no corosync.conf, then `pvecm add` on the new node with
+pve-next's API fingerprint and its own link0 address, the password on its standard input in a no_log task, and waits for quorate; after it
 the operator keys go once into /etc/pve/priv/authorized_keys, nas-iso and pbs-nas must be active on the new
 node and the backup key readable there; the third vote is a Qdevice on the PBS VM (corosync-qdevice on both
 nodes, pvecm qdevice setup, done at 3 expected votes with the Qdevice flag) or two votes for pve-next.
 
 Both nodes are local directories with their own stand-in pvecm, pvesh, qm, pct and the rest, chosen by
-each host's `cluster_environment`; the API of pve-next is a local HTTP server. Needs
+each host's `cluster_environment`; the API of pve-next is a local HTTPS server. Needs
 `ansible-playbook` and `openssl` (skipped without them).
 """
 
@@ -47,15 +47,25 @@ for length in range(len(argv), -1, -1):
     if answer is not None:
         break
 answer = answer or {{}}
+for conditional in answer.get("when_file", []):
+    if conditional["contains"] in open(conditional["file"]).read():
+        answer = conditional["answer"]
+        break
+if name == "pvecm" and argv[:1] == ["add"]:
+    open(os.environ["STUB_CALLS"] + ".stdin", "a").write(sys.stdin.read())
 for other, changed in answer.get("after", {{}}).items():
     answers[other] = changed
 json.dump(answers, open(os.environ["STUB_ANSWERS"], "w"))
+for path, changed in answer.get("also", {{}}).items():
+    other = json.load(open(path))
+    other.update(changed)
+    json.dump(other, open(path, "w"))
 sys.stdout.write(answer.get("stdout", ""))
 sys.stderr.write(answer.get("stderr", ""))
 sys.exit(answer.get("rc", 0))
 """
 
-COMMANDS = ("pveversion", "hostname", "qm", "pct", "lvs", "ip", "pvecm", "pvesh", "pvesm", "dpkg-query", "apt-get")
+COMMANDS = ("pveversion", "hostname", "qm", "pct", "lvs", "ip", "pvecm", "pvesh", "pvesm", "dpkg-query", "apt-get", "ssh", "corosync-qdevice-tool", "awk")
 
 STATUS_ONE = """Cluster information
 -------------------
@@ -104,7 +114,10 @@ STORAGES = json.dumps([{"storage": "local", "active": 1}, {"storage": "nas-iso",
 
 
 class FakeApi(http.server.BaseHTTPRequestHandler):
+    logins = []
+
     def do_POST(self):
+        FakeApi.logins.append(self.path)
         body = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
         ok = self.path == "/api2/json/access/ticket" and body.get("username") == ["root@pam"] and body.get("password") == [PASSWORD]
         self.send_response(200 if ok else 401)
@@ -122,10 +135,6 @@ class ClusterPlaybookTests(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.root = pathlib.Path(self.dir.name)
-        self.server = http.server.HTTPServer(("127.0.0.1", 0), FakeApi)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.addCleanup(self.server.server_close)
-        self.addCleanup(self.server.shutdown)
         # Two listening TCP ports stand for 22 and 8006, one closed port for a refusal.
         self.listeners = [socket.create_server(("127.0.0.1", 0)) for _ in range(2)]
         for listener in self.listeners:
@@ -147,14 +156,28 @@ class ClusterPlaybookTests(unittest.TestCase):
             [OPENSSL, "x509", "-in", str(self.root / "pve-ssl.pem"), "-noout", "-fingerprint", "-sha256"],
             check=True, capture_output=True, text=True,
         ).stdout.strip().split("=")[1].upper()
+        self.serve_api(self.root / "pve-ssl.pem")
         self.nodes = {}
         for role, name, address, mac in (("first", "pve-first", "192.0.2.5", "aa:bb:cc:00:00:01"), ("new", "pve-second", "192.0.2.6", "aa:bb:cc:00:00:02")):
             self.nodes[role] = self.make_node(role, name, address, mac)
         self.nodes["new"]["answers"]["pvecm status"] = {"stdout": "", "rc": 2}
         self.nodes["first"]["answers"]["pvecm create"] = {"after": {"pvecm status": {"stdout": STATUS_ONE}}}
-        self.nodes["new"]["answers"]["pvesh create /cluster/config/join"] = {"after": {"pvecm status": {"stdout": STATUS_TWO}}}
+        self.nodes["new"]["answers"]["pvecm add"] = {
+            "after": {"pvecm status": {"stdout": STATUS_TWO}},
+            "also": {str(self.nodes["first"]["dir"] / "answers.json"): {"pvecm status": {"stdout": STATUS_TWO}}},
+        }
+        FakeApi.logins.clear()
+        pbs = "ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes root@192.0.2.50"
+        self.nodes["first"]["answers"]["awk"] = {"stdout": "AAAABLOB\n"}
+        # Once the key is revoked on the PBS VM, its login is refused.
+        self.nodes["first"]["answers"][pbs + " sed -i '\\#AAAABLOB#d' /root/.ssh/authorized_keys"] = {
+            "after": {pbs + " true": {"rc": 255, "stderr": "root@192.0.2.50: Permission denied (publickey)."}}
+        }
+        self.nodes["first"]["answers"]["corosync-qdevice-tool"] = {"stdout": "", "rc": 1}
         self.nodes["new"]["answers"][f"pvesh get /nodes/pve-second/storage"] = {"stdout": STORAGES}
-        self.nodes["first"]["answers"]["pvecm qdevice setup"] = {"after": {"pvecm status": {"stdout": STATUS_QDEVICE}}}
+        self.nodes["first"]["answers"]["pvecm qdevice setup"] = {
+            "after": {"pvecm status": {"stdout": STATUS_QDEVICE}, "corosync-qdevice-tool": {"stdout": "QNetd host:\t192.0.2.50:5403\n"}}
+        }
         self.nodes["first"]["answers"]["dpkg-query"] = {"stdout": "", "rc": 1}
         self.nodes["new"]["answers"]["dpkg-query"] = {"stdout": "", "rc": 1}
         (self.root / "new-backup.enc").write_text("key")
@@ -162,6 +185,18 @@ class ClusterPlaybookTests(unittest.TestCase):
         self.keys_file.write_text("")
         self.corosync_file = self.root / "corosync-live.conf"
         self.corosync_file.write_text(COROSYNC_TWO)
+
+    def serve_api(self, cert):
+        """The fake API over TLS with `cert`, as pveproxy serves it."""
+        import ssl
+
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(str(cert), str(self.root / "key.pem"))
+        self.server = http.server.HTTPServer(("127.0.0.1", 0), FakeApi)
+        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
 
     def make_node(self, role, name, address, mac):
         node_dir = self.root / role
@@ -213,14 +248,18 @@ class ClusterPlaybookTests(unittest.TestCase):
             "cluster_new_address": "192.0.2.6",
             "cluster_first_reach": "127.0.0.1",
             "cluster_new_reach": "127.0.0.1",
-            "cluster_api_base": f"http://127.0.0.1:{self.server.server_port}",
+            "cluster_api_host": "127.0.0.1",
+            "cluster_api_port": self.server.server_port,
+            "cluster_qdevice_reach": "127.0.0.1",
+            "cluster_qdevice_port": self.tcp_ports[0],
             "cluster_tcp_ports": self.tcp_ports,
             "cluster_udp_ports": str(self.udp_port),
             "cluster_probe_token": "test-token",
-            "cluster_cert_file": str(self.root / "pve-ssl.pem"),
+            # The custom certificate is not installed, so the node's own is the one that is served.
+            "cluster_cert_files": [str(self.root / "pveproxy-ssl.pem"), str(self.root / "pve-ssl.pem")],
             # As scripts/cluster.ts hands it over: data that Ansible never reads as a template.
             "cluster_first_root_password": {"__ansible_unsafe": PASSWORD},
-            "cluster_reservations": {"192.0.2.5": {"mac": "aa:bb:cc:00:00:01"}, "192.0.2.6": {"mac": "aa:bb:cc:00:00:02"}},
+            "cluster_reservations": {"192.0.2.5": {"macs": ["aa:bb:cc:00:00:01"]}, "192.0.2.6": {"macs": ["aa:bb:cc:00:00:02"]}},
             "cluster_qdevice_host": "192.0.2.50",
             "cluster_authorized_keys_file": str(self.keys_file),
             "cluster_backup_key_file": str(self.root / "new-backup.enc"),
@@ -237,6 +276,7 @@ class ClusterPlaybookTests(unittest.TestCase):
             ANSIBLE_LOCALHOST_WARNING="False",
             ANSIBLE_INVENTORY_UNPARSED_WARNING="False",
             ANSIBLE_HOST_KEY_CHECKING="False",
+            ANSIBLE_ASYNC_DIR=str(self.root / "async"),
         )
         return subprocess.run(
             [ANSIBLE, "-i", str(inventory), "-e", f"@{self.root / 'vars.json'}", str(DEPLOY / "cluster.yml")],
@@ -248,7 +288,7 @@ class ClusterPlaybookTests(unittest.TestCase):
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
     def writes(self, role):
-        return [call for call in self.calls(role) if call[:2] in (["pvecm", "create"], ["pvesh", "create"], ["pvesm", "set"], ["pvecm", "qdevice"], ["apt-get", "install"])]
+        return [call for call in self.calls(role) if call[:2] in (["pvecm", "create"], ["pvecm", "add"], ["pvesm", "set"], ["pvesm", "add"], ["pvecm", "qdevice"], ["apt-get", "install"])]
 
     # check ---------------------------------------------------------------------------------
 
@@ -278,7 +318,7 @@ class ClusterPlaybookTests(unittest.TestCase):
         self.assertNotIn("not the password", result.stdout + result.stderr)
 
     def test_the_check_refuses_a_dhcp_address_the_router_does_not_reserve(self):
-        result = self.run_play("check", cluster_reservations={"192.0.2.5": {"mac": "aa:bb:cc:00:00:01"}})
+        result = self.run_play("check", cluster_reservations={"192.0.2.5": {"macs": ["aa:bb:cc:00:00:01"]}})
         self.assertIn("no DHCP reservation", result.stdout)
 
     # join ----------------------------------------------------------------------------------
@@ -296,12 +336,15 @@ class ClusterPlaybookTests(unittest.TestCase):
             [call for call in self.writes("first") if call[0] == "pvecm"],
             [["pvecm", "create", "home", "--link0", "192.0.2.5"], ["pvecm", "qdevice", "setup", "192.0.2.50"]],
         )
-        join = [call for call in self.calls("new") if call[:3] == ["pvesh", "create", "/cluster/config/join"]]
+        join = [call for call in self.calls("new") if call[:2] == ["pvecm", "add"]]
         self.assertEqual(
             join,
-            [["pvesh", "create", "/cluster/config/join", "--hostname", "192.0.2.5", "--fingerprint", self.fingerprint,
-              "--password", PASSWORD, "--link0", "192.0.2.6"]],
+            [["pvecm", "add", "192.0.2.5", "--fingerprint", self.fingerprint, "--link0", "192.0.2.6"]],
         )
+        # The password reaches pvecm add on its standard input and is in no argument anywhere.
+        self.assertEqual((self.nodes["new"]["dir"] / "calls.jsonl.stdin").read_text(), PASSWORD + "\n")
+        for role in ("first", "new"):
+            self.assertFalse(any(PASSWORD in " ".join(call) for call in self.calls(role)))
         self.assertEqual(
             [[call for call in self.calls(role) if call[0] == "apt-get"] for role in ("first", "new")],
             [[["apt-get", "install", "-y", "corosync-qdevice"]]] * 2,
@@ -316,11 +359,13 @@ class ClusterPlaybookTests(unittest.TestCase):
         self.assertNotIn("--password", result.stdout + result.stderr)
 
     def test_a_second_run_changes_nothing_and_adds_no_key_twice(self):
-        self.run_play("join")
+        first_run = self.run_play("join")
+        self.assertEqual(first_run.returncode, 0, first_run.stdout + first_run.stderr)
         for role in ("first", "new"):
             self.nodes[role]["corosync"].write_text(COROSYNC_TWO)
         self.nodes["first"]["answers"]["pvecm status"] = {"stdout": STATUS_QDEVICE}
         self.nodes["new"]["answers"]["pvecm status"] = {"stdout": STATUS_QDEVICE}
+        self.nodes["first"]["answers"]["corosync-qdevice-tool"] = {"stdout": "QNetd host:\t192.0.2.50:5403\n"}
         for role in ("first", "new"):
             self.nodes[role]["answers"]["dpkg-query"] = {"stdout": "install ok installed"}
             (self.nodes[role]["dir"] / "calls.jsonl").unlink()
@@ -335,18 +380,22 @@ class ClusterPlaybookTests(unittest.TestCase):
         result = self.run_play("join")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn(["pvecm", "create", "home", "--link0", "192.0.2.5"], self.calls("first"))
-        self.assertEqual(len([call for call in self.calls("new") if call[:3] == ["pvesh", "create", "/cluster/config/join"]]), 1)
+        self.assertEqual(len([call for call in self.calls("new") if call[:2] == ["pvecm", "add"]]), 1)
 
     def test_a_join_that_does_not_become_quorate_fails_loudly(self):
-        self.nodes["new"]["answers"]["pvesh create /cluster/config/join"] = {}
+        self.nodes["new"]["answers"]["pvecm add"] = {}
         result = self.run_play("join")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not quorate", result.stdout)
+        self.assertEqual(self.keys_file.read_text(), "")
+        self.assertEqual([call for call in self.writes("first") if call[0] != "pvecm" or call[1] != "create"], [])
 
     def test_two_votes_edits_the_live_corosync_conf_and_sets_up_no_qdevice(self):
-        self.nodes["first"]["answers"]["pvecm status"] = {"stdout": STATUS_TWO_VOTES}
+        # The votes show only once the play has edited the live corosync.conf.
+        votes = {"stdout": STATUS_TWO, "when_file": [{"file": str(self.corosync_file), "contains": "quorum_votes: 2", "answer": {"stdout": STATUS_TWO_VOTES}}]}
+        self.nodes["first"]["answers"]["pvecm status"] = votes
         self.nodes["first"]["answers"]["pvecm create"] = {}
-        self.nodes["new"]["answers"]["pvesh create /cluster/config/join"] = {"after": {"pvecm status": {"stdout": STATUS_TWO_VOTES}}}
+        self.nodes["new"]["answers"]["pvecm add"] = {"after": {"pvecm status": {"stdout": STATUS_TWO_VOTES}}, "also": {str(self.nodes["first"]["dir"] / "answers.json"): {"pvecm status": votes}}}
         result = self.run_play("join", cluster_third_vote="two-votes")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         live = self.corosync_file.read_text()
@@ -369,6 +418,9 @@ class ClusterPlaybookTests(unittest.TestCase):
     def test_a_node_without_a_thin_pool_gets_local_lvm_restricted_before_the_join_when_asked(self):
         self.nodes["new"]["answers"]["lvs"]["stdout"] = "  pve,root,-wi-ao----\n"
         self.nodes["first"]["answers"]["pvesh get /storage/local-lvm"] = {"stdout": json.dumps({"storage": "local-lvm", "type": "lvmthin"})}
+        self.nodes["new"]["answers"]["pvesh get /storage"] = {"stdout": json.dumps([{"storage": "local", "type": "dir", "path": "/var/lib/vz", "content": "iso"}])}
+        self.nodes["first"]["answers"]["pvesh get /storage"] = {"stdout": json.dumps([{"storage": "local"}, {"storage": "nas-iso"}])}
+        self.nodes["first"]["answers"]["pvesm set"] = {"after": {"pvesh get /storage/local-lvm": {"stdout": json.dumps({"storage": "local-lvm", "type": "lvmthin", "nodes": "pve-first"})}}}
         refused = self.run_play("join")
         self.assertNotEqual(refused.returncode, 0)
         self.assertEqual(self.writes("first"), [])
@@ -376,6 +428,139 @@ class ClusterPlaybookTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.writes("first")[0], ["pvesm", "set", "local-lvm", "--nodes", "pve-first"])
         self.assertEqual(self.writes("first")[1], ["pvecm", "create", "home", "--link0", "192.0.2.5"])
+
+    # Review findings, each with its own scenario ----------------------------------------------
+
+    def test_a_peer_that_does_not_present_pve_nexts_certificate_never_receives_the_password(self):
+        other = self.root / "other.pem"
+        subprocess.run(
+            [OPENSSL, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=elsewhere", "-days", "2",
+             "-keyout", str(self.root / "key.pem"), "-out", str(other)],
+            check=True, capture_output=True,
+        )
+        self.serve_api(other)
+        result = self.run_play("check")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not present pve-next's certificate", result.stdout)
+        self.assertEqual(FakeApi.logins, [])
+
+    def test_a_check_leaves_no_async_job_file_on_a_node(self):
+        result = self.run_play("check")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(list((self.root / "async").glob("*")), [])
+
+    def test_the_pbs_vm_must_take_the_key_and_answer_on_its_qnetd_port_before_anything_changes(self):
+        trial = "ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@192.0.2.50 true"
+        self.nodes["first"]["answers"][trial] = {"rc": 255, "stderr": "Permission denied (publickey)."}
+        result = self.run_play("join")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot log in to the PBS VM as root", result.stdout)
+        self.assertEqual([self.writes("first"), self.writes("new")], [[], []])
+        refused = self.run_play("check", cluster_qdevice_port=self.closed_port)
+        self.assertIn("qnetd port does not answer from both nodes", refused.stdout)
+
+    def test_the_root_key_is_taken_from_the_pbs_vm_once_the_vote_is_set_up(self):
+        result = self.run_play("join")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = self.calls("first")
+        setup = next(i for i, call in enumerate(calls) if call[:3] == ["pvecm", "qdevice", "setup"])
+        revoked = [i for i, call in enumerate(calls) if call[0] == "ssh" and "sed -i" in call[-1] and "AAAABLOB" in call[-1]]
+        self.assertEqual(len(revoked), 1)
+        self.assertGreater(revoked[0], setup)
+
+    def test_pvecm_add_that_fails_stops_every_later_stage_and_never_prints_the_password(self):
+        self.nodes["new"]["answers"]["pvecm add"] = {"rc": 1, "stderr": f"authentication failure for {PASSWORD}"}
+        result = self.run_play("join")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn(PASSWORD, result.stdout + result.stderr)
+        self.assertEqual(self.keys_file.read_text(), "")
+        self.assertEqual([call for call in self.writes("first") if call[0] != "pvecm" or call[1] != "create"], [])
+
+    def test_a_failed_local_lvm_read_stops_before_anything_changes(self):
+        self.nodes["new"]["answers"]["lvs"]["stdout"] = "  pve,root,-wi-ao----\n"
+        self.nodes["first"]["answers"]["pvesh get /storage/local-lvm"] = {"rc": 1, "stderr": "no such storage"}
+        result = self.run_play("join", cluster_restrict_local_lvm=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("pvesh get /storage/local-lvm failed with status 1", result.stdout)
+        self.assertEqual(self.writes("first"), [])
+
+    def test_the_new_nodes_own_directory_storage_is_put_back_after_the_join(self):
+        self.nodes["new"]["answers"]["lvs"]["stdout"] = "  pve,root,-wi-ao----\n"
+        self.nodes["first"]["answers"]["pvesh get /storage/local-lvm"] = {"stdout": json.dumps({"storage": "local-lvm", "type": "lvmthin", "nodes": "pve-first"})}
+        own = [{"storage": "local", "type": "dir", "path": "/var/lib/vz", "content": "iso"}, {"storage": "scratch", "type": "dir", "path": "/scratch", "content": "images,rootdir"}]
+        self.nodes["new"]["answers"]["pvesh get /storage"] = {"stdout": json.dumps(own)}
+        self.nodes["first"]["answers"]["pvesh get /storage"] = {"stdout": json.dumps([{"storage": "local"}, {"storage": "nas-iso"}])}
+        result = self.run_play("join", cluster_restrict_local_lvm=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(["pvesm", "add", "dir", "scratch", "--path", "/scratch", "--content", "images,rootdir", "--nodes", "pve-second"], self.calls("first"))
+        self.assertNotIn("local", [call[3] for call in self.calls("first") if call[:3] == ["pvesm", "add", "dir"]])
+
+    def test_a_storage_probe_that_fails_is_named_as_that_failure(self):
+        self.nodes["new"]["answers"]["pvesh get /nodes/pve-second/storage"] = {"rc": 2, "stderr": "connection refused"}
+        result = self.run_play("join")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Reading the storages of the new node failed with status 2: connection refused", result.stdout)
+
+    def test_a_join_stopped_after_the_cluster_formed_resumes_without_creating_or_joining_again(self):
+        self.nodes["new"]["answers"]["pvesh get /nodes/pve-second/storage"] = {"stdout": json.dumps([{"storage": "nas-iso", "active": 1}])}
+        first = self.run_play("join")
+        self.assertNotEqual(first.returncode, 0)
+        for role in ("first", "new"):
+            self.nodes[role]["corosync"].write_text(COROSYNC_TWO)
+            (self.nodes[role]["dir"] / "calls.jsonl").unlink()
+        self.nodes["new"]["answers"]["pvesh get /nodes/pve-second/storage"] = {"stdout": STORAGES}
+        self.nodes["first"]["answers"]["pvecm status"] = {"stdout": STATUS_TWO}
+        self.nodes["new"]["answers"]["pvecm status"] = {"stdout": STATUS_TWO}
+        resumed = self.run_play("join", cluster_resume=True)
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assertEqual([call[:2] for call in self.writes("first") + self.writes("new") if call[0] == "pvecm"], [["pvecm", "qdevice"]])
+        self.assertEqual(self.keys_file.read_text().count(KEY), 1)
+
+    def test_a_resume_against_another_cluster_with_the_same_name_changes_nothing(self):
+        for role in ("first", "new"):
+            self.nodes[role]["corosync"].write_text(COROSYNC_TWO.replace("192.0.2.6", "192.0.2.99"))
+        result = self.run_play("join", cluster_resume=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cluster lists", result.stdout)
+        self.assertEqual([self.writes("first"), self.writes("new")], [[], []])
+
+    def test_a_pve_next_that_still_sees_one_node_after_the_join_gets_no_key_and_no_vote(self):
+        join = self.nodes["new"]["answers"]["pvecm add"]
+        join["also"] = {}
+        result = self.run_play("join")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("is not quorate in the two-node cluster home", result.stdout)
+        self.assertEqual(self.keys_file.read_text(), "")
+        self.assertEqual([call for call in self.calls("first") if call[:2] == ["pvecm", "qdevice"]], [])
+
+    # A failure at any stage stops every stage after it: each case breaks one stage, and the later
+    # stages' writes must not appear.
+    STAGES = {
+        "create": ("first", "pvecm create", {"rc": 1}, ["new:pvecm add", "keys", "first:pvecm qdevice"]),
+        "join": ("new", "pvecm add", {"rc": 1}, ["keys", "first:pvecm qdevice"]),
+        "quorum": ("new", "pvecm add", {}, ["keys", "first:pvecm qdevice"]),
+        "storages": ("new", "pvesh get /nodes/pve-second/storage", {"stdout": "[]"}, ["first:pvecm qdevice"]),
+    }
+
+
+def _stage_test(role, command, answer, forbidden):
+    def test(self):
+        self.nodes[role]["answers"][command] = answer
+        result = self.run_play("join")
+        self.assertNotEqual(result.returncode, 0)
+        calls = {"first": [" ".join(call) for call in self.calls("first")], "new": [" ".join(call) for call in self.calls("new")]}
+        for item in forbidden:
+            if item == "keys":
+                self.assertEqual(self.keys_file.read_text(), "")
+            else:
+                owner, text = item.split(":")
+                self.assertFalse(any(call.startswith(text) for call in calls[owner]), item)
+
+    return test
+
+
+for _name, (_role, _command, _answer, _forbidden) in ClusterPlaybookTests.STAGES.items():
+    setattr(ClusterPlaybookTests, f"test_a_failure_in_the_{_name}_stage_stops_every_later_stage", _stage_test(_role, _command, _answer, _forbidden))
 
 
 if __name__ == "__main__":

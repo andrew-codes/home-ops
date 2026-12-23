@@ -3,6 +3,43 @@
 # already in a cluster is never created again. pvecm create restarts pve-next's cluster
 # services (pve-cluster, corosync and the API daemons); its guests keep running.
 
+# pvecm qdevice setup logs in to the PBS VM from pve-next on first contact. Its host key is
+# trusted here, on the first connection from this node, before membership changes, and then
+# the login is repeated under strict checking.
+- name: Trust the PBS VM's host key on pve-next and log in once
+  ansible.builtin.command:
+    argv:
+      [
+        ssh,
+        -o,
+        BatchMode=yes,
+        -o,
+        ConnectTimeout=10,
+        -o,
+        StrictHostKeyChecking=accept-new,
+        "root@{{ cluster_qdevice_host }}",
+        "true",
+      ]
+  changed_when: false
+  when: cluster_third_vote == 'qdevice' and not cluster_facts.corosync.present
+
+- name: Log in to the PBS VM again under strict host key checking
+  ansible.builtin.command:
+    argv:
+      [
+        ssh,
+        -o,
+        BatchMode=yes,
+        -o,
+        ConnectTimeout=10,
+        -o,
+        StrictHostKeyChecking=yes,
+        "root@{{ cluster_qdevice_host }}",
+        "true",
+      ]
+  changed_when: false
+  when: cluster_third_vote == 'qdevice' and not cluster_facts.corosync.present
+
 - name: Read the storage local-lvm
   ansible.builtin.command: pvesh get /storage/local-lvm --output-format json
   register: cluster_local_lvm
@@ -12,14 +49,30 @@
   when: cluster_restrict_local_lvm | bool and not hostvars[cluster_new_host].cluster_facts.thin_pool
 
 # The new node has no LVM-thin pool, so the cluster's local-lvm must exist on pve-next only.
-# The node adds its own storage after the join.
+# The node's own storages are put back after the join (cluster-after.yml).
+- name: Fail when local-lvm cannot be read
+  ansible.builtin.fail:
+    msg: "pvesh get /storage/local-lvm failed with status {{ cluster_local_lvm.rc }}, so the restriction to pve-next cannot be judged. Nothing was changed."
+  when: cluster_local_lvm is not skipped and cluster_local_lvm.rc != 0
+
 - name: Restrict local-lvm to pve-next
   ansible.builtin.command: "pvesm set local-lvm --nodes {{ cluster_facts.hostname }}"
   when:
-    - cluster_restrict_local_lvm | bool
-    - not hostvars[cluster_new_host].cluster_facts.thin_pool
-    - cluster_local_lvm.rc == 0
+    - cluster_local_lvm is not skipped
     - (cluster_local_lvm.stdout | from_json).nodes | default('') != cluster_facts.hostname
+
+# The join must not start while local-lvm can still be placed on the new node.
+- name: Read the restriction back
+  ansible.builtin.command: pvesh get /storage/local-lvm --output-format json
+  register: cluster_local_lvm_after
+  changed_when: false
+  check_mode: false
+  when: cluster_local_lvm is not skipped
+
+- name: Fail unless local-lvm is restricted to pve-next
+  ansible.builtin.fail:
+    msg: local-lvm is not restricted to pve-next, so a node without a thin pool would get a broken storage. The join did not start.
+  when: cluster_local_lvm_after is not skipped and (cluster_local_lvm_after.rc != 0 or (cluster_local_lvm_after.stdout | from_json).nodes | default('') != cluster_facts.hostname)
 
 - name: Create the cluster
   ansible.builtin.command: "pvecm create {{ cluster_name }} --link0 {{ cluster_first_address }}"
@@ -41,13 +94,21 @@
   when: not (cluster_first_status.stdout | pvecm_status).quorate
 
 # pvecm create can issue a new certificate for the node, so the fingerprint the joining node
-# must trust is read after it.
-- name: Read the fingerprint of pve-next's API certificate
-  ansible.builtin.command: openssl x509 -in {{ cluster_cert_file }} -noout -fingerprint -sha256
-  register: cluster_first_cert
+# must trust is read after it, from the certificate pveproxy serves.
+- name: Read pve-next again
+  ansible.builtin.command:
+    argv: "{{ cluster_facts_argv }}"
+  register: cluster_first_reread
   changed_when: false
   check_mode: false
 
 - name: Keep the fingerprint
   ansible.builtin.set_fact:
-    cluster_first_fingerprint: "{{ (cluster_first_cert.stdout | regex_search('=([0-9A-Fa-f:]+)$', '\\1', multiline=True) | first) | upper }}"
+    cluster_first_fingerprint: "{{ (cluster_first_reread.stdout | from_json).fingerprint }}"
+  failed_when: (cluster_first_reread.stdout | from_json).fingerprint is not string
+
+# Each later stage starts only on its predecessor's explicit success, so a host that failed
+# in an earlier play never lets the next one write.
+- name: Record that pve-next is in the cluster
+  ansible.builtin.set_fact:
+    cluster_created: true

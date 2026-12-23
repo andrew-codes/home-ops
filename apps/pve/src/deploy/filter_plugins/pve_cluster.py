@@ -4,6 +4,7 @@ They are plain functions of the facts files/pve-cluster-facts.py prints, so
 `python3 -m unittest discover -s tests` checks every refusal without a Proxmox host.
 """
 
+import json
 import re
 
 CLOCK_TOLERANCE_SECONDS = 5
@@ -14,8 +15,12 @@ def _major(version):
     return int(match.group(1)) if match else None
 
 
-def _same_node(entry, facts):
-    return entry["name"] == facts["hostname"]
+def _identity(name, address):
+    return ((name or "").lower(), address)
+
+
+def _members(facts):
+    return {_identity(entry["name"], entry["address"]) for entry in facts["corosync"]["nodes"]}
 
 
 def pve_cluster_problems(first, new, settings):
@@ -36,13 +41,15 @@ def pve_cluster_problems(first, new, settings):
                 % (label, facts.get("pve_manager") or "of an unknown version")
             )
 
-    member = any(_same_node(entry, new) for entry in first["corosync"]["nodes"])
+    first_identity = _identity(first["hostname"], settings["first_host"])
+    new_identity = _identity(new["hostname"], settings["new_host"])
+    resume = bool(settings.get("resume"))
     if new["guests"]:
         problems.append(
             "The new node holds %d guest(s) (%s). Joining replaces its /etc/pve with the cluster's, so a node with guests would lose their configuration. Move or delete them first."
             % (len(new["guests"]), ", ".join("%s %s" % (guest["type"], guest["id"]) for guest in new["guests"]))
         )
-    if new["corosync"]["present"] and not (settings.get("resume") and member):
+    if new["corosync"]["present"] and not resume:
         problems.append("The new node already has a corosync.conf, so it is in a cluster or was in one. Remove that cluster configuration first (see the README's rollback).")
     if first["hostname"].lower() == new["hostname"].lower():
         problems.append('Both nodes report the name "%s". Each node of a cluster needs its own name.' % first["hostname"])
@@ -52,8 +59,21 @@ def pve_cluster_problems(first, new, settings):
             problems.append(
                 'pve-next is already in the cluster "%s", not "%s".' % (first["corosync"]["cluster_name"], name)
             )
-        if not any(_same_node(entry, first) for entry in first["corosync"]["nodes"]):
-            problems.append("pve-next has a corosync.conf that does not list pve-next, so it is neither standalone nor a member of a cluster.")
+        # Names and addresses both: a cluster that lists the same short name at another address,
+        # or members this play did not name, is a different cluster.
+        wanted = {first_identity, new_identity} if resume else {first_identity}
+        if _members(first) != wanted:
+            problems.append(
+                "pve-next's cluster lists %s, not exactly %s."
+                % (_listing(_members(first)), _listing(wanted))
+            )
+    if resume:
+        if not first["corosync"]["present"]:
+            problems.append("The join is to be resumed but pve-next is in no cluster.")
+        if not new["corosync"]["present"]:
+            problems.append("The join is to be resumed but the new node is in no cluster.")
+        elif new["corosync"]["cluster_name"] != name or _members(new) != {first_identity, new_identity}:
+            problems.append("The new node's cluster is not the two-node cluster \"%s\" of pve-next and this node." % name)
 
     if abs(first["epoch"] - new["epoch"]) > CLOCK_TOLERANCE_SECONDS:
         problems.append(
@@ -61,7 +81,7 @@ def pve_cluster_problems(first, new, settings):
             % (abs(first["epoch"] - new["epoch"]), CLOCK_TOLERANCE_SECONDS)
         )
 
-    problems.extend(pve_reach_problems(settings.get("reach", {})))
+    problems.extend(pve_reach_problems(settings.get("reach", {}), settings.get("corosync_hosts", [])))
 
     for label, facts, host in (("pve-next", first, settings["first_host"]), ("The new node", new, settings["new_host"])):
         problems.extend(_address_problems(label, facts["bridge"], host, settings.get("reservations", {})))
@@ -71,9 +91,24 @@ def pve_cluster_problems(first, new, settings):
             "The new node has no LVM-thin pool pve/data, so the cluster's local-lvm storage would be broken on it. Restrict local-lvm to pve-next first (PVE_CLUSTER_RESTRICT_LOCAL_LVM=confirmed does it before the join), and add the node's own storage after the join."
         )
 
-    if not settings.get("api_login"):
+    witness = settings.get("witness")
+    if witness is not None:
+        if not witness["tcp"]:
+            problems.append("The PBS VM's qnetd port does not answer from both nodes. Run pbs:deploy with PBS_QDEVICE=1 first.")
+        if not witness["login"] and not witness.get("configured"):
+            problems.append("pve-next cannot log in to the PBS VM as root with its own key, which the Qdevice setup needs. Run pbs:deploy with PBS_QDEVICE=1 first.")
+
+    if not first.get("fingerprint"):
+        problems.append("pve-next has no API certificate to compare the API's peer with.")
+    elif not settings.get("api_peer"):
+        problems.append("The API at pve-next's address did not present pve-next's certificate, so the password was not sent to it.")
+    elif not settings.get("api_login"):
         problems.append("pve-next's root password from 1Password did not log in to its API.")
     return problems
+
+
+def _listing(identities):
+    return ", ".join("%s at %s" % (name, address) for name, address in sorted(identities, key=str)) or "no node"
 
 
 def _address_problems(label, bridge, host, reservations):
@@ -86,18 +121,26 @@ def _address_problems(label, bridge, host, reservations):
     elif bridge["method"] == "dhcp":
         if bridge["address"] != host:
             problems.append("%s has the address %s from DHCP, not the address in its 1Password item." % (label, bridge["address"]))
-        reserved = reservations.get(host)
-        if not reserved:
+        macs = (reservations.get(host) or {}).get("macs") or []
+        if not macs:
             problems.append("The router has no DHCP reservation of the address in %s's 1Password item. Run unifi:node-address-apply." % label)
-        elif reserved.get("mac") and bridge["mac"] and reserved["mac"].lower() != bridge["mac"].lower():
+        elif len(macs) != 1:
+            problems.append("The router holds the address in %s's 1Password item for %d machines, so the reservation is ambiguous." % (label, len(macs)))
+        elif not bridge["mac"]:
+            problems.append("The MAC of %s's bridge could not be read, so its reservation cannot be matched to it." % label)
+        elif macs[0].lower() != bridge["mac"].lower():
             problems.append("The router reserves the address in %s's 1Password item for another machine than this node." % label)
     else:
         problems.append("%s has no vmbr0 stanza that is dhcp or static, so its address cannot be judged." % label)
     return problems
 
 
-def pve_reach_problems(reach):
-    """The ports that did not get through. `reach` maps "a to b" to {"tcp": {port: bool}, "udp": {...}}."""
+def pve_reach_problems(reach, corosync_hosts=()):
+    """The ports that did not get through. `reach` maps "a to b" to {"tcp": {port: bool}, "udp": {...}}.
+
+    A UDP port the receiver had already bound is corosync's own only on a node that is in a cluster
+    (`corosync_hosts`); anywhere else something unrelated holds it and no packet was shown to arrive.
+    """
     problems = []
     for direction, result in sorted(reach.items()):
         for port, ok in sorted(result.get("tcp", {}).items()):
@@ -105,8 +148,9 @@ def pve_reach_problems(reach):
                 problems.append("TCP %s does not reach from %s." % (port, direction))
         udp = result.get("udp")
         if udp is not None:
-            # A port the receiving node had already bound is corosync's own: it cannot be probed.
-            missing = [port for port in udp["expected"] if port not in udp["received"] and port not in udp["busy"]]
+            receiver = direction.split(" to ")[-1]
+            exempt = udp["busy"] if receiver in corosync_hosts else []
+            missing = [port for port in udp["expected"] if port not in udp["received"] and port not in exempt]
             if missing:
                 problems.append("UDP %s does not reach from %s." % (_ranges(missing), direction))
     return problems
@@ -147,6 +191,17 @@ def pvecm_status(text):
     }
 
 
+def pve_active_storages(text):
+    """The ids of the active storages in `pvesh get .../storage --output-format json`; none for output that is not that list."""
+    try:
+        entries = json.loads(text or "")
+    except ValueError:
+        return []
+    if not isinstance(entries, list):
+        return []
+    return [entry["storage"] for entry in entries if isinstance(entry, dict) and entry.get("active") == 1 and "storage" in entry]
+
+
 def pve_version_lines(first, new):
     return [
         "pve-next: pve-manager %s" % first["pve_manager"],
@@ -161,4 +216,5 @@ class FilterModule:
             "pve_udp_expected": pve_udp_expected,
             "pvecm_status": pvecm_status,
             "pve_version_lines": pve_version_lines,
+            "pve_active_storages": pve_active_storages,
         }

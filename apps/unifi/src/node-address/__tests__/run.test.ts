@@ -78,7 +78,10 @@ const runWith = async (
 
 describe("node-address run", () => {
   test("reports what it would reserve and writes nothing without UNIFI_NODE_ADDRESS=apply", async () => {
-    const { ok, lines, writes } = await runWith([{ ...pveNext }, { ...nodeB }], {})
+    const { ok, lines, writes } = await runWith(
+      [{ ...pveNext }, { ...nodeB }],
+      {},
+    )
 
     expect(ok).toBe(true)
     expect(writes).toEqual([])
@@ -109,7 +112,12 @@ describe("node-address run", () => {
     const { ok, writes, lines } = await runWith(
       [
         { ...pveNext },
-        { ...nodeB, use_fixedip: true, fixed_ip: "192.0.2.6", network_id: "lan" },
+        {
+          ...nodeB,
+          use_fixedip: true,
+          fixed_ip: "192.0.2.6",
+          network_id: "lan",
+        },
       ],
       { UNIFI_NODE_ADDRESS: "apply" },
     )
@@ -127,7 +135,16 @@ describe("node-address run", () => {
     ],
     [
       "another client holds the address",
-      [{ ...pveNext }, { ...nodeB }, { _id: "c3", mac: "aa:bb:cc:00:00:03", use_fixedip: true, fixed_ip: "192.0.2.6" }],
+      [
+        { ...pveNext },
+        { ...nodeB },
+        {
+          _id: "c3",
+          mac: "aa:bb:cc:00:00:03",
+          use_fixedip: true,
+          fixed_ip: "192.0.2.6",
+        },
+      ],
       [],
       /the address of node-b is held or in use by no other client/,
     ],
@@ -137,13 +154,20 @@ describe("node-address run", () => {
       [{ mac: "aa:bb:cc:00:00:09", ip: "192.0.2.6" }],
       /the address of node-b is held or in use by no other client/,
     ],
-  ])("refuses and writes nothing when %s", async (_why, known, online, failure) => {
-    const { ok, writes, lines } = await runWith(known, { UNIFI_NODE_ADDRESS: "apply" }, online)
+  ])(
+    "refuses and writes nothing when %s",
+    async (_why, known, online, failure) => {
+      const { ok, writes, lines } = await runWith(
+        known,
+        { UNIFI_NODE_ADDRESS: "apply" },
+        online,
+      )
 
-    expect(ok).toBe(false)
-    expect(writes).toEqual([])
-    expect(lines.find((line) => line.startsWith("FAIL"))).toMatch(failure)
-  })
+      expect(ok).toBe(false)
+      expect(writes).toEqual([])
+      expect(lines.find((line) => line.startsWith("FAIL"))).toMatch(failure)
+    },
+  )
 
   test("refuses an address outside every network of the controller", async () => {
     const fake = controller([{ ...pveNext }, { ...nodeB }])
@@ -164,7 +188,56 @@ describe("node-address run", () => {
 
   test("refuses to write on a Network version it was not written for", async () => {
     await expect(
-      runWith([{ ...pveNext }, { ...nodeB }], { UNIFI_NODE_ADDRESS: "apply" }, [], "12.0.1"),
+      runWith(
+        [{ ...pveNext }, { ...nodeB }],
+        { UNIFI_NODE_ADDRESS: "apply" },
+        [],
+        "12.0.1",
+      ),
     ).rejects.toThrow(/not one this was written for/)
+  })
+
+  // Review finding reservation-target-identity: one record named for both nodes was written twice.
+  test("refuses one controller record that matches both nodes and writes nothing", async () => {
+    const both = {
+      _id: "c9",
+      mac: "aa:bb:cc:00:00:09",
+      name: "pve-next",
+      hostname: "node-b",
+    }
+    const { ok, lines, writes } = await runWith([both], {
+      UNIFI_NODE_ADDRESS: "apply",
+    })
+
+    expect(ok).toBe(false)
+    expect(writes).toEqual([])
+    expect(lines.join("\n")).toMatch(/two different controller clients/)
+  })
+
+  // The read-back follows the clients the writes went to, never the names again.
+  test("verifies the same clients it wrote, even when a new client takes the name", async () => {
+    const known: Known[] = [{ ...pveNext }, { ...nodeB }]
+    const fake = controller(known)
+    const put = fake.session.put.bind(fake.session)
+    ;(fake.session as unknown as { put: typeof put }).put = async (
+      path,
+      body,
+    ) => {
+      const result = await put(path, body)
+      known.push({ _id: "c3", mac: "aa:bb:cc:00:00:03", name: "node-b" })
+      return result
+    }
+    const lines: string[] = []
+    const ok = await run({
+      session: fake.session,
+      nodes,
+      env: { UNIFI_NODE_ADDRESS: "apply" },
+      out: (line) => lines.push(line),
+    })
+
+    expect(ok).toBe(true)
+    expect(fake.writes.map((write) => write.path)).toEqual([
+      `${BASE}/rest/user/c2`,
+    ])
   })
 })

@@ -34,7 +34,7 @@
     # leaves no file on either of them.
     - name: Read the node
       ansible.builtin.command:
-        argv: "{{ [cluster_helper_python, '-c', lookup('ansible.builtin.file', 'files/pve-cluster-facts.py'), '--bridge', cluster_bridge, '--thin-pool', cluster_thin_pool, '--cert', cluster_cert_file] + (cluster_facts_args | default([])) }}"
+        argv: "{{ cluster_facts_argv }}"
       register: cluster_node_read
       changed_when: false
       check_mode: false
@@ -53,6 +53,11 @@
         label: "{{ direction.from }} to {{ direction.to }}"
       run_once: true
 
+    - name: Test the PBS VM that holds the third vote
+      ansible.builtin.include_tasks: tasks/cluster-witness.yml
+      when: cluster_third_vote == 'qdevice' and cluster_qdevice_host is defined
+      run_once: true
+
 - name: Judge the nodes
   hosts: localhost
   connection: local
@@ -66,20 +71,21 @@
     cluster_new_facts: "{{ hostvars[cluster_new_host].cluster_facts }}"
 
   tasks:
+    # The login goes over one connection whose certificate is checked first against the one
+    # read from pve-next over SSH, so the password is never sent to another peer.
     - name: Log in to pve-next's API as root with the password from 1Password
-      ansible.builtin.uri:
-        url: "{{ cluster_api_base }}/api2/json/access/ticket"
-        method: POST
-        body_format: form-urlencoded
-        body:
-          username: root@pam
-          password: "{{ cluster_first_root_password }}"
-        status_code: [200, 401, 403, 500]
-        validate_certs: false
-        timeout: 10
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - -c
+          - "{{ lookup('ansible.builtin.file', 'files/pve-api-login.py') }}"
+        stdin: "{{ {'host': cluster_api_host, 'port': cluster_api_port, 'fingerprint': cluster_first_facts.fingerprint | default(''), 'password': cluster_first_root_password} | to_json }}"
+      vars:
+        ansible_pipelining: true
       register: cluster_api_login
       changed_when: false
       failed_when: false
+      check_mode: false
       no_log: true
 
     - name: Judge the facts
@@ -91,7 +97,10 @@
             'new_host': cluster_new_address,
             'reservations': cluster_reservations | default({}),
             'reach': hostvars[cluster_first_host].cluster_reach,
-            'api_login': (cluster_api_login.status | default(0)) == 200 and (cluster_api_login.json.data.ticket | default('')) != '',
+            'corosync_hosts': ([cluster_first_host] if cluster_first_facts.corosync.present else []) + ([cluster_new_host] if cluster_new_facts.corosync.present else []),
+            'witness': hostvars[cluster_first_host].cluster_witness | default(none),
+            'api_peer': (cluster_api_login.stdout | default('{}') | from_json).peer_ok | default(false),
+            'api_login': (cluster_api_login.stdout | default('{}') | from_json).status | default(0) == 200 and (cluster_api_login.stdout | default('{}') | from_json).ticket | default(false),
             'resume': cluster_resume | bool,
             'restrict_local_lvm': cluster_restrict_local_lvm | bool,
           }) }}
@@ -147,7 +156,7 @@
   tasks:
     - name: Join the cluster
       ansible.builtin.import_tasks: tasks/cluster-join.yml
-      when: cluster_mode == 'join' and cluster_cleared | bool
+      when: cluster_mode == 'join' and cluster_cleared | bool and hostvars[cluster_first_host].cluster_created | default(false) | bool
 
 - name: Finish the cluster
   hosts: "{{ cluster_first_host }}"
@@ -164,5 +173,4 @@
   tasks:
     - name: Operator keys, storages and the third vote
       ansible.builtin.import_tasks: tasks/cluster-after.yml
-      when: cluster_mode == 'join' and cluster_cleared | bool
-
+      when: cluster_mode == 'join' and cluster_cleared | bool and hostvars[cluster_new_host].cluster_joined | default(false) | bool
