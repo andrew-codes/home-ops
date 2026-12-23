@@ -72,6 +72,9 @@ const expectedItems = [
   "/Users/andrew is closed to other accounts (mode 700)",
   "Homebrew is installed",
   "devtools is applied",
+  "andrew runs devtools' Node.js",
+  "andrew runs devtools' Python",
+  "andrew runs devtools' Go",
   "Infinitary is installed and its signature holds (not joined to a first mate)",
   "backroom-ci is a standard user (not an administrator)",
   "backroom-ci is hidden from the login window and cannot use SSH",
@@ -169,6 +172,27 @@ suite("verify.yml", () => {
     })
     expect(status).not.toBe(0)
     expect(failing(lines)).toEqual([sudoersRow])
+  })
+
+  // Intent: "The installation of devtools, infinitary, runtimes, etc. need to be deployed": the admin's
+  // runtimes are devtools' own, and the command line tools build a program. Each reading is the probe's
+  // real output on a Mac where that runtime is missing or only the system's answers, or where the
+  // program does not build.
+  it.each([
+    ["andrew runs devtools' Node.js", "admin_node", { out: "", rc: 1 }],
+    ["andrew runs devtools' Python", "admin_python", { out: "/usr/bin/python3\n2\n" }],
+    ["andrew runs devtools' Go", "admin_go", { out: "", rc: 1 }],
+    ["the Xcode command line tools are installed and compile", "clt_works", { out: "", rc: 1 }],
+    // What `clang --version` prints: the tools answer, but nothing was built and run.
+    [
+      "the Xcode command line tools are installed and compile",
+      "clt_works",
+      { out: "Apple clang version 21.0.0 (clang-2100.0.123.102)\nTarget: arm64-apple-darwin27.3.1\n" },
+    ],
+  ])("fails %s when %s reads %j", (row, probe, reading) => {
+    const { status, lines } = verify({ ...readings, [probe]: reading })
+    expect(status).not.toBe(0)
+    expect(failing(lines)).toEqual([row])
   })
 
   // Intent: the captain's Screen Sharing request.

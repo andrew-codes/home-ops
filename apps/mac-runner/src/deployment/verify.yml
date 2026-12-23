@@ -1,7 +1,7 @@
 ---
 # Check of the Mac runner: PASS or FAIL for each item, then the play fails when any item failed.
-# It changes nothing and needs no password: what needs root runs through `sudo -n`, which is
-# itself the first check. Run it with `nx run mac-runner:verify`.
+# It changes nothing (the compile check builds in a temporary folder it removes) and needs no password:
+# what needs root runs through `sudo -n`, which is itself the first check. Run it with `nx run mac-runner:verify`.
 - name: Verify the Mac runner
   hosts: all
   become: false
@@ -15,6 +15,9 @@
     ansible_pipelining: true
     # A shell of the CI user, as the launcher starts one: its own PATH file, run from a folder it can read.
     as_ci: "sudo -n -u {{ ci_username }} -H /bin/zsh -l -c"
+    # A login shell of the admin, as an SSH sign-in starts one, so devtools' PATH applies. Each runtime
+    # runs from /, where no project pins another version.
+    as_admin: "/bin/zsh -l -c"
     probes:
       sudo_works: sudo -n true
       sudoers_files: "sudo -n ls /etc/sudoers.d"
@@ -42,11 +45,18 @@
       update_boot: "{{ macos_boot_probe }}"
       update_marker: "if test -e {{ macos_update_marker | quote }}; then cat {{ macos_update_marker | quote }}; fi"
       clt: xcode-select -p
-      clt_works: "clang --version"
+      # Builds and runs a C program that includes a header of the SDK, in a folder it removes again.
+      clt_works: >-
+        xcode-select -p >/dev/null && d=$(mktemp -d) || exit 1;
+        printf '#include <stdio.h>\nint main(void) { puts("compiled"); return 0; }\n' > "$d/main.c" &&
+        /usr/bin/clang -o "$d/main" "$d/main.c" && "$d/main"; rc=$?; rm -rf "$d"; exit $rc
       homebrew: "{{ devtools_homebrew }} --version"
       brew_tools: "{{ devtools_homebrew }} bundle check --file {{ admin_home }}/.config/mac-runner/Brewfile"
       infinitary: "test -d {{ infinitary_app }} && /usr/bin/codesign --verify --deep --strict {{ infinitary_app }}"
       devtools: "{{ devtools_applied_command }}"
+      admin_node: "{{ as_admin }} 'cd / && command -v node && node -p 1+1'"
+      admin_python: "{{ as_admin }} 'cd / && command -v python3 && python3 -c \"print(1 + 1)\"'"
+      admin_go: "{{ as_admin }} 'cd / && command -v go && go version'"
       admin_home_mode: "stat -f '%Lp' {{ admin_home }}"
       ci_exists: "id -Gn {{ ci_username }}"
       ci_hidden: "dscl . -read /Users/{{ ci_username }} IsHidden"
@@ -161,13 +171,27 @@
                  r.update_boot.rc == 0 and r.update_boot.stdout | trim != '' and r.update_marker.rc == 0 and
                  r.update_marker.stdout | trim != r.update_boot.stdout | trim }}
           - name: the Xcode command line tools are installed and compile
-            ok: "{{ r.clt.rc == 0 and r.clt_works.rc == 0 }}"
+            ok: "{{ r.clt.rc == 0 and r.clt_works.rc == 0 and r.clt_works.stdout | trim == 'compiled' }}"
           - name: "{{ admin_home }} is closed to other accounts (mode 700)"
             ok: "{{ r.admin_home_mode.stdout | trim == '700' }}"
           - name: Homebrew is installed
             ok: "{{ r.homebrew.rc == 0 }}"
           - name: devtools is applied
             ok: "{{ r.devtools.rc == 0 }}"
+          # Each runtime answers from devtools' own install: the first line is where the login shell
+          # found it, which is never the system's /usr/bin, and the last is what it printed.
+          - name: "{{ admin_username }} runs devtools' Node.js"
+            ok: >-
+              {{ r.admin_node.rc == 0 and (r.admin_node.stdout_lines | first | default('')) is not match('/usr/bin/') and
+                 (r.admin_node.stdout_lines | last | default('')) | trim == '2' }}
+          - name: "{{ admin_username }} runs devtools' Python"
+            ok: >-
+              {{ r.admin_python.rc == 0 and (r.admin_python.stdout_lines | first | default('')) is not match('/usr/bin/') and
+                 (r.admin_python.stdout_lines | last | default('')) | trim == '2' }}
+          - name: "{{ admin_username }} runs devtools' Go"
+            ok: >-
+              {{ r.admin_go.rc == 0 and (r.admin_go.stdout_lines | first | default('')) is not match('/usr/bin/') and
+                 (r.admin_go.stdout_lines | last | default('')) is match('go version go') }}
           - name: Infinitary is installed and its signature holds (not joined to a first mate)
             ok: "{{ r.infinitary.rc == 0 }}"
           - name: "{{ ci_username }} is a standard user (not an administrator)"
