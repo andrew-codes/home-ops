@@ -82,7 +82,22 @@
           }) }}
 
   # async_status only reads a job's result file; cleanup removes it, on success and failure.
+  # The listener may still be running after an early sender failure and writes its result file
+  # when it ends, so cleanup comes only once it has finished.
   always:
+    - name: Wait for the listener to end
+      ansible.builtin.async_status:
+        jid: "{{ cluster_udp_listener.ansible_job_id }}"
+      delegate_to: "{{ direction.to }}"
+      register: cluster_udp_ended
+      until: cluster_udp_ended.finished | default(false)
+      retries: 30
+      delay: 1
+      when: cluster_udp_listener.ansible_job_id is defined
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
     - name: Remove the listener's job file from the receiver
       ansible.builtin.async_status:
         jid: "{{ cluster_udp_listener.ansible_job_id }}"

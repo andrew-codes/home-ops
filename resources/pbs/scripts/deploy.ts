@@ -23,7 +23,7 @@ const getAndrewSshPublicKey = async (): Promise<string> => {
 }
 
 /**
- * The cluster's third vote is opt-in (PBS_QDEVICE=1; PBS_QDEVICE=revoke takes the root key away again): the two nodes' addresses come from their
+ * The cluster's third vote is opt-in (PBS_QDEVICE=1): the two nodes' addresses come from their
  * 1Password items (pve-next and PVE_NODE, default pve-node-2), and the cluster root key is the
  * public key root has on pve-next, read over SSH with the operator's own login. That key is what
  * `pvecm qdevice setup` presents when it runs on pve-next.
@@ -99,8 +99,8 @@ const run = async (
       : undefined
 
   const qdeviceMode = process.env["PBS_QDEVICE"]
-  if (qdeviceMode !== undefined && !["1", "revoke"].includes(qdeviceMode)) {
-    throw new Error("PBS_QDEVICE must be 1 (set up) or revoke.")
+  if (qdeviceMode !== undefined && qdeviceMode !== "1") {
+    throw new Error("PBS_QDEVICE must be 1 or unset.")
   }
   const qdevice =
     qdeviceMode !== undefined ? await getQdevice(configurationApi) : undefined
@@ -122,7 +122,6 @@ const run = async (
       observability_host: observabilityHost,
       pbs_nut_enabled: nut !== undefined,
       pbs_qdevice_enabled: qdevice !== undefined,
-      ...(qdeviceMode === "revoke" && { pbs_qdevice_revoke: true }),
       ...(qdevice && { pbs_qdevice_nodes: qdevice.nodes }),
       ...(nut && {
         nut_server_host: nut.serverHost,

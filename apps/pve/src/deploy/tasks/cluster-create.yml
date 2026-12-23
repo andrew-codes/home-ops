@@ -4,8 +4,9 @@
 # services (pve-cluster, corosync and the API daemons); its guests keep running.
 
 # pvecm qdevice setup logs in to the PBS VM from pve-next on first contact. Its host key is
-# trusted here, on the first connection from this node, before membership changes, and then
-# the login is repeated under strict checking.
+# trusted here, on the first connection from this node, before membership changes (on a run
+# that resumes too, until the Qdevice is set up), and then the login is repeated under strict
+# checking.
 - name: Trust the PBS VM's host key on pve-next and log in once
   ansible.builtin.command:
     argv:
@@ -21,7 +22,7 @@
         "true",
       ]
   changed_when: false
-  when: cluster_third_vote == 'qdevice' and not cluster_facts.corosync.present
+  when: cluster_third_vote == 'qdevice' and not (cluster_witness.configured | default(false))
 
 - name: Log in to the PBS VM again under strict host key checking
   ansible.builtin.command:
@@ -38,7 +39,7 @@
         "true",
       ]
   changed_when: false
-  when: cluster_third_vote == 'qdevice' and not cluster_facts.corosync.present
+  when: cluster_third_vote == 'qdevice' and not (cluster_witness.configured | default(false))
 
 - name: Read the storage local-lvm
   ansible.builtin.command: pvesh get /storage/local-lvm --output-format json

@@ -94,6 +94,7 @@ def settings(**override):
         "corosync_hosts": [],
         "witness": None,
         "api_peer": True,
+        "peer_certs": None,
         "api_login": True,
         "resume": False,
         "restrict_local_lvm": False,
@@ -221,6 +222,36 @@ class ClusterProblemTests(unittest.TestCase):
         blind = facts("node-b", "192.0.2.6", bridge={"method": "dhcp", "address": "192.0.2.6", "mac": None})
         (problem,) = self.problems(new=blind)
         self.assertIn("could not be read", problem)
+
+    # Review finding trust-anchor: each node's API certificate is also compared from the other node.
+    def test_a_node_whose_api_certificate_differs_from_the_other_nodes_view_is_refused(self):
+        self.assertEqual(self.problems(peer_certs={"192.0.2.5": True, "192.0.2.6": True}), [])
+        (problem,) = self.problems(peer_certs={"192.0.2.5": True, "192.0.2.6": False})
+        self.assertIn("The new node's API certificate, seen from the other node", problem)
+
+    # Review finding udp-fail-open: a busy port on a cluster node is reported, not hidden.
+    def test_a_busy_udp_port_on_a_cluster_node_is_reported_as_not_probed(self):
+        reach = {"a to b": {"udp": {"expected": [5405, 5406], "received": [5406], "busy": [5405]}, "tcp": {}}}
+        self.assertEqual(CLUSTER.pve_reach_unproven(reach, ["b"]), ["UDP 5405 into b is held by corosync and was not probed."])
+        self.assertEqual(CLUSTER.pve_reach_unproven(reach, []), [])
+
+    # Review finding storage-resume: the kept snapshot decides what is put back and what conflicts.
+    def test_the_new_nodes_kept_storages_are_restored_or_refused_by_name_and_path(self):
+        own = [
+            {"storage": "local", "type": "dir", "path": "/var/lib/vz"},
+            {"storage": "scratch", "type": "dir", "path": "/scratch", "content": "images"},
+            {"storage": "tank", "type": "zfspool"},
+        ]
+        now = [{"storage": "local", "type": "dir", "path": "/var/lib/vz"}, {"storage": "local-lvm", "type": "lvmthin"}]
+        self.assertEqual(CLUSTER.pve_storages_to_restore(own, now), [own[1]])
+        self.assertEqual(CLUSTER.pve_storages_lost(own, now), [own[2]])
+        self.assertEqual(CLUSTER.pve_storage_conflicts(own, now), [])
+        clash = [{"storage": "scratch", "type": "dir", "path": "/elsewhere"}] + now
+        (problem,) = CLUSTER.pve_storage_conflicts(own, clash)
+        self.assertIn("storage scratch that is not the new node's own", problem)
+        self.assertTrue(CLUSTER.pve_storage_list_ok(json.dumps(own)))
+        for text in ("", "{}", "[1]", '[{"storage": "a"}]'):
+            self.assertFalse(CLUSTER.pve_storage_list_ok(text))
 
     # Review finding storage-probe-errors.
     def test_active_storages_come_only_from_a_json_list(self):

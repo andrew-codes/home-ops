@@ -134,9 +134,44 @@ describe("cluster", () => {
         ansible_ssh_common_args: "-o ControlPath=/cp/root@192.0.2.6",
       },
     })
-    expect(vars.ansible_ssh_common_args).toBe(
-      '{{ cluster_ssh[inventory_hostname]["ansible_ssh_common_args"] }}',
-    )
+    // Ansible keeps the delegating host's inventory_hostname for a delegated task, so no
+    // connection variable may be templated from it: the play sets them per host itself.
+    expect(JSON.stringify(vars)).not.toContain("inventory_hostname")
+    expect(vars.ansible_ssh_common_args).toBeUndefined()
+  })
+
+  // Review finding key cleanup: a failed or interrupted run left the root key on the PBS VM.
+  it("takes the cluster root key away from the PBS VM after a join, also when the join fails", async () => {
+    await cluster(configuration(), undefined, { mode: "join" })
+    expect(run.mock.calls.map((call) => call[0].split("/").pop())).toEqual([
+      "cluster.yml",
+      "cluster-revoke.yml",
+    ])
+    expect(run.mock.calls[1][1]).toEqual(["192.0.2.5"])
+    expect(run.mock.calls[1][2]).toMatchObject({
+      cluster_qdevice_host: "192.0.2.21",
+    })
+
+    run.mockReset()
+    run.mockResolvedValue(undefined)
+    run.mockRejectedValueOnce(new Error("join failed"))
+    await expect(
+      cluster(configuration(), undefined, { mode: "join" }),
+    ).rejects.toThrow("join failed")
+    expect(run.mock.calls.map((call) => call[0].split("/").pop())).toEqual([
+      "cluster.yml",
+      "cluster-revoke.yml",
+    ])
+  })
+
+  it("never revokes after a check, or when pve-next holds two votes", async () => {
+    await cluster(configuration(), undefined, { mode: "check" })
+    process.env.PVE_CLUSTER_THIRD_VOTE = "two-votes"
+    await cluster(configuration(), undefined, { mode: "join" })
+    expect(run.mock.calls.map((call) => call[0].split("/").pop())).toEqual([
+      "cluster.yml",
+      "cluster.yml",
+    ])
   })
 
   it("passes the router's reservations by address, only the reserved ones of the two nodes", async () => {

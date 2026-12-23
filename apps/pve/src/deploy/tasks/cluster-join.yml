@@ -6,7 +6,8 @@
 # pvecm add: it is on no command line and in no file Ansible stages.
 
 # A join replaces the node's storage.cfg, so what a node without a thin pool had of its own is
-# read first and put back after the join (cluster-after.yml).
+# read first, kept in a file outside /etc/pve, and put back after the join (cluster-after.yml).
+# A run that resumes after the join reads the file again, so it cannot skip the restoration.
 - name: Read the new node's own storages before the join
   ansible.builtin.command: pvesh get /storage --output-format json
   register: cluster_own_read
@@ -14,10 +15,30 @@
   check_mode: false
   when: cluster_restrict_local_lvm | bool and not cluster_facts.thin_pool and not cluster_facts.corosync.present
 
+- name: Keep them in a file that the join does not replace
+  ansible.builtin.copy:
+    content: "{{ cluster_own_read.stdout }}"
+    dest: "{{ cluster_own_storages_file }}"
+    mode: "0600"
+  when: cluster_own_read is not skipped
+
+- name: Read the kept storages
+  ansible.builtin.slurp:
+    src: "{{ cluster_own_storages_file }}"
+  register: cluster_own_kept
+  failed_when: false
+  check_mode: false
+  when: cluster_restrict_local_lvm | bool and not cluster_facts.thin_pool
+
+- name: Fail when the new node's own storages were never kept
+  ansible.builtin.fail:
+    msg: "The new node's own storages were not saved before its join ({{ cluster_own_storages_file }} is missing or unreadable), so they cannot be put back. Add them by hand, with --nodes set to the new node, and set PVE_CLUSTER_RESTRICT_LOCAL_LVM only once that is done."
+  when: cluster_own_kept is not skipped and (cluster_own_kept.content is not defined or not (cluster_own_kept.content | b64decode | pve_storage_list_ok))
+
 - name: Keep them
   ansible.builtin.set_fact:
-    cluster_own_storages: "{{ cluster_own_read.stdout | from_json }}"
-  when: cluster_own_read is not skipped
+    cluster_own_storages: "{{ cluster_own_kept.content | b64decode | from_json }}"
+  when: cluster_own_kept is not skipped
 
 - name: Join with pvecm add
   when: not cluster_facts.corosync.present
@@ -29,7 +50,18 @@
     stdin: "{{ {'hostname': cluster_first_address, 'fingerprint': hostvars[cluster_first_host].cluster_first_fingerprint, 'password': cluster_first_root_password, 'link0': cluster_new_address, 'timeout': cluster_join_timeout} | to_json }}"
   vars:
     ansible_pipelining: true
+  register: cluster_join_run
+  failed_when: false
   no_log: true
+
+# The helper's message holds no password, so it is shown here, outside the no_log task.
+- name: Fail when pvecm add did not succeed
+  ansible.builtin.fail:
+    msg: >-
+      {{ (cluster_join_run.stdout | default('{}') | from_json).message | default('the join helper reported nothing (status ' ~ cluster_join_run.rc ~ ')') }}
+      The new node may be partly in the cluster: read pvecm status and /etc/pve/corosync.conf on both nodes
+      and follow the README's rollback before running the join again.
+  when: cluster_join_run is not skipped and not ((cluster_join_run.stdout | default('{}') | from_json).ok | default(false))
 
 - name: Reconnect, the join restarted the node's cluster services
   when: not cluster_facts.corosync.present

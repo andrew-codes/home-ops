@@ -2,7 +2,7 @@
 """Logs in to a Proxmox VE API as root@pam, only on a connection whose certificate is the expected one.
 
 The settings come as JSON on standard input: host, port, fingerprint (the SHA-256 of the node's
-API certificate, read over SSH) and password. The password is sent after the certificate on this
+API certificate, read over SSH) and, to log in, password; without it only the certificate is compared. The password is sent after the certificate on this
 very connection matched, never to an unchecked peer. Prints one JSON object: peer_ok, status and
 whether a ticket came back; never the password or the ticket.
 """
@@ -28,6 +28,8 @@ def main():
         served = ":".join("%02X" % byte for byte in hashlib.sha256(der).digest())
         if served == str(settings["fingerprint"]).upper():
             result["peer_ok"] = True
+        # Without a password only the certificate is compared.
+        if result["peer_ok"] and "password" in settings:
             body = urllib.parse.urlencode({"username": "root@pam", "password": settings["password"]})
             connection.request("POST", "/api2/json/access/ticket", body, {"Content-Type": "application/x-www-form-urlencoded"})
             response = connection.getresponse()

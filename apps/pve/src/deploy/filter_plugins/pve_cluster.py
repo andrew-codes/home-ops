@@ -98,6 +98,13 @@ def pve_cluster_problems(first, new, settings):
         if not witness["login"] and not witness.get("configured"):
             problems.append("pve-next cannot log in to the PBS VM as root with its own key, which the Qdevice setup needs. Run pbs:deploy with PBS_QDEVICE=1 first.")
 
+    for label, host, facts in (("pve-next", settings["first_host"], first), ("The new node", settings["new_host"], new)):
+        peer_certs = settings.get("peer_certs")
+        if peer_certs is not None and not peer_certs.get(host):
+            problems.append(
+                "%s's API certificate, seen from the other node, is not the one read over SSH, so the SSH connection or the API is not the node it names." % label
+            )
+
     if not first.get("fingerprint"):
         problems.append("pve-next has no API certificate to compare the API's peer with.")
     elif not settings.get("api_peer"):
@@ -156,6 +163,18 @@ def pve_reach_problems(reach, corosync_hosts=()):
     return problems
 
 
+def pve_reach_unproven(reach, corosync_hosts=()):
+    """The UDP ports of a cluster node that were busy: corosync holds them, and no packet was shown to arrive."""
+    lines = []
+    for direction, result in sorted(reach.items()):
+        udp = result.get("udp")
+        if udp is not None and direction.split(" to ")[-1] in corosync_hosts and udp["busy"]:
+            missing = [port for port in udp["busy"] if port not in udp["received"]]
+            if missing:
+                lines.append("UDP %s into %s is held by corosync and was not probed." % (_ranges(missing), direction.split(" to ")[-1]))
+    return lines
+
+
 def _ranges(ports):
     ports = sorted(ports)
     spans = []
@@ -209,12 +228,58 @@ def pve_version_lines(first, new):
     ]
 
 
+def pve_storage_list_ok(text):
+    """Whether `text` is a JSON list of storages, each with an id and a type."""
+    try:
+        entries = json.loads(text or "")
+    except ValueError:
+        return False
+    return isinstance(entries, list) and all(isinstance(e, dict) and e.get("storage") and e.get("type") for e in entries)
+
+
+def _by_name(storages):
+    return {entry["storage"]: entry for entry in storages}
+
+
+def pve_storage_conflicts(own, now):
+    """A storage of the cluster that has the id of one the new node had but is another storage: the type or a directory's path differs."""
+    current = _by_name(now)
+    problems = []
+    for entry in own:
+        other = current.get(entry["storage"])
+        if other is None:
+            continue
+        if other.get("type") != entry["type"] or (entry["type"] == "dir" and other.get("path") != entry.get("path")):
+            problems.append(
+                "The cluster has a storage %s that is not the new node's own (%s %s against %s %s). Rename one of them and run the join again."
+                % (entry["storage"], other.get("type"), other.get("path", ""), entry["type"], entry.get("path", ""))
+            )
+    return problems
+
+
+def pve_storages_to_restore(own, now):
+    """The directory storages the new node had and the cluster no longer has."""
+    current = _by_name(now)
+    return [entry for entry in own if entry["type"] == "dir" and entry["storage"] not in current]
+
+
+def pve_storages_lost(own, now):
+    """The storages of another kind than a directory that the new node had and the cluster no longer has."""
+    current = _by_name(now)
+    return [entry for entry in own if entry["type"] != "dir" and entry["storage"] not in current]
+
+
 class FilterModule:
     def filters(self):
         return {
             "pve_cluster_problems": pve_cluster_problems,
             "pve_udp_expected": pve_udp_expected,
+            "pve_reach_unproven": pve_reach_unproven,
             "pvecm_status": pvecm_status,
             "pve_version_lines": pve_version_lines,
             "pve_active_storages": pve_active_storages,
+            "pve_storage_list_ok": pve_storage_list_ok,
+            "pve_storage_conflicts": pve_storage_conflicts,
+            "pve_storages_to_restore": pve_storages_to_restore,
+            "pve_storages_lost": pve_storages_lost,
         }

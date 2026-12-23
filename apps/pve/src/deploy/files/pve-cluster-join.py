@@ -5,17 +5,24 @@ The settings arrive as one JSON object on standard input: hostname, fingerprint,
 and an optional timeout. Ansible hands them over through a pipelined, no_log task, so they are in
 no argument of that task and in no file it stages. `pvecm add` reads the root password of the
 cluster's node from its own standard input, so the password is in no argument list either, here
-or on the node. Nothing is printed: a failure carries the command's own message with the password
-removed.
+or on the node. It always prints one JSON object, ok and a message with the password removed, so the play can
+show why a join failed outside the no_log task that carries the password.
 """
 import json
 import subprocess
 import sys
 
+
+
+def report(ok, message=""):
+    json.dump({"ok": ok, "message": message}, sys.stdout)
+    sys.exit(0)
+
+
 settings = json.load(sys.stdin)
 for key in ("hostname", "fingerprint", "password", "link0"):
     if not settings.get(key):
-        sys.exit("the join setting %s is missing" % key)
+        report(False, "the join setting %s is missing" % key)
 timeout = int(settings.get("timeout") or 300)
 try:
     result = subprocess.run(
@@ -32,10 +39,8 @@ try:
         timeout=timeout,
     )
 except subprocess.TimeoutExpired:
-    sys.exit(
-        "pvecm add did not return in %d seconds. The node may already be partly in the cluster: read pvecm status on both nodes and see the README's rollback before running it again."
-        % timeout
-    )
+    report(False, "pvecm add did not return in %d seconds. The node may already be partly in the cluster." % timeout)
 if result.returncode != 0:
     message = (result.stderr or result.stdout).replace(settings["password"], "***").strip()
-    sys.exit("pvecm add failed with status %d: %s" % (result.returncode, message))
+    report(False, "pvecm add failed with status %d: %s" % (result.returncode, message))
+report(True)

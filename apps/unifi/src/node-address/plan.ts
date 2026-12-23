@@ -150,7 +150,11 @@ const buildPlan = (
 const failed = (plan: Plan): Plan["checks"] =>
   plan.checks.filter((check) => !check.ok)
 
-/** After a write: every node's client holds its address. Reads the controller again. */
+/**
+ * After a write: the client found for each node, the same record and MAC as when it was planned,
+ * holds its address on the network of that address, and no other client holds it too. Reads the
+ * controller again.
+ */
 const verifyReservations = (
   known: UnifiKnownClient[],
   networks: UnifiNetwork[],
@@ -164,10 +168,17 @@ const verifyReservations = (
     const network = networkOf(networks, node.address)
     const ok =
       client !== undefined &&
+      sameMac(client.mac, clients[node.hostname].mac) &&
       client.use_fixedip === true &&
       client.fixed_ip === node.address &&
       network !== undefined &&
-      client.network_id === network._id
+      client.network_id === network._id &&
+      !known.some(
+        (other) =>
+          other._id !== client._id &&
+          other.use_fixedip === true &&
+          other.fixed_ip === node.address,
+      )
     return { ok, name: `${node.hostname} has its address reserved` }
   })
 

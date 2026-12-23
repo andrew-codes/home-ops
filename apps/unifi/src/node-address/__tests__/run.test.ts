@@ -240,4 +240,50 @@ describe("node-address run", () => {
       `${BASE}/rest/user/c2`,
     ])
   })
+
+  // Review finding reservation-proof: the read-back must show the same client, its MAC and the
+  // address held by it alone before the DHCP reload is trusted.
+  test.each([
+    [
+      "the record's MAC changes under the write",
+      (record: Known) => {
+        record.mac = "aa:bb:cc:00:00:77"
+      },
+    ],
+    [
+      "another client holds the address after the write",
+      (_record: Known, known: Known[]) => {
+        known.push({
+          _id: "c4",
+          mac: "aa:bb:cc:00:00:04",
+          name: "other",
+          use_fixedip: true,
+          fixed_ip: "192.0.2.6",
+          network_id: "lan",
+        })
+      },
+    ],
+  ])("fails the read-back when %s", async (_why, change) => {
+    const known: Known[] = [{ ...pveNext }, { ...nodeB }]
+    const fake = controller(known)
+    const put = fake.session.put.bind(fake.session)
+    ;(fake.session as unknown as { put: typeof put }).put = async (
+      path,
+      body,
+    ) => {
+      const result = await put(path, body)
+      change(known.find((client) => client._id === "c2") as Known, known)
+      return result
+    }
+    const lines: string[] = []
+    const ok = await run({
+      session: fake.session,
+      nodes,
+      env: { UNIFI_NODE_ADDRESS: "apply" },
+      out: (line) => lines.push(line),
+    })
+
+    expect(ok).toBe(false)
+    expect(lines.join("\n")).toMatch(/FAIL - node-b has its address reserved/)
+  })
 })

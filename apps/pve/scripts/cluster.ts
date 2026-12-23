@@ -115,44 +115,67 @@ const run = async (
             )
           }
         }
+        // The playbook's first task sets each node's login on that node (add_host), so a task
+        // delegated to a node uses the connection of that node, not of the host that delegates.
         const byHost: Record<string, Record<string, string>> = {
           [first.host]: firstLogin.vars,
           [second.host]: secondLogin.vars,
         }
-        // Extra vars are templated per host, so every connection variable picks its own
-        // host's login, delegated tasks included.
-        const connection = Object.fromEntries(
-          Object.keys(firstLogin.vars).map((name) => [
-            name,
-            `{{ cluster_ssh[inventory_hostname]["${name}"] }}`,
-          ]),
-        )
-        return runPlaybook(
-          path.join(__dirname, "..", "src", "deploy", "cluster.yml"),
-          [first.host, second.host],
-          {
-            ...connection,
-            cluster_ssh: byHost,
-            cluster_mode: mode,
-            cluster_name: process.env.PVE_CLUSTER_NAME?.trim() || "home",
-            cluster_first_host: first.host,
-            cluster_new_host: second.host,
-            cluster_third_vote: thirdVote,
-            cluster_resume: resume === "after-join",
-            cluster_restrict_local_lvm:
-              process.env.PVE_CLUSTER_RESTRICT_LOCAL_LVM === "confirmed",
-            cluster_reservations: reservations,
-            cluster_probe_token: randomUUID(),
-            ...(qdeviceHost ? { cluster_qdevice_host: qdeviceHost } : {}),
-          },
-          undefined,
-          {
-            // Held back from the command line and every log: the password logs in to
-            // pve-next's API and joins the new node.
-            cluster_first_root_password: rootPassword,
-            ssh_public_keys: ansibleKeyList(sshPublicKeys),
-          },
-        )
+        const playbook = (name: string) =>
+          path.join(__dirname, "..", "src", "deploy", name)
+        const revokes = mode === "join" && qdeviceHost !== undefined
+        const revoke = () =>
+          runPlaybook(
+            playbook("cluster-revoke.yml"),
+            [first.host],
+            { ...firstLogin.vars, cluster_qdevice_host: qdeviceHost },
+            undefined,
+            {},
+          )
+        const form = () =>
+          runPlaybook(
+            playbook("cluster.yml"),
+            [first.host, second.host],
+            {
+              cluster_ssh: byHost,
+              cluster_mode: mode,
+              cluster_name: process.env.PVE_CLUSTER_NAME?.trim() || "home",
+              cluster_first_host: first.host,
+              cluster_new_host: second.host,
+              cluster_third_vote: thirdVote,
+              cluster_resume: resume === "after-join",
+              cluster_restrict_local_lvm:
+                process.env.PVE_CLUSTER_RESTRICT_LOCAL_LVM === "confirmed",
+              cluster_reservations: reservations,
+              cluster_probe_token: randomUUID(),
+              ...(qdeviceHost ? { cluster_qdevice_host: qdeviceHost } : {}),
+            },
+            undefined,
+            {
+              // Held back from the command line and every log: the password logs in to
+              // pve-next's API and joins the new node.
+              cluster_first_root_password: rootPassword,
+              ssh_public_keys: ansibleKeyList(sshPublicKeys),
+            },
+          )
+        return (async () => {
+          if (!revokes) {
+            return form()
+          }
+          // The cluster root key that pbs:deploy authorized is for the Qdevice setup only: it
+          // is taken away after every join run, a failed one included.
+          try {
+            await form()
+          } catch (failure) {
+            await revoke().catch((revokeFailure: unknown) =>
+              logger.error(
+                `The cluster root key could not be taken away from the PBS VM: ${String(revokeFailure)}`,
+              ),
+            )
+            throw failure
+          }
+          await revoke()
+        })()
       }),
   )
 }

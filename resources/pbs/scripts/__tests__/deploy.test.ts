@@ -158,17 +158,8 @@ describe("deploy", () => {
     expect(secretVars.pbs_cluster_root_key).toBe(CLUSTER_KEY)
   })
 
-  // Captain's answer on review HOO-612 (pbs-root-key-lifetime): root login is for setup only.
-  it("takes the cluster root key away again with PBS_QDEVICE=revoke and refuses another value", async () => {
+  it("refuses a PBS_QDEVICE value other than 1", async () => {
     process.env.PBS_QDEVICE = "revoke"
-    await deploy(configurationApi())
-    const [, , vars] = (runPlaybook as jest.Mock).mock.calls[0]
-    expect(vars).toMatchObject({
-      pbs_qdevice_enabled: true,
-      pbs_qdevice_revoke: true,
-    })
-
-    process.env.PBS_QDEVICE = "yes"
     await expect(deploy(configurationApi())).rejects.toThrow(/PBS_QDEVICE/)
   })
 

@@ -1,0 +1,63 @@
+---
+# Takes the cluster root key of pve-next away from the PBS VM and checks that the login no
+# longer works. scripts/cluster.ts runs it after every join run, successful or not, so the key
+# that pbs:deploy authorized for the Qdevice setup does not outlive the run. Nothing else is
+# changed on either machine.
+
+- name: Revoke the cluster root key on the PBS VM
+  hosts: all
+  become: no
+  gather_facts: no
+  connection: ssh
+  remote_user: root
+  vars_files:
+    - vars/cluster.yml
+  environment: "{{ cluster_environment | default({}) }}"
+
+  tasks:
+    - name: Require the address of the PBS VM
+      ansible.builtin.assert:
+        that: cluster_qdevice_host is defined and cluster_qdevice_host | length > 0
+        fail_msg: cluster_qdevice_host is not set (pbs/ip).
+        quiet: true
+
+    - name: Read the cluster root key of pve-next
+      ansible.builtin.command: awk '{print $2}' /root/.ssh/id_rsa.pub
+      register: cluster_root_key_blob
+      changed_when: false
+      check_mode: false
+
+    # A login that already fails shows the key is gone, so this command's own failure is not
+    # judged: the check below is.
+    - name: Remove the key from the PBS VM
+      ansible.builtin.command:
+        argv:
+          - ssh
+          - -o
+          - BatchMode=yes
+          - -o
+          - ConnectTimeout=10
+          - -o
+          - StrictHostKeyChecking=accept-new
+          - "root@{{ cluster_qdevice_host }}"
+          - "sed -i '\\#{{ cluster_root_key_blob.stdout | trim }}#d' /root/.ssh/authorized_keys"
+      register: cluster_root_key_removed
+      changed_when: false
+      failed_when: false
+
+    - name: Check that the PBS VM no longer takes the key
+      ansible.builtin.command:
+        argv:
+          - ssh
+          - -o
+          - BatchMode=yes
+          - -o
+          - ConnectTimeout=10
+          - -o
+          - StrictHostKeyChecking=accept-new
+          - "root@{{ cluster_qdevice_host }}"
+          - "true"
+      register: cluster_root_key_gone
+      changed_when: false
+      # Permission denied is the key being gone; any other failure proves nothing.
+      failed_when: cluster_root_key_gone.rc == 0 or 'Permission denied' not in cluster_root_key_gone.stderr

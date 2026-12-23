@@ -58,3 +58,6 @@ cluster_join_timeout: 300
 # Where the nodes reach corosync-qnetd on the PBS VM; only the tests change the first.
 cluster_qdevice_reach: "{{ cluster_qdevice_host | default('') }}"
 cluster_qdevice_port: 5403
+
+# Where the new node keeps its own storages across a join, which replaces /etc/pve. Only the tests change it.
+cluster_own_storages_file: /root/.pve-cluster-own-storages.json
