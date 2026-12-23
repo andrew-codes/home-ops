@@ -678,19 +678,87 @@ class PlaybookTaskTests(unittest.TestCase):
         self.assertIn("DHCP gave pve-next a different address", " ".join(output.split()))
         self.assertIn("pve-next/host 1Password field", " ".join(output.split()))
 
+    def test_the_shipped_network_task_checks_the_file_reloads_and_waits_for_the_node_to_come_back(self):
+        # Intent (review of HOO-529 part multi-node-deploy): the first reload of a node installed with
+        # a fixed address runs through the shipped task: the file is written back on DHCP, checked
+        # with the parser, reloaded, and the play then waits until the node answers again. The task
+        # file is copied with its /etc and /usr/local paths moved under a scratch directory, owners
+        # set to the current user, and cut before the step that rewrites /etc/hosts and resolv.conf.
+        # A loopback listener that starts after the reload stands in for sshd; no lease or router.
+        tasks = self.root / "net"
+        (tasks / "etc" / "network").mkdir(parents=True)
+        (tasks / "etc" / "dhcp").mkdir(parents=True)
+        installed = tasks / "etc" / "network" / "interfaces"
+        installed.write_text(self.INSTALLER_INTERFACES)
+        user, group = pwd.getpwuid(os.getuid()).pw_name, str(os.getgid())
+        text = (DEPLOY / "tasks" / "network.yml").read_text()
+        text = text[:text.index("# Runs the same helper the post-up line runs")]
+        text = (text.replace("/etc/network/interfaces", str(installed)).replace("/etc/dhcp", str(tasks / "etc" / "dhcp"))
+                .replace("/usr/local/lib/pve-host-network", str(tasks / "helper"))
+                .replace("owner: root", f"owner: {user}").replace("group: root", f"group: {group}"))
+        (tasks / "network.yml").write_text(text)
+        for name in ("interfaces-syntax-check.yml", "wait-for-ssh.yml"):
+            shutil.copy(DEPLOY / "tasks" / name, tasks / name)
+        shutil.copy(DEPLOY / "files" / "pve-host-network.py", tasks / "pve-host-network.py")
+        (self.root / "files").symlink_to(DEPLOY / "files")
+        reloaded = self.root / "reloaded"
+        ifreload = self.root / "bin" / "ifreload"
+        ifreload.write_text(
+            f"#!/bin/sh\necho \"ifreload $*\" >> {self.root}/ifreload.log\n"
+            f'[ "$*" = "--all" ] && touch {reloaded}\nexit 0\n'
+        )
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        up = []
+
+        def come_back():
+            for _ in range(600):
+                if reloaded.exists():
+                    break
+                time.sleep(0.1)
+            time.sleep(3)
+            late = socket.socket()
+            late.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            late.bind(("127.0.0.1", port))
+            late.listen(5)
+            up.append((late, time.monotonic()))
+
+        thread = threading.Thread(target=come_back)
+        thread.start()
+        self.addCleanup(lambda: [item[0].close() for item in up])
+        self.addCleanup(thread.join)
+        result = self.run_tasks(
+            str(tasks / "network.yml"),
+            {"pve_ssh_port": port, "pve_ssh_wait_timeout": 30, "dns_servers": ["1.1.1.1"], "search_domain": "example.test",
+             "ansible_managed": "Ansible managed", "ansible_facts": {"default_ipv4": {"interface": "vmbr0"}}},
+            inventory=["127.0.0.1"],
+        )
+        finished = time.monotonic()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.root / "ifreload.log").read_text().splitlines(), ["ifreload --all --syntax-check", "ifreload --all"])
+        self.assertIn("iface vmbr0 inet dhcp", installed.read_text())
+        self.assertIn("bridge-ports nic0", installed.read_text())
+        self.assertTrue(up, "the node never came back")
+        self.assertGreaterEqual(finished, up[0][1], "the play ended before the node answered again")
+
     def test_the_ssh_wait_recovery_names_the_item_of_the_selected_node_not_pve_next(self):
         # Intent (review of HOO-529 part multi-node-deploy): a node that loses its lease at the
         # reload must not send the operator to replace pve-next/host.
         port = self.listen_on_localhost()
         result = self.run_tasks(
             "wait-for-ssh.yml",
-            {"pve_ssh_port": port, "pve_ssh_wait_timeout": 2, "pve_node_name": "node-b", "pve_node_item": "pve-node-2"},
+            {"pve_ssh_port": port, "pve_ssh_wait_timeout": 2, "pve_node_name": "node-b", "pve_node_item": "pve-node-2",
+             "primary_bridge": "vmbr7"},
             inventory=["192.0.2.1"],
         )
         output = " ".join((result.stdout + result.stderr).split())
         self.assertNotEqual(result.returncode, 0, output)
         self.assertIn("pve-node-2/host 1Password field", output)
         self.assertIn("with PVE_NODE=pve-node-2", output)
+        self.assertIn("ip -br addr show vmbr7", output)
+        self.assertLess(output.index("reservation"), output.index("1Password field"))
         self.assertNotIn("pve-next/host", output)
 
     def test_the_ssh_wait_reconnects_when_the_node_answers_again_a_little_after_its_reload(self):

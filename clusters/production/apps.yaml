@@ -299,11 +299,9 @@ spec:
   wait: true
   timeout: 5m0s
   postBuild:
-    # Flux skips substitution altogether when it has no variables, and then the rule would keep
-    # the literal ${PVE_EXPECTED_NODE_2:-pve-next}. This marker is never read; it keeps
-    # substitution on while the optional secret is missing, so the default applies.
-    substitute:
-      PVE_EXPECTED_NODES_SUBSTITUTION: enabled
+    # Without it Flux skips substitution when it has no variables, and with the optional secret
+    # missing the rule would keep the literal ${PVE_EXPECTED_NODE_2:-pve-next} instead of its default.
+    substituteStrategy: Always
     substituteFrom:
       # Missing until the secret is sealed and committed: the rule's default then applies.
       - kind: Secret

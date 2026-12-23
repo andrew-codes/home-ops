@@ -329,7 +329,11 @@ class SelectedNodeIsTheMachineReachedTests(unittest.TestCase):
             ran = self.run_playbook(playbook, here)
             self.assertGreater(len(ran), 1, f"{playbook} stopped at the name check: {ran}")
             self.assertIn("observability node address is set", ran[0][0])
-            self.assertFalse(ran[0][1].get("failed"), playbook)
+            guard = ran[0][1]
+            self.assertNotIn(self.MARKER, str(guard), playbook)
+            self.assertFalse(guard.get("failed"), playbook)
+            self.assertFalse(guard.get("skipped"), f"{playbook}: the name check did not run")
+            self.assertEqual(guard.get("msg"), "All assertions passed", playbook)
             self.assertIn(self.MARKER, ran[1][1]["msg"], f"{playbook}: {ran[1]}")
 
 

@@ -65,7 +65,7 @@ render() {
 }
 render expected-ks-named.yaml | docker run --rm -i "$yq_image" '{"groups": .spec.groups}' >"$work/rules-expected.yaml"
 render expected-ks.yaml | docker run --rm -i "$yq_image" '{"groups": .spec.groups}' >"$work/rules-expected-default.yaml"
-# A placeholder left unresolved would fire for every host, so neither render may keep one.
+# A placeholder left unresolved would become a literal host label no node has, so the default would not be the quiet pve-next, and neither render may keep one.
 ! grep -q '\${' "$work/rules-expected.yaml" "$work/rules-expected-default.yaml" || { echo "a Flux substitution was not applied" >&2; exit 1; }
 cp "$root/tests/pve-rules-expected.test.yaml" "$root/tests/pve-rules-expected-default.test.yaml" "$work/"
 

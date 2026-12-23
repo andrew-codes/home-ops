@@ -54,9 +54,6 @@ const createOnePasswordConfigurationApi = <
 }
 
 const sealedSecretNames = [
-  // Host names of the Proxmox VE nodes other than pve-next that must report metrics, one field
-  // per node, read by deployments/production/pve-expected-nodes. Names are never committed.
-  "pve-expected-nodes/PVE_EXPECTED_NODE_2",
   "grafana-admin/admin-password",
   "grafana-admin/admin",
   "home-assistant-token/token",

@@ -73,20 +73,33 @@ is refused, so a typo never deploys to `pve-next`, and so is a blank `PVE_NODE`.
    layout with LVM-thin. Nothing else is set by hand: the rest is this deploy. The installer writes the
    management bridge with a fixed address even when it prefilled the fields from DHCP, and the first
    `deploy` reloads the bridge as DHCP.
-   **Before that first deploy, reserve the node's address on the router**: bind the MAC of its port to the
-   address the node has now, so the lease it gets at the reload is that same address. Read the reservation
-   back from the router and check it equals the item's `host`, then set `PVE_NODE_RESERVATION=confirmed`: `deploy` of a node stops without it, before it contacts the node; without it the reload can move the node and
-   the play stops waiting on the old address, see [Network](#9-network-tasksnetworkyml).
 2. **Save the node in 1Password** (vault `home-ops`), item `pve-node-2`: `hostname` (the host name
    given in the installer), `host` (the address the deploy connects to) and `password` (the root
    password). None of them is written in this repository.
-3. **Run `deploy`** with `PVE_NODE=pve-node-2`. The play first checks that the machine at `host` is
-   named `hostname`, so an address that reaches another machine, `pve-next` included, stops it before
-   it changes anything.
+3. **Reserve the node's address on the router**: bind the MAC of its port to the address the node has
+   now, so the lease it gets at the reload is that same address. Read the reservation back from the
+   router and check it equals the item's `host`. Only then set `PVE_NODE_RESERVATION=confirmed`: `deploy`
+   of a node stops without it, before it contacts the node; without the reservation the reload can move
+   the node and the play stops waiting on the old address, see [Network](#9-network-tasksnetworkyml).
+4. **Activate the node's metrics alert** (read and write access to 1Password and the cluster, so from
+   Andrew's MacBook Pro). `PVEExpectedNodeMetricsMissing` stays quiet until the node's private name is in
+   the sealed secret `pve-expected-nodes`. The seal generator takes one input, the environment, seals every
+   name in `sealedSecretNames` of [`packages/configuration-1password`](../../packages/configuration-1password/src/index.ts)
+   and writes one `<item>-sealed.yaml` per item under `infrastructure/production/secrets`, plus that
+   folder's `kustomization.yaml` resource list. So: (a) copy the `hostname` of the `pve-node-2` item into
+   the field `PVE_EXPECTED_NODE_2` of a 1Password item `pve-expected-nodes` with `op`, not by hand; (b) add
+   `"pve-expected-nodes/PVE_EXPECTED_NODE_2"` to `sealedSecretNames` (it is not listed before this step,
+   because the generator fails on a listed field that has no value); (c) run
+   `yarn nx g @ha/secrets:seal production`; (d) stage only `pve-expected-nodes-sealed.yaml` and the new
+   line in `kustomization.yaml`, never the other re-sealed files; (e) after Flux applies it, read back
+   that the rule shows the node's name (`kubectl get vmrule pve-expected-nodes -o yaml`). Only the
+   1Password approval prompt needs a person.
+5. **Run the read-only checks** below.
+6. **Run `deploy`** with `PVE_NODE=pve-node-2` and `PVE_NODE_RESERVATION=confirmed`. The play first checks
+   that the machine at `host` is named `hostname`, so an address that reaches another machine, `pve-next`
+   included, stops it before it changes anything.
 
-**Metrics alert activation.** `PVEExpectedNodeMetricsMissing` is quiet until the node's private name is sealed, committed and loaded: put the `hostname` of the `pve-node-2` item in the field `PVE_EXPECTED_NODE_2` of the item `pve-expected-nodes`, run `yarn nx g @ha/secrets:seal production` on Andrew's MacBook Pro, stage only the `pve-expected-nodes` output, and read back from the cluster that the rule `pve-expected-nodes` renders the node's name (`kubectl get vmrule pve-expected-nodes -o yaml`) after Flux applies it. Do not copy the name by hand or reseal the whole vault. This readback comes before the first deploy; a person is needed only for the 1Password approval prompt.
-
-**Checks around the first deploy.** Before it, read-only checks confirm what the node will depend on:
+**Read-only checks.** Before the first deploy, these confirm what the node will depend on:
 the router's reservation for the node's port equals the item's `host`; the NAS answers as the UPS (NUT)
 server on its port and admits the node's client (the node's [NUT client](#8-nut-ups-monitoring-tasksnut-clientyml)
 runs a shutdown-capable monitor, so the shared UPS assumption must hold before it starts); and the
@@ -969,17 +982,17 @@ values, and `apps/pihole` (Pi-hole 1; Pi-hole 2 is on TrueNAS, not here), `apps/
 
 **Create these (new):**
 
-| Item                 | Field                 | Value                                                                                                                                                                           |
-| -------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pve-next`           | `host`                | The DNS name or DHCP address the deploy connects to. Not an address this automation sets.                                                                                       |
-| `pve-next`           | `password`            | The root password chosen in the installer. Read at run time, handed to `ansible-playbook` in its environment, never logged.                                                     |
-| `pve-next-iso`       | `share`               | The SMB share name of the TrueNAS `isos` dataset.                                                                                                                               |
-| `pve-next-iso`       | `username`            | The TrueNAS SMB account for that share.                                                                                                                                         |
-| `pve-next-iso`       | `password`            | Its password.                                                                                                                                                                   |
-| `pve-node-2`         | `hostname`            | The second node's host name, as given in its installer. The play stops on a host with another name.                                                                             |
-| `pve-node-2`         | `host`                | The address the deploy connects to.                                                                                                                                             |
-| `pve-node-2`         | `password`            | Its root password, read like `pve-next`'s.                                                                                                                                      |
-| `pve-expected-nodes` | `PVE_EXPECTED_NODE_2` | Sealed secret (`yarn nx g @ha/secrets:seal production`): the host name of the second node, read by the `PVEExpectedNodeMetricsMissing` rule through Flux. Not read by this app. |
+| Item                 | Field                 | Value                                                                                                                                                                                                                                                           |
+| -------------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pve-next`           | `host`                | The DNS name or DHCP address the deploy connects to. Not an address this automation sets.                                                                                                                                                                       |
+| `pve-next`           | `password`            | The root password chosen in the installer. Read at run time, handed to `ansible-playbook` in its environment, never logged.                                                                                                                                     |
+| `pve-next-iso`       | `share`               | The SMB share name of the TrueNAS `isos` dataset.                                                                                                                                                                                                               |
+| `pve-next-iso`       | `username`            | The TrueNAS SMB account for that share.                                                                                                                                                                                                                         |
+| `pve-next-iso`       | `password`            | Its password.                                                                                                                                                                                                                                                   |
+| `pve-node-2`         | `hostname`            | The second node's host name, as given in its installer. The play stops on a host with another name.                                                                                                                                                             |
+| `pve-node-2`         | `host`                | The address the deploy connects to.                                                                                                                                                                                                                             |
+| `pve-node-2`         | `password`            | Its root password, read like `pve-next`'s.                                                                                                                                                                                                                      |
+| `pve-expected-nodes` | `PVE_EXPECTED_NODE_2` | Sealed secret, created in the activation step of [Adding another node](#adding-another-node) (the name joins `sealedSecretNames` there): the host name of the second node, read by the `PVEExpectedNodeMetricsMissing` rule through Flux. Not read by this app. |
 
 **Reused as they are (check, do not change):**
 

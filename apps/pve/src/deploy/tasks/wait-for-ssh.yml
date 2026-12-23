@@ -29,8 +29,11 @@
     msg: >-
       Nothing answered SSH at {{ pve_ssh_wait_host }}:{{ pve_ssh_port | default(22) }}
       within {{ pve_ssh_wait_timeout | default(60) }} seconds after the network reload.
-      The reload was applied. If DHCP gave {{ pve_node_name | default('pve-next') }} a different address, find it on
-      the console (`ip -br addr show vmbr0`) or the router, put it in the
-      {{ pve_node_item | default('pve-next') }}/host 1Password field, and run the deploy again{{ ' with PVE_NODE=' ~ pve_node_item if pve_node_item is defined else '' }}.
-      A DHCP reservation on the router keeps the address from changing.
+      The reload was applied to the bridge {{ primary_bridge | default('holding the default route') }}.
+      If DHCP gave {{ pve_node_name | default('pve-next') }} a different address, first find the address on
+      the console (`ip -br addr show {{ primary_bridge | default('<bridge>') }}`) and read the router's
+      reservation for the node's port. Correct the reservation so it matches the address the node should
+      keep, then put that address in the
+      {{ pve_node_item | default('pve-next') }}/host 1Password field and run the deploy again{{ ' with PVE_NODE=' ~ pve_node_item if pve_node_item is defined else '' }}.
+      Without a reservation the address can change again.
   when: pve_ssh_wait is failed
