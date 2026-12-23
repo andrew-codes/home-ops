@@ -108,6 +108,7 @@ def task_pids(calls, commands):
     after that exec."""
     parent = {}
     started = {}
+    seen = set()
     for index, (pid, name, args, result) in enumerate(calls):
         if name in ("clone", "clone3", "fork", "vfork") and int(result) > 0:
             parent[result] = (pid, index)
@@ -115,6 +116,7 @@ def task_pids(calls, commands):
             m = re.search(r'\["(?:[^"\\]|\\.)*", "-c", "((?:[^"\\]|\\.)*)"\]', args)
             if m and unescape(m.group(1)) in commands:
                 started.setdefault(pid, index)
+                seen.add(unescape(m.group(1)))
 
     def inside(pid, index):
         seen = set()
@@ -125,22 +127,13 @@ def task_pids(calls, commands):
             pid, index = parent.get(pid, (None, None))
         return False
 
-    return inside
-
-
-def missing_commands(lines, commands):
-    """The configured commands whose `sh -c` never started in the trace."""
-    seen = set()
-    for pid, name, args, result in parse_calls(lines):
-        if name in ("execve", "execveat"):
-            m = re.search(r'\["(?:[^"\\]|\\.)*", "-c", "((?:[^"\\]|\\.)*)"\]', args)
-            if m:
-                seen.add(unescape(m.group(1)))
-    return [c for c in commands if c not in seen]
+    return inside, seen
 
 
 def read_accesses(lines, start_dir, commands):
-    """Paths the target's commands read, as (path, kind) with kind 'read', 'exec', 'link' or 'stat'.
+    """Paths the target's commands read, and the commands that started, from one pass over the trace.
+
+    The paths are (path, kind) with kind 'read', 'exec', 'link' or 'stat'.
 
     A 'write' marks a file the test created, which is not an input: a program the test writes and
     starts is its own stub, not a tool.
@@ -150,7 +143,7 @@ def read_accesses(lines, start_dir, commands):
 
     A path opened for writing is the test's own output, so it does not count."""
     calls = list(parse_calls(lines))
-    inside = task_pids(calls, commands)
+    inside, started = task_pids(calls, commands)
     cwds = {}
     reads = []
     for index, (pid, name, args, result) in enumerate(calls):
@@ -188,7 +181,7 @@ def read_accesses(lines, start_dir, commands):
             else:
                 kind = "read"
             reads.append((os.path.normpath(os.path.join(base, path)), kind))
-    return reads
+    return reads, started
 
 
 def tracked_files():
@@ -251,9 +244,8 @@ def trace_target(target, spec, command=None):
             cwd=ROOT,
             env=env,
         )
-        reads = read_accesses(log, ROOT, set(spec["commands"]))
-        log.seek(0)
-        missing = missing_commands(log, spec["commands"])
+        reads, started = read_accesses(log, ROOT, set(spec["commands"]))
+    missing = [c for c in spec["commands"] if c not in started]
     for c in missing:
         print(f"      no trace of the command: {c}")
     return reads, proc.returncode == 0 and bool(reads) and not missing
