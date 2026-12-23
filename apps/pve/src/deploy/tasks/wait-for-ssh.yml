@@ -1,13 +1,14 @@
 ---
-# Waits, from the machine running the play, until pve-next answers SSH again after
-# the network reload. The wait runs on localhost, because the host itself cannot
-# watch its own port from outside, so the host to probe must be named explicitly.
+# Waits, from the machine running the play, until the play's host (pve-next, or the node
+# selected with PVE_NODE) answers SSH again after the network reload. The wait runs on
+# localhost, because the host itself cannot watch its own port from outside, so the host to
+# probe must be named explicitly.
 # Under `delegate_to: localhost`, `ansible_host` is the variable of localhost (the
-# delegate), not of pve-next, so it falls back to "localhost" and the wait probes the
+# delegate), not of the play host, so it falls back to "localhost" and the wait probes the
 # operator's own port 22. The host's own variables are read from hostvars instead.
 #
 # The address is not guessed: it is the one the play connected to. If DHCP hands
-# pve-next another address after the reload, nothing at the old address answers, and
+# the node another address after the reload, nothing at the old address answers, and
 # the play stops with a message that says what to do. The network change itself is
 # applied by then.
 - name: Work out the address to probe, as the play connected to it

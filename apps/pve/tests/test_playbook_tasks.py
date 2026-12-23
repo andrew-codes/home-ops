@@ -678,6 +678,37 @@ class PlaybookTaskTests(unittest.TestCase):
         self.assertIn("DHCP gave pve-next a different address", " ".join(output.split()))
         self.assertIn("pve-next/host 1Password field", " ".join(output.split()))
 
+    def node_answering_later(self, ready):
+        """A loopback port held from now on, so no other program can take it, that refuses
+        connections until `ready()` is true and then accepts one. Returns the port and the list
+        that holds a time once a connection was accepted: proof that the play connected after the
+        reload and did not just finish before the node was back."""
+        held = socket.socket()
+        held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        held.bind(("127.0.0.1", 0))
+        accepted = []
+
+        def serve():
+            for _ in range(900):
+                if ready():
+                    break
+                time.sleep(0.1)
+            time.sleep(3)
+            try:
+                held.listen(5)
+                held.settimeout(20)
+                connection, _ = held.accept()
+                connection.close()
+                accepted.append(time.monotonic())
+            except OSError:
+                pass
+
+        thread = threading.Thread(target=serve)
+        self.addCleanup(thread.join)
+        self.addCleanup(held.close)
+        thread.start()
+        return held.getsockname()[1], accepted
+
     def test_the_shipped_network_task_checks_the_file_reloads_and_waits_for_the_node_to_come_back(self):
         # Intent (review of HOO-529 part multi-node-deploy): the first reload of a node installed with
         # a fixed address runs through the shipped task: the file is written back on DHCP, checked
@@ -707,41 +738,18 @@ class PlaybookTaskTests(unittest.TestCase):
             f"#!/bin/sh\necho \"ifreload $*\" >> {self.root}/ifreload.log\n"
             f'[ "$*" = "--all" ] && touch {reloaded}\nexit 0\n'
         )
-        probe = socket.socket()
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-        probe.close()
-        up = []
-
-        def come_back():
-            for _ in range(600):
-                if reloaded.exists():
-                    break
-                time.sleep(0.1)
-            time.sleep(3)
-            late = socket.socket()
-            late.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            late.bind(("127.0.0.1", port))
-            late.listen(5)
-            up.append((late, time.monotonic()))
-
-        thread = threading.Thread(target=come_back)
-        thread.start()
-        self.addCleanup(lambda: [item[0].close() for item in up])
-        self.addCleanup(thread.join)
+        port, accepted = self.node_answering_later(lambda: reloaded.exists())
         result = self.run_tasks(
             str(tasks / "network.yml"),
             {"pve_ssh_port": port, "pve_ssh_wait_timeout": 30, "dns_servers": ["1.1.1.1"], "search_domain": "example.test",
              "ansible_managed": "Ansible managed", "ansible_facts": {"default_ipv4": {"interface": "vmbr0"}}},
             inventory=["127.0.0.1"],
         )
-        finished = time.monotonic()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((self.root / "ifreload.log").read_text().splitlines(), ["ifreload --all --syntax-check", "ifreload --all"])
         self.assertIn("iface vmbr0 inet dhcp", installed.read_text())
         self.assertIn("bridge-ports nic0", installed.read_text())
-        self.assertTrue(up, "the node never came back")
-        self.assertGreaterEqual(finished, up[0][1], "the play ended before the node answered again")
+        self.assertTrue(accepted, "nothing connected to the node after the reload, so the play did not wait for it")
 
     def test_the_ssh_wait_recovery_names_the_item_of_the_selected_node_not_pve_next(self):
         # Intent (review of HOO-529 part multi-node-deploy): a node that loses its lease at the
@@ -765,31 +773,15 @@ class PlaybookTaskTests(unittest.TestCase):
         # Intent (review of HOO-529 part multi-node-deploy): after the first reload the node is
         # unreachable for a moment and then answers at the same reserved address. A loopback
         # listener that starts late stands in for sshd coming back; no lease or router is involved.
-        probe = socket.socket()
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-        probe.close()
-        listeners = []
-
-        def come_back():
-            time.sleep(4)
-            late = socket.socket()
-            late.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            late.bind(("127.0.0.1", port))
-            late.listen(5)
-            listeners.append(late)
-
-        thread = threading.Thread(target=come_back)
-        thread.start()
-        self.addCleanup(lambda: [listener.close() for listener in listeners])
-        self.addCleanup(thread.join)
+        started = time.monotonic()
+        port, accepted = self.node_answering_later(lambda: time.monotonic() - started > 4)
         result = self.run_tasks(
             "wait-for-ssh.yml",
             {"pve_ssh_port": port, "pve_ssh_wait_timeout": 30},
             inventory=["127.0.0.1"],
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertTrue(listeners, "the listener was never started, so the wait did not wait")
+        self.assertTrue(accepted, "nothing connected to the late listener, so the wait did not wait")
 
     def test_the_ssh_wait_passes_when_the_host_answers(self):
         port = self.listen_on_localhost()

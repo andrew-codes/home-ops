@@ -82,18 +82,21 @@ is refused, so a typo never deploys to `pve-next`, and so is a blank `PVE_NODE`.
    of a node stops without it, before it contacts the node; without the reservation the reload can move
    the node and the play stops waiting on the old address, see [Network](#9-network-tasksnetworkyml).
 4. **Activate the node's metrics alert** (read and write access to 1Password and the cluster, so from
-   Andrew's MacBook Pro). `PVEExpectedNodeMetricsMissing` stays quiet until the node's private name is in
-   the sealed secret `pve-expected-nodes`. The seal generator takes one input, the environment, seals every
-   name in `sealedSecretNames` of [`packages/configuration-1password`](../../packages/configuration-1password/src/index.ts)
-   and writes one `<item>-sealed.yaml` per item under `infrastructure/production/secrets`, plus that
-   folder's `kustomization.yaml` resource list. So: (a) copy the `hostname` of the `pve-node-2` item into
-   the field `PVE_EXPECTED_NODE_2` of a 1Password item `pve-expected-nodes` with `op`, not by hand; (b) add
+   Andrew's MacBook Pro, with `OP_VAULT=home-ops` set). `PVEExpectedNodeMetricsMissing` stays quiet until the
+   node's private name is in the sealed secret `pve-expected-nodes`. The seal generator takes one input, the
+   environment. It seals every name in `sealedSecretNames` of
+   [`packages/configuration-1password`](../../packages/configuration-1password/src/index.ts), writes one
+   `<item>-sealed.yaml` per item under `infrastructure/production/secrets`, and rebuilds that folder's
+   `kustomization.yaml` resource list from the same names, so a name missing from `sealedSecretNames` at the
+   next seal drops its secret and Flux prunes it. So: (a) with `op`, create the item `pve-expected-nodes` with
+   the field `PVE_EXPECTED_NODE_2` set to the `hostname` of the `pve-node-2` item, not by hand; (b) add
    `"pve-expected-nodes/PVE_EXPECTED_NODE_2"` to `sealedSecretNames` (it is not listed before this step,
    because the generator fails on a listed field that has no value); (c) run
-   `yarn nx g @ha/secrets:seal production`; (d) stage only `pve-expected-nodes-sealed.yaml` and the new
-   line in `kustomization.yaml`, never the other re-sealed files; (e) after Flux applies it, read back
-   that the rule shows the node's name (`kubectl get vmrule pve-expected-nodes -o yaml`). Only the
-   1Password approval prompt needs a person.
+   `yarn nx g @ha/secrets:seal production`; (d) commit the three results together: the `sealedSecretNames`
+   line, `pve-expected-nodes-sealed.yaml` and the changed `kustomization.yaml` (not the other re-sealed
+   files); (e) after Flux applies it, read back that the rule shows the node's name
+   (`kubectl get vmrule pve-expected-nodes -o yaml`), before the deploy. Only the 1Password approval prompt
+   needs a person.
 5. **Run the read-only checks** below.
 6. **Run `deploy`** with `PVE_NODE=pve-node-2` and `PVE_NODE_RESERVATION=confirmed`. The play first checks
    that the machine at `host` is named `hostname`, so an address that reaches another machine, `pve-next`
