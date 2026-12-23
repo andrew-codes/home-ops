@@ -2,7 +2,8 @@
 #
 # Checks how the workflows and nx.json use the Nx Cloud cache: only test targets are cacheable,
 # no workspace ID is committed, main alone can write to the cache, and the jobs that publish,
-# deploy or hold a secret use no cloud at all. Needs docker (for yq), jq and yarn.
+# deploy or hold a secret use no cloud at all. Needs docker (for yq), jq and yarn, and runs
+# string-utils' tests three times against a scratch cache.
 #
 #   scripts/tests/nx-cloud-ci.test.sh
 
@@ -34,24 +35,19 @@ targets_json="$(cd "$ROOT" && git ls-files -z '**/project.json' | xargs -0 jq -s
   exit 1
 }
 
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+
 # The effective settings, after target defaults and plugins: a plugin can infer a cacheable target
 # no project file names. This test's own target is uncached, so reading the graph adds no input.
-# Every query must succeed: a project whose query failed would otherwise drop out of the list and
-# let its targets pass the checks below unseen.
+# One read of the whole graph; a project Nx could not load fails it rather than dropping out of the
+# list and letting its targets pass the checks below unseen.
 resolve_targets() {
-  export NX_DAEMON=false NX_NO_CLOUD=true
-  local projects p one
-  projects="$(yarn nx show projects --json 2>/dev/null | jq -er '.[]')" || return 1
-  [ -n "$projects" ] || return 1
-  for p in $projects; do
-    one="$(yarn nx show project "$p" --json 2>/dev/null)" || {
-      echo "FAIL  nx show project $p failed" >&2
-      return 1
-    }
-    jq -c --arg p "$p" '(.targets // {}) | to_entries[] | {project: $p, name: .key, cache: (.value.cache // false), commands: ([.value.options.commands[]?, .value.options.command?] | map(select(. != null)))}' <<<"$one" || return 1
-  done
+  (cd "$ROOT" && NX_DAEMON=false NX_NO_CLOUD=true yarn nx graph --file="$scratch/graph.json" >/dev/null 2>&1) || return 1
+  jq -e '.graph.nodes | to_entries | length > 0' "$scratch/graph.json" >/dev/null || return 1
+  jq -c '.graph.nodes | to_entries[] | .key as $p | (.value.data.targets // {}) | to_entries[] | {project: $p, name: .key, cache: (.value.cache // false), commands: ([.value.options.commands[]?, .value.options.command?] | map(select(. != null)))}' "$scratch/graph.json"
 }
-resolved_json="$(cd "$ROOT" && resolve_targets | jq -s '.')" || {
+resolved_json="$(resolve_targets | jq -s '.')" || {
   echo "FAIL  could not read the resolved targets" >&2
   exit 1
 }
@@ -134,6 +130,31 @@ check "every token step audits only when it has a token, and the audit mode is p
   '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | (.env.AUDIT_TEST_INPUTS == null) and (.run | contains("[ -z \"$NX_CLOUD_ACCESS_TOKEN\" ] || export AUDIT_TEST_INPUTS=1"))] | all' tests_json
 check "windows-dev's tests run cloud-free beside pve's and both results count" "true" \
   '[.jobs.pve_windows_dev.steps[] | select(.name == "Run pve and windows-dev tests") | .run | (contains("env -u NX_CLOUD_ACCESS_TOKEN -u AUDIT_TEST_INPUTS NX_NO_CLOUD=true yarn nx run windows-dev:test")) and contains("wait \"$windows_dev\" || status=1") and contains("pve:test --excludeTaskDependencies $skip || status=1")] | first' tests_json
+# Intent: an empty token runs every test again, even where a cache holds its pass. The token steps'
+# own skip line runs here against a cache that an ordinary run has just filled; the run between
+# them shows the cache would otherwise replay the pass.
+skip_line="$(jq -r '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | .run | split("\n")[] | select(contains("skip=\"--skip-nx-cache\""))] | unique | if length == 1 then .[0] elif length == 0 then error("no token step has a skip line") else error("the token steps differ in their skip line") end' <<<"$tests_json")" || skip_line=""
+run_cached() { # label, then the script to run
+  (cd "$ROOT" && NX_DAEMON=false NX_NO_CLOUD=true NX_CACHE_DIRECTORY="$scratch/cache" NX_CLOUD_ACCESS_TOKEN="" AUDIT_TEST_INPUTS="" \
+    bash -c "$2" >"$scratch/$1.txt" 2>&1) || echo "      $1 run failed: $(tail -5 "$scratch/$1.txt")" >&2
+  if grep -q "1/1 hit\|read the output from the cache" "$scratch/$1.txt"; then echo hit; else echo ran; fi
+}
+if [ -z "$skip_line" ]; then
+  echo "FAIL  the token steps hold no single skip line to run"
+  failures=$((failures + 1))
+else
+  one="yarn nx run string-utils:test --excludeTaskDependencies --output-style=static"
+  tokenless="$(run_cached fill "$one"; run_cached replay "$one"; run_cached tokenless "$skip_line"$'\n'"${one/--output-style/\$skip --output-style}")"
+  if [ "$tokenless" = "$(printf 'ran\nhit\nran')" ]; then
+    echo "ok    with an empty token the step's own skip line runs a test whose pass the cache holds"
+  else
+    echo "FAIL  with an empty token the step's own skip line runs a test whose pass the cache holds"
+    echo "      expected fill, replay and tokenless runs: ran hit ran"
+    echo "      actual: ${tokenless//$'\n'/ }"
+    failures=$((failures + 1))
+  fi
+fi
+
 check "no job runs a separate audit of the tests' inputs" "0" \
   '[.jobs[].steps[]? | select((.run // "") | contains("check-test-inputs.py --"))] | length' tests_json
 check "the prepare steps, which hold no token, use no cloud" "3" \
