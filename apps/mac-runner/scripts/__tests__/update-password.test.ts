@@ -50,6 +50,7 @@ type Mode =
   | "finished-earlier"
   | "status-published-late"
   | "marker-unreadable"
+  | "resume-publishing"
 
 // A softwareupdate that behaves like the real one where it matters here: it takes the password on
 // stdin, keeps its arguments, and a successful install "restarts" the Mac by moving the boot time.
@@ -152,6 +153,7 @@ const prepare = (directory: string, mode: Mode) => {
         "interrupted-after-install",
         "finished-earlier",
         "marker-unreadable",
+        "resume-publishing",
       ].includes(mode)
         ? {}
         : { admin_password: canary }),
@@ -179,6 +181,20 @@ const updateOnce = (
     if (mode === "interrupted-after-install") {
       writeFileSync(path.join(directory, "update.boot"), "1000\n")
       writeFileSync(path.join(directory, "update.status"), "0\n")
+    }
+    // An earlier run stopped while its installer had ended and its wrapper had not yet published
+    // the exit status: the listing still shows the update, the marker names this boot and no
+    // status exists. Eight seconds later the wrapper publishes and the update is gone.
+    if (mode === "resume-publishing") {
+      writeFileSync(path.join(directory, "update.boot"), "1000\n")
+      spawn(
+        "sh",
+        [
+          "-c",
+          `sleep 8; printf 'Software Update Tool\\n\\nFinding available software\\nNo new software available.\\n' > ${directory}/pending.txt; echo 0 > ${directory}/update.status`,
+        ],
+        { detached: true, stdio: "ignore" },
+      ).unref()
     }
     // A marker that exists and cannot be read as a file: the run must stop, not read "no marker".
     if (mode === "marker-unreadable") mkdirSync(path.join(directory, "update.boot"))
@@ -330,6 +346,17 @@ suite("the macOS update task and the admin password", () => {
     const result = updateOnce("marker-unreadable")
     expect(result.status).not.toBe(0)
     expect(result.boot).toBe("1000")
+  })
+
+  // Intent: the Mac runner's rule that an interrupted update finishes from its marker without the password.
+  it("resumes an install whose wrapper is still publishing, with no password and no second installer", () => {
+    const result = updateOnce("resume-publishing")
+    expect({
+      status: result.status,
+      boot: result.boot,
+      argv: result.argv,
+      why: result.status === 0 ? "" : result.output,
+    }).toEqual({ status: 0, boot: "2000", argv: "", why: "" })
   })
 
   it("does not restart for a marker of an earlier boot", () => {

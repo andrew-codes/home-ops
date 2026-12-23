@@ -1,4 +1,4 @@
-import { hostIsRemembered, probeSshLogin, withSshPublicKeyIdentities } from "../index"
+import { pinPresentedKey, probeSshLogin, withSshPublicKeyIdentities } from "../index"
 import { ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process"
 import { chmodSync, mkdirSync, symlinkSync } from "node:fs"
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -111,18 +111,43 @@ const freePort = (): Promise<number> =>
       const first = await startDaemon("hostA")
       const afterFirst = await deploy()
       expect(afterFirst.found).toBe(true)
-      expect(afterFirst.args.indexOf("StrictHostKeyChecking=accept-new")).toBeGreaterThan(-1)
+      expect(afterFirst.args).toContain("StrictHostKeyChecking=yes")
+      expect(afterFirst.args).not.toContain("accept-new")
       expect(afterFirst.reconnectLog).toBe("")
       expect(afterFirst.reconnected).toBe(true)
       expect(readFileSync(knownHostsFile, "utf8")).toContain("ssh-ed25519")
 
       first.kill()
       await new Promise((resolve) => first.once("close", resolve))
-      await startDaemon("hostB")
+      const second = await startDaemon("hostB")
       const afterSwap = await deploy()
       expect(afterSwap.found).toBe(false)
       expect(afterSwap.reconnected).toBe(false)
       expect(afterSwap.reconnectLog).toContain("REMOTE HOST IDENTIFICATION HAS CHANGED")
+
+      // A fresh connection after the first one is held to the key that connection verified, even
+      // when the shared store later holds nothing and the client's own settings trust every host.
+      const freshStore = join(dir, "trust", "fresh_known_hosts")
+      const impostor = await withSshPublicKeyIdentities(
+        [operatorKey],
+        "publickey",
+        async (select) => {
+          const identity = await select((args) =>
+            probeSshLogin(destination, args, { sshCommand: wrapper, strictHostKeys: true, knownHostsFile: freshStore }),
+          )
+          const same = await reconnect(identity.sshCommonArgs)
+          second.kill()
+          await new Promise((resolve) => second.once("close", resolve))
+          writeFileSync(freshStore, "")
+          await startDaemon("hostA")
+          const other = await reconnect(identity.sshCommonArgs)
+          return { same: same.status, other: other.status, log: other.stderr }
+        },
+        { destination, sshCommand: wrapper, strictHostKeys: true, knownHostsFile: freshStore, port },
+      )
+      expect(impostor.same).toBe(0)
+      expect(impostor.other).not.toBe(0)
+      expect(impostor.log).toContain("Host key verification failed")
 
       // The deploy's port is the one every connection uses, whatever the configuration names: a
       // different port is a different endpoint and finds no sshd.
@@ -146,8 +171,10 @@ const freePort = (): Promise<number> =>
       writeFileSync(recorded, `127.0.0.1 ${keyA[0]} ${keyA[1]}\n`)
       const fingerprintOf = (name: string) =>
         execFileSync("ssh-keygen", ["-lf", join(dir, `${name}.pub`)], { encoding: "utf8" }).split(" ")[1]
-      expect(await hostIsRemembered(recorded, "127.0.0.1", fingerprintOf("hostA"))).toBe(true)
-      expect(await hostIsRemembered(recorded, "127.0.0.1", fingerprintOf("hostB"))).toBe(false)
+      const pinFile = join(dir, "pin")
+      expect(await pinPresentedKey(recorded, "127.0.0.1", fingerprintOf("hostA"), pinFile)).toBe(true)
+      expect(readFileSync(pinFile, "utf8")).toContain(keyA[1])
+      expect(await pinPresentedKey(recorded, "127.0.0.1", fingerprintOf("hostB"), join(dir, "pin-b"))).toBe(false)
 
       // A store that cannot be written stops the deploy before any connection is made.
       const locked = join(dir, "locked")

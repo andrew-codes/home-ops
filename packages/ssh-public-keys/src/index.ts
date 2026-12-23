@@ -348,12 +348,28 @@ const hostKeyArgs = (
   probe: boolean,
   knownHostsFile: string,
   port?: number,
+  pinned = false,
 ): string[] => {
   if (!strict) {
     return [
       "-o",
       "StrictHostKeyChecking=no",
       ...(probe ? ["-o", "UserKnownHostsFile=/dev/null"] : []),
+    ]
+  }
+  // After the first connection verified the host, a fresh connection is held to that one key:
+  // the pin file is the only store consulted and an unknown or different key is refused.
+  if (pinned) {
+    return [
+      "-o",
+      "StrictHostKeyChecking=yes",
+      "-o",
+      `UserKnownHostsFile=${knownHostsFile}`,
+      "-o",
+      "GlobalKnownHostsFile=/dev/null",
+      "-o",
+      "VerifyHostKeyDNS=no",
+      ...(port === undefined ? [] : ["-o", `Port=${port}`]),
     ]
   }
   // The file is named so the probe, the shared connection, Ansible's reconnects and the
@@ -370,17 +386,30 @@ const hostKeyArgs = (
 }
 
 /**
- * Whether the store holds, for this very endpoint (hashed or not), the key the server just
- * presented, so a record of some other key can never stand in for it.
+ * Writes the record of the key the server just presented, and only that key, to `pinFile`, so a
+ * later connection can be held to it by itself. Returns false when no such record exists.
  */
-const hostIsRemembered = async (
+const pinPresentedKey = async (
   file: string,
   entry: string | undefined,
   fingerprint: string | undefined,
+  pinFile: string,
 ): Promise<boolean> => {
   if (entry === undefined || fingerprint === undefined) return false
-  const found = await run("ssh-keygen", ["-l", "-F", entry, "-f", file], 10_000)
-  return found.ok && found.stdout.split(/\s+/).includes(fingerprint)
+  const found = await run("ssh-keygen", ["-F", entry, "-f", file], 10_000)
+  if (!found.ok) return false
+  const probeFile = `${pinFile}.candidate`
+  const kept: string[] = []
+  for (const line of found.stdout.split("\n")) {
+    if (line.trim() === "" || line.startsWith("#")) continue
+    await writeFile(probeFile, `${line}\n`, { mode: 0o600 })
+    const shown = await run("ssh-keygen", ["-l", "-f", probeFile], 10_000)
+    if (shown.ok && shown.stdout.split(/\s+/).includes(fingerprint)) kept.push(line)
+  }
+  await rm(probeFile, { force: true })
+  if (kept.length === 0) return false
+  await writeFile(pinFile, `${kept.join("\n")}\n`, { mode: 0o600 })
+  return true
 }
 
 const defaultKnownHostsFile = (): string => join(homedir(), ".ssh", "known_hosts")
@@ -835,7 +864,7 @@ const withSshPublicKeyIdentities = async <T>(
       ansible_ssh_private_key_file: "/dev/null",
     })
     /** The ssh options that offer this key and no other identity. */
-    const identityArgsFor = (index: number): string[] => {
+    const identityArgsFor = (index: number, hostArgs?: string[]): string[] => {
       const blob = blobOf(keys[index])
       // A configured private file for this very key keeps working under its name.
       const own = configured.identityFiles.find((file) => {
@@ -852,7 +881,7 @@ const withSshPublicKeyIdentities = async <T>(
         ...pinArgs,
         // First on the line, so it outranks a permissive user configuration and is carried
         // into Ansible's own reconnects through ansible_ssh_common_args.
-        ...(strictHostKeys ? hostKeyArgs(true, false, knownHostsFile, port) : []),
+        ...(hostArgs ?? (strictHostKeys ? hostKeyArgs(true, false, knownHostsFile, port) : [])),
         "-o",
         "IdentitiesOnly=yes",
         "-o",
@@ -892,13 +921,18 @@ const withSshPublicKeyIdentities = async <T>(
               : port === 22
                 ? configured.host
                 : `[${configured.host}]:${port}`
-          if (strictHostKeys && !(await hostIsRemembered(knownHostsFile, entry, opened.hostKey))) {
-            await stop()
-            throw new Error(
-              `The Mac's host key is not recorded in ${knownHostsFile}, so the deploy stops before it hands over a password.`,
-            )
+          let reconnectArgs = args
+          if (strictHostKeys) {
+            const pinFile = join(directory, "pinned_known_hosts")
+            if (!(await pinPresentedKey(knownHostsFile, entry, opened.hostKey, pinFile))) {
+              await stop()
+              throw new Error(
+                `The Mac's host key is not recorded in ${knownHostsFile}, so the deploy stops before it hands over a password.`,
+              )
+            }
+            reconnectArgs = identityArgsFor(index, hostKeyArgs(true, false, pinFile, port, true)).join(" ")
           }
-          const sshCommonArgs = `${args} -o ControlPath=${controlPath}`
+          const sshCommonArgs = `${reconnectArgs} -o ControlPath=${controlPath}`
           return {
             sshCommonArgs,
             ansibleVars: varsFor(sshCommonArgs),
@@ -938,7 +972,7 @@ const withSshPublicKeyIdentities = async <T>(
 
 export {
   parseHostKey,
-  hostIsRemembered,
+  pinPresentedKey,
   probeSshLogin,
   ansibleKeyList,
   encodeSshPublicKeysForPowerShell,

@@ -70,6 +70,24 @@
     macos_updates: "{{ listing_pending }}"
     macos_install_start: "{{ listing_pending | length > 0 and not (macos_marker_current | bool and macos_status_zero | bool) }}"
   block:
+    # An install this boot already started has a result to read before anything is decided:
+    # its wrapper may still be publishing it, and a second installer must not start beside it.
+    - name: Wait for the install an earlier run started
+      ansible.builtin.include_tasks: wait-installer.yml
+      when: macos_marker_current | bool
+
+    - name: Settle what the earlier install did
+      ansible.builtin.set_fact:
+        macos_status_zero: "{{ macos_install_status.stdout | trim == '0' }}"
+      when: macos_marker_current | bool and macos_install_status.rc == 0
+
+    - name: Refuse an earlier install that is still running
+      ansible.builtin.assert:
+        that: macos_install_status.rc == 0
+        fail_msg: "The install an earlier run started has not finished. Let it finish, then deploy again."
+        quiet: true
+      when: macos_marker_current | bool
+
     - name: Look for an installer that is already running
       ansible.builtin.command: pgrep -x softwareupdate
       register: macos_installer_running
@@ -112,23 +130,8 @@
       no_log: true
       when: macos_install_start | bool and macos_installer_running.rc != 0
 
-    # The exit status is published whole (written aside, then moved), so a file that exists is a
-    # result. A missing file with no installer running is the wrapper between the installer's end
-    # and that move: it is waited for up to 30 seconds before it counts as "none".
     - name: Wait for the installer to end
-      ansible.builtin.shell: |
-        for waited in $(seq 0 30); do
-          if test -f {{ macos_update_status | quote }}; then cat {{ macos_update_status | quote }}; exit 0; fi
-          if pgrep -x softwareupdate >/dev/null; then exit 1; fi
-          sleep 1
-        done
-        echo none
-      register: macos_install_status
-      changed_when: false
-      failed_when: false
-      until: macos_install_status.rc == 0
-      retries: 240
-      delay: "{{ macos_poll_delay }}"
+      ansible.builtin.include_tasks: wait-installer.yml
 
     - name: Require a successful install
       ansible.builtin.assert:
