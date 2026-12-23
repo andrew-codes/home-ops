@@ -14,7 +14,6 @@ ROOT = Path(__file__).resolve().parents[3]
 DASHBOARD = ROOT / "deployments/base/grafana/dashboards/pve.json"
 
 HEARTBEAT = "nvme_health_push_timestamp_seconds"
-HOST_QUERY = 'memory_memtotal{object="nodes",host=~"$node"}'
 # The host series of the Proxmox metric stream, as pve-next reports it (apps/pve/tests).
 HOST_SERIES = 'memory_memtotal{object="nodes",host="%s"} 132607143936 %d'
 # The nvme-health timer of each Proxmox VE node pushes every 5 minutes.
@@ -37,22 +36,22 @@ HEARTBEATS = {
 }
 # The dashboard's default range.
 RANGE = DAY
-# Seconds from a node's last host reading to the reading. The stream sends every 10 seconds. The Node picker lists a
-# node by these readings over the dashboard's range, and VictoriaMetrics finds them by UTC
-# day, so it also lists a node whose last reading came before the range on the day the
-# range starts. Every reading falls on an odd whole hour past midnight UTC, from 01:00 to
-# 23:00: 24 hours and 30 minutes before it is on the day the range starts.
-BEFORE_RANGE = "silent since before the range, on its first day"
+# Seconds from a node's last host reading to the reading, negative for a node whose
+# readings all come after it. The stream sends every 10 seconds.
 HOST_READINGS = {
     "reporting": 10,
     "silent 2 hours": 2 * 3600,
-    BEFORE_RANGE: RANGE + 30 * 60,
     "silent 3 days": 3 * DAY,
 }
-# The two directed edge-day cases beside that matrix. The picker also lists a node whose
-# readings all come 30 minutes after the range ends, on the day it ends (negative: after).
+# The two directed edge-day cases beside that matrix. The Node picker lists a node by its
+# readings over the dashboard's range, and VictoriaMetrics finds them by UTC day. Every
+# reading falls on an odd whole hour past midnight UTC, from 01:00 to 23:00. So it also
+# lists a node whose last reading came 24 hours and 30 minutes before the reading, which is
+# before the range on the day the range starts, and a node whose readings run from 15 to
+# 30 minutes after the reading, which is after the range on the day it ends.
+BEFORE_RANGE = "silent since before the range, on its first day"
 AFTER_RANGE = "first reading after the range, on its last day"
-EDGE_DAYS = {BEFORE_RANGE: HOST_READINGS[BEFORE_RANGE], AFTER_RANGE: -30 * 60}
+EDGE_DAYS = {BEFORE_RANGE: RANGE + 30 * 60, AFTER_RANGE: -30 * 60}
 NODES = ("pve-next", "second-node", "third-node")
 # The retired host the Node picker leaves out by its regex. It still reports host readings
 # and never pushed, so a query that skips the picker shows it.
