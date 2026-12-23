@@ -28,11 +28,7 @@
       ],
       "executor": "nx:run-commands",
       "options": {
-        "commands": [
-          "python3 -m unittest discover -s tests",
-          "scripts/test-rules.sh",
-          "jest"
-        ],
+        "commands": ["python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'python3 -m unittest discover -s tests'", "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'scripts/test-rules.sh'", "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'jest'"],
         "cwd": "{projectRoot}",
         "parallel": false
       }

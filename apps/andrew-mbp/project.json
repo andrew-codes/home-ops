@@ -7,7 +7,7 @@
     "test": {
       "executor": "nx:run-commands",
       "options": {
-        "command": "./tests/time-machine-step.test.sh",
+        "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec './tests/time-machine-step.test.sh'",
         "cwd": "{projectRoot}"
       }
     },

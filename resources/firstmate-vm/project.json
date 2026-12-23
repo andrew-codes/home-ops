@@ -96,20 +96,20 @@
       "executor": "nx:run-commands",
       "options": {
         "cwd": "{projectRoot}",
-        "command": "python3 tests/ci_parts.py --list --parts 4 --processes 4"
+        "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'python3 tests/ci_parts.py --list --parts 4 --processes 4'"
       },
       "configurations": {
         "part-1": {
-          "command": "python3 tests/ci_parts.py --part 0 --parts 4 --processes 4"
+          "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'python3 tests/ci_parts.py --part 0 --parts 4 --processes 4'"
         },
         "part-2": {
-          "command": "python3 tests/ci_parts.py --part 1 --parts 4 --processes 4"
+          "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'python3 tests/ci_parts.py --part 1 --parts 4 --processes 4'"
         },
         "part-3": {
-          "command": "python3 tests/ci_parts.py --part 2 --parts 4 --processes 4"
+          "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'python3 tests/ci_parts.py --part 2 --parts 4 --processes 4'"
         },
         "part-4": {
-          "command": "python3 tests/ci_parts.py --part 3 --parts 4 --processes 4"
+          "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'python3 tests/ci_parts.py --part 3 --parts 4 --processes 4'"
         }
       }
     },
@@ -122,9 +122,7 @@
       ],
       "executor": "nx:run-commands",
       "options": {
-        "commands": [
-          "bash scripts/test-not-python.sh"
-        ],
+        "commands": ["python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'bash scripts/test-not-python.sh'"],
         "parallel": false,
         "cwd": "{projectRoot}"
       }

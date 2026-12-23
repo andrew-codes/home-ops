@@ -36,9 +36,22 @@ targets_json="$(cd "$ROOT" && git ls-files -z '**/project.json' | xargs -0 jq -s
 
 # The effective settings, after target defaults and plugins: a plugin can infer a cacheable target
 # no project file names. This test's own target is uncached, so reading the graph adds no input.
-resolved_json="$(cd "$ROOT" && export NX_DAEMON=false NX_NO_CLOUD=true && for p in $(yarn nx show projects --json 2>/dev/null | jq -r '.[]'); do
-  yarn nx show project "$p" --json 2>/dev/null | jq -c --arg p "$p" '.targets | to_entries[] | {project: $p, name: .key, cache: (.value.cache // false)}'
-done | jq -s '.')" || {
+# Every query must succeed: a project whose query failed would otherwise drop out of the list and
+# let its targets pass the checks below unseen.
+resolve_targets() {
+  export NX_DAEMON=false NX_NO_CLOUD=true
+  local projects p one
+  projects="$(yarn nx show projects --json 2>/dev/null | jq -er '.[]')" || return 1
+  [ -n "$projects" ] || return 1
+  for p in $projects; do
+    one="$(yarn nx show project "$p" --json 2>/dev/null)" || {
+      echo "FAIL  nx show project $p failed" >&2
+      return 1
+    }
+    jq -c --arg p "$p" '(.targets // {}) | to_entries[] | {project: $p, name: .key, cache: (.value.cache // false), commands: ([.value.options.commands[]?, .value.options.command?] | map(select(. != null)))}' <<<"$one" || return 1
+  done
+}
+resolved_json="$(cd "$ROOT" && resolve_targets | jq -s '.')" || {
   echo "FAIL  could not read the resolved targets" >&2
   exit 1
 }
@@ -100,7 +113,7 @@ check "the pull request workflow reads no Nx Cloud token secret" "0" \
   '[.. | strings | select(test("NX_CLOUD_(ACCESS|READ)"))] | length' pr_json
 check "the read-write secret is read only where the token is set" "NX_CLOUD_ACCESS_TOKEN" \
   '[.jobs[].steps[]? | select(.env != null) | .env | to_entries[] | select(.value | tostring | test("secrets.NX_CLOUD_ACCESS_TOKEN")) | .key] | unique | join(",")' tests_json
-check "the token goes only to steps that run test targets" "firstmate-vm Python tests,pve and windows-dev tests,all other tests" \
+check "the token goes only to steps that run test targets" "firstmate-vm Python tests,pve tests,all other tests" \
   '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | .name | sub("^Run "; "")] | join(",")' tests_json
 # Intent: only tests whose reads the trace check can see completely are cached. scripts:test reads
 # the whole repository through a scratch clone, and windows-dev's tests time out under the trace.
@@ -113,10 +126,21 @@ check "scripts:test and windows-dev:test resolve to uncached" "scripts:test:fals
   '[.[] | select((.project == "scripts" or .project == "windows-dev") and .name == "test") | "\(.project):\(.name):\(.cache)"] | sort | join(",")' resolved_json
 
 # Intent: a run with an empty token (Dependabot, forks) runs every test with no cache of either kind.
-check "each token step runs the audited runner and passes the skip flag when the token is empty" "true" \
-  '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | .run as $r | ($r | contains("[ -n \"$NX_CLOUD_ACCESS_TOKEN\" ] || skip=\"--skip-nx-cache\"")) and (([$r | scan("check-test-inputs[.]py --run [$]skip")] | length) == 1) and (([$r | scan("yarn nx")] | length) == 0)] | all' tests_json
+# Every cacheable call keeps the skip flag and its task dependencies' normal run (excluded only
+# because the cloud-free prepare step ran them), so the audit lives in the task, not in the workflow.
+check "each token step skips the cache when the token is empty and runs only yarn nx calls with the flag" "true" \
+  '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | .run as $r | ($r | contains("[ -n \"$NX_CLOUD_ACCESS_TOKEN\" ] || skip=\"--skip-nx-cache\"")) and (([$r | split("\n")[] | select(test("yarn nx run"))] | length) >= 1) and (([$r | split("\n")[] | select(test("yarn nx run") and (test("--excludeTaskDependencies [$]skip") | not))] | length) == 0)] | all' tests_json
 check "no job runs a separate audit of the tests' inputs" "0" \
-  '[.jobs | to_entries[] | select(.key == "trace_inputs")] | length' tests_json
+  '[.jobs[].steps[]? | select((.run // "") | contains("check-test-inputs.py --"))] | length' tests_json
+check "the prepare steps, which hold no token, use no cloud" "3" \
+  '[.jobs[].steps[]? | select(.name == "Prepare the projects" and .env.NX_NO_CLOUD == "true" and .env.NX_CLOUD_ACCESS_TOKEN == null)] | length' tests_json
+check "the uncached test steps use no cloud" "Run the scripts tests,Run the windows-dev tests" \
+  '[.jobs[].steps[]? | select(.env.NX_NO_CLOUD == "true" and (.name | test("^Run the (scripts|windows-dev) tests$"))) | .name] | sort | join(",")' tests_json
+# Intent: the audit is part of the task Nx stores, so each cacheable target's every command is the wrapper.
+check "every command of a cacheable test target runs through the audit wrapper" "" \
+  '[.[] | select(.cache == true) | . as $t | .commands[] | select(contains("check-test-inputs.py\" --exec ") | not) | "\($t.project):\($t.name)"] | unique | join(",")' resolved_json
+check "every cacheable test target has a command" "0" \
+  '[.[] | select(.cache == true and (.commands | length) == 0)] | length' resolved_json
 check "the coverage step, which holds the Codecov token, uses no cloud" "true" \
   '[.jobs.other.steps[] | select(.name == "Coverage") | .env.NX_NO_CLOUD] | first' tests_json
 

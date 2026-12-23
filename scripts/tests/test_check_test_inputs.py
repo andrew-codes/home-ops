@@ -7,6 +7,7 @@ import importlib.util
 import os
 import pathlib
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -73,24 +74,40 @@ class UndeclaredFilesTests(unittest.TestCase):
         self.assertEqual(["apps/b/undeclared.txt"], check.undeclared_files(reads, {"apps/a/declared.txt"}, tracked))
 
 
-class TraceTargetTests(unittest.TestCase):
-    # A target with several commands is only audited when each one has a trace: a command that
-    # left none contributes no reads, so everything it reads would look declared.
-    def run_target(self, shell):
-        spec = {"commands": ["echo one", "echo two"]}
-        return check.trace_target("p:test", spec, command=["sh", "-c", shell])
+class ExecModeTests(unittest.TestCase):
+    """The task wrapper against the real strace and the real Nx inputs of string-utils:test.
 
-    def test_a_run_where_every_command_started_passes(self):
-        _reads, passed = self.run_target("sh -c 'echo one'; sh -c 'echo two'")
-        self.assertTrue(passed)
+    A rejected audit must be a failed task: Nx stores a result only for a task that succeeded, so
+    an unaudited pass can never be replayed. The fixture reads one tracked file inside the
+    project and one tracked file of another project, which string-utils does not declare."""
 
-    def test_a_run_where_one_command_never_started_is_rejected(self):
-        _reads, passed = self.run_target("sh -c 'echo one'")
-        self.assertFalse(passed)
+    cwd = check.ROOT / "packages" / "string-utils"
+    own = "package.json"
+    other = "../../apps/pve/project.json"
 
-    def test_a_run_that_fails_after_every_command_started_is_rejected(self):
-        _reads, passed = self.run_target("sh -c 'echo one'; sh -c 'echo two'; exit 1")
-        self.assertFalse(passed)
+    def run_task(self, command, audit=True):
+        env = {**os.environ, "NX_TASK_TARGET_PROJECT": "string-utils", "NX_TASK_TARGET_TARGET": "test", "NX_NO_CLOUD": "true"}
+        env.pop("NX_CLOUD_ACCESS_TOKEN", None)
+        if audit:
+            env["AUDIT_TEST_INPUTS"] = "1"
+        return subprocess.run(
+            [sys.executable, str(check.ROOT / "scripts/bin/check-test-inputs.py"), "--exec", command],
+            cwd=self.cwd, env=env, text=True, capture_output=True,
+        )
+
+    def test_a_pass_that_reads_only_declared_files_succeeds(self):
+        self.assertEqual(0, self.run_task(f"cat {self.own}").returncode)
+
+    def test_a_pass_that_reads_an_undeclared_file_fails_the_task(self):
+        result = self.run_task(f"cat {self.own} {self.other}")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("apps/pve/project.json", result.stderr)
+
+    def test_a_failing_command_keeps_its_exit_status(self):
+        self.assertEqual(3, self.run_task("exit 3").returncode)
+
+    def test_without_a_token_or_a_request_the_command_runs_unaudited(self):
+        self.assertEqual(0, self.run_task(f"cat {self.other}", audit=False).returncode)
 
 
 if __name__ == "__main__":

@@ -1,30 +1,25 @@
 #!/usr/bin/env python3
-"""Fails when a cacheable test target reads a tracked file that its Nx inputs do not declare.
+"""Runs a cached test's command under strace and fails when it reads an undeclared file.
 
-    scripts/bin/check-test-inputs.py                      check every cacheable test target
-    scripts/bin/check-test-inputs.py pihole:test          check these targets (project:target[:configuration])
-    scripts/bin/check-test-inputs.py --run [--skip-nx-cache] [--all-tests-except P,P] [TARGET...]
-                                                          run the targets as CI does, auditing each cache miss
+Every cacheable test target's commands are `check-test-inputs.py --exec '<command>'`. Nx runs that
+as the task, so a result is stored only when the task succeeded, and the task succeeds only when
+the audit passed: a rejected audit is a failed task, which Nx never stores or replays. A cache hit
+runs no command and needs no audit, because the pass it replays was audited when it was written.
 
-Nx Cloud replays a test's earlier pass when the hash of its inputs matches. A file the test reads
-but the inputs leave out can change without the hash changing, so a stale pass would replay. This
-runs each target's commands under strace and reports two kinds of gap:
-
-  file  a git-tracked file the commands opened or looked up, outside the target's resolved inputs.
+  file  a git-tracked file the command opened or looked up, outside the target's resolved inputs.
         Files the run creates, files git ignores and node_modules are left out: the first two are
         produced by a dependency task or by the test itself, and yarn.lock stands for the third.
-  tool  a program the commands started that neither the testTools named input in nx.json
-        (a runtime input per tool, so its version is part of the hash) nor ALLOWED_TOOLS covers.
+  tool  a program the command started that the target's resolved runtime inputs (the testTools in
+        nx.json, one runtime input per tool so its version is part of the hash) and ALLOWED_TOOLS
+        do not cover.
+  trace the command must start in the trace, or there is nothing to judge.
 
---run is the CI mode. Each target runs through Nx under strace. A cache hit replays a pass that
-was audited when it was written, so it runs nothing and needs no audit. A miss runs the commands,
-and the run fails if they read an undeclared file, so only audited passes are worth replaying.
-Nx writes a miss's result when the run succeeds, before this audit reads the trace; a failed audit
-is fixed by declaring the input, which changes the hash, so the entry written for the old hash is
-not looked up again. With --skip-nx-cache (no token) the targets run plain: nothing is cached.
-
-Run it from anywhere in the repository; it needs strace, git and the tools the tests use. Set
-TRACE_LOG_DIR to keep the raw traces off a small /tmp.
+The task knows its target from the NX_TASK_TARGET_* variables Nx sets. The audit runs when the run
+has an Nx Cloud token, whose results other runs reuse, or when AUDIT_TEST_INPUTS=1 asks for it, as
+`AUDIT_TEST_INPUTS=1 yarn nx run-many --target=test --skip-nx-cache` does to check every test. It
+needs strace; with a token and no strace the task fails instead of running unaudited. With neither
+token nor request the command runs as it is. Set TRACE_LOG_DIR to keep the raw traces off a small
+/tmp.
 """
 
 import json
@@ -32,6 +27,7 @@ import os
 import pathlib
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -192,78 +188,20 @@ def tracked_files():
     return {f for f in out.split("\0") if f}
 
 
-def resolve(target):
-    """The target's project, name, configuration, commands, cwd and declared input files."""
-    project, name, *config = target.split(":")
-    cfg = config[0] if config else None
-    base = ["yarn", "nx", "show", "target"]
-    flags = ["-c", cfg] if cfg else []
-    env = {**os.environ, "NX_DAEMON": "false", "NX_NO_CLOUD": "true"}
-    spec = json.loads(sh(base + [f"{project}:{name}"] + flags + ["--json"], env=env).stdout)
-    inputs = json.loads(sh(base + ["inputs", f"{project}:{name}"] + flags + ["--json"], env=env).stdout)
-    options = spec["options"]
-    commands = options.get("commands") or [options["command"]]
-    commands = [c if isinstance(c, str) else c["command"] for c in commands]
-    root = json.loads(sh(["yarn", "nx", "show", "project", project, "--json"], env=env).stdout)["root"]
-    cwd = options.get("cwd", ".").replace("{projectRoot}", root).replace("{workspaceRoot}", str(ROOT))
-    return {
-        "commands": [c.replace("{projectRoot}", root).replace("{workspaceRoot}", str(ROOT)) for c in commands],
-        "cwd": ROOT / cwd,
-        "cache": bool(spec.get("cache")),
-        "inputs": set(inputs["files"]),
-        "root": root,
-    }
-
-
-def cacheable_test_targets():
-    env = {**os.environ, "NX_DAEMON": "false", "NX_NO_CLOUD": "true"}
-    found = []
-    for project in json.loads(sh(["yarn", "nx", "show", "projects", "--json"], env=env).stdout):
-        config = json.loads(sh(["yarn", "nx", "show", "project", project, "--json"], env=env).stdout)
-        for name, target in config["targets"].items():
-            if name == "test" or name.startswith("test/"):
-                if target.get("cache"):
-                    configs = [c for c in target.get("configurations", {})]
-                    found += [f"{project}:{name}:{c}" for c in configs] if configs else [f"{project}:{name}"]
-    return found
-
-
-def declared_tools():
-    named = json.loads((ROOT / "nx.json").read_text())["namedInputs"]["testTools"]
-    return {shlex.split(i["runtime"])[0] for i in named if isinstance(i, dict) and "runtime" in i}
-
-def traced(command, spec, env, capture=False):
+def traced(command, spec, env, cwd=None, capture=False):
     """Runs command under strace; returns the process, the target's reads and the commands that started."""
     # TRACE_LOG_DIR holds the raw traces, which run to gigabytes. It is not TMPDIR: the tests make
     # their own temp folders there, and a long path breaks the Unix sockets Ansible opens in them.
     with tempfile.NamedTemporaryFile("r", suffix=".strace", dir=os.environ.get("TRACE_LOG_DIR")) as log:
         proc = subprocess.run(
             ["strace", "-f", "--seccomp-bpf", "-y", "-s", "4096", "-qq", "-e", f"trace={TRACED}", "-o", log.name, *command],
-            cwd=ROOT,
+            cwd=cwd or ROOT,
             env=env,
             text=True,
             **({"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT} if capture else {}),
         )
-        reads, started = read_accesses(log, ROOT, set(spec["commands"]))
+        reads, started = read_accesses(log, cwd or ROOT, set(spec["commands"]))
     return proc, reads, started
-
-
-def nx_run(target, *flags):
-    project, name, *config = target.split(":")
-    return ["yarn", "nx", "run", f"{project}:{name}" + (f":{config[0]}" if config else ""), *flags, "--excludeTaskDependencies"]
-
-
-def trace_target(target, spec, command=None):
-    """Runs the target through Nx, uncached, under strace; returns its reads and whether it passed.
-
-    It passes only when the run exited 0 and every configured command started in the trace: a
-    command with no trace has no reads, and its files would look declared."""
-    env = {**os.environ, "NX_DAEMON": "false", "NX_NO_CLOUD": "true"}
-    proc, reads, started = traced(command or nx_run(target, "--skip-nx-cache"), spec, env)
-    missing = [c for c in spec["commands"] if c not in started]
-    for c in missing:
-        print(f"      no trace of the command: {c}")
-    return reads, proc.returncode == 0 and bool(reads) and not missing
 
 
 def undeclared_files(reads, inputs, tracked):
@@ -302,94 +240,58 @@ def undeclared_tools(reads, declared):
     # A declared tool covers its family: ssh covers ssh-keygen and sshd, python3 covers python3.13.
     return sorted(n for n in names if n not in ALLOWED_TOOLS and not n.startswith(tuple(declared)))
 
-def findings(target, spec, reads, passed, tracked, declared):
-    """The lines that fail the target: an incomplete trace, undeclared files and untracked tool versions."""
-    lines = []
-    if not passed:
-        lines.append(f"FAIL  {target}: the tests failed or left no trace, so their reads are incomplete")
-    lines += [f"FAIL  {target}: reads {f}, which its inputs do not declare" for f in undeclared_files(reads, spec["inputs"], tracked)]
-    lines += [f"FAIL  {target}: starts {t}, which testTools in nx.json does not give a version input" for t in undeclared_tools(reads, declared)]
-    return lines
+def audit_target():
+    """The Nx target this task runs, as project:target[:configuration]."""
+    parts = [os.environ.get("NX_TASK_TARGET_PROJECT"), os.environ.get("NX_TASK_TARGET_TARGET")]
+    if not all(parts):
+        raise SystemExit("check-test-inputs.py --exec runs inside an Nx task: NX_TASK_TARGET_PROJECT and NX_TASK_TARGET_TARGET are not set")
+    if os.environ.get("NX_TASK_TARGET_CONFIGURATION"):
+        parts.append(os.environ["NX_TASK_TARGET_CONFIGURATION"])
+    return ":".join(parts)
 
 
-def test_targets(exclude):
-    """Every project's test target but the excluded projects', as run-many --target=test picks them."""
+def resolved_inputs(target):
+    """The files and runtime tool inputs Nx resolved for the target."""
     env = {**os.environ, "NX_DAEMON": "false", "NX_NO_CLOUD": "true"}
-    projects = json.loads(sh(["yarn", "nx", "show", "projects", "--json"], env=env).stdout)
-    found = []
-    for project in projects:
-        if project in exclude:
-            continue
-        config = json.loads(sh(["yarn", "nx", "show", "project", project, "--json"], env=env).stdout)
-        if "test" in config["targets"]:
-            found.append(f"{project}:test")
-    return found
+    project, name, *config = target.split(":")
+    out = sh(["yarn", "nx", "show", "target", "inputs", f"{project}:{name}", *(["-c", config[0]] if config else []), "--json"], env=env)
+    if out.returncode != 0:
+        raise SystemExit(f"cannot resolve the inputs of {target}: {out.stderr}")
+    found = json.loads(out.stdout)
+    return set(found["files"]), {shlex.split(r)[0] for r in found.get("runtime", [])}
 
 
-def run_one(target, skip_cache, tracked, declared):
-    """Runs one target as CI does; returns (output, failure lines)."""
-    env = {**os.environ, "NX_DAEMON": "false"}
-    if skip_cache:
-        proc = subprocess.run(nx_run(target, "--skip-nx-cache"), cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        return proc.stdout, [] if proc.returncode == 0 else [f"FAIL  {target}: the tests failed"]
-    spec = resolve(target)
-    if not spec["cache"]:
-        proc = subprocess.run(nx_run(target), cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        return proc.stdout, [] if proc.returncode == 0 else [f"FAIL  {target}: the tests failed"]
-    proc, reads, started = traced(nx_run(target), spec, env, capture=True)
-    if proc.returncode == 0 and not started and re.search(r"Cache:\s+1/1 hit", proc.stdout):
-        return proc.stdout, []
-    missing = [c for c in spec["commands"] if c not in started]
-    lines = findings(target, spec, reads, proc.returncode == 0 and bool(reads) and not missing, tracked, declared)
-    lines += [f"      no trace of the command: {c}" for c in missing]
-    return proc.stdout, lines
+def audit_wanted():
+    return bool(os.environ.get("NX_CLOUD_ACCESS_TOKEN")) or os.environ.get("AUDIT_TEST_INPUTS") == "1"
 
 
-def run_audited(targets, skip_cache):
-    from concurrent.futures import ThreadPoolExecutor
-
-    if not skip_cache:
-        subprocess.run(["yarn", "nx", "run-many", "--target=prepare", "--all"], cwd=ROOT, check=True,
-                       env={**os.environ, "NX_DAEMON": "false"})
-    tracked, declared = tracked_files(), declared_tools()
-    problems = 0
-    # Three at a time, as run-many's default.
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        for target, (output, lines) in zip(targets, pool.map(lambda t: run_one(t, skip_cache, tracked, declared), targets)):
-            print(f"::group::{target}")
-            print(output)
-            print("::endgroup::")
-            print("\n".join(lines) if lines else f"ok    {target}")
-            problems += bool(lines)
+def exec_command(command):
+    """Runs the task's command; with the audit on, fails unless every read was declared."""
+    plain = ["sh", "-c", command]
+    if not audit_wanted():
+        return subprocess.run(plain).returncode
+    if shutil.which("strace") is None:
+        print("FAIL  strace is not installed, and a run that may be cached must be audited", file=sys.stderr)
+        return 1
+    target = audit_target()
+    inputs, tools = resolved_inputs(target)
+    env = {**os.environ}
+    proc, reads, started = traced(plain, {"commands": [command]}, env, cwd=os.getcwd())
+    if proc.returncode != 0:
+        return proc.returncode
+    problems = []
+    if command not in started or not reads:
+        problems.append(f"FAIL  {target}: the command left no trace, so its reads are not known")
+    problems += [f"FAIL  {target}: reads {f}, which its inputs do not declare" for f in undeclared_files(reads, inputs, tracked_files())]
+    problems += [f"FAIL  {target}: starts {t}, which its resolved inputs give no version" for t in undeclared_tools(reads, tools)]
+    print("\n".join(problems), file=sys.stderr)
     return 1 if problems else 0
 
 
 def main(argv):
-    args = list(argv)
-    if "--run" in args:
-        args.remove("--run")
-        skip_cache = "--skip-nx-cache" in args
-        if skip_cache:
-            args.remove("--skip-nx-cache")
-        if "--all-tests-except" in args:
-            i = args.index("--all-tests-except")
-            exclude = set(args[i + 1].split(","))
-            del args[i : i + 2]
-            args += test_targets(exclude)
-        return run_audited(args, skip_cache)
-    targets = args or cacheable_test_targets()
-    specs = {t: resolve(t) for t in targets}
-    subprocess.run(["yarn", "nx", "run-many", "--target=prepare", "--all"], cwd=ROOT, check=True,
-                   env={**os.environ, "NX_DAEMON": "false", "NX_NO_CLOUD": "true"})
-    tracked = tracked_files()
-    declared = declared_tools()
-    problems = 0
-    for target, spec in specs.items():
-        reads, passed = trace_target(target, spec)
-        lines = findings(target, spec, reads, passed, tracked, declared)
-        print("\n".join(lines) if lines else f"ok    {target}")
-        problems += bool(lines)
-    return 1 if problems else 0
+    if len(argv) != 2 or argv[0] != "--exec":
+        raise SystemExit("usage: check-test-inputs.py --exec '<command>'")
+    return exec_command(argv[1])
 
 
 if __name__ == "__main__":

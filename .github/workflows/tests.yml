@@ -11,10 +11,12 @@ name: "Run all tests"
 #   - every other run falls back to the repository secret NX_CLOUD_READ_ONLY_TOKEN, which only reads;
 #   - Dependabot and fork pull requests get neither secret, so Nx finds no token, makes no cloud
 #     call and runs every test.
-# A run with a token audits every cache miss: the test runs under strace and fails on a file or tool
-# its Nx inputs do not declare, so only audited passes reach the cache and a hit needs no audit
-# (scripts/bin/check-test-inputs.py --run). Only the steps that run test targets get the token. Coverage uploads set NX_NO_CLOUD, because
-# they hold the Codecov token.
+# A run with a token audits every cache miss inside the test task: each cacheable test command is
+# wrapped in scripts/bin/check-test-inputs.py, which runs it under strace and fails the task on a
+# file or tool its Nx inputs do not declare. Nx stores only a task that succeeded, so a pass
+# available for reuse has passed its audit, and a hit needs no audit. Only the steps that run
+# cacheable test targets get the token. The prepare step and the uncached targets (scripts and
+# windows-dev) set NX_NO_CLOUD, and so do the coverage uploads, which hold the Codecov token.
 on:
   workflow_call:
     inputs:
@@ -61,6 +63,12 @@ jobs:
         run: yarn
       - name: Install strace
         run: sudo apt-get install --yes strace
+      - name: Prepare the projects
+        # Preparation is not cached, so it runs with no Nx Cloud, before the test steps that
+        # exclude task dependencies.
+        run: yarn nx run-many --target=prepare --all
+        env:
+          NX_NO_CLOUD: "true"
       - name: Run firstmate-vm Python tests
         # The part's number is in the target's configuration name; ci_parts.py splits the tests.
         run: |
@@ -68,7 +76,7 @@ jobs:
           # With one, each cache miss runs under strace and fails on an undeclared read, so only
           # audited passes reach the cache.
           skip=""; [ -n "$NX_CLOUD_ACCESS_TOKEN" ] || skip="--skip-nx-cache"
-          python3 scripts/bin/check-test-inputs.py --run $skip firstmate-vm:test/ci-part:part-${{ matrix.part }}
+          yarn nx run firstmate-vm:test/ci-part:part-${{ matrix.part }} --excludeTaskDependencies $skip
         env:
           NX_CLOUD_ACCESS_TOKEN: ${{ secrets.NX_CLOUD_ACCESS_TOKEN || secrets.NX_CLOUD_READ_ONLY_TOKEN }}
 
@@ -101,12 +109,23 @@ jobs:
         run: yarn
       - name: Install strace
         run: sudo apt-get install --yes strace
-      - name: Run pve and windows-dev tests
+      - name: Prepare the projects
+        # Preparation is not cached, so it runs with no Nx Cloud, before the test steps that
+        # exclude task dependencies.
+        run: yarn nx run-many --target=prepare --all
+        env:
+          NX_NO_CLOUD: "true"
+      - name: Run pve tests
         run: |
           skip=""; [ -n "$NX_CLOUD_ACCESS_TOKEN" ] || skip="--skip-nx-cache"
-          python3 scripts/bin/check-test-inputs.py --run $skip pve:test windows-dev:test
+          yarn nx run pve:test --excludeTaskDependencies $skip
         env:
           NX_CLOUD_ACCESS_TOKEN: ${{ secrets.NX_CLOUD_ACCESS_TOKEN || secrets.NX_CLOUD_READ_ONLY_TOKEN }}
+      - name: Run the windows-dev tests
+        # Its tests time out under strace, so they are not cached or audited and use no Nx Cloud.
+        run: yarn nx run windows-dev:test --excludeTaskDependencies
+        env:
+          NX_NO_CLOUD: "true"
 
   other:
     name: Tests - everything else
@@ -144,6 +163,12 @@ jobs:
           terraform_wrapper: false
       - name: Install strace
         run: sudo apt-get install --yes strace
+      - name: Prepare the projects
+        # Preparation is not cached, so it runs with no Nx Cloud, before the test steps that
+        # exclude task dependencies.
+        run: yarn nx run-many --target=prepare --all
+        env:
+          NX_NO_CLOUD: "true"
       - name: Check the parser of the audit
         run: python3 -m unittest scripts/tests/test_check_test_inputs.py
       # The ops-runner tests seal with a real kubeseal and a throwaway key.
@@ -157,9 +182,20 @@ jobs:
         # The Jest and rule tests of firstmate-vm run beside the other projects' tests.
         run: |
           skip=""; [ -n "$NX_CLOUD_ACCESS_TOKEN" ] || skip="--skip-nx-cache"
-          python3 scripts/bin/check-test-inputs.py --run $skip --all-tests-except firstmate-vm,pve,windows-dev firstmate-vm:test/not-python
+          status=0
+          yarn nx run firstmate-vm:test/not-python --excludeTaskDependencies $skip &
+          not_python=$!
+          yarn nx run-many --target=test --parallel --all --exclude=firstmate-vm,pve,windows-dev,scripts --excludeTaskDependencies $skip || status=1
+          wait "$not_python" || status=1
+          exit "$status"
         env:
           NX_CLOUD_ACCESS_TOKEN: ${{ secrets.NX_CLOUD_ACCESS_TOKEN || secrets.NX_CLOUD_READ_ONLY_TOKEN }}
+      - name: Run the scripts tests
+        if: always()
+        # They read the whole repository, so they are not cached or audited and use no Nx Cloud.
+        run: yarn nx run scripts:test --excludeTaskDependencies
+        env:
+          NX_NO_CLOUD: "true"
       - name: Coverage
         # Dependabot's runs get no Actions secrets, so they have no Codecov token, and
         # Codecov rate limits uploads without one. Its runs skip the upload and so have
