@@ -7,7 +7,7 @@
     "test": {
       "executor": "nx:run-commands",
       "options": {
-        "command": "./tests/setup.test.sh",
+        "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec './tests/setup.test.sh'",
         "cwd": "{projectRoot}"
       }
     },
