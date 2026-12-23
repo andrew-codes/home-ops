@@ -2,7 +2,7 @@
   "annotations": {
     "list": []
   },
-  "description": "Infinitary's estimated spend and tokens by provider, model and token type, from its Usage reporting connection through the OpenTelemetry Collector on firstmate-vm (resources/firstmate-vm, tasks/otel-collector.yml). Each batch is delta data sent once, so every panel sums the points in its window (sum_over_time), never rate or increase. Data starts when Usage reporting is saved.",
+  "description": "Infinitary's estimated spend and tokens by provider, model and token type, from its Usage reporting connection through the OpenTelemetry Collector on firstmate-vm (resources/firstmate-vm, tasks/otel-collector.yml). Each batch is delta data sent once, so every panel sums the points in its window (sum_over_time), never rate or increase. The Projects and Control4 drivers row reads infinitary_attributed_cost_usd from the home cost exporter. Data starts when Usage reporting is saved.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -849,6 +849,215 @@
           "sort": "desc"
         }
       }
+    },
+    {
+      "type": "row",
+      "title": "Projects and Control4 drivers",
+      "id": 18,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 41
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "bargauge",
+      "title": "Spend by project",
+      "id": 19,
+      "description": "Estimated US dollars for each Infinitary project, from the home exporter's attributed cost. Costs without a project show as projectless. One value per minute and label set is counted, so a resent minute adds nothing. Shows the last 7 days; the exporter's panels are sized for 14 days at most.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 42
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sort_desc(label_replace(sum by (project) (sum_over_time(max_over_time(infinitary_attributed_cost_usd{bucket_kind=~\"regular|late\"}[1m])[$__range:1m])), \"project\", \"projectless\", \"project\", \"\"))",
+          "legendFormat": "{{project}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "mappings": [],
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "sizing": "auto",
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "legend": {
+          "showLegend": false
+        }
+      },
+      "timeFrom": "7d"
+    },
+    {
+      "type": "bargauge",
+      "title": "Spend by Control4 driver",
+      "id": 20,
+      "description": "Estimated US dollars for each Control4 driver, from tasks tagged with exactly one driver tag. Shared and unattributed keep their own rows; the rows add up to the COD project total. One value per minute and label set is counted, so a resent minute adds nothing. Shows the last 7 days; the exporter's panels are sized for 14 days at most.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 42
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sort_desc(sum by (driver) (sum_over_time(max_over_time(infinitary_attributed_cost_usd{bucket_kind=~\"regular|late\",project=\"COD\"}[1m])[$__range:1m])))",
+          "legendFormat": "{{driver}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "mappings": [],
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "sizing": "auto",
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "legend": {
+          "showLegend": false
+        }
+      },
+      "timeFrom": "7d"
+    },
+    {
+      "type": "timeseries",
+      "title": "Project spend, rolling 24 hours",
+      "id": 21,
+      "description": "Estimated US dollars in the 24 hours before each point, for each project, from the home exporter's attributed cost. One value per minute and label set is counted, so a resent minute adds nothing. Shows the last 7 days.",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 50
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "label_replace(sum by (project) (sum_over_time(max_over_time(infinitary_attributed_cost_usd{bucket_kind=~\"regular|late\"}[1m])[24h:1m])), \"project\", \"projectless\", \"project\", \"\")",
+          "legendFormat": "{{project}}",
+          "refId": "A",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "pointSize": 5,
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "timeFrom": "7d"
     }
   ],
   "refresh": "5m",

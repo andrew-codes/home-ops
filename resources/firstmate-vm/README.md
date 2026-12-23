@@ -603,6 +603,24 @@ VictoriaMetrics of the cluster's version in Docker, posts bodies in Infinitary 0
 days and a year. Metric and label names keep their dots in the store, so the queries quote them:
 `{"infinitary.cost.usage"}`, `by ("gen_ai.provider.name")`.
 
+### Spend by project and Control4 driver
+
+The dashboard's **Projects and Control4 drivers** row reads `infinitary_attributed_cost_usd`, which the home cost
+exporter writes (a separate change; the row shows no data until it runs). One sample is one minute of one
+project, driver and bucket kind (`regular`, or `late` for a cost posted after its minute was sealed), and a resent
+minute can sit in the store twice. The three panels therefore take one value per minute and label set,
+`max_over_time(...[1m])` inside a one-minute subquery, before they sum, and count `regular` and `late` buckets.
+
+- **Spend by project** sums by `project`; samples with no project show as `projectless`.
+- **Spend by Control4 driver** is the `COD` project by `driver`. `shared` and `unattributed` keep their own rows, so
+  the rows add up to the project total.
+- **Project spend, rolling 24 hours** is the same collapse over a 24-hour window at every point.
+
+All three show the last 7 days whatever the dashboard's range, because a one-minute subquery over 30 days is past
+the store's query memory in the lab; 14 days is the provisional cap. The ExporterPanelsTests in
+`tests/test_otel_collector.py` write exporter-shaped samples, with a resend of each, into a VictoriaMetrics of the
+cluster's version and send each panel's target through a Grafana of the cluster chart's version.
+
 ## devtools
 
 `deploy` applies the personal-profile devtools by default (`devtools_enabled: true` in

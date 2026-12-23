@@ -48,6 +48,9 @@ VARS = {
 }
 CACHE = pathlib.Path(tempfile.gettempdir()) / "firstmate-vm-tests"
 DAY = 86400
+# The panels that read the home exporter's series over the last 7 days (HOO-522 exporter-panels). The provider
+# panels' tests read 30 days and a year, and a year of one-minute subqueries is past the store's query memory.
+EXPORTER_PANELS = {"Spend by project", "Spend by Control4 driver", "Project spend, rolling 24 hours"}
 
 # What the posting container runs: reads {"url", "body"} from standard input, posts it the way
 # Infinitary does (JSON, plain http) and prints the status.
@@ -264,6 +267,16 @@ class Stack:
         """The whole span the tests send into, as explicit bounds: the store reads start=0 as no start and lists only the last few minutes."""
         now = int(time.time())
         return {"start": str(now - 400 * DAY), "end": str(now + 60)}
+
+    def import_samples(self, samples):
+        """Writes exporter samples, each (labels, value, unix seconds), into the store as the exporter's remote write would."""
+        lines = "".join(
+            "infinitary_attributed_cost_usd{%s} %s %d\n" % (",".join(f'{k}="{v}"' for k, v in labels.items()), value, at * 1000)
+            for labels, value, at in samples
+        )
+        request = urllib.request.Request(self.query_url + "/api/v1/import/prometheus", lines.encode(), method="POST")
+        with urllib.request.urlopen(request, timeout=30) as answer:
+            assert answer.status == 204
 
     def series_names(self):
         return set(self.get("/api/v1/label/__name__/values", **self.window())["data"])
@@ -491,6 +504,8 @@ class SpendPipelineTests(unittest.TestCase):
         failure = {"Failed points", "Failed points over time"}
         self.assertTrue(failure <= set(self.panels()))
         for title, panel in self.panels().items():
+            if title in EXPORTER_PANELS:
+                continue
             for days in (30, 365):
                 (target,) = panel["targets"]
                 expr = target["expr"].replace("$__range", f"{days}d").replace("$__interval", "5m")
@@ -645,6 +660,8 @@ class ProvisionedDashboardTests(unittest.TestCase):
         failure = {"Failed points", "Failed points over time"}
         spend = sum(c["usd"] for c in self.kept)
         for panel in panels:
+            if panel["title"] in EXPORTER_PANELS:
+                continue
             for days in (30, 365):
                 (target,) = panel["targets"]
                 with self.subTest(panel=panel["title"], days=days):
@@ -657,6 +674,7 @@ class ProvisionedDashboardTests(unittest.TestCase):
                     if panel["title"] == "Failed points over time":
                         self.assertEqual(sum(sum(s) for s in series), 5.0)
         self.assertTrue(failure <= {p["title"] for p in panels})
+        self.assertTrue(EXPORTER_PANELS <= {p["title"] for p in panels})
 
     def test_the_failure_trend_has_markers_on_and_its_30_day_target_returns_the_failure_as_its_only_nonzero_sample(self):
         # A line needs two samples; with markers hidden a single sample between gaps is drawn as nothing, though the legend still reads it.
@@ -680,3 +698,92 @@ class DashboardWiringTests(unittest.TestCase):
             for block in generators
         }
         self.assertIn(f"dashboards/{DASHBOARD.name}", files[mounted])
+
+
+@unittest.skipUnless(docker_usable() and ANSIBLE, "docker and ansible-playbook are needed")
+class ExporterPanelsTests(unittest.TestCase):
+    """HOO-522 exporter-panels: Grafana shows spend by project, by Control4 driver and per project over time.
+
+    The samples have the shape HOO-405's lab fixed for infinitary_attributed_cost_usd: one immutable sample per
+    minute, project, driver and bucket kind (regular or late), and exact replay copies the store keeps. The
+    dashboard file is provisioned into a Grafana of the cluster chart's version and every target is sent through
+    its query API, over the 7 days the panels default to."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.stack = Stack()
+        cls.addClassCleanup(cls.stack.close)
+        now = int(time.time())
+        minute = now - now % 60
+        cls.end = minute
+        cod = {"project": "COD"}
+        samples = [
+            (dict(cod, driver="steam", bucket_kind="regular"), 2.0, minute - 2 * 3600),
+            (dict(cod, driver="playstation", bucket_kind="regular"), 2.2, minute - 2 * 3600 + 60),
+            (dict(cod, driver="shared", bucket_kind="regular"), 0.5, minute - 3600),
+            (dict(cod, driver="unattributed", bucket_kind="regular"), 1.25, minute - 3600 + 60),
+            # Posted after its minute was sealed: its own bucket kind, counted once more.
+            (dict(cod, driver="steam", bucket_kind="late"), 0.25, minute - 1800),
+            # Older than 24 hours: in the 7 days, out of the last 24 hours' sum.
+            (dict(cod, driver="steam", bucket_kind="regular"), 4.0, minute - 30 * 3600),
+            # Older than 7 days: in no panel.
+            (dict(cod, driver="steam", bucket_kind="regular"), 9.0, minute - 9 * DAY),
+            ({"project": "HOO", "driver": "not_applicable", "bucket_kind": "regular"}, 3.0, minute - 5400),
+            # No project: the exporter leaves the label off.
+            ({"driver": "not_applicable", "bucket_kind": "regular"}, 1.4, minute - 4000),
+        ]
+        cls.samples = samples
+        cls.stack.import_samples(samples)
+        # A resend of the same minutes: the store keeps both copies, so a raw sum would count them twice.
+        cls.stack.import_samples(samples)
+        cls.stack.start_grafana()
+        cls.stack.wait_for(lambda: cls.stack.query('count_over_time(infinitary_attributed_cost_usd[10d])') != {}, "the samples")
+
+    def panel(self, title):
+        dashboard = self.stack.grafana("/api/dashboards/uid/infinitary-spend")["dashboard"]
+        (panel,) = [p for p in dashboard["panels"] if p["title"] == title]
+        return panel
+
+    def frames(self, title, instant):
+        panel = self.panel(title)
+        self.assertEqual(panel["timeFrom"], "7d")
+        (target,) = panel["targets"]
+        step = 7 * DAY // 1000
+        query = {
+            "refId": target["refId"], "datasource": {"type": "prometheus", "uid": "vm"}, "expr": target["expr"],
+            "instant": instant, "range": not instant, "intervalMs": step * 1000, "maxDataPoints": 1000,
+            "legendFormat": target["legendFormat"],
+        }
+        # A time series' steps are aligned to the clock, so ending one step later reads what the next step will show.
+        answer = self.stack.grafana("/api/ds/query", {"queries": [query], "from": "now-7d", "to": "now" if instant else f"now+{step}s"})
+        out = {}
+        for frame in answer["results"][target["refId"]]["frames"]:
+            name = frame["schema"]["fields"][1]["config"]["displayNameFromDS"]
+            out[name] = [v for v in frame["data"]["values"][1] if v is not None]
+        return out
+
+    def approx(self, found, wanted):
+        self.assertEqual(set(found), set(wanted), found)
+        for key, value in wanted.items():
+            self.assertAlmostEqual(found[key], value, places=6, msg=f"{key}: {found}")
+
+    def test_spend_by_project_counts_each_minute_once_and_keeps_projectless_apart(self):
+        found = {name: values[-1] for name, values in self.frames("Spend by project", instant=True).items()}
+        self.approx(found, {"COD": 2.0 + 2.2 + 0.5 + 1.25 + 0.25 + 4.0, "HOO": 3.0, "projectless": 1.4})
+
+    def test_spend_by_driver_adds_up_to_the_control4_project_with_shared_and_unattributed_apart(self):
+        found = {name: values[-1] for name, values in self.frames("Spend by Control4 driver", instant=True).items()}
+        # The late posting joins its driver's total, and HOO and projectless costs are not a Control4 driver's.
+        self.approx(found, {"steam": 2.0 + 0.25 + 4.0, "playstation": 2.2, "shared": 0.5, "unattributed": 1.25})
+        self.assertAlmostEqual(sum(found.values()), 2.0 + 2.2 + 0.5 + 1.25 + 0.25 + 4.0)
+
+    def test_project_spend_over_time_ends_on_the_last_24_hours_and_drops_what_left_the_window(self):
+        found = self.frames("Project spend, rolling 24 hours", instant=False)
+        self.assertEqual(set(found), {"COD", "HOO", "projectless"})
+        in_last_day = 2.0 + 2.2 + 0.5 + 1.25 + 0.25
+        self.assertAlmostEqual(found["COD"][-1], in_last_day, places=6)
+        # The 4.0 sample from 30 hours ago was a window's whole COD spend before the others came in, and the replay never doubled anything.
+        self.assertTrue(any(abs(v - 4.0) < 1e-6 for v in found["COD"]), found["COD"])
+        self.assertLessEqual(max(found["COD"]), in_last_day + 1e-6)
+        self.assertAlmostEqual(found["HOO"][-1], 3.0, places=6)
+        self.assertAlmostEqual(found["projectless"][-1], 1.4, places=6)
