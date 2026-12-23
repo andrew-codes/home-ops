@@ -158,6 +158,10 @@ foreach ($expected in 'G:\', 'C:\Program Files (x86)\Ubisoft\Ubisoft Game Launch
 Assert-Equal $false (Test-FpsPathInRoots -Path 'C:\Program Files (x86)\Steam\steamwebhelper.exe' -Roots $roots) 'the steam client itself is not a game'
 Assert-Equal $true (Test-FpsPathInRoots -Path 'd:\steamlibrary\STEAMAPPS\common\Dawn of War\W40k.exe' -Roots $roots) 'the match ignores case'
 Assert-Equal $false (Test-FpsPathInRoots -Path 'G:\..\x' -Roots @('D:\')) 'a path outside every root is not a game'
+Assert-Equal $false (Test-FpsPathInRoots -Path 'D:\SteamLibrary\steamapps\commonX\a.exe' -Roots $roots) 'a folder whose name only starts like a root is not inside it'
+Assert-Equal $false (Test-FpsPathInRoots -Path 'C:\Program Files\Epic GamesEvil\a.exe' -Roots $roots) 'a sibling folder with a longer name is not a game folder'
+Assert-Equal $false (Test-FpsPathInRoots -Path 'C:\Users\a\Downloads\G:\x.exe' -Roots $roots) 'a root that appears later in the path is not a prefix'
+Assert-Equal $true (Test-FpsPathInRoots -Path 'D:/SteamLibrary/steamapps/common/Game/a.exe' -Roots $roots) 'forward slashes match like backslashes'
 Assert-Equal $false (Test-FpsPathInRoots -Path $null -Roots $roots) 'no path is not a game'
 
 # Process id to executable, as Win32_Process would answer; 99 is a process the lookup cannot read.
@@ -166,6 +170,7 @@ $paths = @{
     '20' = 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application\msedgewebview2.exe'
     '30' = 'C:\Program Files\LogiOptionsPlus\logioptionsplus_agent.exe'
     '40' = 'C:\Program Files (x86)\Steam\steamapps\common\DSX\DSX.exe'
+    '60' = 'D:\SteamLibrary\steamapps\common\wallpaper_engine\bin\wallpaper64.exe'
 }
 $resolver = New-FpsGameResolver -GetRoots { $roots } -GetProcessPath {
     param($ProcessId)
@@ -230,6 +235,8 @@ for ($i = 0; $i -lt 300; $i++) {
         2 { $background += New-PidRow 'Unreadable.exe' 99 '13.889' }
         3 { $background += New-PidRow 'DSX.exe' 40 '13.889' }
     }
+    # Wallpaper Engine is installed by Steam, so its path is inside a library.
+    if ($i % 4 -eq 0) { $background += New-PidRow 'wallpaper64.exe' 60 '13.889' }
 }
 $result = Invoke-GameRun -Lines $background
 Assert-Equal 3 $result.Windows.Count 'three windows of background apps'

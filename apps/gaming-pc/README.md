@@ -627,9 +627,10 @@ questions in order; each has a different cause and a different fix.
    Among eligible processes the one with the most frames in the window is named, if it ran at
    15 fps or more. A game installed elsewhere is never named; add its folder to
    `Get-FpsGameRoots` in [`src/fps-summary.ps1`](src/fps-summary.ps1).
-4. **Capture failures.** Only when the game's executable is in a library and it still never
-   appears is PresentMon not seeing its frames (`fps-exporter.log`, PresentMon issue 573
-   above).
+4. **Capture failures.** A game in a library that still never appears is not settled by its
+   folder alone. Check that its path resolves (step 2), that it ran at 15 fps or more and
+   presented the most frames in a window, and `fps-exporter.log`. Only then suspect PresentMon
+   not seeing its frames (PresentMon issue 573 above).
 
 [`tests/windows-game-lookup.check.ps1`](tests/windows-game-lookup.check.ps1) checks steps 2
 and 3 on a disposable Windows machine, as an ordinary user, through the real summariser. It
@@ -753,10 +754,12 @@ that `gaming_pc_array_health_status` appears, then open the Hardware health dash
 
 None of this has been measured on the machine yet. What is known:
 
-- **The FPS summariser** costs about 6 microseconds of CPU per frame line (measured
-  by feeding 500,000 lines to PowerShell 7.6 on an Apple M-series Mac, so only the
-  order of magnitude carries over). At 300 lines a second that is under 0.2% of one
-  core. Both it and PresentMon run at below-normal priority.
+- **The FPS summariser** costs a few microseconds of CPU per frame line: a split, a name
+  check, a dictionary lookup of the cached game decision and a list append. Fed 500,000
+  lines on a Linux x64 machine it took about 10 microseconds a line; an earlier run before
+  the game decision existed gave about 6 on an Apple M-series Mac. Neither was measured on the
+  gaming PC, so only the order of magnitude carries over. At 300 lines a second that is
+  under 0.5% of one core. Both it and PresentMon run at below-normal priority.
 - **windows_exporter** is scraped every 30 s. The `gpu` collector has no switch to
   skip its per-process counters, so each scrape reads all GPU engine and memory
   instances; vmagent drops the per-process series, which saves storage but not
