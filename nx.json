@@ -24,7 +24,7 @@
       { "runtime": "python3 --version 2>&1 || echo missing" },
       { "runtime": "bash --version 2>&1 || echo missing" },
       { "runtime": "jq --version 2>&1 || echo missing" },
-      { "runtime": "docker --version 2>&1 || echo missing" },
+      { "runtime": "docker version 2>&1 || echo missing" },
       { "runtime": "ansible --version 2>&1 || echo missing" },
       { "runtime": "ssh -V 2>&1 || echo missing" },
       { "runtime": "curl --version 2>&1 || echo missing" },

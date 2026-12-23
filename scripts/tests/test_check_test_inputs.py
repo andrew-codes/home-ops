@@ -7,10 +7,10 @@ import contextlib
 import importlib.util
 import io
 import itertools
-import json
 import unittest.mock
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -32,7 +32,7 @@ def trace(workdir, command):
         check=True,
         capture_output=True,
     )
-    return check.read_accesses(log.read_text().splitlines(), workdir, {command})[0]
+    return check.read_accesses(log, workdir, {command})[0]
 
 
 class ReadAccessesTests(unittest.TestCase):
@@ -43,6 +43,9 @@ class ReadAccessesTests(unittest.TestCase):
         os.makedirs(f"{self.dir}/sub")
         for name in ("outer-only.txt", "in-cwd.txt", "sub/in-sub.txt", "sibling.txt"):
             pathlib.Path(self.dir, name).write_text("x")
+        # A compiled program, because the interpreter of a script opens the script, and that open
+        # names the file whatever directory the audit thinks the process is in.
+        shutil.copy(shutil.which("true"), f"{self.dir}/sub/tool")
 
     def paths(self, command):
         return {p for p, kind in trace(self.dir, command) if kind != "write" and p.startswith(self.dir)}
@@ -50,9 +53,11 @@ class ReadAccessesTests(unittest.TestCase):
     def test_a_relative_read_resolves_against_the_working_directory(self):
         self.assertIn(f"{self.dir}/in-cwd.txt", self.paths("cat in-cwd.txt"))
 
-    def test_a_read_after_cd_resolves_against_the_new_directory(self):
-        paths = self.paths("cd sub && cat in-sub.txt && cat ../sibling.txt")
-        self.assertIn(f"{self.dir}/sub/in-sub.txt", paths)
+    def test_a_path_named_after_cd_resolves_against_the_new_directory(self):
+        # An open carries the kernel's path for the file it opened; an exec names only the path it
+        # was given, so the audit resolves that against the directory the process has moved to.
+        paths = self.paths("cd sub && ./tool && cat ../sibling.txt")
+        self.assertIn(f"{self.dir}/sub/tool", paths)
         self.assertIn(f"{self.dir}/sibling.txt", paths)
 
     def test_a_read_by_a_child_process_counts(self):
@@ -84,9 +89,10 @@ class ContainerMountsBoundedTests(unittest.TestCase):
 
     Rule: whatever options a test passes to docker run or create, the audit counts each folder bound
     into the container, never an argument of the container's own command, and fails the start when it
-    cannot tell the two apart. Bound: every sequence of up to three of the option forms below, after
-    each global prefix and each way to name the subcommand, then an image and a container command that
-    looks like a mount. Each form carries the mount it binds, written out here, not read from the code."""
+    cannot tell the two apart or cannot tell which host folder a mount binds. Bound: every sequence of
+    up to three of the option forms below, after each global prefix and each way to name the
+    subcommand, then an image and a container command that looks like a mount. Each form carries the
+    mount it binds, written out here, not read from the code, or None when the start must fail."""
 
     CWD = "/repo/apps/pve"
     FORMS = [
@@ -98,8 +104,12 @@ class ContainerMountsBoundedTests(unittest.TestCase):
         (["--volume", "/repo/apps/c:/c"], ["/repo/apps/c"]), (["--volume=/repo/apps/d:/d"], ["/repo/apps/d"]),
         (["-dv", "/repo/apps/e:/e"], ["/repo/apps/e"]), (["-v", "./tests:/t"], ["/repo/apps/pve/tests"]),
         (["--mount", "type=bind,source=/repo/apps/f,target=/f,readonly"], ["/repo/apps/f"]),
-        (["--mount", "type=bind,src=../g,dst=/g"], ["/repo/apps/g"]),
+        (["--mount", "type=bind,src=../g,dst=/g"], ["/repo/apps/g"]), (["--mount", "target=/anonymous"], []),
         (["--made-up-option", "x"], None), (["-X"], None),
+        (["--volumes-from", "other"], None), (["--volume-driver", "local"], None), (["-v", "~/cache:/c"], None),
+        (["--mount", "type=bind,target=/no-source"], None), (["--mount", "type=npipe,source=p,target=/p"], None),
+        (["--mount", "type=volume,source=data,target=/d,volume-opt=o=bind,volume-opt=device=/repo/apps"], None),
+        (["--mount", 'type=bind,"source=/repo/apps/h,i",target=/h'], None),
     ]
     PREFIXES = [[], ["--context", "default"], ["-H", "unix:///run/docker.sock"], ["--debug"]]
     SUBCOMMANDS = [["run"], ["create"], ["container", "run"]]
@@ -126,8 +136,18 @@ class ContainerMountsBoundedTests(unittest.TestCase):
     def test_other_docker_commands_bind_nothing(self):
         # The forms the alerting and pve tests use around their containers.
         for argv in (["docker", "build", "--tag", "x", "-"], ["docker", "rm", "-fv", "c"], ["docker", "network", "create", "n"],
-                     ["docker", "port", "c", "9428/tcp"]):
+                     ["docker", "port", "c", "9428/tcp"], ["docker", "volume", "create", "data"]):
             self.assertEqual(([], None), check.container_mounts(argv, self.CWD), argv)
+
+    def test_commands_that_bind_host_folders_out_of_the_audits_sight_fail(self):
+        # A volume with driver options can be a bind of a host folder, and compose, stack and
+        # service read their mounts from a definition rather than from docker's arguments.
+        for argv in (["docker", "volume", "create", "--opt", "type=none", "--opt", "o=bind", "--opt", "device=/repo/apps", "data"],
+                     ["docker", "volume", "create", "-d", "local-persist", "data"], ["docker", "compose", "up", "-d"],
+                     ["docker", "--context", "default", "compose", "run", "t"], ["docker", "stack", "deploy", "-c", "stack.yml", "s"],
+                     ["docker", "service", "create", "--mount", "type=bind,source=/repo/apps,target=/a", "alpine"]):
+            mounts, why = check.container_mounts(argv, self.CWD)
+            self.assertIsNotNone(why, argv)
 
 
 class ExecModeTests(unittest.TestCase):
@@ -141,10 +161,12 @@ class ExecModeTests(unittest.TestCase):
     own = "package.json"
     other = "../../apps/pve/project.json"
 
-    def run_task(self, command, audit=True, args=()):
+    def run_task(self, command, audit=True, args=(), token=None):
         env = {**os.environ, "NX_TASK_TARGET_PROJECT": "string-utils", "NX_TASK_TARGET_TARGET": "test", "NX_NO_CLOUD": "true"}
         env.pop("NX_CLOUD_ACCESS_TOKEN", None)
         env.pop("AUDIT_TEST_INPUTS", None)
+        if token is not None:
+            env["NX_CLOUD_ACCESS_TOKEN"] = token
         if audit:
             env["AUDIT_TEST_INPUTS"] = "1"
         return subprocess.run(
@@ -170,6 +192,26 @@ class ExecModeTests(unittest.TestCase):
         for audit in (True, False):
             result = self.run_task("printf '[%s]'", audit=audit, args=["two words", "--flag"])
             self.assertEqual("[two words][--flag]", result.stdout, f"audit={audit}")
+
+    def test_the_test_never_gets_the_nx_cloud_token_audited_or_not(self):
+        # Review finding: the cache stores a test's output, and only Nx needs the token.
+        for audit in (True, False):
+            result = self.run_task('test -z "${NX_CLOUD_ACCESS_TOKEN+set}"', audit=audit, token="ro-0c8e1f2a9b7d4e6f")
+            self.assertEqual(0, result.returncode, f"audit={audit}: {result.stderr}")
+
+    def test_a_read_through_a_folder_link_the_test_removed_counts_as_the_file_it_reached(self):
+        # Review finding: the playbook tests link a temporary folder to repository files, and the
+        # folder is gone by the time the trace is judged. A shell redirect opens the file and looks
+        # at nothing else, so only the path strace gives the descriptor names the file it reached.
+        result = self.run_task('d="$(mktemp -d)" && ln -s "$(pwd)/../../apps/pve" "$d/pve" && : < "$d/pve/project.json"; rm -rf "$d"')
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("reads apps/pve/project.json, which its inputs do not declare", result.stderr)
+
+    def test_a_look_through_a_tracked_folder_link_counts_as_the_file_it_reaches(self):
+        # Review finding: apps/pve/src/deploy/library is a tracked link to packages/ansible/library.
+        result = self.run_task("test -e ../../apps/pve/src/deploy/library/secret_file.py")
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("reads packages/ansible/library/secret_file.py, which its inputs do not declare", result.stderr)
 
     def test_a_pass_that_starts_a_tool_without_a_version_input_fails_the_task(self):
         result = self.run_task("perl -e 1")
@@ -247,10 +289,7 @@ class CacheKeyTests(unittest.TestCase):
     audited run, and an edit to the audit must miss every pass the old audit stored."""
 
     def inputs(self, target):
-        env = {**os.environ, "NX_DAEMON": "false", "NX_NO_CLOUD": "true"}
-        done = subprocess.run(["yarn", "nx", "show", "target", "inputs", target, "--json"], cwd=check.ROOT, env=env, text=True, capture_output=True)
-        self.assertEqual(0, done.returncode, done.stderr)
-        return json.loads(done.stdout)
+        return check.target_inputs(target)
 
     def test_every_kind_of_cacheable_test_is_keyed_on_the_audit_and_its_mode(self):
         for target in ("string-utils:test", "pve:test", "firstmate-vm:test/ci-part", "firstmate-vm:test/not-python"):
@@ -258,93 +297,120 @@ class CacheKeyTests(unittest.TestCase):
             self.assertIn("scripts/bin/check-test-inputs.py", found["files"], target)
             self.assertIn("AUDIT_TEST_INPUTS", found["environment"], target)
 
+    def test_the_key_changes_when_the_docker_daemon_stops_answering(self):
+        # Review finding: tests that need the daemon skip without it, so a pass stored while it was
+        # down holds fewer tests and must not be replayed where it answers.
+        docker = [r for r in self.inputs("pve:test")["runtime"] if r.split()[0] == "docker"]
+        self.assertEqual(1, len(docker), docker)
+        with tempfile.TemporaryDirectory() as folder:
+            answers = [
+                subprocess.run(["sh", "-c", docker[0]], env={**os.environ, **extra}, text=True, capture_output=True).stdout
+                for extra in ({}, {"DOCKER_HOST": f"unix://{folder}/no-daemon.sock"})
+            ]
+        self.assertNotEqual(answers[0], answers[1], answers)
+
 
 class CacheOrderTests(unittest.TestCase):
     """The order of events across runs, against the real Nx cache in an empty cache folder.
 
-    A pass available to an audited run was made by an audited run of the same audit: an ordinary
-    pass stored first is not replayed to an audited run, an audited pass is replayed to audited
-    runs only, and an ordinary run keeps reading its own result."""
+    Rule: a result an audited run receives, from the cache or from its own pass, was produced by an
+    audited run of the same audit code that passed its audit. Each order is one a spec of the design
+    found breaks the rule when one part of the design is dropped: the audit mode, the audit code or
+    the storing of a task only after its audit."""
 
-    def run_nx(self, cache_dir, audited):
-        env = {**os.environ, "NX_DAEMON": "false", "NX_NO_CLOUD": "true", "NX_CACHE_DIRECTORY": cache_dir}
+    def run_nx(self, cache_dir, audited, root=check.ROOT, extra=None):
+        """Runs string-utils:test once; returns hit, miss or failed, and the run's output."""
+        env = {**os.environ, "NX_DAEMON": "false", "NX_NO_CLOUD": "true", "NX_CACHE_DIRECTORY": cache_dir, **(extra or {})}
         env.pop("AUDIT_TEST_INPUTS", None)
         if audited:
             env["AUDIT_TEST_INPUTS"] = "1"
         done = subprocess.run(
             ["yarn", "nx", "run", "string-utils:test", "--excludeTaskDependencies", "--output-style=static"],
-            cwd=check.ROOT, env=env, text=True, capture_output=True,
+            cwd=root, env=env, text=True, capture_output=True,
         )
-        self.assertEqual(0, done.returncode, done.stdout + done.stderr)
-        return "hit" if "1/1 hit" in done.stdout else "miss"
+        output = done.stdout + done.stderr
+        if done.returncode != 0:
+            return "failed", output
+        return ("hit" if "1/1 hit" in done.stdout else "miss"), output
+
+    def outcomes(self, runs):
+        """Runs each (label, run_nx keyword arguments) in one empty cache; returns (label, outcome)."""
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TRACE_LOG_DIR")) as cache_dir:
+            events = []
+            for label, kwargs in runs:
+                outcome, output = self.run_nx(cache_dir, **kwargs)
+                events.append((label, outcome))
+                self.outputs.append(output)
+        return events
+
+    def setUp(self):
+        self.outputs = []
+
+    def scratch_checkout(self, folder):
+        """A copy of this checkout, with its uncommitted edits, that a test may change.
+
+        It has its own copy of the installed packages, hard-linked where the file system allows:
+        Node follows a linked .yarn folder back to this checkout, and Yarn's resolution then mixes
+        the two. The copy shares no git state, so this checkout's files and index stay as they are."""
+        copy = pathlib.Path(folder, "checkout")
+        git = lambda *args: subprocess.run(["git", *args], cwd=check.ROOT, text=True, capture_output=True, check=True).stdout
+        subprocess.run(["git", "clone", "--quiet", "--shared", "--no-checkout", str(check.ROOT), str(copy)], check=True, capture_output=True)
+        subprocess.run(["git", "checkout", "--quiet", git("rev-parse", "HEAD").strip(), "--", ".", ":!.yarn/cache"],
+                       cwd=copy, check=True, capture_output=True)
+        for name in (git("diff", "--name-only", "HEAD") + git("ls-files", "--others", "--exclude-standard")).splitlines():
+            if name.startswith(".yarn/"):
+                continue
+            if (check.ROOT / name).exists():
+                (copy / name).parent.mkdir(parents=True, exist_ok=True)
+                (copy / name).write_bytes((check.ROOT / name).read_bytes())
+            else:
+                (copy / name).unlink(missing_ok=True)
+
+        def link_or_copy(source, target):
+            try:
+                os.link(source, target)
+            except OSError:
+                shutil.copy2(source, target)
+
+        for name in ("cache", "unplugged"):
+            shutil.copytree(check.ROOT / ".yarn" / name, copy / ".yarn" / name, symlinks=True, copy_function=link_or_copy)
+        shutil.copy2(check.ROOT / ".yarn/install-state.gz", copy / ".yarn/install-state.gz")
+        return copy
 
     def test_only_an_audited_pass_is_replayed_to_an_audited_run(self):
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TRACE_LOG_DIR")) as cache_dir:
-            events = [
-                ("ordinary", self.run_nx(cache_dir, audited=False)),
-                ("audited", self.run_nx(cache_dir, audited=True)),
-                ("audited", self.run_nx(cache_dir, audited=True)),
-                ("ordinary", self.run_nx(cache_dir, audited=False)),
-            ]
+        events = self.outcomes([
+            ("ordinary", {"audited": False}),
+            ("audited", {"audited": True}),
+            ("audited", {"audited": True}),
+            ("ordinary", {"audited": False}),
+        ])
         self.assertEqual(
             [("ordinary", "miss"), ("audited", "miss"), ("audited", "hit"), ("ordinary", "hit")],
-            events,
+            events, self.outputs,
         )
 
+    def test_a_rejected_audit_stores_nothing_and_the_next_audited_pass_runs_and_is_stored(self):
+        # NODE_OPTIONS is not an input, so the rejected run and the clean ones share one key. The
+        # rejected run's node loads a tracked file of another project, which string-utils does not
+        # declare, and the test itself still passes.
+        undeclared = {"NODE_OPTIONS": f'--require "{check.ROOT / "apps/pve/package.json"}"'}
+        events = self.outcomes([
+            ("rejected", {"audited": True, "extra": undeclared}),
+            ("audited", {"audited": True}),
+            ("audited", {"audited": True}),
+        ])
+        self.assertEqual([("rejected", "failed"), ("audited", "miss"), ("audited", "hit")], events, self.outputs)
+        self.assertIn("reads apps/pve/package.json, which its inputs do not declare", self.outputs[0])
 
-class AuditOrderSpecTests(unittest.TestCase):
-    """A bounded check of every order of runs, over a model of how Nx stores and replays a test.
-
-    Rule: a result an audited run receives, from the cache or from its own pass, was produced by an
-    audited run of the same audit code that passed its audit. The model's key has the parts Nx
-    hashes (the audit mode and the audit code; CacheKeyTests ties both to the real inputs) and
-    stores only a task that succeeded; a rejected audit fails the task. Bound: every sequence of up to six runs, each one
-    ordinary or audited, under audit code 1 or 2, passing or failing its audit. The broken models
-    drop one part of the design and must each have a counterexample.
-
-    This is a spec check of the model, not a run of Nx. Each counterexample has its own check on
-    the real code, and the three differ in kind:
-      mode dropped       - CacheOrderTests runs that order on real Nx (a runtime check).
-      audit code dropped - CacheKeyTests asserts the script is a real input (an input assertion,
-                           not a runtime check); the transcript evidence/cache-identity.txt shows
-                           an edited script missing the old pass on real Nx.
-      storage before audit - ExecModeTests fails the task on a rejected audit, and
-                           evidence/audit-order.txt shows two rejected pve runs, neither a hit."""
-
-    BOUND = 6
-    RUNS = [(mode, code, passes) for mode in ("ordinary", "audited") for code in (1, 2) for passes in (True, False)]
-
-    @staticmethod
-    def violations(sequence, key_mode=True, key_code=True, store_before_audit=False):
-        cache = {}
-        for mode, code, passes in sequence:
-            key = (mode if key_mode else None, code if key_code else None)
-            result = cache.get(key)
-            if result is None:
-                if passes or (store_before_audit and mode == "audited"):
-                    result = (mode, code, passes)
-                    cache[key] = result
-                if not passes and mode == "audited":
-                    result = None
-            if mode == "audited" and result is not None and result != ("audited", code, True):
-                return True
-        return False
-
-    def counterexamples(self, **design):
-        for length in range(1, self.BOUND + 1):
-            for sequence in itertools.product(self.RUNS, repeat=length):
-                if self.violations(sequence, **design):
-                    return sequence
-        return None
-
-    def test_the_designed_key_and_storage_order_admit_no_unaudited_reuse(self):
-        self.assertIsNone(self.counterexamples())
-
-    def test_each_broken_design_has_a_counterexample(self):
-        ordinary_then_audited = (("ordinary", 1, True), ("audited", 1, True))
-        self.assertEqual(ordinary_then_audited, self.counterexamples(key_mode=False))
-        self.assertEqual((("audited", 1, True), ("audited", 2, True)), self.counterexamples(key_code=False))
-        self.assertEqual((("audited", 1, False), ("audited", 1, True)), self.counterexamples(store_before_audit=True))
+    def test_an_edit_to_the_audit_misses_every_pass_the_old_audit_stored(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TRACE_LOG_DIR")) as folder:
+            copy = self.scratch_checkout(folder)
+            audit = copy / "scripts/bin/check-test-inputs.py"
+            with tempfile.TemporaryDirectory(dir=os.environ.get("TRACE_LOG_DIR")) as cache_dir:
+                events = [("old audit", self.run_nx(cache_dir, audited=True, root=copy)[0])]
+                audit.write_text(audit.read_text() + "\n# A change to the audit, as an edit would make.\n")
+                events += [("new audit", self.run_nx(cache_dir, audited=True, root=copy)[0]) for _ in range(2)]
+        self.assertEqual([("old audit", "miss"), ("new audit", "miss"), ("new audit", "hit")], events)
 
 
 if __name__ == "__main__":
