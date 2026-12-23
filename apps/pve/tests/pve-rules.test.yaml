@@ -491,7 +491,7 @@ tests:
   # Every node is read by its own host label. pve-next stops at minute 10 and the other node
   # keeps reporting, so only pve-next fires; the retired old host "pve" stopped long before
   # and stays quiet; the backup server's host series (object="host") never counts.
-  - name: a host that stopped reporting fires by its own name and a node or a backup server that reports does not mute it
+  - name: pve-next that stopped reporting fires and a node or a backup server that reports does not mute it
     interval: 1m
     input_series:
       - series: 'memory_memtotal{object="nodes",host="pve-next"}'
@@ -515,7 +515,7 @@ tests:
               host: pve-next
             exp_annotations:
               summary: "Proxmox host pve-next stopped reporting metrics"
-              description: "No host metrics have arrived from the Proxmox metric stream for pve-next for 10 minutes. The host may be down or unreachable, or the InfluxDB metric server entry in the Proxmox datacenter settings may be gone. The host, guest and storage panels of the dashboard are blank until it reports again."
+              description: "No host metrics have arrived from the Proxmox metric stream for 10 minutes. The host may be down or unreachable, or the InfluxDB metric server entry in the Proxmox datacenter settings may be gone. The host, guest and storage panels of the dashboard are blank until it reports again."
               dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
 
   # pve-next is expected even if it never reported: the other node's series alone must not hide it.
@@ -534,10 +534,12 @@ tests:
               host: pve-next
             exp_annotations:
               summary: "Proxmox host pve-next stopped reporting metrics"
-              description: "No host metrics have arrived from the Proxmox metric stream for pve-next for 10 minutes. The host may be down or unreachable, or the InfluxDB metric server entry in the Proxmox datacenter settings may be gone. The host, guest and storage panels of the dashboard are blank until it reports again."
+              description: "No host metrics have arrived from the Proxmox metric stream for 10 minutes. The host may be down or unreachable, or the InfluxDB metric server entry in the Proxmox datacenter settings may be gone. The host, guest and storage panels of the dashboard are blank until it reports again."
               dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
 
-  - name: a second node that stops reporting fires for it alone
+  # Other nodes are covered by the private list (pve-rules-expected.test.yaml), so a second node
+  # that stops reporting raises no PVEHostMetricsMissing: one outage, one alert.
+  - name: a second node that stops reporting does not fire the pve-next rule
     interval: 1m
     input_series:
       - series: 'memory_memtotal{object="nodes",host="pve-next"}'
@@ -547,15 +549,7 @@ tests:
     alert_rule_test:
       - eval_time: 25m
         alertname: PVEHostMetricsMissing
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              object: nodes
-              host: other
-            exp_annotations:
-              summary: "Proxmox host other stopped reporting metrics"
-              description: "No host metrics have arrived from the Proxmox metric stream for other for 10 minutes. The host may be down or unreachable, or the InfluxDB metric server entry in the Proxmox datacenter settings may be gone. The host, guest and storage panels of the dashboard are blank until it reports again."
-              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+        exp_alerts: []
 
   # The other node is above 97% for the whole run; pve-next is at 98% for 60 minutes. Each
   # fires by its own host label. After 14 minutes at 98% (minute 25) pve-next is still

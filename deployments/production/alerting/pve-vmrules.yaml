@@ -178,20 +178,18 @@ spec:
         # The Proxmox metric stream sends every 10 seconds. If Grafana and this
         # alert are down too (k8s-main runs on the host), the Healthchecks.io
         # heartbeat is what notices.
-        # pve-next is expected: it fires when its series is absent, also when it never
-        # reported. Any other node is covered by the host label of its own series, so a node that
-        # joins needs no line here: one that reported within the last 14 days and not within the
-        # last 5 minutes fires. A node that never reported has no series to find and its name is
-        # not in this repository. The old host reported as host="pve" and left the cluster for
-        # good, so that one name is left out, as in PVEContainerTrimStale.
+        # Covers pve-next only: it fires when its series is absent, also when it never reported.
+        # Any other node is named in the private list of deployments/production/pve-expected-nodes
+        # (PVEExpectedNodeMetricsMissing), so one outage raises one alert and a retired node stops
+        # alerting when its name leaves that list.
         - alert: PVEHostMetricsMissing
-          expr: absent_over_time(memory_memtotal{object="nodes",host="pve-next"}[5m]) or (last_over_time(memory_memtotal{object="nodes",host!~"pve|pve-next"}[14d]) unless on (host) last_over_time(memory_memtotal{object="nodes"}[5m]))
+          expr: absent_over_time(memory_memtotal{object="nodes",host="pve-next"}[5m])
           for: 5m
           labels:
             severity: warning
           annotations:
-            summary: "Proxmox host {{ $labels.host }} stopped reporting metrics"
-            description: "No host metrics have arrived from the Proxmox metric stream for {{ $labels.host }} for 10 minutes. The host may be down or unreachable, or the InfluxDB metric server entry in the Proxmox datacenter settings may be gone. The host, guest and storage panels of the dashboard are blank until it reports again."
+            summary: "Proxmox host pve-next stopped reporting metrics"
+            description: "No host metrics have arrived from the Proxmox metric stream for 10 minutes. The host may be down or unreachable, or the InfluxDB metric server entry in the Proxmox datacenter settings may be gone. The host, guest and storage panels of the dashboard are blank until it reports again."
             dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
         # The host sat near 95% from a Friday to a Monday with nothing wrong, so
         # the limit is 97% (under 4 GiB left of 123.5 GiB) for 30 minutes.

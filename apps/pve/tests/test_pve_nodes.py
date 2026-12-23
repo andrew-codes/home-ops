@@ -270,21 +270,35 @@ class SelectedNodeIsTheMachineReachedTests(unittest.TestCase):
     """Intent (review of HOO-529 part multi-node-deploy): a play aimed at the node of a 1Password
     item changes nothing on a machine with another host name, so a stale or mistyped address
     cannot land log, timer or metric-server changes on pve-next. Runs the real playbooks on
-    localhost, whose own host name is the machine reached. Check mode and an endpoint under
-    .invalid (which never resolves) keep every later task from changing this machine or reaching
-    a service, whatever the guard does, so a broken guard fails the test without side effects."""
+    localhost, whose own host name is the machine reached.
 
-    def run_playbook(self, playbook, node_name, observability_host="k8s.invalid"):
+    The runner must not be configured by the test, whatever the guard does. Every module but the
+    fact-gathering `setup` runs through a stand-in Python interpreter that refuses it, so no
+    apt, /etc, systemd or HTTP task can act: a play that passes the guard stops at the first
+    module after it, with the marker below, and that stop is the proof the guard let it through."""
+
+    MARKER = "STOPPED-BEFORE-ANY-CHANGE"
+
+    def run_playbook(self, playbook, node_name):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
+            interpreter = root / "python-that-only-gathers-facts"
+            interpreter.write_text(
+                "#!/bin/sh\n"
+                'case "$(basename "$1")" in\n'
+                f'  AnsiballZ_setup.py) exec {sys.executable} "$@" ;;\n'
+                f'  *) echo \'{{"failed": true, "status": -1, "msg": "{self.MARKER}: \'"$(basename "$1")"\'"}}\' ;;\n'
+                "esac\n"
+            )
+            interpreter.chmod(0o755)
             (root / "inventory.ini").write_text("localhost ansible_connection=local\n")
             (root / "vars.json").write_text(json.dumps({
-                "observability_host": observability_host, "pve_node_profile": "member",
+                "observability_host": "k8s.invalid", "pve_node_profile": "member",
                 "pve_node_name": node_name, "ansible_become": False,
-                "ansible_python_interpreter": sys.executable,
+                "ansible_python_interpreter": str(interpreter),
             }))
             result = subprocess.run(
-                [ANSIBLE, "--check", "-i", str(root / "inventory.ini"), "-e", f"@{root / 'vars.json'}", str(DEPLOY / playbook)],
+                [ANSIBLE, "-i", str(root / "inventory.ini"), "-e", f"@{root / 'vars.json'}", str(DEPLOY / playbook)],
                 env=dict(os.environ, ANSIBLE_HOME=tmp, ANSIBLE_LOCAL_TEMP=tmp, ANSIBLE_NOCOLOR="1",
                          ANSIBLE_STDOUT_CALLBACK="json", ANSIBLE_FILTER_PLUGINS=str(DEPLOY / "filter_plugins"),
                          ANSIBLE_LIBRARY=str(DEPLOY / "library"), ANSIBLE_LOCALHOST_WARNING="False",
@@ -295,26 +309,28 @@ class SelectedNodeIsTheMachineReachedTests(unittest.TestCase):
         return [
             (task["task"]["name"], host)
             for play_report in report["plays"] for task in play_report["tasks"] for host in task["hosts"].values()
+            if task["task"]["name"] != "Gathering Facts"
         ]
 
     def test_the_observability_and_metrics_plays_stop_before_their_first_write_on_another_machine(self):
         for playbook in ("observability.yml", "metrics.yml"):
             ran = self.run_playbook(playbook, "not-this-machine")
-            checks = [(name, host) for name, host in ran if "observability node address is set" in name]
-            self.assertEqual(len(checks), 1, playbook)
-            self.assertTrue(checks[0][1].get("failed"), playbook)
-            self.assertIn("not-this-machine", checks[0][1]["msg"])
-            self.assertIn("Nothing was changed", checks[0][1]["msg"])
-            self.assertEqual(ran[-1][0], checks[0][0], f"{playbook} went on after the check")
+            self.assertEqual(len(ran), 1, f"{playbook} went on after the check: {ran}")
+            name, host = ran[0]
+            self.assertIn("observability node address is set", name)
+            self.assertTrue(host.get("failed"), playbook)
+            self.assertIn("not-this-machine", host["msg"])
+            self.assertIn("Nothing was changed", host["msg"])
+            self.assertNotIn(self.MARKER, host["msg"], playbook)
 
-    def test_the_name_check_lets_the_machine_the_item_names_through_to_the_next_task(self):
+    def test_the_name_check_lets_the_machine_the_item_names_through_to_the_first_module(self):
         here = socket.gethostname().split(".")[0]
         for playbook in ("observability.yml", "metrics.yml"):
             ran = self.run_playbook(playbook, here)
-            names = [name for name, _ in ran]
-            index = next(i for i, name in enumerate(names) if "observability node address is set" in name)
-            self.assertFalse(ran[index][1].get("failed"), playbook)
-            self.assertGreater(len(ran), index + 1, f"{playbook} stopped at the name check")
+            self.assertGreater(len(ran), 1, f"{playbook} stopped at the name check: {ran}")
+            self.assertIn("observability node address is set", ran[0][0])
+            self.assertFalse(ran[0][1].get("failed"), playbook)
+            self.assertIn(self.MARKER, ran[1][1]["msg"], f"{playbook}: {ran[1]}")
 
 
 if __name__ == "__main__":

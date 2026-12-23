@@ -27,6 +27,8 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 
 from fake_storage_sysfs import FakeHost, guard_module
@@ -673,7 +675,53 @@ class PlaybookTaskTests(unittest.TestCase):
         output = result.stdout + result.stderr
         self.assertNotEqual(result.returncode, 0, output)
         self.assertIn(f"192.0.2.1:{port}", output)
-        self.assertIn("DHCP gave pve-next a different address", output)
+        self.assertIn("DHCP gave pve-next a different address", " ".join(output.split()))
+        self.assertIn("pve-next/host 1Password field", " ".join(output.split()))
+
+    def test_the_ssh_wait_recovery_names_the_item_of_the_selected_node_not_pve_next(self):
+        # Intent (review of HOO-529 part multi-node-deploy): a node that loses its lease at the
+        # reload must not send the operator to replace pve-next/host.
+        port = self.listen_on_localhost()
+        result = self.run_tasks(
+            "wait-for-ssh.yml",
+            {"pve_ssh_port": port, "pve_ssh_wait_timeout": 2, "pve_node_name": "node-b", "pve_node_item": "pve-node-2"},
+            inventory=["192.0.2.1"],
+        )
+        output = " ".join((result.stdout + result.stderr).split())
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn("pve-node-2/host 1Password field", output)
+        self.assertIn("with PVE_NODE=pve-node-2", output)
+        self.assertNotIn("pve-next/host", output)
+
+    def test_the_ssh_wait_reconnects_when_the_node_answers_again_a_little_after_its_reload(self):
+        # Intent (review of HOO-529 part multi-node-deploy): after the first reload the node is
+        # unreachable for a moment and then answers at the same reserved address. A loopback
+        # listener that starts late stands in for sshd coming back; no lease or router is involved.
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        listeners = []
+
+        def come_back():
+            time.sleep(4)
+            late = socket.socket()
+            late.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            late.bind(("127.0.0.1", port))
+            late.listen(5)
+            listeners.append(late)
+
+        thread = threading.Thread(target=come_back)
+        thread.start()
+        self.addCleanup(lambda: [listener.close() for listener in listeners])
+        self.addCleanup(thread.join)
+        result = self.run_tasks(
+            "wait-for-ssh.yml",
+            {"pve_ssh_port": port, "pve_ssh_wait_timeout": 30},
+            inventory=["127.0.0.1"],
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(listeners, "the listener was never started, so the wait did not wait")
 
     def test_the_ssh_wait_passes_when_the_host_answers(self):
         port = self.listen_on_localhost()

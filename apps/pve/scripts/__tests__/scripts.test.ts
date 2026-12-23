@@ -128,8 +128,20 @@ describe.each(nodeTargets)("%s", (_name, target) => {
     expect(vars).toMatchObject({
       pve_node_profile: "member",
       pve_node_name: "node-b",
+      pve_node_item: "pve-node-2",
     })
   })
+
+  it.each(["pve-next", "PVE-Next"])(
+    "refuses a node item whose hostname is %s, the existing node, before any play",
+    async (hostname) => {
+      process.env.PVE_NODE = "pve-node-2"
+      await expect(
+        target(configuration({ "pve-node-2/hostname": `${hostname}\n` })),
+      ).rejects.toThrow(/existing node/)
+      expect(run).not.toHaveBeenCalled()
+    },
+  )
 
   it.each([
     ["is blank", ""],

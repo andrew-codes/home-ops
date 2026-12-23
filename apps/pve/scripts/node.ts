@@ -93,6 +93,12 @@ const resolveNode = async (
       `The hostname field of the ${requested} item is not a host name.`,
     )
   }
+  // A member item that names pve-next would pass every identity check against the existing node.
+  if (hostname.toLowerCase() === defaultNode) {
+    throw new Error(
+      `The hostname field of the ${requested} item names ${defaultNode}, the existing node. A new node needs a name of its own.`,
+    )
+  }
   const host = await trimmed(configurationApi, `${requested}/host`)
   if (!hostPattern.test(host)) {
     throw new Error(
@@ -104,7 +110,11 @@ const resolveNode = async (
   return {
     item: requested,
     host,
-    vars: { pve_node_profile: "member", pve_node_name: hostname },
+    vars: {
+      pve_node_profile: "member",
+      pve_node_name: hostname,
+      pve_node_item: requested,
+    },
     rootPassword: () => get(`${requested}/password`),
   }
 }

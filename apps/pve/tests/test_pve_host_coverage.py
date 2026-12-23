@@ -33,18 +33,14 @@ class PveHostCoverageTests(unittest.TestCase):
             self.assertNotRegex(expressions[alert], r'(host|nodename)="pve', alert)
             self.assertNotIn("pve-next", expressions[alert], alert)
 
-    def test_missing_metrics_expects_pve_next_and_finds_any_other_node_by_its_label(self):
+    def test_missing_metrics_covers_pve_next_alone_so_a_listed_node_raises_one_alert(self):
         expr = self.expressions()["PVEHostMetricsMissing"]
-        self.assertIn('absent_over_time(memory_memtotal{object="nodes",host="pve-next"}[5m])', expr)
-        # Every other node is found from its own series: no other node name may be typed in.
-        others = expr.split(" or ", 1)[1]
-        self.assertNotRegex(others.replace("pve-next", "").replace('host!~"pve|"', ""), r'host="')
+        self.assertEqual(expr, 'absent_over_time(memory_memtotal{object="nodes",host="pve-next"}[5m])')
 
     def test_the_per_node_alerts_keep_the_host_label_so_each_node_is_its_own_alert(self):
         text = RULES.read_text()
-        for alert in ("PVEHostMetricsMissing", "PVEMemoryHigh"):
-            block = text[text.index(f"- alert: {alert}"):].split("- alert: ")[1]
-            self.assertIn("{{ $labels.host }}", block, alert)
+        block = text[text.index("- alert: PVEMemoryHigh"):].split("- alert: ")[1]
+        self.assertIn("{{ $labels.host }}", block)
         for alert in ("PVELocalLVMHigh", "PVELocalLVMCritical"):
             block = text[text.index(f"- alert: {alert}"):].split("- alert: ")[1]
             self.assertIn("{{ $labels.nodename }}", block, alert)

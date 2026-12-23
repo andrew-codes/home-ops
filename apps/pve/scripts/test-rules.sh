@@ -44,13 +44,29 @@ rewrite no >"$work/rules-empty.yaml"
 rewrite yes >"$work/rules-recorded.yaml"
 grep -qF "$entry" "$work/rules-recorded.yaml" || { echo "the record line was not added" >&2; exit 1; }
 # The rule of the expected nodes holds a Flux substitution for the private host name of a node
-# (deployments/production/pve-expected-nodes). It is tested with a made-up name and with the
-# default Flux applies when the secret does not exist.
-expected="$root/../../deployments/production/pve-expected-nodes/pve-expected-nodes-vmrule.yaml"
-placeholder='${PVE_EXPECTED_NODE_2:-pve-next}'
-grep -qF "$placeholder" "$expected" || { echo "the expected node placeholder was not found" >&2; exit 1; }
-sed "s|\${PVE_EXPECTED_NODE_2:-pve-next}|second-node|" "$expected" | docker run --rm -i "$yq_image" '{"groups": .spec.groups}' >"$work/rules-expected.yaml"
-sed "s|\${PVE_EXPECTED_NODE_2:-pve-next}|pve-next|" "$expected" | docker run --rm -i "$yq_image" '{"groups": .spec.groups}' >"$work/rules-expected-default.yaml"
+# (deployments/production/pve-expected-nodes). Both cases are rendered by the Flux CLI at the
+# version of the controllers (clusters/production/default/gotk-components.yaml), from the
+# Kustomization in clusters/production/apps.yaml, so the committed substitution settings are what
+# is tested: without the secret, where Flux applies the rule's default, and with a made-up name
+# (the secret cannot be read offline, so an in-line variable of the same name stands in for it).
+flux_image="ghcr.io/fluxcd/flux-cli:v2.9.5"
+repo="$(cd "$root/../.." && pwd)"
+apps="$repo/clusters/production/apps.yaml"
+docker run --rm -i "$yq_image" 'select(.kind == "Kustomization" and .metadata.name == "pve-expected-nodes")' <"$apps" >"$work/expected-ks.yaml"
+[ -s "$work/expected-ks.yaml" ] || { echo "the pve-expected-nodes Kustomization was not found" >&2; exit 1; }
+docker run --rm -i "$yq_image" '.spec.postBuild.substitute.PVE_EXPECTED_NODE_2 = "second-node"' <"$work/expected-ks.yaml" >"$work/expected-ks-named.yaml"
+# Flux writes beside the manifests while it builds, so it gets a copy.
+cp -r "$repo/deployments/production/pve-expected-nodes" "$work/expected-manifests"
+chmod -R a+rwX "$work/expected-manifests"
+render() {
+  docker run --rm -v "$work:/work" -w /work "$flux_image" \
+    build kustomization pve-expected-nodes -n default --dry-run \
+    --path expected-manifests --kustomization-file "/work/$1"
+}
+render expected-ks-named.yaml | docker run --rm -i "$yq_image" '{"groups": .spec.groups}' >"$work/rules-expected.yaml"
+render expected-ks.yaml | docker run --rm -i "$yq_image" '{"groups": .spec.groups}' >"$work/rules-expected-default.yaml"
+# A placeholder left unresolved would fire for every host, so neither render may keep one.
+! grep -q '\${' "$work/rules-expected.yaml" "$work/rules-expected-default.yaml" || { echo "a Flux substitution was not applied" >&2; exit 1; }
 cp "$root/tests/pve-rules-expected.test.yaml" "$root/tests/pve-rules-expected-default.test.yaml" "$work/"
 
 cp "$root/tests/pve-rules-committed.test.yaml" "$root/tests/pve-rules.test.yaml" "$root/tests/pve-rules-recorded.test.yaml" "$root/tests/pve-rules-gap.test.yaml" "$work/"
