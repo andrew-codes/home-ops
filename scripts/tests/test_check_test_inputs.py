@@ -26,7 +26,7 @@ def trace(workdir, command):
         check=True,
         capture_output=True,
     )
-    return check.read_accesses(log.read_text().splitlines(), workdir, {command})
+    return check.read_accesses(log.read_text().splitlines(), workdir, {command})[0]
 
 
 class ReadAccessesTests(unittest.TestCase):
@@ -74,8 +74,8 @@ class UndeclaredFilesTests(unittest.TestCase):
 
 
 class TraceTargetTests(unittest.TestCase):
-    # Intent: review of the cache change - the trace must cover each configured command of a
-    # target, or a command with no trace passes with no reads (gaming-pc, pve, tailscale, pbs).
+    # A target with several commands is only audited when each one has a trace: a command that
+    # left none contributes no reads, so everything it reads would look declared.
     def run_target(self, shell):
         spec = {"commands": ["echo one", "echo two"]}
         return check.trace_target("p:test", spec, command=["sh", "-c", shell])
@@ -86,6 +86,10 @@ class TraceTargetTests(unittest.TestCase):
 
     def test_a_run_where_one_command_never_started_is_rejected(self):
         _reads, passed = self.run_target("sh -c 'echo one'")
+        self.assertFalse(passed)
+
+    def test_a_run_that_fails_after_every_command_started_is_rejected(self):
+        _reads, passed = self.run_target("sh -c 'echo one'; sh -c 'echo two'; exit 1")
         self.assertFalse(passed)
 
 

@@ -203,6 +203,8 @@ jobs:
         run: yarn
       - name: Install strace
         run: sudo apt-get install --yes strace
+      - name: Check the parser of the audit
+        run: python3 -m unittest scripts/tests/test_check_test_inputs.py
       - name: Fail on a test input that is not declared
         run: python3 scripts/bin/check-test-inputs.py --changed "$BASE" --shard ${{ matrix.part }}/4
         env:
