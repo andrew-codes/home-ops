@@ -55,15 +55,20 @@
     # nutdotnet.WinNUT package folder, and WinNUT-Client's NUTDotNet data
     # folder (its AssemblyCompany), where it writes its log file when one is
     # turned on. The check refuses a host with any of them, so each one found
-    # later is the check's own.
+    # later is the check's own. A root that is not there is skipped; any other
+    # error, such as a root it cannot read, stops the check instead of
+    # counting as no folders. The reads and the cleanup all run with the same
+    # become, so they see the same folders.
     check_folders: |
       function Get-CheckWinNutFolder {
-        $roots = @("$env:LOCALAPPDATA\Programs", ${env:ProgramFiles(x86)}, $env:ProgramFiles,
-          "$env:LOCALAPPDATA\Microsoft\WinGet\Packages", $env:APPDATA, $env:LOCALAPPDATA) |
-          Where-Object { $_ -and (Test-Path -LiteralPath $_) }
-        @(Get-ChildItem -LiteralPath $roots -Directory -ErrorAction SilentlyContinue |
-          Where-Object { $_.Name -like 'WinNUT*' -or $_.Name -like 'nutdotnet*' } |
-          ForEach-Object FullName)
+        $roots = @([IO.Path]::Combine($env:LOCALAPPDATA, 'Programs'), ${env:ProgramFiles(x86)}, $env:ProgramFiles,
+          [IO.Path]::Combine($env:LOCALAPPDATA, 'Microsoft', 'WinGet', 'Packages'), $env:APPDATA, $env:LOCALAPPDATA) |
+          Where-Object { $_ }
+        foreach ($root in $roots) {
+          try { $folders = @([IO.Directory]::EnumerateDirectories($root)) }
+          catch [IO.DirectoryNotFoundException] { continue }
+          $folders | Where-Object { [IO.Path]::GetFileName($_) -like 'WinNUT*' -or [IO.Path]::GetFileName($_) -like 'nutdotnet*' }
+        }
       }
     # Reads the host's state with code of its own, not nut-client.ps1's, so a
     # bug there cannot also hide itself here. NutLogin and NutPassword are
@@ -144,6 +149,11 @@
           }
         parameters:
           TaskName: "{{ check_task_name }}"
+      become: yes
+      become_method: runas
+      vars:
+        ansible_become_user: "{{ ansible_user }}"
+        ansible_become_password: "{{ windows_password }}"
       register: before
 
     - name: Refuse to run where WinNUT-Client is already set up
@@ -548,6 +558,11 @@
               TaskName: "{{ check_task_name }}"
               Folder: "{{ check_dir.path | default('') }}"
               Executable: "{{ after_first.result.task.execute | default('') }}"
+          become: yes
+          become_method: runas
+          vars:
+            ansible_become_user: "{{ ansible_user }}"
+            ansible_become_password: "{{ windows_password }}"
           register: left
 
         - name: Nothing is left
