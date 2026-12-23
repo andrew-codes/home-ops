@@ -5,6 +5,7 @@ discovery rather than by a list. Run with `python3 -m unittest discover -s tests
 resources/firstmate-vm.
 """
 
+import os
 import pathlib
 import shutil
 import subprocess
@@ -154,7 +155,7 @@ class SkipsFailThePartTests(unittest.TestCase):
 
     Each case runs a copy of ci_parts.py as CI does, beside a folder of tests in place of the real ones."""
 
-    def run_part(self, files):
+    def run_part(self, files, env=None):
         with tempfile.TemporaryDirectory() as folder:
             tests = pathlib.Path(folder, "tests")
             tests.mkdir()
@@ -162,12 +163,20 @@ class SkipsFailThePartTests(unittest.TestCase):
             for name, source in files.items():
                 (tests / name).write_text(source)
             return subprocess.run([sys.executable, str(tests / "ci_parts.py"), "--part", "0", "--parts", "1", "--processes", "1"],
-                                  text=True, capture_output=True)
+                                  text=True, capture_output=True, env={**os.environ, **(env or {})})
 
     def test_a_test_that_skips_for_a_missing_tool_fails_the_part(self):
         done = self.run_part({"test_needs_docker.py": NEEDS_DOCKER})
         self.assertEqual(1, done.returncode, done.stdout + done.stderr)
-        self.assertIn("1 tests skipped beyond the 0 that run only in the guest", done.stdout)
+        self.assertIn("1 tests that do not run only in the guest skipped", done.stdout)
+        self.assertIn("  test_needs_docker.NeedsDocker.test_starts_a_container\n", done.stdout)
+
+    def test_a_skip_outside_the_guest_fails_the_part_even_when_the_guest_tests_ran(self):
+        # Review finding: counting skips let this one stand in for the guest tests that did not skip.
+        done = self.run_part({"test_deploy.py": GUEST_ONLY, "test_needs_docker.py": NEEDS_DOCKER}, {"FIRSTMATE_TEST_GUEST": "1"})
+        self.assertEqual(1, done.returncode, done.stdout + done.stderr)
+        self.assertIn("ran 5 tests, skipped 1", done.stdout)
+        self.assertIn("  test_needs_docker.NeedsDocker.test_starts_a_container\n", done.stdout)
 
     def test_the_tests_that_run_only_in_the_guest_may_skip(self):
         done = self.run_part({"test_deploy.py": GUEST_ONLY})
