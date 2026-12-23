@@ -8,6 +8,7 @@
       "executor": "nx:run-commands",
       "inputs": [
         "{projectRoot}/**/*",
+        "{workspaceRoot}/deployments/base/grafana/dashboards/hardware-health.json",
         "{workspaceRoot}/deployments/base/grafana/dashboards/velero.json",
         "{workspaceRoot}/deployments/base/grafana/dashboards/wan.json",
         "{workspaceRoot}/deployments/base/metrics/vmsingle.yaml",

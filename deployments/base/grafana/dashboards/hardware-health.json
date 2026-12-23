@@ -1985,7 +1985,7 @@
       "type": "stat",
       "title": "pve NVMe reports",
       "id": 22,
-      "description": "Seconds since the pve host last pushed its NVMe SMART log (every 5 minutes). PVENVMeHealthMetricsMissing fires after 25 minutes.",
+      "description": "Time since each Proxmox VE node last pushed its NVMe SMART log (every 5 minutes), one value per node, so a node whose timer stops stays visible while another keeps pushing. PVENVMeHealthMetricsMissing fires after 25 minutes. A node that has not pushed for 7 days drops off.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2003,8 +2003,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "time() - max(nvme_health_push_timestamp_seconds)",
-          "legendFormat": "",
+          "expr": "time() - max by (host) (last_over_time(nvme_health_push_timestamp_seconds[7d]))",
+          "legendFormat": "{{host}}",
           "refId": "A",
           "range": false,
           "instant": true
@@ -2060,6 +2060,9 @@
         "graphMode": "none",
         "justifyMode": "auto",
         "textMode": "auto",
+        "text": {
+          "titleSize": 12
+        },
         "orientation": "auto"
       }
     },
