@@ -643,30 +643,42 @@ Grafana's query API at fixed times, including the exact edges of the 7-day and 2
 ### Tasks and pull requests
 
 The dashboard's **Tasks and pull requests** row reads two running totals the home cost exporter sends to the same
-store every five minutes: `infinitary_tasks_closed_total{project, reason}` and
-`infinitary_changes_merged_total{project, kind}`. Each is the count at that moment, one value per label set, so the
-panels take the change over their window with `delta()`: `sum_over_time` would add the totals up, and `increase()`
-reads a total that drops after a deleted task as a counter reset and counts the whole new total. A resend of a total
-changes nothing, and a deletion inside the window lowers the count (a day's bar can be negative).
+store: `infinitary_tasks_closed_total{project, reason}` and `infinitary_changes_merged_total{project, kind}`. The
+exporter sent one total a day for the history it backfilled from Dec 14, and sends every five minutes now. A total is
+the count at that moment, so the panels subtract the total at the start of their window from the total at its end:
+`sum_over_time` would add the totals up, and `increase()` reads a total that drops after a deleted task as a counter
+reset. A resend of a total changes nothing, and a deletion inside the window lowers the count (a day's bar can be
+negative). The exporter's first sample for a new series is a 0 and a series that drops keeps sending 0, but the history
+written before that has series whose first sample is already their count, so the queries do not rely on a 0: a series
+with no total before the window counts from zero. `delta()` would miss that first count, because it starts from a
+series' first sample in the window.
 
 - **Tasks completed** counts the reasons `answered`, `finished`, `merged`, `landed`, `released` and `settled`, and leaves
-  out `superseded` and the dropped reasons. **Pull requests merged** counts `kind="merged"`. Both stats cover the
-  dashboard's range (`$__range`).
-- **Tasks completed per day** and **Pull requests merged per day** are bars stacked by project, one per UTC day, drawn at
-  the day's start (UTC midnight). A bar is the change in the running total between the day's two ends, so the first bar
-  starts at the dashboard range's start, the last ends at its end, and the bars add up to the stat above them. Every day has
-  a bar, 0 when nothing closed, and a day that deleted a task can read negative. The query reads the range's ends from
-  `$__from` and `$__to`, which Grafana's browser fills in, and the exporter sends a 0 before a series' first count, so the
-  first bar of a new series has a start to subtract. The step is one day (the panel's interval), so a range over about
-  400 days (the panel's point cap) steps by more than a day.
+  out `superseded` and the dropped reasons. **Pull requests merged** counts `kind="merged"`. Both stats cover exactly the
+  dashboard's range, from the `$__from` and `$__to` the browser puts into the query. Each total is the latest sample in
+  the 2 days up to that moment.
+- **Tasks completed per day** and **Pull requests merged per day** are bars stacked by project, one per UTC day. A bar
+  starts at its day's midnight and is drawn after it; the first bar is cut at the range's start and the last at its end,
+  so the bars add up to the stat above them. Every day has a bar, 0 when nothing closed, and a day that deleted a task
+  can read negative. A project with no total at one end of a bar counts from 0 there. The step is one day (the panel's
+  interval), so a range long enough to pass the panel's `maxDataPoints` steps by more than a day, and its bars span
+  that many days.
 - All four use the **victoriametrics** data source the picker selects, with the store's query cache. No subquery is
   involved, so a year costs one point a day.
 
-The TaskPanelsTests in `tests/test_otel_collector.py` write totals in that shape, with a resend and a dip, into a
-VictoriaMetrics run with the cluster's point and memory limits, provision the dashboard into Grafana and send each saved
-target through its query API at 30 days and a year, filling `$__from` and `$__to` as the browser does, and check that every day is
-present, that the bars add up to the stat, and that the `increase()` and midnight-to-midnight forms of each query give other numbers. Check the live panels with `gcx`, for example
-`timeout 20 gcx metrics query 'sum(delta(infinitary_changes_merged_total{kind="merged"}[30d]))'`.
+The TaskPanelsTests in `tests/test_otel_collector.py` write totals in that shape into a VictoriaMetrics run with the
+cluster's point and memory limits: a resend, a dip in each family, every counted reason and kind next to the uncounted
+ones, and two projects that start inside the range (one with no 0 before its first count, one with). They provision the
+dashboard into Grafana and send each saved target through its query API at 30 days and a year, filling `$__from` and
+`$__to` as the browser does. They check every day is present, the bars add up to the stat, and that each wrong form of
+a query (`increase()`, `delta()`, a missing reason or kind, midnight-to-midnight windows) gives another number. A real
+browser against the same Grafana drew the bars, and their legend totals equalled the stat.
+
+To check the live panels with `gcx`, run the stat's expression and read the totals it subtracts, for example
+`timeout 20 gcx metrics query 'sum(last_over_time(infinitary_changes_merged_total{kind="merged"}[2d]))'`. To list the
+series that have never been 0 (the early history whose first sample is already a count, which `delta()` would undercount), run
+`timeout 20 gcx metrics query 'min_over_time(infinitary_tasks_closed_total[400d]) > 0'` and the same for
+`infinitary_changes_merged_total`; the panels count these correctly, so no write to the store is needed.
 
 ## devtools
 

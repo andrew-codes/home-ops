@@ -942,16 +942,21 @@ class TaskPanelsTests(GrafanaPanelReads, unittest.TestCase):
     """The Tasks and pull requests row: Infinitary tasks completed and pull requests merged, from the running totals the home exporter sends.
 
     The samples are the exporter's wire shape: infinitary_tasks_closed_total{project, reason} and
-    infinitary_changes_merged_total{project, kind}, one running total a day from 400 days back, sent twice (a resend
-    leaves two copies in the store). The totals are not counters: deleting a task lowers one, which a counter-reset
-    reading (increase) would count as a whole new total. The store runs with the cluster's point and memory limits and query cache."""
+    infinitary_changes_merged_total{project, kind}, one running total a day from 400 days back (the history it
+    backfills), sent twice (a resend leaves two copies in the store). The totals are not counters: deleting a task
+    lowers one, which a counter-reset reading (increase) would count as a whole new total. Two projects start inside
+    the range, one with a first count and no 0 before it (history already written) and one with a 0 five minutes
+    before its first count (what the exporter now sends). The store runs with the cluster's point and memory limits
+    and query cache."""
 
-    # The last sample must fall after a UTC midnight by a few hours, or the burst below would sit on the day boundary.
+    # The last sample must fall hours after a UTC midnight, or the burst below would sit on the day boundary.
     END = int(time.time()) // 60 * 60 - 3600
     END -= 2 * 3600 if END % DAY < 3600 else 0
     DIP_DAYS_AGO = 10
-    # Tasks and pull requests COD finished in the hours since the last midnight, on top of the day's usual.
+    # Tasks and pull requests COD closed in the hours since the last midnight, on top of the day's usual.
     BURST = 4
+    TASKS_NOT_COUNTED = [("HOO", "superseded", 5), ("HOO", "cancelled", 7)]
+    COD_REASONS = ["answered", "released", "finished", "landed", "settled"]
 
     @staticmethod
     def total(days_ago, per_day, dip=0):
@@ -964,33 +969,60 @@ class TaskPanelsTests(GrafanaPanelReads, unittest.TestCase):
         cls.addClassCleanup(cls.stack.close)
         end = cls.END
         tasks = [
-            # Counted: HOO merged 2 a day with 3 tasks deleted on the dip day; COD answered 1 a day.
+            # Counted: HOO merged 2 a day with 3 tasks deleted on the dip day; COD 1 a day for each of five reasons.
             ({"project": "HOO", "reason": "merged"}, 2, 3, False),
-            ({"project": "COD", "reason": "answered"}, 1, 0, True),
-            ({"project": "COD", "reason": "released"}, 1, 0, False),
+            *[({"project": "COD", "reason": reason}, 1, 0, reason == "answered") for reason in cls.COD_REASONS],
             # Not counted: superseded and a dropped reason.
-            ({"project": "HOO", "reason": "superseded"}, 5, 0, False),
-            ({"project": "HOO", "reason": "cancelled"}, 7, 0, False),
+            *[({"project": project, "reason": reason}, rate, 0, False) for project, reason, rate in cls.TASKS_NOT_COUNTED],
         ]
         changes = [
             ({"project": "HOO", "kind": "merged"}, 1, 2, False),
             ({"project": "COD", "kind": "merged"}, 1, 1, True),
+            # Not counted: a local merge and a closed pull request.
+            ({"project": "HOO", "kind": "landed"}, 3, 0, False),
             ({"project": "HOO", "kind": "closed"}, 4, 0, False),
         ]
-        for name, group in (("infinitary_tasks_closed_total", tasks), ("infinitary_changes_merged_total", changes)):
+        # Projects that start inside the range: LATE's first sample is its count, with no 0 before it; NOON's count follows a 0 five minutes earlier.
+        late = [(5, 20), (4, 20), (3, 20), (2, 22), (1, 22), (0, 22)]
+        noon = [(3, 7), (2, 7), (1, 7), (0, 7)]
+        late_prs = [(4, 10), (3, 10), (2, 10), (1, 12), (0, 12)]
+        noon_prs = [(2, 3), (1, 3), (0, 3)]
+        counts = {}
+        for name, group, starters in (
+            ("infinitary_tasks_closed_total", tasks, [({"project": "LATE", "reason": "merged"}, late, False), ({"project": "NOON", "reason": "settled"}, noon, True)]),
+            ("infinitary_changes_merged_total", changes, [({"project": "LATE", "kind": "merged"}, late_prs, False), ({"project": "NOON", "kind": "merged"}, noon_prs, True)]),
+        ):
             samples = [
                 (labels, cls.total(n, per_day, dip) + (cls.BURST if burst and n == 0 else 0), end - n * DAY)
                 for labels, per_day, dip, burst in group
                 for n in range(400, -1, -1)
             ]
+            for labels, points, zero_first in starters:
+                if zero_first:
+                    samples.append((labels, 0, end - points[0][0] * DAY - 300))
+                samples += [(labels, value, end - n * DAY) for n, value in points]
             cls.stack.import_samples(samples, name)
             cls.stack.import_samples(samples, name)
+            counts[name] = 2 * len(samples)
         cls.stack.start_grafana()
+        # Older partitions become searchable after newer ones, and a long query read before then caches a short answer.
         cls.stack.wait_for(
-            lambda: cls.stack.query("count(infinitary_tasks_closed_total)", end) != {}
-            and cls.stack.query("count(infinitary_changes_merged_total)", end) != {},
-            "the totals to be readable",
+            lambda: all(cls.stack.query(f"sum(count_over_time({name}[402d]))", end) == {(): float(count)} for name, count in counts.items()),
+            "every sample of both totals to be readable",
+            seconds=120,
         )
+
+    def tasks_expected(self, days):
+        """What Tasks completed shows for the `days` days before END, worked out from the fixture's rates."""
+        return (
+            2 * days - (3 if days >= self.DIP_DAYS_AGO else 0)
+            + len(self.COD_REASONS) * days + self.BURST
+            + (22 + 7 if days >= 7 else 0)
+        )
+
+    def prs_expected(self, days):
+        dip = self.DIP_DAYS_AGO
+        return days - (2 if days >= dip else 0) + days - (1 if days >= dip else 0) + self.BURST + (12 + 3 if days >= 7 else 0)
 
     def stat(self, title, days):
         return self.only_value(title, start=self.END - days * DAY)
@@ -1003,41 +1035,50 @@ class TaskPanelsTests(GrafanaPanelReads, unittest.TestCase):
                 self.assertEqual(panel["targets"][0]["datasource"]["uid"], "${datasource}")
 
     def test_tasks_completed_counts_the_six_done_reasons_over_30_days_and_a_year_with_a_resend_and_a_dip(self):
-        # 30 days: HOO merged 2 x 30 less the 3 deleted, COD answered 30 and released 30. Superseded and cancelled add nothing.
-        self.assertEqual(self.stat("Tasks completed", 30), 2 * 30 - 3 + 30 + 30 + self.BURST)
-        self.assertEqual(self.stat("Tasks completed", 365), 2 * 365 - 3 + 365 + 365 + self.BURST)
+        # Superseded and cancelled add nothing; LATE and NOON add their first counts although neither has a baseline.
+        for days in (30, 365):
+            with self.subTest(days=days):
+                self.assertEqual(self.stat("Tasks completed", days), self.tasks_expected(days))
 
-    def test_pull_requests_merged_counts_only_merged_over_30_days_and_a_year(self):
-        # HOO 1 a day less 2 deleted, COD 1 a day less 1 deleted; the closed kind is left out.
-        self.assertEqual(self.stat("Pull requests merged", 30), 30 - 2 + 30 - 1 + self.BURST)
-        self.assertEqual(self.stat("Pull requests merged", 365), 365 - 2 + 365 - 1 + self.BURST)
+    def test_pull_requests_merged_counts_only_the_merged_kind_over_30_days_and_a_year(self):
+        for days in (30, 365):
+            with self.subTest(days=days):
+                self.assertEqual(self.stat("Pull requests merged", days), self.prs_expected(days))
 
     def test_a_dip_lowers_the_count_of_a_range_that_holds_it_and_a_range_before_or_after_it_is_not_touched(self):
-        # The 3 tasks were deleted 10 days before END.
-        self.assertEqual(self.stat("Tasks completed", 14), 2 * 14 + 14 + 14 - 3 + self.BURST)
-        self.assertEqual(self.stat("Tasks completed", 7), 2 * 7 + 7 + 7 + self.BURST)
-        self.assertEqual(self.only_value("Tasks completed", start=self.END - 42 * DAY, end=self.END - 12 * DAY), 2 * 30 + 30 + 30)
+        for days in (7, 14):
+            with self.subTest(days=days):
+                self.assertEqual(self.stat("Tasks completed", days), self.tasks_expected(days))
+        # Ends 12 days back: no deletion yet, no burst, and the two starters not yet begun.
+        self.assertEqual(
+            self.only_value("Tasks completed", start=self.END - 42 * DAY, end=self.END - 12 * DAY),
+            2 * 30 + len(self.COD_REASONS) * 30,
+        )
 
     def bars(self, title, span, expr=None):
         return self.frames(title, start=self.END - span * DAY, expr=expr)
 
     def test_the_per_day_charts_have_every_day_and_add_up_to_their_stat_over_30_days_and_a_year(self):
-        wanted = {
-            "Tasks completed per day": ("Tasks completed", 2 * 365 - 3 + 365 + 365 + self.BURST, 2 * 30 - 3 + 30 + 30 + self.BURST),
-            "Pull requests merged per day": ("Pull requests merged", 365 - 2 + 365 - 1 + self.BURST, 30 - 2 + 30 - 1 + self.BURST),
-        }
-        for title, (stat, year, month) in wanted.items():
-            for span, total in ((30, month), (365, year)):
+        for title, stat in (("Tasks completed per day", "Tasks completed"), ("Pull requests merged per day", "Pull requests merged")):
+            for span in (30, 365):
                 with self.subTest(panel=title, days=span):
                     found = self.bars(title, span)
                     start, end = self.END - span * DAY, self.END
-                    self.assertEqual(set(found), {"HOO", "COD"})
-                    for project, points in found.items():
-                        times = [t for t, _ in points]
+                    self.assertEqual(set(found), {"HOO", "COD", "LATE", "NOON"})
+                    for project in ("HOO", "COD"):
+                        times = [t for t, _ in found[project]]
                         # Grafana's steps are the UTC midnights from the one at or before the start to the one at or before the end.
                         self.assertEqual(times, list(range(start // DAY * DAY, end // DAY * DAY + 1, DAY)), project)
-                    self.assertEqual(sum(v for points in found.values() for _, v in points), total)
-                    self.assertEqual(self.stat(stat, span), total)
+                    self.assertEqual(sum(v for points in found.values() for _, v in points), self.stat(stat, span))
+
+    def test_a_series_new_inside_the_range_has_its_first_count_in_its_bars(self):
+        late = self.bars("Tasks completed per day", 30)["LATE"]
+        noon = self.bars("Tasks completed per day", 30)["NOON"]
+        self.assertEqual(sum(v for _, v in late), 22)
+        self.assertEqual(sum(v for _, v in noon), 7)
+        merged = self.bars("Pull requests merged per day", 30)
+        self.assertEqual(sum(v for _, v in merged["LATE"]), 12)
+        self.assertEqual(sum(v for _, v in merged["NOON"]), 3)
 
     def test_a_days_bar_is_that_days_change_so_the_dip_day_is_negative_and_an_untouched_day_reads_zero(self):
         # The first and last bars are the range's edges; every bar between is a whole UTC day with one sample.
@@ -1047,7 +1088,7 @@ class TaskPanelsTests(GrafanaPanelReads, unittest.TestCase):
         for span in (30, 365):
             with self.subTest(days=span):
                 tasks = self.bars("Tasks completed per day", span)
-                self.assertEqual(set(whole_days(tasks, "COD")), {2.0})
+                self.assertEqual(set(whole_days(tasks, "COD")), {float(len(self.COD_REASONS))})
                 self.assertEqual(sorted(set(whole_days(tasks, "HOO"))), [-1.0, 2.0])
                 self.assertEqual(whole_days(tasks, "HOO").count(-1.0), 1)
                 merged = self.bars("Pull requests merged per day", span)
@@ -1055,7 +1096,6 @@ class TaskPanelsTests(GrafanaPanelReads, unittest.TestCase):
                 self.assertEqual(sorted(set(whole_days(merged, "COD"))), [0.0, 1.0])
 
     def test_the_tail_after_the_last_midnight_is_drawn_and_the_old_midnight_to_midnight_queries_miss_it(self):
-        # The day boundary is UTC midnight; END is a few hours past one, and its day's change is the last bar's.
         for title, selector in (
             ("Tasks completed per day", 'infinitary_tasks_closed_total{reason=~"answered|finished|merged|landed|released|settled"}'),
             ("Pull requests merged per day", 'infinitary_changes_merged_total{kind="merged"}'),
@@ -1065,10 +1105,28 @@ class TaskPanelsTests(GrafanaPanelReads, unittest.TestCase):
                 broken = sum(v for points in self.bars(title, 30, expr=f"sum by (project) (delta({selector}[1d]))").values() for _, v in points)
                 self.assertNotEqual(broken, good)
 
-    def test_each_target_fails_when_it_reads_the_totals_as_counters(self):
-        # increase() reads the drop after a deleted task as a counter reset, so it differs wherever a total fell.
-        for title in ("Tasks completed", "Pull requests merged"):
-            (target,) = self.panel(title)["targets"]
-            with self.subTest(panel=title):
-                broken = self.only_value(title, start=self.END - 30 * DAY, expr=target["expr"].replace("delta(", "increase("))
-                self.assertNotEqual(broken, self.stat(title, 30))
+    def test_each_stat_fails_when_it_reads_the_totals_as_counters_or_with_delta_and_misses_a_first_count(self):
+        # increase() reads the drop after a deleted task as a counter reset; delta() over the range starts from a series' first sample, so LATE's 20 is lost.
+        for title, selector in (
+            ("Tasks completed", 'infinitary_tasks_closed_total{reason=~"answered|finished|merged|landed|released|settled"}'),
+            ("Pull requests merged", 'infinitary_changes_merged_total{kind="merged"}'),
+        ):
+            for function in ("increase", "delta"):
+                with self.subTest(panel=title, function=function):
+                    broken = self.only_value(title, start=self.END - 30 * DAY, expr=f"sum({function}({selector}[30d]))")
+                    self.assertNotEqual(broken, self.stat(title, 30))
+
+    def test_each_target_counts_only_its_own_reasons_and_kinds(self):
+        # Dropping a counted reason or admitting an uncounted one moves the total, so each wrong selector differs from the saved target.
+        wrong = {
+            "Tasks completed": [
+                'infinitary_tasks_closed_total{reason=~"answered|merged|released"}',
+                "infinitary_tasks_closed_total",
+            ],
+            "Pull requests merged": ["infinitary_changes_merged_total", 'infinitary_changes_merged_total{kind=~"merged|landed"}'],
+        }
+        for title, selectors in wrong.items():
+            for selector in selectors:
+                with self.subTest(panel=title, selector=selector):
+                    expr = f"(sum(last_over_time({selector}[2d] @ ($__to/1000))) or vector(0)) - (sum(last_over_time({selector}[2d] @ ($__from/1000))) or vector(0))"
+                    self.assertNotEqual(self.only_value(title, start=self.END - 30 * DAY, expr=expr), self.stat(title, 30))
