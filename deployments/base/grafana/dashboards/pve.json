@@ -2556,9 +2556,21 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "time() - max by (host) (last_over_time(nvme_health_push_timestamp_seconds{host=~\"$node\"}[1h]))",
+          "expr": "time() - max by (host) (last_over_time(nvme_health_push_timestamp_seconds{host=~\"$node\"}[7d]))",
           "legendFormat": "{{host}}",
           "refId": "A",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "group by (host) (last_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[$__range])) unless on (host) last_over_time(nvme_health_push_timestamp_seconds[7d])",
+          "legendFormat": "{{host}}",
+          "refId": "B",
           "instant": true,
           "range": false
         }
@@ -2589,7 +2601,31 @@
           },
           "mappings": []
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "1": {
+                        "text": "none",
+                        "color": "red",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "reduceOptions": {
@@ -2603,7 +2639,7 @@
         "textMode": "auto",
         "orientation": "auto"
       },
-      "description": "Time since the nvme-health timer on each picked node last pushed its heartbeat, which every run sends, also when a drive cannot be read. The timer runs every 5 minutes. PVENVMeHealthMetricsMissing fires after 25 minutes without a heartbeat for pve-next and for a node named in the private pve-expected-nodes list, also while another node keeps pushing."
+      "description": "Time since the nvme-health timer on each picked node last pushed its heartbeat, which every run sends, also when a drive cannot be read. The timer runs every 5 minutes. A picked node keeps its own age here for 7 days after its last heartbeat, then shows \"none\" in red, as does a picked node that never pushed. PVENVMeHealthMetricsMissing fires after 25 minutes without a heartbeat for pve-next and for a node named in the private pve-expected-nodes list, also while another node keeps pushing."
     },
     {
       "type": "stat",
