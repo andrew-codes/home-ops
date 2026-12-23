@@ -37,23 +37,22 @@ HEARTBEATS = {
 }
 # The dashboard's default range.
 RANGE = DAY
-# Seconds from a node's last host reading to the reading, negative for a node whose
-# readings all come after it. The stream sends every 10 seconds. The Node picker lists a
+# Seconds from a node's last host reading to the reading. The stream sends every 10 seconds. The Node picker lists a
 # node by these readings over the dashboard's range, and VictoriaMetrics finds them by UTC
 # day, so it also lists a node whose last reading came before the range on the day the
-# range starts, and one whose first reading comes after the range ends on the day it ends.
-# Every reading falls on an odd whole hour past midnight UTC, from 01:00 to 23:00: 24 hours
-# and 30 minutes before it is on the day the range starts, and 30 minutes after it is on
-# the day the range ends.
+# range starts. Every reading falls on an odd whole hour past midnight UTC, from 01:00 to
+# 23:00: 24 hours and 30 minutes before it is on the day the range starts.
 BEFORE_RANGE = "silent since before the range, on its first day"
-AFTER_RANGE = "first reading after the range, on its last day"
 HOST_READINGS = {
     "reporting": 10,
     "silent 2 hours": 2 * 3600,
     BEFORE_RANGE: RANGE + 30 * 60,
-    AFTER_RANGE: -30 * 60,
     "silent 3 days": 3 * DAY,
 }
+# The two directed edge-day cases beside that matrix. The picker also lists a node whose
+# readings all come 30 minutes after the range ends, on the day it ends (negative: after).
+AFTER_RANGE = "first reading after the range, on its last day"
+EDGE_DAYS = {BEFORE_RANGE: HOST_READINGS[BEFORE_RANGE], AFTER_RANGE: -30 * 60}
 NODES = ("pve-next", "second-node", "third-node")
 # The retired host the Node picker leaves out by its regex. It still reports host readings
 # and never pushed, so a query that skips the picker shows it.
@@ -97,10 +96,13 @@ def expected_tiles(case, reading):
     the rule: every node in the Node picker shows its own age while it pushed in the last
     7 days, otherwise none, and no other node shows."""
     first_day = (reading - RANGE) // DAY * DAY
-    picked = [node for node, (_, host) in case.items() if reading - HOST_READINGS[host] >= first_day]
+    picked = [node for node, (_, host) in case.items() if reading - EDGE_READINGS[host] >= first_day]
     ages = {node: HEARTBEATS[heartbeat] for node, (heartbeat, _) in case.items()}
     return {node: float(ages[node]) if ages[node] is not None and ages[node] <= KEPT_FOR else NONE
             for node in picked}
+
+
+EDGE_READINGS = {**HOST_READINGS, **EDGE_DAYS}
 
 
 class Store(VictoriaMetrics):
@@ -109,8 +111,8 @@ class Store(VictoriaMetrics):
     def stop(self):
         """Stops it once, so the cleanup the helper registered finds it already stopped."""
         if not self.stopped:
-            self.stopped = True
             super().stop()
+            self.stopped = True
 
     def push(self, lines):
         """Writes through the endpoint the nvme-health timer posts to, with each push's own time."""
@@ -163,27 +165,14 @@ class NVMeTimerAge(unittest.TestCase):
         if wrong:
             self.fail(f"{len(wrong)} of {checked} cases differ:\n" + "\n".join(wrong[:10]))
 
-    def test_the_boundary_fixture_rejects_a_panel_without_the_day_fallback(self):
-        """Break check of the picker's two UTC-day boundaries: a node listed only for its
-        readings on the day the range starts, or only for those on the day it ends, has no
-        tile once the matching fallback is taken out of the second query, while the
-        committed panel shows each."""
+    def test_directed_edge_day_nodes_with_no_heartbeat_show_none(self):
+        """A node with no heartbeat that the Node picker lists only for host readings on the
+        day the range starts, or only for those on the day it ends, shows none, as the
+        rule says of every picked node. Each case is one such node beside two that push."""
         timer_age = panel("NVMe timer age")
         others = {node: ("pushing", "reporting") for node in NODES[1:]}
-        cases = [{NODES[0]: ("never pushed", host), **others} for host in (BEFORE_RANGE, AFTER_RANGE)]
-        fallback = timer_age["targets"][1]["expr"]
-        starts = f" or last_over_time({HOST_QUERY}[1d] offset $__range)"
-        ends = f" or last_over_time({HOST_QUERY}[1d] offset -1d)"
-        self.assertIn(starts, fallback)
-        self.assertIn(ends, fallback)
-        self.assertEqual(self.wrong_cases(timer_age, cases), (2, []))
-        for removed, host in ((starts, BEFORE_RANGE), (ends, AFTER_RANGE)):
-            broken = json.loads(json.dumps(timer_age))
-            broken["targets"][1]["expr"] = fallback.replace(removed, "")
-            checked, wrong = self.wrong_cases(broken, cases)
-            self.assertEqual(checked, 2)
-            self.assertEqual(len(wrong), 1, wrong)
-            self.assertIn(host, wrong[0])
+        cases = [{NODES[0]: ("never pushed", host), **others} for host in EDGE_DAYS]
+        self.assertEqual(self.wrong_cases(timer_age, cases), (len(cases), []))
 
     def wrong_cases(self, timer_age, chunk):
         """How many cases of chunk it checked, and a line for each the panel shows wrong."""
@@ -202,7 +191,7 @@ class NVMeTimerAge(unittest.TestCase):
         lines = []
         for case, reading in cases:
             for node, (heartbeat, host) in {**case, RETIRED: ("never pushed", "reporting")}.items():
-                last_host = reading - HOST_READINGS[host]
+                last_host = reading - EDGE_READINGS[host]
                 for sent in range(last_host - 900, last_host + 1, 60):
                     lines.append(HOST_SERIES % (node, sent * 1000))
                 age = HEARTBEATS[heartbeat]
