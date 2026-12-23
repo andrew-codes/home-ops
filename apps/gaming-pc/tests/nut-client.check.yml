@@ -27,7 +27,14 @@
 #   4. a changed server address restarts the client with it;
 #   5. a missing WinNUT-Client.exe stops the play with a reason naming the
 #      locate step and no NUT setting;
-#   6. the next run restarts the client that run 5 left with older settings.
+#   6. the next run restarts the client that run 5 left with older settings;
+#   7. a scripts folder without nut-client.ps1 stops the play with a reason
+#      naming the load step and that file;
+#   8. a nut-client.ps1 that fails while it loads, with a message that quotes
+#      the NUT values, stops the play with them hidden, in the deploy's reason
+#      and in that folder's log.txt;
+#   9. a scripts folder that is not there stops the play with pwsh's own error,
+#      taken from stderr, and no NUT setting.
 # Each run's RESULT line also says how many clients it stopped. At the end it
 # removes everything it added, even when a run failed early, and checks that no
 # WinNUT folder, program file, setting, task or scripts folder is left and that
@@ -493,6 +500,119 @@
               - after_restored.result.clients_in_session != after_changed.result.clients_in_session
               - after_restored.result.clients_elsewhere | length == 0
               - after_restored.result.restart_pending == 'False'
+
+        # Inside the scripts folder, so the cleanup removes them with it. The
+        # nut-client.ps1 in load-quoting is single-quoted here, so it reads the
+        # NUT values from the step's environment when it runs.
+        - name: "7-8. Make scripts folders that fail while they load"
+          ansible.windows.win_powershell:
+            script: |
+              param($Folder)
+              $ErrorActionPreference = 'Stop'
+              foreach ($name in 'load-missing', 'load-quoting') {
+                $dir = New-Item -ItemType Directory -Path (Join-Path $Folder $name)
+                Copy-Item -LiteralPath (Join-Path $Folder 'logging.ps1'), (Join-Path $Folder 'configure-nut-client.ps1') -Destination $dir.FullName
+              }
+              Set-Content -LiteralPath (Join-Path $Folder 'load-quoting\nut-client.ps1') -Value 'throw "cannot load for $env:NUT_MONITOR_USERNAME using $env:NUT_MONITOR_PASSWORD at $env:NUT_SERVER_ADDRESS"'
+            parameters:
+              Folder: "{{ check_dir.path }}"
+          become: yes
+          become_method: runas
+          vars:
+            ansible_become_user: "{{ ansible_user }}"
+            ansible_become_password: "{{ windows_password }}"
+
+        - name: "7. Run without nut-client.ps1"
+          block:
+            - name: "7. Run without nut-client.ps1"
+              ansible.builtin.include_tasks: ../scripts/tasks/nut-client.yml
+              vars:
+                nut_client_tools_dir: "{{ check_dir.path }}\\load-missing"
+
+            - name: "7. The run without nut-client.ps1 should have failed"
+              ansible.builtin.fail:
+                msg: The step passed although nut-client.ps1 was missing.
+          rescue:
+            - name: "7. It stopped at the load step, named the file and showed no NUT setting"
+              ansible.builtin.assert:
+                that:
+                  - ansible_failed_task.name == 'Report the WinNUT-Client step'
+                  - ansible_failed_result.msg is search('WinNUT-Client step failed:.*FAILED step=load .*nut-client\.ps1')
+                  - nut_monitor_username not in ansible_failed_result.msg
+                  - check_monitor_password not in ansible_failed_result.msg
+                  - nut_server_address not in ansible_failed_result.msg
+
+        - name: "8. Run with a nut-client.ps1 that quotes the NUT values while it loads"
+          block:
+            - name: "8. Run with a nut-client.ps1 that quotes the NUT values while it loads"
+              ansible.builtin.include_tasks: ../scripts/tasks/nut-client.yml
+              vars:
+                nut_client_tools_dir: "{{ check_dir.path }}\\load-quoting"
+
+            - name: "8. The run with a nut-client.ps1 that throws should have failed"
+              ansible.builtin.fail:
+                msg: The step passed although nut-client.ps1 threw while it loaded.
+          rescue:
+            - name: "8. It stopped at the load step with the NUT values hidden"
+              ansible.builtin.assert:
+                that:
+                  - ansible_failed_task.name == 'Report the WinNUT-Client step'
+                  - ansible_failed_result.msg is search('WinNUT-Client step failed:.*FAILED step=load .*cannot load for \*\*\* using \*\*\* at \*\*\*')
+                  - nut_monitor_username not in ansible_failed_result.msg
+                  - check_monitor_password not in ansible_failed_result.msg
+                  - nut_server_address not in ansible_failed_result.msg
+
+        # Compared on the host, so only whether they are there comes back.
+        - name: "8. Read that folder's log.txt"
+          ansible.windows.win_powershell:
+            script: |
+              param($LogFile, [string[]]$Values)
+              $Ansible.Changed = $false
+              $log = if (Test-Path -LiteralPath $LogFile) { Get-Content -Raw -LiteralPath $LogFile } else { '' }
+              $Ansible.Result = @{
+                has_reason = $log -match 'FAILED step=load .*cannot load for \*\*\* using \*\*\* at \*\*\*'
+                has_value = @($Values | Where-Object { $log.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -gt 0
+              }
+            parameters:
+              LogFile: "{{ check_dir.path }}\\load-quoting\\log.txt"
+              Values:
+                - "{{ nut_monitor_username }}"
+                - "{{ check_monitor_password }}"
+                - "{{ nut_server_address }}"
+          become: yes
+          become_method: runas
+          vars:
+            ansible_become_user: "{{ ansible_user }}"
+            ansible_become_password: "{{ windows_password }}"
+          no_log: true
+          register: quoting_log
+
+        - name: "8. The log.txt has the reason with the NUT values hidden"
+          ansible.builtin.assert:
+            that:
+              - quoting_log.result.has_reason
+              - not quoting_log.result.has_value
+
+        - name: "9. Run from a scripts folder that is not there"
+          block:
+            - name: "9. Run from a scripts folder that is not there"
+              ansible.builtin.include_tasks: ../scripts/tasks/nut-client.yml
+              vars:
+                nut_client_tools_dir: "{{ check_dir.path }}\\not-there"
+
+            - name: "9. The run from a scripts folder that is not there should have failed"
+              ansible.builtin.fail:
+                msg: The step passed although its scripts folder was not there.
+          rescue:
+            - name: "9. It showed pwsh's error from stderr and no NUT setting"
+              ansible.builtin.assert:
+                that:
+                  - ansible_failed_task.name == 'Report the WinNUT-Client step'
+                  - >-
+                    ansible_failed_result.msg is search('WinNUT-Client step failed: it printed no reason \(exit code \d+\): .* \| stderr: [^|]*configure-nut-client\.ps1[^|]*is not recognized')
+                  - nut_monitor_username not in ansible_failed_result.msg
+                  - check_monitor_password not in ansible_failed_result.msg
+                  - nut_server_address not in ansible_failed_result.msg
 
       always:
         - name: Remove WinNUT-Client, its settings, its sign-in task and the scripts folder

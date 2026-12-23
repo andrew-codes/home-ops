@@ -14,7 +14,8 @@
   ansible.windows.win_shell: |
     pwsh -NoProfile -File "{{ nut_client_tools_dir }}\configure-nut-client.ps1"
   register: nut_client_config
-  # A failure of become or of the module itself leaves no stdout.
+  # A failure of become or of the module itself may leave no stdout, only
+  # a message or stderr.
   changed_when: (nut_client_config.stdout | default('')) is search('RESULT configure=Configured|autostart=Configured| start=(Started|Restarted)| stopped=[1-9]')
   # no_log hides a failure too, so the script hands its reason to the next task.
   failed_when: false
@@ -33,10 +34,13 @@
     NUT_BATTERY_CHARGE_FLOOR: "{{ nut_battery_charge_floor }}"
 
 # The script's FAILED line already has the monitor credentials and the server
-# address hidden. This checks again, in any letter case and with whitespace
-# collapsed, before showing it or what the step printed otherwise (a become,
-# connection or PowerShell start-up failure prints no FAILED line, only stderr), and withholds a reason that still
-# holds one of them or the Windows password.
+# address hidden. A failure the script cannot report, such as become failing
+# to sign in or pwsh not starting the script, leaves no FAILED line, only
+# Ansible's message and whatever reached stderr and stdout, and the reason is
+# made of those, cut short. Either way this withholds the reason when one of
+# those values or the Windows password is in it, or anywhere in the message,
+# stderr or stdout, in any letter case and with whitespace collapsed, so a
+# value an excerpt cuts in two is still found.
 - name: Report the WinNUT-Client step
   ansible.builtin.assert:
     that: nut_client_config is skipped or (nut_client_config.rc | default(1)) == 0
@@ -46,17 +50,29 @@
          else 'WinNUT-Client step failed: ' ~ nut_client_reason }}
     quiet: true
   vars:
+    # What the step left, each on one line. Not trimmed, so a value at the
+    # very start or end of one is still found whole.
+    nut_client_message: >-
+      {{ nut_client_config.msg | default('no message') | string | regex_replace('\s+', ' ') }}
+    nut_client_stderr: >-
+      {{ nut_client_config.stderr | default('') | string | regex_replace('\s+', ' ') }}
+    nut_client_stdout: >-
+      {{ nut_client_config.stdout | default('') | string | regex_replace('\s+', ' ') }}
+    # Without a FAILED line, the first 400 characters of stderr and the last
+    # 400 of stdout.
     nut_client_reason: >-
       {{ nut_client_config.stdout_lines | default([]) | select('search', '(^|: )FAILED ') | list | last
          | default('it printed no reason (exit code ' ~ (nut_client_config.rc | default('none')) ~ '): '
-                   ~ (nut_client_config.msg | default('no message'))
-                   ~ ' | stderr: ' ~ ((nut_client_config.stderr | default('') | string | regex_replace('\s+', ' ') | trim)[:400] or 'none')
-                   ~ ' | stdout: ' ~ ((nut_client_config.stdout | default('') | string | regex_replace('\s+', ' ') | trim)[-400:] or 'none'), true) }}
+                   ~ (nut_client_message | trim)
+                   ~ ' | stderr: ' ~ ((nut_client_stderr | trim)[:400] | trim or 'none')
+                   ~ ' | stdout: ' ~ ((nut_client_stdout | trim)[-400:] | trim or 'none'), true) }}
     nut_client_secret_values: >-
       {{ [nut_monitor_password, nut_monitor_username, nut_server_address, windows_password]
          | map('string') | select | list }}
-    # Each value also with its whitespace collapsed, as a message that
-    # reflows text can carry it.
+    # Each value also with its whitespace collapsed, as the message, stderr
+    # and stdout above have it.
     nut_client_reason_holds_secret: >-
       {{ (nut_client_secret_values + (nut_client_secret_values | map('regex_replace', '\s+', ' ') | list))
-         | map('lower') | select('in', nut_client_reason | lower) | list | length > 0 }}
+         | map('lower')
+         | select('in', [nut_client_reason, nut_client_message, nut_client_stderr, nut_client_stdout] | join(' ') | lower)
+         | list | length > 0 }}
