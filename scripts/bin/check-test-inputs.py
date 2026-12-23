@@ -25,8 +25,10 @@ runs no command and needs no audit, because the pass it replays was audited when
   trace the command must start in the trace, or there is nothing to judge.
 
 A file reached through a linked folder counts as the file it reaches, in or out of the
-repository: an open is judged by the path strace reports for the descriptor it returned, and any
-other look by the real path of its folder.
+repository. An open, for reading or writing, is judged by the path strace reports for the
+descriptor it returned, which holds even when the test has removed the link since. Any other look,
+such as a stat or an exec, is judged by the real path of its folder once the run has ended, so a
+look through a link the test removed before then is outside what the audit sees.
 
 The command never gets the Nx Cloud token: only Nx reads and writes the cache, and the output of
 a test is what the cache stores.
@@ -158,9 +160,16 @@ def bind_source(kind, value):
         # Docker reads the value as CSV; a quoted field may hold a comma, so it is not split here.
         if '"' in value:
             return unknown
-        fields = dict(f.split("=", 1) if "=" in f else (f, "") for f in value.split(","))
-        source = fields.get("source", fields.get("src", ""))
-        mount_type = fields.get("type", "volume")
+        fields = {}
+        source = ""
+        for field in value.split(","):
+            key, _, val = field.partition("=")
+            # Docker reads a key and the type in any case, and the last source or src given wins.
+            key = key.lower()
+            fields[key] = val
+            if key in ("source", "src"):
+                source = val
+        mount_type = fields.get("type", "volume").lower()
         if mount_type == "bind":
             return (source, None) if source else unknown
         if mount_type == "tmpfs":
@@ -316,8 +325,16 @@ def accesses(calls, start_dir, inside):
                 if not arg:
                     continue
                 base, path = cwd, unescape(arg.group(1))
-            if name in ("openat", "open") and any(f in args for f in WRITE_FLAGS):
-                yield os.path.normpath(os.path.join(base, path)), "write"
+            if name in ("openat", "open"):
+                kind = "write" if any(f in args for f in WRITE_FLAGS) else "read"
+                given = os.path.normpath(os.path.join(base, path))
+                # The kernel's own path for what was opened, every link on the way followed, even
+                # one in a folder the test has removed since. A program the test writes is started
+                # by the path it wrote, so a write keeps that path as well.
+                if opened:
+                    yield opened, kind
+                if kind == "write" or not opened:
+                    yield given, kind
                 continue
             if name.startswith("exec"):
                 kind = "exec"
@@ -335,15 +352,8 @@ def accesses(calls, start_dir, inside):
                         yield "docker with arguments the trace does not hold whole", "opaque"
             elif name in ("lstat", "readlink", "readlinkat") or "AT_SYMLINK_NOFOLLOW" in args:
                 kind = "link"
-            elif name not in ("open", "openat"):
-                kind = "stat"
             else:
-                kind = "read"
-                if opened:
-                    # The kernel's own path for what was opened, every link on the way followed,
-                    # even one in a folder the test has removed since.
-                    yield opened, kind
-                    continue
+                kind = "stat"
             yield os.path.normpath(os.path.join(base, path)), kind
 
 
@@ -382,8 +392,9 @@ def undeclared_files(reads, inputs, tracked):
     for path, kind in reads:
         if kind in ("mount", "opaque"):
             continue
-        # A folder on the way may be a link, into the repository or out of it; the last part of
-        # the path is judged below, because a look at a link itself does not read what it points to.
+        # A folder on the way may be a link, into the repository or out of it, resolved as it stands
+        # now that the run has ended; the last part of the path is judged below, because a look at
+        # a link itself does not read what it points to.
         path = os.path.join(real_folder(os.path.dirname(path)), os.path.basename(path))
         if not path.startswith(root):
             continue
