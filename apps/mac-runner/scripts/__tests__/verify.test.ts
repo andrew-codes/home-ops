@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import healthy from "./fixtures/healthy-readings.json"
+import sshdPolicies from "./fixtures/sshd-policy-readings.json"
 import sudoPolicies from "./fixtures/sudo-policy-readings.json"
 
 type Reading = { out: string; rc?: number }
@@ -111,12 +112,12 @@ suite("verify.yml", () => {
     expect(failing(lines)).toEqual(["the Mac never sleeps and restarts after a power cut"])
   })
 
-  // Intent: "key-only SSH".
-  it("fails the SSH item when passwords are still accepted", () => {
-    const { status, lines } = verify({
-      ...readings,
-      password_ssh: { out: "permitrootlogin no\npasswordauthentication yes\nkbdinteractiveauthentication no\n" },
-    })
+  // Intent: "key-only SSH", for the connection the deploy itself makes: a Match block that lets the
+  // admin or root sign in another way fails, and so does a reading that has no connection to judge.
+  // Each reading is `sshd -T -C` from OpenSSH 10.6 with the deploy's settings and the Match block the
+  // reading is named for; the healthy reading is the same with no Match block.
+  it.each(Object.entries(sshdPolicies))("fails the SSH item when sshd for this connection reads as %s", (_name, policy) => {
+    const { status, lines } = verify({ ...readings, password_ssh: policy })
     expect(status).not.toBe(0)
     expect(failing(lines)).toEqual(["SSH takes keys only (no password, no keyboard-interactive, no root)"])
   })
@@ -158,15 +159,6 @@ suite("verify.yml", () => {
     const { status, lines } = verify({ ...readings, sudo_policy: policy })
     expect(status).not.toBe(0)
     expect(failing(lines)).toEqual([sudoersRow])
-  })
-
-  // Intent: the Mac's sshd prints its keys in mixed case; the real reading must be judged as it is.
-  it("reads sshd's mixed-case keys, and still fails when a password is allowed", () => {
-    const row = "SSH takes keys only (no password, no keyboard-interactive, no root)"
-    const mixed = (password: string) => `PermitRootLogin no\nPasswordAuthentication ${password}\nKbdInteractiveAuthentication no\n`
-    const keysOnly = verify({ ...readings, password_ssh: { out: mixed("no") } })
-    expect({ status: keysOnly.status, ssh: keysOnly.lines.find((line) => line.name === row)?.verdict }).toEqual({ status: 0, ssh: "PASS" })
-    expect(failing(verify({ ...readings, password_ssh: { out: mixed("yes") } }).lines)).toEqual([row])
   })
 
   // Intent: "one sudoers file that BACK-23 removes later".

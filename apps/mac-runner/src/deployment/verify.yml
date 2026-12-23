@@ -22,7 +22,14 @@
       # The policy sudo applies to the admin, from /etc/sudoers and every file it includes.
       sudo_policy: "sudo -n -l -U {{ admin_username }}"
       sudoers_mode: "sudo -n stat -f '%Sp %Su' {{ sudoers_file }}"
-      password_ssh: "sudo -n /usr/sbin/sshd -T | grep -Ei '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin) '"
+      # sshd's settings for this very connection, as the admin and as root, so a Match block that
+      # applies to them is counted. SSH_CONNECTION holds the client's address and port, then the Mac's.
+      password_ssh: >-
+        set -- $SSH_CONNECTION;
+        for login in {{ admin_username | quote }} root; do
+        sudo -n /usr/sbin/sshd -T -C "user=$login,host=$1,addr=$1,laddr=$3,lport=$4" |
+        grep -Ei '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin) ' | sed "s/^/$login /";
+        done
       remote_login: sudo -n launchctl print system/com.openssh.sshd
       authorized_keys: "cat {{ admin_home }}/.ssh/authorized_keys"
       computer_name: scutil --get ComputerName
@@ -123,11 +130,13 @@
                  r.sudo_policy.rc == 0 and
                  '!authenticate' not in r.sudo_policy.stdout and
                  (r.sudo_policy.stdout_lines | select('search', 'NOPASSWD') | map('trim') | list) == ['(ALL) NOPASSWD: ALL'] }}
+          # Exactly these lines: a reading that is missing one, or has a line more, is not judged a pass.
           - name: SSH takes keys only (no password, no keyboard-interactive, no root)
             ok: >-
-              {{ 'passwordauthentication no' in r.password_ssh.stdout | lower and
-                 'kbdinteractiveauthentication no' in r.password_ssh.stdout | lower and
-                 'permitrootlogin no' in r.password_ssh.stdout | lower }}
+              {{ (r.password_ssh.stdout_lines | map('trim') | map('lower') | sort | list) ==
+                 ([admin_username | lower, 'root'] |
+                  product(['passwordauthentication no', 'kbdinteractiveauthentication no', 'permitrootlogin no']) |
+                  map('join', ' ') | sort | list) }}
           - name: Remote Login is on
             ok: "{{ r.remote_login.rc == 0 }}"
           - name: "authorized_keys holds the operator's keys, and no other"
