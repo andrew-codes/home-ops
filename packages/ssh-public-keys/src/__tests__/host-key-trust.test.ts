@@ -31,6 +31,9 @@ const freePort = (): Promise<number> =>
       const keygen = (name: string) =>
         execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", name, "-f", join(dir, name)])
       ;["operator", "hostA", "hostB"].forEach(keygen)
+      // An impostor of another key type: no record of the pinned type conflicts with it, so only
+      // an outside vouch (KnownHostsCommand) could make it trusted.
+      execFileSync("ssh-keygen", ["-q", "-t", "rsa", "-b", "2048", "-N", "", "-C", "hostR", "-f", join(dir, "hostR")])
       writeFileSync(join(dir, "auth"), readFileSync(join(dir, "operator.pub")))
       const port = await freePort()
       const startDaemon = async (hostKey: string) => {
@@ -71,10 +74,10 @@ const freePort = (): Promise<number> =>
       execFileSync("ssh-add", [join(dir, "operator")], { env: { ...process.env, SSH_AUTH_SOCK: socket }, stdio: "ignore" })
       // The user's configuration trusts every host, as many do; the strict deploy must not inherit that.
       const config = join(dir, "config")
-      // The configuration also vouches for hostA's key through KnownHostsCommand and lets the
+      // The configuration also vouches for the RSA impostor's key through KnownHostsCommand and lets the
       // server add keys; a pinned reconnect must not honour either.
-      const keyOfA = readFileSync(join(dir, "hostA.pub"), "utf8").trim().split(" ")
-      writeFileSync(join(dir, "vouched"), `127.0.0.1 ${keyOfA[0]} ${keyOfA[1]}\n`)
+      const keyOfA = readFileSync(join(dir, "hostR.pub"), "utf8").trim().split(" ")
+      writeFileSync(join(dir, "vouched"), `[127.0.0.1]:${port} ${keyOfA[0]} ${keyOfA[1]}\n`)
       writeFileSync(config, `Host *\n  KnownHostsCommand /bin/cat ${join(dir, "vouched")}\n  UpdateHostKeys yes\n  StrictHostKeyChecking no\n  Port ${port}\n  User ${userInfo().username}\n  IdentityAgent ${socket}\n`)
       const wrapper = join(dir, "ssh-wrapper")
       writeFileSync(
@@ -143,7 +146,7 @@ const freePort = (): Promise<number> =>
           second.kill()
           await new Promise((resolve) => second.once("close", resolve))
           writeFileSync(freshStore, "")
-          await startDaemon("hostA")
+          await startDaemon("hostR")
           const other = await reconnect(identity.sshCommonArgs)
           return { same: same.status, other: other.status, log: other.stderr }
         },
