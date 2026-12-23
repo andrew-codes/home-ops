@@ -1146,7 +1146,7 @@
       "type": "timeseries",
       "title": "Project spend, rolling 24 hours",
       "id": 23,
-      "description": "Estimated US dollars in the 24 hours before each point, for each project, from the home cost exporter. Each minute's regular bucket and late bucket (a cost posted after its minute was sealed) are both counted, once per project and driver, so a resent minute adds nothing. It ends at the same time as the panels above and follows the dashboard's range; at most 200 points are drawn however long the range, which keeps a long range inside the store's query limit.",
+      "description": "Estimated US dollars in the 24 hours before each point, for each project, from the home cost exporter. Each minute's regular bucket and late bucket (a cost posted after its minute was sealed) are both counted, once per project and driver, so a resent minute adds nothing. It ends at the same time as the panels above and follows the dashboard's range; a range of a year draws about one point a day. The store refuses a range past its query limit (about 763 days) with an error.",
       "gridPos": {
         "h": 10,
         "w": 24,

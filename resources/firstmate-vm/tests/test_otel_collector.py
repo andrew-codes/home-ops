@@ -775,6 +775,9 @@ class ExporterPanelsTests(unittest.TestCase):
             (dict(cod, driver="steam", bucket_kind="regular"), 9.0, end - 7 * DAY),
             (dict(cod, driver="steam", bucket_kind="regular"), 0.5, end - 7 * DAY + 60),
         ]
+        # A year back at one sample a day, older than the 7-day bars so no total above moves.
+        archive = {"project": "archive", "driver": "not_applicable", "bucket_kind": "regular"}
+        cls.samples += [(archive, 2.0, end - n * DAY) for n in range(10, 300)]
         cls.stack.import_samples(cls.samples)
         # A resend of the same minutes: the store keeps both copies, so a raw sum would count them twice.
         cls.stack.import_samples(cls.samples)
@@ -787,6 +790,17 @@ class ExporterPanelsTests(unittest.TestCase):
             and cls.stack.query("count(infinitary_cost_export_confirmed_through_seconds)", end) != {},
             "the samples to be readable",
         )
+        # Grafana answers its health before its data source plugins are registered.
+        cls.stack.wait_for(lambda: cls.queryable(), "the cost data source to answer")
+
+    @classmethod
+    def queryable(cls):
+        query = {"refId": "A", "datasource": {"type": "prometheus", "uid": "victoriametrics-cost"}, "expr": "vector(1)", "instant": True}
+        try:
+            cls.stack.grafana("/api/ds/query", {"queries": [query], "from": "0", "to": str(int(time.time()) * 1000)})
+        except AssertionError:
+            return False
+        return True
 
     def panel(self, title):
         dashboard = self.stack.grafana("/api/dashboards/uid/infinitary-spend")["dashboard"]
@@ -868,12 +882,15 @@ class ExporterPanelsTests(unittest.TestCase):
                 self.assertEqual(self.last("Spend by project", start=start), self.last("Spend by project"))
                 self.assertEqual(self.last("Spend by Control4 driver", start=start), self.last("Spend by Control4 driver"))
 
-    def test_the_rolling_chart_answers_over_a_year_with_at_most_200_points_a_line_and_the_store_refuses_ranges_past_its_limit(self):
+    def test_the_rolling_chart_answers_over_a_year_with_a_point_a_day_at_most_and_the_store_refuses_ranges_past_its_limit(self):
+        # The archive project has a sample a day, so every day's 24-hour window has one whatever the minute the run starts at.
         found = self.frames("Project spend, rolling 24 hours", start=self.END - 365 * DAY)
-        # At 200 steps over a year a step is a day and a half, so only some projects have a sample inside a step's window.
-        self.assertIn("COD", found)
+        self.assertIn("archive", found)
+        self.assertTrue(all(value == 2.0 for _, value in found["archive"]), found["archive"])
+        self.assertGreater(len(found["archive"]), 250)
+        # Grafana's step floor is a day at this range: a year is 366 points, never one a minute.
         for name, points in found.items():
-            self.assertLessEqual(len(points), 200, name)
+            self.assertLessEqual(len(points), 366, name)
         # 1.1 million one-minute points is 763 days; the panel then shows the store's refusal, never a partial chart.
         with self.assertRaisesRegex(AssertionError, "too many points"):
             self.frames("Project spend, rolling 24 hours", start=self.END - 800 * DAY)
