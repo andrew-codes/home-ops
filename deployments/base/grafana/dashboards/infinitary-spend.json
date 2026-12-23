@@ -997,7 +997,7 @@
       "id": 21,
       "description": "Estimated US dollars in the 24 hours before each point, for each project, from the home exporter's attributed cost. One value per minute and label set is counted, so a resent minute adds nothing. Shows the last 7 days.",
       "gridPos": {
-        "h": 8,
+        "h": 10,
         "w": 24,
         "x": 0,
         "y": 50
