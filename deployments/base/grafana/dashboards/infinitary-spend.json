@@ -1359,7 +1359,7 @@
       "type": "timeseries",
       "title": "Tasks completed per day",
       "id": 27,
-      "description": "Tasks closed as answered, finished, merged, landed, released or settled in each UTC day, stacked by project. The series are running totals the home exporter sends every five minutes, so the panel takes the change over its window with delta(); increase() would read a total that drops after a deleted task as a counter reset, and sum_over_time would add the totals up. A resent total changes nothing.",
+      "description": "Tasks closed as answered, finished, merged, landed, released or settled in each UTC day, stacked by project. A bar is drawn at its day's start (UTC midnight) and covers that day; the first bar starts at the range's start and the last ends at its end, so the bars add up to the Tasks completed stat. Each bar is the change in the exporter's running total between its two ends, so a deleted task lowers a day's bar and a day with none shows 0.",
       "gridPos": {
         "h": 9,
         "w": 12,
@@ -1377,7 +1377,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (project) (delta(infinitary_tasks_closed_total{reason=~\"answered|finished|merged|landed|released|settled\"}[1d]))",
+          "expr": "sum by (project) ((((infinitary_tasks_closed_total{reason=~\"answered|finished|merged|landed|released|settled\"} offset -1d) and on() (vector(time() + 86400) <= ($__to/1000))) or ((infinitary_tasks_closed_total{reason=~\"answered|finished|merged|landed|released|settled\"} @ ($__to/1000)) and on() (vector(time() + 86400) > ($__to/1000)))) - (((infinitary_tasks_closed_total{reason=~\"answered|finished|merged|landed|released|settled\"}) and on() (vector(time()) >= ($__from/1000))) or ((infinitary_tasks_closed_total{reason=~\"answered|finished|merged|landed|released|settled\"} @ ($__from/1000)) and on() (vector(time()) < ($__from/1000)))))",
           "legendFormat": "{{project}}",
           "refId": "A",
           "instant": false,
@@ -1428,7 +1428,7 @@
       "type": "timeseries",
       "title": "Pull requests merged per day",
       "id": 28,
-      "description": "Pull requests merged in each UTC day, stacked by project. The series are running totals the home exporter sends every five minutes, so the panel takes the change over its window with delta(); increase() would read a total that drops after a deleted task as a counter reset, and sum_over_time would add the totals up. A resent total changes nothing.",
+      "description": "Pull requests merged (kind merged) in each UTC day, stacked by project. A bar is drawn at its day's start (UTC midnight) and covers that day; the first bar starts at the range's start and the last ends at its end, so the bars add up to the Pull requests merged stat. Each bar is the change in the exporter's running total between its two ends, so a day with none shows 0.",
       "gridPos": {
         "h": 9,
         "w": 12,
@@ -1446,7 +1446,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (project) (delta(infinitary_changes_merged_total{kind=\"merged\"}[1d]))",
+          "expr": "sum by (project) ((((infinitary_changes_merged_total{kind=\"merged\"} offset -1d) and on() (vector(time() + 86400) <= ($__to/1000))) or ((infinitary_changes_merged_total{kind=\"merged\"} @ ($__to/1000)) and on() (vector(time() + 86400) > ($__to/1000)))) - (((infinitary_changes_merged_total{kind=\"merged\"}) and on() (vector(time()) >= ($__from/1000))) or ((infinitary_changes_merged_total{kind=\"merged\"} @ ($__from/1000)) and on() (vector(time()) < ($__from/1000)))))",
           "legendFormat": "{{project}}",
           "refId": "A",
           "instant": false,

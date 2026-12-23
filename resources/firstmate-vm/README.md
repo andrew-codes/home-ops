@@ -652,14 +652,20 @@ changes nothing, and a deletion inside the window lowers the count (a day's bar 
 - **Tasks completed** counts the reasons `answered`, `finished`, `merged`, `landed`, `released` and `settled`, and leaves
   out `superseded` and the dropped reasons. **Pull requests merged** counts `kind="merged"`. Both stats cover the
   dashboard's range (`$__range`).
-- **Tasks completed per day** and **Pull requests merged per day** are bars stacked by project, one per UTC day
-  (`delta(...[1d])` at a one-day step). The bar before the range's first midnight reads 0.
+- **Tasks completed per day** and **Pull requests merged per day** are bars stacked by project, one per UTC day, drawn at
+  the day's start (UTC midnight). A bar is the change in the running total between the day's two ends, so the first bar
+  starts at the dashboard range's start, the last ends at its end, and the bars add up to the stat above them. Every day has
+  a bar, 0 when nothing closed, and a day that deleted a task can read negative. The query reads the range's ends from
+  `$__from` and `$__to`, which Grafana's browser fills in, and the exporter sends a 0 before a series' first count, so the
+  first bar of a new series has a start to subtract. The step is one day (the panel's interval), so a range over about
+  400 days (the panel's point cap) steps by more than a day.
 - All four use the **victoriametrics** data source the picker selects, with the store's query cache. No subquery is
   involved, so a year costs one point a day.
 
 The TaskPanelsTests in `tests/test_otel_collector.py` write totals in that shape, with a resend and a dip, into a
 VictoriaMetrics run with the cluster's point and memory limits, provision the dashboard into Grafana and send each saved
-target through its query API at 30 days and a year. Check the live panels with `gcx`, for example
+target through its query API at 30 days and a year, filling `$__from` and `$__to` as the browser does, and check that every day is
+present, that the bars add up to the stat, and that the `increase()` and midnight-to-midnight forms of each query give other numbers. Check the live panels with `gcx`, for example
 `timeout 20 gcx metrics query 'sum(delta(infinitary_changes_merged_total{kind="merged"}[30d]))'`.
 
 ## devtools
