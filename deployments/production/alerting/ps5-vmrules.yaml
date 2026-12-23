@@ -97,16 +97,22 @@ spec:
         # messages of two failing accounts overlap, a refusal can go to the other
         # account's poll, and then neither account's next good poll shows that the
         # refused one recovered. So after the newest refusal given to a poll, the
-        # rule also keeps the row while some account has had no good poll since
-        # that refusal and some account has finished fewer than two polls since
-        # it: an account's first poll to finish after a refusal can be the refused
-        # one, and its second surely started after it. The rule gives one row for
-        # the bridge while an account fails on a refusal or that wait lasts,
-        # valued at the failed polls of every failing account. The refused
-        # account's first good poll clears it when every account has had a good
-        # poll since the refusal; while another account's polls fail with other
-        # errors, it clears up to one poll later. Either clears it and starts the
-        # hour of `for:` over. An account refused at start is never polled, which
+        # rule also keeps the row while an account can still be the refused one:
+        # its first poll to finish after that refusal ended within 2.5 seconds of
+        # it (2500000, as the rule counts time in microseconds), and since the
+        # refusal it has had no good poll and finished fewer than two polls. The
+        # bridge logs a refusal as the refused poll ends and publishes that
+        # poll's availability at once, which the local broker returns within
+        # milliseconds, and each round of polls starts 5 seconds or a minute
+        # after the one before, so a poll of the next round that ends later
+        # cannot be the refused one. An account's second poll after a refusal
+        # surely started after it. The rule gives one row for the bridge while an
+        # account fails on a refusal or can still be the refused one, valued at
+        # the failed polls of every failing account. The refused account's first
+        # good poll clears it, unless another account's poll that ended within
+        # 2.5 seconds of the last refusal failed: then that account's next poll
+        # clears it, up to one poll later. Either clears it and starts the hour
+        # of `for:` over. An account refused at start is never polled, which
         # PlayStationSignInLost covers.
         #
         # The row has no account label, because the refusal line does not name its
@@ -165,13 +171,13 @@ spec:
                 count() if (poll_states:>0) as good_polls,
                 count() if (after_refused:>0) as polls_after_refused,
                 count() if (after_refused:>0 poll_states:>0) as good_polls_after_refused,
+                min(after_refused) if (after_refused:>0) as first_after_refused,
                 max(account_poll) as last_poll,
                 max(account_poll) if (poll_states:>0) as last_good_poll,
-                max(account_poll) if (fails:=1 refused:>0) as last_refused_poll,
-                max(last_refused_at) as last_refused_at
-            | total_stats
-                min(polls_after_refused) as fewest_polls_after_refused,
-                min(good_polls_after_refused) as fewest_good_polls_after_refused
+                max(account_poll) if (fails:=1 refused:>0) as last_refused_poll
+            | format if (first_after_refused:<=2500000 good_polls_after_refused:=0 polls_after_refused:<2) "1" as unclear
+            | format if (unclear:="") "0" as unclear
+            | total_stats sum(unclear) as unclear_accounts
             | math polls - good_polls as failed_polls,
                 last_poll - last_good_poll as polls_since_good,
                 last_poll - last_refused_poll as polls_since_refused
@@ -179,11 +185,8 @@ spec:
             | stats
                 count() if (polls_since_refused:=0) as refused_now,
                 sum(failed_polls) as failed_polls,
-                max(last_refused_at) as last_refused_at,
-                max(fewest_polls_after_refused) as fewest_polls_after_refused,
-                max(fewest_good_polls_after_refused) as fewest_good_polls_after_refused
-            | filter refused_now:>0
-                or (last_refused_at:>0 fewest_good_polls_after_refused:=0 fewest_polls_after_refused:<2)
+                max(unclear_accounts) as unclear_accounts
+            | filter refused_now:>0 or unclear_accounts:>0
             | fields failed_polls
           for: 1h
           labels:
