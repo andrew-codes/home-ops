@@ -48,7 +48,16 @@ sys.exit(answer.get("rc", 0))
 COMMANDS = (
     "systemctl", "id", "passwd", "visudo", "sshd", "ss", "dpkg-query", "infinitary", "Xvfb", "nproc", "df", "tailscale",
     "run-parts", "dbus-launch", "dbus-send", "seahorse", "arping", "ssh", "secret-tool", "kubectl-keyring-credential", "gcx",
-    "devtools-gcx", "loginctl", "findmnt", "systemd-escape", "infinitary-axi", "sudo", "pwsh", "yarn", "unlock-keyring",
+    "devtools-gcx", "loginctl", "findmnt", "systemd-escape", "infinitary-axi", "sudo", "pwsh", "yarn", "unlock-keyring", "otelcol-contrib",
+)
+VARS_FILE = (APP / "src" / "deployment" / "vars" / "main.yml").read_text()
+PINNED_COLLECTOR = re.search(r'(?m)^otelcol_version: "(.+)"$', VARS_FILE).group(1)
+COLLECTOR_PORT = re.search(r"(?m)^otelcol_receiver_port: (\d+)$", VARS_FILE).group(1)
+COLLECTOR_SELF_PORT = re.search(r"(?m)^otelcol_self_port: (\d+)$", VARS_FILE).group(1)
+COLLECTOR_SOCKETS = (
+    f"LISTEN 0 4096 127.0.0.1:{COLLECTOR_PORT} 0.0.0.0:* users:((\"otelcol-contrib\",pid=812,fd=7))\n"
+    f"LISTEN 0 4096 127.0.0.1:{COLLECTOR_SELF_PORT} 0.0.0.0:* users:((\"otelcol-contrib\",pid=812,fd=8))\n"
+    "LISTEN 0 128 127.0.0.1:3389 0.0.0.0:* users:((\"xrdp\",pid=700,fd=11))\n"
 )
 PINNED_INFINITARY = re.search(
     r'(?m)^infinitary_version: "(.+)"$', (APP / "src" / "deployment" / "vars" / "main.yml").read_text()
@@ -130,6 +139,10 @@ HEALTHY = {
     },
     "dpkg-query --show": {"stdout": PINNED_INFINITARY + "\n"},
     "infinitary --version": {"stdout": PINNED_INFINITARY + "\n"},
+    "systemctl is-enabled otelcol-contrib.service": {"stdout": "enabled\n"},
+    "systemctl is-active otelcol-contrib.service": {"stdout": "active\n"},
+    "otelcol-contrib --version": {"stdout": f"otelcol-contrib version {PINNED_COLLECTOR}\n"},
+    "ss -H -ltnp": {"stdout": COLLECTOR_SOCKETS},
     "systemctl is-enabled infinitary-update.timer": {"stdout": "enabled\n"},
     "systemctl is-active infinitary-update.timer": {"stdout": "active\n"},
     "systemctl show infinitary-update.timer": {"stdout": "Tue 2026-12-15 23:00:00 EST\n"},
@@ -232,6 +245,8 @@ class VerifyTests(unittest.TestCase):
         for name in ("infinitary-update", "infinitary-update-needrestart.conf", "infinitary-update.timer"):
             shutil.copy(APP / "src" / "deployment" / "files" / name, self.update / name)
         (self.update / "infinitary-update.service").write_text(self.update_service())
+        self.collector_config = self.root / "otelcol-config.yaml"
+        self.collector_config.write_text(self.collector_config_text())
         self.mount = self.root / "mount"
         (self.mount / "automations").mkdir(parents=True)
         (self.mount / "configuration.yaml").write_text("homeassistant:\n")
@@ -285,6 +300,19 @@ class VerifyTests(unittest.TestCase):
         template = (APP / "src" / "deployment" / "templates" / "infinitary-update.service.j2").read_text()
         return re.sub(r"{{ (\w+) }}", lambda match: values[match.group(1)], template)
 
+    def collector_config_text(self):
+        """The file deploy would install, from its template with this test's values."""
+        values = {
+            "observability_host": "192.0.2.20",
+            "observability_port": re.search(r"(?m)^observability_port: (\d+)$", VARS_FILE).group(1),
+            "otelcol_receiver_address": re.search(r"(?m)^otelcol_receiver_address: (\S+)$", VARS_FILE).group(1),
+            "otelcol_receiver_port": COLLECTOR_PORT,
+            "otelcol_self_port": COLLECTOR_SELF_PORT,
+            "otelcol_self_interval_ms": re.search(r"(?m)^otelcol_self_interval_ms: (\d+)$", VARS_FILE).group(1),
+        }
+        template = (APP / "src" / "deployment" / "templates" / "otelcol-contrib.yaml.j2").read_text()
+        return re.sub(r"{{ (\w+) }}", lambda match: values[match.group(1)], template)
+
     def git(self, args):
         # Newer git detaches an automatic maintenance run after a commit; its lock file
         # can still exist when the tree is first listed and be gone by the second listing.
@@ -322,6 +350,8 @@ class VerifyTests(unittest.TestCase):
                     "infinitary_user_unit": str(self.unit),
                     "infinitary_user_unit_link": str(self.unit_link),
                     "observability_host": "192.0.2.20",
+                    "otelcol_config_file": str(self.collector_config),
+                    "otelcol_binary": str(self.root / "bin" / "otelcol-contrib"),
                     "infinitary_update_script": str(self.update / "infinitary-update"),
                     "infinitary_update_unit_dir": str(self.update),
                     "infinitary_update_needrestart_file": str(self.update / "infinitary-update-needrestart.conf"),
@@ -818,6 +848,40 @@ class VerifyTests(unittest.TestCase):
         self.profile.write_text("personal\n")
         self.answers["systemctl show infinitary-update.timer"] = {"stdout": "Wed 2027-07-07 23:00:00 EDT\n"}
         self.assertEqual(self.failing(self.run_play()), [])
+
+    # HOO-522 provider-spend: a Collector that is off, another version or configured by hand would
+    # stop the spend reaching Grafana without a sign anywhere but a missing panel.
+    def test_reports_a_collector_config_that_is_not_the_repository_one(self):
+        self.collector_config.write_text(self.collector_config.read_text().replace("127.0.0.1", "0.0.0.0"))
+        self.only_failure("the Collector's configuration is the repository's")
+
+    def test_reports_a_collector_that_is_off_or_not_the_pinned_version(self):
+        for command, answer in (
+            ("systemctl is-enabled otelcol-contrib.service", {"stdout": "disabled\n", "rc": 1}),
+            ("systemctl is-active otelcol-contrib.service", {"stdout": "inactive\n", "rc": 3}),
+            ("otelcol-contrib --version", {"stdout": "otelcol-contrib version 0.166.0\n"}),
+            ("otelcol-contrib --version", {"stdout": f"otelcol-contrib version {PINNED_COLLECTOR}-rc1\n"}),
+        ):
+            with self.subTest(command=command, answer=answer):
+                self.answers = {**HEALTHY, command: answer}
+                self.only_failure(f"the Collector {PINNED_COLLECTOR} is installed, enabled and running")
+
+    def test_reports_a_collector_that_listens_beyond_the_loopback_address_or_not_on_its_port(self):
+        other = COLLECTOR_SOCKETS.replace(f"127.0.0.1:{COLLECTOR_SELF_PORT}", f"0.0.0.0:{COLLECTOR_SELF_PORT}")
+        for text in (
+            other,
+            COLLECTOR_SOCKETS + f'LISTEN 0 4096 [::1]:9999 [::]:* users:(("otelcol-contrib",pid=812,fd=9))\n',
+            COLLECTOR_SOCKETS.replace(f"127.0.0.1:{COLLECTOR_PORT}", "127.0.0.1:4317"),
+            "",
+        ):
+            with self.subTest(sockets=text):
+                self.answers = {**HEALTHY, "ss -H -ltnp": {"stdout": text}}
+                self.only_failure("listens nowhere else")
+
+    def test_a_collector_that_is_as_deployed_passes(self):
+        self.profile.write_text("personal\n")
+        result = self.run_play({"devtools_enabled": True})
+        self.assertEqual(self.failing(result), [], result.stdout)
 
     def test_reports_the_last_nightly_update_having_failed(self):
         self.answers["systemctl show infinitary-update.service"] = {"stdout": "timeout\n"}

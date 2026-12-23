@@ -8,6 +8,7 @@ drifting apart. Skipped without `ansible-playbook`. Run with
 """
 
 import grp
+import hashlib
 import json
 import os
 import pathlib
@@ -17,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 APP = pathlib.Path(__file__).resolve().parent.parent
@@ -69,6 +71,8 @@ class DeployTaskTests(unittest.TestCase):
             "Keep the admin user's services running without a login",
             "Make Infinitary start at boot",
             "Enable the nightly Infinitary update's timer",
+            "Install the Collector package",
+            "Enable and start the Collector",
             "Say that devtools is skipped",
             "Clone devtools",
             "Check that the tools devtools installs are on the PATH",
@@ -399,6 +403,231 @@ class InfinitaryUpdateTaskTests(TaskFileTests):
         self.log.write_text("")
         self.assertEqual(self.changes(self.run_tasks()), [])
         self.assertRegex(self.output, r"changed=0\b")
+
+
+OTELCOL_BINARY = """#!/bin/sh
+echo "otelcol-contrib $*" >> "$STUB_LOG"
+[ -z "$STUB_VALIDATE_FAILS" ]
+"""
+DPKG_QUERY = """#!/bin/sh
+echo "dpkg-query $*" >> "$STUB_LOG"
+[ -n "$STUB_OTELCOL_VERSION" ] && printf "install ok installed|%s" "$STUB_OTELCOL_VERSION"
+"""
+
+
+@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+class OtelCollectorTaskTests(TaskFileTests):
+    """HOO-522 provider-spend: the pinned Collector runs as a service with the repository's config, and a bad config stops the deploy."""
+
+    tasks = "otel-collector.yml"
+    stand_ins = {"systemctl": SYSTEMCTL, "dpkg-query": DPKG_QUERY}
+    pinned = re.search(r'(?m)^otelcol_version: "(.+)"$', (APP / "src" / "deployment" / "vars" / "main.yml").read_text()).group(1)
+    host = "192.0.2.20"
+
+    def setUp(self):
+        super().setUp()
+        self.env["STUB_OTELCOL_VERSION"] = self.pinned
+        self.config = self.root / "otelcol" / "config.yaml"
+        self.binary = self.root / "bin" / "otelcol-contrib"
+        self.binary.write_text(OTELCOL_BINARY)
+        self.binary.chmod(0o755)
+        self.extra = {}
+
+    def variables(self):
+        return {
+            "observability_host": self.host,
+            "otelcol_config_file": str(self.config),
+            "otelcol_binary": str(self.binary),
+            **self.extra,
+        }
+
+    def changes(self, calls):
+        return [call for call in calls if call.split()[0] == "systemctl" and call.split()[1] not in ("show", "is-enabled", "is-active")]
+
+    def validations(self, calls):
+        return [call for call in calls if call.startswith("otelcol-contrib validate --config=")]
+
+    def test_a_current_install_gets_the_config_checked_and_the_service_enabled_and_started(self):
+        calls = self.run_tasks()
+        text = self.config.read_text()
+        self.assertIn(f"http://{self.host}:30080/opentelemetry/v1/metrics", text)
+        self.assertEqual(os.stat(self.config).st_mode & 0o777, 0o644)
+        self.assertEqual(len(self.validations(calls)), 1)
+        self.assertEqual(self.changes(calls), ["systemctl enable otelcol-contrib.service", "systemctl start otelcol-contrib.service"])
+
+    def test_nothing_is_downloaded_or_installed_when_the_pinned_version_is_there(self):
+        self.run_tasks()
+        for name in ("Download the Collector package", "Install the Collector package"):
+            self.assertRegex(self.output, rf"TASK \[{name}\] \**\s+skipping")
+
+    def test_a_second_run_changes_nothing(self):
+        self.run_tasks()
+        self.log.write_text("")
+        self.assertEqual(self.changes(self.run_tasks()), [])
+        self.assertRegex(self.output, r"changed=0\b")
+
+    def test_a_new_config_restarts_the_running_collector_after_it_is_checked(self):
+        self.run_tasks()
+        self.log.write_text("")
+        self.host = "192.0.2.99"
+        calls = self.run_tasks()
+        self.assertIn("http://192.0.2.99:30080/", self.config.read_text())
+        self.assertEqual(self.changes(calls), ["systemctl restart otelcol-contrib.service"])
+        self.assertEqual(len(self.validations(calls)), 1)
+        self.assertLess(calls.index(self.validations(calls)[0]), calls.index("systemctl restart otelcol-contrib.service"))
+
+    def test_a_config_the_collector_does_not_accept_stops_the_deploy_before_any_restart(self):
+        self.run_tasks()
+        self.log.write_text("")
+        self.host = "192.0.2.99"
+        self.env["STUB_VALIDATE_FAILS"] = "1"
+        before = self.config.read_text()
+        result = self.run_play()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.changes(self.log.read_text().splitlines()), [])
+        self.assertEqual(self.config.read_text(), before)
+
+    def test_a_package_that_is_not_the_pinned_one_is_refused_before_it_is_installed(self):
+        self.env["STUB_OTELCOL_VERSION"] = ""
+        tampered = self.root / "tampered.deb"
+        tampered.write_bytes(b"not the release")
+        self.extra = {"otelcol_deb_url": tampered.as_uri()}
+        result = self.run_play()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertRegex(result.stdout + result.stderr, r"(?i)checksum")
+        self.assertEqual(self.changes(self.log.read_text().splitlines()), [])
+
+    def test_the_package_is_unpacked_and_the_config_checked_before_it_is_installed(self):
+        names = DeployTaskTests.names(self)
+        order = [next(n for n in names if n.endswith(w)) for w in (
+            "Unpack the packaged binary",
+            "Write the Collector's configuration",
+            "Check the configuration with the package about to be installed",
+            "Install the Collector package",
+            "Enable and start the Collector",
+        )]
+        self.assertEqual([names.index(n) for n in order], sorted(names.index(n) for n in order))
+
+
+IN_GUEST = os.environ.get("FIRSTMATE_TEST_GUEST") == "1"
+
+
+@unittest.skipUnless(ANSIBLE and IN_GUEST, "runs inside the disposable Ubuntu guest that tests/test_otel_collector.py starts")
+class OtelCollectorPackageGuestTests(TaskFileTests):
+    """HOO-522 provider-spend: the real pinned package installs over the repository's config, and a package whose binary rejects it never installs.
+
+    apt and dpkg change the machine, so these run only as root in a throwaway Ubuntu container."""
+
+    tasks = "otel-collector.yml"
+    stand_ins = {"systemctl": SYSTEMCTL}
+    pinned = OtelCollectorTaskTests.pinned
+    config = pathlib.Path("/etc/otelcol-contrib/config.yaml")
+
+    def setUp(self):
+        super().setUp()
+        subprocess.run(["dpkg", "--purge", "otelcol-contrib"], check=True, capture_output=True)
+        shutil.rmtree(self.config.parent, ignore_errors=True)
+        self.extra = {"otelcol_deb_url": os.environ["FIRSTMATE_TEST_DEB"]}
+
+    def variables(self):
+        return {"observability_host": "192.0.2.20", "otelcol_config_file": str(self.config), **self.extra}
+
+    def installed(self):
+        done = subprocess.run(["dpkg-query", "--show", "--showformat=${Status}|${Version}", "otelcol-contrib"], capture_output=True, text=True)
+        status, _, version = done.stdout.partition("|")
+        return version if done.returncode == 0 and status == "install ok installed" else None
+
+    def staging_left(self):
+        return list(pathlib.Path(tempfile.gettempdir()).glob("otelcol-contrib-*"))
+
+    def test_the_pinned_package_installs_over_the_repositorys_config_and_the_service_is_enabled_and_started(self):
+        calls = self.run_tasks()
+        self.assertEqual(self.installed(), self.pinned)
+        text = self.config.read_text()
+        self.assertIn("http://192.0.2.20:30080/opentelemetry/v1/metrics", text)
+        self.assertNotIn("0.0.0.0", text, "apt replaced the repository's config with the package's own")
+        checked = subprocess.run(["/usr/bin/otelcol-contrib", "validate", f"--config={self.config}"], capture_output=True, text=True)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        self.assertEqual([c for c in calls if c.startswith("systemctl") and c.split()[1] in ("enable", "start", "restart")],
+                         ["systemctl enable otelcol-contrib.service", "systemctl start otelcol-contrib.service"])
+        self.assertEqual(self.staging_left(), [])
+
+    def listeners_of(self, pid):
+        """Every (address, port) the process listens on, IPv4 and IPv6, read from the kernel's table by the process's socket inodes."""
+        inodes = set()
+        for fd in pathlib.Path(f"/proc/{pid}/fd").iterdir():
+            try:
+                target = os.readlink(fd)
+            except FileNotFoundError:
+                # The Collector opens and closes files while it starts, so a descriptor can go between the listing and the read.
+                continue
+            if target.startswith("socket:["):
+                inodes.add(target[8:-1])
+        found = set()
+        for table in ("tcp", "tcp6"):
+            for line in pathlib.Path(f"/proc/net/{table}").read_text().splitlines()[1:]:
+                fields = line.split()
+                if fields[3] == "0A" and fields[9] in inodes:
+                    address, number = fields[1].split(":")
+                    found.add((table, address, int(number, 16)))
+        return found
+
+    def test_the_installed_collector_started_on_the_repositorys_config_listens_on_the_loopback_address_only(self):
+        self.run_tasks()
+        process = subprocess.Popen(["/usr/bin/otelcol-contrib", f"--config={self.config}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.terminate)
+        deadline = time.time() + 30
+        while time.time() < deadline and len(self.listeners_of(process.pid)) < 2:
+            time.sleep(0.2)
+        # 0100007F is 127.0.0.1 in the kernel's table; nothing on IPv6 or on any other port.
+        self.assertEqual(self.listeners_of(process.pid), {("tcp", "0100007F", 4318), ("tcp", "0100007F", 4319)})
+
+    def test_a_held_collector_at_the_pinned_version_is_not_installed_again_and_a_changed_config_restarts_it(self):
+        self.run_tasks()
+        subprocess.run(["apt-mark", "hold", "otelcol-contrib"], check=True, capture_output=True)
+        self.addCleanup(subprocess.run, ["apt-mark", "unhold", "otelcol-contrib"], capture_output=True)
+        self.log.write_text("")
+        self.extra["observability_host"] = "192.0.2.99"
+        calls = self.run_tasks()
+        self.assertNotRegex(self.output, r"TASK \[Install the Collector package\] \**\s+changed")
+        self.assertIn("http://192.0.2.99:30080/", self.config.read_text())
+        self.assertIn("systemctl restart otelcol-contrib.service", calls)
+
+    def test_a_removed_package_whose_config_files_remain_is_installed_again(self):
+        self.run_tasks()
+        subprocess.run(["dpkg", "--remove", "otelcol-contrib"], check=True, capture_output=True)
+        self.assertTrue(self.config.exists(), "dpkg --remove keeps the config file, and the version stays in its records")
+        self.log.write_text("")
+        self.run_tasks()
+        self.assertEqual(self.installed(), self.pinned)
+
+    def test_a_new_package_that_rejects_the_unchanged_config_is_never_installed(self):
+        self.run_tasks()
+        before = self.config.read_bytes()
+        tree = self.root / "pkg"
+        (tree / "DEBIAN").mkdir(parents=True)
+        (tree / "usr" / "bin").mkdir(parents=True)
+        (tree / "DEBIAN" / "control").write_text("Package: otelcol-contrib\nVersion: 99.0.0\nArchitecture: all\nMaintainer: t <t@example.com>\nDescription: rejects every config\n")
+        program = tree / "usr" / "bin" / "otelcol-contrib"
+        program.write_text("#!/bin/sh\nexit 1\n")
+        program.chmod(0o755)
+        deb = self.root / "newer.deb"
+        subprocess.run(["dpkg-deb", "--build", "--root-owner-group", str(tree), str(deb)], check=True, capture_output=True)
+        self.extra = {
+            "otelcol_version": "99.0.0",
+            "otelcol_deb_url": deb.as_uri(),
+            "otelcol_deb_sha256": hashlib.sha256(deb.read_bytes()).hexdigest(),
+        }
+        self.log.write_text("")
+        result = self.run_play()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertRegex(result.stdout + result.stderr, r"(?s)Check the configuration with the package about to be installed.*FAILED|FAILED.*Check the configuration with the package")
+        self.assertNotRegex(result.stdout, r"TASK \[Install the Collector package\]")
+        self.assertEqual(self.config.read_bytes(), before, "the config bytes are the same, so only the new package's own check can stop it")
+        self.assertEqual(self.installed(), self.pinned)
+        self.assertEqual([c for c in self.log.read_text().splitlines() if c.split()[1] in ("enable", "start", "restart")], [])
+        self.assertEqual(self.staging_left(), [])
 
 
 @unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")

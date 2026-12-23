@@ -53,7 +53,7 @@ defines the VM, Ansible sets up the guest.
 | 2    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml) | Stops when the VM exists and the shared Terraform state does not hold it. Checks the guest id, the Ubuntu template, the memory budget and the thin pool, enables snippets, writes the cloud-init user-data snippet and the [keyring password file](#the-keyring-opens-by-itself). Reads every other guest and changes none.                                                                                                                                                                                                                                                                                                              |
 | 3    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Applies the plan of step 1.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | 4    | Ansible   | [`provision.yml`](src/provision/provision.yml)     | Checks that the VM's settings name the keyring password file, then waits for the guest agent and port 22.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| 5    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, the [Home Assistant config share](#home-assistant-config-share), XFCE, LightDM, xrdp on loopback, [console and RDP together](#using-rdp-and-the-console-together), the [keyring and keyboard](#keyring-and-keyboard-over-rdp) fixes, Infinitary, the [boot login and Infinitary at boot](#after-a-restart), the [keyring unlock](#the-keyring-opens-by-itself), its [nightly update](#nightly-update), the [devtools](#devtools) step, then what the repository's tests need: a default [Yarn](#yarn-and-the-full-test-run) and [PowerShell](#powershell). |
+| 5    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, the [Home Assistant config share](#home-assistant-config-share), XFCE, LightDM, xrdp on loopback, [console and RDP together](#using-rdp-and-the-console-together), the [keyring and keyboard](#keyring-and-keyboard-over-rdp) fixes, Infinitary, the [boot login and Infinitary at boot](#after-a-restart), the [keyring unlock](#the-keyring-opens-by-itself), its [nightly update](#nightly-update), the [Collector for Infinitary's spend](#infinitary-spend-in-grafana), the [devtools](#devtools) step, then what the repository's tests need: a default [Yarn](#yarn-and-the-full-test-run) and [PowerShell](#powershell). |
 | 6    | Ansible   | [`verify.yml`](src/deployment/verify.yml)          | PASS or FAIL for each item. It fails the run when any item fails.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 ## The VM
@@ -545,6 +545,64 @@ sudo systemctl start infinitary-update              # update now, as the timer d
 sudo systemctl disable --now infinitary-update.timer   # stop the nightly updates until the next deploy
 ```
 
+## Infinitary spend in Grafana
+
+Infinitary's estimated spend and token counts reach Grafana's **Infinitary spend** dashboard (uid
+`infinitary-spend`, [`dashboards/infinitary-spend.json`](../../deployments/base/grafana/dashboards/infinitary-spend.json))
+by provider, model and token type. The path:
+
+1. Infinitary's usage reporting connection posts OTLP/HTTP JSON to `http://127.0.0.1:4318` every ten
+   minutes. It never retries and never sends a batch twice.
+2. The OpenTelemetry Collector Contrib on this VM
+   ([`tasks/otel-collector.yml`](src/deployment/tasks/otel-collector.yml), config
+   [`templates/otelcol-contrib.yaml.j2`](src/deployment/templates/otelcol-contrib.yaml.j2)) keeps only
+   `infinitary.cost.usage` and `gen_ai.client.token.usage`, removes `user.email`, accepts and drops traces
+   and logs, and sends protobuf to the shared VictoriaMetrics' OpenTelemetry endpoint,
+   `http://<observability_host>:<observability_port>/opentelemetry/v1/metrics`. The store reads protobuf
+   only, which is why the Collector is there.
+3. The dashboard reads the series. Each batch is a delta, so every panel adds the points of its window
+   with `sum_over_time`; `rate` and `increase` would give wrong numbers. The default range is 30 days.
+
+The Collector is the release's own `.deb`, pinned by version and SHA-256 in
+[`vars/main.yml`](src/deployment/vars/main.yml) (`otelcol_version`, `otelcol_deb_sha256`), and runs as the
+package's `otelcol-contrib.service` as the `otelcol-contrib` user. Both its listeners, `127.0.0.1:4318`
+for Infinitary and `127.0.0.1:4319` for its own counters, are on the loopback address only. `deploy` unpacks the package into a root-only folder made for the run and removed after it, and checks the
+config with the package's own `otelcol-contrib validate` before anything changes: when the config changes, and
+again on every package change, so a new package that meets the same config bytes is checked too. The package
+restarts the service itself as it installs, so a config it does not accept stops the deploy with the running
+config and service untouched. The config is written before the package, whose own config listens on every address. A newer pin installs over the old one.
+
+- **Each batch is sent once.** The exporter's retry and queue are off. A retry would add a second copy
+  after a slow answer or a restart, and Infinitary would not know. A batch the store refuses is lost, and
+  the receiver answers Infinitary with the error so its own warning shows.
+- **Lost metric points are counted, not every loss.** The Collector pushes its own
+  `otelcol_exporter_send_failed_metric_points` to the store through a second exporter, so a failed push of the
+  counter is not counted as a lost send. The unit is a metric point (a cost point or a token point), not a
+  report. The count lives in the Collector's memory: a restart before the next push can erase it, and while the
+  store is down the counter cannot arrive either, so the dashboard's **Failed points** panels have a gap.
+  The counter shows only after the first failure, so an empty panel means none reported. A gap in the spend
+  panels is the other sign of a loss.
+- **The email never leaves the VM.** `user.email` is removed from resources and points before the export.
+  The dashboard has no per-person view.
+- **Data starts at the first save.** Nothing is imported from before.
+
+To start it, after a deploy and `verify` (run by you, never by an agent): in Infinitary open
+**Settings > Intelligence**, add the usage reporting connection beside the cost limit, choose OTLP/HTTP, enter
+`http://127.0.0.1:4318`, choose the standard format, leave prompts and replies off and add no headers, and save. Check it with `gcx`:
+
+```sh
+timeout 20 gcx metrics query 'count_over_time({"infinitary.cost.usage"}[1h])'
+timeout 20 gcx metrics query 'sum(sum_over_time({"gen_ai.client.token.usage_sum"}[1h]))'
+systemctl status otelcol-contrib                       # on the VM
+journalctl -u otelcol-contrib --since "1 hour ago"     # a refused batch is logged here
+```
+
+`tests/test_otel_collector.py` runs the real Collector, with the config `deploy` writes, into a
+VictoriaMetrics of the cluster's version in Docker, posts bodies in Infinitary 0.8.20's standard format
+(copied from its source into `tests/fixtures/infinitary_usage.py`), and runs the dashboard's own queries over 30
+days and a year. Metric and label names keep their dots in the store, so the queries quote them:
+`{"infinitary.cost.usage"}`, `by ("gen_ai.provider.name")`.
+
 ## devtools
 
 `deploy` applies the personal-profile devtools by default (`devtools_enabled: true` in
@@ -875,6 +933,10 @@ start-at-boot` over SSH finding the user manager (it needs `XDG_RUNTIME_DIR`, wh
   newer stable release and reported success; the keyring stayed unlocked and xrdp kept running. Not seen on the
   VM: a release being installed, the restart after it, and the keyring and xrdp across that. Those ran only in
   Ubuntu 24.04 containers with the real packages, a scripted AI model, a throwaway keyring and a stand-in service.
+- **The Collector on the VM.** Its tasks, config and verify checks run only against stand-in commands, and the
+  Collector itself with the rendered config runs only in Docker (`tests/test_otel_collector.py`). Not seen: `deploy`
+  installing the package on the VM, `verify` passing for it, and a real Infinitary batch arriving in the shared
+  store. The first of those is after the first `deploy` that carries it, and the last after Usage reporting is saved.
 - **Two cases of `deploy`:** unlocking an admin password that cloud-init
   [locked](#resizing-rebuilding-removing), because the password was not locked when `deploy` last ran, and the
   message that names a [devtools](#devtools) checkout it left unpulled.

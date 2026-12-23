@@ -156,6 +156,29 @@ infinitary_update_unit_dir: /etc/systemd/system
 infinitary_update_needrestart_file: /etc/needrestart/conf.d/infinitary-update.conf
 observability_port: 30080
 
+# The OpenTelemetry Collector Contrib (tasks/otel-collector.yml): Infinitary's Usage reporting
+# connection posts its estimated spend to it on the loopback address, and it passes the two spend
+# series on to VictoriaMetrics' OpenTelemetry endpoint on observability_host:observability_port.
+# The version and the checksum are pinned together; the checksum is the SHA-256 of
+# otelcol-contrib_<version>_linux_amd64.deb that the release publishes. Both ports are on the
+# loopback address only; otelcol_self_port takes the Collector's own counters.
+otelcol_version: "0.167.0"
+otelcol_deb_sha256: 2e4ef4cf8de3249834de36409ea2b58b0acc77910630a1bbc6a60f89ef92f943
+otelcol_deb_url: "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v{{ otelcol_version }}/otelcol-contrib_{{ otelcol_version }}_linux_amd64.deb"
+otelcol_deb_name: "otelcol-contrib_{{ otelcol_version }}_linux_amd64.deb"
+# Where the package puts the binary, so the unpacked copy is found under the same path.
+otelcol_packaged_binary: /usr/bin/otelcol-contrib
+otelcol_receiver_address: 127.0.0.1
+otelcol_receiver_port: 4318
+otelcol_self_port: 4319
+# Milliseconds between two pushes of the Collector's own counters.
+otelcol_self_interval_ms: 60000
+otelcol_config_file: /etc/otelcol-contrib/config.yaml
+otelcol_binary: /usr/bin/otelcol-contrib
+otelcol_service: otelcol-contrib.service
+# The file under templates/ that is installed as otelcol_config_file.
+otelcol_config_source: otelcol-contrib.yaml.j2
+
 # The Home Assistant config share (tasks/home-assistant-config.yml). The address comes
 # from scripts/deploy.ts (truenas/ip). The login is in a root-only file written from
 # 1Password and named by the fstab line. The mount is lazy (x-systemd.automount)

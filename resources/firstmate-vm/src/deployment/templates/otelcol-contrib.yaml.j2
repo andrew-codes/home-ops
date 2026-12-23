@@ -1,0 +1,88 @@
+# Managed by the firstmate-vm deploy (src/deployment/tasks/otel-collector.yml). Do not edit by hand.
+#
+# Infinitary's "Usage reporting" connection posts its spend here (OTLP/HTTP, plain http, loopback
+# only). Only the two spend series go on to the shared VictoriaMetrics, without the person's
+# email. VictoriaMetrics reads protobuf, not the JSON Infinitary sends, which is why this is here.
+#
+# A batch is sent once: Infinitary never retries and never backfills, and the Collector's own
+# retry and queue would only add a second copy after a restart or a slow answer. A refused batch
+# is lost, and its metric points are counted in otelcol_exporter_send_failed_metric_points_total
+# (in the Collector's memory, so a restart before it is exported can erase the count).
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: "{{ otelcol_receiver_address }}:{{ otelcol_receiver_port }}"
+  # The Collector's own counters, pushed by its internal telemetry (service.telemetry below).
+  otlp/self:
+    protocols:
+      http:
+        endpoint: "{{ otelcol_receiver_address }}:{{ otelcol_self_port }}"
+
+processors:
+  filter/spend:
+    error_mode: ignore
+    metrics:
+      metric:
+        - 'not (name == "infinitary.cost.usage" or name == "gen_ai.client.token.usage")'
+  # The email names a person; nothing in the dashboards needs it.
+  transform/no-email:
+    error_mode: ignore
+    metric_statements:
+      - context: resource
+        statements:
+          - delete_key(resource.attributes, "user.email")
+      - context: datapoint
+        statements:
+          - delete_key(datapoint.attributes, "user.email")
+  filter/failed-sends:
+    error_mode: ignore
+    metrics:
+      metric:
+        - 'name != "otelcol_exporter_send_failed_metric_points"'
+
+exporters:
+  otlp_http/victoriametrics:
+    metrics_endpoint: "http://{{ observability_host }}:{{ observability_port }}/opentelemetry/v1/metrics"
+    encoding: proto
+    retry_on_failure:
+      enabled: false
+    sending_queue:
+      enabled: false
+  # Its own exporter, so that a failed push of the counters is not counted as a lost spend batch.
+  otlp_http/victoriametrics-self:
+    metrics_endpoint: "http://{{ observability_host }}:{{ observability_port }}/opentelemetry/v1/metrics"
+    encoding: proto
+    retry_on_failure:
+      enabled: false
+    sending_queue:
+      enabled: false
+  nop:
+
+service:
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      processors: [filter/spend, transform/no-email]
+      exporters: [otlp_http/victoriametrics]
+    metrics/self:
+      receivers: [otlp/self]
+      processors: [filter/failed-sends]
+      exporters: [otlp_http/victoriametrics-self]
+    # Accepted and dropped, so a signal that is not spend is not a failed send on Infinitary's side.
+    traces:
+      receivers: [otlp]
+      exporters: [nop]
+    logs:
+      receivers: [otlp]
+      exporters: [nop]
+  telemetry:
+    metrics:
+      level: normal
+      readers:
+        - periodic:
+            interval: {{ otelcol_self_interval_ms }}
+            exporter:
+              otlp:
+                protocol: http/protobuf
+                endpoint: "http://{{ otelcol_receiver_address }}:{{ otelcol_self_port }}/v1/metrics"

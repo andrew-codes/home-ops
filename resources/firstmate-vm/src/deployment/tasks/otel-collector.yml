@@ -1,0 +1,90 @@
+---
+# The OpenTelemetry Collector Contrib, the loopback address Infinitary's Usage reporting posts its
+# spend to (templates/otelcol-contrib.yaml.j2 says what it passes on). The release's own Ubuntu
+# package, pinned by version and checksum, run by its own systemd unit as the otelcol-contrib user.
+# Installed when it is not installed (a removed package keeps its config files and its version in
+# dpkg's records; a held one is still installed, so only the last word of its status counts) or when the installed version is not the pinned one, so a newer pin upgrades it.
+- name: Read the installed Collector status and version
+  ansible.builtin.command: dpkg-query --show --showformat=${Status}|${Version} otelcol-contrib
+  register: otelcol_installed
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: Remember whether the Collector needs installing
+  ansible.builtin.set_fact:
+    otelcol_install: >-
+      {{ otelcol_installed.rc != 0
+         or otelcol_installed.stdout.split('|')[0].split(' ')[-1] != 'installed'
+         or otelcol_installed.stdout.split('|')[-1] != otelcol_version }}
+
+- name: Make the Collector's configuration folder
+  ansible.builtin.file:
+    path: "{{ otelcol_config_file | dirname }}"
+    state: directory
+    owner: "{{ system_file_owner }}"
+    group: "{{ system_file_group }}"
+    mode: "0755"
+
+# The package's own postinstall restarts the service, so the configuration must be right before
+# apt runs. A package that has to be installed is unpacked, in a root-only folder made for this run,
+# and its own binary checks the configuration first. Ansible's validate covers a configuration that
+# changes; the check after it covers a new package that meets the same configuration bytes.
+- name: Stage, check and install the Collector
+  block:
+    - name: Make a root-only folder for the package
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: otelcol-contrib-
+      register: otelcol_stage
+      when: otelcol_install | bool
+
+    - name: Download the Collector package
+      ansible.builtin.get_url:
+        url: "{{ otelcol_deb_url }}"
+        dest: "{{ otelcol_stage.path }}/{{ otelcol_deb_name }}"
+        checksum: "sha256:{{ otelcol_deb_sha256 }}"
+        mode: "0600"
+      when: otelcol_install | bool
+
+    - name: Unpack the packaged binary
+      ansible.builtin.command: dpkg-deb --extract {{ otelcol_stage.path }}/{{ otelcol_deb_name }} {{ otelcol_stage.path }}/unpacked
+      changed_when: false
+      when: otelcol_install | bool
+
+    # Ansible renders to a temporary file and runs validate on it, replacing the config only when the
+    # Collector accepts it. The file is written before the package: the package's own config listens
+    # on every address, and it is a conffile that apt keeps as it finds it (Ansible passes
+    # --force-confold), so a first install starts with this one.
+    - name: Write the Collector's configuration
+      ansible.builtin.template:
+        src: "{{ otelcol_config_source }}"
+        dest: "{{ otelcol_config_file }}"
+        owner: "{{ system_file_owner }}"
+        group: "{{ system_file_group }}"
+        mode: "0644"
+        validate: "{{ (otelcol_stage.path ~ '/unpacked' ~ otelcol_packaged_binary) if (otelcol_install | bool) else otelcol_binary }} validate --config=%s"
+      register: otelcol_config
+
+    - name: Check the configuration with the package about to be installed
+      ansible.builtin.command: "{{ otelcol_stage.path }}/unpacked{{ otelcol_packaged_binary }} validate --config={{ otelcol_config_file }}"
+      changed_when: false
+      when: otelcol_install | bool
+
+    - name: Install the Collector package
+      ansible.builtin.apt:
+        deb: "{{ otelcol_stage.path }}/{{ otelcol_deb_name }}"
+        state: present
+      when: otelcol_install | bool
+  always:
+    - name: Remove the package folder
+      ansible.builtin.file:
+        path: "{{ otelcol_stage.path }}"
+        state: absent
+      when: (otelcol_stage | default({})).path is defined
+
+- name: Enable and start the Collector
+  ansible.builtin.systemd:
+    name: "{{ otelcol_service }}"
+    enabled: true
+    state: "{{ 'restarted' if (otelcol_config is changed and not (otelcol_install | bool)) else 'started' }}"
