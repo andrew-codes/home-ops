@@ -439,7 +439,7 @@
               ansible.builtin.assert:
                 that:
                   - ansible_failed_task.name == 'Report the WinNUT-Client step'
-                  - ansible_failed_result.msg is search('WinNUT-Client step failed: .*FAILED step=locate .*WinNUT-Client\.exe is not in any of')
+                  - ansible_failed_result.msg is search('WinNUT-Client step failed:.*FAILED step=locate .*WinNUT-Client\.exe is not in any of')
                   - nut_monitor_username not in ansible_failed_result.msg
                   - check_monitor_password not in ansible_failed_result.msg
                   - nut_server_address not in ansible_failed_result.msg
