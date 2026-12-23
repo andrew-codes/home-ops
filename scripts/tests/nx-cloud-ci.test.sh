@@ -113,8 +113,10 @@ check "scripts:test and windows-dev:test resolve to uncached" "scripts:test:fals
   '[.[] | select((.project == "scripts" or .project == "windows-dev") and .name == "test") | "\(.project):\(.name):\(.cache)"] | sort | join(",")' resolved_json
 
 # Intent: a run with an empty token (Dependabot, forks) runs every test with no cache of either kind.
-check "each Nx call in a token step skips the cache when the token is empty" "true" \
-  '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | .run as $r | ($r | contains("[ -n \"$NX_CLOUD_ACCESS_TOKEN\" ] || skip=\"--skip-nx-cache\"")) and (([$r | scan("yarn nx")] | length) == ([$r | scan("[$]skip")] | length))] | all' tests_json
+check "each token step runs the audited runner and passes the skip flag when the token is empty" "true" \
+  '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | .run as $r | ($r | contains("[ -n \"$NX_CLOUD_ACCESS_TOKEN\" ] || skip=\"--skip-nx-cache\"")) and (([$r | scan("check-test-inputs[.]py --run [$]skip")] | length) == 1) and (([$r | scan("yarn nx")] | length) == 0)] | all' tests_json
+check "no job runs a separate audit of the tests' inputs" "0" \
+  '[.jobs | to_entries[] | select(.key == "trace_inputs")] | length' tests_json
 check "the coverage step, which holds the Codecov token, uses no cloud" "true" \
   '[.jobs.other.steps[] | select(.name == "Coverage") | .env.NX_NO_CLOUD] | first' tests_json
 

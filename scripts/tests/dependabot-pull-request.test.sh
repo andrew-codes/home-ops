@@ -69,7 +69,7 @@ check "Verify PR - Tests fails unless the tests job succeeded" "success" \
   '.jobs.run_tests.steps[0] | select(.run == "[ \"$TESTS\" = success ]") | .env.TESTS | select(. == "${{ needs.tests.result }}") | "success"'
 check "the only job in tests.yml with an if is the last one, and its if is always()" "verify always()" \
   '[.jobs | to_entries[] | select(.value | has("if")) | "\(.key) \(.value.if)"] | join(",")' tests_json
-check "the last job in tests.yml waits for every other job" "firstmate_vm other pve_windows_dev trace_inputs" \
+check "the last job in tests.yml waits for every other job" "firstmate_vm other pve_windows_dev" \
   '[.jobs.verify.needs[]] | sort | join(" ")' tests_json
 check "the test jobs run on hosted runners" "0" \
   '[.jobs | to_entries[] | select(.value."runs-on" != "ubuntu-latest")] | length' tests_json
