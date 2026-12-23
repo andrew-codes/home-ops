@@ -301,7 +301,9 @@ function Test-WinNutClientTaskCurrent {
     .DESCRIPTION
         Read from the task itself, so a task someone disabled or edited is
         registered again. Task Scheduler gives a local account's user back
-        with or without its domain, so both are accepted.
+        with or without its domain, so both are accepted. The trigger it
+        registers has no end date: an end date, or a start date still to
+        come, can keep the client from starting at the next sign-in.
     .PARAMETER Task
         What Get-ScheduledTask returns for it, or $null when there is none.
     #>
@@ -315,10 +317,14 @@ function Test-WinNutClientTaskCurrent {
     $users = @($User, ($User -split '\\')[-1])
     $actions = @($Task.Actions)
     $triggers = @($Task.Triggers)
+    $start = [datetime]::MinValue
+    $startsLater = "$($triggers[0].StartBoundary)" -and
+        (-not [datetime]::TryParse("$($triggers[0].StartBoundary)", [ref]$start) -or $start -gt (Get-Date))
     return [bool]("$($Task.State)" -ne 'Disabled' -and $Task.Settings.Enabled -and
         $actions.Count -eq 1 -and $actions[0].Execute -eq $Executable -and
         $triggers.Count -eq 1 -and $triggers[0].CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' -and
         $triggers[0].Enabled -and $users -contains $triggers[0].UserId -and
+        -not "$($triggers[0].EndBoundary)" -and -not $startsLater -and
         $users -contains $Task.Principal.UserId -and
         "$($Task.Principal.LogonType)" -eq 'Interactive' -and "$($Task.Principal.RunLevel)" -eq 'Limited' -and
         -not $Task.Settings.DisallowStartIfOnBatteries -and -not $Task.Settings.StopIfGoingOnBatteries -and
@@ -473,9 +479,11 @@ function Start-WinNutClient {
         }
         Wait-Process -Id $ids -Timeout $TimeoutSeconds -ErrorAction SilentlyContinue
         # Stop-Process and Wait-Process only report a failure, so the
-        # processes are read back: a client that did not exit fails the
-        # step rather than passing as stopped.
-        $left = @((Get-WinNutClientSessionState).Client | Where-Object { $ids -contains $_.ProcessId })
+        # processes are read back by id: a client that did not exit fails
+        # the step before RestartPending is cleared, rather than passing as
+        # stopped. The owner lookup is not repeated, since a lookup that
+        # fails would hide a process that still runs.
+        $left = @(Get-Process -Id $ids -ErrorAction SilentlyContinue | ForEach-Object { [pscustomobject]@{ ProcessId = $_.Id } })
         if ($left.Count -gt 0) {
             throw ("WinNUT-Client process {0} did not exit within {1} s{2}" -f (($left | ForEach-Object ProcessId) -join ', '), $TimeoutSeconds,
                 $(if ($stopErrors) { "; Stop-Process: $($stopErrors[0].Exception.Message)" } else { '.' }))

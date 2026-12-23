@@ -28,8 +28,9 @@
 #      locate step and no NUT setting;
 #   6. the next run restarts the client that run 5 left with older settings.
 # Each run's RESULT line also says how many clients it stopped. At the end it
-# removes everything it added and checks that no program file, setting, task
-# or scripts folder is left.
+# removes everything it added, keeping an install folder that was there
+# before, and checks that no program file, setting, task or scripts folder of
+# its own is left.
 - name: Check the gaming PC's WinNUT-Client step on a disposable Windows host
   hosts: all
   gather_facts: false
@@ -89,6 +90,8 @@
           execute = $task.Actions[0].Execute
           trigger_user = "$($task.Triggers[0].UserId)"
           trigger_enabled = [bool]$task.Triggers[0].Enabled
+          trigger_start = "$($task.Triggers[0].StartBoundary)"
+          trigger_end = "$($task.Triggers[0].EndBoundary)"
           logon_type = "$($task.Principal.LogonType)"
           run_level = "$($task.Principal.RunLevel)"
           trigger = $task.Triggers[0].CimClass.CimClassName
@@ -118,6 +121,15 @@
             settings = (Test-Path 'HKCU:\Software\WinNUT') -or (Test-Path 'HKCU:\Software\gaming-pc\nut-client')
             running = @(Get-Process -Name 'WinNUT-Client' -ErrorAction SilentlyContinue).Count -gt 0
             task = [bool](Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)
+            program_files = @(
+              @(foreach ($root in "$env:LOCALAPPDATA\Programs", ${env:ProgramFiles(x86)}, $env:ProgramFiles) { Join-Path $root 'WinNUT-client\WinNUT-Client.exe' }) +
+              @(Get-ChildItem -Path "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Filter 'nutdotnet.WinNUT*' -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'WinNUT-Client.exe' }) |
+              Where-Object { Test-Path -LiteralPath $_ })
+            # Folders an earlier install left behind; the cleanup keeps them.
+            install_folders = @(
+              @(foreach ($root in "$env:LOCALAPPDATA\Programs", ${env:ProgramFiles(x86)}, $env:ProgramFiles) { Join-Path $root 'WinNUT-client' }) +
+              @(Get-ChildItem -Path "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Filter 'nutdotnet.WinNUT*' -Directory -ErrorAction SilentlyContinue | ForEach-Object FullName) |
+              Where-Object { Test-Path -LiteralPath $_ })
           }
         parameters:
           TaskName: "{{ check_task_name }}"
@@ -127,6 +139,7 @@
       ansible.builtin.assert:
         that:
           - not before.result.installed
+          - before.result.program_files | length == 0
           - not before.result.settings
           - not before.result.running
           - not before.result.task
@@ -213,6 +226,7 @@
               - after_first.result.task.settings_enabled
               - after_first.result.task.execute in after_first.result.client_paths
               - after_first.result.task.trigger_enabled
+              - after_first.result.task.trigger_end == ''
               - (after_first.result.task.trigger_user | lower) == (ansible_user | lower) or (after_first.result.task.trigger_user | lower).endswith('\\' ~ (ansible_user | lower))
               - after_first.result.task.logon_type == 'Interactive'
               - after_first.result.task.run_level == 'Limited'
@@ -383,6 +397,7 @@
           vars:
             ansible_become_user: "{{ ansible_user }}"
             ansible_become_password: "{{ windows_password }}"
+          register: moved_exe
 
         - name: "5. Run without WinNUT-Client.exe"
           block:
@@ -458,25 +473,22 @@
         - name: Remove WinNUT-Client, its settings, its sign-in task and the scripts folder
           ansible.windows.win_powershell:
             script: |
-              param($Folder, $TaskName, $Executable)
+              param($Folder, $TaskName, $Executable, [string]$Moved, [string[]]$KeepFolders)
               $ErrorActionPreference = 'Continue'
               Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
               Get-Process -Name 'WinNUT-Client' -ErrorAction SilentlyContinue | Stop-Process -Force
               Start-Sleep -Seconds 2
-              # Run 5 moves the program the task starts, which can sit in
-              # WinGet's Packages folder, deeper than the search below reaches.
-              if ($Executable -and (Test-Path -LiteralPath "$Executable.check-moved")) {
+              # Only the program run 5 moved goes back, so the uninstall finds it.
+              if ($Moved -eq 'True' -and $Executable -and (Test-Path -LiteralPath "$Executable.check-moved")) {
                 Move-Item -LiteralPath "$Executable.check-moved" -Destination $Executable -Force
               }
-              Get-ChildItem -Path "$env:LOCALAPPDATA\Programs", ${env:ProgramFiles(x86)}, $env:ProgramFiles -Filter 'WinNUT-Client.exe.check-moved' -Recurse -Depth 2 -ErrorAction SilentlyContinue |
-                ForEach-Object { Move-Item -LiteralPath $_.FullName -Destination ($_.FullName -replace '\.check-moved$', '') }
               & pwsh -NoProfile -Command ". '$Folder\logging.ps1'; . '$Folder\winget.ps1'; Uninstall-WingetPackage -Id nutdotnet.WinNUT -Name WinNUT-Client"
-              # The check refuses a host that had WinNUT-Client, so a folder the
-              # uninstall leaves behind (WinNUT-Client writes its log there) is
-              # the check's own.
+              # The uninstall can leave the install folder (WinNUT-Client
+              # writes its log there). It goes only when the check's install
+              # made it: a folder there before the check is kept.
               if ($Executable) {
                 $installFolder = Split-Path -Parent $Executable
-                if ((Test-Path -LiteralPath $installFolder) -and ((Split-Path -Leaf $installFolder) -like 'WinNUT*' -or (Split-Path -Leaf $installFolder) -like 'nutdotnet.WinNUT*')) {
+                if ((Test-Path -LiteralPath $installFolder) -and @($KeepFolders | Where-Object { $_ -eq $installFolder }).Count -eq 0) {
                   Remove-Item -LiteralPath $installFolder -Recurse -Force
                 }
               }
@@ -491,6 +503,8 @@
               Folder: "{{ check_dir.path }}"
               TaskName: "{{ check_task_name }}"
               Executable: "{{ after_first.result.task.execute | default('') }}"
+              Moved: "{{ moved_exe is defined and moved_exe is succeeded }}"
+              KeepFolders: "{{ before.result.install_folders }}"
           when: check_dir.path is defined
           become: yes
           become_method: runas

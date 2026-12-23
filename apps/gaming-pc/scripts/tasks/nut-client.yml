@@ -33,9 +33,10 @@
     NUT_BATTERY_CHARGE_FLOOR: "{{ nut_battery_charge_floor }}"
 
 # The script's FAILED line already has the monitor credentials and the server
-# address hidden. This checks again, in any letter case, before showing it or
-# Ansible's own message (a become or connection failure prints no FAILED line),
-# and withholds a reason that still holds one of them or the Windows password.
+# address hidden. This checks again, in any letter case and with whitespace
+# collapsed, before showing it or Ansible's own message (a become or
+# connection failure prints no FAILED line), and withholds a reason that still
+# holds one of them or the Windows password.
 - name: Report the WinNUT-Client step
   ansible.builtin.assert:
     that: nut_client_config is skipped or (nut_client_config.rc | default(1)) == 0
@@ -49,7 +50,11 @@
       {{ nut_client_config.stdout_lines | default([]) | select('search', '(^|: )FAILED ') | list | last
          | default('it printed no reason (exit code ' ~ (nut_client_config.rc | default('none')) ~ '): '
                    ~ (nut_client_config.msg | default('no message')), true) }}
-    nut_client_reason_holds_secret: >-
+    nut_client_secret_values: >-
       {{ [nut_monitor_password, nut_monitor_username, nut_server_address, windows_password]
-         | map('string') | select | map('lower')
-         | select('in', nut_client_reason | lower) | list | length > 0 }}
+         | map('string') | select | list }}
+    # Each value also with its whitespace collapsed, as a message that
+    # reflows text can carry it.
+    nut_client_reason_holds_secret: >-
+      {{ (nut_client_secret_values + (nut_client_secret_values | map('regex_replace', '\s+', ' ') | list))
+         | map('lower') | select('in', nut_client_reason | lower) | list | length > 0 }}

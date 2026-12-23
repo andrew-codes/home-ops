@@ -212,7 +212,9 @@ try {
     # Explorer is restarting. Like the real task, the stand-in starts one client
     # in the user's first session, ignores a start while its client runs
     # (IgnoreNew), starts nothing with nobody signed in, and stopping it ends the
-    # client it started. A stuck client survives both kinds of stop.
+    # client it started. A stuck client survives both kinds of stop, and for
+    # one of them the owner lookup fails once it has been asked to stop, so
+    # only its process id still shows it.
     function Invoke-StartCase([bool]$Stale, [object[]]$Clients, [int[]]$UserSessions, [bool]$ExplorerRunning = $true) {
         $world = @{ Clients = @($Clients); NextId = 1000 }
         $shells = @(foreach ($session in $UserSessions) {
@@ -221,9 +223,15 @@ try {
                 }
             })
         function Get-NutClientUserProcess {
-            @($shells) + @($world.Clients | ForEach-Object { [pscustomobject]@{ Name = 'WinNUT-Client.exe'; ProcessId = $_.ProcessId; SessionId = $_.SessionId } })
+            @($shells) + @($world.Clients | Where-Object { -not $_.OwnerHidden } |
+                ForEach-Object { [pscustomobject]@{ Name = 'WinNUT-Client.exe'; ProcessId = $_.ProcessId; SessionId = $_.SessionId } })
         }
-        function Stop-Process { [CmdletBinding()] param([int]$Id, [switch]$Force) $world.Clients = @($world.Clients | Where-Object { $_.ProcessId -ne $Id -or $_.Stuck }) }
+        function Get-Process { [CmdletBinding()] param([int[]]$Id) $world.Clients | Where-Object { $Id -contains $_.ProcessId } | ForEach-Object { [pscustomobject]@{ Id = $_.ProcessId } } }
+        function Stop-Process {
+            [CmdletBinding()] param([int]$Id, [switch]$Force)
+            $world.Clients | Where-Object { $_.ProcessId -eq $Id -and $_.OwnerFailsAfterStop } | ForEach-Object { $_.OwnerHidden = $true }
+            $world.Clients = @($world.Clients | Where-Object { $_.ProcessId -ne $Id -or $_.Stuck })
+        }
         function Wait-Process { [CmdletBinding()] param([int[]]$Id, [int]$Timeout) }
         function Start-Sleep { [CmdletBinding()] param([int]$Milliseconds) }
         function Get-ScheduledTask {
@@ -234,7 +242,7 @@ try {
         function Start-ScheduledTask {
             [CmdletBinding()] param([string]$TaskName)
             if (@($world.Clients | Where-Object FromTask).Count -or $UserSessions.Count -eq 0) { return }
-            $world.Clients += [pscustomobject]@{ ProcessId = ($world.NextId++); SessionId = $UserSessions[0]; Current = $true; FromTask = $true; Stuck = $false }
+            $world.Clients += [pscustomobject]@{ ProcessId = ($world.NextId++); SessionId = $UserSessions[0]; Current = $true; FromTask = $true; Stuck = $false; OwnerFailsAfterStop = $false; OwnerHidden = $false }
         }
         function Get-ScheduledTaskInfo { [CmdletBinding()] param([string]$TaskName) [pscustomobject]@{ LastTaskResult = 0 } }
 
@@ -249,14 +257,15 @@ try {
         return [pscustomobject]@{ Outcome = $result.Outcome; Stopped = $result.Stopped; Failure = $failure; After = @($world.Clients) }
     }
     function New-Client([int]$Id, [hashtable]$Placement, [bool]$Stale) {
-        [pscustomobject]@{ ProcessId = $Id; SessionId = $Placement.SessionId; Current = -not $Stale; FromTask = [bool]$Placement.FromTask; Stuck = [bool]$Placement.Stuck }
+        [pscustomobject]@{ ProcessId = $Id; SessionId = $Placement.SessionId; Current = -not $Stale; FromTask = [bool]$Placement.FromTask; Stuck = $false; OwnerFailsAfterStop = $false; OwnerHidden = $false }
     }
 
     # Every case of: settings stale or not; up to two running clients, each in
     # session 0 (where an SSH session's processes land) or in session 1 or 2,
     # started there by the task or by hand, at most one by the task, and none
-    # or the first of them stuck; the user signed in to none, one or both of
-    # sessions 1 and 2; and Explorer running or restarting.
+    # or the first of them stuck, with its owner lookup working or failing
+    # after the stop; the user signed in to none, one or both of sessions 1
+    # and 2; and Explorer running or restarting.
     $placements = @(
         @{ SessionId = 0; FromTask = $false },
         @{ SessionId = 1; FromTask = $false }, @{ SessionId = 1; FromTask = $true },
@@ -268,20 +277,20 @@ try {
     $startFailures = [Collections.Generic.List[string]]::new()
     foreach ($stale in $true, $false) {
         foreach ($set in $clientSets) {
-            foreach ($stuckFirst in @($false) + @(if ($set.Count) { $true })) {
+            foreach ($stuckFirst in @('no') + @(if ($set.Count) { 'yes', 'owner-lookup-fails' })) {
                 foreach ($userSessions in $userSessionSets) {
                     foreach ($explorer in @($true) + @(if ($userSessions.Count) { $false })) {
                         $startCases++
                         $id = 100
                         $clients = @(foreach ($p in $set) { New-Client ($id++) $p $stale })
-                        if ($stuckFirst) { $clients[0].Stuck = $true }
+                        if ($stuckFirst -ne 'no') { $clients[0].Stuck = $true; $clients[0].OwnerFailsAfterStop = $stuckFirst -eq 'owner-lookup-fails' }
                         $result = Invoke-StartCase -Stale $stale -Clients $clients -UserSessions $userSessions -ExplorerRunning $explorer
                         $after = $result.After
                         $signedIn = $userSessions.Count -gt 0
                         $mustStop = @($clients | Where-Object { $stale -or ($signedIn -and $userSessions -notcontains $_.SessionId) })
                         $keptInSession = @($clients | Where-Object { $userSessions -contains $_.SessionId -and @($after.ProcessId) -contains $_.ProcessId })
                         $started = @($after | Where-Object { $_.ProcessId -ge 1000 })
-                        $what = "stale=$stale clients=[$(($clients | ForEach-Object { '{0}{1}{2}' -f $_.SessionId, $(if ($_.FromTask) { 'task' }), $(if ($_.Stuck) { 'stuck' }) }) -join ',')] signed-in=[$($userSessions -join ',')] explorer=$explorer -> left=[$(($after | ForEach-Object SessionId) -join ',')] $($result.Outcome) stopped=$($result.Stopped) $($result.Failure)"
+                        $what = "stale=$stale clients=[$(($clients | ForEach-Object { '{0}{1}{2}{3}' -f $_.SessionId, $(if ($_.FromTask) { 'task' }), $(if ($_.Stuck) { 'stuck' }), $(if ($_.OwnerFailsAfterStop) { '-owner-lookup-fails' }) }) -join ',')] signed-in=[$($userSessions -join ',')] explorer=$explorer -> left=[$(($after | ForEach-Object SessionId) -join ',')] $($result.Outcome) stopped=$($result.Stopped) $($result.Failure)"
 
                         if (@($mustStop | Where-Object Stuck).Count -gt 0) {
                             if (-not $result.Failure) { $startFailures.Add("a client that did not exit passed as stopped: $what") }
@@ -329,7 +338,7 @@ try {
         [pscustomobject]@{
             State     = 'Ready'
             Actions   = @([pscustomobject]@{ Execute = $exe })
-            Triggers  = @([pscustomobject]@{ CimClass = [pscustomobject]@{ CimClassName = 'MSFT_TaskLogonTrigger' }; Enabled = $true; UserId = 'DESKTOP-4F2K9QZ\player' })
+            Triggers  = @([pscustomobject]@{ CimClass = [pscustomobject]@{ CimClassName = 'MSFT_TaskLogonTrigger' }; Enabled = $true; UserId = 'DESKTOP-4F2K9QZ\player'; StartBoundary = $null; EndBoundary = $null })
             Principal = [pscustomobject]@{ UserId = 'player'; LogonType = 'Interactive'; RunLevel = 'Limited' }
             Settings  = [pscustomobject]@{ Enabled = $true; DisallowStartIfOnBatteries = $false; StopIfGoingOnBatteries = $false; ExecutionTimeLimit = 'PT0S'; MultipleInstances = 'IgnoreNew' }
         }
@@ -338,10 +347,15 @@ try {
     Assert-True (Test-Reading (New-TaskReading)) 'the task as registered is kept'
     $t = New-TaskReading; $t.Triggers[0].UserId = 'player'
     Assert-True (Test-Reading $t) 'and with the user given without its domain'
+    $t = New-TaskReading; $t.Triggers[0].StartBoundary = '2026-12-01T09:00:00-05:00'
+    Assert-True (Test-Reading $t) 'and with a start date already past'
     foreach ($drift in @(
             @{ What = 'disabled'; Change = { param($t) $t.State = 'Disabled'; $t.Settings.Enabled = $false } }
             @{ What = 'starting another program'; Change = { param($t) $t.Actions[0].Execute = 'C:\Windows\notepad.exe' } }
             @{ What = 'with its sign-in trigger disabled'; Change = { param($t) $t.Triggers[0].Enabled = $false } }
+            @{ What = 'with its sign-in trigger expired'; Change = { param($t) $t.Triggers[0].EndBoundary = '2026-12-01T00:00:00' } }
+            @{ What = 'with an end date still to come'; Change = { param($t) $t.Triggers[0].EndBoundary = '2099-01-01T00:00:00' } }
+            @{ What = 'with a start date still to come'; Change = { param($t) $t.Triggers[0].StartBoundary = '2099-01-01T00:00:00' } }
             @{ What = 'for another user''s sign-in'; Change = { param($t) $t.Triggers[0].UserId = 'DESKTOP-4F2K9QZ\guest' } }
             @{ What = 'elevated'; Change = { param($t) $t.Principal.RunLevel = 'Highest' } }
             @{ What = 'stopped on battery'; Change = { param($t) $t.Settings.StopIfGoingOnBatteries = $true } }
@@ -502,7 +516,7 @@ module.exit_json(**result)
     $windowsPassword = 'Win-Account-Pa55'
     $fakeTools = Join-Path $work 'fake-tools'
     New-Item -ItemType Directory -Path $fakeTools | Out-Null
-    function Invoke-Play([string]$ToolsDir, [string[]]$Arguments = @()) {
+    function Invoke-Play([string]$ToolsDir, [string[]]$Arguments = @(), [hashtable]$Override = @{}) {
         # The NUT values go in a file, as deploy.ts keeps them off the command line.
         $vars = @{
             ansible_become             = $false
@@ -517,6 +531,7 @@ module.exit_json(**result)
             nut_monitor_password       = $monitorPassword
             nut_battery_charge_floor   = 30
         }
+        foreach ($name in $Override.Keys) { $vars[$name] = $Override[$name] }
         $varsFile = Join-Path $work 'vars.json'
         $vars | ConvertTo-Json | Set-Content -LiteralPath $varsFile
         $saved = @{}
@@ -563,6 +578,11 @@ module.exit_json(**result)
     $play = Invoke-Play $fakeTools
     Assert-True ($play.Output -match 'its reason was withheld') 'a message that holds the Windows password is withheld'
     Assert-True ($play.Output.IndexOf($windowsPassword, [StringComparison]::OrdinalIgnoreCase) -lt 0) 'and the play output does not hold it'
+    $spacedPassword = 'Win  Account  Pa55'
+    Set-Content -LiteralPath $moduleFailure -Value 'runas: could not sign in as andrew with Win Account Pa55'
+    $play = Invoke-Play $fakeTools -Override @{ windows_password = $spacedPassword }
+    Assert-True ($play.Output -match 'its reason was withheld') 'a message that holds a password with its whitespace collapsed is withheld'
+    Assert-True ($play.Output.IndexOf('Win Account Pa55', [StringComparison]::OrdinalIgnoreCase) -lt 0) 'and the play output does not hold that form'
     Remove-Item -LiteralPath $moduleFailure
 
     foreach ($case in @(
