@@ -10,7 +10,7 @@ tests:
   - name: a healthy drive stays quiet
     interval: 1m
     input_series:
-      - series: "nvme_health_push_timestamp_seconds"
+      - series: 'nvme_health_push_timestamp_seconds{host="pve-next"}'
         values: "1x120"
       - series: 'nvme_health_collect_ok{host="pve",device="nvme0"}'
         values: "1x120"
@@ -47,23 +47,53 @@ tests:
         alertname: PVENVMeSpareLow
         exp_alerts: []
 
-  - name: a timer that stopped pushing fires
+  # Each node pushes its own heartbeat under its host label. "second-node" stands in for the
+  # private name of the second node, which pushes the same series (apps/pve, PVE_NODE). Intent: a
+  # silent pve-next raises the alert while another node keeps pushing: first at the evaluation 25
+  # minutes after its last push (20 minutes without a push, held for 5), or 5 minutes after the
+  # rule starts when it never pushed. The second node's own rule is tested in
+  # pve-rules-expected.test.yaml.
+  - name: pve-next's timer that stopped pushing fires while another node keeps pushing
     interval: 1m
     input_series:
-      - series: "nvme_health_push_timestamp_seconds"
+      # Last push at minute 10, so the first firing evaluation is minute 35.
+      - series: 'nvme_health_push_timestamp_seconds{host="pve-next"}'
         values: "1x10 _x60"
+      - series: 'nvme_health_push_timestamp_seconds{host="second-node"}'
+        values: "1x70"
     alert_rule_test:
-      - eval_time: 20m
+      - eval_time: 34m
         alertname: PVENVMeHealthMetricsMissing
         exp_alerts: []
-      - eval_time: 45m
+      - eval_time: 35m
         alertname: PVENVMeHealthMetricsMissing
         exp_alerts:
           - exp_labels:
               severity: warning
+              host: pve-next
             exp_annotations:
-              summary: "Proxmox host NVMe drive health is not being reported"
-              description: "The NVMe health timer on the Proxmox host has not pushed for 25 minutes, so a failing drive would go unnoticed. On the host run `systemctl status nvme-health.timer nvme-health.service` and `journalctl -u nvme-health`, and run `OP_VAULT=home-ops yarn nx run pve:deploy-observability` to put it back."
+              summary: "Proxmox host pve-next is not reporting its NVMe drive health"
+              description: "The NVMe health timer on pve-next has not pushed for 25 minutes, so a failing drive on that host would go unnoticed. On the host run `systemctl status nvme-health.timer nvme-health.service` and `journalctl -u nvme-health`, and run `OP_VAULT=home-ops yarn nx run pve:deploy-observability` to put it back."
+              dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+
+  - name: pve-next's timer that never pushed fires while another node pushes
+    interval: 1m
+    input_series:
+      - series: 'nvme_health_push_timestamp_seconds{host="second-node"}'
+        values: "1x30"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PVENVMeHealthMetricsMissing
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: PVENVMeHealthMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: pve-next
+            exp_annotations:
+              summary: "Proxmox host pve-next is not reporting its NVMe drive health"
+              description: "The NVMe health timer on pve-next has not pushed for 25 minutes, so a failing drive on that host would go unnoticed. On the host run `systemctl status nvme-health.timer nvme-health.service` and `journalctl -u nvme-health`, and run `OP_VAULT=home-ops yarn nx run pve:deploy-observability` to put it back."
               dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
 
   - name: a drive that cannot be read fires
@@ -333,7 +363,7 @@ tests:
     input_series:
       - series: 'storage_guard_heartbeat_timestamp_seconds{host="pve-next",nic="nic1"}'
         values: "1x30 _x60"
-      - series: "nvme_health_push_timestamp_seconds"
+      - series: 'nvme_health_push_timestamp_seconds{host="pve-next"}'
         values: "1x120"
     alert_rule_test:
       - eval_time: 80m
@@ -367,7 +397,7 @@ tests:
   - name: the gaming pc's drives are not the proxmox host's
     interval: 1m
     input_series:
-      - series: "nvme_health_push_timestamp_seconds"
+      - series: 'nvme_health_push_timestamp_seconds{host="pve-next"}'
         values: "1x120"
       - series: 'nvme_health_collect_ok{job="gaming-pc",host="gaming-pc",device="nvme0"}'
         values: "0x120"

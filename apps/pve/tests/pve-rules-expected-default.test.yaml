@@ -1,17 +1,22 @@
-# The expected node rule with Flux's default (no sealed secret yet): it names pve-next, which the
-# rule leaves to PVEHostMetricsMissing, so it never fires. Intent: an unsealed secret raises no
-# alert for a host nobody named.
+# The expected node rules with Flux's default (no sealed secret yet): they name pve-next, which the
+# rules leave to PVEHostMetricsMissing and PVENVMeHealthMetricsMissing in the pve VMRule, so they
+# never fire. Intent: an unsealed secret raises no alert for a host nobody named.
 rule_files:
   - rules-expected-default.yaml
 evaluation_interval: 1m
 
 tests:
-  - name: without the secret the rule does not fire even when pve-next is silent
+  - name: without the secret the rules do not fire even when pve-next is silent
     interval: 1m
     input_series:
       - series: 'memory_memtotal{object="nodes",host="other"}'
         values: "132607143936x60"
+      - series: 'nvme_health_push_timestamp_seconds{host="other"}'
+        values: "1x60"
     alert_rule_test:
       - eval_time: 40m
         alertname: PVEExpectedNodeMetricsMissing
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: PVENVMeHealthMetricsMissing
         exp_alerts: []

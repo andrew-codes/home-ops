@@ -284,8 +284,8 @@ metadata:
   name: pve-expected-nodes
   namespace: default
 spec:
-  # Its own Kustomization, so the substitution of the private host names touches only this
-  # rule: the alerting manifests hold ${...} text that must stay as written.
+  # Its own Kustomization, so the substitution of the private host names touches only these
+  # rules: the alerting manifests hold ${...} text that must stay as written.
   dependsOn:
     - name: alerting
     - name: sealed-secrets

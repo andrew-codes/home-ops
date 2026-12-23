@@ -1,11 +1,12 @@
 ---
-# The Proxmox VE nodes that must report their metrics, other than pve-next (whose rule is
-# PVEHostMetricsMissing in the pve VMRule). A node that never reported, or whose history is gone,
-# has no series for a rule to find, so its host name has to be known beforehand. That name is
-# private: it comes from the sealed secret pve-expected-nodes (1Password item of the same name,
-# field PVE_EXPECTED_NODE_2) through Flux's postBuild substitution, and is never in this repository.
-# Without the secret the default is pve-next, which the rule leaves out, so nothing fires.
-# Adding another node means adding a field, a line below and its entry in apps.yaml.
+# The Proxmox VE nodes that must report their metrics and their NVMe health, other than pve-next
+# (whose rules are PVEHostMetricsMissing and PVENVMeHealthMetricsMissing in the pve VMRule). A node
+# that never reported, or whose history is gone, has no series for a rule to find, so its host name
+# has to be known beforehand. That name is private: it comes from the sealed secret
+# pve-expected-nodes (1Password item of the same name, field PVE_EXPECTED_NODE_2) through Flux's
+# postBuild substitution, and is never in this repository.
+# Without the secret the default is pve-next, which each rule leaves out, so nothing fires.
+# Adding another node means adding a field, a line in each rule below and its entry in apps.yaml.
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMRule
 metadata:
@@ -25,4 +26,19 @@ spec:
           annotations:
             summary: "Proxmox node {{ $labels.host }} is not reporting metrics"
             description: "No host metrics have arrived from the Proxmox metric stream for {{ $labels.host }}, a node named in the sealed secret pve-expected-nodes, for 10 minutes. It may never have been set up (run `deploy-metrics` with its PVE_NODE), be down, or have lost the InfluxDB metric server entry of its cluster."
+            dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+        # The NVMe health timer that deploy-observability installs on each node (apps/pve,
+        # src/deploy/files/nvme-health.py) pushes a heartbeat under the node's host name every 5
+        # minutes. 20 minutes without one, held for 5, is the 25 minutes of pve-next's rule.
+        - alert: PVENVMeHealthMetricsMissing
+          expr: >-
+            label_replace(vector(1), "host", "${PVE_EXPECTED_NODE_2:-pve-next}", "", "")
+            unless on (host)
+            (last_over_time(nvme_health_push_timestamp_seconds[20m]) or label_replace(vector(1), "host", "pve-next", "", ""))
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Proxmox host {{ $labels.host }} is not reporting its NVMe drive health"
+            description: "The NVMe health timer on {{ $labels.host }}, a node named in the sealed secret pve-expected-nodes, has not pushed for 25 minutes, or never has, so a failing drive on that host would go unnoticed. Its timer may never have been set up, or it stopped: on the host run `systemctl status nvme-health.timer nvme-health.service` and `journalctl -u nvme-health`, and run `deploy-observability` with its PVE_NODE to set it up or put it back."
             dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host

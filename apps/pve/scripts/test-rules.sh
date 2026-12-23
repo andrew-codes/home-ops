@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Unit-tests deployments/production/alerting/pve-vmrules.yaml with vmalert-tool: it
 # feeds the series in tests/pve-rules.test.yaml to the rules and checks which alerts
-# fire. Needs docker and yq.
+# fire. Needs docker and python3.
 #
 #   bash apps/pve/scripts/test-rules.sh
 set -euo pipefail
@@ -43,7 +43,7 @@ grep -q 'vector(1) < 0' "$work/rules.yaml" || { echo "the record of PVEStorageGu
 rewrite no >"$work/rules-empty.yaml"
 rewrite yes >"$work/rules-recorded.yaml"
 grep -qF "$entry" "$work/rules-recorded.yaml" || { echo "the record line was not added" >&2; exit 1; }
-# The rule of the expected nodes holds a Flux substitution for the private host name of a node
+# The rules of the expected nodes hold a Flux substitution for the private host name of a node
 # (deployments/production/pve-expected-nodes). Both cases are rendered by the Flux CLI at the
 # version of the controllers (clusters/production/default/gotk-components.yaml), from the
 # Kustomization in clusters/production/apps.yaml, so the committed substitution settings are what
@@ -80,3 +80,15 @@ docker run --rm -v "$work:/work:ro" -w /work "$image" \
   unittest --disableAlertgroupLabel --files=/work/pve-rules-recorded.test.yaml --files=/work/pve-rules-gap.test.yaml
 docker run --rm -v "$work:/work:ro" -w /work "$image" \
   unittest --disableAlertgroupLabel --files=/work/pve-rules-expected.test.yaml --files=/work/pve-rules-expected-default.test.yaml
+
+# The bounded check of PVENVMeHealthMetricsMissing (tests/nvme_heartbeat_cases.py) runs every push
+# history of two named nodes and an unnamed host, for each state of the secret, against both rule
+# files together, so a node raised by both or by neither is caught. It asserts which hosts fire, not
+# the alert text, which the example tests own, so it reads copies without annotations.
+for rules in rules rules-expected rules-expected-default; do
+  docker run --rm -i "$yq_image" 'del(.groups[].rules[].annotations)' <"$work/$rules.yaml" >"$work/${rules/rules/rules-nvme}.yaml"
+done
+python3 "$root/tests/nvme_heartbeat_cases.py" named >"$work/pve-rules-nvme-cases-named.test.yaml"
+python3 "$root/tests/nvme_heartbeat_cases.py" default >"$work/pve-rules-nvme-cases-default.test.yaml"
+docker run --rm -v "$work:/work:ro" -w /work "$image" \
+  unittest --disableAlertgroupLabel --files=/work/pve-rules-nvme-cases-named.test.yaml --files=/work/pve-rules-nvme-cases-default.test.yaml
