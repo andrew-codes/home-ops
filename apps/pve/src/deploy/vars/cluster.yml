@@ -1,0 +1,42 @@
+---
+# Settings of cluster.yml that are not secrets. scripts/cluster.ts passes the addresses
+# and secrets from 1Password and the per-run choices (the cluster name, the third vote).
+
+# The cluster's name cannot be changed after pvecm create.
+cluster_name: home
+
+# What the second node needs to reach on the first, and the first on the second: the SSH
+# and API ports, and corosync's knet links (UDP 5405 to 5412).
+cluster_tcp_ports: [22, 8006]
+cluster_udp_ports: "5405-5412"
+
+# Where each node is reached by the other: the address in its 1Password item.
+cluster_first_address: "{{ cluster_first_host }}"
+cluster_new_address: "{{ cluster_new_host }}"
+# Where the probes of cluster-reach.yml send to; only the tests differ from the addresses above.
+cluster_first_reach: "{{ cluster_first_address }}"
+cluster_new_reach: "{{ cluster_new_address }}"
+cluster_api_base: "https://{{ cluster_first_address }}:8006"
+
+# The management bridge both nodes take their address on.
+cluster_bridge: vmbr0
+cluster_thin_pool: pve/data
+cluster_cert_file: /etc/pve/local/pve-ssl.pem
+
+# qdevice (corosync-qnetd on the PBS VM) or two-votes (pve-next holds two). scripts/cluster.ts
+# passes it from PVE_CLUSTER_THIRD_VOTE.
+cluster_third_vote: qdevice
+
+cluster_resume: false
+cluster_restrict_local_lvm: false
+
+# The storages the new node must show as active after the join, and the key file it must read.
+cluster_expected_storages: [nas-iso, pbs-nas]
+cluster_backup_key_file: /etc/pve/priv/storage/pbs-nas.enc
+cluster_authorized_keys_file: /etc/pve/priv/authorized_keys
+cluster_corosync_file: /etc/pve/corosync.conf
+
+# Where the tasks read from and write to. Only the tests change these, to point at fake files.
+# cluster_environment and cluster_facts_args are host variables with no default here: a play's
+# vars_files would override the inventory's value.
+cluster_helper_python: /usr/bin/python3

@@ -22,6 +22,41 @@ const getAndrewSshPublicKey = async (): Promise<string> => {
   return stdout
 }
 
+/**
+ * The cluster's third vote is opt-in (PBS_QDEVICE=1): the two nodes' addresses come from their
+ * 1Password items (pve-next and PVE_NODE, default pve-node-2), and the cluster root key is the
+ * public key root has on pve-next, read over SSH with the operator's own login. That key is what
+ * `pvecm qdevice setup` presents when it runs on pve-next.
+ */
+const getQdevice = async (
+  configurationApi: ConfigurationApi<Configuration>,
+): Promise<{ nodes: string[]; rootKey: string }> => {
+  const item = process.env["PVE_NODE"]?.trim() || "pve-node-2"
+  const first = (await configurationApi.get("pve-next/host")).trim()
+  const second = (
+    await (configurationApi.get as (name: string) => Promise<string>)(
+      `${item}/host`,
+    )
+  ).trim()
+  if (first === second) {
+    throw new Error(`The host field of ${item} is the address of pve-next.`)
+  }
+  const { stdout } = await execFile("ssh", [
+    "-o",
+    "BatchMode=yes",
+    `root@${first}`,
+    "cat",
+    "/root/.ssh/id_rsa.pub",
+  ])
+  const keys = stdout.split("\n").filter((line) => line.trim() !== "")
+  if (keys.length !== 1 || !/^ssh-\S+ \S+/.test(keys[0])) {
+    throw new Error(
+      "root on pve-next must have exactly one public key in /root/.ssh/id_rsa.pub (the cluster key).",
+    )
+  }
+  return { nodes: [first, second], rootKey: keys[0].trim() }
+}
+
 type Nut = {
   serverHost: string
   monitorUsername: string
@@ -63,6 +98,11 @@ const run = async (
       ? await getNut(configurationApi)
       : undefined
 
+  const qdevice =
+    process.env["PBS_QDEVICE"] === "1"
+      ? await getQdevice(configurationApi)
+      : undefined
+
   await runPlaybook(
     path.join(__dirname, "deploy.yml"),
     [ip],
@@ -79,6 +119,8 @@ const run = async (
       pbs_backup_username: backupUsername,
       observability_host: observabilityHost,
       pbs_nut_enabled: nut !== undefined,
+      pbs_qdevice_enabled: qdevice !== undefined,
+      ...(qdevice && { pbs_qdevice_nodes: qdevice.nodes }),
       ...(nut && {
         nut_server_host: nut.serverHost,
         nut_monitor_username: nut.monitorUsername,
@@ -90,6 +132,7 @@ const run = async (
       pbs_backup_password: backupPassword,
       andrew_ssh_public_key: andrewSshPublicKey,
       ...(nut && { nut_monitor_password: nut.monitorPassword }),
+      ...(qdevice && { pbs_cluster_root_key: qdevice.rootKey }),
     },
   )
 }

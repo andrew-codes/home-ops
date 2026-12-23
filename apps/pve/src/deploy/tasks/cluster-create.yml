@@ -1,0 +1,53 @@
+---
+# Creates the cluster on pve-next, only when pve-next has no corosync.conf: a node that is
+# already in a cluster is never created again. pvecm create restarts pve-next's cluster
+# services (pve-cluster, corosync and the API daemons); its guests keep running.
+
+- name: Read the storage local-lvm
+  ansible.builtin.command: pvesh get /storage/local-lvm --output-format json
+  register: cluster_local_lvm
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: cluster_restrict_local_lvm | bool and not hostvars[cluster_new_host].cluster_facts.thin_pool
+
+# The new node has no LVM-thin pool, so the cluster's local-lvm must exist on pve-next only.
+# The node adds its own storage after the join.
+- name: Restrict local-lvm to pve-next
+  ansible.builtin.command: "pvesm set local-lvm --nodes {{ cluster_facts.hostname }}"
+  when:
+    - cluster_restrict_local_lvm | bool
+    - not hostvars[cluster_new_host].cluster_facts.thin_pool
+    - cluster_local_lvm.rc == 0
+    - (cluster_local_lvm.stdout | from_json).nodes | default('') != cluster_facts.hostname
+
+- name: Create the cluster
+  ansible.builtin.command: "pvecm create {{ cluster_name }} --link0 {{ cluster_first_address }}"
+  when: not cluster_facts.corosync.present
+
+- name: Wait for the cluster to be quorate on pve-next
+  ansible.builtin.command: pvecm status
+  register: cluster_first_status
+  until: (cluster_first_status.stdout | pvecm_status).quorate
+  retries: 30
+  delay: 2
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Fail when pve-next did not become quorate
+  ansible.builtin.fail:
+    msg: pve-next is not quorate after pvecm create.
+  when: not (cluster_first_status.stdout | pvecm_status).quorate
+
+# pvecm create can issue a new certificate for the node, so the fingerprint the joining node
+# must trust is read after it.
+- name: Read the fingerprint of pve-next's API certificate
+  ansible.builtin.command: openssl x509 -in {{ cluster_cert_file }} -noout -fingerprint -sha256
+  register: cluster_first_cert
+  changed_when: false
+  check_mode: false
+
+- name: Keep the fingerprint
+  ansible.builtin.set_fact:
+    cluster_first_fingerprint: "{{ (cluster_first_cert.stdout | regex_search('=([0-9A-Fa-f:]+)$', '\\1', multiline=True) | first) | upper }}"

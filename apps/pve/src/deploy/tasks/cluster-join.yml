@@ -1,0 +1,38 @@
+---
+# Joins the new node to the cluster pve-next holds, only when it has no corosync.conf. The
+# fingerprint is pve-next's API certificate (read in cluster-create.yml), so the join trusts
+# the node the captain named and no other. The password goes to the node on the standard
+# input of the helper, in a pipelined task with no_log: it is on no command line of this play
+# and in no file Ansible stages. See files/pve-cluster-join.py for the one process that
+# still holds it.
+
+- name: Join with pvesh create /cluster/config/join
+  when: not cluster_facts.corosync.present
+  ansible.builtin.command:
+    argv:
+      - "{{ cluster_helper_python }}"
+      - -c
+      - "{{ lookup('ansible.builtin.file', 'files/pve-cluster-join.py') }}"
+    stdin: "{{ {'hostname': cluster_first_address, 'fingerprint': hostvars[cluster_first_host].cluster_first_fingerprint, 'password': cluster_first_root_password, 'link0': cluster_new_address} | to_json }}"
+  vars:
+    ansible_pipelining: true
+  no_log: true
+
+- name: Reconnect, the join restarted the node's cluster services
+  when: not cluster_facts.corosync.present
+  ansible.builtin.meta: reset_connection
+
+- name: Wait for the new node to be quorate in a cluster of two
+  ansible.builtin.command: pvecm status
+  register: cluster_new_status
+  until: (cluster_new_status.stdout | pvecm_status).quorate and (cluster_new_status.stdout | pvecm_status).nodes == 2
+  retries: 60
+  delay: 5
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Fail when the new node did not become quorate
+  ansible.builtin.fail:
+    msg: "The new node is not quorate in a cluster of two nodes after the join. Read pvecm status on both nodes and see the README's rollback before running it again."
+  when: not ((cluster_new_status.stdout | pvecm_status).quorate and (cluster_new_status.stdout | pvecm_status).nodes == 2)

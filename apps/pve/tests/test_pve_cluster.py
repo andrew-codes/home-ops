@@ -1,0 +1,411 @@
+"""The decisions and helper scripts of cluster.yml, without a Proxmox host.
+
+Intent (the captain's words, HOO-529 part form-cluster): the cluster check refuses unless both nodes
+run 9.x, the new node has no guests and no corosync.conf, pve-next is standalone or already in the
+cluster, the names differ, the clocks agree, the ports reach, each address matches its reservation or
+its static setting, the new node has LVM-thin pve/data and pve-next's root password logs in to its
+API; the two-votes option gives pve-next quorum_votes 2 with config_version raised.
+The facts are what files/pve-cluster-facts.py prints on a node, with the stand-in qm, pct and
+pveversion that command needs; the corosync.conf is the file Proxmox VE 9 writes for two nodes.
+"""
+
+import importlib.util
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+APP = pathlib.Path(__file__).resolve().parent.parent
+DEPLOY = APP / "src" / "deploy"
+
+
+def load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+CLUSTER = load(DEPLOY / "filter_plugins" / "pve_cluster.py", "pve_cluster")
+
+COROSYNC_TWO_NODES = """logging {
+  debug: off
+  to_syslog: yes
+}
+
+nodelist {
+  node {
+    name: node-a
+    nodeid: 1
+    quorum_votes: 1
+    ring0_addr: 192.0.2.5
+  }
+  node {
+    name: node-b
+    nodeid: 2
+    quorum_votes: 1
+    ring0_addr: 192.0.2.6
+  }
+}
+
+quorum {
+  provider: corosync_votequorum
+}
+
+totem {
+  cluster_name: home
+  config_version: 2
+  interface {
+    linknumber: 0
+  }
+  ip_version: ipv4-6
+  link_mode: passive
+  secauth: on
+  version: 2
+}
+"""
+
+
+def facts(name, address, **override):
+    base = {
+        "hostname": name,
+        "pve_manager": "9.3.1",
+        "guests": [],
+        "corosync": {"present": False, "cluster_name": None, "config_version": None, "nodes": []},
+        "epoch": 1_700_000_000.0,
+        "bridge": {"method": "dhcp", "address": address, "mac": "aa:bb:cc:00:00:01"},
+        "thin_pool": True,
+        "fingerprint": "AA:BB",
+    }
+    base.update(override)
+    return base
+
+
+def settings(**override):
+    base = {
+        "name": "home",
+        "first_host": "192.0.2.5",
+        "new_host": "192.0.2.6",
+        "reservations": {"192.0.2.5": {"mac": "aa:bb:cc:00:00:01"}, "192.0.2.6": {"mac": "aa:bb:cc:00:00:02"}},
+        "reach": {},
+        "api_login": True,
+        "resume": False,
+        "restrict_local_lvm": False,
+    }
+    base.update(override)
+    return base
+
+
+def pair(first=None, new=None):
+    first = first or facts("node-a", "192.0.2.5")
+    new = new or facts("node-b", "192.0.2.6", bridge={"method": "dhcp", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"})
+    return first, new
+
+
+class ClusterProblemTests(unittest.TestCase):
+    def problems(self, first=None, new=None, **override):
+        first, new = pair(first, new)
+        return CLUSTER.pve_cluster_problems(first, new, settings(**override))
+
+    def test_two_deployed_nodes_pass(self):
+        self.assertEqual(self.problems(), [])
+
+    def test_a_node_that_is_not_pve_9_is_refused_and_named(self):
+        old = facts("node-b", "192.0.2.6", pve_manager="8.4.1", bridge={"method": "dhcp", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"})
+        self.assertEqual(
+            self.problems(new=old),
+            ["The new node runs pve-manager 8.4.1, not a 9.x release. Both nodes must run Proxmox VE 9."],
+        )
+
+    def test_a_guest_on_the_new_node_is_refused_with_its_id(self):
+        busy = facts("node-b", "192.0.2.6", guests=[{"type": "lxc", "id": "100"}], bridge={"method": "dhcp", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"})
+        (problem,) = self.problems(new=busy)
+        self.assertIn("holds 1 guest(s) (lxc 100)", problem)
+
+    def test_a_corosync_conf_on_the_new_node_is_refused_unless_resuming_after_a_join_it_is_in(self):
+        in_cluster = {"present": True, "cluster_name": "home", "config_version": 2, "nodes": [{"name": "node-a", "address": "192.0.2.5", "votes": 1}, {"name": "node-b", "address": "192.0.2.6", "votes": 1}]}
+        first = facts("node-a", "192.0.2.5", corosync=in_cluster)
+        new = facts("node-b", "192.0.2.6", corosync=in_cluster, bridge={"method": "dhcp", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"})
+        self.assertEqual(len(self.problems(first, new)), 1)
+        self.assertIn("already has a corosync.conf", self.problems(first, new)[0])
+        self.assertEqual(self.problems(first, new, resume=True), [])
+
+    def test_a_new_node_in_another_cluster_is_refused_even_when_resuming(self):
+        foreign = {"present": True, "cluster_name": "other", "config_version": 1, "nodes": [{"name": "node-b", "address": "192.0.2.6", "votes": 1}]}
+        new = facts("node-b", "192.0.2.6", corosync=foreign, bridge={"method": "dhcp", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"})
+        (problem,) = self.problems(new=new, resume=True)
+        self.assertIn("already has a corosync.conf", problem)
+
+    def test_pve_next_in_a_cluster_of_another_name_is_refused(self):
+        other = {"present": True, "cluster_name": "other", "config_version": 1, "nodes": [{"name": "node-a", "address": "192.0.2.5", "votes": 1}]}
+        (problem,) = self.problems(first=facts("node-a", "192.0.2.5", corosync=other))
+        self.assertEqual(problem, 'pve-next is already in the cluster "other", not "home".')
+
+    def test_pve_next_already_in_the_named_cluster_passes(self):
+        own = {"present": True, "cluster_name": "home", "config_version": 1, "nodes": [{"name": "node-a", "address": "192.0.2.5", "votes": 1}]}
+        self.assertEqual(self.problems(first=facts("node-a", "192.0.2.5", corosync=own)), [])
+
+    def test_equal_names_are_refused_case_insensitively(self):
+        same = facts("NODE-A", "192.0.2.6", bridge={"method": "dhcp", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"})
+        (problem,) = self.problems(new=same)
+        self.assertIn("Each node of a cluster needs its own name", problem)
+
+    def test_clocks_apart_by_more_than_five_seconds_are_refused(self):
+        late = facts("node-b", "192.0.2.6", epoch=1_700_000_006.0, bridge={"method": "dhcp", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"})
+        (problem,) = self.problems(new=late)
+        self.assertIn("differ by 6 seconds", problem)
+        near = facts("node-b", "192.0.2.6", epoch=1_700_000_005.0, bridge={"method": "dhcp", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"})
+        self.assertEqual(self.problems(new=near), [])
+
+    def test_ports_that_do_not_reach_are_named_per_direction(self):
+        reach = {
+            "a to b": {"tcp": {"22": True, "8006": False}, "udp": {"expected": [5405, 5406, 5407, 5410], "received": [5405, 5406], "busy": []}},
+            "b to a": {"tcp": {"22": True, "8006": True}, "udp": {"expected": [5405], "received": [], "busy": [5405]}},
+        }
+        self.assertEqual(
+            self.problems(reach=reach),
+            ["TCP 8006 does not reach from a to b.", "UDP 5407, 5410 does not reach from a to b."],
+        )
+
+    def test_a_dhcp_address_without_a_reservation_is_refused(self):
+        (problem,) = self.problems(reservations={"192.0.2.5": {"mac": "aa:bb:cc:00:00:01"}})
+        self.assertIn("no DHCP reservation", problem)
+        self.assertIn("unifi:node-address-apply", problem)
+
+    def test_a_reservation_for_another_mac_is_refused(self):
+        (problem,) = self.problems(reservations={"192.0.2.5": {"mac": "aa:bb:cc:00:00:01"}, "192.0.2.6": {"mac": "aa:bb:cc:00:00:99"}})
+        self.assertIn("reserves the address", problem)
+
+    def test_a_dhcp_lease_that_is_not_the_1password_address_is_refused(self):
+        moved = facts("node-b", "192.0.2.77", bridge={"method": "dhcp", "address": "192.0.2.77", "mac": "aa:bb:cc:00:00:02"})
+        (problem,) = self.problems(new=moved)
+        self.assertIn("192.0.2.77 from DHCP", problem)
+
+    def test_a_static_address_needs_no_reservation_but_must_match(self):
+        static = facts("node-b", "192.0.2.6", bridge={"method": "static", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"})
+        self.assertEqual(self.problems(new=static, reservations={"192.0.2.5": {"mac": "aa:bb:cc:00:00:01"}}), [])
+        wrong = facts("node-b", "192.0.2.6", bridge={"method": "static", "address": "192.0.2.60", "mac": "aa:bb:cc:00:00:02"})
+        (problem,) = self.problems(new=wrong)
+        self.assertIn("static address 192.0.2.60", problem)
+
+    def test_a_node_without_lvm_thin_data_is_refused_unless_local_lvm_is_restricted(self):
+        flat = facts("node-b", "192.0.2.6", thin_pool=False, bridge={"method": "dhcp", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"})
+        (problem,) = self.problems(new=flat)
+        self.assertIn("no LVM-thin pool pve/data", problem)
+        self.assertIn("Restrict local-lvm to pve-next", problem)
+        self.assertEqual(self.problems(new=flat, restrict_local_lvm=True), [])
+
+    def test_a_root_password_that_does_not_log_in_is_refused(self):
+        (problem,) = self.problems(api_login=False)
+        self.assertEqual(problem, "pve-next's root password from 1Password did not log in to its API.")
+
+    def test_every_problem_is_listed_not_only_the_first(self):
+        busy = facts("node-b", "192.0.2.6", pve_manager="8.0.0", guests=[{"type": "qemu", "id": "1"}], bridge={"method": "dhcp", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"})
+        self.assertEqual(len(self.problems(new=busy, api_login=False)), 3)
+
+
+class PvecmStatusTests(unittest.TestCase):
+    QDEVICE = """Cluster information
+-------------------
+Name:             home
+Config Version:   3
+Transport:        knet
+Secure auth:      on
+
+Quorum information
+------------------
+Date:             Tue Dec 22 14:02:11 2026
+Quorum provider:  corosync_votequorum
+Nodes:            2
+Node ID:          0x00000001
+Ring ID:          1.1c
+Quorate:          Yes
+
+Votequorum information
+----------------------
+Expected votes:   3
+Highest expected: 3
+Total votes:      3
+Quorum:           2
+Flags:            Quorate Qdevice
+"""
+
+    def test_reads_three_votes_with_the_qdevice(self):
+        self.assertEqual(
+            CLUSTER.pvecm_status(self.QDEVICE),
+            {"expected": 3, "total": 3, "nodes": 2, "flags": ["Quorate", "Qdevice"], "quorate": True, "cluster_name": "home"},
+        )
+
+    def test_a_node_that_lost_quorum_is_not_quorate(self):
+        text = self.QDEVICE.replace("Flags:            Quorate Qdevice", "Flags:            Activity blocked").replace("Quorate:          Yes", "Quorate:          No")
+        self.assertFalse(CLUSTER.pvecm_status(text)["quorate"])
+
+
+STUB = f"""#!{sys.executable}
+import json, os, sys
+argv = sys.argv[1:]
+name = os.path.basename(sys.argv[0])
+answers = json.load(open(os.environ["STUB_ANSWERS"]))
+for length in range(len(argv), -1, -1):
+    answer = answers.get(" ".join([name] + argv[:length]))
+    if answer is not None:
+        break
+answer = answer or {{}}
+sys.stdout.write(answer.get("stdout", ""))
+sys.exit(answer.get("rc", 0))
+"""
+
+
+class FactsScriptTests(unittest.TestCase):
+    """files/pve-cluster-facts.py on a fake tree with stand-in commands."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = pathlib.Path(self.dir.name)
+        (self.root / "bin").mkdir()
+        self.answers = {
+            "pveversion": {"stdout": "pve-manager/9.3.1/2a7f6e0d1c (running kernel: 6.17.2-1-pve)\n"},
+            "hostname -s": {"stdout": "node-b\n"},
+            "qm list": {"stdout": "      VMID NAME                 STATUS     MEM(MB)    BOOTDISK(GB) PID\n"},
+            "pct list": {"stdout": "VMID       Status     Lock         Name\n"},
+            "lvs": {"stdout": "  pve,data,twi-a-tz--\n  pve,root,-wi-ao----\n  pve,swap,-wi-ao----\n"},
+            "ip": {"stdout": json.dumps([{"ifname": "vmbr0", "addr_info": [{"family": "inet", "local": "192.0.2.6", "prefixlen": 24}]}])},
+        }
+        for command in ("pveversion", "hostname", "qm", "pct", "lvs", "ip"):
+            stub = self.root / "bin" / command
+            stub.write_text(STUB)
+            stub.chmod(0o755)
+        (self.root / "interfaces").write_text("auto lo\niface lo inet loopback\n\niface nic0 inet manual\n\nauto vmbr0\niface vmbr0 inet dhcp\n\tbridge-ports nic0\n\tbridge-stp off\n")
+        (self.root / "net" / "vmbr0").mkdir(parents=True)
+        (self.root / "net" / "vmbr0" / "address").write_text("AA:BB:CC:00:00:02\n")
+        self.corosync = self.root / "corosync.conf"
+
+    def read(self):
+        (self.root / "answers.json").write_text(json.dumps(self.answers))
+        env = dict(os.environ, PATH=f"{self.root / 'bin'}:{os.environ['PATH']}", STUB_ANSWERS=str(self.root / "answers.json"))
+        result = subprocess.run(
+            [sys.executable, "-I", str(DEPLOY / "files" / "pve-cluster-facts.py"),
+             "--corosync", str(self.corosync), "--interfaces", str(self.root / "interfaces"),
+             "--net-root", str(self.root / "net"), "--cert", str(self.root / "missing.pem")],
+            env=env, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_an_empty_standalone_node(self):
+        read = self.read()
+        self.assertEqual(
+            {key: read[key] for key in ("hostname", "pve_manager", "guests", "corosync", "bridge", "thin_pool")},
+            {
+                "hostname": "node-b",
+                "pve_manager": "9.3.1",
+                "guests": [],
+                "corosync": {"present": False, "cluster_name": None, "config_version": None, "nodes": []},
+                "bridge": {"method": "dhcp", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"},
+                "thin_pool": True,
+            },
+        )
+
+    def test_guests_of_both_kinds_are_listed(self):
+        self.answers["qm list"]["stdout"] += "       120 k8s-main             running    16384             128.00 4242\n"
+        self.answers["pct list"]["stdout"] += "20130      running                 pihole-1\n"
+        self.assertEqual(self.read()["guests"], [{"type": "qemu", "id": "120"}, {"type": "lxc", "id": "20130"}])
+
+    def test_a_guest_list_that_cannot_be_read_stops_instead_of_reporting_none(self):
+        self.answers["qm list"]["rc"] = 2
+        (self.root / "answers.json").write_text(json.dumps(self.answers))
+        env = dict(os.environ, PATH=f"{self.root / 'bin'}:{os.environ['PATH']}", STUB_ANSWERS=str(self.root / "answers.json"))
+        result = subprocess.run([sys.executable, "-I", str(DEPLOY / "files" / "pve-cluster-facts.py"), "--corosync", str(self.corosync)], env=env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_a_node_in_a_cluster_reports_its_name_and_members(self):
+        self.corosync.write_text(COROSYNC_TWO_NODES)
+        self.assertEqual(
+            self.read()["corosync"],
+            {
+                "present": True,
+                "cluster_name": "home",
+                "config_version": 2,
+                "nodes": [{"name": "node-a", "address": "192.0.2.5", "votes": 1}, {"name": "node-b", "address": "192.0.2.6", "votes": 1}],
+            },
+        )
+
+    def test_a_volume_group_without_a_thin_pool_is_not_one(self):
+        self.answers["lvs"]["stdout"] = "  pve,data,-wi-ao----\n  pve,root,-wi-ao----\n"
+        self.assertFalse(self.read()["thin_pool"])
+
+
+class VotesScriptTests(unittest.TestCase):
+    """files/pve-corosync-votes.py: pve-next gets two votes and config_version rises by one."""
+
+    def run_script(self, path, node="node-a", votes=2):
+        return subprocess.run(
+            [sys.executable, "-I", str(DEPLOY / "files" / "pve-corosync-votes.py"), "--file", str(path), "--node", node, "--votes", str(votes)],
+            capture_output=True, text=True,
+        )
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.file = pathlib.Path(self.dir.name) / "corosync.conf"
+        self.file.write_text(COROSYNC_TWO_NODES)
+
+    def test_gives_the_named_node_two_votes_and_raises_the_config_version(self):
+        result = self.run_script(self.file)
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, "changed"))
+        self.assertEqual(self.file.read_text(), COROSYNC_TWO_NODES.replace("quorum_votes: 1\n    ring0_addr: 192.0.2.5", "quorum_votes: 2\n    ring0_addr: 192.0.2.5").replace("config_version: 2", "config_version: 3"))
+        self.assertFalse(pathlib.Path(str(self.file) + ".new").exists())
+
+    def test_a_node_that_has_the_votes_is_left_alone(self):
+        self.run_script(self.file)
+        first = self.file.read_text()
+        result = self.run_script(self.file)
+        self.assertEqual((result.stdout.strip(), self.file.read_text()), ("unchanged", first))
+
+    def test_an_unknown_node_changes_nothing(self):
+        result = self.run_script(self.file, node="node-z")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.file.read_text(), COROSYNC_TWO_NODES)
+
+
+class UdpProbeTests(unittest.TestCase):
+    def test_a_token_sent_to_the_listener_arrives_on_every_port_and_a_bound_port_is_reported_busy(self):
+        import socket
+
+        busy = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        busy.bind(("127.0.0.1", 0))
+        busy_port = busy.getsockname()[1]
+        self.addCleanup(busy.close)
+        free = []
+        for _ in range(2):
+            probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            probe.bind(("127.0.0.1", 0))
+            free.append(probe)
+        ports = sorted(sock.getsockname()[1] for sock in free)
+        for sock in free:
+            sock.close()
+        script = str(DEPLOY / "files" / "pve-udp-probe.py")
+        spec = [",".join(map(str, ports))]
+        listen = subprocess.Popen(
+            [sys.executable, "-I", script, "listen", "--ports", f"{ports[0]}", "--token", "t", "--seconds", "5", "--bind", "127.0.0.1"],
+            stdout=subprocess.PIPE, text=True,
+        )
+        import time
+
+        time.sleep(0.5)
+        subprocess.run([sys.executable, "-I", script, "send", "--host", "127.0.0.1", "--ports", f"{ports[0]}", "--token", "t", "--repeat", "2", "--pause", "0.1"], check=True)
+        out, _ = listen.communicate(timeout=10)
+        self.assertEqual(json.loads(out), {"received": [ports[0]], "busy": [], "bound": [ports[0]]})
+        taken = subprocess.run(
+            [sys.executable, "-I", script, "listen", "--ports", str(busy_port), "--token", "t", "--seconds", "1", "--bind", "127.0.0.1"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(json.loads(taken.stdout)["busy"], [busy_port])
+
+
+if __name__ == "__main__":
+    unittest.main()

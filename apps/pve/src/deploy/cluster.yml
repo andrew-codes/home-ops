@@ -1,0 +1,168 @@
+---
+# Forms the Proxmox VE cluster of pve-next and a second node, or checks that it can be formed.
+# cluster_mode is `check` (read-only) or `join`: scripts/cluster.ts passes it for
+# `nx run pve:cluster-check` and `nx run pve:cluster-join`. The play connects to both nodes as
+# root with the operator key, which only a deployed node accepts. See README.md, "Forming the
+# cluster".
+#
+# Nothing here is run by an agent session: pvecm create restarts pve-next's cluster services
+# and a join replaces the new node's /etc/pve.
+
+- name: Read both nodes, test the connections between them and refuse when the cluster cannot be formed
+  hosts: all
+  become: no
+  gather_facts: no
+  connection: ssh
+  remote_user: root
+  vars_files:
+    - vars/cluster.yml
+  environment: "{{ cluster_environment | default({}) }}"
+
+  tasks:
+    - name: Refuse a play that names the same machine twice or an unknown mode
+      ansible.builtin.assert:
+        that:
+          - cluster_mode in ['check', 'join']
+          - cluster_first_host != cluster_new_host
+          - cluster_name is match('^[A-Za-z][A-Za-z0-9-]{0,14}$')
+          - cluster_third_vote in ['qdevice', 'two-votes']
+        fail_msg: cluster_mode must be check or join, the two nodes must be different machines, and the cluster name a short host-style name.
+        quiet: true
+      run_once: true
+
+    # The helpers run as `python3 -c <their text>`, so nothing is copied to a node: a check
+    # leaves no file on either of them.
+    - name: Read the node
+      ansible.builtin.command:
+        argv: "{{ [cluster_helper_python, '-c', lookup('ansible.builtin.file', 'files/pve-cluster-facts.py'), '--bridge', cluster_bridge, '--thin-pool', cluster_thin_pool, '--cert', cluster_cert_file] + (cluster_facts_args | default([])) }}"
+      register: cluster_node_read
+      changed_when: false
+      check_mode: false
+
+    - name: Keep what it reported
+      ansible.builtin.set_fact:
+        cluster_facts: "{{ cluster_node_read.stdout | from_json }}"
+
+    - name: Test the connections between the nodes, one direction at a time
+      ansible.builtin.include_tasks: tasks/cluster-reach.yml
+      loop:
+        - { from: "{{ cluster_first_host }}", to: "{{ cluster_new_host }}" }
+        - { from: "{{ cluster_new_host }}", to: "{{ cluster_first_host }}" }
+      loop_control:
+        loop_var: direction
+        label: "{{ direction.from }} to {{ direction.to }}"
+      run_once: true
+
+- name: Judge the nodes
+  hosts: localhost
+  connection: local
+  gather_facts: no
+  become: no
+  vars_files:
+    - vars/cluster.yml
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    cluster_first_facts: "{{ hostvars[cluster_first_host].cluster_facts }}"
+    cluster_new_facts: "{{ hostvars[cluster_new_host].cluster_facts }}"
+
+  tasks:
+    - name: Log in to pve-next's API as root with the password from 1Password
+      ansible.builtin.uri:
+        url: "{{ cluster_api_base }}/api2/json/access/ticket"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          username: root@pam
+          password: "{{ cluster_first_root_password }}"
+        status_code: [200, 401, 403, 500]
+        validate_certs: false
+        timeout: 10
+      register: cluster_api_login
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Judge the facts
+      ansible.builtin.set_fact:
+        cluster_problems: >-
+          {{ cluster_first_facts | pve_cluster_problems(cluster_new_facts, {
+            'name': cluster_name,
+            'first_host': cluster_first_address,
+            'new_host': cluster_new_address,
+            'reservations': cluster_reservations | default({}),
+            'reach': hostvars[cluster_first_host].cluster_reach,
+            'api_login': (cluster_api_login.status | default(0)) == 200 and (cluster_api_login.json.data.ticket | default('')) != '',
+            'resume': cluster_resume | bool,
+            'restrict_local_lvm': cluster_restrict_local_lvm | bool,
+          }) }}
+
+    - name: Print both Proxmox VE versions
+      ansible.builtin.debug:
+        msg: "{{ cluster_first_facts | pve_version_lines(cluster_new_facts) }}"
+
+    - name: Refuse
+      ansible.builtin.fail:
+        msg: |-
+          The cluster is not formed. Nothing was changed.
+          {% for problem in cluster_problems %}
+          - {{ problem }}
+          {% endfor %}
+      when: cluster_problems | length > 0
+
+    - name: Report that the nodes can form the cluster
+      ansible.builtin.debug:
+        msg: >-
+          Every check passed: the nodes can form the cluster {{ cluster_name }}.
+          {{ 'pve-next is already a member.' if cluster_first_facts.corosync.present else 'pve-next is standalone.' }}
+
+- name: Create the cluster on pve-next
+  hosts: "{{ cluster_first_host }}"
+  become: no
+  gather_facts: no
+  connection: ssh
+  remote_user: root
+  vars_files:
+    - vars/cluster.yml
+  vars:
+    cluster_cleared: "{{ hostvars['localhost'].cluster_problems | default(['unjudged']) | length == 0 }}"
+  environment: "{{ cluster_environment | default({}) }}"
+
+  tasks:
+    - name: Create the cluster
+      ansible.builtin.import_tasks: tasks/cluster-create.yml
+      when: cluster_mode == 'join' and cluster_cleared | bool
+
+- name: Join the new node
+  hosts: "{{ cluster_new_host }}"
+  become: no
+  gather_facts: no
+  connection: ssh
+  remote_user: root
+  vars_files:
+    - vars/cluster.yml
+  vars:
+    cluster_cleared: "{{ hostvars['localhost'].cluster_problems | default(['unjudged']) | length == 0 }}"
+  environment: "{{ cluster_environment | default({}) }}"
+
+  tasks:
+    - name: Join the cluster
+      ansible.builtin.import_tasks: tasks/cluster-join.yml
+      when: cluster_mode == 'join' and cluster_cleared | bool
+
+- name: Finish the cluster
+  hosts: "{{ cluster_first_host }}"
+  become: no
+  gather_facts: no
+  connection: ssh
+  remote_user: root
+  vars_files:
+    - vars/cluster.yml
+  vars:
+    cluster_cleared: "{{ hostvars['localhost'].cluster_problems | default(['unjudged']) | length == 0 }}"
+  environment: "{{ cluster_environment | default({}) }}"
+
+  tasks:
+    - name: Operator keys, storages and the third vote
+      ansible.builtin.import_tasks: tasks/cluster-after.yml
+      when: cluster_mode == 'join' and cluster_cleared | bool
+

@@ -1,4 +1,4 @@
-# UniFi storage VLAN, runner network and CI network
+# UniFi storage VLAN, runner network, CI network and node addresses
 
 Creates the storage VLAN on the UDM and puts the two ports of the storage link into it. The storage link is the 10G NAS NIC 2 and the spare pve-next port, which carry iSCSI between TrueNAS and the `k8s-main` VM so that nothing else shares that network. The whole design is in [the storage network plan](#where-this-fits); this project is only the UniFi part.
 
@@ -269,6 +269,27 @@ Stop the VM first: it refuses while a device is on the network. It needs the fin
 The router refuses a match on listed addresses that does not name its `matching_target_type`, so both ends name it. It accepted the writes that create the gateway network without DHCP, switched off, and its zone. That it refuses a return rule towards External or Gateway is taken from public UniFi clients, not seen on this router.
 
 Not proven against a live UDM: that the router takes the rest of each policy as written, that its own External rule lets the replies to CI back, the address match and comma separated port list on the allows, that the zone reads back holding the network, which port settings the switch reports, and that the controller's own return rules are marked as its own and leave the blocks in the planned order. The tests use an in-memory controller. `ci-verify` reads what the controller stores, so that the router refuses CI is only shown by a probe from a runner pod once the cluster is up.
+
+## Node addresses
+
+The Proxmox VE cluster of `pve-next` and its second node records each node's address when it is created,
+and does not follow a new DHCP lease. Each node keeps DHCP, so the router must hold the address in the node's
+1Password item for the node's MAC.
+
+```bash
+# Reads and prints the plan; writes only with UNIFI_NODE_ADDRESS=apply
+UNIFI_NODE_ADDRESS=apply OP_VAULT=home-ops nx run unifi:node-address-apply
+```
+
+It reads the addresses from the `pve-next` item (`host`) and from `PVE_NODE`'s item (default `pve-node-2`: `hostname`, `host`)
+and nothing about them is written in this repository. For each node it finds the one client the controller knows by the node's
+name (the controller's name or the host name the node sent to DHCP), so the node must have been on the network once. It refuses,
+and writes nothing, when no client or several have that name, when the address is outside every network of the controller,
+or when another client holds it or is using it now. It writes `use_fixedip`, `fixed_ip` and `network_id` of that client only,
+on Network 11.x only, then reads the reservations back. Run it before `nx run pve:cluster-check`, which reads the same
+reservations (read-only) and compares each MAC with the node's bridge.
+
+Rollback: in the controller, clear "Fixed IP address" on the client. The node keeps its lease until it expires.
 
 ## Where this fits
 

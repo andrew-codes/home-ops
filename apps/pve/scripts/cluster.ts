@@ -1,0 +1,139 @@
+import { runPlaybook } from "@ha/ansible"
+import type { ConfigurationApi } from "@ha/configuration-api"
+import type { Configuration } from "@ha/configuration-workspace"
+import { logger } from "@ha/logger"
+import { ansibleKeyList } from "@ha/ssh-public-keys"
+import { randomUUID } from "crypto"
+import path from "path"
+
+import { defaultNode, resolveNode } from "./node"
+import { withOperatorIdentity } from "./operator-identity"
+import { readReservations } from "./reservations"
+
+type ClusterOptions = { mode?: string }
+
+const MODES = ["check", "join"] as const
+const THIRD_VOTES = ["qdevice", "two-votes"] as const
+const secondNodeItem = "pve-node-2"
+
+const choice = <T extends string>(
+  name: string,
+  value: string | undefined,
+  allowed: readonly T[],
+  fallback: T,
+): T => {
+  const chosen = (value?.trim() || fallback) as T
+  if (!allowed.includes(chosen)) {
+    throw new Error(`${name} must be one of ${allowed.join(", ")}.`)
+  }
+  return chosen
+}
+
+/**
+ * Forms the Proxmox VE cluster of pve-next and the node of the 1Password item pve-node-2
+ * (PVE_NODE names another), or checks that it can be formed. Run by the captain only.
+ *
+ *   nx run pve:cluster-check   read-only: refuses unless the nodes can form the cluster
+ *   nx run pve:cluster-join    runs the same check, then creates the cluster on pve-next,
+ *                              joins the node and adds the third vote
+ *
+ * PVE_CLUSTER_NAME (home) cannot be renamed afterwards. PVE_CLUSTER_THIRD_VOTE is qdevice
+ * (the PBS VM, the default) or two-votes (pve-next holds two). PVE_CLUSTER_RESTRICT_LOCAL_LVM=confirmed
+ * restricts local-lvm to pve-next when the new node has no LVM-thin pool pve/data.
+ * PVE_CLUSTER_RESUME=after-join repeats only what follows a join that already happened.
+ * The passwords reach ansible-playbook in its environment (runPlaybook's secretVars), never
+ * on a command line.
+ */
+const run = async (
+  configurationApi: ConfigurationApi<Configuration>,
+  _context?: unknown,
+  options: ClusterOptions = {},
+): Promise<void> => {
+  const mode = options.mode as (typeof MODES)[number]
+  if (!MODES.includes(mode)) {
+    throw new Error(`Unknown mode "${options.mode}"; use ${MODES.join(", ")}.`)
+  }
+  const item = process.env.PVE_NODE?.trim() || secondNodeItem
+  if (item === defaultNode) {
+    throw new Error(
+      "PVE_NODE names the node that joins pve-next, so it cannot be pve-next.",
+    )
+  }
+  const thirdVote = choice(
+    "PVE_CLUSTER_THIRD_VOTE",
+    process.env.PVE_CLUSTER_THIRD_VOTE,
+    THIRD_VOTES,
+    "qdevice",
+  )
+  const resume = process.env.PVE_CLUSTER_RESUME
+  if (resume !== undefined && resume !== "after-join") {
+    throw new Error("PVE_CLUSTER_RESUME must be after-join or unset.")
+  }
+
+  const first = await resolveNode(configurationApi, {})
+  const second = await resolveNode(configurationApi, {
+    PVE_NODE: item,
+  } as NodeJS.ProcessEnv)
+  if (first.host === second.host) {
+    throw new Error(
+      `The host field of ${item} is the address of pve-next. Each node needs its own address.`,
+    )
+  }
+  logger.info(
+    `${mode === "check" ? "Checking" : "Forming"} the cluster of pve-next and ${item}`,
+  )
+
+  const rootPassword = await first.rootPassword()
+  const operatorKeys = await configurationApi.get("proxmox-ssh-key/public")
+  const reservations = await readReservations(
+    configurationApi,
+    [first.host, second.host],
+    process.env,
+  )
+  const qdeviceHost =
+    mode === "join" && thirdVote === "qdevice"
+      ? await configurationApi.get("pbs/ip")
+      : undefined
+
+  await withOperatorIdentity(
+    operatorKeys,
+    first.host,
+    rootPassword,
+    (login, sshPublicKeys) => {
+      // Both nodes are reached with the operator key: a node that still takes only the
+      // password has not been deployed, and a deploy comes first.
+      if (Object.keys(login.secretVars).length > 0) {
+        throw new Error(
+          "pve-next does not accept an operator key yet. Deploy it first (nx run pve:deploy).",
+        )
+      }
+      return runPlaybook(
+        path.join(__dirname, "..", "src", "deploy", "cluster.yml"),
+        [first.host, second.host],
+        {
+          ...login.vars,
+          cluster_mode: mode,
+          cluster_name: process.env.PVE_CLUSTER_NAME?.trim() || "home",
+          cluster_first_host: first.host,
+          cluster_new_host: second.host,
+          cluster_third_vote: thirdVote,
+          cluster_resume: resume === "after-join",
+          cluster_restrict_local_lvm:
+            process.env.PVE_CLUSTER_RESTRICT_LOCAL_LVM === "confirmed",
+          cluster_reservations: reservations,
+          cluster_probe_token: randomUUID(),
+          ...(qdeviceHost ? { cluster_qdevice_host: qdeviceHost } : {}),
+        },
+        undefined,
+        {
+          // Held back from the command line and every log: the password logs in to
+          // pve-next's API and joins the new node.
+          cluster_first_root_password: rootPassword,
+          ssh_public_keys: ansibleKeyList(sshPublicKeys),
+        },
+      )
+    },
+  )
+}
+
+export default run

@@ -1,0 +1,39 @@
+---
+# The cluster's third vote from pve-next itself: it holds two quorum votes, so it stays
+# quorate alone while the new node is off, and the new node alone is not. config_version is
+# raised so the nodes accept the file. Done at three expected votes and three total votes.
+- name: Give pve-next two votes
+  ansible.builtin.command:
+    argv:
+      - "{{ cluster_helper_python }}"
+      - -c
+      - "{{ lookup('ansible.builtin.file', 'files/pve-corosync-votes.py') }}"
+      - --file
+      - "{{ cluster_corosync_file }}"
+      - --node
+      - "{{ cluster_facts.hostname }}"
+      - --votes
+      - "2"
+  register: cluster_votes_edit
+  changed_when: cluster_votes_edit.stdout.strip() == 'changed'
+
+- name: Wait for three expected votes
+  ansible.builtin.command: pvecm status
+  register: cluster_votes_after
+  until: >-
+    (cluster_votes_after.stdout | pvecm_status).expected == 3
+    and (cluster_votes_after.stdout | pvecm_status).total == 3
+    and (cluster_votes_after.stdout | pvecm_status).quorate
+  retries: 30
+  delay: 2
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Fail when the votes did not change
+  ansible.builtin.fail:
+    msg: "The cluster is not at three expected and three total votes ({{ cluster_votes_after.stdout | pvecm_status }}). See the README's rollback."
+  when: >-
+    (cluster_votes_after.stdout | pvecm_status).expected != 3
+    or (cluster_votes_after.stdout | pvecm_status).total != 3
+    or not (cluster_votes_after.stdout | pvecm_status).quorate

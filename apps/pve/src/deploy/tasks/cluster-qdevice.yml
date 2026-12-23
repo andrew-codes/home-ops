@@ -1,0 +1,66 @@
+---
+# The cluster's third vote from corosync-qnetd on the PBS VM (resources/pbs). Both nodes
+# need corosync-qdevice; pvecm qdevice setup, run once on pve-next, reaches the PBS VM over
+# SSH as root with the cluster root key that pbs:deploy authorized. Done when the cluster
+# shows three expected votes, three total votes, quorate and the Qdevice flag.
+- name: Require the address of the PBS VM
+  ansible.builtin.assert:
+    that: cluster_qdevice_host is defined and cluster_qdevice_host | length > 0
+    fail_msg: cluster_qdevice_host is not set (pbs/ip).
+    quiet: true
+
+- name: Check whether corosync-qdevice is installed
+  ansible.builtin.command: dpkg-query -W -f '${Status}' corosync-qdevice
+  delegate_to: "{{ item }}"
+  environment: "{{ hostvars[item].cluster_environment | default({}) }}"
+  loop:
+    - "{{ cluster_first_host }}"
+    - "{{ cluster_new_host }}"
+  register: cluster_qdevice_installed
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Install corosync-qdevice on a node that lacks it
+  ansible.builtin.command: apt-get install -y corosync-qdevice
+  delegate_to: "{{ item.item }}"
+  environment: "{{ hostvars[item.item].cluster_environment | default({}) }}"
+  loop: "{{ cluster_qdevice_installed.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: "'install ok installed' not in item.stdout"
+
+- name: Read the votes
+  ansible.builtin.command: pvecm status
+  register: cluster_votes
+  changed_when: false
+  check_mode: false
+
+- name: Set up the Qdevice
+  ansible.builtin.command: "pvecm qdevice setup {{ cluster_qdevice_host }}"
+  when: "'Qdevice' not in (cluster_votes.stdout | pvecm_status).flags"
+
+- name: Wait for three votes with the Qdevice
+  ansible.builtin.command: pvecm status
+  register: cluster_votes_after
+  until: >-
+    (cluster_votes_after.stdout | pvecm_status).expected == 3
+    and (cluster_votes_after.stdout | pvecm_status).total == 3
+    and (cluster_votes_after.stdout | pvecm_status).quorate
+    and 'Qdevice' in (cluster_votes_after.stdout | pvecm_status).flags
+  retries: 30
+  delay: 2
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Fail when the cluster did not reach three votes with the Qdevice
+  ansible.builtin.fail:
+    msg: >-
+      The cluster is not at three expected votes with the Qdevice flag
+      ({{ cluster_votes_after.stdout | pvecm_status }}). See the README's rollback.
+  when: >-
+    (cluster_votes_after.stdout | pvecm_status).expected != 3
+    or (cluster_votes_after.stdout | pvecm_status).total != 3
+    or not (cluster_votes_after.stdout | pvecm_status).quorate
+    or 'Qdevice' not in (cluster_votes_after.stdout | pvecm_status).flags

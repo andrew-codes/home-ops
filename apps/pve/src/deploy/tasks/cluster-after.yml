@@ -1,0 +1,63 @@
+---
+# What follows a join, run on pve-next: the operator keys in the cluster's shared key file,
+# a check of the storages and the backup key on the new node, and the third vote. HA stays
+# off: nothing here enables ha-manager or adds a resource (see README.md).
+
+# /etc/pve/priv/authorized_keys is the file every node's /root/.ssh/authorized_keys links to
+# once it is in the cluster. pmxcfs cannot take the temporary file lineinfile renames over a
+# file, so the line is written in place.
+- name: Add the operator keys to the cluster's authorized_keys, once each
+  ansible.builtin.lineinfile:
+    path: "{{ cluster_authorized_keys_file }}"
+    line: "{{ item }}"
+    state: present
+    create: false
+    unsafe_writes: true
+  loop: "{{ ssh_public_keys }}"
+  loop_control:
+    label: "{{ item.split(' ')[0] }} {{ item.split(' ')[1][-12:] }}"
+
+- name: Read the storages of the new node
+  ansible.builtin.command: "pvesh get /nodes/{{ hostvars[cluster_new_host].cluster_facts.hostname }}/storage --output-format json"
+  delegate_to: "{{ cluster_new_host }}"
+  environment: "{{ hostvars[cluster_new_host].cluster_environment | default({}) }}"
+  register: cluster_new_storages
+  until: >-
+    cluster_expected_storages | difference(
+      cluster_new_storages.stdout | from_json | selectattr('active', 'equalto', 1) | map(attribute='storage') | list
+    ) | length == 0
+  retries: 12
+  delay: 5
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Fail when a storage is not active on the new node
+  ansible.builtin.fail:
+    msg: >-
+      The new node does not show {{ cluster_expected_storages | join(' and ') }} as active.
+      Read pvesh get /nodes/{{ hostvars[cluster_new_host].cluster_facts.hostname }}/storage on it.
+  when: >-
+    cluster_new_storages.rc != 0 or cluster_expected_storages | difference(
+      cluster_new_storages.stdout | from_json | selectattr('active', 'equalto', 1) | map(attribute='storage') | list
+    ) | length > 0
+
+- name: Stat the backup key on the new node
+  ansible.builtin.stat:
+    path: "{{ cluster_backup_key_file }}"
+  delegate_to: "{{ cluster_new_host }}"
+  register: cluster_backup_key
+  check_mode: false
+
+- name: Fail when the new node cannot read the backup key
+  ansible.builtin.fail:
+    msg: The new node cannot read the PBS backup key {{ cluster_backup_key_file }}, so it could not restore an encrypted backup.
+  when: not (cluster_backup_key.stat.exists and cluster_backup_key.stat.readable | default(false) and cluster_backup_key.stat.size > 0)
+
+- name: The third vote on the PBS VM
+  ansible.builtin.import_tasks: cluster-qdevice.yml
+  when: cluster_third_vote == 'qdevice'
+
+- name: The third vote on pve-next
+  ansible.builtin.import_tasks: cluster-two-votes.yml
+  when: cluster_third_vote == 'two-votes'

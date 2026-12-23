@@ -118,7 +118,7 @@ are managed from `pve-next` only: a node's `deploy` does not create its own copi
 a datacenter object too: `deploy-metrics` and `deploy-observability` manage it from `pve-next`, and from
 a node only while the node is on its own, before it joins. A joined node leaves the shared entry to
 `pve-next`, whose run always has it as the first host of its cluster. The storage bridge and its port guard have no setting:
-their own targets are `pve-next`'s. Forming the cluster is not part of this deploy.
+their own targets are `pve-next`'s. Forming the cluster is its own step, [below](#forming-the-cluster).
 
 **Addresses.** A node keeps DHCP with a router reservation, which is what `pve-next` does. The deploy
 never writes a fixed address, so the reservation is what keeps the node's address (see step 1).
@@ -130,6 +130,107 @@ stays an atomic replacement: the cluster file system takes a rename, so no in-pl
 node has not been checked to link the file, so both shapes are handled.
 No run on a real node is recorded yet: the first `deploy` of a new node is that run, and it stops with
 password logins still on if a key does not land.
+
+## Forming the cluster
+
+`cluster.yml` makes `pve-next` and the second node one Proxmox VE cluster named `home`. The cluster
+name cannot be changed afterwards. Both targets are the captain's: never from an agent session
+([AGENTS.md](AGENTS.md)). They log in to both nodes as root with the operator key, so both nodes have been
+deployed, and read 1Password with `OP_VAULT=home-ops`.
+
+What the join changes, so it is a decision, not a routine run:
+
+- `pvecm create` restarts only the cluster services (`pve-cluster`, `corosync`, the API daemons) on `pve-next`.
+  Its guests keep running: no reboot, no migration.
+- The joining node's `/etc/pve` is **replaced** by the cluster's. It gets `pve-next`'s storages (`local`,
+  `local-lvm`, `nas-iso`, `pbs-nas`), the `daily-pbs` backup job (which then also backs up the new node's
+  guests), the metric server, the notifications and a copy of the PBS backup key
+  (`/etc/pve/priv/storage/pbs-nas.enc`). A node that holds a guest would lose its configuration, so the check
+  refuses one.
+- Each node has one vote and the cluster needs a majority. With two votes, while either machine is off the other
+  cannot start, change or back up guests, though running guests keep running. After a boot, `pve-guests` waits
+  for quorum before it starts the `onboot` guests, so after a power cut with one node off no guest on `pve-next`
+  starts until someone runs `pvecm expected 1`. The third vote below removes that.
+
+**Order** (from Andrew's MacBook Pro):
+
+```bash
+# 1. Only with the third vote on the PBS VM (the default): corosync-qnetd, TCP 5403 to both nodes, the cluster root key
+PBS_QDEVICE=1 OP_VAULT=home-ops nx run pbs:deploy
+# 2. The router holds each node's address (reads it from 1Password; writes only with UNIFI_NODE_ADDRESS=apply)
+UNIFI_NODE_ADDRESS=apply OP_VAULT=home-ops nx run unifi:node-address-apply
+# 3. Read-only: every refusal below at once, nothing changed
+OP_VAULT=home-ops nx run pve:cluster-check
+# 4. The join
+OP_VAULT=home-ops nx run pve:cluster-join
+# 5. On either node
+pvecm status
+```
+
+**`cluster-check`** refuses, naming every reason together, unless:
+
+| Check                                                                           | Why                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| both nodes run a 9.x `pve-manager` (it prints both versions)                    | a cluster of mixed majors is not supported                                                                                                                                                                                      |
+| the new node has no guests and no `corosync.conf`                               | the join replaces its `/etc/pve`, and a `corosync.conf` means it is or was in a cluster                                                                                                                                         |
+| `pve-next` is standalone, or already in the cluster of that name                | `pvecm create` never runs on a node that has a `corosync.conf`                                                                                                                                                                  |
+| the two names differ                                                            | a cluster identifies a node by name                                                                                                                                                                                             |
+| the clocks agree (within 5 seconds)                                             | corosync and the certificates need it                                                                                                                                                                                           |
+| UDP 5405-5412 and TCP 22 and 8006 reach, each way                               | knet links, root SSH and the API. A UDP port that `corosync` already holds on a node in the cluster is not probed                                                                                                               |
+| each address in 1Password matches the node's DHCP reservation or static setting | corosync records the address at creation and does not follow a new lease. The reservation is read from the router, read-only, and its MAC must be the bridge's                                                                  |
+| the new node has LVM-thin `pve/data`                                            | the cluster's `local-lvm` is a thin pool. Without one, set `PVE_CLUSTER_RESTRICT_LOCAL_LVM=confirmed`: the join then runs `pvesm set local-lvm --nodes <pve-next>` first, and you add the new node's own storage after the join |
+| `pve-next`'s 1Password root password logs in to its API                         | the join authenticates through the API with it                                                                                                                                                                                  |
+
+**`cluster-join`** runs the same check, then:
+
+1. On `pve-next`, only when it has no `corosync.conf`: `pvecm create home --link0 <pve-next address>`; waits for quorate; reads its API certificate fingerprint.
+2. On the new node, only when it has no `corosync.conf`: `pvesh create /cluster/config/join` with `pve-next`'s address and fingerprint and the new node's own `--link0` address; waits for a quorate cluster of two nodes. The password reaches the node on the standard input of a helper, in a pipelined `no_log` task, so it is on no command line of Ansible, in no file it stages and in no log. `pvesh` takes a password only as an argument, so it is in that one process's argument list, readable by local users of the node, for the seconds the join takes.
+3. Adds the operator keys once each to `/etc/pve/priv/authorized_keys`.
+4. Checks `nas-iso` and `pbs-nas` are active on the new node and the backup key file is readable there.
+5. The third vote (below), done at 3 expected votes.
+
+A run that stops after the join is repeated with `PVE_CLUSTER_RESUME=after-join`: it skips the join and repeats what follows.
+
+**The third vote** (`PVE_CLUSTER_THIRD_VOTE`):
+
+| Value               | What it does                                                                                                                                                                     | Gives up                                                                           |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `qdevice` (default) | `corosync-qdevice` on both nodes, then `pvecm qdevice setup <PBS address>` on `pve-next`: either node works alone. Done at 3 expected and 3 total votes with the `Qdevice` flag. | one service and TCP 5403 on the PBS VM; if the NAS is down, the PBS VM is down too |
+| `two-votes`         | `pve-next` gets `quorum_votes: 2` in `/etc/pve/corosync.conf` with `config_version` raised by one: `pve-next` works alone, the new node does not.                                | the new node cannot work without `pve-next`                                        |
+
+**HA stays off.** No `ha-manager` resource or group is created and none should be added. The cluster has no
+shared storage for guest disks (`local-lvm` is local to each node), so HA could not restart a guest on the other node,
+and a node that has HA resources and loses quorum resets itself through its watchdog, rebooting every guest on it.
+Without HA, a node that loses quorum keeps its guests running.
+
+**Settings.** `PVE_NODE` (the new node's 1Password item, default `pve-node-2`), `PVE_CLUSTER_NAME` (`home`),
+`PVE_CLUSTER_THIRD_VOTE`, `PVE_CLUSTER_RESTRICT_LOCAL_LVM`, `PVE_CLUSTER_RESUME`, `UNIFI_TLS_FINGERPRINT` and
+`UNIFI_PORT` for the router read. Nothing about the nodes is written in the repository.
+
+### Cluster rollback
+
+Separating a node is the only way back, and it needs the console or IPMI of both nodes in reach.
+
+1. Move or delete every guest on the node that leaves, and remove the Qdevice if there is one: `pvecm qdevice remove` on `pve-next`
+   (and `apt purge corosync-qdevice` on both nodes).
+2. On the node that leaves, stop its cluster services and start the cluster file system on its own:
+   ```bash
+   systemctl stop pve-cluster corosync
+   pmxcfs -l
+   rm /etc/pve/corosync.conf
+   rm -r /etc/corosync/*
+   killall pmxcfs
+   systemctl start pve-cluster
+   ```
+   Then remove the storages, backup job and metric server it copied from the cluster that it should not keep
+   (`pvesm remove nas-iso`, `pvesm remove pbs-nas`, and the job in Datacenter, Backup), and
+   `rm -r /etc/pve/nodes/<pve-next name>`.
+3. On `pve-next`, remove the departed node: `pvecm delnode <name>` (`pvecm expected 1` first when it has lost quorum), and
+   `rm -r /etc/pve/nodes/<name>`. `pve-next` is then a cluster of one. To make it standalone again, repeat step 2 on it
+   when nothing else needs the cluster, and check `local-lvm`'s `--nodes` restriction is gone (`pvesm set local-lvm --delete nodes`).
+4. For `two-votes`, set `quorum_votes` back to 1 and raise `config_version` again first.
+5. A node that was never joined needs none of this; a join that failed halfway shows in `pvecm status` and `/etc/pve/corosync.conf` on the new node:
+   if neither exists, nothing was changed there.
 
 ## What the automation does
 
@@ -324,9 +425,11 @@ backups cannot be restored: the PBS holds only ciphertext. On pve-next the stora
    and the SSH login to pve-next are approved. `pve-next` in the command is the example name of the
    Proxmox host: if it does not resolve, substitute an approved destination that is reachable from
    that computer, keeping `andrew@` and the vault name:
+
    ```bash
    python3 -I apps/pve/scripts/check-key-copy.py andrew@pve-next home-ops
    ```
+
    The check reads only the one Document titled `pve-next VM backup encryption key` that holds a
    file named `pbs-nas.enc`, and it downloads that named file itself. Two items with that title stop
    the check, and a titled item that is not such a Document is not read. On pve-next it takes a
@@ -1214,6 +1317,8 @@ named below. The journal records invocations, not a final Ansible recap, so
 | `verify-gpu`                                                                                                                                                               | Dec 11, before [PR #1230](https://github.com/andrew-codes/home-ops/pull/1230) merged: 9 of 10 checks passed, idle-D3 was missing                                                                                                                                                                                          |
 | `deploy-storage` (storage bridge)                                                                                                                                          | `ifup vmbr1` on Dec 15, then a no-op rerun                                                                                                                                                                                                                                                                                |
 | `deploy-guest-observability`                                                                                                                                               | Dec 17: the guest log deploy, then an hour of restored guest journals. No production guest restart is proven                                                                                                                                                                                                              |
+| `cluster-check`                                                                                                                                                            | Read-only: refuses, naming every reason, unless `pve-next` and the second node can form the [cluster](#forming-the-cluster). Not from an agent session - it logs in to both nodes, the router and 1Password.                                                                                                              |
+| `cluster-join`                                                                                                                                                             | Runs the check, then creates the cluster on `pve-next`, joins the second node and adds the third vote. Not from an agent session.                                                                                                                                                                                         |
 
 **Observed results** (what the host showed afterwards, not proof that a deploy step passed)
 
@@ -1249,20 +1354,20 @@ requires takes down every guest on `pve-next` and is done from the console.
 
 ## Nx targets
 
-| Target                       | What it does                                                                                                                                                                                                                                                                                                                                                                                           |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `test`                       | Python unit tests (`python3 -m unittest`): the NVMe health, trim and storage guard scripts, `gpu-inspect.py`, the playbook filters, `pve-host-network.py`, the per-node profiles, and the task files run against stand-in commands and a fake sysfs (needs `ansible-playbook`); `jest` for the target scripts (`PVE_NODE`); then the `pve` alert rules with `vmalert-tool` in docker. No host contact. |
-| `lint`                       | `ansible-playbook --syntax-check` against all ten playbooks - no host contact, safe to run anytime.                                                                                                                                                                                                                                                                                                    |
-| `deploy`                     | Runs the full playbook against pve-next (or with `PVE_NODE` the node of that 1Password item) over SSH, as root, with the password from 1Password only before an operator key logs in. Not from an agent session - see [AGENTS.md](AGENTS.md).                                                                                                                                                          |
-| `deploy-gpu`                 | Runs only the [GPU passthrough](#7-nvidia-rtx-5080-gpu-passthrough-tasksgpu-passthroughyml) preparation (read-only pre-check, then changes only what differs, never reboots), as root like `deploy`. Not from an agent session.                                                                                                                                                                        |
-| `verify-gpu`                 | After the reboot `deploy-gpu` asks for: read-only `PASS`/`FAIL` checks that the IOMMU, kernel parameters, `vfio-pci` binding, group isolation and reset method are live. Not from an agent session.                                                                                                                                                                                                    |
-| `probe-storage`              | Read-only: lists every physical port of pve-next with its link, speed, address and bridge, so the spare port can be chosen. Not from an agent session - it logs in to the host.                                                                                                                                                                                                                        |
-| `deploy-storage`             | Adds the [storage bridge](#12-storage-bridge-tasksstorage-bridgeyml) over `PVE_STORAGE_NIC` (no default). Reports only unless `PVE_STORAGE_BRIDGE=apply`; needs no cable. Not from an agent session.                                                                                                                                                                                                   |
-| `verify-storage`             | Read-only `PASS`/`FAIL` checks of the storage bridge; the link check needs `STORAGE_LINKS_CABLED=confirmed`. Not from an agent session.                                                                                                                                                                                                                                                                |
-| `deploy-storage-guard`       | Installs the [storage port guard](#13-storage-port-guard-tasksstorage-guardyml) over `PVE_STORAGE_NIC` (no default) and nothing else; ends by printing whether it runs and power saving is off. Not from an agent session.                                                                                                                                                                             |
-| `deploy-metrics`             | Points the cluster's metric server (pve-next's, or with `PVE_NODE` a node's while it stands alone) at VictoriaMetrics on k8s-main, as the admin user `andrew` with your SSH key. Run it after k8s-main is up.                                                                                                                                                                                          |
-| `deploy-observability`       | Runs only the [observability](#10-observability-tasksobservabilityyml-taskslogsyml) tasks against pve-next, or with `PVE_NODE` that node, as the admin user `andrew` with your SSH key. Run it after k8s-main is up. Not from an agent session.                                                                                                                                                        |
-| `deploy-guest-observability` | Runs only the log forwarding against the [Proxmox guests](#proxmox-guests) this repo manages. Not from an agent session.                                                                                                                                                                                                                                                                               |
+| Target                       | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `test`                       | Python unit tests (`python3 -m unittest`): the NVMe health, trim and storage guard scripts, `gpu-inspect.py`, the playbook filters, `pve-host-network.py`, the per-node profiles, the cluster check and join against stand-in `pvecm`, `pvesh`, `qm` and `pct`, and the task files run against stand-in commands and a fake sysfs (needs `ansible-playbook`); `jest` for the target scripts (`PVE_NODE`); then the `pve` alert rules with `vmalert-tool` in docker. No host contact. |
+| `lint`                       | `ansible-playbook --syntax-check` against all eleven playbooks - no host contact, safe to run anytime.                                                                                                                                                                                                                                                                                                                                                                               |
+| `deploy`                     | Runs the full playbook against pve-next (or with `PVE_NODE` the node of that 1Password item) over SSH, as root, with the password from 1Password only before an operator key logs in. Not from an agent session - see [AGENTS.md](AGENTS.md).                                                                                                                                                                                                                                        |
+| `deploy-gpu`                 | Runs only the [GPU passthrough](#7-nvidia-rtx-5080-gpu-passthrough-tasksgpu-passthroughyml) preparation (read-only pre-check, then changes only what differs, never reboots), as root like `deploy`. Not from an agent session.                                                                                                                                                                                                                                                      |
+| `verify-gpu`                 | After the reboot `deploy-gpu` asks for: read-only `PASS`/`FAIL` checks that the IOMMU, kernel parameters, `vfio-pci` binding, group isolation and reset method are live. Not from an agent session.                                                                                                                                                                                                                                                                                  |
+| `probe-storage`              | Read-only: lists every physical port of pve-next with its link, speed, address and bridge, so the spare port can be chosen. Not from an agent session - it logs in to the host.                                                                                                                                                                                                                                                                                                      |
+| `deploy-storage`             | Adds the [storage bridge](#12-storage-bridge-tasksstorage-bridgeyml) over `PVE_STORAGE_NIC` (no default). Reports only unless `PVE_STORAGE_BRIDGE=apply`; needs no cable. Not from an agent session.                                                                                                                                                                                                                                                                                 |
+| `verify-storage`             | Read-only `PASS`/`FAIL` checks of the storage bridge; the link check needs `STORAGE_LINKS_CABLED=confirmed`. Not from an agent session.                                                                                                                                                                                                                                                                                                                                              |
+| `deploy-storage-guard`       | Installs the [storage port guard](#13-storage-port-guard-tasksstorage-guardyml) over `PVE_STORAGE_NIC` (no default) and nothing else; ends by printing whether it runs and power saving is off. Not from an agent session.                                                                                                                                                                                                                                                           |
+| `deploy-metrics`             | Points the cluster's metric server (pve-next's, or with `PVE_NODE` a node's while it stands alone) at VictoriaMetrics on k8s-main, as the admin user `andrew` with your SSH key. Run it after k8s-main is up.                                                                                                                                                                                                                                                                        |
+| `deploy-observability`       | Runs only the [observability](#10-observability-tasksobservabilityyml-taskslogsyml) tasks against pve-next, or with `PVE_NODE` that node, as the admin user `andrew` with your SSH key. Run it after k8s-main is up. Not from an agent session.                                                                                                                                                                                                                                      |
+| `deploy-guest-observability` | Runs only the log forwarding against the [Proxmox guests](#proxmox-guests) this repo manages. Not from an agent session.                                                                                                                                                                                                                                                                                                                                                             |
 
 `deploy` is deliberately excluded from `yarn deploy/all` in the root `package.json`,
 alongside `andrew-mbp`, `dorri-mbp` and `gaming-pc` - see

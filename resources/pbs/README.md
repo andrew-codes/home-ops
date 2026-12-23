@@ -65,6 +65,7 @@ OP_VAULT=<vault-name> nx run pbs:deploy
 | `truenas/ip`                         | infra vault (`OP_VAULT`)    | only with `PBS_ENABLE_NUT=1`    |
 | `nut/monitor-username`               | infra vault (`OP_VAULT`)    | only with `PBS_ENABLE_NUT=1`    |
 | `nut/monitor-password`               | infra vault (`OP_VAULT`)    | only with `PBS_ENABLE_NUT=1`    |
+| `pve-next/host`, `pve-node-2/host`   | infra vault (`OP_VAULT`)    | only with `PBS_QDEVICE=1`       |
 
 All of these exist today, so a default deploy needs no new 1Password field.
 
@@ -208,6 +209,16 @@ Other datastores on the host (for example an S3-backed offsite datastore with a 
 The name of the adopted datastore is `pbs_datastore_name` in [`scripts/deploy.yml`](scripts/deploy.yml).
 
 An older host can still carry an NFS mount at `/mnt/pbs` and a `proxmox-backup.service` drop-in (`RequiresMountsFor=/mnt/pbs`) from an earlier version of this app. The play no longer writes either and does not remove them. Remove them by hand if the host no longer uses that mount.
+
+## Cluster Qdevice
+
+The third vote of the Proxmox VE cluster of `pve-next` and its second node (see [apps/pve](../../apps/pve/README.md#forming-the-cluster)) is a corosync QNet daemon on this VM. It is opt-in:
+
+```bash
+PBS_QDEVICE=1 OP_VAULT=home-ops nx run pbs:deploy
+```
+
+It installs `corosync-qnetd`, opens TCP 5403 in `ufw` to the two nodes' addresses only (not the LAN), and authorizes the cluster root key for `root`, which `pvecm qdevice setup` uses once from `pve-next`. The addresses come from the `pve-next` and `PVE_NODE` (default `pve-node-2`) items' `host` fields. The cluster root key is `/root/.ssh/id_rsa.pub` of `pve-next`, read with `ssh root@<pve-next address>` and the SSH agent of the computer that runs the deploy; the deploy stops unless that file holds exactly one key. Without `PBS_QDEVICE=1` the play does not touch any of this, and never removes it: take a live Qdevice out with `pvecm qdevice remove` on the cluster first. The daemon holds no cluster data: removing it costs only the vote.
 
 ## Manual steps - not run by this task
 

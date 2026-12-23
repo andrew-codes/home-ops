@@ -14,6 +14,10 @@
     # NUT is opt-in: deploy.ts sets pbs_nut_enabled (and the server and account)
     # only when PBS_ENABLE_NUT=1. See README.md#nut-ups-monitoring.
     pbs_nut_enabled: false
+    # The cluster's third vote is opt-in too: deploy.ts sets pbs_qdevice_enabled, the two
+    # node addresses and the cluster root key only when PBS_QDEVICE=1. See README.md#cluster-qdevice.
+    pbs_qdevice_enabled: false
+    pbs_qdevice_port: 5403
     nut_server_port: 3493
     nut_ups_name: ups
     # Where VictoriaMetrics (InfluxDB write) and VictoriaLogs (syslog) are
@@ -661,6 +665,55 @@
         enabled: yes
         state: started
       tags: [gc-retry]
+
+    # The third vote of the Proxmox VE cluster of pve-next and its second node: a corosync
+    # QNet daemon that votes for whichever side it can still reach. It holds no cluster data.
+    # `pvecm qdevice setup`, run once on a node, logs in to this host as root with the key
+    # authorized here, copies the certificates and starts the vote.
+    - name: Check that the Qdevice settings are set when the Qdevice is enabled
+      ansible.builtin.assert:
+        that:
+          - pbs_qdevice_nodes | default([]) | length == 2
+          - pbs_cluster_root_key is defined
+          - pbs_cluster_root_key | length > 0
+        fail_msg: pbs_qdevice_nodes (the two node addresses) and pbs_cluster_root_key must be set when pbs_qdevice_enabled is true.
+        quiet: true
+      when: pbs_qdevice_enabled | bool
+      tags: [qdevice]
+
+    - name: Install corosync-qnetd
+      ansible.builtin.apt:
+        name: corosync-qnetd
+        state: present
+      when: pbs_qdevice_enabled | bool
+      tags: [qdevice]
+
+    - name: Authorize the cluster root key for root, for pvecm qdevice setup
+      ansible.posix.authorized_key:
+        user: root
+        key: "{{ pbs_cluster_root_key }}"
+        state: present
+      when: pbs_qdevice_enabled | bool
+      tags: [qdevice]
+
+    - name: Open the QNet port to the two nodes in UFW
+      ufw:
+        rule: allow
+        port: "{{ pbs_qdevice_port }}"
+        proto: tcp
+        from_ip: "{{ item }}"
+        comment: corosync QNet from a Proxmox VE node
+      loop: "{{ pbs_qdevice_nodes | default([]) }}"
+      when: pbs_qdevice_enabled | bool
+      tags: [qdevice]
+
+    - name: Ensure the QNet daemon is enabled and running
+      ansible.builtin.systemd:
+        name: corosync-qnetd
+        enabled: yes
+        state: started
+      when: pbs_qdevice_enabled | bool
+      tags: [qdevice]
 
     - name: Allow SSH in UFW
       ufw:

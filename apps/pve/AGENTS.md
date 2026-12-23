@@ -1,4 +1,4 @@
-This project configures `pve-next`, the physical Proxmox VE 9.3 hypervisor - the machine every VM and container in the home lab runs on once it replaces the old host - and, with `PVE_NODE` set (`nx run pve:deploy`, `deploy-observability`, `deploy-metrics`), any other Proxmox VE 9.x node. Read [README.md](README.md) before changing anything here.
+This project configures `pve-next`, the physical Proxmox VE 9.3 hypervisor - the machine every VM and container in the home lab runs on once it replaces the old host - and, with `PVE_NODE` set (`nx run pve:deploy`, `deploy-observability`, `deploy-metrics`), any other Proxmox VE 9.x node, and forms the cluster of the two (`cluster-check`, `cluster-join`). Read [README.md](README.md) before changing anything here.
 
 # Never Run `nx run pve:deploy` From An Agent Session
 
@@ -14,6 +14,10 @@ ansible-playbook --syntax-check src/deploy/index.yml
 ```
 
 `pve` is excluded from `yarn deploy/all` in the root `package.json` for the same reason `andrew-mbp`, `dorri-mbp` and `gaming-pc` are - this is a one-at-a-time, manually supervised deploy, not a fleet target.
+
+# Never Run `nx run pve:cluster-check` Or `pve:cluster-join` From An Agent Session
+
+`cluster-join` runs `pvecm create` on `pve-next`, which restarts its cluster services, and replaces the new node's `/etc/pve` with the cluster's: it is the one step of the pair that is hard to undo. `cluster-check` only reads, but it logs in to both nodes, the router and 1Password. The captain runs both, with `PVE_NODE` naming the new node's 1Password item, and `pbs:deploy` and `unifi:node-address-apply` before them. `pvecm create` never runs on a node that has a `corosync.conf`, and a join never starts on a node that holds a guest: those two refusals live in `filter_plugins/pve_cluster.py` and `tasks/cluster-create.yml`, so a change there is a change to a rule that must hold in every case. HA stays off: add no `ha-manager` resource. The README's [Forming the cluster](README.md#forming-the-cluster) has the order, what changes and the rollback.
 
 # Settings Only pve-next Has Live In `vars/nodes/pve-next.yml`
 
