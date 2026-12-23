@@ -1,5 +1,5 @@
-# WinNUT-Client (NUT UPS monitoring client) helpers for software.ps1 and
-# scripts/configure-nut-client.ps1.
+# WinNUT-Client (NUT UPS monitoring client) helpers for
+# configure-nut-client.ps1.
 #
 # WinNUT-Client has no CLI or plain config file of its own to script against.
 # An earlier version of this file loaded the app's compiled Settings class by
@@ -20,35 +20,67 @@
 # NutLogin/NutPassword are DPAPI-protected (DataProtectionScope.CurrentUser)
 # and Unicode-encoded before protecting, matching WinNUT-Client_Common's
 # SerializedProtectedString.vb exactly - same CryptProtectData blob format,
-# reproduced directly here rather than through that type.
+# reproduced directly here rather than through that type. CurrentUser DPAPI
+# needs the user's password in the logon session: an SSH key sign-in has none
+# and Protect throws, so the deploy runs this with become (runas and the
+# password), as Ansible's Windows docs say for DPAPI.
 #
 # Requires logging.ps1 (Write-Log) to be dot-sourced first.
 
-function Get-WinNutClientInstallDirectory {
-    <#
-    .SYNOPSIS
-        Finds where winget installed WinNUT-Client.
-    .DESCRIPTION
-        Matched by registered DisplayName rather than a hardcoded MSI
-        ProductCode: upstream mints a new ProductCode per release, but the
-        registered name has stayed "WinNUT-Client". The winget manifest
-        installs a per-user MSI, so this only needs to check HKCU - but both
-        hives are checked in case a future release ships a machine-scope
-        installer.
-    #>
+# Where winget's two WinNUT-Client 2.2.8719 installers put WinNUT-Client.exe.
+# The MSI (Scope: user) registers itself as "WinNUT" with no InstallLocation
+# and installs to [ProgramFilesFolder]\WinNUT-client (its DIRCA_TARGETDIR
+# custom action; an x86 package, so Program Files (x86)), or to
+# %LOCALAPPDATA%\Programs\WinNUT-client when Windows Installer resolves
+# ProgramFilesFolder per user. The portable zip registers "WinNUT" with
+# InstallLocation set to its folder under WinGet\Packages. Which one winget
+# picks depends on its version, so every place is looked at.
+function Get-NutClientUninstallEntry {
     $uninstallRoots = @(
         'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
         'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
         'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
     )
-    $entry = Get-ItemProperty -Path $uninstallRoots -ErrorAction SilentlyContinue |
-        Where-Object { $_.DisplayName -like 'WinNUT-Client*' -and $_.InstallLocation } |
-        Select-Object -First 1
+    return @(Get-ItemProperty -Path $uninstallRoots -ErrorAction SilentlyContinue |
+            Where-Object { $_.DisplayName -like 'WinNUT*' })
+}
 
-    if (-not $entry) {
-        return $null
+function Get-WinNutClientCandidateDirectory {
+    <#
+    .SYNOPSIS
+        The folders WinNUT-Client.exe may be in, most specific first.
+    .OUTPUTS
+        Every InstallLocation a WinNUT uninstall entry records, then the
+        MSI's per-user and Program Files folders.
+    #>
+    param([object[]]$UninstallEntry = (Get-NutClientUninstallEntry))
+
+    $recorded = @($UninstallEntry |
+            Where-Object { $_.DisplayName -like 'WinNUT*' -and $_.InstallLocation } |
+            ForEach-Object { $_.InstallLocation.TrimEnd('\', '/') })
+    $msiFolders = @(
+        if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs' 'WinNUT-client' }
+        if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} 'WinNUT-client' }
+        if ($env:ProgramFiles) { Join-Path $env:ProgramFiles 'WinNUT-client' }
+    )
+    return @($recorded + $msiFolders | Select-Object -Unique)
+}
+
+function Find-WinNutClientExecutable {
+    <#
+    .OUTPUTS
+        The full path of the first WinNUT-Client.exe in the given folders, or
+        $null when none of them has one.
+    #>
+    param([string[]]$Directory)
+
+    foreach ($folder in $Directory) {
+        $exe = Join-Path $folder 'WinNUT-Client.exe'
+        if (Test-Path -LiteralPath $exe -PathType Leaf) {
+            return $exe
+        }
     }
-    return $entry.InstallLocation.TrimEnd('\')
+    return $null
 }
 
 function Protect-NutClientString {
@@ -130,8 +162,8 @@ function Set-WinNutClientSettings {
         thresholds, by writing its registry settings directly.
     .DESCRIPTION
         Idempotent: only writes a value when it actually needs to change.
-        Must run in the same Windows user session WinNUT-Client will run in -
-        NutLogin/NutPassword are DPAPI-protected with
+        Must run as the Windows account WinNUT-Client runs as, signed in with
+        its password - NutLogin/NutPassword are DPAPI-protected with
         DataProtectionScope.CurrentUser, so a value protected under one
         account cannot be read back correctly under another.
     .OUTPUTS
@@ -194,26 +226,268 @@ function Set-WinNutClientSettings {
     return 'Present'
 }
 
-function Start-WinNutClientIfNotRunning {
+# The scheduled task that starts WinNUT-Client in the signed-in user's own
+# session: at each sign-in, and on demand from the deploy, which runs in an SSH
+# session that has no desktop. A process the deploy started itself would land
+# in that session, invisible, and may end with it.
+$script:WinNutClientTaskName = 'Gaming-PC-WinNUT-Client'
+# Per-user state that is not WinNUT-Client's own, kept beside it the way
+# monitoring.ps1 keeps HKLM:\SOFTWARE\gaming-pc\monitoring.
+$script:NutClientStateKey = 'HKCU:\Software\gaming-pc\nut-client'
+
+function Set-WinNutClientAutoStart {
     <#
     .SYNOPSIS
-        Ensures WinNUT-Client is actually running and monitoring, not just
-        installed and configured - StartWithWindows only takes effect on the
-        next login, and this is monitoring plus auto-shutdown, not merely a
-        setting.
+        Registers the task that starts WinNUT-Client at the user's sign-in.
+    .DESCRIPTION
+        WinNUT-Client's own StartWithWindows setting only adds its Run value
+        when its Preferences dialog is saved, so writing the setting alone
+        never makes it start. The task is the project's way of running a
+        desktop app in the user's session (install.ps1's Start-DXL is the
+        same): Interactive, not elevated, never stopped by a time limit or a
+        switch to battery, since the client has to keep watching the UPS.
     .OUTPUTS
-        'Started' if it was launched, otherwise 'Present'.
+        'Configured' when the task was registered or changed, otherwise
+        'Present'.
     #>
-    param(
-        [Parameter(Mandatory = $true)] [string]$InstallDirectory
-    )
+    param([Parameter(Mandatory = $true)] [string]$Executable)
 
-    if (Get-Process -Name 'WinNUT-Client' -ErrorAction SilentlyContinue) {
-        Write-Log '  WinNUT-Client: already running'
+    $user = "$env:USERDOMAIN\$env:USERNAME"
+    # The fingerprint is how a later run sees the task is already right;
+    # bump its version when the definition below changes.
+    $description = "Starts WinNUT-Client at sign-in. Registered by the gaming-pc deploy (configure-nut-client.ps1). v1|$user|$Executable"
+    $existing = Get-ScheduledTask -TaskName $script:WinNutClientTaskName -ErrorAction SilentlyContinue
+    if ($existing -and $existing.Description -eq $description) {
+        Write-Log '  WinNUT-Client: sign-in task already up to date'
         return 'Present'
     }
 
-    Start-Process -FilePath (Join-Path $InstallDirectory 'WinNUT-Client.exe')
-    Write-Log '  WinNUT-Client: started'
-    return 'Started'
+    $action = New-ScheduledTaskAction -Execute $Executable -WorkingDirectory (Split-Path -Parent $Executable)
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+    $settings = New-ScheduledTaskSettingsSet `
+        -AllowStartIfOnBatteries `
+        -DontStopIfGoingOnBatteries `
+        -ExecutionTimeLimit ([TimeSpan]::Zero) `
+        -MultipleInstances IgnoreNew
+    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+    $task = New-ScheduledTask -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description $description
+    Register-ScheduledTask -TaskName $script:WinNutClientTaskName -InputObject $task -Force | Out-Null
+    Write-Log '  WinNUT-Client: sign-in task registered'
+    return 'Configured'
+}
+
+function Get-WinNutClientRestartPending {
+    $value = (Get-ItemProperty -Path $script:NutClientStateKey -Name 'RestartPending' -ErrorAction SilentlyContinue).RestartPending
+    return $value -eq 'True'
+}
+
+function Set-WinNutClientRestartPending {
+    <#
+    .SYNOPSIS
+        Records that the running WinNUT-Client still holds older settings.
+    .DESCRIPTION
+        WinNUT-Client reads its settings only when it starts. A run that
+        changes them and then fails before the restart would otherwise leave
+        the next run seeing unchanged settings and keeping the stale client.
+    #>
+    param([Parameter(Mandatory = $true)] [bool]$Pending)
+
+    if (-not (Test-Path $script:NutClientStateKey)) {
+        New-Item -Path $script:NutClientStateKey -Force | Out-Null
+    }
+    New-ItemProperty -Path $script:NutClientStateKey -Name 'RestartPending' -Value ([string]$Pending) -PropertyType String -Force | Out-Null
+}
+
+function Get-WinNutClientStartPlan {
+    <#
+    .SYNOPSIS
+        Decides which WinNUT-Client processes to stop and whether to start one.
+    .DESCRIPTION
+        Pure, so every combination can be checked off the gaming PC.
+        A client that read older settings is stopped. While the user is
+        signed in, one with the current settings must run in their session,
+        and none is started beside one already there; a client outside every
+        session of theirs (one an earlier SSH session started) is stopped.
+        When they are not signed in, nothing can start in their session, so
+        the sign-in task starts it later.
+    .PARAMETER Client
+        The user's running WinNUT-Client processes, each with a SessionId.
+    .PARAMETER UserSession
+        The ids of the sessions the user is signed in to.
+    .OUTPUTS
+        Stop: the clients to stop. Start: whether to start one in the user's
+        session. Outcome: Present, Started, Restarted or AtSignIn.
+    #>
+    param(
+        [Parameter(Mandatory = $true)] [bool]$SettingsStale,
+        [object[]]$Client = @(),
+        [int[]]$UserSession = @()
+    )
+
+    $signedIn = $UserSession.Count -gt 0
+    $inSession = @($Client | Where-Object { $UserSession -contains $_.SessionId })
+
+    if ($SettingsStale) {
+        $stop = @($Client)
+        $start = $signedIn
+        $outcome = if (-not $signedIn) { 'AtSignIn' } elseif ($Client.Count -gt 0) { 'Restarted' } else { 'Started' }
+    }
+    elseif (-not $signedIn) {
+        $stop = @()
+        $start = $false
+        $outcome = if ($Client.Count -gt 0) { 'Present' } else { 'AtSignIn' }
+    }
+    elseif ($inSession.Count -gt 0) {
+        $stop = @($Client | Where-Object { $UserSession -notcontains $_.SessionId })
+        $start = $false
+        $outcome = 'Present'
+    }
+    else {
+        $stop = @($Client)
+        $start = $true
+        $outcome = 'Started'
+    }
+
+    return [pscustomobject]@{ Stop = $stop; Start = $start; Outcome = $outcome }
+}
+
+function Get-WinNutClientSessionState {
+    <#
+    .OUTPUTS
+        Client: this user's WinNUT-Client processes (ProcessId, SessionId).
+        UserSession: the sessions this user is signed in to, read from the
+        explorer.exe they own there.
+    #>
+    $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $mine = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'WinNUT-Client.exe' OR Name = 'explorer.exe'" |
+            Where-Object {
+                $owner = Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue
+                $owner -and $owner.Sid -eq $sid
+            })
+    return [pscustomobject]@{
+        Client      = @($mine | Where-Object { $_.Name -eq 'WinNUT-Client.exe' } |
+                ForEach-Object { [pscustomobject]@{ ProcessId = [int]$_.ProcessId; SessionId = [int]$_.SessionId } })
+        UserSession = @($mine | Where-Object { $_.Name -eq 'explorer.exe' -and $_.SessionId -ne 0 } |
+                ForEach-Object { [int]$_.SessionId } | Sort-Object -Unique)
+    }
+}
+
+function Start-WinNutClient {
+    <#
+    .SYNOPSIS
+        Leaves WinNUT-Client running with the current settings in the user's
+        session, following Get-WinNutClientStartPlan.
+    .OUTPUTS
+        Present, Started, Restarted or AtSignIn.
+    #>
+    param(
+        [Parameter(Mandatory = $true)] [bool]$SettingsStale,
+        [int]$TimeoutSeconds = 30
+    )
+
+    $state = Get-WinNutClientSessionState
+    $plan = Get-WinNutClientStartPlan -SettingsStale $SettingsStale -Client $state.Client -UserSession $state.UserSession
+
+    # Stopping the task ends the client it started, so only a plan that
+    # starts a new one may do it; one that keeps the client in the session
+    # stops only the processes it names.
+    if ($plan.Start) {
+        Stop-ScheduledTask -TaskName $script:WinNutClientTaskName -ErrorAction SilentlyContinue
+    }
+    if ($plan.Stop.Count -gt 0) {
+        foreach ($client in $plan.Stop) {
+            Stop-Process -Id $client.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+        Wait-Process -Id @($plan.Stop | ForEach-Object { $_.ProcessId }) -Timeout $TimeoutSeconds -ErrorAction SilentlyContinue
+        Write-Log ("  WinNUT-Client: stopped {0} running client(s)" -f $plan.Stop.Count)
+    }
+
+    if ($plan.Start) {
+        $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+        # MultipleInstances IgnoreNew drops a start while the task's last
+        # instance still runs, so it is waited out first.
+        while ((Get-ScheduledTask -TaskName $script:WinNutClientTaskName -ErrorAction SilentlyContinue).State -eq 'Running' -and
+            (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 250
+        }
+        Start-ScheduledTask -TaskName $script:WinNutClientTaskName
+        do {
+            Start-Sleep -Milliseconds 500
+            $now = Get-WinNutClientSessionState
+            $running = @($now.Client | Where-Object { $now.UserSession -contains $_.SessionId })
+        } until ($running.Count -gt 0 -or (Get-Date) -gt $deadline)
+        if ($running.Count -eq 0) {
+            $info = Get-ScheduledTaskInfo -TaskName $script:WinNutClientTaskName -ErrorAction SilentlyContinue
+            throw ("WinNUT-Client did not start in the signed-in session within {0} s; the '{1}' task's last result is {2}." -f
+                $TimeoutSeconds, $script:WinNutClientTaskName, $(if ($info) { '0x{0:X}' -f $info.LastTaskResult } else { 'unknown' }))
+        }
+    }
+
+    switch ($plan.Outcome) {
+        'Present' { Write-Log '  WinNUT-Client: already running' }
+        'Started' { Write-Log '  WinNUT-Client: started in the signed-in session' }
+        'Restarted' { Write-Log '  WinNUT-Client: restarted with the new settings' }
+        'AtSignIn' { Write-Log '  WinNUT-Client: nobody is signed in; it starts at the next sign-in' }
+    }
+    return $plan.Outcome
+}
+
+function Hide-NutClientSecret {
+    <#
+    .SYNOPSIS
+        Removes the NUT settings that must stay out of the deploy's output.
+    .DESCRIPTION
+        Each secret is replaced in any letter case, longest first so a short
+        one cannot split a longer one. A replacement can still join with its
+        neighbours into a secret, so the result is checked again and dropped
+        whole when one is left.
+    .OUTPUTS
+        The text with no secret in it in any letter case, or '' when it could
+        not be made so.
+    #>
+    param(
+        [AllowEmptyString()] [string]$Text,
+        [AllowNull()] [AllowEmptyCollection()] [AllowEmptyString()] [string[]]$Secret
+    )
+
+    $secrets = @($Secret | Where-Object { -not [string]::IsNullOrEmpty($_) } | Sort-Object -Property Length -Descending)
+    $options = [System.Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant'
+    $hidden = $Text
+    foreach ($value in $secrets) {
+        $hidden = [regex]::Replace($hidden, [regex]::Escape($value), '***', $options)
+    }
+    foreach ($value in $secrets) {
+        if ($hidden.IndexOf($value, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            return ''
+        }
+    }
+    return $hidden
+}
+
+function Format-NutClientFailure {
+    <#
+    .SYNOPSIS
+        The one line configure-nut-client.ps1 prints when it fails, which the
+        deploy shows although the step itself is no_log.
+    .OUTPUTS
+        "FAILED step=<step> <exception type>: <message> (<file>:<line>)" on
+        one line, with every secret hidden.
+    #>
+    param(
+        [Parameter(Mandatory = $true)] [string]$Step,
+        [Parameter(Mandatory = $true)] [System.Management.Automation.ErrorRecord]$ErrorRecord,
+        [AllowNull()] [AllowEmptyCollection()] [AllowEmptyString()] [string[]]$Secret
+    )
+
+    $where = ''
+    if ($ErrorRecord.InvocationInfo -and $ErrorRecord.InvocationInfo.ScriptName) {
+        $where = ' ({0}:{1})' -f (Split-Path -Leaf $ErrorRecord.InvocationInfo.ScriptName), $ErrorRecord.InvocationInfo.ScriptLineNumber
+    }
+    $reason = 'step={0} {1}: {2}{3}' -f $Step, $ErrorRecord.Exception.GetType().FullName, $ErrorRecord.Exception.Message, $where
+    # One line, so the deploy can pick it out of the output whole.
+    $reason = Hide-NutClientSecret -Text ($reason -replace '\s+', ' ').Trim() -Secret $Secret
+    if (-not $reason) {
+        return 'FAILED (reason withheld: it held a NUT setting)'
+    }
+    return "FAILED $reason"
 }

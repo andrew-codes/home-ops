@@ -3,8 +3,8 @@
 # FPS summariser, the OhmGraphite config, the drive health metrics, the games drive
 # (storage.ps1, against fake Storage cmdlets), the Steam library file edit and the
 # VS Code removal, the Rubylight install and Apollo removal, and the FanControl profiles (need pwsh),
-# and the vmalert-tool unit tests for the alert rules (need docker and yq). All of them are on the
-# pull request runners.
+# the WinNUT-Client step and its Ansible tasks (need pwsh and ansible-playbook), and the vmalert-tool
+# unit tests for the alert rules (need docker and yq). All of them are on the pull request runners.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -18,6 +18,7 @@ pwsh -NoProfile -File "$root/tests/software-vscode.test.ps1"
 pwsh -NoProfile -File "$root/tests/software-rubylight.test.ps1"
 pwsh -NoProfile -File "$root/tests/fancontrol.test.ps1"
 pwsh -NoProfile -File "$root/tests/authorized-keys.test.ps1"
+pwsh -NoProfile -File "$root/tests/nut-client.test.ps1"
 
 vmrule="$root/../../deployments/production/alerting/gaming-pc-vmrules.yaml"
 # Keep in step with the VictoriaMetrics version in deployments/base/metrics/vmsingle.yaml.

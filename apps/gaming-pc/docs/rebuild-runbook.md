@@ -196,10 +196,11 @@ time. What it does, in order (the full list is in [the README](../README.md)):
 7. Installs the FanControl profiles (`fancontrol.ps1`): both profiles into FanControl, `balance`
    as the default on a first install, and two Start menu shortcuts.
 8. Installs the metrics exporters and the drive health collector.
-9. Configures WinNUT-Client (UPS monitoring). **This last task is expected to
-   fail** until the NAS's NUT server and allow-list are set up (see
-   [NUT UPS monitoring](../README.md#nut-ups-monitoring)). A failure there with
-   everything above green is the known state, not a problem with the rebuild.
+9. Configures WinNUT-Client (UPS monitoring) and starts it in the signed-in
+   session (see [NUT UPS monitoring](../README.md#nut-ups-monitoring)). The step
+   does not need the NAS to answer. If it fails, the `Report the WinNUT-Client
+   step` task names the part that failed and why, with the NUT credentials and
+   address hidden.
 
 Read the end of the output: the `Show the games drive output` and `Show the Steam
 library output` tasks print only when there is a warning, and they say what to
@@ -281,8 +282,9 @@ On the gaming PC, in PowerShell unless noted:
       `gpc-thermal-gpu-boost.json` are in its `Configurations` folder, and the Start menu has
       `FanControl - Balance` and `FanControl - GPU boost`. The pump (Fan #7) shows as not controlled.
       See [FanControl profiles](../README.md#fancontrol-profiles).
-- [ ] **UPS client.** WinNUT-Client is running in the tray and shows the UPS, if the
-      NAS side is set up. If not, the WinNUT task failure is the known state.
+- [ ] **UPS client.** WinNUT-Client is running in the tray and shows the UPS. If it
+      shows no connection, check the TrueNAS UPS service (`apps/truenas`) and the
+      monitor account in 1Password.
 - [ ] **Re-run is clean.** `yarn nx deploy gaming-pc` a second time reports `changed=0`
       for the games drive and Steam library tasks.
 

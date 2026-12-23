@@ -69,9 +69,13 @@ pwsh -NoProfile -Command '
   }'
 ```
 
-The PowerShell embedded in `deploy.yml` is not covered by either: it is only
-parsed on the target host at run time, so extract the `script:` blocks and parse
-them the same way before trusting a change to them.
+The PowerShell embedded in `deploy.yml` and `scripts/tasks/*.yml` is not covered
+by either: it is only parsed on the target host at run time, so extract the
+`script:` blocks and parse them the same way before trusting a change to them.
+
+A step that only a real Windows host can prove can still run on a disposable one:
+`tests/nut-client.check.yml` runs `scripts/tasks/nut-client.yml` on windows-dev
+over the same SSH transport and `become`.
 
 # Configuring a Windows app with no CLI or plain config file
 
@@ -99,6 +103,12 @@ elevation requirement (its README/docs) empirically rather than copying
 `Update-Gaming-PC`'s `Highest`/`SYSTEM` settings by default - see
 `src/dxl.ps1` and the DXL row in [README.md](README.md#software-the-deploy-installs)
 for how that was confirmed for DXL.
+
+The deploy itself cannot start a GUI app: a process it starts runs in its SSH
+session, with no desktop, and may end with it. Start the app's Interactive task
+instead (`Start-ScheduledTask`), as `src/dxl.ps1` and `src/nut-client.ps1` do.
+Anything that uses DPAPI (`ProtectedData`, CurrentUser) needs `become` too: the
+key-authenticated SSH logon has no password to unlock it.
 
 # Metrics and sensors
 
