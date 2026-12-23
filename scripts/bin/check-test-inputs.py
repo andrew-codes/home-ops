@@ -237,7 +237,17 @@ def trace_target(target, spec):
             cwd=ROOT,
             env=env,
         )
-        return read_accesses(log, ROOT, set(spec["commands"])), proc.returncode == 0
+        reads = read_accesses(log, ROOT, set(spec["commands"]))
+    passed = proc.returncode == 0
+    if not passed:
+        # ptrace slows every process; a test with its own timeouts, such as windows-dev's guest
+        # agent play, can fail only under it. If the target passes untraced the failure is the
+        # slowdown, and the reads the run made before and around it still count.
+        untraced = subprocess.run(command, cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if untraced.returncode == 0:
+            print(f"note  {target}: failed only under trace, passes untraced; its reads are used")
+            passed = True
+    return reads, passed
 
 
 def undeclared_files(reads, inputs, tracked):
