@@ -2131,6 +2131,7 @@
         "graphMode": "none",
         "justifyMode": "auto",
         "textMode": "value_and_name",
+        "wideLayout": false,
         "text": {
           "titleSize": 12
         },
