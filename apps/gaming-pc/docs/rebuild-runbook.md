@@ -152,13 +152,14 @@ this is the order to do them in.
    `configurationApi` from the 1Password vault (key `<item>/<field>`), so the Mac
    must be signed in to 1Password:
 
-   | 1Password entry                                        | Used for                                              |
-   | ------------------------------------------------------ | ----------------------------------------------------- |
-   | `gaming-pc/ip`, `gaming-pc/username`, `gaming-pc/user` | The SSH connection and the profile the keys go in     |
-   | `gaming-pc/password`, `gaming-pc/andrew-password`      | Elevation (`runas`), auto-login, the `andrew` account |
-   | `dev/ssh-key/public`, `home-assistant/ssh-key-public`  | `authorized_keys` on the PC                           |
-   | `nut/monitor-username`, `nut/monitor-password`         | The UPS client (WinNUT)                               |
-   | `k8s/ip`                                               | Firewall rules that let the cluster scrape metrics    |
+   | 1Password entry                                        | Used for                                                |
+   | ------------------------------------------------------ | ------------------------------------------------------- |
+   | `gaming-pc/ip`, `gaming-pc/username`, `gaming-pc/user` | The SSH connection and the profile the keys go in       |
+   | `gaming-pc/password`, `gaming-pc/andrew-password`      | Elevation (`runas`), auto-login, the `andrew` account   |
+   | `dev/ssh-key/public`, `home-assistant/ssh-key-public`  | `authorized_keys` on the PC                             |
+   | `nut/monitor-username`, `nut/monitor-password`         | The UPS client (WinNUT); both blank until the UPS is in |
+   | `truenas/ip`                                           | The UPS (NUT) server, read only when those are filled   |
+   | `k8s/ip`                                               | Firewall rules that let the cluster scrape metrics      |
 
    `deploy.ts` writes none of them to a file: it hands the passwords and keys to
    Ansible in `ansible-playbook`'s environment. The Mac's private key must be
@@ -198,9 +199,12 @@ time. What it does, in order (the full list is in [the README](../README.md)):
 8. Installs the metrics exporters and the drive health collector.
 9. Configures WinNUT-Client (UPS monitoring) and starts it in the signed-in
    session (see [NUT UPS monitoring](../README.md#nut-ups-monitoring)). The step
-   does not need the NAS to answer. If it fails, the `Report the WinNUT-Client
-   step` task names the part that failed and why, with the NUT credentials and
-   address hidden.
+   does not need the NAS to answer. If it fails, the
+   `Report the WinNUT-Client step` task names the part that failed and why, with
+   the NUT credentials and address hidden. While `nut/monitor-username` and
+   `nut/monitor-password` are both blank, as they are until the UPS is installed,
+   the deploy skips this step and prints `WinNUT-Client step skipped`. If only one
+   of them is blank, the deploy stops before it starts and names the blank one.
 
 Read the end of the output: the `Show the games drive output` and `Show the Steam
 library output` tasks print only when there is a warning, and they say what to
@@ -282,9 +286,11 @@ On the gaming PC, in PowerShell unless noted:
       `gpc-thermal-gpu-boost.json` are in its `Configurations` folder, and the Start menu has
       `FanControl - Balance` and `FanControl - GPU boost`. The pump (Fan #7) shows as not controlled.
       See [FanControl profiles](../README.md#fancontrol-profiles).
-- [ ] **UPS client.** WinNUT-Client is running in the tray and shows the UPS. If it
-      shows no connection, check the TrueNAS UPS service (`apps/truenas`) and the
-      monitor account in 1Password.
+- [ ] **UPS client.** If the deploy printed `WinNUT-Client step skipped`, both NUT
+      monitor fields are blank and there is nothing to check until the UPS is
+      installed. Otherwise WinNUT-Client is running in the tray and shows the UPS.
+      If it shows no connection, check the TrueNAS UPS service (`apps/truenas`) and
+      the monitor account in 1Password.
 - [ ] **Re-run is clean.** `yarn nx deploy gaming-pc` a second time reports `changed=0`
       for the games drive and Steam library tasks.
 

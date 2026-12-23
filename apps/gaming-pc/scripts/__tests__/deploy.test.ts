@@ -32,7 +32,10 @@ const values: Record<string, string> = {
   "k8s/ip": "10.2.0.10",
 }
 
-const configurationApi = (overrides: Record<string, string> = {}) => {
+// An override of undefined leaves that item out, as if it were not in 1Password.
+const configurationApi = (
+  overrides: Record<string, string | undefined> = {},
+) => {
   const all = { ...values, ...overrides }
   return {
     get: jest.fn(async (name: string) => {
@@ -125,17 +128,14 @@ describe("deploy", () => {
     expect(runPlaybook).not.toHaveBeenCalled()
   })
 
-  // A deploy reached the WinNUT-Client step with both NUT monitor fields blank
-  // in 1Password, as they stay until the UPS is installed, and stopped there,
-  // at the end of the play, with "Required environment variable
-  // NUT_MONITOR_USERNAME is not set". The gaming PC deploy must not wait on the
-  // UPS, so the step is skipped while both are blank. op read gives a blank
-  // field as "".
-  it("turns the WinNUT-Client step off while both NUT monitor fields are blank", async () => {
+  // The gaming PC deploy must not wait on the UPS installation, and both NUT
+  // monitor fields stay blank until then. op read gives a blank field as "".
+  it("turns the WinNUT-Client step off while both NUT monitor fields are blank, without needing truenas/ip", async () => {
     await deploy(
       configurationApi({
         "nut/monitor-username": "",
         "nut/monitor-password": "",
+        "truenas/ip": undefined,
       }),
     )
 

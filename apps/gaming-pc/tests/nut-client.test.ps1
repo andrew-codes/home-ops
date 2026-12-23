@@ -682,14 +682,20 @@ module.exit_json(**result)
     $play = Invoke-Play $fakeTools -Override @{ nut_monitor_password = 'q q' }
     Assert-True ($play.Output -match 'it printed no reason \(exit code 1\): non-zero return code \| stderr: cannot start xq \| stdout: qx half a line"') "a password that only two fields side by side would make does not withhold the reason: $(($play.Output -split "`n" | Select-String 'step failed') -join ' | ')"
 
-    # deploy.ts turns the step off while UPS monitoring is not set up, as when
-    # the UPS was not installed and both NUT monitor fields were blank.
+    # deploy.ts turns the step off while both NUT monitor fields are blank, so
+    # the gaming PC deploy does not wait on the UPS installation.
     $ran = Join-Path $fakeTools 'ran.txt'
     Set-FakeScript "Set-Content -LiteralPath '$ran' -Value ran; exit 1"
     $play = Invoke-Play $fakeTools -Override @{ nut_client_enabled = $false; nut_monitor_username = ''; nut_monitor_password = '' }
     Assert-Equal 0 $play.ExitCode 'with nut_client_enabled false the play passes'
     Assert-True ($play.Output -match 'WinNUT-Client step skipped: nut/monitor-username and nut/monitor-password are blank in 1Password') 'and says it skipped the step'
     Assert-True (-not (Test-Path -LiteralPath $ran)) 'and runs no script'
+
+    # deploy.ts passes nut_client_enabled true once both fields are filled in.
+    $play = Invoke-Play $tools -Override @{ nut_client_enabled = $true }
+    Assert-True ($play.ExitCode -ne 0) 'with nut_client_enabled true the real script runs and its failure fails the play'
+    Assert-True ($play.Output -match 'WinNUT-Client step failed: \d\d:\d\d:\d\d: FAILED step=settings ') "and the report shows its FAILED line, past its inputs: $(($play.Output -split "`n" | Select-String 'step failed') -join ' | ')"
+    Assert-True ($play.Output -notmatch 'WinNUT-Client step skipped') 'and does not say it skipped the step'
 
     Write-Host '== the reason the Report task shows (bounded check)'
 

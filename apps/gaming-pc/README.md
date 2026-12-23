@@ -530,8 +530,9 @@ monitoring plus auto-shutdown, not just alerting.
   `nut/monitor-password` are both blank in 1Password, `deploy.ts` turns the step
   off (`nut_client_enabled: false`). The deploy then prints
   `WinNUT-Client step skipped: nut/monitor-username and nut/monitor-password are blank in 1Password`
-  and finishes. winget still installs WinNUT-Client, but nothing configures or
-  starts it. To turn the step on, fill in both fields, then run the deploy again.
+  and finishes, without reading `truenas/ip`. winget still installs WinNUT-Client,
+  but nothing configures or starts it. To turn the step on, fill in both fields,
+  then run the deploy again.
 - **A single blank NUT value stops the deploy before the play starts.** When only
   one of the two monitor fields is blank, or both are filled in and `truenas/ip` is
   blank, `deploy.ts` stops and names that field. The step hands those values to its
