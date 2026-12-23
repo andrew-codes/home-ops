@@ -369,18 +369,25 @@ const hostKeyArgs = (
       "GlobalKnownHostsFile=/dev/null",
       "-o",
       "VerifyHostKeyDNS=no",
+      // Neither a configured command may vouch for another key nor may the server add keys to the pin.
+      "-o",
+      "KnownHostsCommand=none",
+      "-o",
+      "UpdateHostKeys=no",
       ...(port === undefined ? [] : ["-o", `Port=${port}`]),
     ]
   }
-  // The file is named so the probe, the shared connection, Ansible's reconnects and the
-  // documented `ssh-keygen -R` after a wipe all use one store, whatever the user's
-  // configuration says. The port is the one Ansible reconnects to, so every connection is one
+  // The file is named so the probe, the shared connection and the documented `ssh-keygen -R`
+  // after a wipe all use one store, whatever the user's configuration says. Ansible's reconnects
+  // use the pin of the key this connection verified instead. The port is the one Ansible reconnects to, so every connection is one
   // endpoint and the record looked up afterwards is the one they all used.
   return [
     "-o",
     "StrictHostKeyChecking=accept-new",
     "-o",
     `UserKnownHostsFile=${knownHostsFile}`,
+    "-o",
+    "KnownHostsCommand=none",
     ...(port === undefined ? [] : ["-o", `Port=${port}`]),
   ]
 }

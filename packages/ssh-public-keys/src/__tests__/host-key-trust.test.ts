@@ -71,7 +71,11 @@ const freePort = (): Promise<number> =>
       execFileSync("ssh-add", [join(dir, "operator")], { env: { ...process.env, SSH_AUTH_SOCK: socket }, stdio: "ignore" })
       // The user's configuration trusts every host, as many do; the strict deploy must not inherit that.
       const config = join(dir, "config")
-      writeFileSync(config, `Host *\n  StrictHostKeyChecking no\n  Port ${port}\n  User ${userInfo().username}\n  IdentityAgent ${socket}\n`)
+      // The configuration also vouches for hostA's key through KnownHostsCommand and lets the
+      // server add keys; a pinned reconnect must not honour either.
+      const keyOfA = readFileSync(join(dir, "hostA.pub"), "utf8").trim().split(" ")
+      writeFileSync(join(dir, "vouched"), `127.0.0.1 ${keyOfA[0]} ${keyOfA[1]}\n`)
+      writeFileSync(config, `Host *\n  KnownHostsCommand /bin/cat ${join(dir, "vouched")}\n  UpdateHostKeys yes\n  StrictHostKeyChecking no\n  Port ${port}\n  User ${userInfo().username}\n  IdentityAgent ${socket}\n`)
       const wrapper = join(dir, "ssh-wrapper")
       writeFileSync(
         wrapper,

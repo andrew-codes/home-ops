@@ -125,6 +125,16 @@ const prepare = (directory: string, mode: Mode) => {
     /ansible\.builtin\.reboot:[\s\S]*?post_reboot_delay:[^\n]*\n/,
     'ansible.builtin.shell: "{{ macos_restart_command }}"\n',
   )
+  if (mode === "resume-publishing") {
+    const waitTasks = path.join(copy, "tasks", "wait-installer.yml")
+    const waitText = readFileSync(waitTasks, "utf8")
+    const marked = waitText.replace(
+      "for waited in $(seq 0 30); do\n",
+      `for waited in $(seq 0 30); do\n      test -f ${directory}/update.status || touch ${directory}/wait-started\n`,
+    )
+    if (marked === waitText) throw new Error("the wait step was not found")
+    writeFileSync(waitTasks, marked)
+  }
   if (mode === "status-published-late") {
     // The wrapper stays between the installer's end and the move of its status for five seconds,
     // longer than a poll or the old three-second recheck.
@@ -174,6 +184,7 @@ const updateOnce = (
   { interruptAfterMs }: { interruptAfterMs?: number } = {},
 ) => {
   const directory = mkdtempSync(path.join(tmpdir(), "mac-runner-update-"))
+  let publisher: ChildProcess | undefined
   try {
     const { bin, copy, vars } = prepare(directory, mode)
     // An earlier run stopped after its installer ended (boot 1000, exit status 0) or the Mac has
@@ -184,17 +195,18 @@ const updateOnce = (
     }
     // An earlier run stopped while its installer had ended and its wrapper had not yet published
     // the exit status: the listing still shows the update, the marker names this boot and no
-    // status exists. Eight seconds later the wrapper publishes and the update is gone.
+    // status exists. The wrapper publishes three seconds after the wait first finds the status
+    // missing (the copy under test touches wait-started then), and the update is gone with it.
     if (mode === "resume-publishing") {
       writeFileSync(path.join(directory, "update.boot"), "1000\n")
-      spawn(
+      publisher = spawn(
         "sh",
         [
           "-c",
-          `sleep 8; printf 'Software Update Tool\\n\\nFinding available software\\nNo new software available.\\n' > ${directory}/pending.txt; echo 0 > ${directory}/update.status`,
+          `n=0; while [ ! -f ${directory}/wait-started ] && [ $n -lt 600 ]; do sleep 0.2; n=$((n+1)); done; sleep 3; printf 'Software Update Tool\\n\\nFinding available software\\nNo new software available.\\n' > ${directory}/pending.txt; echo 0 > ${directory}/update.status`,
         ],
         { detached: true, stdio: "ignore" },
-      ).unref()
+      )
     }
     // A marker that exists and cannot be read as a file: the run must stop, not read "no marker".
     if (mode === "marker-unreadable") mkdirSync(path.join(directory, "update.boot"))
@@ -254,6 +266,13 @@ const updateOnce = (
       markerLeft: existsSync(path.join(directory, "update.boot")),
     }
   } finally {
+    if (publisher?.pid) {
+      try {
+        process.kill(-publisher.pid, "SIGKILL")
+      } catch {
+        // already gone
+      }
+    }
     stopInstaller(directory)
     // An interrupted ansible-playbook can still be writing its async result when the directory goes.
     rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
