@@ -59,7 +59,10 @@ describe("buildPlaybookCommand", () => {
     )
     const run = spawnSync(
       "sh",
-      ["-c", `ansible-playbook() { for argument in "$@"; do echo "ARG:$argument"; done; }; ${command}`],
+      [
+        "-c",
+        `ansible-playbook() { for argument in "$@"; do echo "ARG:$argument"; done; }; ${command}`,
+      ],
       { encoding: "utf8" },
     )
 
@@ -420,16 +423,30 @@ exit 255
     const directory = mkdtempSync(join(tmpdir(), "run-playbook-children-"))
     const bin = join(directory, "bin")
     mkdirSync(bin)
-    const sshEnvironment = join(directory, "ssh-environment")
-    const taskEnvironment = join(directory, "task-environment")
+    const sshReading = join(directory, "ssh-reading")
+    const taskReading = join(directory, "task-reading")
     const playbook = join(directory, "play.yml")
+    // Each child records only yes or no for three questions, never its environment, which holds
+    // the credentials of whoever runs the test and which a failing assertion would print.
+    const probe = join(bin, "inherited")
+    writeFileSync(
+      probe,
+      `#!/bin/sh
+{
+  if [ -n "\${STANDIN_RECORD:-}" ]; then echo marker=yes; else echo marker=no; fi
+  if env | grep -q HA_ANSIBLE_SECRET_VARS; then echo secret-variable=yes; else echo secret-variable=no; fi
+  if env | grep -q tskey-NotReal-children; then echo canary=yes; else echo canary=no; fi
+} > "$1"
+`,
+      { mode: 0o755 },
+    )
     writeFileSync(
       playbook,
       `- hosts: all
   gather_facts: false
   connection: local
   tasks:
-    - ansible.builtin.shell: env > "{{ task_environment }}"
+    - ansible.builtin.shell: '"{{ probe }}" "{{ task_reading }}"'
 - hosts: all
   gather_facts: false
   connection: ssh
@@ -440,7 +457,7 @@ exit 255
     writeFileSync(
       join(bin, "ssh"),
       `#!/bin/sh
-env > "$STANDIN_RECORD"
+"${probe}" "$STANDIN_RECORD"
 exit 255
 `,
       { mode: 0o755 },
@@ -448,7 +465,7 @@ exit 255
     const password = "pa'ss{{ 7*7 }} tskey-NotReal-children-1a2b"
     const settings = {
       PATH: `${bin}:${process.env.PATH}`,
-      STANDIN_RECORD: sshEnvironment,
+      STANDIN_RECORD: sshReading,
       ANSIBLE_LOCAL_TEMP: join(directory, "local-tmp"),
     }
     const previous = Object.fromEntries(
@@ -463,19 +480,21 @@ exit 255
           {
             ansible_user: "nobody",
             ansible_python_interpreter: sh.which("python3")!.toString(),
-            task_environment: taskEnvironment,
+            probe,
+            task_reading: taskReading,
           },
           undefined,
           { ansible_password: password, ansible_become_password: password },
         ),
       ).rejects.toThrow()
 
-      for (const environment of [taskEnvironment, sshEnvironment]) {
-        const text = readFileSync(environment, "utf8")
-        expect(text).toContain(`STANDIN_RECORD=${sshEnvironment}`)
-        expect(text).not.toContain("HA_ANSIBLE_SECRET_VARS")
-        expect(text).not.toContain("tskey-NotReal-children")
-      }
+      expect({
+        task: readFileSync(taskReading, "utf8"),
+        ssh: readFileSync(sshReading, "utf8"),
+      }).toEqual({
+        task: "marker=yes\nsecret-variable=no\ncanary=no\n",
+        ssh: "marker=yes\nsecret-variable=no\ncanary=no\n",
+      })
     } finally {
       for (const [name, value] of Object.entries(previous)) {
         if (value === undefined) delete process.env[name]
