@@ -55,7 +55,7 @@ const failing = (lines: { verdict: string; name: string }[]) =>
 // Typed from the captain's list of what the Mac must be, so a deleted check shows up here.
 const expectedItems = [
   "andrew has passwordless sudo",
-  "one sudoers file of this deploy (90-mac-runner-admin), owned by root and read-only, and no other sudoers file grants passwordless sudo",
+  "one sudoers file of this deploy (90-mac-runner-admin), owned by root and read-only, and no other sudoers file sets any policy but environment variables to keep",
   "SSH takes keys only (no password, no keyboard-interactive, no root)",
   "Remote Login is on",
   "authorized_keys holds the operator's keys, and no other",
@@ -146,14 +146,19 @@ suite("verify.yml", () => {
   })
 
   // Intent: "one sudoers file that BACK-23 removes later": removing it must end passwordless sudo, so
-  // the file nix-darwin owns may not grant it, and an unreadable one cannot be judged.
-  it("fails when the nix-darwin file grants passwordless sudo, or cannot be read", () => {
-    const row = "one sudoers file of this deploy (90-mac-runner-admin), owned by root and read-only, and no other sudoers file grants passwordless sudo"
+  // the file nix-darwin owns may hold only environment-variable settings. Any other policy (a grant, or
+  // Defaults that switch authentication off) and an unreadable file cannot be judged and fail.
+  it("fails when the nix-darwin file sets other policy or cannot be read", () => {
+    const row = "one sudoers file of this deploy (90-mac-runner-admin), owned by root and read-only, and no other sudoers file sets any policy but environment variables to keep"
     const files = { out: "10-nix-darwin-extra-config\n90-mac-runner-admin\n" }
-    const grant = "%admin ALL=(ALL) nopasswd: ALL\n"
-    expect(failing(verify({ ...readings, sudoers_files: files, sudoers_foreign_text: { out: grant } }).lines)).toEqual([row])
-    expect(failing(verify({ ...readings, sudoers_files: files, sudoers_foreign_text: { out: "", rc: 1 } }).lines)).toEqual([row])
-    expect(failing(verify({ ...readings, sudoers_files: files, sudoers_foreign_text: { out: "# Defaults NOPASSWD example\nDefaults env_keep += \"X\"\n" } }).lines)).toEqual([])
+    const check = (foreign: { out: string; rc?: number }) => failing(verify({ ...readings, sudoers_files: files, sudoers_foreign_text: foreign }).lines)
+    expect(check({ out: "%admin ALL=(ALL) nopasswd: ALL\n" })).toEqual([row])
+    expect(check({ out: "Defaults:andrew !authenticate\n" })).toEqual([row])
+    expect(check({ out: "Defaults !authenticate\n" })).toEqual([row])
+    expect(check({ out: "#includedir /etc/sudoers.d/other\n" })).toEqual([row])
+    expect(check({ out: "@includedir /tmp/x\n" })).toEqual([row])
+    expect(check({ out: "", rc: 1 })).toEqual([row])
+    expect(check({ out: '# written by nix-darwin\n\nDefaults env_keep += "NIX_SSL_CERT_FILE"\n' })).toEqual([])
   })
 
   // Intent: the Mac's sshd prints its keys in mixed case; the real reading must be judged as it is.
@@ -173,7 +178,7 @@ suite("verify.yml", () => {
     })
     expect(status).not.toBe(0)
     expect(failing(lines)).toEqual([
-      "one sudoers file of this deploy (90-mac-runner-admin), owned by root and read-only, and no other sudoers file grants passwordless sudo",
+      "one sudoers file of this deploy (90-mac-runner-admin), owned by root and read-only, and no other sudoers file sets any policy but environment variables to keep",
     ])
   })
 

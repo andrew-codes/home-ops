@@ -112,13 +112,14 @@
         results:
           - name: "{{ admin_username }} has passwordless sudo"
             ok: "{{ r.sudo_works.rc == 0 }}"
-          - name: "one sudoers file of this deploy ({{ sudoers_file | basename }}), owned by root and read-only, and no other sudoers file grants passwordless sudo"
+          - name: "one sudoers file of this deploy ({{ sudoers_file | basename }}), owned by root and read-only, and no other sudoers file sets any policy but environment variables to keep"
             ok: >-
               {{ (r.sudoers_files.stdout_lines | reject('in', sudoers_foreign_files) | list) == [sudoers_file | basename] and
                  r.sudoers_text.stdout | trim == admin_username ~ ' ALL=(ALL) NOPASSWD:ALL' and
                  r.sudoers_mode.stdout | trim == '-r--r----- root' and
                  r.sudoers_foreign_text.rc == 0 and
-                 (r.sudoers_foreign_text.stdout_lines | select('search', '^[^#]*NOPASSWD', ignorecase=true) | list) == [] }}
+                 (r.sudoers_foreign_text.stdout_lines | map('trim') | reject('match', '^(#(?!include).*)?$')
+                   | reject('match', '^Defaults +env_keep *[+]= *"[A-Za-z0-9_ ]+"$') | list) == [] }}
           - name: SSH takes keys only (no password, no keyboard-interactive, no root)
             ok: >-
               {{ 'passwordauthentication no' in r.password_ssh.stdout | lower and
