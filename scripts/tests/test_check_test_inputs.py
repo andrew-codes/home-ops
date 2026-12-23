@@ -205,7 +205,16 @@ class AuditOrderSpecTests(unittest.TestCase):
     hashes (the audit mode and the audit code; CacheKeyTests ties both to the real inputs) and
     stores only a task that succeeded; a rejected audit fails the task. Bound: every sequence of up to six runs, each one
     ordinary or audited, under audit code 1 or 2, passing or failing its audit. The broken models
-    drop one part of the design and must each have a counterexample."""
+    drop one part of the design and must each have a counterexample.
+
+    This is a spec check of the model, not a run of Nx. Each counterexample has its own check on
+    the real code, and the three differ in kind:
+      mode dropped       - CacheOrderTests runs that order on real Nx (a runtime check).
+      audit code dropped - CacheKeyTests asserts the script is a real input (an input assertion,
+                           not a runtime check); the transcript evidence/cache-identity.txt shows
+                           an edited script missing the old pass on real Nx.
+      storage before audit - ExecModeTests fails the task on a rejected audit, and
+                           evidence/audit-order.txt shows two rejected pve runs, neither a hit."""
 
     BOUND = 6
     RUNS = [(mode, code, passes) for mode in ("ordinary", "audited") for code in (1, 2) for passes in (True, False)]
