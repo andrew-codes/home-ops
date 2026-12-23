@@ -21,12 +21,15 @@
 #   1. a first run writes the settings, registers the sign-in task and starts
 #      WinNUT-Client in the signed-in session;
 #   2. a rerun changes nothing and keeps the same client;
-#   3. a second client outside the signed-in session is stopped, and the one
-#      in the session is kept;
+#   3. a second client outside the signed-in session is stopped, the one in
+#      the session is kept, and the run reports a change;
 #   4. a changed server address restarts the client with it;
 #   5. a missing WinNUT-Client.exe stops the play with a reason naming the
 #      locate step and no NUT setting;
 #   6. the next run restarts the client that run 5 left with older settings.
+# Each run's RESULT line also says how many clients it stopped. At the end it
+# removes everything it added and checks that no program file, setting, task
+# or scripts folder is left.
 - name: Check the gaming PC's WinNUT-Client step on a disposable Windows host
   hosts: all
   gather_facts: false
@@ -81,7 +84,11 @@
         password_matches = (Read-Protected $connexion.NutPassword) -ceq $ExpectedPassword
         restart_pending = "$((Get-ItemProperty 'HKCU:\Software\gaming-pc\nut-client' -ErrorAction SilentlyContinue).RestartPending)"
         task = if ($task) { @{
+          state = "$($task.State)"
+          settings_enabled = [bool]$task.Settings.Enabled
           execute = $task.Actions[0].Execute
+          trigger_user = "$($task.Triggers[0].UserId)"
+          trigger_enabled = [bool]$task.Triggers[0].Enabled
           logon_type = "$($task.Principal.LogonType)"
           run_level = "$($task.Principal.RunLevel)"
           trigger = $task.Triggers[0].CimClass.CimClassName
@@ -191,7 +198,7 @@
         - name: "1. The first run configured, registered and started it in the signed-in session"
           ansible.builtin.assert:
             that:
-              - first_run is search('RESULT configure=Configured autostart=Configured start=Started$')
+              - first_run is search('RESULT configure=Configured autostart=Configured start=Started stopped=0$')
               - first_changed | bool
               - after_first.result.user_sessions | length > 0
               - after_first.result.clients_in_session | length == 1
@@ -202,7 +209,11 @@
               - after_first.result.login_matches
               - after_first.result.password_matches
               - after_first.result.restart_pending == 'False'
+              - after_first.result.task.state != 'Disabled'
+              - after_first.result.task.settings_enabled
               - after_first.result.task.execute in after_first.result.client_paths
+              - after_first.result.task.trigger_enabled
+              - (after_first.result.task.trigger_user | lower) == (ansible_user | lower) or (after_first.result.task.trigger_user | lower).endswith('\\' ~ (ansible_user | lower))
               - after_first.result.task.logon_type == 'Interactive'
               - after_first.result.task.run_level == 'Limited'
               - after_first.result.task.trigger == 'MSFT_TaskLogonTrigger'
@@ -244,7 +255,7 @@
         - name: "2. The rerun changed nothing and kept the same client"
           ansible.builtin.assert:
             that:
-              - second_run is search('RESULT configure=Present autostart=Present start=Present$')
+              - second_run is search('RESULT configure=Present autostart=Present start=Present stopped=0$')
               - not (second_changed | bool)
               - after_second.result.clients_in_session == after_first.result.clients_in_session
               - after_second.result.clients_elsewhere | length == 0
@@ -309,10 +320,11 @@
               result: "{{ nut_client_config.stdout_lines | select('search', 'RESULT ') | last }}"
               host: "{{ after_stray.result }}"
 
-        - name: "3. It stopped only the second client and kept the one in the session"
+        - name: "3. It stopped only the second client, kept the one in the session and reported a change"
           ansible.builtin.assert:
             that:
-              - nut_client_config.stdout is search('RESULT configure=Present autostart=Present start=Present')
+              - nut_client_config.stdout is search('RESULT configure=Present autostart=Present start=Present stopped=1')
+              - nut_client_config.changed
               - after_stray.result.clients_in_session == after_first.result.clients_in_session
               - after_stray.result.clients_elsewhere | length == 0
 
@@ -350,7 +362,7 @@
         - name: "4. The changed address restarted the client with it"
           ansible.builtin.assert:
             that:
-              - third_run is search('RESULT configure=Configured autostart=Present start=Restarted$')
+              - third_run is search('RESULT configure=Configured autostart=Present start=Restarted stopped=1$')
               - after_changed.result.server_address == '127.0.0.2'
               - after_changed.result.clients_in_session | length == 1
               - after_changed.result.clients_in_session != after_first.result.clients_in_session
@@ -435,7 +447,7 @@
         - name: "6. The next run restarted the client that run 5 left with older settings"
           ansible.builtin.assert:
             that:
-              - nut_client_config.stdout is search('RESULT configure=Present autostart=Present start=Restarted')
+              - nut_client_config.stdout is search('RESULT configure=Present autostart=Present start=Restarted stopped=1')
               - after_restored.result.server_address == nut_server_address
               - after_restored.result.clients_in_session | length == 1
               - after_restored.result.clients_in_session != after_changed.result.clients_in_session
@@ -446,14 +458,28 @@
         - name: Remove WinNUT-Client, its settings, its sign-in task and the scripts folder
           ansible.windows.win_powershell:
             script: |
-              param($Folder, $TaskName)
+              param($Folder, $TaskName, $Executable)
               $ErrorActionPreference = 'Continue'
               Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
               Get-Process -Name 'WinNUT-Client' -ErrorAction SilentlyContinue | Stop-Process -Force
               Start-Sleep -Seconds 2
+              # Run 5 moves the program the task starts, which can sit in
+              # WinGet's Packages folder, deeper than the search below reaches.
+              if ($Executable -and (Test-Path -LiteralPath "$Executable.check-moved")) {
+                Move-Item -LiteralPath "$Executable.check-moved" -Destination $Executable -Force
+              }
               Get-ChildItem -Path "$env:LOCALAPPDATA\Programs", ${env:ProgramFiles(x86)}, $env:ProgramFiles -Filter 'WinNUT-Client.exe.check-moved' -Recurse -Depth 2 -ErrorAction SilentlyContinue |
                 ForEach-Object { Move-Item -LiteralPath $_.FullName -Destination ($_.FullName -replace '\.check-moved$', '') }
               & pwsh -NoProfile -Command ". '$Folder\logging.ps1'; . '$Folder\winget.ps1'; Uninstall-WingetPackage -Id nutdotnet.WinNUT -Name WinNUT-Client"
+              # The check refuses a host that had WinNUT-Client, so a folder the
+              # uninstall leaves behind (WinNUT-Client writes its log there) is
+              # the check's own.
+              if ($Executable) {
+                $installFolder = Split-Path -Parent $Executable
+                if ((Test-Path -LiteralPath $installFolder) -and ((Split-Path -Leaf $installFolder) -like 'WinNUT*' -or (Split-Path -Leaf $installFolder) -like 'nutdotnet.WinNUT*')) {
+                  Remove-Item -LiteralPath $installFolder -Recurse -Force
+                }
+              }
               Remove-Item -LiteralPath 'HKCU:\Software\WinNUT' -Recurse -Force -ErrorAction SilentlyContinue
               Remove-Item -LiteralPath 'HKCU:\Software\gaming-pc\nut-client' -Recurse -Force -ErrorAction SilentlyContinue
               if ((Test-Path 'HKCU:\Software\gaming-pc') -and -not (Get-ChildItem 'HKCU:\Software\gaming-pc') -and
@@ -464,6 +490,7 @@
             parameters:
               Folder: "{{ check_dir.path }}"
               TaskName: "{{ check_task_name }}"
+              Executable: "{{ after_first.result.task.execute | default('') }}"
           when: check_dir.path is defined
           become: yes
           become_method: runas
@@ -474,7 +501,7 @@
         - name: Read what is left
           ansible.windows.win_powershell:
             script: |
-              param($TaskName)
+              param($TaskName, $Folder, $Executable)
               $roots = @(
                 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
                 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
@@ -485,9 +512,17 @@
                 settings = (Test-Path 'HKCU:\Software\WinNUT') -or (Test-Path 'HKCU:\Software\gaming-pc\nut-client')
                 running = @(Get-Process -Name 'WinNUT-Client' -ErrorAction SilentlyContinue).Count -gt 0
                 task = [bool](Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)
+                program_files = @(
+                  @(if ($Executable) { $Executable; "$Executable.check-moved" }) +
+                  @(foreach ($root in "$env:LOCALAPPDATA\Programs", ${env:ProgramFiles(x86)}, $env:ProgramFiles) { Join-Path $root 'WinNUT-client\WinNUT-Client.exe' }) +
+                  @(Get-ChildItem -Path "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Filter 'nutdotnet.WinNUT*' -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'WinNUT-Client.exe' }) |
+                  Where-Object { Test-Path -LiteralPath $_ })
+                scripts_folder = [bool]($Folder -and (Test-Path -LiteralPath $Folder))
               }
             parameters:
               TaskName: "{{ check_task_name }}"
+              Folder: "{{ check_dir.path | default('') }}"
+              Executable: "{{ after_first.result.task.execute | default('') }}"
           register: left
 
         - name: Nothing is left
@@ -497,3 +532,5 @@
               - not left.result.settings
               - not left.result.running
               - not left.result.task
+              - left.result.program_files | length == 0
+              - not left.result.scripts_folder

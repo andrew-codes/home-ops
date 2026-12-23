@@ -445,7 +445,9 @@ monitoring plus auto-shutdown, not just alerting.
   other per-user steps use it) signs in again as the same account with its
   password, so DPAPI and `HKCU` are that account's.
 - **Idempotent**: each registry value is compared against its current value and
-  only written when it actually needs to change.
+  only written when it actually needs to change. The sign-in task is compared the
+  same way, read from the task itself, so a task someone disabled or edited is
+  registered again.
 - **Found where the installer put it.** Neither installer registers the name
   `WinNUT-Client` or, for the MSI, an install folder: both register `WinNUT`. The
   step looks for `WinNUT-Client.exe` in the folder a `WinNUT` uninstall entry
@@ -458,10 +460,16 @@ monitoring plus auto-shutdown, not just alerting.
   (interactive, not elevated, no time limit, kept running on battery), and starts
   that task now, because a program the deploy started itself would run in the SSH
   session, with no desktop, and may end with it. A running client is restarted when the
-  settings changed, also when an earlier run changed them and then failed
-  (`RestartPending` under `HKCU:\Software\gaming-pc\nut-client`); with nobody
-  signed in, it starts at the next sign-in. Its last line reads
-  `RESULT configure=<Configured|Present> autostart=<Configured|Present> start=<Present|Started|Restarted|AtSignIn>`.
+  settings changed, also when an earlier run changed them and then failed:
+  `RestartPending` under `HKCU:\Software\gaming-pc\nut-client` is set before the
+  first setting is written and cleared only after the restart. A client outside the
+  user's sessions, such as one an SSH session started, is stopped. The step finds the
+  user's sessions from their `sihost.exe`, `taskhostw.exe` and `explorer.exe`
+  processes, so a run while Explorer restarts still sees them. A client it stops
+  that does not exit fails the step. With nobody signed in, it starts at the next
+  sign-in. Its last line reads
+  `RESULT configure=<Configured|Present> autostart=<Configured|Present> start=<Present|Started|Restarted|AtSignIn> stopped=<n>`,
+  and the task reports a change when any of those changed something.
 - **Last in the playbook, and a failure stops the deploy.** A misconfigured client
   here can shut this host down unexpectedly, so silently tolerating a bad config
   would be worse than blocking the deploy; being last lets every other task
@@ -475,16 +483,20 @@ monitoring plus auto-shutdown, not just alerting.
   script prints one line, which the next task, "Report the WinNUT-Client step",
   shows: `FAILED step=<inputs|settings|locate|autostart|start> <exception>: <message> (<file>:<line>)`,
   with the monitor username, the monitor password and the server address replaced
-  by `***` in any letter case. That task checks again and withholds a reason that
-  still holds one of them.
+  by `***` in any letter case, also where the message had them with other
+  whitespace. That task checks again and withholds a reason that still holds one of
+  them or the Windows password. A failure that prints nothing, such as `become`
+  failing to sign in, shows Ansible's own message, checked the same way.
 - **The UPS name (`ups`) is the identifier `apps/truenas` gives the TrueNAS UPS
   service** ([`tasks/ups.yml`](../truenas/src/deploy/tasks/ups.yml)). The TrueNAS
   UPS service has `rmonitor` on, so other hosts can connect with the monitor
   account.
 - **Checked without the gaming PC.** [`tests/nut-client.test.ps1`](tests/nut-client.test.ps1)
   (in the test target) checks the lookup, the hiding of the NUT settings, which
-  clients the step stops and starts, and the Ansible tasks around the script with a
-  stand-in `win_shell`.
+  clients the step stops and starts, the sign-in task comparison, that the restart
+  marker comes before any setting, and the Ansible tasks around the script with a
+  stand-in `win_shell`. It refuses to run on Windows, where it would change the
+  signed-in account's WinNUT-Client settings.
   [`tests/nut-client.check.yml`](tests/nut-client.check.yml) runs the real tasks on
   a disposable Windows host such as windows-dev, with test values for 127.0.0.1,
   and removes everything it installed; its header says how to run it.
@@ -918,7 +930,10 @@ stand-in smartctl, including the AMD RAID case of two `scsi` scan entries; needs
 cmdlets from [`tests/helpers`](tests/helpers): the safe no-ops, the existing pool, the wipe opt-in and
 `-WhatIf`; no real disk is touched; needs `pwsh`),
 [`tests/steam-library.test.ps1`](tests/steam-library.test.ps1) (the `libraryfolders.vdf` edit and
-backup, in a temp folder; needs `pwsh`) and the `vmalert-tool` tests for the alert rules in
+backup, in a temp folder; needs `pwsh`),
+[`tests/nut-client.test.ps1`](tests/nut-client.test.ps1) (the WinNUT-Client step against
+stand-ins, see [NUT UPS monitoring](#nut-ups-monitoring); needs `pwsh` and `ansible-playbook`, and
+refuses to run on Windows) and the `vmalert-tool` tests for the alert rules in
 [`tests/gaming-pc-rules.test.yaml`](tests/gaming-pc-rules.test.yaml) (needs Docker
 and `yq`). All run in the pull request checks.
 

@@ -6,13 +6,17 @@
 # step and that its no_log values are never printed while its error is shown:
 #   - WinNUT-Client.exe is found where winget's real installers put it.
 #   - The reason the step prints never holds the NUT monitor password, the
-#     monitor username or the server address, in any letter case (bounded check).
-#   - After the step no client that read older settings runs, and while the user
-#     is signed in one with the current settings runs in their session, never a
-#     second beside it (bounded check of Start-WinNutClient against stand-ins
-#     for the user's processes and the sign-in task).
+#     monitor username or the server address, as given or with its whitespace
+#     collapsed, in any letter case (bounded checks).
+#   - After a passing step no client that read older settings runs; while the
+#     user is signed in one with the current settings runs in their session and
+#     none outside it; none starts beside one already there; and a client the
+#     step stops that does not exit fails it (bounded check of
+#     Start-WinNutClient against stand-ins for the user's processes and the
+#     sign-in task).
+#   - A sign-in task someone disabled or changed is registered again.
 #   - The script and the Ansible tasks around it show that reason and nothing
-#     else when the step fails.
+#     else when the step fails, and report a change only when there was one.
 # Registry, DPAPI, CIM and Task Scheduler need Windows;
 # tests/nut-client.check.yml runs the step there. The Ansible part needs
 # ansible-playbook and stands in for ansible.windows.win_shell, which would
@@ -34,6 +38,13 @@ function Assert-Equal {
 function Assert-True {
     param([bool]$Condition, [string]$What)
     Assert-Equal $true $Condition $What
+}
+
+# Part of this runs configure-nut-client.ps1 itself, which on Windows would
+# write the signed-in account's real WinNUT-Client settings.
+if ($IsWindows) {
+    Write-Host 'FAIL nut-client.test.ps1 runs on Linux or macOS only: on Windows it would change the signed-in account''s WinNUT-Client settings.'
+    exit 1
 }
 
 $src = Join-Path $PSScriptRoot '..' 'src'
@@ -172,51 +183,80 @@ try {
     Assert-True (-not (Test-HoldsSecret $line)) "a message with the secrets keeps none of them: $line"
     Assert-True ($line -match '^FAILED step=settings .*as \*\*\* with password \*\*\* to \*\*\*:3493 retrying') 'their places stay marked and the message stays on one line'
 
-    Write-Host '== where WinNUT-Client runs after the step (bounded check)'
-
-    # Start-WinNutClient runs against stand-ins for the Windows parts it
-    # drives: the user's processes and sessions, Stop-Process and the sign-in
-    # task. Like the real task, the stand-in starts one client in the user's
-    # session, ignores a start while its client runs (IgnoreNew), starts
-    # nothing with nobody signed in, and stopping it ends the client it started.
-    function Invoke-StartCase([bool]$Stale, [object[]]$Clients, [int[]]$UserSessions) {
-        $world = @{ Clients = @($Clients); NextId = 1000 }
-        function Get-WinNutClientSessionState {
-            [pscustomobject]@{
-                Client      = @($world.Clients | ForEach-Object { [pscustomobject]@{ ProcessId = $_.ProcessId; SessionId = $_.SessionId } })
-                UserSession = $UserSessions
+    # Every message up to 4 characters over q, Q, a space and a line break,
+    # with every password up to 3 characters over q and a space, through the
+    # whole failure line, which puts the message on one line. q is in none of
+    # the line's own words.
+    $lineCases = 0
+    $lineLeaks = 0
+    $firstLineLeak = $null
+    foreach ($password in (Get-Words @('q', ' ') 3 | Where-Object { $_.Trim() })) {
+        $forms = @($password, ($password -replace '\s+', ' '))
+        foreach ($message in (Get-Words @('q', 'Q', ' ', "`n") 4)) {
+            $lineCases++
+            $record = [System.Management.Automation.ErrorRecord]::new([Exception]::new($message), 'check', 'NotSpecified', $null)
+            $out = Format-NutClientFailure -Step 'settings' -ErrorRecord $record -Secret @($password)
+            if (@($forms | Where-Object { $out.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -gt 0) {
+                $lineLeaks++
+                if (-not $firstLineLeak) { $firstLineLeak = "'$($message -replace "`n", '\n')' with '$password' gave '$out'" }
             }
         }
-        function Stop-Process { [CmdletBinding()] param([int]$Id, [switch]$Force) $world.Clients = @($world.Clients | Where-Object { $_.ProcessId -ne $Id }) }
+    }
+    Assert-Equal 0 $lineLeaks "no failure line of $lineCases cases holds the password, as given or collapsed (first: $firstLineLeak)"
+
+    Write-Host '== where WinNUT-Client runs after the step (bounded check)'
+
+    # Start-WinNutClient runs against stand-ins for what it reads and drives on
+    # Windows: the user's processes and the sign-in task. Each session the user
+    # is signed in to has sihost.exe and taskhostw.exe, and explorer.exe unless
+    # Explorer is restarting. Like the real task, the stand-in starts one client
+    # in the user's first session, ignores a start while its client runs
+    # (IgnoreNew), starts nothing with nobody signed in, and stopping it ends the
+    # client it started. A stuck client survives both kinds of stop.
+    function Invoke-StartCase([bool]$Stale, [object[]]$Clients, [int[]]$UserSessions, [bool]$ExplorerRunning = $true) {
+        $world = @{ Clients = @($Clients); NextId = 1000 }
+        $shells = @(foreach ($session in $UserSessions) {
+                foreach ($name in @('sihost.exe', 'taskhostw.exe') + @(if ($ExplorerRunning) { 'explorer.exe' })) {
+                    [pscustomobject]@{ Name = $name; ProcessId = 500 + $session; SessionId = $session }
+                }
+            })
+        function Get-NutClientUserProcess {
+            @($shells) + @($world.Clients | ForEach-Object { [pscustomobject]@{ Name = 'WinNUT-Client.exe'; ProcessId = $_.ProcessId; SessionId = $_.SessionId } })
+        }
+        function Stop-Process { [CmdletBinding()] param([int]$Id, [switch]$Force) $world.Clients = @($world.Clients | Where-Object { $_.ProcessId -ne $Id -or $_.Stuck }) }
         function Wait-Process { [CmdletBinding()] param([int[]]$Id, [int]$Timeout) }
         function Start-Sleep { [CmdletBinding()] param([int]$Milliseconds) }
         function Get-ScheduledTask {
             [CmdletBinding()] param([string]$TaskName)
             [pscustomobject]@{ State = if (@($world.Clients | Where-Object FromTask).Count) { 'Running' } else { 'Ready' } }
         }
-        function Stop-ScheduledTask { [CmdletBinding()] param([string]$TaskName) $world.Clients = @($world.Clients | Where-Object { -not $_.FromTask }) }
+        function Stop-ScheduledTask { [CmdletBinding()] param([string]$TaskName) $world.Clients = @($world.Clients | Where-Object { -not $_.FromTask -or $_.Stuck }) }
         function Start-ScheduledTask {
             [CmdletBinding()] param([string]$TaskName)
             if (@($world.Clients | Where-Object FromTask).Count -or $UserSessions.Count -eq 0) { return }
-            $world.Clients += [pscustomobject]@{ ProcessId = ($world.NextId++); SessionId = $UserSessions[0]; Current = $true; FromTask = $true }
+            $world.Clients += [pscustomobject]@{ ProcessId = ($world.NextId++); SessionId = $UserSessions[0]; Current = $true; FromTask = $true; Stuck = $false }
         }
         function Get-ScheduledTaskInfo { [CmdletBinding()] param([string]$TaskName) [pscustomobject]@{ LastTaskResult = 0 } }
 
-        $outcome = $null
+        $result = $null
         $failure = $null
         try {
-            $outcome = Start-WinNutClient -SettingsStale $Stale -TimeoutSeconds 0
+            $result = Start-WinNutClient -SettingsStale $Stale -TimeoutSeconds 0
         }
         catch {
             $failure = $_.Exception.Message
         }
-        return [pscustomobject]@{ Outcome = $outcome; Failure = $failure; After = @($world.Clients) }
+        return [pscustomobject]@{ Outcome = $result.Outcome; Stopped = $result.Stopped; Failure = $failure; After = @($world.Clients) }
+    }
+    function New-Client([int]$Id, [hashtable]$Placement, [bool]$Stale) {
+        [pscustomobject]@{ ProcessId = $Id; SessionId = $Placement.SessionId; Current = -not $Stale; FromTask = [bool]$Placement.FromTask; Stuck = [bool]$Placement.Stuck }
     }
 
     # Every case of: settings stale or not; up to two running clients, each in
     # session 0 (where an SSH session's processes land) or in session 1 or 2,
-    # started there by the task or by hand, at most one by the task; and the
-    # user signed in to none, one or both of sessions 1 and 2.
+    # started there by the task or by hand, at most one by the task, and none
+    # or the first of them stuck; the user signed in to none, one or both of
+    # sessions 1 and 2; and Explorer running or restarting.
     $placements = @(
         @{ SessionId = 0; FromTask = $false },
         @{ SessionId = 1; FromTask = $false }, @{ SessionId = 1; FromTask = $true },
@@ -224,34 +264,149 @@ try {
     $clientSets = @(, @()) + @($placements | ForEach-Object { , @($_) }) +
     @(foreach ($a in $placements) { foreach ($b in $placements) { if (-not ($a.FromTask -and $b.FromTask)) { , @($a, $b) } } })
     $userSessionSets = @(, @()) + @(, @(1)) + @(, @(2)) + @(, @(1, 2))
-    $planCases = 0
-    $planFailures = [Collections.Generic.List[string]]::new()
+    $startCases = 0
+    $startFailures = [Collections.Generic.List[string]]::new()
     foreach ($stale in $true, $false) {
         foreach ($set in $clientSets) {
-            foreach ($userSessions in $userSessionSets) {
-                $planCases++
-                $id = 100
-                $clients = @(foreach ($p in $set) { [pscustomobject]@{ ProcessId = ($id++); SessionId = $p.SessionId; Current = -not $stale; FromTask = $p.FromTask } })
-                $result = Invoke-StartCase -Stale $stale -Clients $clients -UserSessions $userSessions
-                $after = $result.After
-                $signedIn = $userSessions.Count -gt 0
-                $inSessionBefore = @($clients | Where-Object { $userSessions -contains $_.SessionId })
-                $keptInSession = @($inSessionBefore | Where-Object { @($after.ProcessId) -contains $_.ProcessId })
-                $started = @($after | Where-Object { $_.ProcessId -ge 1000 })
-                $what = "stale=$stale clients=[$(($set | ForEach-Object { '{0}{1}' -f $_.SessionId, $(if ($_.FromTask) { 'task' }) }) -join ',')] signed-in=[$($userSessions -join ',')] -> left=[$(($after | ForEach-Object SessionId) -join ',')] $($result.Outcome)"
+            foreach ($stuckFirst in @($false) + @(if ($set.Count) { $true })) {
+                foreach ($userSessions in $userSessionSets) {
+                    foreach ($explorer in @($true) + @(if ($userSessions.Count) { $false })) {
+                        $startCases++
+                        $id = 100
+                        $clients = @(foreach ($p in $set) { New-Client ($id++) $p $stale })
+                        if ($stuckFirst) { $clients[0].Stuck = $true }
+                        $result = Invoke-StartCase -Stale $stale -Clients $clients -UserSessions $userSessions -ExplorerRunning $explorer
+                        $after = $result.After
+                        $signedIn = $userSessions.Count -gt 0
+                        $mustStop = @($clients | Where-Object { $stale -or ($signedIn -and $userSessions -notcontains $_.SessionId) })
+                        $keptInSession = @($clients | Where-Object { $userSessions -contains $_.SessionId -and @($after.ProcessId) -contains $_.ProcessId })
+                        $started = @($after | Where-Object { $_.ProcessId -ge 1000 })
+                        $what = "stale=$stale clients=[$(($clients | ForEach-Object { '{0}{1}{2}' -f $_.SessionId, $(if ($_.FromTask) { 'task' }), $(if ($_.Stuck) { 'stuck' }) }) -join ',')] signed-in=[$($userSessions -join ',')] explorer=$explorer -> left=[$(($after | ForEach-Object SessionId) -join ',')] $($result.Outcome) stopped=$($result.Stopped) $($result.Failure)"
 
-                if ($result.Failure) { $planFailures.Add("the step failed ($($result.Failure)): $what") }
-                if (@($after | Where-Object { -not $_.Current }).Count -gt 0) { $planFailures.Add("a client with older settings still runs: $what") }
-                if ($signedIn -and @($after | Where-Object { $_.Current -and $userSessions -contains $_.SessionId }).Count -eq 0) { $planFailures.Add("no current client runs in the user's session: $what") }
-                if ($keptInSession.Count -gt 0 -and $started.Count -gt 0) { $planFailures.Add("a second client starts beside one already there: $what") }
-                $expected = if (-not $signedIn) { if (-not $stale -and $clients.Count -gt 0) { 'Present' } else { 'AtSignIn' } }
-                elseif ($stale) { if ($clients.Count -gt 0) { 'Restarted' } else { 'Started' } }
-                elseif ($inSessionBefore.Count -gt 0) { 'Present' } else { 'Started' }
-                if ($result.Outcome -ne $expected) { $planFailures.Add("outcome should be ${expected}: $what") }
+                        if (@($mustStop | Where-Object Stuck).Count -gt 0) {
+                            if (-not $result.Failure) { $startFailures.Add("a client that did not exit passed as stopped: $what") }
+                            continue
+                        }
+                        if ($result.Failure) { $startFailures.Add("the step failed: $what"); continue }
+                        if (@($after | Where-Object { -not $_.Current }).Count -gt 0) { $startFailures.Add("a client with older settings still runs: $what") }
+                        if ($signedIn -and @($after | Where-Object { $_.Current -and $userSessions -contains $_.SessionId }).Count -eq 0) { $startFailures.Add("no current client runs in the user's session: $what") }
+                        if ($signedIn -and @($after | Where-Object { $userSessions -notcontains $_.SessionId }).Count -gt 0) { $startFailures.Add("a client still runs outside the user's session: $what") }
+                        if ($keptInSession.Count -gt 0 -and $started.Count -gt 0) { $startFailures.Add("a second client starts beside one already there: $what") }
+                        if ($result.Stopped -ne $mustStop.Count) { $startFailures.Add("it reports $($result.Stopped) stopped, not $($mustStop.Count): $what") }
+                    }
+                }
             }
         }
     }
-    Assert-Equal 0 $planFailures.Count "all $planCases cases keep the rule$(if ($planFailures.Count) { "; first: $($planFailures[0])" })"
+    Assert-Equal 0 $startFailures.Count "all $startCases cases keep the rule$(if ($startFailures.Count) { "; first: $($startFailures[0])" })"
+
+    Write-Host '== what the start step reports'
+
+    $task1 = @{ SessionId = 1; FromTask = $true }
+    $hand0 = @{ SessionId = 0; FromTask = $false }
+    foreach ($example in @(
+            @{ What = 'a first run, signed in, no client'; Stale = $true; Clients = @(); Sessions = @(1); Outcome = 'Started'; Stopped = 0 }
+            @{ What = 'changed settings with the task''s client in the session'; Stale = $true; Clients = @($task1); Sessions = @(1); Outcome = 'Restarted'; Stopped = 1 }
+            @{ What = 'changed settings while Explorer restarts'; Stale = $true; Clients = @($task1); Sessions = @(1); Explorer = $false; Outcome = 'Restarted'; Stopped = 1 }
+            @{ What = 'changed settings with nobody signed in and a client in session 0'; Stale = $true; Clients = @($hand0); Sessions = @(); Outcome = 'AtSignIn'; Stopped = 1 }
+            @{ What = 'unchanged settings with the task''s client in the session'; Stale = $false; Clients = @($task1); Sessions = @(1); Outcome = 'Present'; Stopped = 0 }
+            @{ What = 'unchanged settings with a second client in session 0'; Stale = $false; Clients = @($task1, $hand0); Sessions = @(1); Outcome = 'Present'; Stopped = 1 }
+            @{ What = 'unchanged settings with only a client in session 0'; Stale = $false; Clients = @($hand0); Sessions = @(1); Outcome = 'Started'; Stopped = 1 }
+            @{ What = 'unchanged settings with nobody signed in and no client'; Stale = $false; Clients = @(); Sessions = @(); Outcome = 'AtSignIn'; Stopped = 0 }
+        )) {
+        $id = 100
+        $clients = @(foreach ($p in $example.Clients) { New-Client ($id++) $p $example.Stale })
+        $result = Invoke-StartCase -Stale $example.Stale -Clients $clients -UserSessions $example.Sessions -ExplorerRunning ($example.Explorer -ne $false)
+        Assert-Equal "$($example.Outcome) stopped=$($example.Stopped)" "$($result.Outcome) stopped=$($result.Stopped)$($result.Failure)" $example.What
+    }
+
+    Write-Host '== the sign-in task'
+
+    # Shaped like what Get-ScheduledTask returns for the task
+    # Set-WinNutClientAutoStart registers for DESKTOP-4F2K9QZ\player.
+    $exe = 'C:\Program Files (x86)\WinNUT-client\WinNUT-Client.exe'
+    function New-TaskReading {
+        [pscustomobject]@{
+            State     = 'Ready'
+            Actions   = @([pscustomobject]@{ Execute = $exe })
+            Triggers  = @([pscustomobject]@{ CimClass = [pscustomobject]@{ CimClassName = 'MSFT_TaskLogonTrigger' }; Enabled = $true; UserId = 'DESKTOP-4F2K9QZ\player' })
+            Principal = [pscustomobject]@{ UserId = 'player'; LogonType = 'Interactive'; RunLevel = 'Limited' }
+            Settings  = [pscustomobject]@{ Enabled = $true; DisallowStartIfOnBatteries = $false; StopIfGoingOnBatteries = $false; ExecutionTimeLimit = 'PT0S'; MultipleInstances = 'IgnoreNew' }
+        }
+    }
+    function Test-Reading($Task) { Test-WinNutClientTaskCurrent -Task $Task -Executable $exe -User 'DESKTOP-4F2K9QZ\player' }
+    Assert-True (Test-Reading (New-TaskReading)) 'the task as registered is kept'
+    $t = New-TaskReading; $t.Triggers[0].UserId = 'player'
+    Assert-True (Test-Reading $t) 'and with the user given without its domain'
+    foreach ($drift in @(
+            @{ What = 'disabled'; Change = { param($t) $t.State = 'Disabled'; $t.Settings.Enabled = $false } }
+            @{ What = 'starting another program'; Change = { param($t) $t.Actions[0].Execute = 'C:\Windows\notepad.exe' } }
+            @{ What = 'with its sign-in trigger disabled'; Change = { param($t) $t.Triggers[0].Enabled = $false } }
+            @{ What = 'for another user''s sign-in'; Change = { param($t) $t.Triggers[0].UserId = 'DESKTOP-4F2K9QZ\guest' } }
+            @{ What = 'elevated'; Change = { param($t) $t.Principal.RunLevel = 'Highest' } }
+            @{ What = 'stopped on battery'; Change = { param($t) $t.Settings.StopIfGoingOnBatteries = $true } }
+            @{ What = 'with a time limit'; Change = { param($t) $t.Settings.ExecutionTimeLimit = 'PT72H' } }
+        )) {
+        $t = New-TaskReading
+        & $drift.Change $t
+        Assert-True (-not (Test-Reading $t)) "a task $($drift.What) is registered again"
+    }
+    Assert-True (-not (Test-Reading $null)) 'a missing task is registered'
+
+    Write-Host '== the restart marker comes before the settings'
+
+    # The registry is kept in memory, and Protect and Unprotect stand in for
+    # DPAPI, which needs Windows. Each write to WinNUT-Client's own settings
+    # notes whether RestartPending already read True, which a run killed
+    # right after that write needs, so the next run restarts the client.
+    function Invoke-SettingsCase([hashtable]$Registry) {
+        $writes = [Collections.Generic.List[string]]::new()
+        $early = [Collections.Generic.List[string]]::new()
+        function Test-Path { param([string]$Path) $Registry.ContainsKey($Path) }
+        function New-Item { [CmdletBinding()] param([string]$Path, [switch]$Force) if (-not $Registry.ContainsKey($Path)) { $Registry[$Path] = @{} } }
+        function Get-ItemProperty { [CmdletBinding()] param([string]$Path, [string]$Name) if ($Registry.ContainsKey($Path)) { [pscustomobject]$Registry[$Path] } }
+        function New-ItemProperty {
+            [CmdletBinding()] param([string]$Path, [string]$Name, $Value, [string]$PropertyType, [switch]$Force)
+            if (-not $Registry.ContainsKey($Path)) { throw "New-ItemProperty: no key $Path" }
+            if ($Path -like 'HKCU:\Software\WinNUT\*') {
+                $writes.Add($Name)
+                $marker = $Registry['HKCU:\Software\gaming-pc\nut-client']
+                if (-not $marker -or $marker.RestartPending -ne 'True') { $early.Add($Name) }
+            }
+            $Registry[$Path][$Name] = $Value
+        }
+        function Protect-NutClientString { param([string]$PlainText) "protected:$PlainText" }
+        function Unprotect-NutClientString { param([string]$Protected) if ($Protected -like 'protected:*') { $Protected.Substring(10) } }
+
+        $result = Set-WinNutClientSettings -ServerAddress $serverAddress -ServerPort 3493 -UpsName 'ups' `
+            -MonitorUsername $monitorUser -MonitorPassword $monitorPassword -BatteryChargeFloor 30
+        return [pscustomobject]@{ Result = $result; Writes = @($writes); Early = @($early) }
+    }
+    function Copy-Registry([hashtable]$Registry) {
+        $copy = @{}
+        foreach ($key in $Registry.Keys) { $copy[$key] = $Registry[$key].Clone() }
+        return $copy
+    }
+
+    $registry = @{}
+    $first = Invoke-SettingsCase $registry
+    Assert-Equal 'Configured' $first.Result 'a first run writes the settings'
+    Assert-True ($first.Writes -contains 'ServerAddress' -and $first.Writes -contains 'NutPassword') 'including the address and the password'
+    Assert-Equal '' ($first.Early -join ', ') 'and every write comes after RestartPending reads True'
+    $registry['HKCU:\Software\gaming-pc\nut-client'].RestartPending = 'False'
+
+    $unchanged = Invoke-SettingsCase (Copy-Registry $registry)
+    Assert-Equal 'Present Writes=' "$($unchanged.Result) Writes=$($unchanged.Writes -join ', ')" 'a rerun with the same settings writes nothing'
+    foreach ($change in @(
+            @{ Key = 'HKCU:\Software\WinNUT\Connexion'; Name = 'ServerAddress'; Value = '192.0.2.20' }
+            @{ Key = 'HKCU:\Software\WinNUT\Connexion'; Name = 'NutPassword'; Value = 'protected:an older password' }
+            @{ Key = 'HKCU:\Software\WinNUT\Power'; Name = 'ShutdownLimitBatteryCharge'; Value = 50 }
+        )) {
+        $before = Copy-Registry $registry
+        $before[$change.Key][$change.Name] = $change.Value
+        $case = Invoke-SettingsCase $before
+        Assert-Equal "Configured Writes=$($change.Name) Early=" "$($case.Result) Writes=$($case.Writes -join ', ') Early=$($case.Early -join ', ')" "a changed $($change.Name) is written after RestartPending reads True"
+    }
 
     Write-Host '== configure-nut-client.ps1 when it fails'
 
@@ -316,11 +471,19 @@ try {
     $python = (Get-Command python3).Source
     Set-Content -LiteralPath (Join-Path $modules 'win_shell.py') -Value @"
 #!$python
+import os
+import re
 import subprocess
 from ansible.module_utils.basic import AnsibleModule
 
 module = AnsibleModule(argument_spec=dict(_raw_params=dict(type="str", required=True)))
 command = module.params["_raw_params"].replace("\\", "/")
+# A module-failure.txt beside the script makes it fail as win_shell does when
+# become cannot sign in: a message, and no stdout or rc.
+tools = re.search(r'-File "(.+)/configure-nut-client\.ps1"', command)
+if tools and os.path.exists(os.path.join(tools.group(1), "module-failure.txt")):
+    with open(os.path.join(tools.group(1), "module-failure.txt")) as reason:
+        module.fail_json(msg=reason.read().strip())
 done = subprocess.run(command, shell=True, capture_output=True, text=True, stdin=subprocess.DEVNULL)
 result = dict(rc=done.returncode, stdout=done.stdout, stderr=done.stderr,
               stdout_lines=done.stdout.splitlines(), stderr_lines=done.stderr.splitlines(), changed=True)
@@ -385,19 +548,31 @@ module.exit_json(**result)
     # A line that would leak, as if the script's own hiding had a bug.
     Set-FakeScript "Write-Host 'FAILED step=settings cannot reach $($serverAddress) as $($monitorUser.ToUpper())'; exit 1"
     $play = Invoke-Play $fakeTools
-    Assert-True ($play.Output -match 'its reason was withheld because it held a NUT setting') 'a reason that still holds a NUT setting is withheld'
+    Assert-True ($play.Output -match 'its reason was withheld because it held a NUT setting or the Windows password') 'a reason that still holds a NUT setting is withheld'
     Assert-True (-not (Test-HoldsSecret $play.Output)) 'and the play output holds none'
 
     Set-FakeScript "Write-Host 'nothing useful'; exit 3"
     $play = Invoke-Play $fakeTools
     Assert-True ($play.Output -match 'it printed no reason \(exit code 3\): non-zero return code') "a failure without a FAILED line says so with its exit code: $(($play.Output -split "`n" | Select-String 'step failed') -join ' | ')"
 
+    $moduleFailure = Join-Path $fakeTools 'module-failure.txt'
+    Set-Content -LiteralPath $moduleFailure -Value 'runas: The user name or password is incorrect.'
+    $play = Invoke-Play $fakeTools
+    Assert-True ($play.Output -match 'WinNUT-Client step failed: it printed no reason \(exit code none\): runas: The user name or password is incorrect\.') "a failure with no stdout or rc still shows Ansible's message"
+    Set-Content -LiteralPath $moduleFailure -Value "runas: could not sign in as andrew with $windowsPassword"
+    $play = Invoke-Play $fakeTools
+    Assert-True ($play.Output -match 'its reason was withheld') 'a message that holds the Windows password is withheld'
+    Assert-True ($play.Output.IndexOf($windowsPassword, [StringComparison]::OrdinalIgnoreCase) -lt 0) 'and the play output does not hold it'
+    Remove-Item -LiteralPath $moduleFailure
+
     foreach ($case in @(
-            @{ Line = 'RESULT configure=Present autostart=Present start=Present'; Changed = $false }
-            @{ Line = 'RESULT configure=Present autostart=Present start=AtSignIn'; Changed = $false }
-            @{ Line = 'RESULT configure=Configured autostart=Present start=Restarted'; Changed = $true }
-            @{ Line = 'RESULT configure=Present autostart=Configured start=Present'; Changed = $true }
-            @{ Line = 'RESULT configure=Present autostart=Present start=Started'; Changed = $true }
+            @{ Line = 'RESULT configure=Present autostart=Present start=Present stopped=0'; Changed = $false }
+            @{ Line = 'RESULT configure=Present autostart=Present start=AtSignIn stopped=0'; Changed = $false }
+            @{ Line = 'RESULT configure=Configured autostart=Present start=Restarted stopped=1'; Changed = $true }
+            @{ Line = 'RESULT configure=Present autostart=Configured start=Present stopped=0'; Changed = $true }
+            @{ Line = 'RESULT configure=Present autostart=Present start=Started stopped=0'; Changed = $true }
+            @{ Line = 'RESULT configure=Present autostart=Present start=Present stopped=1'; Changed = $true }
+            @{ Line = 'RESULT configure=Present autostart=Present start=AtSignIn stopped=2'; Changed = $true }
         )) {
         Set-FakeScript "Write-Host '12:00:00: $($case.Line)'"
         $play = Invoke-Play $fakeTools

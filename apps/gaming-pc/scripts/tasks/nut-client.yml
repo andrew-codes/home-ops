@@ -14,7 +14,8 @@
   ansible.windows.win_shell: |
     pwsh -NoProfile -File "{{ nut_client_tools_dir }}\configure-nut-client.ps1"
   register: nut_client_config
-  changed_when: nut_client_config.stdout is search('RESULT configure=Configured|autostart=Configured| start=(Started|Restarted)')
+  # A failure of become or of the module itself leaves no stdout.
+  changed_when: (nut_client_config.stdout | default('')) is search('RESULT configure=Configured|autostart=Configured| start=(Started|Restarted)| stopped=[1-9]')
   # no_log hides a failure too, so the script hands its reason to the next task.
   failed_when: false
   no_log: true
@@ -34,12 +35,12 @@
 # The script's FAILED line already has the monitor credentials and the server
 # address hidden. This checks again, in any letter case, before showing it or
 # Ansible's own message (a become or connection failure prints no FAILED line),
-# and withholds a reason that still holds one of them.
+# and withholds a reason that still holds one of them or the Windows password.
 - name: Report the WinNUT-Client step
   ansible.builtin.assert:
     that: nut_client_config is skipped or (nut_client_config.rc | default(1)) == 0
     fail_msg: >-
-      {{ 'WinNUT-Client step failed and its reason was withheld because it held a NUT setting; see README.md#nut-ups-monitoring.'
+      {{ 'WinNUT-Client step failed and its reason was withheld because it held a NUT setting or the Windows password; see README.md#nut-ups-monitoring.'
          if nut_client_reason_holds_secret | bool
          else 'WinNUT-Client step failed: ' ~ nut_client_reason }}
     quiet: true
@@ -49,6 +50,6 @@
          | default('it printed no reason (exit code ' ~ (nut_client_config.rc | default('none')) ~ '): '
                    ~ (nut_client_config.msg | default('no message')), true) }}
     nut_client_reason_holds_secret: >-
-      {{ [nut_monitor_password, nut_monitor_username, nut_server_address]
+      {{ [nut_monitor_password, nut_monitor_username, nut_server_address, windows_password]
          | map('string') | select | map('lower')
          | select('in', nut_client_reason | lower) | list | length > 0 }}

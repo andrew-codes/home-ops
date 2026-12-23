@@ -48,9 +48,6 @@ try {
         -MonitorUsername $env:NUT_MONITOR_USERNAME `
         -MonitorPassword $env:NUT_MONITOR_PASSWORD `
         -BatteryChargeFloor ([int]$env:NUT_BATTERY_CHARGE_FLOOR)
-    if ($configureOutcome -eq 'Configured') {
-        Set-WinNutClientRestartPending -Pending $true
-    }
 
     $Step = 'locate'
     $folders = Get-WinNutClientCandidateDirectory
@@ -64,19 +61,16 @@ try {
     $autostartOutcome = Set-WinNutClientAutoStart -Executable $executable
 
     $Step = 'start'
-    $startOutcome = Start-WinNutClient -SettingsStale (Get-WinNutClientRestartPending)
+    # Pending since the first settings write of this run or of an earlier
+    # one that stopped before its restart; see Write-NutClientSetting.
+    $start = Start-WinNutClient -SettingsStale (Get-WinNutClientRestartPending)
     Set-WinNutClientRestartPending -Pending $false
 }
 catch {
-    if ($Step -eq 'settings') {
-        # Some values may be written already, and the next run would see
-        # them as unchanged; a needless restart is the cheaper mistake.
-        try { Set-WinNutClientRestartPending -Pending $true } catch { }
-    }
     $line = Format-NutClientFailure -Step $Step -ErrorRecord $_ -Secret $Secrets
     try { Write-Log $line } catch { Write-Host $line }
     exit 1
 }
 
 # Parsed by scripts/tasks/nut-client.yml to decide changed/unchanged.
-Write-Log ("RESULT configure={0} autostart={1} start={2}" -f $configureOutcome, $autostartOutcome, $startOutcome)
+Write-Log ("RESULT configure={0} autostart={1} start={2} stopped={3}" -f $configureOutcome, $autostartOutcome, $start.Outcome, $start.Stopped)

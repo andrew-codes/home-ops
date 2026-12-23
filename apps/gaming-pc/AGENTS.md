@@ -123,8 +123,8 @@ rules that are not obvious from the code:
 - OhmGraphite stays CPU-class only. FanControl already polls the same hardware and controls fans
   through the Super I/O, so do not enable its motherboard, storage or GPU classes.
 - No "PC down" alert: the PC is off most of the day. `TargetDown` skips the `gaming-pc` job.
-- `yarn nx test gaming-pc` needs `pwsh`, Docker and `yq`. Run it after touching the FPS scripts or
-  the thermal alert rules.
+- `yarn nx test gaming-pc` needs `pwsh`, `ansible-playbook`, Docker and `yq`. Run it after touching
+  the FPS scripts, the WinNUT-Client step or the thermal alert rules.
 
 # Confluence Sync
 

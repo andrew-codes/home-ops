@@ -122,6 +122,26 @@ function Unprotect-NutClientString {
     }
 }
 
+function Write-NutClientSetting {
+    <#
+    .SYNOPSIS
+        Writes one WinNUT-Client setting, after recording that the running
+        client needs a restart.
+    .DESCRIPTION
+        The marker goes first so a run that stops after this write, even
+        killed, still leaves the next run restarting the client that read
+        the older settings.
+    #>
+    param(
+        [Parameter(Mandatory = $true)] [string]$Path,
+        [Parameter(Mandatory = $true)] [string]$Name,
+        [Parameter(Mandatory = $true)] $Value
+    )
+
+    Set-WinNutClientRestartPending -Pending $true
+    New-ItemProperty -Path $Path -Name $Name -Value $Value -Force | Out-Null
+}
+
 function Set-NutClientRegistryValues {
     <#
     .SYNOPSIS
@@ -147,7 +167,7 @@ function Set-NutClientRegistryValues {
         $desired = $Values[$name]
         $existing = if ($current) { $current.$name } else { $null }
         if ("$existing" -ne "$desired") {
-            New-ItemProperty -Path $Path -Name $name -Value $desired -Force | Out-Null
+            Write-NutClientSetting -Path $Path -Name $name -Value $desired
             $changed = $true
         }
     }
@@ -202,13 +222,11 @@ function Set-WinNutClientSettings {
     # not the stored ciphertext.
     $currentConnexion = Get-ItemProperty -Path $connexionPath -ErrorAction SilentlyContinue
     if ((Unprotect-NutClientString $currentConnexion.NutLogin) -ne $MonitorUsername) {
-        New-ItemProperty -Path $connexionPath -Name 'NutLogin' `
-            -Value (Protect-NutClientString $MonitorUsername) -Force | Out-Null
+        Write-NutClientSetting -Path $connexionPath -Name 'NutLogin' -Value (Protect-NutClientString $MonitorUsername)
         $changed = $true
     }
     if ((Unprotect-NutClientString $currentConnexion.NutPassword) -ne $MonitorPassword) {
-        New-ItemProperty -Path $connexionPath -Name 'NutPassword' `
-            -Value (Protect-NutClientString $MonitorPassword) -Force | Out-Null
+        Write-NutClientSetting -Path $connexionPath -Name 'NutPassword' -Value (Protect-NutClientString $MonitorPassword)
         $changed = $true
     }
 
@@ -253,11 +271,8 @@ function Set-WinNutClientAutoStart {
     param([Parameter(Mandatory = $true)] [string]$Executable)
 
     $user = "$env:USERDOMAIN\$env:USERNAME"
-    # The fingerprint is how a later run sees the task is already right;
-    # bump its version when the definition below changes.
-    $description = "Starts WinNUT-Client at sign-in. Registered by the gaming-pc deploy (configure-nut-client.ps1). v1|$user|$Executable"
     $existing = Get-ScheduledTask -TaskName $script:WinNutClientTaskName -ErrorAction SilentlyContinue
-    if ($existing -and $existing.Description -eq $description) {
+    if (Test-WinNutClientTaskCurrent -Task $existing -Executable $Executable -User $user) {
         Write-Log '  WinNUT-Client: sign-in task already up to date'
         return 'Present'
     }
@@ -270,10 +285,44 @@ function Set-WinNutClientAutoStart {
         -ExecutionTimeLimit ([TimeSpan]::Zero) `
         -MultipleInstances IgnoreNew
     $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
-    $task = New-ScheduledTask -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description $description
+    $task = New-ScheduledTask -Action $action -Trigger $trigger -Settings $settings -Principal $principal `
+        -Description 'Starts WinNUT-Client at sign-in. Registered by the gaming-pc deploy (configure-nut-client.ps1).'
+
     Register-ScheduledTask -TaskName $script:WinNutClientTaskName -InputObject $task -Force | Out-Null
     Write-Log '  WinNUT-Client: sign-in task registered'
     return 'Configured'
+}
+
+function Test-WinNutClientTaskCurrent {
+    <#
+    .SYNOPSIS
+        Whether a registered task is, in every setting that matters, the
+        one Set-WinNutClientAutoStart registers.
+    .DESCRIPTION
+        Read from the task itself, so a task someone disabled or edited is
+        registered again. Task Scheduler gives a local account's user back
+        with or without its domain, so both are accepted.
+    .PARAMETER Task
+        What Get-ScheduledTask returns for it, or $null when there is none.
+    #>
+    param(
+        $Task,
+        [Parameter(Mandatory = $true)] [string]$Executable,
+        [Parameter(Mandatory = $true)] [string]$User
+    )
+
+    if (-not $Task) { return $false }
+    $users = @($User, ($User -split '\\')[-1])
+    $actions = @($Task.Actions)
+    $triggers = @($Task.Triggers)
+    return [bool]("$($Task.State)" -ne 'Disabled' -and $Task.Settings.Enabled -and
+        $actions.Count -eq 1 -and $actions[0].Execute -eq $Executable -and
+        $triggers.Count -eq 1 -and $triggers[0].CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' -and
+        $triggers[0].Enabled -and $users -contains $triggers[0].UserId -and
+        $users -contains $Task.Principal.UserId -and
+        "$($Task.Principal.LogonType)" -eq 'Interactive' -and "$($Task.Principal.RunLevel)" -eq 'Limited' -and
+        -not $Task.Settings.DisallowStartIfOnBatteries -and -not $Task.Settings.StopIfGoingOnBatteries -and
+        "$($Task.Settings.ExecutionTimeLimit)" -eq 'PT0S' -and "$($Task.Settings.MultipleInstances)" -eq 'IgnoreNew')
 }
 
 function Get-WinNutClientRestartPending {
@@ -292,6 +341,9 @@ function Set-WinNutClientRestartPending {
     #>
     param([Parameter(Mandatory = $true)] [bool]$Pending)
 
+    if ((Get-WinNutClientRestartPending) -eq $Pending) {
+        return
+    }
     if (-not (Test-Path $script:NutClientStateKey)) {
         New-Item -Path $script:NutClientStateKey -Force | Out-Null
     }
@@ -351,24 +403,42 @@ function Get-WinNutClientStartPlan {
     return [pscustomobject]@{ Stop = $stop; Start = $start; Outcome = $outcome }
 }
 
+function Get-NutClientUserProcess {
+    <#
+    .OUTPUTS
+        This user's WinNUT-Client processes and the shell processes that show
+        where they are signed in, each with Name, ProcessId and SessionId.
+    #>
+    $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $names = @('WinNUT-Client.exe') + $script:NutClientSessionShell
+    $filter = ($names | ForEach-Object { "Name = '$_'" }) -join ' OR '
+    return @(Get-CimInstance -ClassName Win32_Process -Filter $filter |
+            Where-Object {
+                $owner = Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue
+                $owner -and $owner.Sid -eq $sid
+            } |
+            ForEach-Object { [pscustomobject]@{ Name = $_.Name; ProcessId = [int]$_.ProcessId; SessionId = [int]$_.SessionId } })
+}
+
+# Each runs as the user for as long as they are signed in to a session.
+# sihost.exe and taskhostw.exe keep running while Explorer restarts, so a
+# restart does not make the user look signed out.
+$script:NutClientSessionShell = @('explorer.exe', 'sihost.exe', 'taskhostw.exe')
+
 function Get-WinNutClientSessionState {
     <#
     .OUTPUTS
         Client: this user's WinNUT-Client processes (ProcessId, SessionId).
-        UserSession: the sessions this user is signed in to, read from the
-        explorer.exe they own there.
+        UserSession: the sessions other than 0 where this user runs a shell
+        process, that is, the ones they are signed in to.
     #>
-    $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    $mine = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'WinNUT-Client.exe' OR Name = 'explorer.exe'" |
-            Where-Object {
-                $owner = Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue
-                $owner -and $owner.Sid -eq $sid
-            })
+    param([object[]]$Process = (Get-NutClientUserProcess))
+
     return [pscustomobject]@{
-        Client      = @($mine | Where-Object { $_.Name -eq 'WinNUT-Client.exe' } |
-                ForEach-Object { [pscustomobject]@{ ProcessId = [int]$_.ProcessId; SessionId = [int]$_.SessionId } })
-        UserSession = @($mine | Where-Object { $_.Name -eq 'explorer.exe' -and $_.SessionId -ne 0 } |
-                ForEach-Object { [int]$_.SessionId } | Sort-Object -Unique)
+        Client      = @($Process | Where-Object { $_.Name -eq 'WinNUT-Client.exe' } |
+                ForEach-Object { [pscustomobject]@{ ProcessId = $_.ProcessId; SessionId = $_.SessionId } })
+        UserSession = @($Process | Where-Object { $script:NutClientSessionShell -contains $_.Name -and $_.SessionId -ne 0 } |
+                ForEach-Object { $_.SessionId } | Sort-Object -Unique)
     }
 }
 
@@ -378,7 +448,8 @@ function Start-WinNutClient {
         Leaves WinNUT-Client running with the current settings in the user's
         session, following Get-WinNutClientStartPlan.
     .OUTPUTS
-        Present, Started, Restarted or AtSignIn.
+        Outcome: Present, Started, Restarted or AtSignIn. Stopped: how many
+        clients it stopped.
     #>
     param(
         [Parameter(Mandatory = $true)] [bool]$SettingsStale,
@@ -395,11 +466,21 @@ function Start-WinNutClient {
         Stop-ScheduledTask -TaskName $script:WinNutClientTaskName -ErrorAction SilentlyContinue
     }
     if ($plan.Stop.Count -gt 0) {
-        foreach ($client in $plan.Stop) {
-            Stop-Process -Id $client.ProcessId -Force -ErrorAction SilentlyContinue
+        $ids = @($plan.Stop | ForEach-Object { $_.ProcessId })
+        $stopErrors = @()
+        foreach ($id in $ids) {
+            Stop-Process -Id $id -Force -ErrorAction SilentlyContinue -ErrorVariable +stopErrors
         }
-        Wait-Process -Id @($plan.Stop | ForEach-Object { $_.ProcessId }) -Timeout $TimeoutSeconds -ErrorAction SilentlyContinue
-        Write-Log ("  WinNUT-Client: stopped {0} running client(s)" -f $plan.Stop.Count)
+        Wait-Process -Id $ids -Timeout $TimeoutSeconds -ErrorAction SilentlyContinue
+        # Stop-Process and Wait-Process only report a failure, so the
+        # processes are read back: a client that did not exit fails the
+        # step rather than passing as stopped.
+        $left = @((Get-WinNutClientSessionState).Client | Where-Object { $ids -contains $_.ProcessId })
+        if ($left.Count -gt 0) {
+            throw ("WinNUT-Client process {0} did not exit within {1} s{2}" -f (($left | ForEach-Object ProcessId) -join ', '), $TimeoutSeconds,
+                $(if ($stopErrors) { "; Stop-Process: $($stopErrors[0].Exception.Message)" } else { '.' }))
+        }
+        Write-Log ("  WinNUT-Client: stopped {0} running client(s)" -f $ids.Count)
     }
 
     if ($plan.Start) {
@@ -429,7 +510,7 @@ function Start-WinNutClient {
         'Restarted' { Write-Log '  WinNUT-Client: restarted with the new settings' }
         'AtSignIn' { Write-Log '  WinNUT-Client: nobody is signed in; it starts at the next sign-in' }
     }
-    return $plan.Outcome
+    return [pscustomobject]@{ Outcome = $plan.Outcome; Stopped = $plan.Stop.Count }
 }
 
 function Hide-NutClientSecret {
@@ -484,8 +565,15 @@ function Format-NutClientFailure {
         $where = ' ({0}:{1})' -f (Split-Path -Leaf $ErrorRecord.InvocationInfo.ScriptName), $ErrorRecord.InvocationInfo.ScriptLineNumber
     }
     $reason = 'step={0} {1}: {2}{3}' -f $Step, $ErrorRecord.Exception.GetType().FullName, $ErrorRecord.Exception.Message, $where
-    # One line, so the deploy can pick it out of the output whole.
-    $reason = Hide-NutClientSecret -Text ($reason -replace '\s+', ' ').Trim() -Secret $Secret
+    # Hidden as written, then on one line so the deploy can pick it out
+    # whole, then hidden again: collapsing whitespace can turn the text
+    # around a secret with a space in it into that secret, or into the
+    # secret's own collapsed form.
+    $hidden = @($Secret) + @($Secret | Where-Object { $_ } | ForEach-Object { $_ -replace '\s+', ' ' })
+    $reason = Hide-NutClientSecret -Text $reason -Secret $hidden
+    if ($reason) {
+        $reason = Hide-NutClientSecret -Text ($reason -replace '\s+', ' ').Trim() -Secret $hidden
+    }
     if (-not $reason) {
         return 'FAILED (reason withheld: it held a NUT setting)'
     }
