@@ -55,7 +55,7 @@ const failing = (lines: { verdict: string; name: string }[]) =>
 // Typed from the captain's list of what the Mac must be, so a deleted check shows up here.
 const expectedItems = [
   "andrew has passwordless sudo",
-  "exactly one sudoers file (90-mac-runner-admin), owned by root and read-only",
+  "one sudoers file of this deploy (90-mac-runner-admin), owned by root and read-only, and no other sudoers file grants passwordless sudo",
   "SSH takes keys only (no password, no keyboard-interactive, no root)",
   "Remote Login is on",
   "authorized_keys holds the operator's keys, and no other",
@@ -145,6 +145,17 @@ suite("verify.yml", () => {
     expect(failing(lines)).toEqual([])
   })
 
+  // Intent: "one sudoers file that BACK-23 removes later": removing it must end passwordless sudo, so
+  // the file nix-darwin owns may not grant it, and an unreadable one cannot be judged.
+  it("fails when the nix-darwin file grants passwordless sudo, or cannot be read", () => {
+    const row = "one sudoers file of this deploy (90-mac-runner-admin), owned by root and read-only, and no other sudoers file grants passwordless sudo"
+    const files = { out: "10-nix-darwin-extra-config\n90-mac-runner-admin\n" }
+    const grant = "%admin ALL=(ALL) nopasswd: ALL\n"
+    expect(failing(verify({ ...readings, sudoers_files: files, sudoers_foreign_text: { out: grant } }).lines)).toEqual([row])
+    expect(failing(verify({ ...readings, sudoers_files: files, sudoers_foreign_text: { out: "", rc: 1 } }).lines)).toEqual([row])
+    expect(failing(verify({ ...readings, sudoers_files: files, sudoers_foreign_text: { out: "# Defaults NOPASSWD example\nDefaults env_keep += \"X\"\n" } }).lines)).toEqual([])
+  })
+
   // Intent: the Mac's sshd prints its keys in mixed case; the real reading must be judged as it is.
   it("reads sshd's mixed-case keys, and still fails when a password is allowed", () => {
     const mixed = (password: string) => `PermitRootLogin no\nPasswordAuthentication ${password}\nKbdInteractiveAuthentication no\n`
@@ -162,7 +173,7 @@ suite("verify.yml", () => {
     })
     expect(status).not.toBe(0)
     expect(failing(lines)).toEqual([
-      "exactly one sudoers file (90-mac-runner-admin), owned by root and read-only",
+      "one sudoers file of this deploy (90-mac-runner-admin), owned by root and read-only, and no other sudoers file grants passwordless sudo",
     ])
   })
 

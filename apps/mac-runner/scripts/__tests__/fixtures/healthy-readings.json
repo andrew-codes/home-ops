@@ -2,6 +2,7 @@
   "sudo_works": { "out": "" },
   "sudoers_files": { "out": "90-mac-runner-admin\n" },
   "sudoers_text": { "out": "andrew ALL=(ALL) NOPASSWD:ALL\n" },
+  "sudoers_foreign_text": { "out": "" },
   "sudoers_mode": { "out": "-r--r----- root\n" },
   "password_ssh": { "out": "permitrootlogin no\npasswordauthentication no\nkbdinteractiveauthentication no\n" },
   "remote_login": { "out": "system/com.openssh.sshd = {\n\tactive count = 0\n}\n" },
