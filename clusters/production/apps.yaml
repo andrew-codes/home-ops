@@ -303,7 +303,7 @@ spec:
     # missing the rule would keep the literal ${PVE_EXPECTED_NODE_2:-pve-next} instead of its default.
     substituteStrategy: Always
     substituteFrom:
-      # Missing only while no secret is sealed for this environment: the rule's default then applies.
+      # Optional: while the Secret does not exist in the cluster (not sealed, not applied yet, or not decrypted), the rule's default applies.
       - kind: Secret
         name: pve-expected-nodes
         optional: true
