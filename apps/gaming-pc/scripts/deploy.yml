@@ -1237,24 +1237,13 @@
         var: monitoring.stdout_lines
       when: "'warnings=0' not in monitoring.stdout"
 
-    # Deliberately the last task in the playbook: the NUT server has not been
-    # provisioned yet (out of scope for this repo), so this is expected to
-    # fail until it is. Kept failing rather than made best-effort - a
-    # misconfigured client here can shut this host down unexpectedly, so
-    # silently tolerating a bad config would be worse than blocking the
-    # deploy. Ordered last so everything else still completes first. Kept as
-    # its own task, separate from the software.ps1 install above, so only
-    # this one is no_log'd - see README.md#nut-ups-monitoring.
+    # Last, so a WinNUT-Client failure still lets every other step finish
+    # first. A failure stops the deploy rather than being tolerated: a
+    # misconfigured client here can shut this host down unexpectedly. Its
+    # own task file, so only this step is no_log'd and so
+    # tests/nut-client.check.yml can run the same tasks - see
+    # README.md#nut-ups-monitoring.
     - name: Configure and start WinNUT-Client (UPS monitoring)
-      win_shell: |
-        pwsh -NoProfile -File "C:\Users\{{ user }}\developer\tools\configure-nut-client.ps1"
-      register: nut_client_config
-      changed_when: "'configure=Configured' in nut_client_config.stdout or 'start=Started' in nut_client_config.stdout"
-      no_log: true
-      environment:
-        NUT_SERVER_ADDRESS: "{{ nut_server_address }}"
-        NUT_SERVER_PORT: "{{ nut_server_port }}"
-        NUT_UPS_NAME: "{{ nut_ups_name }}"
-        NUT_MONITOR_USERNAME: "{{ nut_monitor_username }}"
-        NUT_MONITOR_PASSWORD: "{{ nut_monitor_password }}"
-        NUT_BATTERY_CHARGE_FLOOR: "{{ nut_battery_charge_floor }}"
+      ansible.builtin.import_tasks: tasks/nut-client.yml
+      vars:
+        nut_client_tools_dir: C:\Users\{{ user }}\developer\tools

@@ -419,14 +419,16 @@ at the TrueNAS address (`truenas/ip` in 1Password), port 3493, and shuts this ma
 shutdown, signalled by the NUT server) or on its own low-battery detection. This is
 monitoring plus auto-shutdown, not just alerting.
 
-- **Installed in the user phase, not the machine phase.** The only installer winget
-  publishes for it is a per-user MSI (`Scope: user` in its manifest) - there is no
-  machine-scope build to request, so it is grouped with the Store apps in
-  `Invoke-UserPhase` rather than `$MachinePackages`.
+- **Installed in the user phase, not the machine phase.** winget publishes only
+  per-user installers for it, a portable zip and an MSI with `Scope: user` in its
+  manifest - there is no machine-scope build to request, so it is grouped with the
+  Store apps in `Invoke-UserPhase` rather than `$MachinePackages`.
 - **Configured by [`src/configure-nut-client.ps1`](src/configure-nut-client.ps1)**,
-  a separate deploy step from the winget install above. WinNUT-Client has no CLI or
-  plain config file - [`src/nut-client.ps1`](src/nut-client.ps1) writes directly to
-  its plain flat registry tree under `HKCU:\Software\WinNUT\{Appareance,Connexion,Power}`,
+  a separate deploy step from the winget install above, in
+  [`scripts/tasks/nut-client.yml`](scripts/tasks/nut-client.yml). WinNUT-Client has
+  no CLI or plain config file - [`src/nut-client.ps1`](src/nut-client.ps1) writes
+  directly to its plain flat registry tree under
+  `HKCU:\Software\WinNUT\{Appareance,Connexion,Power}`,
   found by diffing the real registry before and after changing a setting in
   WinNUT-Client's own Preferences dialog on a real host running the exact version
   winget publishes (`v2.2.8719`). An earlier version of this file instead used
@@ -437,27 +439,67 @@ monitoring plus auto-shutdown, not just alerting.
   `NutPassword` are DPAPI-protected (`DataProtectionScope.CurrentUser`, Unicode
   bytes) directly here, reproducing the same blob format
   `WinNUT-Client_Common`'s `SerializedProtectedString` produces.
+- **Runs with `become`.** The deploy signs in over SSH with a key, and that logon
+  has no password, so Windows cannot unlock the account's DPAPI keys and encrypting
+  `NutLogin`/`NutPassword` fails. `become` (runas with `windows_password`, as the
+  other per-user steps use it) signs in again as the same account with its
+  password, so DPAPI and `HKCU` are that account's.
 - **Idempotent**: each registry value is compared against its current value and
-  only written when it actually needs to change.
-- **Deliberately the last task in the playbook.** The NUT server is provisioned
-  by `apps/truenas`, so this task is expected to fail until that has been deployed
-  and the UPS cable moved. It is kept failing rather than made best-effort - a misconfigured
-  client here can shut this host down unexpectedly, so silently tolerating a bad
-  config would be worse than blocking the deploy - and ordered last so every other
-  task still completes first.
+  only written when it actually needs to change. The sign-in task is compared the
+  same way, read from the task itself, so a task someone disabled or edited is
+  registered again.
+- **Found where the installer put it.** Neither installer registers the name
+  `WinNUT-Client` or, for the MSI, an install folder: both register `WinNUT`. The
+  step looks for `WinNUT-Client.exe` in the folder a `WinNUT` uninstall entry
+  records (the portable zip), then in `%LOCALAPPDATA%\Programs\WinNUT-client`,
+  `Program Files (x86)\WinNUT-client` and `Program Files\WinNUT-client` (the MSI).
+- **Started in the signed-in session, at once and at every sign-in.** WinNUT-Client
+  reads its settings only when it starts, and its `StartWithWindows` setting only
+  adds a Run value when its own Preferences dialog is saved. The step registers the
+  scheduled task `Gaming-PC-WinNUT-Client`, which starts it at the user's sign-in
+  (interactive, not elevated, no time limit, kept running on battery), and starts
+  that task now, because a program the deploy started itself would run in the SSH
+  session, with no desktop, and may end with it. A running client is restarted when the
+  settings changed, also when an earlier run changed them and then failed:
+  `RestartPending` under `HKCU:\Software\gaming-pc\nut-client` is set before the
+  first setting is written and cleared only after the restart. A client outside the
+  user's sessions, such as one an SSH session started, is stopped. The step finds the
+  user's sessions from their `sihost.exe`, `taskhostw.exe` and `explorer.exe`
+  processes, so a run while Explorer restarts still sees them. A client it stops
+  that does not exit fails the step. With nobody signed in, it starts at the next
+  sign-in. Its last line reads
+  `RESULT configure=<Configured|Present> autostart=<Configured|Present> start=<Present|Started|Restarted|AtSignIn> stopped=<n>`,
+  and the task reports a change when any of those changed something.
+- **Last in the playbook, and a failure stops the deploy.** A misconfigured client
+  here can shut this host down unexpectedly, so silently tolerating a bad config
+  would be worse than blocking the deploy; being last lets every other task
+  complete first.
 - **Runs as its own Ansible task, `no_log`'d**, separate from the software.ps1
   install task above, so the NUT monitor credentials never appear in Ansible's
   output while the existing Microsoft Store warning visibility
   ([below](#the-microsoft-store-apps-are-best-effort)) is unaffected. The
   credentials are passed as process environment variables, not command-line
-  arguments, for the same reason.
-- **Started, not just configured.** `StartWithWindows` only takes effect on this
-  app's _next_ login; since this deploy's job is protecting the host now, the same
-  step also launches WinNUT-Client immediately if it is not already running.
-- **The UPS name (`ups`) is an assumption, not a confirmed value** - it is the
-  TrueNAS default, but has not been verified against the TrueNAS NUT server's real
-  UPS service configuration. Confirm it, the monitor account, and allow-list this
-  machine as a permitted client (TrueNAS UPS service settings) before the first real run.
+  arguments, for the same reason. `no_log` hides a failure too, so on failure the
+  script prints one line, which the next task, "Report the WinNUT-Client step",
+  shows: `FAILED step=<inputs|settings|locate|autostart|start> <exception>: <message> (<file>:<line>)`,
+  with the monitor username, the monitor password and the server address replaced
+  by `***` in any letter case, also where the message had them with other
+  whitespace. That task checks again and withholds a reason that still holds one of
+  them or the Windows password. A failure that prints nothing, such as `become`
+  failing to sign in, shows Ansible's own message, checked the same way.
+- **The UPS name (`ups`) is the identifier `apps/truenas` gives the TrueNAS UPS
+  service** ([`tasks/ups.yml`](../truenas/src/deploy/tasks/ups.yml)). The TrueNAS
+  UPS service has `rmonitor` on, so other hosts can connect with the monitor
+  account.
+- **Checked without the gaming PC.** [`tests/nut-client.test.ps1`](tests/nut-client.test.ps1)
+  (in the test target) checks the lookup, the hiding of the NUT settings, which
+  clients the step stops and starts, the sign-in task comparison, that the restart
+  marker comes before any setting, and the Ansible tasks around the script with a
+  stand-in `win_shell`. It refuses to run on Windows, where it would change the
+  signed-in account's WinNUT-Client settings.
+  [`tests/nut-client.check.yml`](tests/nut-client.check.yml) runs the real tasks on
+  a disposable Windows host such as windows-dev, with test values for 127.0.0.1,
+  and removes everything it installed; its header says how to run it.
 - The monitor account is shared with
   [`pve`](../pve/README.md#nut-monitor-account-and-ups-name) and
   [`pbs`](../../resources/pbs/README.md#nut-ups-monitoring), all reading the same
@@ -729,8 +771,7 @@ Get-ScheduledTaskInfo -TaskName Gaming-PC-DriveHealth
 pwsh -NoProfile -File C:\ProgramData\gaming-pc\monitoring\drive-health.ps1 -Print
 ```
 
-After changing the collector, run `yarn nx deploy gaming-pc` (the WinNUT step failing at the end
-is expected; it comes after the exporter step), run the collector with `-Print` as above and check
+After changing the collector, run `yarn nx deploy gaming-pc`, run the collector with `-Print` as above and check
 that `gaming_pc_array_health_status` appears, then open the Hardware health dashboard and pick
 `gaming-pc` in `Machine`.
 
@@ -889,7 +930,10 @@ stand-in smartctl, including the AMD RAID case of two `scsi` scan entries; needs
 cmdlets from [`tests/helpers`](tests/helpers): the safe no-ops, the existing pool, the wipe opt-in and
 `-WhatIf`; no real disk is touched; needs `pwsh`),
 [`tests/steam-library.test.ps1`](tests/steam-library.test.ps1) (the `libraryfolders.vdf` edit and
-backup, in a temp folder; needs `pwsh`) and the `vmalert-tool` tests for the alert rules in
+backup, in a temp folder; needs `pwsh`),
+[`tests/nut-client.test.ps1`](tests/nut-client.test.ps1) (the WinNUT-Client step against
+stand-ins, see [NUT UPS monitoring](#nut-ups-monitoring); needs `pwsh` and `ansible-playbook`, and
+refuses to run on Windows) and the `vmalert-tool` tests for the alert rules in
 [`tests/gaming-pc-rules.test.yaml`](tests/gaming-pc-rules.test.yaml) (needs Docker
 and `yq`). All run in the pull request checks.
 

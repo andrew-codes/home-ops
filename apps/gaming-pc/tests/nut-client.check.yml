@@ -1,0 +1,582 @@
+---
+# Runs the gaming PC deploy's WinNUT-Client step (../scripts/tasks/nut-client.yml)
+# on a disposable Windows host, the way the deploy runs it: over OpenSSH with a
+# key, with the same become, after the same winget install. Not part of the
+# test target: it needs a real Windows 11 host that someone is signed in to
+# (windows-dev, resources/windows-dev), and it installs and removes software
+# there.
+#
+# Run it from a checkout, with the host's SSH key in your agent and its Windows
+# password in the environment, never on the command line:
+#
+#   NUT_CHECK_WINDOWS_PASSWORD="$(op read 'op://<vault>/windows-dev/password')" \
+#     ansible-playbook -i '<host ip>,' -e ansible_user=<windows username> \
+#     apps/gaming-pc/tests/nut-client.check.yml
+#
+# It refuses to run on a host that already has WinNUT-Client or any of its
+# folders, settings or sign-in task, because it removes all of them at the end.
+# The NUT values are test values for 127.0.0.1, where nothing listens, so
+# WinNUT-Client only retries its connection and never shuts the host down;
+# check_monitor_password must not appear anywhere in the output. In order it
+# checks that:
+#   1. a first run writes the settings, registers the sign-in task and starts
+#      WinNUT-Client in the signed-in session;
+#   2. a rerun changes nothing and keeps the same client;
+#   3. a second client outside the signed-in session is stopped, the one in
+#      the session is kept, and the run reports a change;
+#   4. a changed server address restarts the client with it;
+#   5. a missing WinNUT-Client.exe stops the play with a reason naming the
+#      locate step and no NUT setting;
+#   6. the next run restarts the client that run 5 left with older settings.
+# Each run's RESULT line also says how many clients it stopped. At the end it
+# removes everything it added, even when a run failed early, and checks that no
+# WinNUT folder, program file, setting, task or scripts folder is left and that
+# HKCU\Software\gaming-pc is there only if it was there before.
+- name: Check the gaming PC's WinNUT-Client step on a disposable Windows host
+  hosts: all
+  gather_facts: false
+
+  vars:
+    ansible_connection: ssh
+    ansible_shell_type: powershell
+    ansible_port: 22
+    windows_password: "{{ lookup('ansible.builtin.env', 'NUT_CHECK_WINDOWS_PASSWORD') }}"
+    gaming_pc_src: "{{ playbook_dir }}/../src"
+    nut_server_address: 127.0.0.1
+    nut_server_port: 3493
+    nut_ups_name: ups
+    nut_monitor_username: nut-check-monitor
+    nut_monitor_password: "{{ check_monitor_password }}"
+    nut_battery_charge_floor: 30
+    check_monitor_password: nut-check-Pa55-not-a-secret
+    check_task_name: Gaming-PC-WinNUT-Client
+    # The folders the installers and WinNUT-Client make, found by name, not
+    # from the step under test: the MSI's WinNUT-client, winget's
+    # nutdotnet.WinNUT package folder, and WinNUT-Client's NUTDotNet data
+    # folder (its AssemblyCompany), where it writes its log file when one is
+    # turned on. The check refuses a host with any of them, so each one found
+    # later is the check's own. A root that is not there is skipped; any other
+    # error, such as a root it cannot read, stops the check instead of
+    # counting as no folders: the preflight and the final read run with
+    # error_action stop, so that error fails them. The reads and the cleanup
+    # all run with the same become, so they see the same folders.
+    check_folders: |
+      function Get-CheckWinNutFolder {
+        $roots = @([IO.Path]::Combine($env:LOCALAPPDATA, 'Programs'), ${env:ProgramFiles(x86)}, $env:ProgramFiles,
+          [IO.Path]::Combine($env:LOCALAPPDATA, 'Microsoft', 'WinGet', 'Packages'), $env:APPDATA, $env:LOCALAPPDATA) |
+          Where-Object { $_ }
+        foreach ($root in $roots) {
+          try {
+            @([IO.Directory]::EnumerateDirectories($root)) |
+              Where-Object { [IO.Path]::GetFileName($_) -like 'WinNUT*' -or [IO.Path]::GetFileName($_) -like 'nutdotnet*' }
+          } catch [IO.DirectoryNotFoundException] { }
+        }
+      }
+    # Reads the host's state with code of its own, not nut-client.ps1's, so a
+    # bug there cannot also hide itself here. NutLogin and NutPassword are
+    # decrypted the way WinNUT-Client's SerializedProtectedString does
+    # (Unicode, CurrentUser DPAPI) and only compared, never returned.
+    check_inspect: |
+      param($ExpectedLogin, $ExpectedPassword, $TaskName)
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
+      Add-Type -AssemblyName System.Security
+      function Read-Protected($Value) {
+        if (-not $Value) { return $null }
+        try {
+          $bytes = [Security.Cryptography.ProtectedData]::Unprotect(
+            [Convert]::FromBase64String($Value), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+          return [Text.Encoding]::Unicode.GetString($bytes)
+        } catch { return $null }
+      }
+      $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+      $mine = @(Get-CimInstance Win32_Process -Filter "Name = 'WinNUT-Client.exe' OR Name = 'explorer.exe'" |
+        Where-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid).Sid -eq $sid })
+      $sessions = @($mine | Where-Object { $_.Name -eq 'explorer.exe' -and $_.SessionId -ne 0 } | ForEach-Object { [int]$_.SessionId } | Sort-Object -Unique)
+      $clients = @($mine | Where-Object { $_.Name -eq 'WinNUT-Client.exe' })
+      $connexion = Get-ItemProperty 'HKCU:\Software\WinNUT\Connexion' -ErrorAction SilentlyContinue
+      $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+      $Ansible.Result = @{
+        user_sessions = $sessions
+        clients_in_session = @($clients | Where-Object { $sessions -contains [int]$_.SessionId } | ForEach-Object { [int]$_.ProcessId })
+        clients_elsewhere = @($clients | Where-Object { $sessions -notcontains [int]$_.SessionId } | ForEach-Object { [int]$_.ProcessId })
+        client_paths = @($clients | ForEach-Object { $_.ExecutablePath } | Sort-Object -Unique)
+        server_address = "$($connexion.ServerAddress)"
+        port = "$($connexion.Port)"
+        ups_name = "$($connexion.UPSName)"
+        login_matches = (Read-Protected $connexion.NutLogin) -ceq $ExpectedLogin
+        password_matches = (Read-Protected $connexion.NutPassword) -ceq $ExpectedPassword
+        restart_pending = "$((Get-ItemProperty 'HKCU:\Software\gaming-pc\nut-client' -ErrorAction SilentlyContinue).RestartPending)"
+        task = if ($task) { @{
+          state = "$($task.State)"
+          settings_enabled = [bool]$task.Settings.Enabled
+          execute = $task.Actions[0].Execute
+          trigger_user = "$($task.Triggers[0].UserId)"
+          trigger_enabled = [bool]$task.Triggers[0].Enabled
+          trigger_start = "$($task.Triggers[0].StartBoundary)"
+          trigger_end = "$($task.Triggers[0].EndBoundary)"
+          logon_type = "$($task.Principal.LogonType)"
+          run_level = "$($task.Principal.RunLevel)"
+          trigger = $task.Triggers[0].CimClass.CimClassName
+          time_limit = "$($task.Settings.ExecutionTimeLimit)"
+          on_batteries = (-not $task.Settings.DisallowStartIfOnBatteries) -and (-not $task.Settings.StopIfGoingOnBatteries)
+        } } else { $null }
+      }
+
+  tasks:
+    - name: Require the host's Windows password for become
+      ansible.builtin.assert:
+        that: windows_password | length > 0
+        fail_msg: Set NUT_CHECK_WINDOWS_PASSWORD to the host's Windows password.
+      no_log: true
+
+    - name: Read what WinNUT-Client state the host already has
+      ansible.windows.win_powershell:
+        script: |
+          param($TaskName)
+          {{ check_folders }}
+          $roots = @(
+            'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+            'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')
+          $Ansible.Changed = $false
+          $Ansible.Result = @{
+            installed = @(Get-ItemProperty -Path $roots -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'WinNUT*' }).Count -gt 0
+            settings = (Test-Path 'HKCU:\Software\WinNUT') -or (Test-Path 'HKCU:\Software\gaming-pc\nut-client')
+            running = @(Get-Process -Name 'WinNUT-Client' -ErrorAction SilentlyContinue).Count -gt 0
+            task = [bool](Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)
+            folders = @(Get-CheckWinNutFolder)
+            # The step writes under it; the cleanup removes it only if the check made it.
+            gaming_pc_key = Test-Path 'HKCU:\Software\gaming-pc'
+          }
+        parameters:
+          TaskName: "{{ check_task_name }}"
+        error_action: stop
+      become: yes
+      become_method: runas
+      vars:
+        ansible_become_user: "{{ ansible_user }}"
+        ansible_become_password: "{{ windows_password }}"
+      register: before
+
+    - name: Refuse to run where WinNUT-Client is already set up
+      ansible.builtin.assert:
+        that:
+          - not before.result.installed
+          - before.result.folders | length == 0
+          - not before.result.settings
+          - not before.result.running
+          - not before.result.task
+        fail_msg: >-
+          This host already has WinNUT-Client installed, configured or running,
+          or has one of its folders or its sign-in task; the cleanup would remove
+          it, so the check stops here.
+
+    - name: Check the step and clean up
+      block:
+        - name: Make a folder for the scripts, as the deploy's developer/tools
+          ansible.windows.win_tempfile:
+            state: directory
+            suffix: nut-client-check
+          register: check_dir
+
+        - name: Copy the scripts, as the deploy copies src
+          ansible.windows.win_copy:
+            src: "{{ gaming_pc_src }}/{{ item }}"
+            dest: "{{ check_dir.path }}\\{{ item }}"
+          loop: [logging.ps1, winget.ps1, nut-client.ps1, configure-nut-client.ps1]
+          become: yes
+          become_method: runas
+          vars:
+            ansible_become_user: "{{ ansible_user }}"
+            ansible_become_password: "{{ windows_password }}"
+
+        # software.ps1's user phase installs it this way, without become.
+        - name: Install WinNUT-Client as the deploy's user phase does
+          ansible.windows.win_shell: |
+            pwsh -NoProfile -Command ". '{{ check_dir.path }}\logging.ps1'; . '{{ check_dir.path }}\winget.ps1'; Install-WingetPackage -Id nutdotnet.WinNUT -Name WinNUT-Client"
+          register: install
+
+        - name: Show the install output
+          ansible.builtin.debug:
+            var: install.stdout_lines
+
+        - name: "1. First run"
+          ansible.builtin.include_tasks: ../scripts/tasks/nut-client.yml
+          vars:
+            nut_client_tools_dir: "{{ check_dir.path }}"
+
+        - name: "1. Keep the first run's result"
+          ansible.builtin.set_fact:
+            first_run: "{{ nut_client_config.stdout_lines | select('search', 'RESULT ') | last }}"
+            first_changed: "{{ nut_client_config.changed }}"
+
+        - name: "1. Read the host after the first run"
+          ansible.windows.win_powershell:
+            script: "{{ check_inspect }}"
+            parameters:
+              ExpectedLogin: "{{ nut_monitor_username }}"
+              ExpectedPassword: "{{ check_monitor_password }}"
+              TaskName: "{{ check_task_name }}"
+          become: yes
+          become_method: runas
+          vars:
+            ansible_become_user: "{{ ansible_user }}"
+            ansible_become_password: "{{ windows_password }}"
+          no_log: true
+          register: after_first
+
+        - name: "1. Show the first run"
+          ansible.builtin.debug:
+            msg:
+              result: "{{ first_run }}"
+              changed: "{{ first_changed }}"
+              host: "{{ after_first.result }}"
+
+        - name: "1. The first run configured, registered and started it in the signed-in session"
+          ansible.builtin.assert:
+            that:
+              - first_run is search('RESULT configure=Configured autostart=Configured start=Started stopped=0$')
+              - first_changed | bool
+              - after_first.result.user_sessions | length > 0
+              - after_first.result.clients_in_session | length == 1
+              - after_first.result.clients_elsewhere | length == 0
+              - after_first.result.server_address == nut_server_address
+              - after_first.result.port == nut_server_port | string
+              - after_first.result.ups_name == nut_ups_name
+              - after_first.result.login_matches
+              - after_first.result.password_matches
+              - after_first.result.restart_pending == 'False'
+              - after_first.result.task.state != 'Disabled'
+              - after_first.result.task.settings_enabled
+              - after_first.result.task.execute in after_first.result.client_paths
+              - after_first.result.task.trigger_enabled
+              - after_first.result.task.trigger_end == ''
+              - (after_first.result.task.trigger_user | lower) == (ansible_user | lower) or (after_first.result.task.trigger_user | lower).endswith('\\' ~ (ansible_user | lower))
+              - after_first.result.task.logon_type == 'Interactive'
+              - after_first.result.task.run_level == 'Limited'
+              - after_first.result.task.trigger == 'MSFT_TaskLogonTrigger'
+              - after_first.result.task.time_limit == 'PT0S'
+              - after_first.result.task.on_batteries
+
+        - name: "2. Rerun"
+          ansible.builtin.include_tasks: ../scripts/tasks/nut-client.yml
+          vars:
+            nut_client_tools_dir: "{{ check_dir.path }}"
+
+        - name: "2. Keep the rerun's result"
+          ansible.builtin.set_fact:
+            second_run: "{{ nut_client_config.stdout_lines | select('search', 'RESULT ') | last }}"
+            second_changed: "{{ nut_client_config.changed }}"
+
+        - name: "2. Read the host after the rerun"
+          ansible.windows.win_powershell:
+            script: "{{ check_inspect }}"
+            parameters:
+              ExpectedLogin: "{{ nut_monitor_username }}"
+              ExpectedPassword: "{{ check_monitor_password }}"
+              TaskName: "{{ check_task_name }}"
+          become: yes
+          become_method: runas
+          vars:
+            ansible_become_user: "{{ ansible_user }}"
+            ansible_become_password: "{{ windows_password }}"
+          no_log: true
+          register: after_second
+
+        - name: "2. Show the rerun"
+          ansible.builtin.debug:
+            msg:
+              result: "{{ second_run }}"
+              changed: "{{ second_changed }}"
+              host: "{{ after_second.result }}"
+
+        - name: "2. The rerun changed nothing and kept the same client"
+          ansible.builtin.assert:
+            that:
+              - second_run is search('RESULT configure=Present autostart=Present start=Present stopped=0$')
+              - not (second_changed | bool)
+              - after_second.result.clients_in_session == after_first.result.clients_in_session
+              - after_second.result.clients_elsewhere | length == 0
+
+        # WMI starts it in session 0, where a process an SSH session starts
+        # lands, but outside the SSH session's job, so it outlives this task.
+        - name: "3. Start a second client outside the signed-in session"
+          ansible.windows.win_powershell:
+            script: |
+              param($Executable)
+              $created = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "`"$Executable`"" }
+              if ($created.ReturnValue -ne 0) { throw "Win32_Process.Create returned $($created.ReturnValue)" }
+              $Ansible.Result = @{ pid = [int]$created.ProcessId }
+            parameters:
+              Executable: "{{ after_first.result.task.execute }}"
+          register: stray
+
+        - name: "3. Read the host with the second client"
+          ansible.windows.win_powershell:
+            script: "{{ check_inspect }}"
+            parameters:
+              ExpectedLogin: "{{ nut_monitor_username }}"
+              ExpectedPassword: "{{ check_monitor_password }}"
+              TaskName: "{{ check_task_name }}"
+          become: yes
+          become_method: runas
+          vars:
+            ansible_become_user: "{{ ansible_user }}"
+            ansible_become_password: "{{ windows_password }}"
+          no_log: true
+          register: with_stray
+
+        - name: "3. The second client runs outside the session"
+          ansible.builtin.assert:
+            that:
+              - with_stray.result.clients_elsewhere == [stray.result.pid]
+              - with_stray.result.clients_in_session == after_first.result.clients_in_session
+
+        - name: "3. Run with the second client"
+          ansible.builtin.include_tasks: ../scripts/tasks/nut-client.yml
+          vars:
+            nut_client_tools_dir: "{{ check_dir.path }}"
+
+        - name: "3. Read the host after the run with the second client"
+          ansible.windows.win_powershell:
+            script: "{{ check_inspect }}"
+            parameters:
+              ExpectedLogin: "{{ nut_monitor_username }}"
+              ExpectedPassword: "{{ check_monitor_password }}"
+              TaskName: "{{ check_task_name }}"
+          become: yes
+          become_method: runas
+          vars:
+            ansible_become_user: "{{ ansible_user }}"
+            ansible_become_password: "{{ windows_password }}"
+          no_log: true
+          register: after_stray
+
+        - name: "3. Show the run with the second client"
+          ansible.builtin.debug:
+            msg:
+              result: "{{ nut_client_config.stdout_lines | select('search', 'RESULT ') | last }}"
+              host: "{{ after_stray.result }}"
+
+        - name: "3. It stopped only the second client, kept the one in the session and reported a change"
+          ansible.builtin.assert:
+            that:
+              - nut_client_config.stdout is search('RESULT configure=Present autostart=Present start=Present stopped=1')
+              - nut_client_config.changed
+              - after_stray.result.clients_in_session == after_first.result.clients_in_session
+              - after_stray.result.clients_elsewhere | length == 0
+
+        - name: "4. Run with a changed server address"
+          ansible.builtin.include_tasks: ../scripts/tasks/nut-client.yml
+          vars:
+            nut_client_tools_dir: "{{ check_dir.path }}"
+            nut_server_address: 127.0.0.2
+
+        - name: "4. Keep the changed run's result"
+          ansible.builtin.set_fact:
+            third_run: "{{ nut_client_config.stdout_lines | select('search', 'RESULT ') | last }}"
+
+        - name: "4. Read the host after the changed run"
+          ansible.windows.win_powershell:
+            script: "{{ check_inspect }}"
+            parameters:
+              ExpectedLogin: "{{ nut_monitor_username }}"
+              ExpectedPassword: "{{ check_monitor_password }}"
+              TaskName: "{{ check_task_name }}"
+          become: yes
+          become_method: runas
+          vars:
+            ansible_become_user: "{{ ansible_user }}"
+            ansible_become_password: "{{ windows_password }}"
+          no_log: true
+          register: after_changed
+
+        - name: "4. Show the changed run"
+          ansible.builtin.debug:
+            msg:
+              result: "{{ third_run }}"
+              host: "{{ after_changed.result }}"
+
+        - name: "4. The changed address restarted the client with it"
+          ansible.builtin.assert:
+            that:
+              - third_run is search('RESULT configure=Configured autostart=Present start=Restarted stopped=1$')
+              - after_changed.result.server_address == '127.0.0.2'
+              - after_changed.result.clients_in_session | length == 1
+              - after_changed.result.clients_in_session != after_first.result.clients_in_session
+              - after_changed.result.clients_elsewhere | length == 0
+              - after_changed.result.restart_pending == 'False'
+
+        # Windows lets a running program's file be renamed, so the client from
+        # run 4 keeps running with 127.0.0.2 while run 5 writes 127.0.0.1.
+        - name: "5. Move WinNUT-Client.exe away while the client runs"
+          ansible.windows.win_powershell:
+            script: |
+              param($Executable)
+              Move-Item -LiteralPath $Executable -Destination "$Executable.check-moved"
+            parameters:
+              Executable: "{{ after_first.result.task.execute }}"
+          become: yes
+          become_method: runas
+          vars:
+            ansible_become_user: "{{ ansible_user }}"
+            ansible_become_password: "{{ windows_password }}"
+          register: moved_exe
+
+        - name: "5. Run without WinNUT-Client.exe"
+          block:
+            - name: "5. Run without WinNUT-Client.exe"
+              ansible.builtin.include_tasks: ../scripts/tasks/nut-client.yml
+              vars:
+                nut_client_tools_dir: "{{ check_dir.path }}"
+
+            - name: "5. The run without WinNUT-Client.exe should have failed"
+              ansible.builtin.fail:
+                msg: The step passed although WinNUT-Client.exe was missing.
+          rescue:
+            - name: "5. It stopped at the locate step and showed no NUT setting"
+              ansible.builtin.assert:
+                that:
+                  - ansible_failed_task.name == 'Report the WinNUT-Client step'
+                  - ansible_failed_result.msg is search('WinNUT-Client step failed:.*FAILED step=locate .*WinNUT-Client\.exe is not in any of')
+                  - nut_monitor_username not in ansible_failed_result.msg
+                  - check_monitor_password not in ansible_failed_result.msg
+                  - nut_server_address not in ansible_failed_result.msg
+        - name: "6. Put WinNUT-Client.exe back"
+          ansible.windows.win_powershell:
+            script: |
+              param($Executable)
+              Move-Item -LiteralPath "$Executable.check-moved" -Destination $Executable
+            parameters:
+              Executable: "{{ after_first.result.task.execute }}"
+          become: yes
+          become_method: runas
+          vars:
+            ansible_become_user: "{{ ansible_user }}"
+            ansible_become_password: "{{ windows_password }}"
+
+        - name: "6. Run again"
+          ansible.builtin.include_tasks: ../scripts/tasks/nut-client.yml
+          vars:
+            nut_client_tools_dir: "{{ check_dir.path }}"
+
+        - name: "6. Read the host after the next run"
+          ansible.windows.win_powershell:
+            script: "{{ check_inspect }}"
+            parameters:
+              ExpectedLogin: "{{ nut_monitor_username }}"
+              ExpectedPassword: "{{ check_monitor_password }}"
+              TaskName: "{{ check_task_name }}"
+          become: yes
+          become_method: runas
+          vars:
+            ansible_become_user: "{{ ansible_user }}"
+            ansible_become_password: "{{ windows_password }}"
+          no_log: true
+          register: after_restored
+
+        - name: "6. Show the next run"
+          ansible.builtin.debug:
+            msg:
+              result: "{{ nut_client_config.stdout_lines | select('search', 'RESULT ') | last }}"
+              host: "{{ after_restored.result }}"
+
+        # Run 5 wrote 127.0.0.1 and then failed, so its settings look unchanged
+        # now; the client from run 4 still holds 127.0.0.2 and has to go.
+        - name: "6. The next run restarted the client that run 5 left with older settings"
+          ansible.builtin.assert:
+            that:
+              - nut_client_config.stdout is search('RESULT configure=Present autostart=Present start=Restarted stopped=1')
+              - after_restored.result.server_address == nut_server_address
+              - after_restored.result.clients_in_session | length == 1
+              - after_restored.result.clients_in_session != after_changed.result.clients_in_session
+              - after_restored.result.clients_elsewhere | length == 0
+              - after_restored.result.restart_pending == 'False'
+
+      always:
+        - name: Remove WinNUT-Client, its settings, its sign-in task and the scripts folder
+          ansible.windows.win_powershell:
+            script: |
+              param($Folder, $TaskName, $Executable, [string]$Moved, [string]$GamingPcKeyExisted)
+              {{ check_folders }}
+              $ErrorActionPreference = 'Continue'
+              Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+              Get-Process -Name 'WinNUT-Client' -ErrorAction SilentlyContinue | Stop-Process -Force
+              Start-Sleep -Seconds 2
+              # Only the program run 5 moved goes back, so the uninstall finds it.
+              if ($Moved -eq 'True' -and $Executable -and (Test-Path -LiteralPath "$Executable.check-moved")) {
+                Move-Item -LiteralPath "$Executable.check-moved" -Destination $Executable -Force
+              }
+              & pwsh -NoProfile -Command ". '$Folder\logging.ps1'; . '$Folder\winget.ps1'; Uninstall-WingetPackage -Id nutdotnet.WinNUT -Name WinNUT-Client"
+              # An uninstall can leave its folder behind with files the
+              # client wrote. This runs even when run 1 failed before it read
+              # the host, so it finds the folders by name.
+              foreach ($leftover in @(Get-CheckWinNutFolder)) {
+                Remove-Item -LiteralPath $leftover -Recurse -Force
+              }
+              Remove-Item -LiteralPath 'HKCU:\Software\WinNUT' -Recurse -Force -ErrorAction SilentlyContinue
+              Remove-Item -LiteralPath 'HKCU:\Software\gaming-pc\nut-client' -Recurse -Force -ErrorAction SilentlyContinue
+              if ($GamingPcKeyExisted -ne 'True' -and (Test-Path 'HKCU:\Software\gaming-pc') -and
+                  -not (Get-ChildItem 'HKCU:\Software\gaming-pc') -and -not (Get-Item 'HKCU:\Software\gaming-pc').Property) {
+                Remove-Item -LiteralPath 'HKCU:\Software\gaming-pc' -Force
+              }
+              Remove-Item -LiteralPath $Folder -Recurse -Force -ErrorAction SilentlyContinue
+            parameters:
+              Folder: "{{ check_dir.path }}"
+              TaskName: "{{ check_task_name }}"
+              Executable: "{{ after_first.result.task.execute | default('') }}"
+              Moved: "{{ moved_exe is defined and moved_exe is succeeded }}"
+              GamingPcKeyExisted: "{{ before.result.gaming_pc_key }}"
+          when: check_dir.path is defined
+          become: yes
+          become_method: runas
+          vars:
+            ansible_become_user: "{{ ansible_user }}"
+            ansible_become_password: "{{ windows_password }}"
+
+        - name: Read what is left
+          ansible.windows.win_powershell:
+            script: |
+              param($TaskName, $Folder, $Executable)
+              {{ check_folders }}
+              $roots = @(
+                'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')
+              $Ansible.Changed = $false
+              $Ansible.Result = @{
+                installed = @(Get-ItemProperty -Path $roots -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'WinNUT*' }).Count -gt 0
+                settings = (Test-Path 'HKCU:\Software\WinNUT') -or (Test-Path 'HKCU:\Software\gaming-pc\nut-client')
+                running = @(Get-Process -Name 'WinNUT-Client' -ErrorAction SilentlyContinue).Count -gt 0
+                task = [bool](Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)
+                folders = @(Get-CheckWinNutFolder)
+                # The program the step found, wherever it was.
+                program_files = @(@(if ($Executable) { $Executable; "$Executable.check-moved" }) |
+                  Where-Object { Test-Path -LiteralPath $_ })
+                scripts_folder = [bool]($Folder -and (Test-Path -LiteralPath $Folder))
+                gaming_pc_key = Test-Path 'HKCU:\Software\gaming-pc'
+              }
+            parameters:
+              TaskName: "{{ check_task_name }}"
+              Folder: "{{ check_dir.path | default('') }}"
+              Executable: "{{ after_first.result.task.execute | default('') }}"
+            error_action: stop
+          become: yes
+          become_method: runas
+          vars:
+            ansible_become_user: "{{ ansible_user }}"
+            ansible_become_password: "{{ windows_password }}"
+          register: left
+
+        - name: Nothing is left
+          ansible.builtin.assert:
+            that:
+              - not left.result.installed
+              - not left.result.settings
+              - not left.result.running
+              - not left.result.task
+              - left.result.folders | length == 0
+              - left.result.program_files | length == 0
+              - not left.result.scripts_folder
+              - left.result.gaming_pc_key == before.result.gaming_pc_key

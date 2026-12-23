@@ -81,9 +81,9 @@ $StorePackages = @(
 )
 
 # Community winget source, but installed at user scope rather than with
-# $MachinePackages. WinNUT-Client's only published installer is a per-user
-# MSI (no machine-scope build exists); see README.md#nut-ups-monitoring for
-# what configures and starts it. 1Password's winget manifest fails a
+# $MachinePackages. WinNUT-Client publishes only per-user installers (a
+# portable zip and a Scope: user MSI, no machine-scope build); see
+# README.md#nut-ups-monitoring for what configures and starts it. 1Password's winget manifest fails a
 # machine-scope install with "The current system configuration does not
 # support the installation of this package" - a documented winget limitation
 # provisioning certain packages machine-wide - so it installs per-user here
