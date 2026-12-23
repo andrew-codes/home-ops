@@ -14,39 +14,7 @@
       Homebrew is not installed. devtools installs it, so run deploy without --devtools=false first.
     quiet: true
 
-- name: Create the Brewfile's folder
-  ansible.builtin.file:
-    path: "{{ admin_home }}/.config/mac-runner"
-    state: directory
-    mode: "0755"
-  become: false
-
-- name: Copy the Brewfile
-  ansible.builtin.copy:
-    src: Brewfile
-    dest: "{{ admin_home }}/.config/mac-runner/Brewfile"
-    mode: "0644"
-  become: false
-
-- name: Check the tools
-  ansible.builtin.command: "{{ devtools_homebrew }} bundle check --file {{ admin_home }}/.config/mac-runner/Brewfile"
-  register: brew_check
-  failed_when: false
-  changed_when: false
-  check_mode: false
-  become: false
-  environment:
-    HOMEBREW_NO_AUTO_UPDATE: "1"
-
-- name: Install the tools
-  ansible.builtin.command: "{{ devtools_homebrew }} bundle install --file {{ admin_home }}/.config/mac-runner/Brewfile"
-  when: brew_check.rc != 0
-  become: false
-  environment:
-    HOMEBREW_NO_AUTO_UPDATE: "1"
-    HOMEBREW_NO_ANALYTICS: "1"
-  async: 7200
-  poll: 30
+- ansible.builtin.import_tasks: ci-brew.yml
 
 # The download sits in a folder only root writes. Everything under the CI user's home is then done
 # as that user, never by root, so a link the CI user plants there cannot aim a root write elsewhere.

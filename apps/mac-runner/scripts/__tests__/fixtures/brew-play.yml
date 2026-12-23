@@ -1,0 +1,9 @@
+---
+# Runs only the Homebrew tool tasks, for brew-tools.test.ts.
+- name: brew tools
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - vars/main.yml
+  tasks:
+    - ansible.builtin.import_tasks: tasks/ci-brew.yml
