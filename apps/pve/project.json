@@ -35,14 +35,9 @@
       "executor": "nx:run-commands",
       "options": {
         "commands": [
-<<<<<<< HEAD
-          "python3 -m unittest discover -s tests",
-          "jest",
-          "bash scripts/test-rules.sh"
-=======
           "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'python3 -m unittest discover -s tests'",
+          "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'jest'",
           "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'bash scripts/test-rules.sh'"
->>>>>>> b5f37378 (ci: run the input audit inside each cached test task, so only audited passes are stored)
         ],
         "parallel": false,
         "cwd": "{projectRoot}"
