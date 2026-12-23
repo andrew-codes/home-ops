@@ -20,7 +20,8 @@ A test that starts reading a new file got that way through an edit to a file its
 declare, so its hash changes and it runs. --changed picks out those targets, which is all CI needs
 to trace: a target that replays from the cache read nothing new.
 
-Run it from anywhere in the repository; it needs strace, git and the tools the tests use.
+Run it from anywhere in the repository; it needs strace, git and the tools the tests use. Set
+TRACE_LOG_DIR to keep the raw traces off a small /tmp.
 """
 
 import json
@@ -228,9 +229,11 @@ def trace_target(target, spec):
     env = {**os.environ, "NX_DAEMON": "false", "NX_NO_CLOUD": "true"}
     project, name, *config = target.split(":")
     command = ["yarn", "nx", "run", f"{project}:{name}" + (f":{config[0]}" if config else ""), "--skip-nx-cache", "--excludeTaskDependencies"]
-    with tempfile.NamedTemporaryFile("r", suffix=".strace") as log:
+    # TRACE_LOG_DIR holds the raw traces, which run to gigabytes. It is not TMPDIR: the tests make
+    # their own temp folders there, and a long path breaks the Unix sockets Ansible opens in them.
+    with tempfile.NamedTemporaryFile("r", suffix=".strace", dir=os.environ.get("TRACE_LOG_DIR")) as log:
         proc = subprocess.run(
-            ["strace", "-f", "-y", "-s", "4096", "-qq", "-e", f"trace={TRACED}", "-o", log.name, *command],
+            ["strace", "-f", "--seccomp-bpf", "-y", "-s", "4096", "-qq", "-e", f"trace={TRACED}", "-o", log.name, *command],
             cwd=ROOT,
             env=env,
         )
