@@ -43,7 +43,7 @@
       macos_version: sw_vers --productVersion
       macos_pending: "softwareupdate -l 2>&1"
       update_boot: "{{ macos_boot_probe }}"
-      update_marker: "if test -e {{ macos_update_marker | quote }}; then cat {{ macos_update_marker | quote }}; fi"
+      update_state: "if test -e {{ macos_update_state | quote }}; then cat {{ macos_update_state | quote }}; fi"
       clt: xcode-select -p
       # Builds and runs a C program that includes a header of the SDK, in a folder it removes again.
       clt_works: >-
@@ -168,8 +168,9 @@
             ok: >-
               {{ r.macos_version.stdout | trim is match('^27\.') and
                  listing_valid | bool and listing_pending | length == 0 and
-                 r.update_boot.rc == 0 and r.update_boot.stdout | trim != '' and r.update_marker.rc == 0 and
-                 r.update_marker.stdout | trim != r.update_boot.stdout | trim }}
+                 r.update_boot.rc == 0 and r.update_boot.stdout | trim != '' and r.update_state.rc == 0 and
+                 (r.update_state.stdout_lines | select('match', '^boot=') | map('regex_replace', '^boot=', '')
+                   | first | default('')) != r.update_boot.stdout | trim }}
           - name: the Xcode command line tools are installed and compile
             ok: "{{ r.clt.rc == 0 and r.clt_works.rc == 0 and r.clt_works.stdout | trim == 'compiled' }}"
           - name: "{{ admin_home }} is closed to other accounts (mode 700)"

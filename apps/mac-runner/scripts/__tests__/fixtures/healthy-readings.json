@@ -88,8 +88,8 @@
   "update_boot": {
     "out": "{ sec = 1790000000, usec = 123456 } Mon Sep 21 10:13:20 2026\n"
   },
-  "update_marker": {
-    "out": "{ sec = 1780000000, usec = 654321 } Fri Jun 29 01:46:40 2026\n"
+  "update_state": {
+    "out": "boot={ sec = 1780000000, usec = 654321 } Fri Jun 29 01:46:40 2026\nrc=0\n"
   },
   "ci_runner": { "out": "2.339.1\n" },
   "screen_group": {

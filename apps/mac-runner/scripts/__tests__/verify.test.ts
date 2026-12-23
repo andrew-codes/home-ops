@@ -345,7 +345,7 @@ suite("verify.yml", () => {
       "{ sec = 1790000000, usec = 123456 } Mon Sep 21 10:13:20 2026\n"
     const { lines } = verify({
       ...readings,
-      update_marker: { out: boot },
+      update_state: { out: `boot=${boot}rc=0\n` },
       macos_pending: {
         out: "Software Update Tool\n\nFinding available software\nNo new software available.\n",
       },
@@ -355,8 +355,8 @@ suite("verify.yml", () => {
     ])
   })
 
-  it("fails when the update marker exists but cannot be read", () => {
-    const { lines } = verify({ ...readings, update_marker: { out: "", rc: 1 } })
+  it("fails when the update state exists but cannot be read", () => {
+    const { lines } = verify({ ...readings, update_state: { out: "", rc: 1 } })
     expect(failing(lines)).toEqual([
       "macOS is 27, no 27 update is waiting and no install is waiting for its restart",
     ])

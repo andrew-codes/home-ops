@@ -73,15 +73,14 @@ macos_boot_probe: sysctl -n kern.boottime
 macos_poll_delay: 30
 # Seconds the Mac gets to finish starting after a restart before the play uses it again.
 macos_post_reboot_delay: 60
-# Holds only the installer's exit status: its output is never kept, because it consumes the password.
-macos_update_status: /var/log/mac-runner-softwareupdate.status
+# The install of a macOS update (tasks/macos-update.yml): the boot it started under and the
+# installer's exit status. Its output is never kept, because it consumes the password.
+macos_update_state: /var/log/mac-runner-softwareupdate.state
 macos_restart_command: shutdown -r now
 # Files in /etc/sudoers.d that devtools' nix-darwin writes itself; verify does not count them as a second
 # sudoers file of this deploy.
 sudoers_foreign_files:
   - 10-nix-darwin-extra-config
-# The boot an install started under, kept until a later boot shows the update was applied.
-macos_update_marker: /var/log/mac-runner-softwareupdate.boot
 
 # Root-owned, so the runner download stays out of reach of the CI user.
 ci_staging_dir: /Library/Application Support/mac-runner
