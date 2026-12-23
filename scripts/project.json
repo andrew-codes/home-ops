@@ -8,8 +8,6 @@
       "executor": "nx:run-commands",
       "cache": false,
       "inputs": [
-        "^default",
-        "testShared",
         "{projectRoot}/**/*",
         "{workspaceRoot}/.github/**/*",
         "{workspaceRoot}/nx.json",
