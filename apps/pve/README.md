@@ -646,11 +646,11 @@ boot, so give the host a DHCP reservation.
 
 If `ifreload` applies a bad config and SSH drops:
 
-1. **Console of the node you are running it against.** With `PVE_NODE` unset, that node is
-   pve-next, which has an ASUS IPMI Expansion Card (a BMC): before running this playbook again,
-   check that its remote console works, not just that its web page signs in. With `PVE_NODE` set,
-   use that node's own console (its BMC, if it has one, or its keyboard and monitor or a KVM), never
-   pve-next's BMC. If the console does not work, assume physical console access is the only
+1. **Console of the node you are running it against.** With `PVE_NODE` unset, or with
+   `PVE_NODE=pve-next`, that node is pve-next, which has an ASUS IPMI Expansion Card (a BMC): before
+   running this playbook again, check that its remote console works, not just that its web page
+   signs in. With `PVE_NODE` set to another node, use that node's own console (its BMC, if it has
+   one, or its keyboard and monitor or a KVM), never pve-next's BMC. If the console does not work, assume physical console access is the only
    fallback.
 2. At the console, log in as root and restore the backup:
    ```bash
@@ -1026,14 +1026,19 @@ Do not start the flash without one of them.
 
 ### FlashBack, only for a board that will not start
 
-Use this only when pve-next does not start after the flash (no display and no POST). It is not a fallback for a file that EZ Flash 3 rejects. Follow the BIOS FlashBack heading in ASUS's user manual for the ProArt X870E-CREATOR WIFI (ASUS calls the feature USB BIOS FlashBack in its FAQ). Do not rely on a section number.
+Use this only when pve-next does not start after the flash (no display and no POST). It is not a fallback for a file that EZ Flash 3 rejects. The steps follow ASUS's BIOS FlashBack section (2.7) of the [ProArt X870E-CREATOR WIFI user manual (E23930)](https://dlcdnets.asus.com/pub/ASUS/mb/SocketAM5/ProArt_X870E-CREATOR_WIFI/E23930_ProArt_X870E-CREATOR_WIFI_EM_WEB.pdf#page=26).
 
-1. Make the capsule for FlashBack: rename the extracted `.CAP` file to `A5560.CAP`, the name ASUS's release notes give for this release (they say to rename it with ASUS's BIOSRenamer tool). Then compare the renamed file's SHA-256 with the value recorded when it was extracted. Use it only when they match.
+Prepare the verified `A5560.CAP` before the outage, not during it:
+
+1. Rename the extracted `.CAP` file to `A5560.CAP`, the name ASUS's release notes give for this release (they say to rename it with ASUS's BIOSRenamer tool). Then compare the renamed file's SHA-256 with the value recorded when it was extracted. Use it only when they match.
 2. Copy the renamed file to the top level of a FAT32 stick with nothing else on it.
-3. Plug the stick into the USB port that the manual marks for BIOS FlashBack. Use that port only.
-4. Keep the PC switched off but connected to mains power, so the board has standby power. The board's standby light must be on.
-5. Press the BIOS FlashBack button and hold it as the manual describes, until its FlashBack light blinks. Let go.
-6. Wait for the update to finish. The FlashBack light blinks while the file is written and goes out when the update is complete. A steady light means the flash failed, not that it finished. Do not switch the power off while the light blinks. If the light stays steady, check the capsule name and the stick, and run the steps again as the manual says.
+
+During the outage:
+
+3. Plug the stick into the dedicated BIOS FlashBack port that the manual marks. Use that port only.
+4. Plug in the power supply and switch it on with the PC switched off. Do not start the system.
+5. Press and hold the BIOS FlashBack button for three seconds, until its light blinks three times. Let go.
+6. Wait for the update to finish. The light goes out on success. A steady light that stays on after the light has blinked for five seconds means the flash failed: restart the system to turn the light off, check the capsule name and the stick, and run the steps again. Do not unplug the stick or the power, or press Clear CMOS, while the update runs.
 7. Power on, then set the settings above back to their noted values.
 
 ### Checks after the flash
@@ -1056,6 +1061,7 @@ Run these after the restart, in order. The storage guard runs every 15 seconds, 
    Note the saved `identity.bdf` (the old PCI address), `identity.mac` and the learned ids in that output. Then clear the halt only when all of these hold. Otherwise keep the halt and investigate:
    - the live PCI address of nic1 differs from the saved `identity.bdf`, so the chip has moved: `basename "$(readlink -f "/sys/class/net/nic1/device")"` prints it;
    - the saved `identity.mac` equals nic1's live hardware address: `cat "/sys/class/net/nic1/address"`;
+   - a read-only config read of the live address succeeds and is not all ones, as the guard reads it: `head -c 4 "/sys/bus/pci/devices/<live-address>/config" | od -An -tx1` prints four bytes that are not `ff ff ff ff`. A read that fails or returns all ones keeps the halt;
    - the device at the live address answers: `cat "/sys/bus/pci/devices/<live-address>/vendor"` prints `0x8086`, `.../device` prints `0x125c`, and `basename "$(readlink "/sys/bus/pci/devices/<live-address>/driver")"` prints `igc`;
    - the live device sits below the learned parent port that `identity` names.
 
