@@ -79,6 +79,57 @@ class UndeclaredFilesTests(unittest.TestCase):
         self.assertEqual(["apps/b/undeclared.txt"], check.undeclared_files(reads, {"apps/a/declared.txt"}, tracked))
 
 
+class ContainerMountsBoundedTests(unittest.TestCase):
+    """A bounded check of container_mounts over every docker start up to three options long.
+
+    Rule: whatever options a test passes to docker run or create, the audit counts each folder bound
+    into the container, never an argument of the container's own command, and fails the start when it
+    cannot tell the two apart. Bound: every sequence of up to three of the option forms below, after
+    each global prefix and each way to name the subcommand, then an image and a container command that
+    looks like a mount. Each form carries the mount it binds, written out here, not read from the code."""
+
+    CWD = "/repo/apps/pve"
+    FORMS = [
+        (["--rm"], []), (["-it"], []), (["-d"], []), (["--name", "t"], []), (["--name=t"], []),
+        (["-e", "A=1"], []), (["--env", "B=--volume"], []), (["-w", "/src"], []), (["-p", "127.0.0.1::9428"], []),
+        (["--user", "1000:1000"], []), (["--network", "net"], []), (["-v", "data:/data"], []), (["-v", "/cache"], []),
+        (["--mount", "type=volume,source=data,target=/d"], []), (["--mount", "type=tmpfs,target=/t"], []),
+        (["-v", "/repo/apps/a:/a:ro"], ["/repo/apps/a"]), (["-v/repo/apps/b:/b"], ["/repo/apps/b"]),
+        (["--volume", "/repo/apps/c:/c"], ["/repo/apps/c"]), (["--volume=/repo/apps/d:/d"], ["/repo/apps/d"]),
+        (["-dv", "/repo/apps/e:/e"], ["/repo/apps/e"]), (["-v", "./tests:/t"], ["/repo/apps/pve/tests"]),
+        (["--mount", "type=bind,source=/repo/apps/f,target=/f,readonly"], ["/repo/apps/f"]),
+        (["--mount", "type=bind,src=../g,dst=/g"], ["/repo/apps/g"]),
+        (["--made-up-option", "x"], None), (["-X"], None),
+    ]
+    PREFIXES = [[], ["--context", "default"], ["-H", "unix:///run/docker.sock"], ["--debug"]]
+    SUBCOMMANDS = [["run"], ["create"], ["container", "run"]]
+    TAIL = ["alpine", "sh", "-c", "true", "-v", "/repo/apps/not-a-mount:/x"]
+
+    def test_every_start_up_to_three_options_reports_exactly_its_mounts_or_fails(self):
+        cases = 0
+        for length in range(4):
+            for forms in itertools.product(self.FORMS, repeat=length):
+                options = [arg for form, _ in forms for arg in form]
+                readable = all(mounts is not None for _, mounts in forms)
+                expected = [m for _, mounts in forms for m in (mounts or [])]
+                for prefix in self.PREFIXES:
+                    for sub in self.SUBCOMMANDS:
+                        argv = ["docker", *prefix, *sub, *options, *self.TAIL]
+                        mounts, unknown = check.container_mounts(argv, self.CWD)
+                        cases += 1
+                        if readable:
+                            self.assertEqual((expected, None), (mounts, unknown), argv)
+                        else:
+                            self.assertIsNotNone(unknown, argv)
+        self.assertEqual(sum(len(self.FORMS) ** n for n in range(4)) * len(self.PREFIXES) * len(self.SUBCOMMANDS), cases)
+
+    def test_other_docker_commands_bind_nothing(self):
+        # The forms the alerting and pve tests use around their containers.
+        for argv in (["docker", "build", "--tag", "x", "-"], ["docker", "rm", "-fv", "c"], ["docker", "network", "create", "n"],
+                     ["docker", "port", "c", "9428/tcp"]):
+            self.assertEqual(([], None), check.container_mounts(argv, self.CWD), argv)
+
+
 class ExecModeTests(unittest.TestCase):
     """The task wrapper against the real strace and the real Nx inputs of string-utils:test.
 
@@ -124,6 +175,50 @@ class ExecModeTests(unittest.TestCase):
         result = self.run_task("perl -e 1")
         self.assertEqual(1, result.returncode)
         self.assertIn("starts perl", result.stderr)
+
+    def run_with_docker(self, command):
+        """Runs the task with a docker that starts nothing ahead on PATH.
+
+        The audit reads only the arguments the test passes to docker; the container itself runs
+        under the Docker daemon, outside the trace, so a real daemon would add nothing it sees."""
+        with tempfile.TemporaryDirectory() as bin_dir:
+            docker = pathlib.Path(bin_dir, "docker")
+            docker.write_text("#!/bin/sh\nexit 0\n")
+            docker.chmod(0o755)
+            with unittest.mock.patch.dict(os.environ, {"PATH": f"{bin_dir}:{os.environ['PATH']}"}):
+                return self.run_task(command)
+
+    def test_a_pass_that_mounts_an_undeclared_folder_into_a_container_fails_the_task(self):
+        # The shape of firstmate-vm's provisioned dashboard test, which mounts a folder of another
+        # project. --name takes a value, so the mount after it is still one of docker's options.
+        result = self.run_with_docker('docker run --rm --name t -v "$(pwd)/../../apps/pve/tests:/tests:ro" alpine true')
+        self.assertEqual(1, result.returncode)
+        self.assertIn("mounts apps/pve/tests into a container", result.stderr)
+
+    def test_a_bind_mount_given_with_the_mount_option_counts_too(self):
+        result = self.run_with_docker(
+            'docker run --rm --mount "type=bind,source=$(pwd)/../../apps/pve,target=/pve,readonly" alpine true'
+        )
+        self.assertEqual(1, result.returncode)
+        self.assertIn("mounts apps/pve into a container", result.stderr)
+
+    def test_a_mount_of_a_declared_folder_passes(self):
+        result = self.run_with_docker('docker run --rm -it -v "$(pwd):/src:ro" -w /src alpine python3 -m unittest -v')
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_a_container_start_with_an_option_the_audit_does_not_know_fails_the_task(self):
+        result = self.run_with_docker("docker run --rm --made-up-option x alpine true")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("starts a docker container with --made-up-option, an option the audit does not know", result.stderr)
+
+    def test_a_container_start_whose_arguments_the_trace_cut_short_fails_the_task(self):
+        # strace keeps the first 4096 bytes of each argument (-s 4096), so a longer one, such as a
+        # script given inline, leaves the mounts after it unread.
+        result = self.run_with_docker(
+            'docker run --rm --env "SCRIPT=$(printf %5000s | tr " " x)" -v "$(pwd)/../../apps/pve:/pve" alpine true'
+        )
+        self.assertEqual(1, result.returncode)
+        self.assertIn("starts docker with arguments the trace does not hold whole", result.stderr)
 
     def test_a_pass_that_left_no_usable_trace_fails_the_task(self):
         # Real strace always records the command it starts, so the stand-in is the tracer's answer:
