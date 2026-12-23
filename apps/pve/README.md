@@ -966,28 +966,22 @@ These need a human at the machine (or its console), not this playbook:
 
 ## Updating the BIOS
 
-Nothing in this repo flashes firmware, so a BIOS update is a step at pve-next's console. It
-stops every guest on pve-next for about 30 minutes, including the Kubernetes node `k8s-main`,
-`firstmate-vm` and `windows-dev`, so plan it for a time those guests can stop.
+Nothing in this repo flashes firmware, so a BIOS update is a step at pve-next's console. It stops every guest on pve-next for about 30 minutes, including the Kubernetes node `k8s-main`, `firstmate-vm` and `windows-dev`, so plan it for a time those guests can stop.
 
-pve-next's board is an ASUS ProArt X870E-CREATOR WIFI. This section covers its BIOS; the onboard
-network chips are not updated (see [Not updated](#not-updated-the-onboard-network-chips)).
+pve-next's board is an ASUS ProArt X870E-CREATOR WIFI. This section covers its BIOS. The onboard network chips are not updated (see [Not updated](#not-updated-the-onboard-network-chips)).
 
 ### Read the running version
 
-Both reads need no login to the host. Find the VictoriaMetrics and VictoriaLogs UIDs with
-`timeout 20 gcx datasources list`; they are generated, so do not copy them from here.
+Both reads need no login to the host. Find the VictoriaMetrics and VictoriaLogs UIDs with `timeout 20 gcx datasources list`; they are generated, so do not copy them from here. Keep each UID in double quotes, so the shell does not read `<...>` as a redirection.
 
-The metric comes from the node exporters of the Tailscale and Pi-hole 1 guests, which report the
-DMI of the board they run on, so the board name selects pve-next's readings:
+The BIOS version comes from two node exporters on this board: the Tailscale guest (`job="exitnode-host"`) and the Pi-hole 1 guest (`job="pihole-host"`). Each reports the DMI of the board it runs on. Read each one by its own scrape labels. Each query should return one series whose `bios_version` is the running version (2402 before the flash):
 
 ```bash
-timeout 20 gcx metrics query -d <victoriametrics-uid> \
-  'count by (bios_version, bios_date) (node_dmi_info{board_name="ProArt X870E-CREATOR WIFI"})'
+timeout 20 gcx metrics query -d "<victoriametrics-uid>" 'node_dmi_info{job="exitnode-host",host="tailscale",board_name="ProArt X870E-CREATOR WIFI"}'
+timeout 20 gcx metrics query -d "<victoriametrics-uid>" 'node_dmi_info{job="pihole-host",pihole="pihole-1",board_name="ProArt X870E-CREATOR WIFI"}'
 ```
 
-The kernel also writes the version at every boot. The `DMI:` line of pve-next's kernel log shows
-the BIOS the host booted with, and it changes only after a restart:
+The kernel also writes the version at every boot. The `DMI:` line of pve-next's kernel log shows the BIOS the host booted with, and it changes only after a restart:
 
 ```bash
 timeout 20 gcx api "/api/datasources/proxy/uid/<victorialogs-uid>/select/logsql/query" \
@@ -997,17 +991,14 @@ timeout 20 gcx api "/api/datasources/proxy/uid/<victorialogs-uid>/select/logsql/
 
 ### Get the file and check it
 
-1. Download the BIOS file for the board from ASUS's support page for the ProArt X870E-CREATOR WIFI
-   (its BIOS tab). Take the newest release, and read its notes first.
-2. Check the file's SHA-256 before it goes on a stick, and do not flash a file whose hash does not
-   match the one you checked it against. For BIOS 2604 (Nov 26, 2026), the SHA-256 recorded when
-   this section was written is `5d3f4e5ad8dae7f10cec13ac218031eeba076642bc8089929d806f35f4c138e9`.
-3. Copy the file to the top level of a USB stick formatted as FAT32. Keep nothing else on it.
+1. Download the BIOS ZIP for the board from ASUS's support page for the ProArt X870E-CREATOR WIFI (its BIOS tab). Take the newest release, and read its notes first.
+2. Verify the ZIP against the SHA-256 that ASUS publishes for that release. Do not go on if the hash does not match. For BIOS 2604 (Nov 26, 2026), the digest recorded when this section was written is `5d3f4e5ad8dae7f10cec13ac218031eeba076642bc8089929d806f35f4c138e9`, and it is the digest of the ZIP, not of the file inside it.
+3. Extract the `.CAP` file from the ZIP.
+4. Copy only the `.CAP` file to the top level of a USB stick formatted as FAT32. Keep nothing else on it. The ZIP does not go on the stick.
 
 ### Settings to note before, and set back after
 
-The flash can reset these settings. Before the flash, write down the current value of each. After
-the flash, set each back to its noted value (GPU passthrough needs them):
+The flash can reset these settings. Before the flash, write down the current value of each. After the flash, set each back to its noted value (GPU passthrough needs them):
 
 - SVM Mode
 - IOMMU (VT-d or AMD-Vi)
@@ -1016,39 +1007,51 @@ the flash, set each back to its noted value (GPU passthrough needs them):
 - Kernel DMA Protection
 - Pre-boot DMA Protection
 
+### Before the shutdown
+
+Before the flash shuts pve-next down, confirm a way back in that does not need pve-next to boot, and keep it open until the checks below pass:
+
+- the BMC card's web page answers and signs in, or
+- someone is at pve-next's console with its keyboard and screen.
+
+Do not start the flash without one of them.
+
 ### Flash at the console
 
 1. Reboot pve-next from its console with the stick in a USB port, and open the BIOS setup.
-2. Start EZ Flash 3, choose the file on the stick, and let the flash finish. Do not power off or
-   reset while it runs.
-3. If EZ Flash 3 cannot start the flash, use BIOS FlashBack instead, with the file named as ASUS's
-   board manual says for FlashBack.
+2. Start EZ Flash 3, choose the `.CAP` file on the stick, and let the flash finish. Do not power off or reset while it runs. If EZ Flash 3 rejects the file, check the file and the stick against the steps above; do not switch to FlashBack for that.
+3. If the board does not start after the flash (no display and no POST), recover with BIOS FlashBack, following ASUS's board manual for the file name, the stick and the button sequence. FlashBack is for a board that will not start, not for a file that EZ Flash 3 rejects.
 4. Set the settings above back to their noted values, then boot.
 
 ### Checks after the flash
 
-Run these after the restart, in order.
+Run these after the restart, in order. The storage guard runs every 15 seconds, so a heartbeat older than a minute is not a current result.
 
-1. **GPU passthrough:** `OP_VAULT=home-ops nx run pve:verify-gpu` must print PASS for every check.
-   It is operator only: run it from the operator's terminal, not from an agent session.
-2. **Storage port guard:** in VictoriaMetrics, `storage_guard_state{state="ok"}` must be 1, and
-   `storage_guard_power_saving_items_on` must be 0. Use the same `gcx metrics query` form as above.
-3. **Identity:** if `storage_guard_state` shows `identity_mismatch`, the update moved nic1's PCI
-   address and the guard halts until it learns the chip again. The operator runs the guard's
-   `reset --forget-identity` command as root on the host; the
-   [storage port guard](#13-storage-port-guard-tasksstorage-guardyml) section has the command and
-   the `status` read to make before it.
-4. **BIOS version:** the `node_dmi_info` query above must show the new version, and the `DMI:` line
-   of the next boot must name it.
-5. **BMC card:** its web page must answer and sign in. It is the way back in if the host does not
-   come up.
+1. **GPU passthrough:** `OP_VAULT=home-ops nx run pve:verify-gpu` must print PASS for every check. It is operator only: run it from the operator's terminal, not from an agent session.
+2. **Storage port guard, fresh and on the right port:** all of these, from VictoriaMetrics, must hold for `host="pve-next"` and `nic="nic1"`:
+   - `time() - storage_guard_heartbeat_timestamp_seconds{host="pve-next",nic="nic1"}` is under 60;
+   - `storage_guard_state{host="pve-next",nic="nic1",state="ok"}` is 1;
+   - `storage_guard_power_saving_unknown{host="pve-next",nic="nic1"}` is 0, and `storage_guard_power_saving_items_on{host="pve-next",nic="nic1"}` is 0.
+
+   A zero count of items on is not enough on its own: the unknown series must also be 0, which means every setting was read back.
+3. **Identity:** `storage_guard_state{...,state="identity_mismatch"}` is emitted at 0 as well as 1, so read only the series that is 1. If it is 1, the guard halted. Do not reset on that state alone. The operator, as root on the host, reads the guard's `status` first:
+
+   ```bash
+   python3 /usr/local/lib/storage-guard/storage-guard.py --nic "<port>" --bridge vmbr1 status
+   ```
+
+   Run `reset --forget-identity` only when all of these hold, and otherwise keep the halt and investigate:
+   - the status `identity` shows the learned vendor and device ids (`8086:125c` for the I226-V) and the learned hardware address (`mac`);
+   - the chip with those ids answers at its new address, and the port named `nic1` reports that same hardware address (`cat /sys/class/net/<port>/address`);
+   - the chip sits below the learned parent port.
+
+   The [storage port guard](#13-storage-port-guard-tasksstorage-guardyml) section has the reset command, with the `--forget-identity` option.
+4. **BIOS version:** both `node_dmi_info` queries above must show the new version, and the `DMI:` line of the next boot must name it.
+5. **BMC card:** its web page must answer and sign in.
 
 ### Not updated: the onboard network chips
 
-The firmware of pve-next's onboard network chips is not updated by this procedure. No official
-image exists for the board's Intel I226-V, and no BIOS or chip release names the PCIe drop of the
-storage port, so an unofficial image would be a guess on a link the storage depends on. The
-[storage port guard](#13-storage-port-guard-tasksstorage-guardyml) is the fix for the drop.
+The firmware of pve-next's onboard network chips is not updated by this procedure. No official image exists for the board's Intel I226-V, and no BIOS or chip release names the PCIe drop of the storage port, so an unofficial image would be a guess on a link the storage depends on. The [storage port guard](#13-storage-port-guard-tasksstorage-guardyml) is the fix for the drop.
 
 ## Secrets
 
