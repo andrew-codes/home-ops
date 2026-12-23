@@ -646,10 +646,12 @@ boot, so give the host a DHCP reservation.
 
 If `ifreload` applies a bad config and SSH drops:
 
-1. **Physical console or BMC.** pve-next has an ASUS IPMI Expansion Card (a BMC). Before
-   running this playbook again, check that its remote console works, not just that its web page
-   signs in. If it does not, assume physical console access (keyboard + monitor, or a KVM) is the
-   only fallback.
+1. **Console of the node you are running it against.** With `PVE_NODE` unset, that node is
+   pve-next, which has an ASUS IPMI Expansion Card (a BMC): before running this playbook again,
+   check that its remote console works, not just that its web page signs in. With `PVE_NODE` set,
+   use that node's own console (its BMC, if it has one, or its keyboard and monitor or a KVM), never
+   pve-next's BMC. If the console does not work, assume physical console access is the only
+   fallback.
 2. At the console, log in as root and restore the backup:
    ```bash
    cp /etc/network/interfaces.pre-pve-automation.bak /etc/network/interfaces
@@ -968,7 +970,7 @@ These need a human at the machine (or its console), not this playbook:
 
 Nothing in this repo flashes firmware, so a BIOS update is a step at pve-next's console. It stops every guest on pve-next for about 30 minutes, including the Kubernetes node `k8s-main`, `firstmate-vm` and `windows-dev`, so plan it for a time those guests can stop.
 
-pve-next's board is an ASUS ProArt X870E-CREATOR WIFI. This section covers its BIOS. BIOS 2604 is upkeep at a planned restart, not a fix for the storage chip dropping off the PCIe bus; the [storage port guard](#13-storage-port-guard-tasksstorage-guardyml) handles that. The onboard network chips are not updated (see [Not updated](#not-updated-the-onboard-network-chips)).
+pve-next's board is an ASUS ProArt X870E-CREATOR WIFI. This section covers its BIOS. The update it describes is BIOS 2604 (released Nov 26, 2026). BIOS 2604 is upkeep at a planned restart, not a fix for the storage chip dropping off the PCIe bus; the [storage port guard](#13-storage-port-guard-tasksstorage-guardyml) handles that. The onboard network chips are not updated (see [Not updated](#not-updated-the-onboard-network-chips)).
 
 ### Read the running version
 
@@ -991,9 +993,9 @@ timeout 20 gcx api "/api/datasources/proxy/uid/<victorialogs-uid>/select/logsql/
 
 ### Get the file and check it
 
-1. Download the BIOS ZIP for the board from ASUS's support page for the ProArt X870E-CREATOR WIFI (its BIOS tab). Take the newest release, and read its notes first.
-2. Verify the ZIP against the SHA-256 that ASUS publishes for that release. Do not go on if the hash does not match. For BIOS 2604 (Nov 26, 2026), the digest recorded when this section was written is `5d3f4e5ad8dae7f10cec13ac218031eeba076642bc8089929d806f35f4c138e9`, and it is the digest of the ZIP, not of the file inside it.
-3. Extract the `.CAP` file from the ZIP. Record its SHA-256 now; the flash steps compare against it.
+1. Download BIOS 2604 for the board, the ZIP named `ProArt-X870E-CREATOR-WIFI-ASUS-2604.ZIP`, from ASUS's support page for the ProArt X870E-CREATOR WIFI (its BIOS tab). Read its release notes first.
+2. Verify the ZIP against its SHA-256, `5d3f4e5ad8dae7f10cec13ac218031eeba076642bc8089929d806f35f4c138e9`, which is the digest ASUS's release record gives for that ZIP. Do not go on if the hash does not match.
+3. Extract the `.CAP` file from the ZIP. Record its SHA-256 now; the FlashBack steps compare against it.
 4. Copy only the `.CAP` file to the top level of a USB stick formatted as FAT32. Keep nothing else on it. The ZIP does not go on the stick.
 
 ### Settings to note before, and set back after
@@ -1024,14 +1026,14 @@ Do not start the flash without one of them.
 
 ### FlashBack, only for a board that will not start
 
-Use this only when pve-next does not start after the flash (no display and no POST). It is not a fallback for a file that EZ Flash 3 rejects. Follow the BIOS FlashBack section of ASUS's user manual for the ProArt X870E-CREATOR WIFI; the section number is in the manual's table of contents, and the copy checked for this section listed it as 2.7.
+Use this only when pve-next does not start after the flash (no display and no POST). It is not a fallback for a file that EZ Flash 3 rejects. Follow the BIOS FlashBack heading in ASUS's user manual for the ProArt X870E-CREATOR WIFI (ASUS calls the feature USB BIOS FlashBack in its FAQ). Do not rely on a section number.
 
-1. Use the capsule from the ZIP's `.CAP` file, renamed to the file name ASUS's BIOS page for this board gives for FlashBack. Check the name on that page; do not guess it. Then compare the renamed file's SHA-256 with the value recorded when it was extracted. Use it only when they match.
+1. Make the capsule for FlashBack: rename the extracted `.CAP` file to `A5560.CAP`, the name ASUS's release notes give for this release (they say to rename it with ASUS's BIOSRenamer tool). Then compare the renamed file's SHA-256 with the value recorded when it was extracted. Use it only when they match.
 2. Copy the renamed file to the top level of a FAT32 stick with nothing else on it.
 3. Plug the stick into the USB port that the manual marks for BIOS FlashBack. Use that port only.
 4. Keep the PC switched off but connected to mains power, so the board has standby power. The board's standby light must be on.
 5. Press the BIOS FlashBack button and hold it as the manual describes, until its FlashBack light blinks. Let go.
-6. Wait for the update to finish: the FlashBack light goes out when it is complete. Do not switch the power off before that.
+6. Wait for the update to finish. The FlashBack light blinks while the file is written and goes out when the update is complete. A steady light means the flash failed, not that it finished. Do not switch the power off while the light blinks. If the light stays steady, check the capsule name and the stick, and run the steps again as the manual says.
 7. Power on, then set the settings above back to their noted values.
 
 ### Checks after the flash
@@ -1051,10 +1053,11 @@ Run these after the restart, in order. The storage guard runs every 15 seconds, 
    python3 /usr/local/lib/storage-guard/storage-guard.py --nic "nic1" --bridge vmbr1 status
    ```
 
-   Run `reset --forget-identity` only when all of these hold, and otherwise keep the halt and investigate:
-   - the status `identity` `mac` equals nic1's live hardware address: `cat "/sys/class/net/nic1/address"`;
-   - nic1's live device path ends at the chip's new PCI address, and that address has the learned ids (`8086:125c` for the I226-V): `basename "$(readlink -f "/sys/class/net/nic1/device")"`, then `cat "/sys/bus/pci/devices/<new-address>/vendor"` and `.../device`;
-   - the chip sits below the learned parent port, the one `identity` names.
+   Note the saved `identity.bdf` (the old PCI address), `identity.mac` and the learned ids in that output. Then clear the halt only when all of these hold. Otherwise keep the halt and investigate:
+   - the live PCI address of nic1 differs from the saved `identity.bdf`, so the chip has moved: `basename "$(readlink -f "/sys/class/net/nic1/device")"` prints it;
+   - the saved `identity.mac` equals nic1's live hardware address: `cat "/sys/class/net/nic1/address"`;
+   - the device at the live address answers: `cat "/sys/bus/pci/devices/<live-address>/vendor"` prints `0x8086`, `.../device` prints `0x125c`, and `basename "$(readlink "/sys/bus/pci/devices/<live-address>/driver")"` prints `igc`;
+   - the live device sits below the learned parent port that `identity` names.
 
    Then run the reset:
 
