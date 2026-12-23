@@ -81,10 +81,13 @@ check "Verify PR - Tests cannot be skipped or forgiven" "none none none" \
     (.jobs.run_tests | if has("continue-on-error") then "coe" else "none" end)] | join(" ")'
 
 # A step-level `if` on a test step, or on the package step, would skip it for Dependabot.
-check "the test steps stay enabled for every actor" "3" \
+check "the test steps stay enabled for every actor" "4" \
   '[.jobs[].steps[] | select((.name // "") | test("^Run .* tests$")) | select(has("if") | not)] | length' tests_json
-check "no step in tests.yml has an if but Coverage" "Coverage" \
+# The scripts tests only keep running after another step failed; always() skips no actor.
+check "no step in tests.yml has an if but Coverage and the scripts tests" "Run the scripts tests,Coverage" \
   '[.jobs[].steps[] | select(has("if")) | .name] | join(",")' tests_json
+check "the scripts tests' if is always()" "always()" \
+  '[.jobs[].steps[] | select(.name == "Run the scripts tests") | .if] | first' tests_json
 check "Compile affected apps stays enabled for every actor" "1" \
   '[.jobs[].steps[]? | select(.name == "Compile affected apps") | select(has("if") | not)] | length'
 
