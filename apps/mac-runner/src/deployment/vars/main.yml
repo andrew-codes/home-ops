@@ -95,6 +95,10 @@ devtools_applied_command: >-
   head="$(git -C {{ devtools_dir | quote }} rev-parse HEAD) {{ devtools_profile }}" &&
   { [ "$stamp" = "$head" ] || [ "$stamp" = "$head local-changes" ]; }
 
+# setup/macOS.sh's rewrite of flake.nix for this account, as a filter; the shell sets $user and $uid.
+devtools_personalize: >-
+  sed -E "s/^([[:space:]]*user = \")[^\"]+(\";.*)/\1$user\2/; s/^([[:space:]]*uid = )[0-9]+(;.*)/\1$uid\2/"
+
 # Written after a finished devtools setup: the devtools revision and profile it applied.
 devtools_stamp: "{{ admin_home }}/.local/state/mac-runner/devtools-applied"
 

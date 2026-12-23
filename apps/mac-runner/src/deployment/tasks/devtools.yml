@@ -36,9 +36,7 @@
         user={{ admin_username | quote }}
         uid=$(id -u "$user")
         if ! git diff --quiet -- flake.nix &&
-          ! git show :flake.nix |
-            sed -E "s/^([[:space:]]*user = \")[^\"]+(\";.*)/\1$user\2/; s/^([[:space:]]*uid = )[0-9]+(;.*)/\1$uid\2/" |
-            cmp -s - flake.nix; then
+          ! git show :flake.nix | {{ devtools_personalize }} | cmp -s - flake.nix; then
           git diff -U0 -- flake.nix | grep -E '^[+-]' | grep -vE '^(\+\+\+|---) ' || echo "flake.nix differs from the staged text"
         fi
       register: devtools_status
@@ -114,6 +112,38 @@
       loop:
         - "{{ devtools_log | dirname }}"
         - "{{ devtools_stamp | dirname }}"
+
+    # setup rewrites the user and uid lines of flake.nix for this account. A line the operator has
+    # changed from the committed text to a value setup would rewrite again would be lost, so the
+    # deploy stops before setup instead and shows each such line.
+    - name: Look for an edit of flake.nix that setup would rewrite
+      ansible.builtin.shell: |
+        cd {{ devtools_dir | quote }}
+        user={{ admin_username | quote }}
+        uid=$(id -u "$user")
+        for key in user uid; do
+          worktree=$(grep -E "^[[:space:]]*$key = " flake.nix || true)
+          committed=$(git show HEAD:flake.nix | grep -E "^[[:space:]]*$key = " || true)
+          rewritten=$(printf '%s\n' "$worktree" | {{ devtools_personalize }})
+          if [ "$worktree" != "$committed" ] && [ "$rewritten" != "$worktree" ]; then
+            printf '%s\n' "$worktree"
+          fi
+        done
+      register: devtools_conflict
+      changed_when: false
+      check_mode: false
+      when: devtools_run | bool
+
+    - name: Stop before setup rewrites the operator's edit
+      ansible.builtin.assert:
+        that: devtools_conflict.stdout | trim | length == 0
+        fail_msg: >-
+          {{ devtools_dir }}/flake.nix has a local edit that setup would rewrite for
+          {{ admin_username }}: {{ devtools_conflict.stdout_lines | map('trim') | join('; ') }}.
+          Deploy stopped before setup and kept the edit. Commit it to devtools or put the line
+          back, then deploy again.
+        quiet: true
+      when: devtools_run | bool
 
     # setup/macOS.sh asks before it rewrites flake.nix for an account other than the one named in it
     # (answered y here) and then asks the App Store for the profile's apps, which needs an Apple

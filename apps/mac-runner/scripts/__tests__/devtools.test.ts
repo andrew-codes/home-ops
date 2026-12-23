@@ -268,6 +268,68 @@ suite("devtools setup", () => {
     },
   )
 
+  // Intent: the captain's choice that deploy stops before setup would rewrite a local edit, and keeps it.
+  it.each([
+    [
+      "the user line",
+      (text: string) =>
+        text.replace(`user = "${admin}";`, 'user = "someone-else";'),
+      'user = "someone-else";',
+      false,
+    ],
+    [
+      "the uid line",
+      (text: string) => text.replace(`uid = ${uid};`, "uid = 4242;"),
+      "uid = 4242;",
+      false,
+    ],
+    [
+      "the user line, staged",
+      (text: string) =>
+        text.replace(`user = "${admin}";`, 'user = "someone-else";'),
+      'user = "someone-else";',
+      true,
+    ],
+  ])(
+    "stops before setup rewrites an operator's edit of %s, and keeps it",
+    (_line, edit, shown, staged) => {
+      withDevtools(({ run, checkout }) => {
+        run()
+        const flakePath = path.join(checkout, "flake.nix")
+        const edited = edit(readFileSync(flakePath, "utf8"))
+        writeFileSync(flakePath, edited)
+        if (staged) git(checkout, "add", "flake.nix")
+        const result = run()
+        expect({
+          succeeded: result.rc === 0,
+          stopped: result.output.includes(
+            "Deploy stopped before setup and kept the edit",
+          ),
+          shown: result.output.includes(shown),
+          kept: readFileSync(flakePath, "utf8") === edited,
+        }).toEqual({ succeeded: false, stopped: true, shown: true, kept: true })
+      })
+    },
+  )
+
+  it("runs setup over an operator's edit that setup does not rewrite", () => {
+    withDevtools(({ run, checkout }) => {
+      run()
+      const flakePath = path.join(checkout, "flake.nix")
+      const edited = readFileSync(flakePath, "utf8").replace(
+        "other = 1;",
+        "other = 2;",
+      )
+      writeFileSync(flakePath, edited)
+      const result = run()
+      expect({
+        rc: result.rc,
+        applied: result.applied,
+        kept: readFileSync(flakePath, "utf8") === edited,
+      }).toEqual({ rc: 0, applied: 0, kept: true })
+    })
+  })
+
   it("keeps an index-only edit of flake.nix that the worktree undoes, and does not restore over it", () => {
     withDevtools(({ run, checkout, origin }) => {
       run()
