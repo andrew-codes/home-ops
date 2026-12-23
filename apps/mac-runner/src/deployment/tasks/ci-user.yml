@@ -31,16 +31,7 @@
     fail_msg: "{{ ci_username }} is in the admin group. Remove it with `dseditgroup -o edit -d {{ ci_username }} -t user admin`."
     quiet: true
 
-- name: Read whether the CI user is hidden
-  ansible.builtin.command: dscl . -read /Users/{{ ci_username }} IsHidden
-  register: ci_hidden
-  failed_when: false
-  changed_when: false
-  check_mode: false
-
-- name: Keep the CI user off the login window
-  ansible.builtin.command: dscl . -create /Users/{{ ci_username }} IsHidden 1
-  when: "ci_hidden.stdout | trim != 'IsHidden: 1'"
+- ansible.builtin.import_tasks: ci-hidden.yml
 
 - name: Close the admin user's home to other accounts
   ansible.builtin.file:

@@ -1,0 +1,13 @@
+---
+# Hides the CI user from the login window. Split from ci-user.yml so a test can run it alone.
+- name: Read whether the CI user is hidden
+  ansible.builtin.command: dscl . -read /Users/{{ ci_username }} IsHidden
+  register: ci_hidden
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+# dscl prints the attribute as dsAttrTypeNative:IsHidden: 1 on a Mac, so the value is read from the end of the line.
+- name: Keep the CI user off the login window
+  ansible.builtin.command: dscl . -create /Users/{{ ci_username }} IsHidden 1
+  when: "ci_hidden.stdout | trim is not search('IsHidden: 1$')"

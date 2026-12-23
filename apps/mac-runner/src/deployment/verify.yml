@@ -157,7 +157,7 @@
           - name: "{{ ci_username }} is a standard user (not an administrator)"
             ok: "{{ r.ci_exists.rc == 0 and 'admin' not in r.ci_exists.stdout.split() }}"
           - name: "{{ ci_username }} is hidden from the login window and cannot use SSH"
-            ok: "{{ r.ci_hidden.stdout | trim is search('1$') and r.ci_ssh_member.stdout is match('no') }}"
+            ok: "{{ r.ci_hidden.stdout | trim is search('IsHidden: 1$') and r.ci_ssh_member.stdout is match('no') }}"
           - name: "only {{ admin_username }} may use SSH"
             ok: >-
               {{ group_states.ssh | bool and r.admin_ssh_member.stdout is match('yes') }}

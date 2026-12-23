@@ -21,7 +21,7 @@
   "devtools": { "out": "" },
   "admin_home_mode": { "out": "700\n" },
   "ci_exists": { "out": "staff everyone localaccounts _appserverusr com.apple.sharepoint.group.1\n" },
-  "ci_hidden": { "out": "IsHidden: 1\n" },
+  "ci_hidden": { "out": "dsAttrTypeNative:IsHidden: 1\n" },
   "ci_home_mode": { "out": "700 backroom-ci\n" },
   "ci_reads_ssh": { "out": "cat: /Users/andrew/.ssh/authorized_keys: Permission denied\n", "rc": 1 },
   "ci_reads_keychains": { "out": "ls: /Users/andrew/Library/Keychains: Permission denied\n", "rc": 1 },
