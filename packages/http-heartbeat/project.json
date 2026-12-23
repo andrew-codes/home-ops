@@ -1,7 +1,7 @@
 {
   "name": "http-heartbeat",
   "$schema": "../../node_modules/nx/schemas/project-schema.json",
-  "sourceRoot": "packages/mqtt-heartbeat/src",
+  "sourceRoot": "packages/http-heartbeat/src",
   "projectType": "library",
   "targets": {
     "clean": {
@@ -9,7 +9,7 @@
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
         "command": "rm -rf dist .test-runs",
-        "cwd": "packages/mqtt-heartbeat"
+        "cwd": "{projectRoot}"
       }
     },
     "test": {
@@ -23,7 +23,7 @@
     "code-coverage": {
       "executor": "@ha/nx-executors:upload-codecov",
       "options": {
-        "coverageFilePath": "packages/mqtt-heartbeat/.test-runs/unit/lcov.info"
+        "coverageFilePath": "packages/http-heartbeat/.test-runs/unit/lcov.info"
       }
     }
   },

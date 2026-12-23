@@ -64,7 +64,10 @@ jobs:
         run: yarn
       - name: Run firstmate-vm Python tests
         # The part's number is in the target's configuration name; ci_parts.py splits the tests.
-        run: yarn nx run firstmate-vm:test/ci-part:part-${{ matrix.part }}
+        run: |
+          # Without a token (Dependabot and fork runs) the tests run with no cache of either kind.
+          skip=""; [ -n "$NX_CLOUD_ACCESS_TOKEN" ] || skip="--skip-nx-cache"
+          yarn nx run firstmate-vm:test/ci-part:part-${{ matrix.part }} $skip
         env:
           NX_CLOUD_ACCESS_TOKEN: ${{ secrets.NX_CLOUD_ACCESS_TOKEN || secrets.NX_CLOUD_READ_ONLY_TOKEN }}
 
@@ -96,7 +99,9 @@ jobs:
       - name: Install deps
         run: yarn
       - name: Run pve and windows-dev tests
-        run: yarn nx run-many --target=test --parallel --projects=pve,windows-dev
+        run: |
+          skip=""; [ -n "$NX_CLOUD_ACCESS_TOKEN" ] || skip="--skip-nx-cache"
+          yarn nx run-many --target=test --parallel --projects=pve,windows-dev $skip
         env:
           NX_CLOUD_ACCESS_TOKEN: ${{ secrets.NX_CLOUD_ACCESS_TOKEN || secrets.NX_CLOUD_READ_ONLY_TOKEN }}
 
@@ -146,9 +151,10 @@ jobs:
         # them. Both commands are waited for, so every failure shows in one run.
         run: |
           status=0
-          yarn nx run firstmate-vm:test/not-python &
+          skip=""; [ -n "$NX_CLOUD_ACCESS_TOKEN" ] || skip="--skip-nx-cache"
+          yarn nx run firstmate-vm:test/not-python $skip &
           not_python=$!
-          yarn nx run-many --target=test --parallel --all --exclude=firstmate-vm,pve,windows-dev || status=1
+          yarn nx run-many --target=test --parallel --all --exclude=firstmate-vm,pve,windows-dev $skip || status=1
           wait "$not_python" || status=1
           exit "$status"
         env:
