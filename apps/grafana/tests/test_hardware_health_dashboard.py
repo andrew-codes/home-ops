@@ -2,17 +2,14 @@
 
 import itertools
 import json
-import re
-import subprocess
-import time
 import unittest
-import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from victoria_metrics import VictoriaMetrics
+
 ROOT = Path(__file__).resolve().parents[3]
 DASHBOARD = ROOT / "deployments/base/grafana/dashboards/hardware-health.json"
-VMSINGLE = ROOT / "deployments/base/metrics/vmsingle.yaml"
 
 HEARTBEAT = "nvme_health_push_timestamp_seconds"
 # The nvme-health timer of each Proxmox VE node pushes every 5 minutes.
@@ -21,8 +18,9 @@ DAY = 86400
 # The panel keeps a node for 7 days after its last push.
 KEPT_FOR = 7 * DAY
 # Seconds from a node's last push to the reading, or None for a node that never pushed.
-# The cases stay a minute off the 7 day edge: which side of it a push lands on
-# changes nothing a person reads on the panel.
+# The node drops off the panel at the 7 day edge, so two cases sit a minute either
+# side of it. A push exactly on the edge would test which end of its window
+# VictoriaMetrics includes, not the panel.
 HISTORIES = {
     "pushing": 120,
     "stopped 10 minutes ago": 600,
@@ -45,34 +43,7 @@ def panel_query(title):
     return target["expr"]
 
 
-class Store:
-    """A VictoriaMetrics of the version and query limits that run in the cluster."""
-
-    def __init__(self):
-        settings = VMSINGLE.read_text()
-        version = re.search(r"^    tag: (v\S+)$", settings, re.M)[1]
-        limits = [f"-{name}={value}" for name, value in re.findall(r'^    (search\.\w+): "?([^"\n]+)"?$', settings, re.M)]
-        self.container = subprocess.run(
-            ["docker", "run", "-d", "--rm", "-p", "127.0.0.1::8428", f"victoriametrics/victoria-metrics:{version}",
-             "-retentionPeriod=100y", "-search.latencyOffset=0s", "-search.disableAutoCacheReset", *limits],
-            capture_output=True, text=True, check=True,
-        ).stdout.strip()
-        port = subprocess.run(["docker", "port", self.container, "8428"], capture_output=True, text=True,
-                              check=True).stdout.rsplit(":", 1)[1].strip()
-        self.url = f"http://127.0.0.1:{port}"
-        deadline = time.monotonic() + 30
-        while True:
-            try:
-                urllib.request.urlopen(f"{self.url}/health", timeout=1)
-                return
-            except OSError:
-                if time.monotonic() > deadline:
-                    raise
-                time.sleep(0.1)
-
-    def stop(self):
-        subprocess.run(["docker", "stop", "-t", "1", self.container], capture_output=True, check=True)
-
+class Store(VictoriaMetrics):
     def push(self, lines):
         """Writes through the endpoint the nvme-health timer posts to, with each push's own time."""
         urllib.request.urlopen(f"{self.url}/api/v1/import/prometheus", "\n".join(lines).encode(), timeout=60)
@@ -80,17 +51,14 @@ class Store:
 
     def instant(self, expr, when):
         """What a stat panel's instant query reads at when, by the host label of each value."""
-        url = f"{self.url}/api/v1/query?{urllib.parse.urlencode({'query': expr, 'time': when})}"
-        with urllib.request.urlopen(url, timeout=60) as response:
-            result = json.load(response)["data"]["result"]
+        result = self.get("/api/v1/query", query=expr, time=when)
         return {series["metric"].get("host"): float(series["value"][1]) for series in result}
 
 
 class NVMeReportAge(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.store = Store()
-        cls.addClassCleanup(cls.store.stop)
+        cls.store = Store(cls.addClassCleanup)
 
     def test_each_node_shows_the_age_of_its_own_last_push(self):
         """Every push history of three nodes: each node that pushed in the last 7 days

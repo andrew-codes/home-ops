@@ -1985,7 +1985,7 @@
       "type": "stat",
       "title": "pve NVMe reports",
       "id": 22,
-      "description": "Time since each Proxmox VE node last pushed its NVMe SMART log (every 5 minutes), one value per node, so a node whose timer stops stays visible while another keeps pushing. PVENVMeHealthMetricsMissing fires after 25 minutes. A node that has not pushed for 7 days drops off.",
+      "description": "Time since each Proxmox VE node last pushed its NVMe SMART log (every 5 minutes), one value per node, so a node whose timer stops stays visible while another keeps pushing. A value turns amber after 15 minutes and red after 25. A node that has not pushed for 7 days drops off. Which nodes the PVENVMeHealthMetricsMissing alert watches is set by its rule, not by this panel.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2059,7 +2059,7 @@
         "colorMode": "value",
         "graphMode": "none",
         "justifyMode": "auto",
-        "textMode": "auto",
+        "textMode": "value_and_name",
         "text": {
           "titleSize": 12
         },
