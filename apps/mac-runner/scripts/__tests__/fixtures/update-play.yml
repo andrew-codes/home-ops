@@ -5,5 +5,10 @@
   gather_facts: false
   vars_files:
     - vars/main.yml
+  # The stand-in softwareupdate must come first on PATH. Over ssh the account's login shell may set
+  # PATH again from its startup files (nix-darwin's /etc/zshenv does), which would reach the real
+  # softwareupdate, so the play sets PATH itself, after the shell has started.
+  environment:
+    PATH: "{{ stand_in_path }}"
   tasks:
     - ansible.builtin.import_tasks: tasks/macos-update.yml

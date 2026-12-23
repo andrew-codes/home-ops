@@ -173,6 +173,7 @@ const prepare = (directory: string, mode: Mode) => {
       macos_post_reboot_delay: 0,
       macos_boot_probe: `cat ${directory}/boot`,
       macos_poll_delay: 1,
+      stand_in_path: `${bin}:${process.env.PATH}`,
     }),
     { mode: 0o600 },
   )
@@ -440,7 +441,6 @@ const holdingTheInstaller = async () => {
         "UsePAM no",
         "StrictModes no",
         `PidFile ${path.join(directory, "pid")}`,
-        `SetEnv PATH=${bin}:${process.env.PATH}`,
         "",
       ].join("\n"),
     )
@@ -485,9 +485,11 @@ const holdingTheInstaller = async () => {
     let output = ""
     ansible.stdout?.on("data", (chunk) => (output += String(chunk)))
     ansible.stderr?.on("data", (chunk) => (output += String(chunk)))
+    // The stand-in's shell creates stdin.txt before cat has written what it read, so an empty file
+    // is not yet the installer's input.
     const stdinFile = path.join(directory, "stdin.txt")
-    for (let tries = 0; tries < 250 && !existsSync(stdinFile); tries++)
-      await wait(100)
+    const written = () => existsSync(stdinFile) && statSync(stdinFile).size > 0
+    for (let tries = 0; tries < 250 && !written(); tries++) await wait(100)
     // The installer now holds the password on its input and sleeps; this is the moment to look.
     const installerGotPassword =
       existsSync(stdinFile) && readFileSync(stdinFile, "utf8").trim() === canary
