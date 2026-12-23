@@ -964,6 +964,92 @@ These need a human at the machine (or its console), not this playbook:
   `pve-next`, but the `proxmox/*` 1Password entries they read still hold the old host:
   update them as listed in [Secrets](#secrets) before running any `provision` target.
 
+## Updating the BIOS
+
+Nothing in this repo flashes firmware, so a BIOS update is a step at pve-next's console. It
+stops every guest on pve-next for about 30 minutes, including the Kubernetes node `k8s-main`,
+`firstmate-vm` and `windows-dev`, so plan it for a time those guests can stop.
+
+pve-next's board is an ASUS ProArt X870E-CREATOR WIFI. This section covers its BIOS; the onboard
+network chips are not updated (see [Not updated](#not-updated-the-onboard-network-chips)).
+
+### Read the running version
+
+Both reads need no login to the host. Find the VictoriaMetrics and VictoriaLogs UIDs with
+`timeout 20 gcx datasources list`; they are generated, so do not copy them from here.
+
+The metric comes from the node exporters of the Tailscale and Pi-hole 1 guests, which report the
+DMI of the board they run on, so the board name selects pve-next's readings:
+
+```bash
+timeout 20 gcx metrics query -d <victoriametrics-uid> \
+  'count by (bios_version, bios_date) (node_dmi_info{board_name="ProArt X870E-CREATOR WIFI"})'
+```
+
+The kernel also writes the version at every boot. The `DMI:` line of pve-next's kernel log shows
+the BIOS the host booted with, and it changes only after a restart:
+
+```bash
+timeout 20 gcx api "/api/datasources/proxy/uid/<victorialogs-uid>/select/logsql/query" \
+  -d 'query=hostname:="pve-next" AND app_name:="kernel" AND "DMI:" AND "ProArt X870E"&start=30d&limit=3' \
+  -H 'Content-Type: application/x-www-form-urlencoded' -o json
+```
+
+### Get the file and check it
+
+1. Download the BIOS file for the board from ASUS's support page for the ProArt X870E-CREATOR WIFI
+   (its BIOS tab). Take the newest release, and read its notes first.
+2. Check the file's SHA-256 before it goes on a stick, and do not flash a file whose hash does not
+   match the one you checked it against. For BIOS 2604 (Nov 26, 2026), the SHA-256 recorded when
+   this section was written is `5d3f4e5ad8dae7f10cec13ac218031eeba076642bc8089929d806f35f4c138e9`.
+3. Copy the file to the top level of a USB stick formatted as FAT32. Keep nothing else on it.
+
+### Settings to note before, and set back after
+
+The flash can reset these settings. Before the flash, write down the current value of each. After
+the flash, set each back to its noted value (GPU passthrough needs them):
+
+- SVM Mode
+- IOMMU (VT-d or AMD-Vi)
+- Above 4G Decoding
+- CSM (it must be off)
+- Kernel DMA Protection
+- Pre-boot DMA Protection
+
+### Flash at the console
+
+1. Reboot pve-next from its console with the stick in a USB port, and open the BIOS setup.
+2. Start EZ Flash 3, choose the file on the stick, and let the flash finish. Do not power off or
+   reset while it runs.
+3. If EZ Flash 3 cannot start the flash, use BIOS FlashBack instead, with the file named as ASUS's
+   board manual says for FlashBack.
+4. Set the settings above back to their noted values, then boot.
+
+### Checks after the flash
+
+Run these after the restart, in order.
+
+1. **GPU passthrough:** `OP_VAULT=home-ops nx run pve:verify-gpu` must print PASS for every check.
+   It is operator only: run it from the operator's terminal, not from an agent session.
+2. **Storage port guard:** in VictoriaMetrics, `storage_guard_state{state="ok"}` must be 1, and
+   `storage_guard_power_saving_items_on` must be 0. Use the same `gcx metrics query` form as above.
+3. **Identity:** if `storage_guard_state` shows `identity_mismatch`, the update moved nic1's PCI
+   address and the guard halts until it learns the chip again. The operator runs the guard's
+   `reset --forget-identity` command as root on the host; the
+   [storage port guard](#13-storage-port-guard-tasksstorage-guardyml) section has the command and
+   the `status` read to make before it.
+4. **BIOS version:** the `node_dmi_info` query above must show the new version, and the `DMI:` line
+   of the next boot must name it.
+5. **BMC card:** its web page must answer and sign in. It is the way back in if the host does not
+   come up.
+
+### Not updated: the onboard network chips
+
+The firmware of pve-next's onboard network chips is not updated by this procedure. No official
+image exists for the board's Intel I226-V, and no BIOS or chip release names the PCIe drop of the
+storage port, so an unofficial image would be a guess on a link the storage depends on. The
+[storage port guard](#13-storage-port-guard-tasksstorage-guardyml) is the fix for the drop.
+
 ## Secrets
 
 Read through [`packages/configuration-1password`](../../packages/configuration-1password),
