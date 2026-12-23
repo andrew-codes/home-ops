@@ -57,17 +57,19 @@
     # turned on. The check refuses a host with any of them, so each one found
     # later is the check's own. A root that is not there is skipped; any other
     # error, such as a root it cannot read, stops the check instead of
-    # counting as no folders. The reads and the cleanup all run with the same
-    # become, so they see the same folders.
+    # counting as no folders: the preflight and the final read run with
+    # error_action stop, so that error fails them. The reads and the cleanup
+    # all run with the same become, so they see the same folders.
     check_folders: |
       function Get-CheckWinNutFolder {
         $roots = @([IO.Path]::Combine($env:LOCALAPPDATA, 'Programs'), ${env:ProgramFiles(x86)}, $env:ProgramFiles,
           [IO.Path]::Combine($env:LOCALAPPDATA, 'Microsoft', 'WinGet', 'Packages'), $env:APPDATA, $env:LOCALAPPDATA) |
           Where-Object { $_ }
         foreach ($root in $roots) {
-          try { $folders = @([IO.Directory]::EnumerateDirectories($root)) }
-          catch [IO.DirectoryNotFoundException] { continue }
-          $folders | Where-Object { [IO.Path]::GetFileName($_) -like 'WinNUT*' -or [IO.Path]::GetFileName($_) -like 'nutdotnet*' }
+          try {
+            @([IO.Directory]::EnumerateDirectories($root)) |
+              Where-Object { [IO.Path]::GetFileName($_) -like 'WinNUT*' -or [IO.Path]::GetFileName($_) -like 'nutdotnet*' }
+          } catch [IO.DirectoryNotFoundException] { }
         }
       }
     # Reads the host's state with code of its own, not nut-client.ps1's, so a
@@ -149,6 +151,7 @@
           }
         parameters:
           TaskName: "{{ check_task_name }}"
+        error_action: stop
       become: yes
       become_method: runas
       vars:
@@ -558,6 +561,7 @@
               TaskName: "{{ check_task_name }}"
               Folder: "{{ check_dir.path | default('') }}"
               Executable: "{{ after_first.result.task.execute | default('') }}"
+            error_action: stop
           become: yes
           become_method: runas
           vars:
