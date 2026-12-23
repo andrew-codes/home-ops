@@ -281,17 +281,17 @@ def read_accesses(log, start_dir, commands):
     A trace runs to gigabytes, so it is read twice and never held: the first pass finds the
     target's processes, the second keeps each distinct read once.
 
-    The paths are (path, kind) with kind 'read', 'exec', 'link', 'stat', 'mount' or 'opaque'. A
-    'mount' is a host path a container started by docker binds; an 'opaque' describes a docker
-    command whose host binds the audit cannot know.
+    The paths are (path, kind) with kind 'read', 'write', 'exec', 'link', 'stat', 'mount' or
+    'opaque'. A 'mount' is a host path a container started by docker binds; an 'opaque' describes a
+    docker command whose host binds the audit cannot know.
 
-    A 'write' marks a file the test created, which is not an input: a program the test writes and
-    starts is its own stub, not a tool.
+    A 'write' is an open that may change the file, whether or not it also reads it. It names what
+    the test wrote, so a program the test writes and starts counts as its own stub, not a tool. A
+    tracked file opened that way is still judged as an input, like a read: an open for reading and
+    writing depends on what the file holds.
 
     A 'link' is a look at a symbolic link itself, and a 'stat' is a look at a file's existence or size;
-    neither reads the content of what a link points to.
-
-    A path opened for writing is the test's own output, so it does not count."""
+    neither reads the content of what a link points to."""
     with open(log) as lines:
         inside, started = task_pids(parse_calls(lines), commands)
     with open(log) as lines:
