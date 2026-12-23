@@ -24,17 +24,23 @@
         creates: "{{ devtools_dir }}/.git"
 
     # setup rewrites the `user = "..."` and `uid = ...` lines of flake.nix for this account, in the
-    # worktree only. Anything staged is the operator's, and so is any worktree change to flake.nix
-    # other than lines that say exactly what setup writes for the admin user; the index and the
-    # worktree are read apart so that one cannot cancel the other.
+    # worktree only. Anything staged is the operator's, and so is a worktree flake.nix that is neither
+    # the staged text nor exactly setup's rewrite of it; then every changed line is shown. The index
+    # and the worktree are read apart so that one cannot cancel the other. The rewrite is the one
+    # setup/macOS.sh makes, so a change to it upstream shows up as local work, never as lost work.
     - name: Check whether the devtools checkout has local work
       ansible.builtin.shell: |
-        git -C {{ devtools_dir | quote }} status --porcelain -- . ':(exclude)flake.nix'
-        git -C {{ devtools_dir | quote }} diff --cached --name-only -- flake.nix
-        own="\\+[[:space:]]*(user = \"{{ admin_username }}\";.*|uid = $(id -u {{ admin_username | quote }});.*)"
-        git -C {{ devtools_dir | quote }} diff -U0 -- flake.nix | grep -E '^[+-]' | grep -vE '^(\+\+\+|---)' \
-          | grep -vE '^-[[:space:]]*(user = "[^"]*"|uid = [0-9]+);' \
-          | grep -vxE "$own" || true
+        cd {{ devtools_dir | quote }}
+        git status --porcelain -- . ':(exclude)flake.nix'
+        git diff --cached --name-only -- flake.nix
+        user={{ admin_username | quote }}
+        uid=$(id -u "$user")
+        if ! git diff --quiet -- flake.nix &&
+          ! git show :flake.nix |
+            sed -E "s/^([[:space:]]*user = \")[^\"]+(\";.*)/\1$user\2/; s/^([[:space:]]*uid = )[0-9]+(;.*)/\1$uid\2/" |
+            cmp -s - flake.nix; then
+          git diff -U0 -- flake.nix | grep -E '^[+-]' | grep -vE '^(\+\+\+|---) ' || echo "flake.nix differs from the staged text"
+        fi
       register: devtools_status
       changed_when: false
       check_mode: false

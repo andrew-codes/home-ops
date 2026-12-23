@@ -121,6 +121,46 @@ suite("devtools setup", () => {
     })
   })
 
+  it("pulls a newer devtools over setup's own rewrite of flake.nix", () => {
+    withDevtools(({ run, checkout, origin }) => {
+      run()
+      expect(readFileSync(path.join(checkout, "flake.nix"), "utf8")).toContain(`user = "${admin}";`)
+      writeFileSync(path.join(origin, "setup", "extra"), "x")
+      git(origin, "add", "-A")
+      git(origin, "commit", "-q", "-m", "second")
+      const result = run()
+      const head = git(origin, "rev-parse", "HEAD").trim()
+      expect({
+        localChanges: result.output.includes("has local changes"),
+        head: git(checkout, "rev-parse", "HEAD").trim(),
+        stamp: result.stamp,
+      }).toEqual({ localChanges: false, head, stamp: `${head} personal` })
+    })
+  })
+
+  // setup changes only the value on its two lines; an operator's change to those lines, a comment on
+  // one or its removal included, is local work that a pull would throw away.
+  it.each([
+    ["removes the uid line", (text: string) => text.replace(/^[ \t]*uid = \d+;\n/m, "")],
+    ["comments the user line", (text: string) => text.replace(`user = "${admin}";`, `user = "${admin}"; # this Mac's admin`)],
+  ])("keeps an operator's edit that %s and does not pull over it", (_edit, edit) => {
+    withDevtools(({ run, checkout, origin }) => {
+      run()
+      const flakePath = path.join(checkout, "flake.nix")
+      const edited = edit(readFileSync(flakePath, "utf8"))
+      writeFileSync(flakePath, edited)
+      writeFileSync(path.join(origin, "setup", "extra"), "x")
+      git(origin, "add", "-A")
+      git(origin, "commit", "-q", "-m", "second")
+      const result = run()
+      expect({
+        localChanges: result.output.includes("has local changes"),
+        pulled: git(checkout, "rev-parse", "HEAD").trim() === git(origin, "rev-parse", "HEAD").trim(),
+        kept: readFileSync(flakePath, "utf8") === edited,
+      }).toEqual({ localChanges: true, pulled: false, kept: true })
+    })
+  })
+
   it("keeps an index-only edit of flake.nix that the worktree undoes, and does not restore over it", () => {
     withDevtools(({ run, checkout, origin }) => {
       run()
