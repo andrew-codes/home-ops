@@ -2603,7 +2603,7 @@
         "textMode": "auto",
         "orientation": "auto"
       },
-      "description": "Time since the nvme-health timer on each picked node last pushed SMART data. It runs every 5 minutes; PVENVMeHealthMetricsMissing fires for a node after 25 minutes without a push, also while another node keeps pushing."
+      "description": "Time since the nvme-health timer on each picked node last pushed its heartbeat, which every run sends, also when a drive cannot be read. The timer runs every 5 minutes. PVENVMeHealthMetricsMissing fires after 25 minutes without a heartbeat for pve-next and for a node named in the private pve-expected-nodes list, also while another node keeps pushing."
     },
     {
       "type": "stat",
