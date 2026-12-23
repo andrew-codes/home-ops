@@ -640,6 +640,28 @@ VictoriaMetrics run with the cluster's query cache, point limit and memory limit
 cost data source as the cluster does into a Grafana of its chart's version, and send each saved target through
 Grafana's query API at fixed times, including the exact edges of the 7-day and 24-hour windows.
 
+### Tasks and pull requests
+
+The dashboard's **Tasks and pull requests** row reads two running totals the home cost exporter sends to the same
+store every five minutes: `infinitary_tasks_closed_total{project, reason}` and
+`infinitary_changes_merged_total{project, kind}`. Each is the count at that moment, one value per label set, so the
+panels take the change over their window with `delta()`: `sum_over_time` would add the totals up, and `increase()`
+reads a total that drops after a deleted task as a counter reset and counts the whole new total. A resend of a total
+changes nothing, and a deletion inside the window lowers the count (a day's bar can be negative).
+
+- **Tasks completed** counts the reasons `answered`, `finished`, `merged`, `landed`, `released` and `settled`, and leaves
+  out `superseded` and the dropped reasons. **Pull requests merged** counts `kind="merged"`. Both stats cover the
+  dashboard's range (`$__range`).
+- **Tasks completed per day** and **Pull requests merged per day** are bars stacked by project, one per UTC day
+  (`delta(...[1d])` at a one-day step). The bar before the range's first midnight reads 0.
+- All four use the **victoriametrics** data source the picker selects, with the store's query cache. No subquery is
+  involved, so a year costs one point a day.
+
+The TaskPanelsTests in `tests/test_otel_collector.py` write totals in that shape, with a resend and a dip, into a
+VictoriaMetrics run with the cluster's point and memory limits, provision the dashboard into Grafana and send each saved
+target through its query API at 30 days and a year. Check the live panels with `gcx`, for example
+`timeout 20 gcx metrics query 'sum(delta(infinitary_changes_merged_total{kind="merged"}[30d]))'`.
+
 ## devtools
 
 `deploy` applies the personal-profile devtools by default (`devtools_enabled: true` in

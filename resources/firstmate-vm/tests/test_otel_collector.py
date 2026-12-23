@@ -58,6 +58,8 @@ CLUSTER_STORE = {
 # The panels that read the home exporter's series (HOO-522 exporter-panels). The provider panels' tests read
 # 30 days and a year, and a year of one-minute subqueries is past the store's query memory.
 EXPORTER_PANELS = {"Exporter confirmed through", "Exporter lag", "Spend by project", "Spend by Control4 driver", "Project spend, rolling 24 hours"}
+# The panels that read the home exporter's task and pull request totals; the provider tests have no such series.
+TASK_PANELS = {"Tasks completed", "Pull requests merged", "Tasks completed per day", "Pull requests merged per day"}
 
 # What the posting container runs: reads {"url", "body"} from standard input, posts it the way
 # Infinitary does (JSON, plain http) and prints the status.
@@ -303,10 +305,10 @@ class Stack:
         now = int(time.time())
         return {"start": str(now - 400 * DAY), "end": str(now + 60)}
 
-    def import_samples(self, samples):
+    def import_samples(self, samples, name="infinitary_attributed_cost_usd"):
         """Writes exporter samples, each (labels, value, unix seconds), into the store as the exporter's remote write would."""
         lines = "".join(
-            "infinitary_attributed_cost_usd{%s} %s %d\n" % (",".join(f'{k}="{v}"' for k, v in labels.items()), value, at * 1000)
+            "%s{%s} %s %d\n" % (name, ",".join(f'{k}="{v}"' for k, v in labels.items()), value, at * 1000)
             for labels, value, at in samples
         )
         request = urllib.request.Request(self.query_url + "/api/v1/import/prometheus", lines.encode(), method="POST")
@@ -544,7 +546,7 @@ class SpendPipelineTests(unittest.TestCase):
         failure = {"Failed points", "Failed points over time"}
         self.assertTrue(failure <= set(self.panels()))
         for title, panel in self.panels().items():
-            if title in EXPORTER_PANELS:
+            if title in EXPORTER_PANELS | TASK_PANELS:
                 continue
             for days in (30, 365):
                 (target,) = panel["targets"]
@@ -705,7 +707,7 @@ class ProvisionedDashboardTests(unittest.TestCase):
         failure = {"Failed points", "Failed points over time"}
         spend = sum(c["usd"] for c in self.kept)
         for panel in panels:
-            if panel["title"] in EXPORTER_PANELS:
+            if panel["title"] in EXPORTER_PANELS | TASK_PANELS:
                 continue
             for days in (30, 365):
                 (target,) = panel["targets"]
@@ -745,8 +747,58 @@ class DashboardWiringTests(unittest.TestCase):
         self.assertIn(f"dashboards/{DASHBOARD.name}", files[mounted])
 
 
+class GrafanaPanelReads:
+    """Sends a dashboard panel's saved target through Grafana's query API. Needs self.stack with Grafana started and self.END."""
+
+    @staticmethod
+    def resolved(datasource):
+        """The dashboard's source picker is a browser-side variable; the store's provisioned uid stands in for what it selects."""
+        return dict(datasource, uid="vm") if datasource["uid"] == "${datasource}" else datasource
+
+    def panel(self, title):
+        dashboard = self.stack.grafana("/api/dashboards/uid/infinitary-spend")["dashboard"]
+        (panel,) = [p for p in dashboard["panels"] if p["title"] == title]
+        return panel
+
+    def frames(self, title, start=None, end=None):
+        """The saved target sent as Grafana sends it for a range, as {legend: [(unix second, value)]}."""
+        panel = self.panel(title)
+        (target,) = panel["targets"]
+        start, end = start or self.END - 7 * DAY, end or self.END
+        instant = bool(target.get("instant"))
+        max_points = panel.get("maxDataPoints", 1000)
+        query = {
+            "refId": target["refId"], "datasource": self.resolved(target["datasource"]), "expr": target["expr"],
+            "instant": instant, "range": bool(target.get("range", not instant)),
+            "intervalMs": max((end - start) * 1000 // max_points, 1000), "maxDataPoints": max_points,
+            "legendFormat": target.get("legendFormat", ""),
+            **({"interval": target["interval"]} if "interval" in target else {}),
+        }
+        answer = self.stack.grafana("/api/ds/query", {"queries": [query], "from": str(start * 1000), "to": str(end * 1000)})
+        out = {}
+        for frame in answer["results"][target["refId"]].get("frames", []):
+            if len(frame["schema"]["fields"]) < 2:
+                continue
+            name = frame["schema"]["fields"][1]["config"].get("displayNameFromDS", "")
+            times, values = frame["data"]["values"]
+            out[name] = [(t // 1000, v) for t, v in zip(times, values) if v is not None]
+        return out
+
+    def last(self, title, **window):
+        return {name: points[-1][1] for name, points in self.frames(title, **window).items()}
+
+    def only_value(self, title, **window):
+        (value,) = self.last(title, **window).values()
+        return value
+
+    def approx(self, found, wanted):
+        self.assertEqual(set(found), set(wanted), found)
+        for key, value in wanted.items():
+            self.assertAlmostEqual(found[key], value, places=6, msg=f"{key}: {found}")
+
+
 @unittest.skipUnless(docker_usable(), "docker is needed")
-class ExporterPanelsTests(unittest.TestCase):
+class ExporterPanelsTests(GrafanaPanelReads, unittest.TestCase):
     """HOO-522 exporter-panels: Grafana shows spend by project, by Control4 driver and per project over time, and says how far the exporter has confirmed.
 
     The samples have the wire shape the finished exporter sends (PERS-1): one sample per minute at the minute's
@@ -798,46 +850,6 @@ class ExporterPanelsTests(unittest.TestCase):
             and cls.stack.query("count(infinitary_cost_export_confirmed_through_seconds)", end) != {},
             "the samples to be readable",
         )
-
-    def panel(self, title):
-        dashboard = self.stack.grafana("/api/dashboards/uid/infinitary-spend")["dashboard"]
-        (panel,) = [p for p in dashboard["panels"] if p["title"] == title]
-        return panel
-
-    def frames(self, title, start=None, end=None):
-        """The saved target sent as Grafana sends it for a range, as {legend: [(unix second, value)]}."""
-        panel = self.panel(title)
-        (target,) = panel["targets"]
-        start, end = start or self.END - 7 * DAY, end or self.END
-        instant = bool(target.get("instant"))
-        max_points = panel.get("maxDataPoints", 1000)
-        query = {
-            "refId": target["refId"], "datasource": target["datasource"], "expr": target["expr"],
-            "instant": instant, "range": bool(target.get("range", not instant)),
-            "intervalMs": max((end - start) * 1000 // max_points, 1000), "maxDataPoints": max_points,
-            "legendFormat": target.get("legendFormat", ""),
-        }
-        answer = self.stack.grafana("/api/ds/query", {"queries": [query], "from": str(start * 1000), "to": str(end * 1000)})
-        out = {}
-        for frame in answer["results"][target["refId"]].get("frames", []):
-            if len(frame["schema"]["fields"]) < 2:
-                continue
-            name = frame["schema"]["fields"][1]["config"].get("displayNameFromDS", "")
-            times, values = frame["data"]["values"]
-            out[name] = [(t // 1000, v) for t, v in zip(times, values) if v is not None]
-        return out
-
-    def last(self, title, **window):
-        return {name: points[-1][1] for name, points in self.frames(title, **window).items()}
-
-    def only_value(self, title, **window):
-        (value,) = self.last(title, **window).values()
-        return value
-
-    def approx(self, found, wanted):
-        self.assertEqual(set(found), set(wanted), found)
-        for key, value in wanted.items():
-            self.assertAlmostEqual(found[key], value, places=6, msg=f"{key}: {found}")
 
     def test_the_cost_source_is_kept_out_of_the_dashboards_source_picker_and_every_exporter_panel_ends_where_the_stats_do(self):
         dashboard = self.stack.grafana("/api/dashboards/uid/infinitary-spend")["dashboard"]
@@ -922,3 +934,98 @@ class ExporterPanelsTests(unittest.TestCase):
         self.assertEqual(self.only_value("Exporter lag"), 900)
         # A window that ends before the first heartbeat has no value to show: no data, not zero.
         self.assertEqual(self.frames("Exporter lag", start=self.END - 3 * DAY, end=self.END - 2 * DAY), {})
+
+
+@unittest.skipUnless(docker_usable(), "docker is needed")
+class TaskPanelsTests(GrafanaPanelReads, unittest.TestCase):
+    """The Tasks and pull requests row: Infinitary tasks completed and pull requests merged, from the running totals the home exporter sends.
+
+    The samples are the exporter's wire shape: infinitary_tasks_closed_total{project, reason} and
+    infinitary_changes_merged_total{project, kind}, one running total a day from 400 days back, sent twice (a resend
+    leaves two copies in the store). The totals are not counters: deleting a task lowers one, which a counter-reset
+    reading (increase) would count as a whole new total. The store runs with the cluster's point and memory limits and query cache."""
+
+    END = int(time.time()) // 60 * 60 - 3600
+    DIP_DAYS_AGO = 10
+
+    @staticmethod
+    def total(days_ago, per_day, dip=0):
+        """The running total `days_ago` days before END: per_day more each day, and `dip` fewer once the deletion DIP_DAYS_AGO ago has happened."""
+        return per_day * (400 - days_ago) - (dip if days_ago < TaskPanelsTests.DIP_DAYS_AGO else 0)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.stack = Stack(collector=False, cluster_store=True)
+        cls.addClassCleanup(cls.stack.close)
+        end = cls.END
+        tasks = [
+            # Counted: HOO merged 2 a day with 3 tasks deleted on the dip day; COD answered 1 a day.
+            ({"project": "HOO", "reason": "merged"}, 2, 3),
+            ({"project": "COD", "reason": "answered"}, 1, 0),
+            ({"project": "COD", "reason": "released"}, 1, 0),
+            # Not counted: superseded and a dropped reason.
+            ({"project": "HOO", "reason": "superseded"}, 5, 0),
+            ({"project": "HOO", "reason": "cancelled"}, 7, 0),
+        ]
+        changes = [
+            ({"project": "HOO", "kind": "merged"}, 1, 0),
+            ({"project": "COD", "kind": "merged"}, 1, 1),
+            ({"project": "HOO", "kind": "closed"}, 4, 0),
+        ]
+        for name, group in (("infinitary_tasks_closed_total", tasks), ("infinitary_changes_merged_total", changes)):
+            samples = [(labels, cls.total(n, per_day, dip), end - n * DAY) for labels, per_day, dip in group for n in range(400, -1, -1)]
+            cls.stack.import_samples(samples, name)
+            cls.stack.import_samples(samples, name)
+        cls.stack.start_grafana()
+        cls.stack.wait_for(
+            lambda: cls.stack.query("count(infinitary_tasks_closed_total)", end) != {}
+            and cls.stack.query("count(infinitary_changes_merged_total)", end) != {},
+            "the totals to be readable",
+        )
+
+    def stat(self, title, days):
+        return self.only_value(title, start=self.END - days * DAY)
+
+    def test_every_new_panel_reads_the_victoriametrics_source_the_dashboard_picks(self):
+        for title in TASK_PANELS:
+            panel = self.panel(title)
+            with self.subTest(panel=title):
+                self.assertEqual(panel["datasource"]["uid"], "${datasource}")
+                self.assertEqual(panel["targets"][0]["datasource"]["uid"], "${datasource}")
+
+    def test_tasks_completed_counts_the_six_done_reasons_over_30_days_and_a_year_with_a_resend_and_a_dip(self):
+        # 30 days: HOO merged 2 x 30 less the 3 deleted, COD answered 30 and released 30. Superseded and cancelled add nothing.
+        self.assertEqual(self.stat("Tasks completed", 30), 2 * 30 - 3 + 30 + 30)
+        self.assertEqual(self.stat("Tasks completed", 365), 2 * 365 - 3 + 365 + 365)
+
+    def test_pull_requests_merged_counts_only_merged_over_30_days_and_a_year(self):
+        # HOO 1 a day, COD 1 a day less 1 deleted; the closed kind is left out.
+        self.assertEqual(self.stat("Pull requests merged", 30), 30 + 30 - 1)
+        self.assertEqual(self.stat("Pull requests merged", 365), 365 + 365 - 1)
+
+    def test_a_dip_lowers_the_count_of_a_range_that_holds_it_and_a_range_before_or_after_it_is_not_touched(self):
+        # The 3 tasks were deleted 10 days before END.
+        self.assertEqual(self.stat("Tasks completed", 14), 2 * 14 + 14 + 14 - 3)
+        self.assertEqual(self.stat("Tasks completed", 7), 2 * 7 + 7 + 7)
+        self.assertEqual(self.only_value("Tasks completed", start=self.END - 42 * DAY, end=self.END - 12 * DAY), 2 * 30 + 30 + 30)
+
+    def test_the_per_day_charts_give_each_project_its_days_change_and_answer_over_30_days_and_a_year(self):
+        def days(found, project):
+            # Grafana starts the first step at the UTC midnight before the range, and the store answers that step with 0; its bar has no height.
+            return [v for _, v in found[project][1:]]
+
+        for span in (30, 365):
+            start = self.END - span * DAY
+            with self.subTest(days=span):
+                found = self.frames("Tasks completed per day", start=start)
+                self.assertEqual(set(found), {"HOO", "COD"})
+                self.assertGreaterEqual(len(found["COD"]), span)
+                self.assertLessEqual(len(found["COD"]), span + 1)
+                self.assertEqual(set(days(found, "COD")), {2.0})
+                # The dip day shows 2 - 3 for HOO, never a counter reset's whole total.
+                self.assertEqual(sorted(set(days(found, "HOO"))), [-1.0, 2.0])
+                self.assertEqual(days(found, "HOO").count(-1.0), 1)
+                merged = self.frames("Pull requests merged per day", start=start)
+                self.assertEqual(set(merged), {"HOO", "COD"})
+                self.assertEqual(set(days(merged, "HOO")), {1.0})
+                self.assertEqual(sorted(set(days(merged, "COD"))), [0.0, 1.0])

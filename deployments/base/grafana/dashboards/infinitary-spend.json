@@ -2,7 +2,7 @@
   "annotations": {
     "list": []
   },
-  "description": "Infinitary's estimated spend and tokens, from two independent paths. The provider, model, token and failed-point panels come from Infinitary's Usage reporting connection through the OpenTelemetry Collector on firstmate-vm (resources/firstmate-vm, tasks/otel-collector.yml); each batch is delta data sent once, so those panels sum the points in their window (sum_over_time), never rate or increase, and their data starts when Usage reporting is saved. The Projects and Control4 drivers row comes from the home cost exporter, which writes infinitary_attributed_cost_usd and a heartbeat straight to the same store; its panels count one value per minute and label set, and read through the victoriametrics-cost data source, which skips the store's query cache.",
+  "description": "Infinitary's estimated spend and tokens, from two independent paths. The provider, model, token and failed-point panels come from Infinitary's Usage reporting connection through the OpenTelemetry Collector on firstmate-vm (resources/firstmate-vm, tasks/otel-collector.yml); each batch is delta data sent once, so those panels sum the points in their window (sum_over_time), never rate or increase, and their data starts when Usage reporting is saved. The Projects and Control4 drivers row comes from the home cost exporter, which writes infinitary_attributed_cost_usd and a heartbeat straight to the same store; its panels count one value per minute and label set, and read through the victoriametrics-cost data source, which skips the store's query cache. The Tasks and pull requests row comes from the same exporter's running totals infinitary_tasks_closed_total and infinitary_changes_merged_total; its panels take the change over their window with delta(), never sum_over_time or increase().",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -1209,6 +1209,289 @@
         }
       },
       "maxDataPoints": 200
+    },
+    {
+      "type": "row",
+      "title": "Tasks and pull requests",
+      "id": 24,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 64
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "stat",
+      "title": "Tasks completed",
+      "id": 25,
+      "description": "Tasks Infinitary closed with the reason answered, finished, merged, landed, released or settled, over the dashboard's range. Superseded and the dropped reasons are not counted. The series are running totals the home exporter sends every five minutes, so the panel takes the change over its window with delta(); increase() would read a total that drops after a deleted task as a counter reset, and sum_over_time would add the totals up. A resent total changes nothing.",
+      "gridPos": {
+        "h": 4,
+        "w": 12,
+        "x": 0,
+        "y": 65
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum(delta(infinitary_tasks_closed_total{reason=~\"answered|finished|merged|landed|released|settled\"}[$__range]))",
+          "legendFormat": "",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "decimals": 0,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "auto"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Pull requests merged",
+      "id": 26,
+      "description": "Pull requests Infinitary merged (kind merged) over the dashboard's range. The series are running totals the home exporter sends every five minutes, so the panel takes the change over its window with delta(); increase() would read a total that drops after a deleted task as a counter reset, and sum_over_time would add the totals up. A resent total changes nothing.",
+      "gridPos": {
+        "h": 4,
+        "w": 12,
+        "x": 12,
+        "y": 65
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum(delta(infinitary_changes_merged_total{kind=\"merged\"}[$__range]))",
+          "legendFormat": "",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "decimals": 0,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "auto"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Tasks completed per day",
+      "id": 27,
+      "description": "Tasks closed as answered, finished, merged, landed, released or settled in each UTC day, stacked by project. The series are running totals the home exporter sends every five minutes, so the panel takes the change over its window with delta(); increase() would read a total that drops after a deleted task as a counter reset, and sum_over_time would add the totals up. A resent total changes nothing.",
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 69
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (project) (delta(infinitary_tasks_closed_total{reason=~\"answered|finished|merged|landed|released|settled\"}[1d]))",
+          "legendFormat": "{{project}}",
+          "refId": "A",
+          "instant": false,
+          "range": true,
+          "interval": "1d"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "No data",
+          "decimals": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 1,
+            "fillOpacity": 80,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "sum"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "maxDataPoints": 400
+    },
+    {
+      "type": "timeseries",
+      "title": "Pull requests merged per day",
+      "id": 28,
+      "description": "Pull requests merged in each UTC day, stacked by project. The series are running totals the home exporter sends every five minutes, so the panel takes the change over its window with delta(); increase() would read a total that drops after a deleted task as a counter reset, and sum_over_time would add the totals up. A resent total changes nothing.",
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 69
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (project) (delta(infinitary_changes_merged_total{kind=\"merged\"}[1d]))",
+          "legendFormat": "{{project}}",
+          "refId": "A",
+          "instant": false,
+          "range": true,
+          "interval": "1d"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "No data",
+          "decimals": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 1,
+            "fillOpacity": 80,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "sum"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "maxDataPoints": 400
     }
   ],
   "refresh": "5m",
