@@ -210,10 +210,11 @@ The `Proxmox VE host` dashboard (`deployments/base/grafana/dashboards/pve.json`,
 | `PVEDriveWriteSlow`                      | warning           | `nvme0n1` averages over 100 ms per write for 2 minutes                                                                                                                                                              |
 
 - **`PVEHostMetricsMissing` is not `PBSMetricsMissing`.** Both hosts send `memory_memtotal`, so the rule selects `object="nodes"`, which the backup server's series do not carry. It covers pve-next alone; a node that joins is added to the private list of `PVEExpectedNodeMetricsMissing`, and removing its name retires its alert.
+- **The NVMe health heartbeat is watched per node.** Each node's NVMe health timer pushes `nvme_health_push_timestamp_seconds` under its own `host` label. `PVENVMeHealthMetricsMissing` names pve-next in the `pve` VMRule, and a rule of the same name in `pve-expected-nodes` reads the same private list for any other node, so one node whose timer has not pushed for 25 minutes raises it while the other keeps pushing, also a listed node that never pushed.
 - **The critical route also opens a Jira work item.** `PVELocalLVMCritical` is critical, so besides the push it opens an incident work item like every critical alert (see [Incidents in Jira](#incidents-in-jira)).
 - **A down host cannot report itself.** Grafana, VictoriaMetrics and vmalert run on k8s-main, a guest of `pve-next`, so a dead host raises nothing here. The Healthchecks.io heartbeat covers that case.
 - **Sensor and drive rules need only one container.** They take `max` over node_exporter in the tailscale and pihole-1 containers, so either is enough. The earlier `NodeDiskWriteLatencyHigh` watches the drive from the k8s-main guest, which no longer sees it.
-- **Unit tests.** `apps/pve/tests/pve-rules.test.yaml` covers each rule firing, its edge and the series that must stay quiet (`yarn nx test pve`; needs Docker).
+- **Unit tests.** `apps/pve/tests/pve-rules.test.yaml` covers each rule firing, its edge and the series that must stay quiet, and `pve-rules-expected.test.yaml` the rules of the private list, rendered by the Flux CLI with a stand-in name (`yarn nx test pve`; needs Docker). A bounded check (`apps/pve/tests/nvme_heartbeat_cases.py`) runs `PVENVMeHealthMetricsMissing` over every push history of pve-next, a listed node and an unlisted host, with the secret present and absent.
 
 ## Proxmox Backup Server
 
