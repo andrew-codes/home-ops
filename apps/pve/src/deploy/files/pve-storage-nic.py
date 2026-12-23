@@ -10,7 +10,9 @@ verdict:
                           in Mbit/s (null with no link), the bridge or bond it is a port
                           of right now (master), its addresses, and every bridge the
                           interfaces files configure it as a port of (configured_in)
-  bridges                 every bridge: its ports right now and its addresses
+  bridges                 every bridge: its physical_ports right now (entries with a
+                          `device` link), its other_ports (guest taps, veths, bridges)
+                          and its addresses
   default_route_interface the interface that holds the default route
 
 The decisions made from these facts (is this port free, is the bridge right, is the link
@@ -95,7 +97,16 @@ def probe(sys_net, interfaces_files, addr_json, route_json):
             ports = sorted(os.listdir(os.path.join(base, "brif"))) if os.path.isdir(
                 os.path.join(base, "brif")
             ) else []
-            bridges.append({"name": name, "ports": ports, "addresses": addresses.get(name, [])})
+            # Only physical ports decide whether a bridge is free or right: a running guest's tap
+            # joins and leaves the bridge on its own and says nothing about the host's wiring.
+            bridges.append(
+                {
+                    "name": name,
+                    "physical_ports": [p for p in ports if os.path.exists(os.path.join(sys_net, p, "device"))],
+                    "other_ports": [p for p in ports if not os.path.exists(os.path.join(sys_net, p, "device"))],
+                    "addresses": addresses.get(name, []),
+                }
+            )
             continue
         # A physical port has a `device` link to its PCI or USB parent; bridges, taps and veths do not.
         if not os.path.exists(os.path.join(base, "device")):

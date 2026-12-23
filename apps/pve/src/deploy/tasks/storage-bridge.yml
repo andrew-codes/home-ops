@@ -6,7 +6,8 @@
 # `ifup vmbr1`, so nothing on the management path is reloaded.
 #
 # pve_storage_nic has no default (vars/pve-next.yml). The play refuses a port that is
-# unknown, in a bridge, configured in another stanza or holding an address, so a wrong name
+# unknown, in a bridge, configured in another stanza or holding an address,
+# or when the bridge already has another physical port (a guest's tap does not count), so a wrong name
 # cannot take the host off the network. It writes only when pve_storage_apply is true
 # (PVE_STORAGE_BRIDGE=apply); otherwise it prints what it would do. It needs no cable: a
 # bridge over a port without a link is valid. The uplink check waits for the cable, see
@@ -37,7 +38,7 @@
       - storage_nic_found[0].master in [none, pve_storage_bridge]
       - storage_nic_found[0].configured_in | difference([pve_storage_bridge]) | length == 0
       - storage_nic_found[0].addresses | length == 0
-      - storage_bridge_found | length == 0 or (storage_bridge_found[0].ports | difference([pve_storage_nic]) | length == 0)
+      - storage_bridge_found | length == 0 or (storage_bridge_found[0].physical_ports | difference([pve_storage_nic]) | length == 0)
       - storage_state.default_route_interface != pve_storage_bridge
     fail_msg: >-
       '{{ pve_storage_nic }}' is not a free spare port: it is not a physical port of this host
@@ -45,7 +46,7 @@
       '{{ (storage_nic_found | first | default({})).master | default('') }}'
       or configured as one of '{{ (storage_nic_found | first | default({})).configured_in | default([]) | join(', ') }}',
       or it holds an address ({{ (storage_nic_found | first | default({})).addresses | default([]) | join(', ') }}),
-      or {{ pve_storage_bridge }} already has other ports. Nothing changed. Run
+      or {{ pve_storage_bridge }} already has another physical port (guest ports do not count). Nothing changed. Run
       `nx run pve:probe-storage` and check PVE_STORAGE_NIC.
     quiet: true
 
@@ -60,7 +61,7 @@
   ansible.builtin.set_fact:
     storage_file_wanted: "{{ lookup('ansible.builtin.template', 'storage-bridge.j2') }}"
     storage_file_current_text: "{{ (storage_file_current.content | b64decode) if storage_file_current.content is defined else '' }}"
-    storage_bridge_up: "{{ (storage_bridge_found | length == 1) and (storage_bridge_found[0].ports == [pve_storage_nic]) }}"
+    storage_bridge_up: "{{ (storage_bridge_found | length == 1) and (storage_bridge_found[0].physical_ports == [pve_storage_nic]) }}"
 
 - name: Say what would change
   ansible.builtin.debug:

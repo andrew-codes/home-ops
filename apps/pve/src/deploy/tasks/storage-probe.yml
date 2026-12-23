@@ -19,7 +19,8 @@
 - name: Report each bridge
   ansible.builtin.debug:
     msg: >-
-      {{ item.name }}: ports {{ item.ports | join(', ') if item.ports else 'none' }},
+      {{ item.name }}: physical ports {{ item.physical_ports | join(', ') if item.physical_ports else 'none' }},
+      other ports (guests, not counted) {{ item.other_ports | join(', ') if item.other_ports else 'none' }},
       {{ 'address ' ~ item.addresses | join(', ') if item.addresses else 'no address' }}{{ ' (holds the default route)' if item.name == storage_state.default_route_interface else '' }}
   loop: "{{ storage_state.bridges }}"
   loop_control:

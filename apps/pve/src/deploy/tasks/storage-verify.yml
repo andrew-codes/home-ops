@@ -33,8 +33,8 @@
     storage_results:
       - name: "{{ pve_storage_nic }} is a physical port of this host"
         ok: "{{ storage_nic_found | length == 1 }}"
-      - name: "{{ pve_storage_bridge }} exists and has exactly {{ pve_storage_nic }} as its port"
-        ok: "{{ storage_bridge_found | length == 1 and storage_bridge_found[0].ports == [pve_storage_nic] }}"
+      - name: "{{ pve_storage_bridge }} exists and has exactly {{ pve_storage_nic }} as its physical port"
+        ok: "{{ storage_bridge_found | length == 1 and storage_bridge_found[0].physical_ports == [pve_storage_nic] }}"
       - name: "{{ pve_storage_bridge }} and {{ pve_storage_nic }} hold no address"
         ok: "{{ storage_bridge_found | length == 1 and storage_bridge_found[0].addresses | length == 0 and storage_nic_found | length == 1 and storage_nic_found[0].addresses | length == 0 }}"
       - name: "{{ pve_storage_interfaces_file }} is what apps/pve writes"
@@ -44,7 +44,7 @@
           {{ storage_state.default_route_interface is not none
              and storage_state.default_route_interface != pve_storage_bridge
              and not (storage_bridge_found | selectattr('name', 'equalto', storage_state.default_route_interface)
-                      | selectattr('ports', 'contains', pve_storage_nic) | list | length > 0) }}
+                      | selectattr('physical_ports', 'contains', pve_storage_nic) | list | length > 0) }}
 
 - name: Add the link check once the cable is confirmed
   ansible.builtin.set_fact:

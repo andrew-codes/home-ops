@@ -90,6 +90,20 @@ class FakeNet:
             (self.net / master / "brif").mkdir(exist_ok=True)
             (self.net / master / "brif" / name).write_text("")
 
+    def guest_port(self, bridge, name):
+        """A guest's tap or veth: a port of the bridge with no `device` link, as the kernel shows one."""
+        (self.net / name).mkdir(exist_ok=True)
+        (self.net / bridge / "brif").mkdir(exist_ok=True)
+        (self.net / bridge / "brif" / name).write_text("")
+
+    def storage_case(self, physical, guests, bridge="vmbr1"):
+        """vmbr1 holding the physical ports `physical` (of nic1 and nic2) and the guest ports `guests`."""
+        self.bridge(bridge, [])
+        for name in ("nic1", "nic2"):
+            self.nic(name, carrier=False, master=bridge if name in physical else None)
+        for guest in guests:
+            self.guest_port(bridge, guest)
+
     def bridge(self, name, ports):
         directory = self.net / name
         directory.mkdir(exist_ok=True)
@@ -143,9 +157,27 @@ class HelperTests(unittest.TestCase):
 
         self.assertEqual(
             facts["bridges"],
-            [{"name": "vmbr0", "ports": [MANAGEMENT], "addresses": ["10.5.10.5/24"]}],
+            [{"name": "vmbr0", "physical_ports": [MANAGEMENT], "other_ports": [], "addresses": ["10.5.10.5/24"]}],
         )
         self.assertEqual(facts["default_route_interface"], "vmbr0")
+
+    # Intent: HOO-679 part storage-move-tooling - a running guest's tap on vmbr1 is not a
+    # port of the host's wiring, so the report keeps it apart from the physical ports.
+    def test_a_bridge_lists_its_physical_ports_apart_from_its_guest_ports(self):
+        self.fake.storage_case(["nic1"], ["tap120144i1"])
+
+        vmbr1 = next(b for b in self.probe()["bridges"] if b["name"] == "vmbr1")
+
+        self.assertEqual(vmbr1["physical_ports"], ["nic1"])
+        self.assertEqual(vmbr1["other_ports"], ["tap120144i1"])
+
+    def test_a_bridge_with_only_a_guest_port_has_no_physical_port(self):
+        self.fake.storage_case([], ["tap120144i1"])
+
+        vmbr1 = next(b for b in self.probe()["bridges"] if b["name"] == "vmbr1")
+
+        self.assertEqual(vmbr1["physical_ports"], [])
+        self.assertEqual(vmbr1["other_ports"], ["tap120144i1"])
 
     def test_a_port_configured_in_a_file_but_not_yet_up_is_still_reported(self):
         (self.fake.interfaces_d / "other").write_text(
@@ -369,6 +401,74 @@ class StorageTaskTests(unittest.TestCase):
         self.assertEqual(self.storage_file.read_text(), "# the previous storage file\n")
         self.assertEqual(self.writes(), [])
 
+    # Intent: HOO-679 part storage-move-tooling. While k8s-main runs, its tap is a port of
+    # vmbr1; moving storage to nic2 must still work once nic1 has left (ip link set nic1 nomaster).
+    def test_the_bridge_is_written_for_nic2_while_k8s_main_runs_once_nic1_has_left(self):
+        self.fake.storage_case([], ["tap120144i1"])
+
+        result = self.run_tasks("storage-bridge.yml", {"pve_storage_nic": "nic2", "pve_storage_apply": True})
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("iface vmbr1 inet manual\n    bridge-ports nic2", self.storage_file.read_text())
+        self.assertEqual(self.writes(), [["ifup", "vmbr1"]])
+
+    def test_the_bridge_is_refused_for_nic2_while_nic1_is_still_in_it_even_with_a_guest_port(self):
+        self.fake.storage_case(["nic1"], ["tap120144i1"])
+
+        result = self.run_tasks("storage-bridge.yml", {"pve_storage_nic": "nic2", "pve_storage_apply": True})
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("already has another physical port", result.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_verify_passes_the_bridge_check_while_k8s_main_runs(self):
+        self.fake.storage_case(["nic2"], ["tap120144i1"])
+        self.run_tasks("storage-bridge.yml", {"pve_storage_nic": "nic2", "pve_storage_apply": True})
+
+        result = self.run_tasks("storage-verify.yml", {"pve_storage_nic": "nic2"})
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS - vmbr1 exists and has exactly nic2 as its physical port", result.stdout)
+
+    # Rule (HOO-679): deploy-storage writes vmbr1 only when it holds no physical port but the
+    # named one, verify-storage passes only when the named port is its one physical port, and
+    # guest ports never change either verdict. Bounded check: every set of physical ports
+    # drawn from nic1 and nic2, with no guest port, one tap and a tap plus a veth, for each
+    # named port, run through the real task files. The expected answers come from the set.
+    GUEST_SETS = ([], ["tap120144i1"], ["tap120144i1", "veth200i0"])
+
+    def test_the_bridge_is_judged_by_its_physical_ports_for_every_port_set(self):
+        cases = 0
+        for physical in ([], ["nic1"], ["nic2"], ["nic1", "nic2"]):
+            for guests in self.GUEST_SETS:
+                for named in ("nic1", "nic2"):
+                    with self.subTest(physical=physical, guests=guests, named=named):
+                        self.fake = FakeNet(self.root / f"case{cases}")
+                        cases += 1
+                        self.fake.storage_case(physical, guests)
+                        if self.storage_file.exists():
+                            self.storage_file.unlink()
+
+                        result = self.run_tasks(
+                            "storage-bridge.yml", {"pve_storage_nic": named, "pve_storage_apply": True}
+                        )
+
+                        if set(physical) <= {named}:
+                            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                            self.assertEqual(self.writes(), [["ifup", "vmbr1"]])
+                        else:
+                            self.assertNotEqual(result.returncode, 0)
+                            self.assertEqual(self.writes(), [])
+
+                        verdict = self.run_tasks(
+                            "storage-verify.yml", {"pve_storage_nic": named}
+                        )
+                        bridge_check = f"vmbr1 exists and has exactly {named} as its physical port"
+                        self.assertIn(
+                            ("PASS - " if physical == [named] else "FAIL - ") + bridge_check, verdict.stdout
+                        )
+        self.assertEqual(cases, 24)
+
     # storage-verify.yml
 
     def verified_host(self, link=False, speed=None):
@@ -385,7 +485,7 @@ class StorageTaskTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("FAIL", result.stdout)
-        self.assertIn("PASS - vmbr1 exists and has exactly enp5s0 as its port", result.stdout)
+        self.assertIn("PASS - vmbr1 exists and has exactly enp5s0 as its physical port", result.stdout)
         self.assertIn("PAUSED - enp5s0 link check: STORAGE_LINKS_CABLED is not confirmed", result.stdout)
 
     def test_verify_fails_the_link_check_when_the_cable_is_confirmed_but_there_is_no_link(self):
@@ -433,7 +533,7 @@ class StorageTaskTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("enp5s0: aa:bb:cc:dd:ee:01, link down, in no bridge, no address", result.stdout)
         self.assertIn("enp2s0: aa:bb:cc:dd:ee:01, link up at 1000 Mbit/s, port of vmbr0", result.stdout)
-        self.assertIn("vmbr0: ports enp2s0", result.stdout)
+        self.assertIn("vmbr0: physical ports enp2s0", result.stdout)
         self.assertEqual(self.writes(), [])
 
 
