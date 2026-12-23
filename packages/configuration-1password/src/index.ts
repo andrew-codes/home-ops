@@ -63,6 +63,7 @@ const sealedSecretNames = [
   "mqtt-credentials/username",
   "mqtt-passwd/passwd",
   "psn-accounts/accounts",
+  "pve-expected-nodes/PVE_EXPECTED_NODE_2",
   "regcred/email",
   "regcred/password",
   "regcred/server",

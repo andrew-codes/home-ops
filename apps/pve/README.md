@@ -81,28 +81,13 @@ is refused, so a typo never deploys to `pve-next`, and so is a blank `PVE_NODE`.
    router and check it equals the item's `host`. Only then set `PVE_NODE_RESERVATION=confirmed`: `deploy`
    of a node stops without it, before it contacts the node; without the reservation the reload can move
    the node and the play stops waiting on the old address, see [Network](#9-network-tasksnetworkyml).
-4. **Activate the node's metrics alert** (read and write access to 1Password and the cluster, so from
-   Andrew's MacBook Pro, with `OP_VAULT=home-ops` set). `PVEExpectedNodeMetricsMissing` stays quiet until the
-   node's private name is in the sealed secret `pve-expected-nodes`. The seal generator takes one input, the
-   environment. It seals every name in `sealedSecretNames` of
-   [`packages/configuration-1password`](../../packages/configuration-1password/src/index.ts), writes one
-   `<item>-sealed.yaml` per item under `infrastructure/production/secrets`, and rebuilds that folder's
-   `kustomization.yaml` resource list from the same names, so a name missing from `sealedSecretNames` at the
-   next seal drops its secret and Flux prunes it. So: (a) with `op`, create the item `pve-expected-nodes` with
-   the field `PVE_EXPECTED_NODE_2` set to the `hostname` of the `pve-node-2` item, not by hand; (b) add
-   `"pve-expected-nodes/PVE_EXPECTED_NODE_2"` to `sealedSecretNames` (it is not listed before this step,
-   because the generator fails on a listed field that has no value); (c) run
-   `yarn nx g @ha/secrets:seal production`; (d) commit the three results together: the `sealedSecretNames`
-   line, `pve-expected-nodes-sealed.yaml` and the changed `kustomization.yaml` (not the other re-sealed
-   files); (e) after Flux applies it, read back that the rule shows the node's name
-   (`kubectl get vmrule pve-expected-nodes -o yaml`), before the deploy. Only the 1Password approval prompt
-   needs a person.
+4. **Activate the node's metrics alert** (from Andrew's MacBook Pro, with `OP_VAULT=home-ops` set). For `pve-node-2` this step needs only read access: 1Password reads and read-only cluster access, the kubeconfig from the read-only item used inside process substitution. A vault write is needed only to fill a future node's field, which the 1Password approval prompt covers. `PVEExpectedNodeMetricsMissing` stays quiet until the node's private name is in the sealed secret `pve-expected-nodes`, but sealing the name does not build the rule. The rule needs a field in the secret, a line in [`pve-expected-nodes-vmrule.yaml`](../../deployments/production/pve-expected-nodes/pve-expected-nodes-vmrule.yaml) and its entry in `clusters/production/apps.yaml`, as that file's comments say. For `pve-node-2` all of it is already in place, so this step verifies it instead of creating it: (a) compare, without printing either value (for example by their hashes), the field `PVE_EXPECTED_NODE_2` of the 1Password item `pve-expected-nodes` with the `hostname` of the `pve-node-2` item; (b) check that `"pve-expected-nodes/PVE_EXPECTED_NODE_2"` is in `sealedSecretNames` of [`packages/configuration-1password`](../../packages/configuration-1password/src/index.ts) and that `pve-expected-nodes-sealed.yaml` is listed in `infrastructure/production/secrets/kustomization.yaml`; (c) after Flux applies the change, read back that the rule shows the node's name (`kubectl get vmrule pve-expected-nodes -o yaml`) and that the Kustomization `pve-expected-nodes` is Ready. Step (c) is read-only: the kubeconfig comes from the read-only 1Password item `op://agents/k8s-firstmate-readonly/kubeconfig`, used only inside process substitution, and it only GETs the VMRule and the Kustomization. For another node, do the rule's steps first, then copy the node's `hostname` into the field (never type it), add the name to `sealedSecretNames` once the field has a value (a listed field with no value makes the generator fail), run `yarn nx g @ha/secrets:seal production`, commit the list line, the new `<item>-sealed.yaml` and the changed `kustomization.yaml` together, not the other re-sealed files, and do step (c) before the deploy. Only the 1Password approval prompt needs a person.
 5. **Run the read-only checks** below.
 6. **Run `deploy`** with `PVE_NODE=pve-node-2` and `PVE_NODE_RESERVATION=confirmed`. The play first checks
    that the machine at `host` is named `hostname`, so an address that reaches another machine, `pve-next`
    included, stops it before it changes anything.
 
-**Read-only checks.** Before the first deploy, these confirm what the node will depend on:
+**Read-only checks.** Before the first deploy, these confirm what the node will depend on. The rule read-back of step 4 (c) is one of them, read-only as that step describes:
 the router's reservation for the node's port equals the item's `host`; the NAS answers as the UPS (NUT)
 server on its port and admits the node's client (the node's [NUT client](#8-nut-ups-monitoring-tasksnut-clientyml)
 runs a shutdown-capable monitor, so the shared UPS assumption must hold before it starts); and the
@@ -995,7 +980,7 @@ values, and `apps/pihole` (Pi-hole 1; Pi-hole 2 is on TrueNAS, not here), `apps/
 | `pve-node-2`         | `hostname`            | The second node's host name, as given in its installer. The play stops on a host with another name.                                                                                                                                                             |
 | `pve-node-2`         | `host`                | The address the deploy connects to.                                                                                                                                                                                                                             |
 | `pve-node-2`         | `password`            | Its root password, read like `pve-next`'s.                                                                                                                                                                                                                      |
-| `pve-expected-nodes` | `PVE_EXPECTED_NODE_2` | Sealed secret, created in the activation step of [Adding another node](#adding-another-node) (the name joins `sealedSecretNames` there): the host name of the second node, read by the `PVEExpectedNodeMetricsMissing` rule through Flux. Not read by this app. |
+| `pve-expected-nodes` | `PVE_EXPECTED_NODE_2` | Sealed secret, verified in the activation step of [Adding another node](#adding-another-node) (the field is filled from the node's `hostname` and its name is listed in `sealedSecretNames`): the host name of the second node, read by the `PVEExpectedNodeMetricsMissing` rule through Flux. Not read by this app. |
 
 **Reused as they are (check, do not change):**
 
