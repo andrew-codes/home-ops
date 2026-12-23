@@ -4,6 +4,7 @@ import concurrent.futures
 import itertools
 import json
 import re
+import time
 import unittest
 import urllib.request
 from pathlib import Path
@@ -53,6 +54,16 @@ NODES = ("pve-next", "second-node", "third-node")
 # on, is still in the past.
 CASE_EVERY = KEPT_FOR + 2 * 3600
 FIRST_READING = 40 * DAY
+# The cluster's VictoriaMetrics evaluates a read stamped near now this many seconds earlier
+# (-search.latencyOffset at its default; vmsingle.yaml does not set it). The panel reads the last
+# 2 minutes of the record before that, so a node leaves 150 seconds after its newest record sample.
+READ_LAG = 30
+RECORD_WINDOW = 120
+EDGE = RECORD_WINDOW + READ_LAG
+# Seconds from a node's newest record sample to a reading near now, 20 either side of that edge:
+# a reading that takes up to MAY_TAKE seconds still lands inside for the first.
+INSIDE_EDGE, OUTSIDE_EDGE = EDGE - 20, EDGE + 20
+MAY_TAKE = 15
 
 
 def panel(title):
@@ -80,6 +91,16 @@ def expected_tiles(states):
     if not listed:
         return {**ages, NODE_LIST: LIST_MISSING}
     return {node: ages.get(node, NO_RECENT_PUSH) for node in listed}
+
+
+def shown(reports, store, reading):
+    """The panel's tiles at reading as {name: value or mapped text}, or a list if a name shows twice."""
+    tiles = [(re.sub(r"\{\{(\w+)\}\}", lambda name: labels.get(name[1], ""), target["legendFormat"]),
+              mapped_text(reports, target["refId"], value))
+             for target in reports["targets"]
+             for labels, value in store.instant(target["expr"], reading)]
+    # A name shown twice would be two tiles for one node.
+    return dict(tiles) if len({name for name, _ in tiles}) == len(tiles) else tiles
 
 
 class Store(VictoriaMetrics):
@@ -127,22 +148,55 @@ class NVMeReportAge(unittest.TestCase):
                     for pushed in range(last - 3600, last + 1, EVERY):
                         lines.append(f'{HEARTBEAT}{{host="{node}"}} {pushed} {pushed * 1000}')
         store.push(lines)
-
-        def shown(reading):
-            tiles = [(re.sub(r"\{\{(\w+)\}\}", lambda name: labels.get(name[1], ""), target["legendFormat"]),
-                      mapped_text(reports, target["refId"], value))
-                     for target in reports["targets"]
-                     for labels, value in store.instant(target["expr"], reading)]
-            # A name shown twice would be two tiles for one node.
-            return dict(tiles) if len({name for name, _ in tiles}) == len(tiles) else tiles
-
         readings = [FIRST_READING + number * CASE_EVERY for number in range(len(cases))]
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
-            results = list(pool.map(shown, readings))
+            results = list(pool.map(lambda reading: shown(reports, store, reading), readings))
         wrong = [f"{case}: expected {expected_tiles(case)}, got {got}"
                  for case, got in zip(cases, results) if got != expected_tiles(case)]
         if wrong:
             self.fail(f"{len(wrong)} of {len(cases)} cases differ:\n" + "\n".join(wrong[:10]))
+
+
+class NVMeReportAgeNearNow(unittest.TestCase):
+    """Intent, from the panel's review: the record's 2 minute lookback runs from the cluster's
+    lagged evaluation time, not from the clock. Read here as Grafana reads the panel, at now."""
+
+    def test_the_record_names_a_node_until_its_newest_sample_is_two_and_a_half_minutes_old(self):
+        """A node whose newest record sample is 130 seconds old still shows, by its age or as
+        none in 7 days, and one whose newest is 170 seconds old has left; when every sample is
+        that old, the list counts as missing."""
+        reports = panel("pve NVMe reports")
+        recent, silent = 120, KEPT_FOR + DAY
+        cases = {
+            "nodes taken off while pve-next stays listed": (
+                {"pve-next": (recent, 0), "second-node": (recent, INSIDE_EDGE), "third-node": (recent, OUTSIDE_EDGE),
+                 "fourth-node": (silent, INSIDE_EDGE), "fifth-node": (silent, OUTSIDE_EDGE)},
+                {"pve-next": "age", "second-node": "age", "fourth-node": NO_RECENT_PUSH}),
+            "the whole record stopped inside the edge": (
+                {"pve-next": (recent, INSIDE_EDGE), "second-node": (silent, INSIDE_EDGE)},
+                {"pve-next": "age", "second-node": NO_RECENT_PUSH}),
+            "the whole record stopped outside the edge": (
+                {"pve-next": (recent, OUTSIDE_EDGE), "second-node": (silent, OUTSIDE_EDGE)},
+                {"pve-next": "age", NODE_LIST: LIST_MISSING}),
+        }
+        for name, (nodes, expected) in cases.items():
+            with self.subTest(name):
+                store = Store(self.addCleanup, cluster_read_lag=True)
+                began = time.time()
+                lines = []
+                for node, (pushed_ago, recorded_ago) in nodes.items():
+                    newest = int(began) - recorded_ago
+                    lines += [f'{MEMBERSHIP}{{host="{node}"}} 1 {at * 1000}'
+                              for at in range(newest - 900, newest + 1, RECORDED_EVERY)]
+                    last = int(began) - pushed_ago
+                    lines += [f'{HEARTBEAT}{{host="{node}"}} {at} {at * 1000}' for at in range(last - 3600, last + 1, EVERY)]
+                store.push(lines)
+                got = shown(reports, store, time.time())
+                took = time.time() - began
+                self.assertLess(took, MAY_TAKE, "the reading came too late for the cases either side of the edge")
+                kinds = ({tile: "age" if isinstance(value, float) else value for tile, value in got.items()}
+                         if isinstance(got, dict) else got)
+                self.assertEqual(kinds, expected)
 
 
 if __name__ == "__main__":
