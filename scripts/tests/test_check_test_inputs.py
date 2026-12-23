@@ -4,6 +4,8 @@ Intent: the check must report a tracked file a test reads outside its inputs, an
 """
 
 import importlib.util
+import json
+import unittest.mock
 import os
 import pathlib
 import subprocess
@@ -85,13 +87,13 @@ class ExecModeTests(unittest.TestCase):
     own = "package.json"
     other = "../../apps/pve/project.json"
 
-    def run_task(self, command, audit=True):
+    def run_task(self, command, audit=True, args=()):
         env = {**os.environ, "NX_TASK_TARGET_PROJECT": "string-utils", "NX_TASK_TARGET_TARGET": "test", "NX_NO_CLOUD": "true"}
         env.pop("NX_CLOUD_ACCESS_TOKEN", None)
         if audit:
             env["AUDIT_TEST_INPUTS"] = "1"
         return subprocess.run(
-            [sys.executable, str(check.ROOT / "scripts/bin/check-test-inputs.py"), "--exec", command],
+            [sys.executable, str(check.ROOT / "scripts/bin/check-test-inputs.py"), "--exec", command, *args],
             cwd=self.cwd, env=env, text=True, capture_output=True,
         )
 
@@ -108,6 +110,36 @@ class ExecModeTests(unittest.TestCase):
 
     def test_without_a_token_or_a_request_the_command_runs_unaudited(self):
         self.assertEqual(0, self.run_task(f"cat {self.other}", audit=False).returncode)
+
+    def test_arguments_after_the_command_reach_it_audited_or_not(self):
+        for audit in (True, False):
+            result = self.run_task("echo", audit=audit, args=["two words", "--flag"])
+            self.assertEqual("two words --flag\n", result.stdout, f"audit={audit}")
+
+    def test_an_unreadable_tracked_file_list_fails_the_audit(self):
+        failed = subprocess.CompletedProcess(["git", "ls-files"], 128, "", "fatal: not a git repository")
+        with unittest.mock.patch.object(check, "sh", return_value=failed):
+            with self.assertRaises(SystemExit):
+                check.tracked_files()
+
+
+class CacheKeyTests(unittest.TestCase):
+    """The audit changes what a stored result means, so it must change the key.
+
+    The captain chose to reuse only audited passes: an ordinary local pass must not satisfy an
+    audited run, and an edit to the audit must miss every pass the old audit stored."""
+
+    def inputs(self, target):
+        env = {**os.environ, "NX_DAEMON": "false", "NX_NO_CLOUD": "true"}
+        done = subprocess.run(["yarn", "nx", "show", "target", "inputs", target, "--json"], cwd=check.ROOT, env=env, text=True, capture_output=True)
+        self.assertEqual(0, done.returncode, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_every_kind_of_cacheable_test_is_keyed_on_the_audit_and_its_mode(self):
+        for target in ("string-utils:test", "pve:test", "firstmate-vm:test/ci-part", "firstmate-vm:test/not-python"):
+            found = self.inputs(target)
+            self.assertIn("scripts/bin/check-test-inputs.py", found["files"], target)
+            self.assertIn("AUDIT_TEST_INPUTS", found["environment"], target)
 
 
 if __name__ == "__main__":

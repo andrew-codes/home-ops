@@ -29,7 +29,7 @@ pr_json="$(read_yaml "$WORKFLOWS/pull-request-master.yml")" || exit 1
 # repository, which would make every file an input of this test.
 nx_json="$(cat "$ROOT/nx.json")"
 http_heartbeat_json="$(cat "$ROOT/packages/http-heartbeat/project.json")"
-targets_json="$(cd "$ROOT" && git ls-files -z '**/project.json' | xargs -0 jq -s '[.[] | .targets // {} | to_entries[] | {name: .key, cache: .value.cache}]')" || {
+targets_json="$(cd "$ROOT" && git ls-files -z '**/project.json' | xargs -0 jq -s '[.[] | .targets // {} | to_entries[] | {name: .key, cache: .value.cache, commands: ([.value.options, (.value.configurations // {})[]] | map([.commands[]?, .command?] | map(select(. != null))) | add)}]')" || {
   echo "FAIL  could not read the project files" >&2
   exit 1
 }
@@ -113,7 +113,7 @@ check "the pull request workflow reads no Nx Cloud token secret" "0" \
   '[.. | strings | select(test("NX_CLOUD_(ACCESS|READ)"))] | length' pr_json
 check "the read-write secret is read only where the token is set" "NX_CLOUD_ACCESS_TOKEN" \
   '[.jobs[].steps[]? | select(.env != null) | .env | to_entries[] | select(.value | tostring | test("secrets.NX_CLOUD_ACCESS_TOKEN")) | .key] | unique | join(",")' tests_json
-check "the token goes only to steps that run test targets" "firstmate-vm Python tests,pve tests,all other tests" \
+check "the token goes only to steps that run test targets" "firstmate-vm Python tests,pve and windows-dev tests,all other tests" \
   '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | .name | sub("^Run "; "")] | join(",")' tests_json
 # Intent: only tests whose reads the trace check can see completely are cached. scripts:test reads
 # the whole repository through a scratch clone, and windows-dev's tests time out under the trace.
@@ -128,17 +128,26 @@ check "scripts:test and windows-dev:test resolve to uncached" "scripts:test:fals
 # Intent: a run with an empty token (Dependabot, forks) runs every test with no cache of either kind.
 # Every cacheable call keeps the skip flag and its task dependencies' normal run (excluded only
 # because the cloud-free prepare step ran them), so the audit lives in the task, not in the workflow.
-check "each token step skips the cache when the token is empty and runs only yarn nx calls with the flag" "true" \
-  '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | .run as $r | ($r | contains("[ -n \"$NX_CLOUD_ACCESS_TOKEN\" ] || skip=\"--skip-nx-cache\"")) and (([$r | split("\n")[] | select(test("yarn nx run"))] | length) >= 1) and (([$r | split("\n")[] | select(test("yarn nx run") and (test("--excludeTaskDependencies [$]skip") | not))] | length) == 0)] | all' tests_json
+check "each token step skips the cache when the token is empty and every cacheable call carries the flag" "true" \
+  '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | .run as $r | ($r | contains("[ -n \"$NX_CLOUD_ACCESS_TOKEN\" ] || skip=\"--skip-nx-cache\"")) and (([$r | split("\n")[] | select(test("yarn nx run") and (test("^ *NX_NO_CLOUD=true ") | not))] | length) >= 1) and (([$r | split("\n")[] | select(test("yarn nx run") and (test("^ *NX_NO_CLOUD=true ") | not) and (test("--excludeTaskDependencies [$]skip") | not))] | length) == 0)] | all' tests_json
+check "every token step asks for the audit, which is part of the cache key" "true" \
+  '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | .env.AUDIT_TEST_INPUTS == "1"] | all' tests_json
+check "windows-dev's tests run cloud-free beside pve's and both results count" "true" \
+  '[.jobs.pve_windows_dev.steps[] | select(.name == "Run pve and windows-dev tests") | .run | (contains("NX_NO_CLOUD=true yarn nx run windows-dev:test")) and contains("wait \"$windows_dev\" || status=1") and contains("pve:test --excludeTaskDependencies $skip || status=1")] | first' tests_json
 check "no job runs a separate audit of the tests' inputs" "0" \
   '[.jobs[].steps[]? | select((.run // "") | contains("check-test-inputs.py --"))] | length' tests_json
 check "the prepare steps, which hold no token, use no cloud" "3" \
   '[.jobs[].steps[]? | select(.name == "Prepare the projects" and .env.NX_NO_CLOUD == "true" and .env.NX_CLOUD_ACCESS_TOKEN == null)] | length' tests_json
-check "the uncached test steps use no cloud" "Run the scripts tests,Run the windows-dev tests" \
-  '[.jobs[].steps[]? | select(.env.NX_NO_CLOUD == "true" and (.name | test("^Run the (scripts|windows-dev) tests$"))) | .name] | sort | join(",")' tests_json
+check "the scripts tests step uses no cloud" "Run the scripts tests" \
+  '[.jobs[].steps[]? | select(.env.NX_NO_CLOUD == "true" and (.name == "Run the scripts tests")) | .name] | join(",")' tests_json
+# Intent: preparation runs without the token before any step that excludes task dependencies.
+check "each job prepares before it runs a test target" "true" \
+  '[.jobs[] | select(any(.steps[]?; (.run // "") | test("yarn nx run "))) | [.steps[] | (.name == "Prepare the projects") as $p | {p: $p, t: ((.run // "") | test("yarn nx run (firstmate-vm|pve|windows-dev|scripts|run-many)")) or ((.run // "") | test("yarn nx run-many --target=test"))}] | (map(.p) | index(true)) as $i | ($i != null) and ((map(.t) | index(true)) as $t | $t == null or $i < $t)] | all' tests_json
 # Intent: the audit is part of the task Nx stores, so each cacheable target's every command is the wrapper.
 check "every command of a cacheable test target runs through the audit wrapper" "" \
   '[.[] | select(.cache == true) | . as $t | .commands[] | select(contains("check-test-inputs.py\" --exec ") | not) | "\($t.project):\($t.name)"] | unique | join(",")' resolved_json
+check "every command of every test target and configuration that may cache is the wrapper" "" \
+  '[.[] | select((.name == "test" or (.name | startswith("test/"))) and .cache != false) | .commands[] | select(contains("check-test-inputs.py\" --exec ") | not)] | unique | join(",")' targets_json
 check "every cacheable test target has a command" "0" \
   '[.[] | select(.cache == true and (.commands | length) == 0)] | length' resolved_json
 check "the coverage step, which holds the Codecov token, uses no cloud" "true" \

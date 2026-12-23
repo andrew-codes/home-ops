@@ -9,7 +9,9 @@
       "testTools",
       "testConfig",
       "{workspaceRoot}/yarn.lock",
-      "{workspaceRoot}/package.json"
+      "{workspaceRoot}/package.json",
+      "{workspaceRoot}/scripts/bin/check-test-inputs.py",
+      { "env": "AUDIT_TEST_INPUTS" }
     ],
     "testConfig": [
       "{workspaceRoot}/tsconfig*.json",

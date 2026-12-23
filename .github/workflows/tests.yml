@@ -15,7 +15,8 @@ name: "Run all tests"
 # wrapped in scripts/bin/check-test-inputs.py, which runs it under strace and fails the task on a
 # file or tool its Nx inputs do not declare. Nx stores only a task that succeeded, so a pass
 # available for reuse has passed its audit, and a hit needs no audit. Only the steps that run
-# cacheable test targets get the token. The prepare step and the uncached targets (scripts and
+# cacheable test targets get the token and AUDIT_TEST_INPUTS=1, which is an Nx input, so an audited
+# result is keyed apart from an ordinary local one. The prepare step and the uncached targets (scripts and
 # windows-dev) set NX_NO_CLOUD, and so do the coverage uploads, which hold the Codecov token.
 on:
   workflow_call:
@@ -79,6 +80,7 @@ jobs:
           yarn nx run firstmate-vm:test/ci-part:part-${{ matrix.part }} --excludeTaskDependencies $skip
         env:
           NX_CLOUD_ACCESS_TOKEN: ${{ secrets.NX_CLOUD_ACCESS_TOKEN || secrets.NX_CLOUD_READ_ONLY_TOKEN }}
+          AUDIT_TEST_INPUTS: "1"
 
   pve_windows_dev:
     name: Tests - pve and windows-dev
@@ -115,17 +117,20 @@ jobs:
         run: yarn nx run-many --target=prepare --all
         env:
           NX_NO_CLOUD: "true"
-      - name: Run pve tests
+      - name: Run pve and windows-dev tests
+        # Both run together and both results count. windows-dev's tests time out under strace, so
+        # they are not cached or audited and use no Nx Cloud, whatever token the step holds.
         run: |
           skip=""; [ -n "$NX_CLOUD_ACCESS_TOKEN" ] || skip="--skip-nx-cache"
-          yarn nx run pve:test --excludeTaskDependencies $skip
+          status=0
+          NX_NO_CLOUD=true yarn nx run windows-dev:test --excludeTaskDependencies &
+          windows_dev=$!
+          yarn nx run pve:test --excludeTaskDependencies $skip || status=1
+          wait "$windows_dev" || status=1
+          exit "$status"
         env:
           NX_CLOUD_ACCESS_TOKEN: ${{ secrets.NX_CLOUD_ACCESS_TOKEN || secrets.NX_CLOUD_READ_ONLY_TOKEN }}
-      - name: Run the windows-dev tests
-        # Its tests time out under strace, so they are not cached or audited and use no Nx Cloud.
-        run: yarn nx run windows-dev:test --excludeTaskDependencies
-        env:
-          NX_NO_CLOUD: "true"
+          AUDIT_TEST_INPUTS: "1"
 
   other:
     name: Tests - everything else
@@ -190,6 +195,7 @@ jobs:
           exit "$status"
         env:
           NX_CLOUD_ACCESS_TOKEN: ${{ secrets.NX_CLOUD_ACCESS_TOKEN || secrets.NX_CLOUD_READ_ONLY_TOKEN }}
+          AUDIT_TEST_INPUTS: "1"
       - name: Run the scripts tests
         if: always()
         # They read the whole repository, so they are not cached or audited and use no Nx Cloud.
