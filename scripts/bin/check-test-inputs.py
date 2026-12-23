@@ -12,6 +12,12 @@ runs no command and needs no audit, because the pass it replays was audited when
   tool  a program the command started that the target's resolved runtime inputs (the testTools in
         nx.json, one runtime input per tool so its version is part of the hash) and ALLOWED_TOOLS
         do not cover.
+  mount a git-tracked file under a folder or file the command bind-mounts into a container
+        (docker run or create, -v, --volume or --mount), outside the target's resolved inputs. The
+        container's processes belong to the Docker daemon, not to the traced command, so what they
+        read never reaches the trace: every tracked file under a mounted path counts as read. A
+        docker run or create with an option the audit does not know, or with arguments the trace
+        cut short, fails, because its mounts cannot be told apart from its image and command.
   trace the command must start in the trace, or there is nothing to judge.
 
 The task knows its target from the NX_TASK_TARGET_* variables Nx sets. The audit runs when
@@ -64,6 +70,33 @@ LINE = re.compile(r"^(\d+)\s+(.*)$")
 RESULT = re.compile(r"^(\w+)\((.*)\)\s+=\s+(-?\d+|\?)(?:[\s<].*)?$")
 FIRST_ARG = re.compile(r'^(?:AT_FDCWD|\d+)<([^>]*)>, "((?:[^"\\]|\\.)*)"')
 PLAIN_ARG = re.compile(r'^"((?:[^"\\]|\\.)*)"')
+ARGV = re.compile(r'^, \[((?:"(?:[^"\\]|\\.)*"(?:, )?)*)\]')
+STRING = re.compile(r'"((?:[^"\\]|\\.)*)"')
+
+# The options of docker run and docker create that take a value, so the image, and the
+# container's own command after it, can be told apart from the options.
+CONTAINER_VALUE_OPTIONS = {
+    "--add-host", "--annotation", "--attach", "--blkio-weight", "--blkio-weight-device", "--cap-add", "--cap-drop",
+    "--cgroup-parent", "--cgroupns", "--cidfile", "--cpu-count", "--cpu-percent", "--cpu-period", "--cpu-quota",
+    "--cpu-rt-period", "--cpu-rt-runtime", "--cpu-shares", "--cpus", "--cpuset-cpus", "--cpuset-mems",
+    "--detach-keys", "--device", "--device-cgroup-rule", "--device-read-bps", "--device-read-iops",
+    "--device-write-bps", "--device-write-iops", "--dns", "--dns-option", "--dns-search", "--domainname",
+    "--entrypoint", "--env", "--env-file", "--expose", "--gpus", "--group-add", "--health-cmd",
+    "--health-interval", "--health-retries", "--health-start-interval", "--health-start-period",
+    "--health-timeout", "--hostname", "--ip", "--ip6", "--ipc", "--isolation", "--kernel-memory", "--label",
+    "--label-file", "--link", "--link-local-ip", "--log-driver", "--log-opt", "--mac-address", "--memory",
+    "--memory-reservation", "--memory-swap", "--memory-swappiness", "--mount", "--name", "--net", "--net-alias",
+    "--network", "--network-alias", "--oom-score-adj", "--pid", "--pids-limit", "--platform", "--publish",
+    "--pull", "--restart", "--runtime", "--security-opt", "--shm-size", "--stop-signal", "--stop-timeout",
+    "--storage-opt", "--sysctl", "--tmpfs", "--ulimit", "--user", "--userns", "--uts", "--volume",
+    "--volume-driver", "--volumes-from", "--workdir",
+}
+CONTAINER_FLAG_OPTIONS = {
+    "--detach", "--init", "--interactive", "--no-healthcheck", "--oom-kill-disable", "--privileged",
+    "--publish-all", "--quiet", "--read-only", "--rm", "--sig-proxy", "--tty", "--use-api-socket",
+}
+SHORT_VALUE_OPTIONS = set("acehlmpuvw")
+SHORT_FLAG_OPTIONS = set("diPqt")
 
 
 def sh(args, **kwargs):
@@ -100,6 +133,57 @@ def parse_calls(lines):
             yield pid, m.group(1), m.group(2), m.group(3)
 
 
+def bind_source(kind, value):
+    """The host path a -v/--volume or --mount value binds, or None for a named or anonymous volume."""
+    if kind == "--mount":
+        fields = dict(f.split("=", 1) if "=" in f else (f, "") for f in value.split(","))
+        if fields.get("type") != "bind":
+            return None
+        return fields.get("source") or fields.get("src")
+    source = value.split(":", 1)[0] if ":" in value else ""
+    return source if source.startswith(("/", ".")) else None
+
+
+def container_mounts(argv, cwd):
+    """The host paths a docker run or create binds into its container.
+
+    Returns (paths, unknown); unknown names an option the audit does not know, because past it the
+    image, after which the container's own command and its options start, cannot be found."""
+    args = argv[1:]
+    while args and args[0].startswith("-"):
+        # Of docker's global options, these take their value as the next argument.
+        takes_value = ("--config", "--context", "-c", "--host", "-H", "--log-level", "-l", "--tlscacert", "--tlscert", "--tlskey")
+        args = args[2:] if args[0] in takes_value else args[1:]
+    if args[:1] == ["container"]:
+        args = args[1:]
+    if args[:1] not in (["run"], ["create"]):
+        return [], None
+    paths = []
+    rest = iter(args[1:])
+    for arg in rest:
+        if not arg.startswith("-") or arg == "-":
+            break
+        if arg.startswith("--"):
+            name, has_value, value = arg.partition("=")
+            if name not in CONTAINER_VALUE_OPTIONS | CONTAINER_FLAG_OPTIONS:
+                return paths, name
+            if name in CONTAINER_VALUE_OPTIONS and not has_value:
+                value = next(rest, "")
+            if name in ("--volume", "--mount"):
+                paths.append(bind_source(name, value))
+            continue
+        letters = arg[1:]
+        for i, letter in enumerate(letters):
+            if letter in SHORT_VALUE_OPTIONS:
+                value = letters[i + 1:] or next(rest, "")
+                if letter == "v":
+                    paths.append(bind_source("--volume", value))
+                break
+            if letter not in SHORT_FLAG_OPTIONS:
+                return paths, "-" + letter
+    return [os.path.normpath(os.path.join(cwd, p)) for p in paths if p], None
+
+
 def task_pids(calls, commands):
     """Returns inside(pid, index): whether that call belongs to the target's own commands.
 
@@ -134,7 +218,9 @@ def task_pids(calls, commands):
 def read_accesses(lines, start_dir, commands):
     """Paths the target's commands read, and the commands that started, from one pass over the trace.
 
-    The paths are (path, kind) with kind 'read', 'exec', 'link' or 'stat'.
+    The paths are (path, kind) with kind 'read', 'exec', 'link', 'stat', 'mount' or 'opaque'. A
+    'mount' is a host path a container started by docker binds; an 'opaque' describes a start of
+    docker whose mounts cannot be read from its arguments.
 
     A 'write' marks a file the test created, which is not an input: a program the test writes and
     starts is its own stub, not a tool.
@@ -175,6 +261,17 @@ def read_accesses(lines, start_dir, commands):
                 continue
             if name.startswith("exec"):
                 kind = "exec"
+                # A failed exec is one try of a PATH search; only the docker that started can start a container.
+                if os.path.basename(path) == "docker" and not result.startswith("-"):
+                    argv = ARGV.match(args[arg.end():])
+                    if argv:
+                        argv = [unescape(a) for a in STRING.findall(argv.group(1))]
+                        mounted, unknown = container_mounts(argv, cwd)
+                        reads += [(p, "mount") for p in mounted]
+                        if unknown:
+                            reads.append((f"a docker container with {unknown}, an option the audit does not know", "opaque"))
+                    else:
+                        reads.append(("docker with arguments the trace does not hold whole", "opaque"))
             elif name in ("lstat", "readlink", "readlinkat") or "AT_SYMLINK_NOFOLLOW" in args:
                 kind = "link"
             elif name not in ("open", "openat"):
@@ -213,7 +310,7 @@ def undeclared_files(reads, inputs, tracked):
     root = str(ROOT) + os.sep
     gaps = set()
     for path, kind in reads:
-        if not path.startswith(root):
+        if kind in ("mount", "opaque") or not path.startswith(root):
             continue
         rel = path[len(root):]
         if os.path.islink(path):
@@ -226,6 +323,24 @@ def undeclared_files(reads, inputs, tracked):
         if rel in tracked and rel not in inputs and not rel.startswith(DEPENDENCY_STORES):
             gaps.add(rel)
     return sorted(gaps)
+
+
+def undeclared_mounts(reads, inputs, tracked):
+    """Each mounted path inside the repository, with the tracked files under it its inputs do not declare."""
+    gaps = {}
+    for path, kind in reads:
+        if kind != "mount":
+            continue
+        real = os.path.realpath(path)
+        if real != str(ROOT) and not real.startswith(str(ROOT) + os.sep):
+            continue
+        rel = os.path.relpath(real, ROOT)
+        under = (lambda f: True) if rel == "." else (lambda f: f == rel or f.startswith(rel + "/"))
+        missing = sorted(f for f in tracked if under(f) and f not in inputs and not f.startswith(DEPENDENCY_STORES))
+        if missing:
+            gaps[rel] = missing
+    return sorted(gaps.items())
+
 
 def normalize_tool(name):
     """Nix wraps a program as .name-wrapped; the tool is name."""
@@ -288,7 +403,15 @@ def exec_command(command, args=()):
     problems = []
     if command not in started or not reads:
         problems.append(f"FAIL  {target}: the command left no trace, so its reads are not known")
-    problems += [f"FAIL  {target}: reads {f}, which its inputs do not declare" for f in undeclared_files(reads, inputs, tracked_files())]
+    tracked = tracked_files()
+    problems += [f"FAIL  {target}: reads {f}, which its inputs do not declare" for f in undeclared_files(reads, inputs, tracked)]
+    problems += [
+        f"FAIL  {target}: mounts {rel} into a container, where the trace cannot see what it reads, and its inputs "
+        f"do not declare {len(files)} tracked files under it, such as {', '.join(files[:3])}"
+        for rel, files in undeclared_mounts(reads, inputs, tracked)
+    ]
+    problems += [f"FAIL  {target}: starts {c}, so the mounts of its container are not known"
+                 for c, kind in dict.fromkeys(reads) if kind == "opaque"]
     problems += [f"FAIL  {target}: starts {t}, which its resolved inputs give no version" for t in undeclared_tools(reads, tools)]
     print("\n".join(problems), file=sys.stderr)
     return 1 if problems else 0
