@@ -90,6 +90,7 @@ class ExecModeTests(unittest.TestCase):
     def run_task(self, command, audit=True, args=()):
         env = {**os.environ, "NX_TASK_TARGET_PROJECT": "string-utils", "NX_TASK_TARGET_TARGET": "test", "NX_NO_CLOUD": "true"}
         env.pop("NX_CLOUD_ACCESS_TOKEN", None)
+        env.pop("AUDIT_TEST_INPUTS", None)
         if audit:
             env["AUDIT_TEST_INPUTS"] = "1"
         return subprocess.run(
@@ -113,8 +114,13 @@ class ExecModeTests(unittest.TestCase):
 
     def test_arguments_after_the_command_reach_it_audited_or_not(self):
         for audit in (True, False):
-            result = self.run_task("echo", audit=audit, args=["two words", "--flag"])
-            self.assertEqual("two words --flag\n", result.stdout, f"audit={audit}")
+            result = self.run_task("printf '[%s]'", audit=audit, args=["two words", "--flag"])
+            self.assertEqual("[two words][--flag]", result.stdout, f"audit={audit}")
+
+    def test_a_pass_that_starts_a_tool_without_a_version_input_fails_the_task(self):
+        result = self.run_task("perl -e 1")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("starts perl", result.stderr)
 
     def test_an_unreadable_tracked_file_list_fails_the_audit(self):
         failed = subprocess.CompletedProcess(["git", "ls-files"], 128, "", "fatal: not a git repository")
@@ -140,6 +146,39 @@ class CacheKeyTests(unittest.TestCase):
             found = self.inputs(target)
             self.assertIn("scripts/bin/check-test-inputs.py", found["files"], target)
             self.assertIn("AUDIT_TEST_INPUTS", found["environment"], target)
+
+
+class CacheOrderTests(unittest.TestCase):
+    """The order of events across runs, against the real Nx cache in an empty cache folder.
+
+    A pass available to an audited run was made by an audited run of the same audit: an ordinary
+    pass stored first is not replayed to an audited run, an audited pass is replayed to audited
+    runs only, and an ordinary run keeps reading its own result."""
+
+    def run_nx(self, cache_dir, audited):
+        env = {**os.environ, "NX_DAEMON": "false", "NX_NO_CLOUD": "true", "NX_CACHE_DIRECTORY": cache_dir}
+        env.pop("AUDIT_TEST_INPUTS", None)
+        if audited:
+            env["AUDIT_TEST_INPUTS"] = "1"
+        done = subprocess.run(
+            ["yarn", "nx", "run", "string-utils:test", "--excludeTaskDependencies", "--output-style=static"],
+            cwd=check.ROOT, env=env, text=True, capture_output=True,
+        )
+        self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+        return "hit" if "1/1 hit" in done.stdout else "miss"
+
+    def test_only_an_audited_pass_is_replayed_to_an_audited_run(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TRACE_LOG_DIR")) as cache_dir:
+            events = [
+                ("ordinary", self.run_nx(cache_dir, audited=False)),
+                ("audited", self.run_nx(cache_dir, audited=True)),
+                ("audited", self.run_nx(cache_dir, audited=True)),
+                ("ordinary", self.run_nx(cache_dir, audited=False)),
+            ]
+        self.assertEqual(
+            [("ordinary", "miss"), ("audited", "miss"), ("audited", "hit"), ("ordinary", "hit")],
+            events,
+        )
 
 
 if __name__ == "__main__":

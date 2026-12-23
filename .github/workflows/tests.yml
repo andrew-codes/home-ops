@@ -15,8 +15,8 @@ name: "Run all tests"
 # wrapped in scripts/bin/check-test-inputs.py, which runs it under strace and fails the task on a
 # file or tool its Nx inputs do not declare. Nx stores only a task that succeeded, so a pass
 # available for reuse has passed its audit, and a hit needs no audit. Only the steps that run
-# cacheable test targets get the token and AUDIT_TEST_INPUTS=1, which is an Nx input, so an audited
-# result is keyed apart from an ordinary local one. The prepare step and the uncached targets (scripts and
+# cacheable test targets get the token, and with it AUDIT_TEST_INPUTS=1, which is an Nx input, so an
+# audited result is keyed apart from an ordinary local one; a run with no token is not audited. The prepare step and the uncached targets (scripts and
 # windows-dev) set NX_NO_CLOUD, and so do the coverage uploads, which hold the Codecov token.
 on:
   workflow_call:
@@ -77,10 +77,11 @@ jobs:
           # With one, each cache miss runs under strace and fails on an undeclared read, so only
           # audited passes reach the cache.
           skip=""; [ -n "$NX_CLOUD_ACCESS_TOKEN" ] || skip="--skip-nx-cache"
+          # Only a run that can use the cache is audited; the tokenless fallback just runs the tests.
+          [ -z "$NX_CLOUD_ACCESS_TOKEN" ] || export AUDIT_TEST_INPUTS=1
           yarn nx run firstmate-vm:test/ci-part:part-${{ matrix.part }} --excludeTaskDependencies $skip
         env:
           NX_CLOUD_ACCESS_TOKEN: ${{ secrets.NX_CLOUD_ACCESS_TOKEN || secrets.NX_CLOUD_READ_ONLY_TOKEN }}
-          AUDIT_TEST_INPUTS: "1"
 
   pve_windows_dev:
     name: Tests - pve and windows-dev
@@ -119,18 +120,19 @@ jobs:
           NX_NO_CLOUD: "true"
       - name: Run pve and windows-dev tests
         # Both run together and both results count. windows-dev's tests time out under strace, so
-        # they are not cached or audited and use no Nx Cloud, whatever token the step holds.
+        # they are not cached or audited and use no Nx Cloud, and the process does not get the token.
         run: |
           skip=""; [ -n "$NX_CLOUD_ACCESS_TOKEN" ] || skip="--skip-nx-cache"
+          # Only a run that can use the cache is audited; the tokenless fallback just runs the tests.
+          [ -z "$NX_CLOUD_ACCESS_TOKEN" ] || export AUDIT_TEST_INPUTS=1
           status=0
-          NX_NO_CLOUD=true yarn nx run windows-dev:test --excludeTaskDependencies &
+          env -u NX_CLOUD_ACCESS_TOKEN -u AUDIT_TEST_INPUTS NX_NO_CLOUD=true yarn nx run windows-dev:test --excludeTaskDependencies &
           windows_dev=$!
           yarn nx run pve:test --excludeTaskDependencies $skip || status=1
           wait "$windows_dev" || status=1
           exit "$status"
         env:
           NX_CLOUD_ACCESS_TOKEN: ${{ secrets.NX_CLOUD_ACCESS_TOKEN || secrets.NX_CLOUD_READ_ONLY_TOKEN }}
-          AUDIT_TEST_INPUTS: "1"
 
   other:
     name: Tests - everything else
@@ -187,6 +189,8 @@ jobs:
         # The Jest and rule tests of firstmate-vm run beside the other projects' tests.
         run: |
           skip=""; [ -n "$NX_CLOUD_ACCESS_TOKEN" ] || skip="--skip-nx-cache"
+          # Only a run that can use the cache is audited; the tokenless fallback just runs the tests.
+          [ -z "$NX_CLOUD_ACCESS_TOKEN" ] || export AUDIT_TEST_INPUTS=1
           status=0
           yarn nx run firstmate-vm:test/not-python --excludeTaskDependencies $skip &
           not_python=$!
@@ -195,7 +199,6 @@ jobs:
           exit "$status"
         env:
           NX_CLOUD_ACCESS_TOKEN: ${{ secrets.NX_CLOUD_ACCESS_TOKEN || secrets.NX_CLOUD_READ_ONLY_TOKEN }}
-          AUDIT_TEST_INPUTS: "1"
       - name: Run the scripts tests
         if: always()
         # They read the whole repository, so they are not cached or audited and use no Nx Cloud.

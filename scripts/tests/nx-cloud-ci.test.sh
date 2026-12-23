@@ -129,11 +129,11 @@ check "scripts:test and windows-dev:test resolve to uncached" "scripts:test:fals
 # Every cacheable call keeps the skip flag and its task dependencies' normal run (excluded only
 # because the cloud-free prepare step ran them), so the audit lives in the task, not in the workflow.
 check "each token step skips the cache when the token is empty and every cacheable call carries the flag" "true" \
-  '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | .run as $r | ($r | contains("[ -n \"$NX_CLOUD_ACCESS_TOKEN\" ] || skip=\"--skip-nx-cache\"")) and (([$r | split("\n")[] | select(test("yarn nx run") and (test("^ *NX_NO_CLOUD=true ") | not))] | length) >= 1) and (([$r | split("\n")[] | select(test("yarn nx run") and (test("^ *NX_NO_CLOUD=true ") | not) and (test("--excludeTaskDependencies [$]skip") | not))] | length) == 0)] | all' tests_json
-check "every token step asks for the audit, which is part of the cache key" "true" \
-  '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | .env.AUDIT_TEST_INPUTS == "1"] | all' tests_json
+  '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | .run as $r | ($r | contains("[ -n \"$NX_CLOUD_ACCESS_TOKEN\" ] || skip=\"--skip-nx-cache\"")) and (([$r | split("\n")[] | select(test("yarn nx run") and (test("^ *env -u NX_CLOUD_ACCESS_TOKEN ") | not))] | length) >= 1) and (([$r | split("\n")[] | select(test("yarn nx run") and (test("^ *env -u NX_CLOUD_ACCESS_TOKEN ") | not) and (test("--excludeTaskDependencies [$]skip") | not))] | length) == 0)] | all' tests_json
+check "every token step audits only when it has a token, and the audit mode is part of the cache key" "true" \
+  '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | (.env.AUDIT_TEST_INPUTS == null) and (.run | contains("[ -z \"$NX_CLOUD_ACCESS_TOKEN\" ] || export AUDIT_TEST_INPUTS=1"))] | all' tests_json
 check "windows-dev's tests run cloud-free beside pve's and both results count" "true" \
-  '[.jobs.pve_windows_dev.steps[] | select(.name == "Run pve and windows-dev tests") | .run | (contains("NX_NO_CLOUD=true yarn nx run windows-dev:test")) and contains("wait \"$windows_dev\" || status=1") and contains("pve:test --excludeTaskDependencies $skip || status=1")] | first' tests_json
+  '[.jobs.pve_windows_dev.steps[] | select(.name == "Run pve and windows-dev tests") | .run | (contains("env -u NX_CLOUD_ACCESS_TOKEN -u AUDIT_TEST_INPUTS NX_NO_CLOUD=true yarn nx run windows-dev:test")) and contains("wait \"$windows_dev\" || status=1") and contains("pve:test --excludeTaskDependencies $skip || status=1")] | first' tests_json
 check "no job runs a separate audit of the tests' inputs" "0" \
   '[.jobs[].steps[]? | select((.run // "") | contains("check-test-inputs.py --"))] | length' tests_json
 check "the prepare steps, which hold no token, use no cloud" "3" \
