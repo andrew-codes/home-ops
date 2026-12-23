@@ -58,6 +58,10 @@ foreach ($application in $script:FpsIgnoredApplications) {
     $presentMonArguments += @('--exclude', $application)
 }
 
+# A process counts as a game only when its executable is inside a game library.
+$isGame = New-FpsGameResolver -GetProcessPath { param($ProcessId) Get-FpsProcessPath $ProcessId } `
+    -GetRoots { Get-FpsCurrentGameRoots }
+
 # Neither the trace nor this parser should ever compete with a game for a core.
 (Get-Process -Id $PID).PriorityClass = 'BelowNormal'
 
@@ -80,7 +84,7 @@ while ($true) {
         $process.PriorityClass = 'BelowNormal'
         Write-FpsLog "PresentMon started (pid $($process.Id))"
         Invoke-FpsSummariser -Reader $process.StandardOutput -ErrorReader $process.StandardError `
-            -OutputPath $outputPath -WindowSeconds $WindowSeconds -MinFps $MinFps `
+            -OutputPath $outputPath -WindowSeconds $WindowSeconds -MinFps $MinFps -IsGame $isGame `
             -OnError { param($Message) Write-FpsLog "PresentMon: $Message" }
         Write-FpsLog 'PresentMon closed its output'
     }

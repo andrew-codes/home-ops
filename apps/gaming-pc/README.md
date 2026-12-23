@@ -23,9 +23,9 @@ yarn nx pre-deploy gaming-pc
 The two halves of the setup are not equally automatable, and the target does not
 pretend otherwise:
 
-| Half        | What `pre-deploy` does                                                                                                                                                                                                                              |
-| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Mac**     | Fully automated. Installs Ansible and the two collections, skips whatever is already present, and never upgrades a working install.                                                                                                                 |
+| Half        | What `pre-deploy` does                                                                                                                                                                                                                                                                    |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Mac**     | Fully automated. Installs Ansible and the two collections, skips whatever is already present, and never upgrades a working install.                                                                                                                                                       |
 | **Windows** | Cannot be run from here: the block below is what _enables_ SSH, so there is no SSH to run it over. The target prints that block with this Mac's public keys (`dev/ssh-key/public`, one per line) already substituted, and checks over SSH what the machine still needs before you deploy. |
 
 It is safe to re-run, and re-running is how you confirm the manual half landed.
@@ -596,11 +596,51 @@ Everything is pinned to an exact version and SHA-256 (the digest GitHub publishe
 for the release asset), so a deploy installs exactly those bits. To bump one, edit
 the version, URL and hash at the top of the script.
 
-| Piece                                                                                                                                          | Gives                                                                                                                                                                                                                                                                                                                                                                                   | Cost and risk                                                                                                                                     |
-| ---------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **windows_exporter** 0.32.1, port 9182, collectors `cpu,gpu,memory,textfile`                                                                   | GPU temperature, fan, power, clocks, utilisation and VRAM, CPU load and clocks, memory, and the FPS file below                                                                                                                                                                                                                                                                          | User-mode Windows service, no kernel driver. The GPU sensors come from the Windows graphics kernel, the same source Task Manager uses.            |
-| **PresentMon** 2.6.0 console, started at boot by the `Gaming-PC-FPS` task as SYSTEM, wrapped by [`src/fps-exporter.ps1`](src/fps-exporter.ps1) | Frame times through event tracing (ETW), summarised by [`src/fps-summary.ps1`](src/fps-summary.ps1) every 30 s into `C:\ProgramData\gaming-pc\monitoring\textfile\gaming-pc-fps.prom`: `gaming_pc_fps_average`, `gaming_pc_fps_1pct_low`, `gaming_pc_frametime_p99_milliseconds`, `gaming_pc_frametime_max_milliseconds`, `gaming_pc_frames_total` and `gaming_pc_active_app_info{app}` | It does not inject into or hook any game. The file is empty when no game is running, so the series disappear instead of freezing.                 |
-| **OhmGraphite** 0.38.0, port 4445, Prometheus pull mode                                                                                        | CPU temperature only (`ohm_cpu_celsius`, plus package power and clocks)                                                                                                                                                                                                                                                                                                                 | A second reader of the same LibreHardwareMonitor stack FanControl already runs, through the PawnIO driver FanControl installs. It adds no driver. |
+| Piece                                                                                                                                          | Gives                                                                                                                                                                                                                                                                                                                                                                                   | Cost and risk                                                                                                                                                                                          |
+| ---------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **windows_exporter** 0.32.1, port 9182, collectors `cpu,gpu,memory,textfile`                                                                   | GPU temperature, fan, power, clocks, utilisation and VRAM, CPU load and clocks, memory, and the FPS file below                                                                                                                                                                                                                                                                          | User-mode Windows service, no kernel driver. The GPU sensors come from the Windows graphics kernel, the same source Task Manager uses.                                                                 |
+| **PresentMon** 2.6.0 console, started at boot by the `Gaming-PC-FPS` task as SYSTEM, wrapped by [`src/fps-exporter.ps1`](src/fps-exporter.ps1) | Frame times through event tracing (ETW), summarised by [`src/fps-summary.ps1`](src/fps-summary.ps1) every 30 s into `C:\ProgramData\gaming-pc\monitoring\textfile\gaming-pc-fps.prom`: `gaming_pc_fps_average`, `gaming_pc_fps_1pct_low`, `gaming_pc_frametime_p99_milliseconds`, `gaming_pc_frametime_max_milliseconds`, `gaming_pc_frames_total` and `gaming_pc_active_app_info{app}` | It does not inject into or hook any game. The file is empty when no game is running, so the series disappear instead of freezing. See [Which application is the game](#which-application-is-the-game). |
+| **OhmGraphite** 0.38.0, port 4445, Prometheus pull mode                                                                                        | CPU temperature only (`ohm_cpu_celsius`, plus package power and clocks)                                                                                                                                                                                                                                                                                                                 | A second reader of the same LibreHardwareMonitor stack FanControl already runs, through the PawnIO driver FanControl installs. It adds no driver.                                                      |
+
+#### Which application is the game
+
+PresentMon reports every process that presents frames, and background apps such as
+`msedgewebview2.exe` and `logioptionsplus_agent.exe` present 72 fps all day. The summariser
+therefore names an application as the current one only when its process runs from a game
+library. When a game is missing from the dashboard's **Game** filter, work through these four
+questions in order; each has a different cause and a different fix.
+
+1. **Historical labels.** The **Game** filter is `label_values` of `gaming_pc_fps_average` over
+   the dashboard's selected time range, so it lists every `app` written in that range. Windows
+   recorded before this change name background apps and show in the list while they fall inside
+   the range; only new windows follow the rules below.
+2. **Path resolution.** PresentMon's `ProcessID` column is resolved to an executable path with
+   `Win32_Process.ExecutablePath`, which is meant to answer for protected processes when run as
+   SYSTEM. The ordinary-user Windows check does not prove the SYSTEM lookup, and one deployed game
+   session proves it only for that game, not for protected processes in general (a protected
+   process whose lookup fails is simply not a game).
+   PresentMon must write the `ProcessID` column; the summariser stops with an error in
+   `fps-exporter.log` and PresentMon restarts when it does not.
+   The answer is cached per process id and application name for one 30 s window, so a lookup
+   that failed is tried again in the next window. A failed lookup counts as not a game.
+3. **Frame eligibility.** A process counts when its executable is inside a game library: every
+   Steam library in `libraryfolders.vdf` (its `steamapps\common` folder, read with the parser
+   in [`src/vdf.ps1`](src/vdf.ps1) that `steam-library.ps1` also uses), the games drive
+   `G:\`, and the Ubisoft Connect, Xbox app (`XboxGames`), Epic and GOG folders. Roots are
+   re-read at most once a minute. A file that is missing or half-written leaves Steam's own
+   library, the fixed roots and the libraries found last time. `$FpsIgnoredApplications` still
+   applies first and holds `DSX.exe` and `wallpaper64.exe`, which Steam installs into a library.
+   Among eligible processes the one with the most frames in the window is named, if it ran at
+   15 fps or more. A game installed elsewhere is never named; add its folder to
+   `Get-FpsGameRoots` in [`src/fps-summary.ps1`](src/fps-summary.ps1).
+4. **Capture failures.** A game in a library that still never appears is not settled by its
+   folder alone. Check that its path resolves (step 2), that it ran at 15 fps or more and
+   presented the most frames in a window, and `fps-exporter.log`. Only then suspect PresentMon
+   not seeing its frames (PresentMon issue 573 above).
+
+[`tests/windows-game-lookup.check.ps1`](tests/windows-game-lookup.check.ps1) checks steps 2
+and 3 on a disposable Windows machine, as an ordinary user, through the real summariser. It
+is not part of `yarn nx test gaming-pc`.
 
 Where things live: `C:\Program Files\windows_exporter`, `C:\Program Files\OhmGraphite`,
 `C:\Program Files\smartmontools` and `C:\ProgramData\gaming-pc\monitoring` (PresentMon,
@@ -720,10 +760,12 @@ that `gaming_pc_array_health_status` appears, then open the Hardware health dash
 
 None of this has been measured on the machine yet. What is known:
 
-- **The FPS summariser** costs about 6 microseconds of CPU per frame line (measured
-  by feeding 500,000 lines to PowerShell 7.6 on an Apple M-series Mac, so only the
-  order of magnitude carries over). At 300 lines a second that is under 0.2% of one
-  core. Both it and PresentMon run at below-normal priority.
+- **The FPS summariser** costs a few microseconds of CPU per frame line: a split, a name
+  check, a dictionary lookup of the cached game decision and a list append. Fed 500,000
+  lines on a Linux x64 machine it took about 10 microseconds a line; an earlier run before
+  the game decision existed gave about 6 on an Apple M-series Mac. Neither was measured on the
+  gaming PC, so only the order of magnitude carries over. At 300 lines a second that is
+  under 0.5% of one core. Both it and PresentMon run at below-normal priority.
 - **windows_exporter** is scraped every 30 s. The `gpu` collector has no switch to
   skip its per-process counters, so each scrape reads all GPU engine and memory
   instances; vmagent drops the per-process series, which saves storage but not
@@ -777,11 +819,24 @@ fails the deploy:
   driver (`HKLM:\SYSTEM\CurrentControlSet\Services\PawnIO`) and
   `C:\Program Files\OhmGraphite\OhmGraphite.log`.
 - PresentMon accepts `--no_track_display --no_track_gpu --no_track_input`
-  together (documented, not yet run) and writes `Application` and
-  `MsBetweenPresents` columns. `fps-exporter.log` records its messages.
+  together (documented, not yet run) and writes `Application`, `ProcessID` and
+  `MsBetweenPresents` columns. The summariser needs all three: without `ProcessID` it
+  cannot tell which program presented and stops with an error that `fps-exporter.log`
+  records, then PresentMon restarts. The log also holds PresentMon's own messages.
 - vmagent's scrapes arrive from the cluster node's address. The firewall rules
   allow only `k8s/ip`; if the cluster's network does not source-NAT pod traffic,
   the scrape is blocked and the rules need the pod network instead.
+
+Two checks are not deploy warnings. Run them yourself:
+
+1. Before the deploy, on a disposable Windows machine as an ordinary user, run
+   [`tests/windows-game-lookup.check.ps1`](tests/windows-game-lookup.check.ps1). It checks the
+   CIM path lookup, library discovery and the file the summariser writes. It does not run as
+   SYSTEM and does not touch the gaming PC.
+2. After the deploy, play a game from a library and confirm it appears in the dashboard's
+   **Game** filter. That confirms the lookup for that game only; it does not show that the
+   SYSTEM task can read protected processes in general. See
+   [Which application is the game](#which-application-is-the-game).
 
 ### Cluster side
 

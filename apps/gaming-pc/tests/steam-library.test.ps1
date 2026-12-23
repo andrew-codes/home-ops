@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 
 $work = Join-Path ([IO.Path]::GetTempPath()) "gaming-pc-steam-test-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Path $work | Out-Null
-foreach ($f in 'steam-library.ps1', 'logging.ps1') { Copy-Item (Join-Path $PSScriptRoot '..' 'src' $f) $work }
+foreach ($f in 'steam-library.ps1', 'logging.ps1', 'vdf.ps1') { Copy-Item (Join-Path $PSScriptRoot '..' 'src' $f) $work }
 . (Join-Path $work 'steam-library.ps1')
 
 $script:TestFailures = 0
@@ -57,6 +57,20 @@ $parsed = Get-VdfLibraryFolders -Text $existing
 Assert-Equal 2 $parsed.Libraries.Count 'parses both libraries'
 Assert-Equal 'D:\Games' $parsed.Libraries[1].Path 'unescapes the doubled backslashes in a path'
 Assert-Equal 2 $parsed.NextKey 'the next key follows the highest one'
+
+# A label that reads "path" must not replace the library's real path (HOO-572 review).
+$labelled = @'
+"libraryfolders"
+{
+	"0"
+	{
+		"label"		"path"
+		"path"		"D:\\Real"
+		"contentid"		"path"
+	}
+}
+'@
+Assert-Equal 'D:\Real' (Get-VdfLibraryFolders -Text $labelled).Libraries[0].Path 'a value that reads "path" is not taken for the path key'
 
 # --- Adding a library keeps everything else ---------------------------------
 
