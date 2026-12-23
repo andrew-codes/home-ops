@@ -486,10 +486,13 @@ monitoring plus auto-shutdown, not just alerting.
   the server address with `***`. It does so in any letter case, and also where the
   message has them with other whitespace. `step=load` means that `logging.ps1` or
   `nut-client.ps1` did not load or failed while it loaded. The script builds that
-  line with the same hiding, so a load error that quotes a NUT value shows `***`
-  on screen, and in `log.txt` when `logging.ps1` loaded. If `logging.ps1` cannot
-  print the line, the script prints it itself. Some failures leave no `FAILED` line, for example
-  when `become` fails to sign in or `pwsh` cannot find the script. The task then
+  line with the same hiding, so a load error that quotes a NUT value shows `***`.
+  The line always reaches the screen, even when `logging.ps1` cannot print it.
+  Writing it to `log.txt` too is best effort: that needs `logging.ps1` to have
+  loaded and the file write to work. Some failures leave no `FAILED` line, for
+  example when `become` fails to sign in, `pwsh` cannot find the script, or
+  Ansible cannot read the step's result, which fails the step even when its exit
+  code is 0. The task then
   shows `it printed no reason (exit code <n>): <message> | stderr: <first 400 characters> | stdout: <last 400 characters>`,
   each on one line, with its whitespace collapsed and its colour codes removed.
   Either way the task withholds the reason when one of those values or the

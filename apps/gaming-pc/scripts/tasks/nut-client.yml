@@ -43,7 +43,11 @@
 # value an excerpt cuts in two is still found.
 - name: Report the WinNUT-Client step
   ansible.builtin.assert:
-    that: nut_client_config is skipped or (nut_client_config.rc | default(1)) == 0
+    # A result Ansible could not read, such as one cut short, keeps the exit
+    # code, which can be 0, and has no stdout; win_shell's own result always has one.
+    that: >-
+      nut_client_config is skipped
+      or ((nut_client_config.rc | default(1)) == 0 and nut_client_config.stdout is defined)
     fail_msg: >-
       {{ 'WinNUT-Client step failed and its reason was withheld because it held a NUT setting or the Windows password; see README.md#nut-ups-monitoring.'
          if nut_client_reason_holds_secret | bool

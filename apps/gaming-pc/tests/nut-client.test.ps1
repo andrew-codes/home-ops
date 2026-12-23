@@ -548,6 +548,13 @@ tools = re.search(r'-File "(.+)/configure-nut-client\.ps1"', command)
 if tools and os.path.exists(os.path.join(tools.group(1), "module-failure.txt")):
     with open(os.path.join(tools.group(1), "module-failure.txt")) as reason:
         module.fail_json(msg=reason.read().strip())
+# A module-output.txt makes it print that instead of a result and exit 0, as
+# a module whose result is cut short does: Ansible cannot read the result but
+# keeps the exit code.
+if tools and os.path.exists(os.path.join(tools.group(1), "module-output.txt")):
+    with open(os.path.join(tools.group(1), "module-output.txt")) as output:
+        print(output.read(), end="")
+    raise SystemExit(0)
 done = subprocess.run(command, shell=True, capture_output=True, text=True, stdin=subprocess.DEVNULL)
 result = dict(rc=done.returncode, stdout=done.stdout, stderr=done.stderr,
               stdout_lines=done.stdout.splitlines(), stderr_lines=done.stderr.splitlines(), changed=True)
@@ -652,6 +659,16 @@ module.exit_json(**result)
     Assert-True ($play.Output -match 'its reason was withheld') 'a message that holds a password with its whitespace collapsed is withheld'
     Assert-True ($play.Output.IndexOf('Win Account Pa55', [StringComparison]::OrdinalIgnoreCase) -lt 0) 'and the play output does not hold that form'
     Remove-Item -LiteralPath $moduleFailure
+
+    # The result cut short after a RESULT line: exit code 0, but no result.
+    $moduleOutput = Join-Path $fakeTools 'module-output.txt'
+    Set-Content -LiteralPath $moduleOutput -Value '{"changed": true, "rc": 0, "stdout": "RESULT configure=Present autostart=Present start=Present stopped=0'
+    $play = Invoke-Play $fakeTools
+    $reason = ($play.Output -split "`n" | Select-String 'step failed') -join ' | '
+    Assert-True ($play.ExitCode -ne 0) 'a module result Ansible cannot read fails the play, though the exit code is 0'
+    Assert-True ($play.Output -match 'WinNUT-Client step failed: it printed no reason \(exit code 0\): Module result deserialization failed') "and says so: $reason"
+    Assert-True (-not $play.Output.Contains('RESULT configure')) 'without the output it could not read'
+    Remove-Item -LiteralPath $moduleOutput
 
     # A password that ends in Σ lowers to a final ς on its own, but to σ inside
     # a longer word, so the lowered password is not in the lowered text.
