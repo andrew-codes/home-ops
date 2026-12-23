@@ -53,6 +53,16 @@
       ansible.builtin.set_fact:
         cluster_facts: "{{ cluster_node_read.stdout | from_json }}"
 
+    # The storages a node without a thin pool keeps are read before anything is written, so a
+    # name that the cluster already uses for something else stops the join before it starts.
+    - name: Read the storages of the node
+      ansible.builtin.command: pvesh get /storage --output-format json
+      register: cluster_storage_read
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: cluster_restrict_local_lvm | bool
+
     # A task delegated to a node must be answered by that node: its own name comes back.
     - name: Prove each connection reaches its own node
       ansible.builtin.command: hostname -s
@@ -101,7 +111,7 @@
 
     - name: Test the PBS VM that holds the third vote
       ansible.builtin.include_tasks: tasks/cluster-witness.yml
-      when: cluster_third_vote == 'qdevice' and cluster_qdevice_host is defined
+      when: cluster_third_vote == 'qdevice'
       run_once: true
 
 - name: Judge the nodes
@@ -134,6 +144,25 @@
       failed_when: false
       check_mode: false
       no_log: true
+      # The password goes only to a node that answers to the name it was given and whose
+      # certificate the other node sees as the one read over SSH.
+      when:
+        - cluster_first_name is not defined or cluster_first_facts.hostname == cluster_first_name
+        - (hostvars[cluster_new_host].cluster_peer_cert.stdout | default('{}') | from_json).peer_ok | default(false)
+
+    # The new node's API as the controller sees it, compared with the fingerprint read over SSH:
+    # the certificate has to agree over two paths before the node counts as the one named.
+    - name: See the new node's API certificate from the controller
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - -c
+          - "{{ lookup('ansible.builtin.file', 'files/pve-api-login.py') }}"
+        stdin: "{{ {'host': cluster_new_reach, 'port': cluster_api_port, 'fingerprint': cluster_new_facts.fingerprint | default('')} | to_json }}"
+      register: cluster_new_controller_cert
+      changed_when: false
+      failed_when: false
+      check_mode: false
 
     - name: Judge the facts
       ansible.builtin.set_fact:
@@ -145,10 +174,15 @@
             'reservations': cluster_reservations | default({}),
             'reach': hostvars[cluster_first_host].cluster_reach,
             'corosync_hosts': cluster_corosync_hosts,
+            'directions': [cluster_first_host ~ ' to ' ~ cluster_new_host, cluster_new_host ~ ' to ' ~ cluster_first_host],
+            'tcp_ports': cluster_tcp_ports,
             'witness': hostvars[cluster_first_host].cluster_witness | default(none),
             'peer_certs': {cluster_first_address: (hostvars[cluster_first_host].cluster_peer_cert.stdout | default('{}') | from_json).peer_ok | default(false), cluster_new_address: (hostvars[cluster_new_host].cluster_peer_cert.stdout | default('{}') | from_json).peer_ok | default(false)},
+            'expected_names': ({cluster_first_address: cluster_first_name, cluster_new_address: cluster_new_name} if cluster_first_name is defined and cluster_new_name is defined else none),
+            'controller_certs': {cluster_new_address: (cluster_new_controller_cert.stdout | default('{}') | from_json).peer_ok | default(false)},
             'api_peer': (cluster_api_login.stdout | default('{}') | from_json).peer_ok | default(false),
             'api_login': (cluster_api_login.stdout | default('{}') | from_json).status | default(0) == 200 and (cluster_api_login.stdout | default('{}') | from_json).ticket | default(false),
+            'storages': ({'first': hostvars[cluster_first_host].cluster_storage_read.stdout | default(''), 'new': hostvars[cluster_new_host].cluster_storage_read.stdout | default('')} if cluster_restrict_local_lvm | bool else none),
             'resume': cluster_resume | bool,
             'restrict_local_lvm': cluster_restrict_local_lvm | bool,
           }) }}

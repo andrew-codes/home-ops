@@ -80,10 +80,10 @@
 
 - name: Fail unless every node's witness is the PBS VM
   ansible.builtin.fail:
-    msg: The Qdevice on {{ item.item }} does not talk to the PBS VM ({{ cluster_qdevice_host }}). Remove it with pvecm qdevice remove and set it up again.
+    msg: The Qdevice on {{ item.item }} is not connected to the PBS VM ({{ cluster_qdevice_host }}). Remove it with pvecm qdevice remove and set it up again.
   loop: "{{ cluster_qdevice_state.results }}"
   loop_control:
     label: "{{ item.item }}"
-  when: item.rc != 0 or (cluster_qdevice_host ~ ':') not in item.stdout
+  when: item.rc != 0 or item.stdout is not search('(?m)^\\s*QNetd host:\\s*' ~ (cluster_qdevice_host | regex_escape) ~ ':') or item.stdout is not search('(?mi)^\\s*State:\\s*Connected')
 # The cluster root key stays on the PBS VM until scripts/cluster.ts has run cluster-revoke.yml,
 # which it does after every join run, whether it succeeded or not.

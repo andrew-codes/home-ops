@@ -4,10 +4,12 @@
 `listen` binds each port for a few seconds and prints, as JSON, the ports on which it received
 the token, and the ports it could not bind. `send` sends the token to each port of a host.
 Run `listen` on the receiving node first, `send` on the other node meanwhile. A port that is
-already bound is corosync's own (the node is in a cluster): the check cannot probe it and
-reports it as busy.
+already bound (EADDRINUSE) may be corosync's own, which the check cannot probe: it is reported
+as busy and the playbook asks corosync for the link's state instead. Any other bind error is
+reported as an error, never as busy.
 """
 import argparse
+import errno
 import json
 import select
 import socket
@@ -23,12 +25,13 @@ def ports(text):
 def listen(args):
     sockets = {}
     busy = []
+    errors = []
     for port in ports(args.ports):
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             sock.bind((args.bind, port))
-        except OSError:
-            busy.append(port)
+        except OSError as failure:
+            (busy if failure.errno == errno.EADDRINUSE else errors).append(port)
             sock.close()
             continue
         sockets[port] = sock
@@ -40,7 +43,7 @@ def listen(args):
             data, _ = sock.recvfrom(256)
             if data.decode(errors="replace") == args.token:
                 received.add(sock.getsockname()[1])
-    json.dump({"received": sorted(received), "busy": busy, "bound": sorted(sockets)}, sys.stdout)
+    json.dump({"received": sorted(received), "busy": busy, "errors": errors, "bound": sorted(sockets)}, sys.stdout)
 
 
 def send(args):

@@ -112,13 +112,20 @@ const buildPlan = (
         other.fixed_ip === node.address &&
         !sameMac(other.mac, client.mac),
     )
+    // Two records for one MAC are two answers to who holds the address.
+    const sameMacRecord = known.find(
+      (other) =>
+        other._id !== client._id &&
+        sameMac(other.mac, client.mac) &&
+        other.use_fixedip === true,
+    )
     const user = online.find(
       (other) => other.ip === node.address && !sameMac(other.mac, client.mac),
     )
-    if (holder || user) {
+    if (holder || user || sameMacRecord) {
       plan.checks.push({
         ok: false,
-        name: `the address of ${label} is held or in use by no other client`,
+        name: `the address of ${label} is held or in use by no other client, and its MAC has one record`,
       })
       continue
     }
@@ -162,13 +169,13 @@ const verifyReservations = (
   clients: Plan["clients"],
 ): Plan["checks"] =>
   nodes.map((node) => {
-    const client = known.find(
-      (other) => other._id === clients[node.hostname]?.id,
-    )
+    const planned = clients[node.hostname]
+    const records = known.filter((other) => other._id === planned?.id)
+    const [client] = records
     const network = networkOf(networks, node.address)
     const ok =
-      client !== undefined &&
-      sameMac(client.mac, clients[node.hostname].mac) &&
+      records.length === 1 &&
+      sameMac(client.mac, planned.mac) &&
       client.use_fixedip === true &&
       client.fixed_ip === node.address &&
       network !== undefined &&
@@ -177,7 +184,7 @@ const verifyReservations = (
         (other) =>
           other._id !== client._id &&
           other.use_fixedip === true &&
-          other.fixed_ip === node.address,
+          (other.fixed_ip === node.address || sameMac(other.mac, client.mac)),
       )
     return { ok, name: `${node.hostname} has its address reserved` }
   })

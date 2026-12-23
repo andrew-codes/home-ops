@@ -160,47 +160,48 @@ What the join changes, so it is a decision, not a routine run:
 ```bash
 # 1. Only with the third vote on the PBS VM (the default): corosync-qnetd, TCP 5403 to both nodes, the cluster root key.
 #    The PBS VM is deployed and prepared through this home-ops command (the crew runs it on this computer after the
-#    captain's exact approval; there is no separate PBS provision target). It is the whole PBS deploy, so with UPS
-#    monitoring on it needs `PBS_ENABLE_NUT=1` as well, or it removes the monitor line. Run it right before the join:
+#    captain's exact approval; there is no separate PBS provision target). It is the whole PBS deploy, but with
+#    `PBS_QDEVICE=1` it leaves an existing UPS monitor as it is (it neither removes nor adds one). Run it right before the join:
 #    the key is for the setup only and `cluster-join` takes it away after every run, successful or not.
 PBS_QDEVICE=1 OP_VAULT=home-ops nx run pbs:deploy
 # 2. Already done before the first deploy of each node (node setup, step 3); a deploy of a node with
 #    PVE_NODE_RESERVATION=confirmed follows only once its reservation was read back. Repeating this
 #    changes nothing when both addresses are reserved, and `cluster-check` refuses without them
-UNIFI_NODE_ADDRESS=apply OP_VAULT=home-ops nx run unifi:node-address-apply
+UNIFI_TLS_FINGERPRINT=<pinned certificate> UNIFI_NODE_ADDRESS=apply OP_VAULT=home-ops nx run unifi:node-address-apply
 # 3. Read-only: every refusal below at once, nothing changed
-OP_VAULT=home-ops nx run pve:cluster-check
+UNIFI_TLS_FINGERPRINT=<pinned certificate> OP_VAULT=home-ops nx run pve:cluster-check
 # 4. The join
-OP_VAULT=home-ops nx run pve:cluster-join
+UNIFI_TLS_FINGERPRINT=<pinned certificate> OP_VAULT=home-ops nx run pve:cluster-join
 # 5. On either node
 pvecm status
 ```
 
 **`cluster-check`** refuses, naming every reason together, unless:
 
-| Check                                                                                                   | Why                                                                                                                                                                                                                             |
-| ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| both nodes run a 9.x `pve-manager` (it prints both versions)                                            | a cluster of mixed majors is not supported                                                                                                                                                                                      |
-| the new node has no guests and no `corosync.conf`                                                       | the join replaces its `/etc/pve`, and a `corosync.conf` means it is or was in a cluster                                                                                                                                         |
-| `pve-next` is standalone, or already in the cluster of that name                                        | `pvecm create` never runs on a node that has a `corosync.conf`                                                                                                                                                                  |
-| the two names differ                                                                                    | a cluster identifies a node by name                                                                                                                                                                                             |
-| the clocks agree (within 5 seconds)                                                                     | corosync and the certificates need it                                                                                                                                                                                           |
-| UDP 5405-5412 and TCP 22 and 8006 reach, each way                                                       | knet links, root SSH and the API. A UDP port already bound on a node that is in the cluster is corosync's own: it is listed as not probed, not as reached; on any other node it is refused as unproven                          |
-| a task for each node is answered by that node                                                           | each node has its own ssh connection; the play compares the host name a delegated task returns with the node's own reading                                                                                                      |
-| each address in 1Password matches the node's DHCP reservation or static setting                         | corosync records the address at creation and does not follow a new lease. The reservation is read from the router, read-only, and its MAC must be the bridge's                                                                  |
-| the new node has LVM-thin `pve/data`                                                                    | the cluster's `local-lvm` is a thin pool. Without one, set `PVE_CLUSTER_RESTRICT_LOCAL_LVM=confirmed`: the join then runs `pvesm set local-lvm --nodes <pve-next>` first, and you add the new node's own storage after the join |
-| each node's API certificate, seen from the other node, is the one read over SSH                         | the SSH connections do not verify host keys, so each node connects to the other's API from its own place on the network, which does not run through the SSH connection that read the fingerprint                                |
-| `pve-next`'s API presents `pve-next`'s own certificate, and its 1Password root password logs in         | the password is sent only on a connection whose certificate matches the one read from `pve-next` over SSH and seen from the new node                                                                                            |
-| with the PBS vote: the PBS VM's qnetd port answers from both nodes and `pve-next` logs in to it as root | `pvecm qdevice setup` needs both. The host key of the PBS VM is trusted on `pve-next` by `cluster-join` before membership changes, not by the check; a run that resumes does it too until the Qdevice is set up                 |
+| Check                                                                                                                                                                    | Why                                                                                                                                                                                                                                                                                        |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| both nodes run a 9.x `pve-manager` (it prints both versions)                                                                                                             | a cluster of mixed majors is not supported                                                                                                                                                                                                                                                 |
+| the new node has no guests and no `corosync.conf`                                                                                                                        | the join replaces its `/etc/pve`, and a `corosync.conf` means it is or was in a cluster                                                                                                                                                                                                    |
+| `pve-next` is standalone, or already in the cluster of that name                                                                                                         | `pvecm create` never runs on a node that has a `corosync.conf`                                                                                                                                                                                                                             |
+| the two names differ                                                                                                                                                     | a cluster identifies a node by name                                                                                                                                                                                                                                                        |
+| the clocks agree (within 5 seconds)                                                                                                                                      | corosync and the certificates need it                                                                                                                                                                                                                                                      |
+| UDP 5405-5412 and TCP 22 and 8006 reach, each way                                                                                                                        | knet links, root SSH and the API. Both directions and every port must have been probed. A UDP port that is already bound counts only when `corosync-cfgtool -n` shows every link connected (it is then listed as not probed); a port that could not be bound for another reason is refused |
+| a task for each node is answered by that node, under the name in 1Password                                                                                               | each node has its own ssh connection; the play compares the host name a delegated task returns with the node's own reading, and each node's name with the `hostname` of its 1Password item                                                                                                 |
+| each address in 1Password matches the node's DHCP reservation or static setting                                                                                          | corosync records the address at creation and does not follow a new lease. The reservation is read from the router, read-only, and its MAC must be the bridge's                                                                                                                             |
+| the new node has LVM-thin `pve/data`                                                                                                                                     | the cluster's `local-lvm` is a thin pool. Without one, set `PVE_CLUSTER_RESTRICT_LOCAL_LVM=confirmed`: the join then runs `pvesm set local-lvm --nodes <pve-next>` first, and you add the new node's own storage after the join                                                            |
+| each node's API certificate, seen from the other node, is the one read over SSH                                                                                          | the SSH connections do not verify host keys, so each node connects to the other's API from its own place on the network, which does not run through the SSH connection that read the fingerprint                                                                                           |
+| `pve-next`'s API presents `pve-next`'s own certificate, and its 1Password root password logs in                                                                          | the password is sent only to a node that answers to its 1Password name, on a connection whose certificate matches the one read from `pve-next` over SSH and seen from the new node. The new node's certificate is also compared as the controller sees it                                  |
+| with the PBS vote: the PBS VM's address is set, its qnetd port answers from both nodes, both nodes see the same SSH host key there, and `pve-next` logs in to it as root | `pvecm qdevice setup` needs all of it. A host key `pve-next` already trusts is enforced; on first contact `cluster-join` trusts it before membership changes, and a run that resumes does it too until the Qdevice is set up                                                               |
+| with a node that has no thin pool: its own storages can be put back                                                                                                      | the storages of both nodes are read before anything is written; a name the cluster uses for another storage, or a storage that is not a directory, stops the run                                                                                                                           |
 
 **`cluster-join`** runs the same check, then:
 
 1. On `pve-next`, only when it has no `corosync.conf`: `pvecm create home --link0 <pve-next address>`; waits for quorate; reads its API certificate fingerprint.
-2. On the new node, only when it has no `corosync.conf`: first, when local-lvm is restricted, its own storages are kept in a file outside `/etc/pve` (a run that resumes reads that file and stops when it is missing), then `pvecm add` with `pve-next`'s address and fingerprint and the new node's own `--link0` address, bounded by a timeout (`cluster_join_timeout`, 300 seconds; a timeout can leave the node partly in the cluster, so read `pvecm status` on both nodes and see the rollback before running again); then waits for a quorate cluster of two nodes. The root password reaches `pvecm add` on its standard input, through a helper in a pipelined `no_log` task: it is on no command line, in no file Ansible stages and in no log. The helper's own message, with the password removed, is shown when the join fails.
+2. On the new node, only when it has no `corosync.conf`: first, when local-lvm is restricted, its own storages are kept in a file outside `/etc/pve` (a run that resumes reads that file and stops when it is missing), then `pvecm add` with `pve-next`'s address and fingerprint and the new node's own `--link0` address, bounded by a timeout (`cluster_join_timeout`, 300 seconds; a timeout can leave the node partly in the cluster, so read `pvecm status` on both nodes and see the rollback before running again); then waits for a quorate cluster of two nodes. The root password reaches `pvecm add` on its standard input, through a helper in a pipelined `no_log` task: it is on no command line, in no file Ansible stages and in no log. The helper's own message, with the password removed, is shown when the join fails; output that is not the helper's is reported as a fixed reason.
 3. Adds the operator keys once each to `/etc/pve/priv/authorized_keys`.
-4. Checks `nas-iso` and `pbs-nas` are active on the new node and the backup key file is readable there, and puts back the new node's own directory storages from the kept file, stopping on a storage of the cluster with the same name and another path or type.
-5. The third vote (below), done at 3 expected votes, and every node's `corosync-qdevice-tool -s` must name the PBS VM.
-6. After the whole run, successful or not, `scripts/cluster.ts` takes the cluster root key away from the PBS VM and checks that the login is then refused. A run that was killed before it could do that leaves the key: run `cluster-join` again, which only repeats what is left and then removes the key.
+4. Checks `nas-iso` and `pbs-nas` are active on the new node and the backup key file is readable there, and puts back the new node's own directory storages from the kept file, stopping on a storage of the cluster with the same name and another path, type or content, or one that leaves the new node out, and reading the restored storages back.
+5. The third vote (below), done at 3 expected votes, and every node's `corosync-qdevice-tool -s` must name the PBS VM and show it connected.
+6. After the whole run, successful or not, and on SIGINT or SIGTERM, `scripts/cluster.ts` takes the cluster root key away from the PBS VM and checks that the login is then refused; a removal that did not run, or a login that fails for another reason than a refusal, fails the run. The first login to `pve-next` is made before anything else is read, so a failure after it is covered. A run killed by SIGKILL, or a failure before that login, leaves the key: run `cluster-join` again, which only repeats what is left and then removes the key.
 
 A run that stops after the join is repeated with `PVE_CLUSTER_RESUME=after-join`: it skips the join and repeats what follows, and refuses unless both nodes list exactly the same two members by name and address. With a node that has no thin pool, set `PVE_CLUSTER_RESTRICT_LOCAL_LVM=confirmed` on the check and on every join run.
 
@@ -217,7 +218,7 @@ and a node that has HA resources and loses quorum resets itself through its watc
 Without HA, a node that loses quorum keeps its guests running.
 
 **Settings.** `PVE_NODE` (the new node's 1Password item, default `pve-node-2`), `PVE_CLUSTER_NAME` (`home`),
-`PVE_CLUSTER_THIRD_VOTE`, `PVE_CLUSTER_RESTRICT_LOCAL_LVM`, `PVE_CLUSTER_RESUME`, `UNIFI_TLS_FINGERPRINT` and
+`PVE_CLUSTER_THIRD_VOTE`, `PVE_CLUSTER_RESTRICT_LOCAL_LVM`, `PVE_CLUSTER_RESUME`, `UNIFI_TLS_FINGERPRINT` (required: the router read and the reservation command refuse a controller whose certificate is not pinned; `nx run unifi:probe` shows it) and
 `UNIFI_PORT` for the router read. Nothing about the nodes is written in the repository.
 
 ### Cluster rollback
@@ -244,18 +245,25 @@ the node that leaves; step 3 restores `pve-next`. Do not run step 2 on `pve-next
    Then remove the storages, backup job and metric server it copied from the cluster that it should not keep
    (`pvesm remove nas-iso`, `pvesm remove pbs-nas`, and the job in Datacenter, Backup),
    `rm -r /etc/pve/nodes/<pve-next name>`, and the cluster's operator and peer keys it still holds: the
-   lines of `pve-next` in `/etc/pve/priv/authorized_keys` and `/etc/pve/priv/known_hosts`.
+   lines of `pve-next` in `/etc/pve/priv/authorized_keys` and `/etc/pve/priv/known_hosts`. This is for the node
+   that joined, which inherited those items. It is never run on `pve-next`.
 3. On `pve-next`, remove the departed node: `pvecm delnode <name>` (`pvecm expected 1` first when it has lost quorum), and
    `rm -r /etc/pve/nodes/<name>`, and the departed node's key from `/etc/pve/priv/authorized_keys` (the nodes could
-   otherwise still log in to each other). `pve-next` is then a cluster of one. To make it standalone again, repeat
-   step 2 on it when nothing else needs the cluster, and check `local-lvm`'s `--nodes` restriction is gone
-   (`pvesm set local-lvm --delete nodes`).
+   otherwise still log in to each other). `pve-next` is then a cluster of one that keeps all its own settings, storages, backup job and metric server, and works
+   alone: that is a valid end state. To make it standalone again, run only the cluster-service commands of
+   step 2 on it (`systemctl stop pve-cluster`, `systemctl stop corosync`, `pmxcfs -l`, `rm /etc/pve/corosync.conf`,
+   `rm -r /etc/corosync/*`, `rm /etc/pve/cluster-id`, `killall pmxcfs`, `systemctl start pve-cluster`,
+   `rm /var/lib/corosync/*`) and nothing that removes a storage, the backup job, the metric server or a node
+   directory; check `local-lvm`'s `--nodes` restriction is gone (`pvesm set local-lvm --delete nodes`).
 4. For `two-votes`, set `quorum_votes` back to 1 and raise `config_version` again first.
-5. A node that was never joined needs none of this, but a join that failed or timed out is not shown by the new
-   node alone: `pve-next` may have accepted the node before the new node wrote anything. Read `pvecm status` and
-   `/etc/pve/corosync.conf` on **both** nodes. If `pve-next` lists the new node, run `pvecm delnode <name>` on it
-   (step 3); if the new node has a `corosync.conf`, `/etc/pve/cluster-id` or files under `/var/lib/corosync`,
-   run step 2 on it. Only when neither node shows the other is nothing changed.
+5. A failed or timed-out join is in one of three states, and the new node alone does not show which. Read
+   `pvecm status` and `/etc/pve/corosync.conf` on **both** nodes. (a) Before membership: neither node lists the
+   other. `pve-next` may already be a cluster of one (the run created it), which is fine, and the new node is
+   unchanged, so run `cluster-join` again. (b) Partial membership: `pve-next` lists the new node, or the new node
+   has a `corosync.conf`, `/etc/pve/cluster-id` or files under `/var/lib/corosync`. If `pve-next` lists the new
+   node, run `pvecm delnode <name>` on it (step 3); if the new node has those files, run step 2 on it. (c) To
+   undo the whole cluster and keep `pve-next` as it was before the run, finish (b), then use the
+   cluster-service commands of step 3 on `pve-next` and never remove its own storages, jobs or metric server.
 
 ## What the automation does
 

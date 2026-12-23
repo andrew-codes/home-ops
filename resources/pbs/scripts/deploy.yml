@@ -377,7 +377,7 @@
       ansible.builtin.stat:
         path: /etc/nut/upsmon.conf
       register: pbs_upsmon_file
-      when: not (pbs_nut_enabled | bool)
+      when: not (pbs_qdevice_enabled | bool) and not (pbs_nut_enabled | bool)
 
     - name: Remove any active MONITOR line from upsmon.conf
       ansible.builtin.lineinfile:
@@ -387,6 +387,7 @@
       register: pbs_upsmon_monitor_removed
       no_log: true
       when:
+        - not (pbs_qdevice_enabled | bool)
         - not (pbs_nut_enabled | bool)
         - pbs_upsmon_file.stat.exists
 
@@ -396,6 +397,7 @@
         enabled: no
         state: stopped
       when:
+        - not (pbs_qdevice_enabled | bool)
         - not (pbs_nut_enabled | bool)
         - pbs_upsmon_monitor_removed is changed
 

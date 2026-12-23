@@ -17,7 +17,7 @@
   tasks:
     - name: Require the address of the PBS VM
       ansible.builtin.assert:
-        that: cluster_qdevice_host is defined and cluster_qdevice_host | length > 0
+        that: cluster_qdevice_host is defined and cluster_qdevice_host | trim | length > 0
         fail_msg: cluster_qdevice_host is not set (pbs/ip).
         quiet: true
 
@@ -27,8 +27,15 @@
       changed_when: false
       check_mode: false
 
-    # A login that already fails shows the key is gone, so this command's own failure is not
-    # judged: the check below is.
+    # An empty pattern would delete every line, so a key that was not read stops the play.
+    - name: Require the key that is to be removed
+      ansible.builtin.assert:
+        that: cluster_root_key_blob.stdout | trim | length > 20
+        fail_msg: The cluster root key of pve-next could not be read, so it cannot be taken away from the PBS VM.
+        quiet: true
+
+    # A refused login is a key that is already gone; a failure of any other kind (the PBS VM
+    # does not answer, sed fails) leaves the grant unproven and stops the play.
     - name: Remove the key from the PBS VM
       ansible.builtin.command:
         argv:
@@ -43,7 +50,9 @@
           - "sed -i '\\#{{ cluster_root_key_blob.stdout | trim }}#d' /root/.ssh/authorized_keys"
       register: cluster_root_key_removed
       changed_when: false
-      failed_when: false
+      failed_when: >-
+        cluster_root_key_removed.rc != 0
+        and 'Permission denied' not in cluster_root_key_removed.stderr
 
     - name: Check that the PBS VM no longer takes the key
       ansible.builtin.command:

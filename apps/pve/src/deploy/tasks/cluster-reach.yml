@@ -66,6 +66,18 @@
       delay: 1
       changed_when: false
 
+    # A port that is already bound cannot be probed; on a node in a cluster it is corosync's, and
+    # only corosync's own view of the link shows packets arriving.
+    - name: Ask corosync about the link when a UDP port was busy
+      ansible.builtin.command: corosync-cfgtool -n
+      delegate_to: "{{ direction.to }}"
+      environment: "{{ hostvars[direction.to].cluster_environment | default({}) }}"
+      register: cluster_link
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: (cluster_udp_heard.stdout | from_json).busy | length > 0
+
     - name: Keep the result
       ansible.builtin.set_fact:
         cluster_reach: >-
@@ -77,13 +89,14 @@
           {{ (cluster_reach | default({})) | combine({
             direction.from ~ ' to ' ~ direction.to: {
               'tcp': tcp,
-              'udp': {'expected': cluster_udp_ports | pve_udp_expected, 'received': heard.received, 'busy': heard.busy},
+              'udp': {'expected': cluster_udp_ports | pve_udp_expected, 'received': heard.received, 'busy': heard.busy, 'errors': heard.errors | default([]), 'linked': (cluster_link is not skipped and cluster_link.rc == 0 and cluster_link.stdout | pve_link_connected)},
             }
           }) }}
 
   # async_status only reads a job's result file; cleanup removes it, on success and failure.
   # The listener may still be running after an early sender failure and writes its result file
-  # when it ends, so cleanup comes only once it has finished.
+  # when it ends, so cleanup comes only once it has finished, and a file that could not be
+  # removed fails the play instead of staying behind unreported.
   always:
     - name: Wait for the listener to end
       ansible.builtin.async_status:
@@ -95,7 +108,7 @@
       delay: 1
       when: cluster_udp_listener.ansible_job_id is defined
       changed_when: false
-      failed_when: false
+      ignore_errors: true
       check_mode: false
 
     - name: Remove the listener's job file from the receiver
@@ -103,7 +116,19 @@
         jid: "{{ cluster_udp_listener.ansible_job_id }}"
         mode: cleanup
       delegate_to: "{{ direction.to }}"
-      when: cluster_udp_listener.ansible_job_id is defined
+      register: cluster_udp_cleaned
+      when: cluster_udp_listener.ansible_job_id is defined and cluster_udp_ended.finished | default(false)
       changed_when: false
-      failed_when: false
+      ignore_errors: true
       check_mode: false
+
+    - name: Fail when the listener's job file may be left on the receiver
+      ansible.builtin.fail:
+        msg: >-
+          The UDP listener's job file {{ cluster_udp_listener.ansible_job_id }} may still be on {{ direction.to }}
+          ({{ 'the listener did not end' if not (cluster_udp_ended.finished | default(false)) else 'its removal failed' }}).
+          Remove it from the async directory of root there.
+      when: >-
+        cluster_udp_listener.ansible_job_id is defined
+        and (not (cluster_udp_ended.finished | default(false))
+        or cluster_udp_cleaned is failed)

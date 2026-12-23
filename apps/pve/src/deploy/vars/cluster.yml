@@ -13,7 +13,7 @@ cluster_udp_ports: "5405-5412"
 # Where each node is reached by the other: the address in its 1Password item.
 cluster_first_address: "{{ cluster_first_host }}"
 cluster_new_address: "{{ cluster_new_host }}"
-# Where the probes of cluster-reach.yml send to; only the tests differ from the addresses above.
+# Where the probes of tasks/cluster-reach.yml send to; only the tests differ from the addresses above.
 cluster_first_reach: "{{ cluster_first_address }}"
 cluster_new_reach: "{{ cluster_new_address }}"
 cluster_api_host: "{{ cluster_first_address }}"

@@ -7,6 +7,7 @@ import { randomUUID } from "crypto"
 import path from "path"
 
 import { defaultNode, resolveNode } from "./node"
+import type { OperatorLogin } from "./operator-identity"
 import { withOperatorIdentity } from "./operator-identity"
 import { readReservations } from "./reservations"
 
@@ -85,45 +86,37 @@ const run = async (
 
   const rootPassword = await first.rootPassword()
   const operatorKeys = await configurationApi.get("proxmox-ssh-key/public")
-  const reservations = await readReservations(
-    configurationApi,
-    [first.host, second.host],
-    process.env,
-  )
   const qdeviceHost =
     thirdVote === "qdevice"
       ? (await configurationApi.get("pbs/ip")).trim()
       : undefined
+  if (thirdVote === "qdevice" && !qdeviceHost) {
+    throw new Error(
+      "The third vote is the PBS VM, but the pbs/ip item in 1Password is empty.",
+    )
+  }
+  const revokes = mode === "join" && qdeviceHost !== undefined
+  const playbook = (name: string) =>
+    path.join(__dirname, "..", "src", "deploy", name)
 
-  // One login per node: each has its own control connection and agent socket, so a task
-  // for the new node never rides the connection that is open to pve-next.
-  await withOperatorIdentity(
-    operatorKeys,
-    first.host,
-    rootPassword,
-    (firstLogin, sshPublicKeys) =>
-      withOperatorIdentity(operatorKeys, second.host, "", (secondLogin) => {
-        // Both nodes are reached with the operator key: a node that still takes only the
-        // password has not been deployed, and a deploy comes first.
-        for (const [name, login] of [
-          ["pve-next", firstLogin],
-          [item, secondLogin],
-        ] as const) {
-          if (Object.keys(login.secretVars).length > 0) {
-            throw new Error(
-              `${name} does not accept an operator key yet. Deploy it first (nx run pve:deploy).`,
-            )
-          }
+  // The cluster root key that pbs:deploy authorized is for the Qdevice setup only. The first
+  // login is made before anything else is read, so that every way out of the run after it, an
+  // error or SIGINT/SIGTERM included, takes the key away again.
+  const keyAfterEarlyFailure =
+    "The cluster root key may still be authorized on the PBS VM: run nx run pve:cluster-join again, which takes it away at its end."
+  try {
+    // One login per node: each has its own control connection and agent socket, so a task
+    // for the new node never rides the connection that is open to pve-next.
+    await withOperatorIdentity(
+      operatorKeys,
+      first.host,
+      rootPassword,
+      async (firstLogin, sshPublicKeys) => {
+        if (Object.keys(firstLogin.secretVars).length > 0) {
+          throw new Error(
+            "pve-next does not accept an operator key yet. Deploy it first (nx run pve:deploy).",
+          )
         }
-        // The playbook's first task sets each node's login on that node (add_host), so a task
-        // delegated to a node uses the connection of that node, not of the host that delegates.
-        const byHost: Record<string, Record<string, string>> = {
-          [first.host]: firstLogin.vars,
-          [second.host]: secondLogin.vars,
-        }
-        const playbook = (name: string) =>
-          path.join(__dirname, "..", "src", "deploy", name)
-        const revokes = mode === "join" && qdeviceHost !== undefined
         const revoke = () =>
           runPlaybook(
             playbook("cluster-revoke.yml"),
@@ -132,52 +125,110 @@ const run = async (
             undefined,
             {},
           )
-        const form = () =>
-          runPlaybook(
-            playbook("cluster.yml"),
-            [first.host, second.host],
-            {
-              cluster_ssh: byHost,
-              cluster_mode: mode,
-              cluster_name: process.env.PVE_CLUSTER_NAME?.trim() || "home",
-              cluster_first_host: first.host,
-              cluster_new_host: second.host,
-              cluster_third_vote: thirdVote,
-              cluster_resume: resume === "after-join",
-              cluster_restrict_local_lvm:
-                process.env.PVE_CLUSTER_RESTRICT_LOCAL_LVM === "confirmed",
-              cluster_reservations: reservations,
-              cluster_probe_token: randomUUID(),
-              ...(qdeviceHost ? { cluster_qdevice_host: qdeviceHost } : {}),
-            },
-            undefined,
-            {
-              // Held back from the command line and every log: the password logs in to
-              // pve-next's API and joins the new node.
-              cluster_first_root_password: rootPassword,
-              ssh_public_keys: ansibleKeyList(sshPublicKeys),
-            },
-          )
-        return (async () => {
-          if (!revokes) {
-            return form()
+        let revoked = false
+        const revokeOnce = async (): Promise<void> => {
+          if (!revoked) {
+            revoked = true
+            await revoke()
           }
-          // The cluster root key that pbs:deploy authorized is for the Qdevice setup only: it
-          // is taken away after every join run, a failed one included.
-          try {
-            await form()
-          } catch (failure) {
-            await revoke().catch((revokeFailure: unknown) =>
+        }
+        const onSignal = (signal: NodeJS.Signals) => {
+          revokeOnce()
+            .catch((failure: unknown) =>
               logger.error(
-                `The cluster root key could not be taken away from the PBS VM: ${String(revokeFailure)}`,
+                `The cluster root key could not be taken away from the PBS VM: ${String(failure)}. ${keyAfterEarlyFailure}`,
               ),
             )
-            throw failure
+            .finally(() => process.kill(process.pid, signal))
+        }
+        if (revokes) {
+          process.once("SIGINT", onSignal)
+          process.once("SIGTERM", onSignal)
+        }
+        try {
+          await formCluster(firstLogin, sshPublicKeys)
+        } catch (failure) {
+          if (revokes) {
+            await revokeOnce().catch((revokeFailure: unknown) =>
+              logger.error(
+                `The cluster root key could not be taken away from the PBS VM: ${String(revokeFailure)}. ${keyAfterEarlyFailure}`,
+              ),
+            )
           }
-          await revoke()
-        })()
-      }),
-  )
+          throw failure
+        } finally {
+          process.removeListener("SIGINT", onSignal)
+          process.removeListener("SIGTERM", onSignal)
+        }
+        if (revokes) {
+          await revokeOnce()
+        }
+      },
+    )
+  } catch (failure) {
+    if (revokes) {
+      logger.error(keyAfterEarlyFailure)
+    }
+    throw failure
+  }
+
+  async function formCluster(
+    firstLogin: OperatorLogin,
+    sshPublicKeys: string[],
+  ): Promise<void> {
+    const reservations = await readReservations(
+      configurationApi,
+      [first.host, second.host],
+      process.env,
+    )
+    await withOperatorIdentity(
+      operatorKeys,
+      second.host,
+      "",
+      async (secondLogin) => {
+        // Both nodes are reached with the operator key: a node that still takes only the
+        // password has not been deployed, and a deploy comes first.
+        if (Object.keys(secondLogin.secretVars).length > 0) {
+          throw new Error(
+            `${item} does not accept an operator key yet. Deploy it first (nx run pve:deploy).`,
+          )
+        }
+        // The playbook's first task sets each node's login on that node (add_host), so a task
+        // delegated to a node uses the connection of that node, not of the host that delegates.
+        const byHost: Record<string, Record<string, string>> = {
+          [first.host]: firstLogin.vars,
+          [second.host]: secondLogin.vars,
+        }
+        await runPlaybook(
+          playbook("cluster.yml"),
+          [first.host, second.host],
+          {
+            cluster_ssh: byHost,
+            cluster_mode: mode,
+            cluster_name: process.env.PVE_CLUSTER_NAME?.trim() || "home",
+            cluster_first_host: first.host,
+            cluster_new_host: second.host,
+            cluster_first_name: defaultNode,
+            cluster_new_name: second.vars.pve_node_name,
+            cluster_third_vote: thirdVote,
+            cluster_resume: resume === "after-join",
+            cluster_restrict_local_lvm:
+              process.env.PVE_CLUSTER_RESTRICT_LOCAL_LVM === "confirmed",
+            cluster_reservations: reservations,
+            cluster_probe_token: randomUUID(),
+            ...(qdeviceHost ? { cluster_qdevice_host: qdeviceHost } : {}),
+          },
+          undefined,
+          {
+            // Held back from the command line and every log: the password logs in to
+            // pve-next's API and joins the new node.
+            cluster_first_root_password: rootPassword,
+            ssh_public_keys: ansibleKeyList(sshPublicKeys),
+          },
+        )
+      },
+    )
+  }
 }
 
 export default run

@@ -44,8 +44,15 @@ const run = async (deps: RunDeps): Promise<boolean> => {
     return false
   }
   if (plan.steps.length === 0) {
-    out("Nothing to change: both addresses are reserved.")
-    return true
+    // Nothing to write is not proof: the same read-back that follows a write judges the records.
+    const held = verifyReservations(known, networks, nodes, plan.clients)
+    for (const check of held) {
+      out(`${check.ok ? "PASS" : "FAIL"} - ${check.name}`)
+    }
+    if (held.every((check) => check.ok)) {
+      out("Nothing to change: both addresses are reserved.")
+    }
+    return held.every((check) => check.ok)
   }
   plan.steps.forEach((step) => out(`would: ${step.summary}`))
   if (env[APPLY_ENV] !== "apply") {

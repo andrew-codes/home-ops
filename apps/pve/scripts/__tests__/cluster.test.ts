@@ -93,7 +93,7 @@ beforeEach(() => {
       fixed_ip: "192.0.2.99",
     },
   ])
-  process.env = { ...originalEnv }
+  process.env = { ...originalEnv, UNIFI_TLS_FINGERPRINT: "AA:BB" }
   for (const name of Object.keys(process.env)) {
     if (name.startsWith("PVE_")) delete process.env[name]
   }
@@ -162,6 +162,35 @@ describe("cluster", () => {
       "cluster.yml",
       "cluster-revoke.yml",
     ])
+  })
+
+  // Review finding key cleanup: the grant is taken away on every way out after the first login.
+  it("takes the key away when the router read fails after pve-next's login, and refuses a blank PBS address first", async () => {
+    jest
+      .mocked(withUnifiSession)
+      .mockRejectedValueOnce(new Error("router unreachable"))
+    await expect(
+      cluster(configuration(), undefined, { mode: "join" }),
+    ).rejects.toThrow("router unreachable")
+    expect(run.mock.calls.map((call) => call[0].split("/").pop())).toEqual([
+      "cluster-revoke.yml",
+    ])
+
+    run.mockClear()
+    await expect(
+      cluster(configuration({ "pbs/ip": "  \n" }), undefined, {
+        mode: "join",
+      }),
+    ).rejects.toThrow("pbs/ip item in 1Password is empty")
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it("hands the play the name each node must answer to", async () => {
+    await cluster(configuration(), undefined, { mode: "check" })
+    expect(run.mock.calls[0][2]).toMatchObject({
+      cluster_first_name: "pve-next",
+      cluster_new_name: "node-b",
+    })
   })
 
   it("never revokes after a check, or when pve-next holds two votes", async () => {

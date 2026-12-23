@@ -81,10 +81,30 @@ def pve_cluster_problems(first, new, settings):
             % (abs(first["epoch"] - new["epoch"]), CLOCK_TOLERANCE_SECONDS)
         )
 
-    problems.extend(pve_reach_problems(settings.get("reach", {}), settings.get("corosync_hosts", [])))
+    problems.extend(
+        pve_reach_problems(
+            settings.get("reach", {}),
+            settings.get("corosync_hosts", []),
+            settings.get("directions", []),
+            settings.get("tcp_ports", []),
+        )
+    )
 
     for label, facts, host in (("pve-next", first, settings["first_host"]), ("The new node", new, settings["new_host"])):
         problems.extend(_address_problems(label, facts["bridge"], host, settings.get("reservations", {})))
+
+    storages = settings.get("storages")
+    if storages is not None and settings.get("restrict_local_lvm") and not new["thin_pool"] and not resume:
+        if not pve_storage_list_ok(storages.get("new")) or not pve_storage_list_ok(storages.get("first")):
+            problems.append("The storages of a node could not be read, so the new node's own storages cannot be kept for the join.")
+        else:
+            own = json.loads(storages["new"])
+            for entry in own:
+                if entry["type"] != "dir":
+                    problems.append(
+                        "The new node has the storage %s of type %s, which cannot be put back after the join. Remove it first." % (entry["storage"], entry["type"])
+                    )
+            problems.extend(pve_storage_conflicts(own, json.loads(storages["first"]), new["hostname"]))
 
     if not new["thin_pool"] and not settings.get("restrict_local_lvm"):
         problems.append(
@@ -97,6 +117,17 @@ def pve_cluster_problems(first, new, settings):
             problems.append("The PBS VM's qnetd port does not answer from both nodes. Run pbs:deploy with PBS_QDEVICE=1 first.")
         if not witness["login"] and not witness.get("configured"):
             problems.append("pve-next cannot log in to the PBS VM as root with its own key, which the Qdevice setup needs. Run pbs:deploy with PBS_QDEVICE=1 first.")
+        if not witness.get("keys_agree", True):
+            problems.append("The two nodes see different SSH host keys at the PBS VM's address, so one of them is not talking to the PBS VM.")
+
+    expected = settings.get("expected_names")
+    if expected is not None:
+        for label, host, facts in (("pve-next", settings["first_host"], first), ("The new node", settings["new_host"], new)):
+            if facts["hostname"] != expected.get(host):
+                problems.append(
+                    "The machine at %s's address reports the name %s, not %s, so the address does not reach that node."
+                    % (label, facts["hostname"], expected.get(host))
+                )
 
     for label, host, facts in (("pve-next", settings["first_host"], first), ("The new node", settings["new_host"], new)):
         peer_certs = settings.get("peer_certs")
@@ -105,6 +136,8 @@ def pve_cluster_problems(first, new, settings):
                 "%s's API certificate, seen from the other node, is not the one read over SSH, so the SSH connection or the API is not the node it names." % label
             )
 
+    if settings.get("controller_certs") is not None and not settings["controller_certs"].get(settings["new_host"]):
+        problems.append("The new node's API did not present the certificate read from it over SSH, as seen from the controller.")
     if not first.get("fingerprint"):
         problems.append("pve-next has no API certificate to compare the API's peer with.")
     elif not settings.get("api_peer"):
@@ -142,37 +175,63 @@ def _address_problems(label, bridge, host, reservations):
     return problems
 
 
-def pve_reach_problems(reach, corosync_hosts=()):
-    """The ports that did not get through. `reach` maps "a to b" to {"tcp": {port: bool}, "udp": {...}}.
+def pve_reach_problems(reach, corosync_hosts=(), directions=(), tcp_ports=()):
+    """The ports that did not get through, or were not probed. `reach` maps "a to b" to {"tcp": {port: bool}, "udp": {...}}.
 
-    A UDP port the receiver had already bound is corosync's own only on a node that is in a cluster
-    (`corosync_hosts`); anywhere else something unrelated holds it and no packet was shown to arrive.
+    Every named direction and TCP port must have been probed. A UDP port the receiver had already
+    bound counts only when corosync's own view shows that link connected (`linked`).
     """
     problems = []
+    for direction in directions:
+        if direction not in reach:
+            problems.append("The ports from %s were not probed." % direction)
     for direction, result in sorted(reach.items()):
+        for port in tcp_ports:
+            if str(port) not in {str(known) for known in result.get("tcp", {})}:
+                problems.append("TCP %s from %s was not probed." % (port, direction))
         for port, ok in sorted(result.get("tcp", {}).items()):
             if not ok:
                 problems.append("TCP %s does not reach from %s." % (port, direction))
         udp = result.get("udp")
-        if udp is not None:
-            receiver = direction.split(" to ")[-1]
-            exempt = udp["busy"] if receiver in corosync_hosts else []
-            missing = [port for port in udp["expected"] if port not in udp["received"] and port not in exempt]
-            if missing:
-                problems.append("UDP %s does not reach from %s." % (_ranges(missing), direction))
+        if udp is None:
+            problems.append("UDP from %s was not probed." % direction)
+            continue
+        if udp.get("errors"):
+            problems.append("UDP %s could not be listened on at %s for a reason other than being in use." % (_ranges(udp["errors"]), direction.split(" to ")[-1]))
+        exempt = udp["busy"] if udp.get("linked") else []
+        missing = [port for port in udp["expected"] if port not in udp["received"] and port not in exempt and port not in udp.get("errors", [])]
+        if missing:
+            problems.append("UDP %s does not reach from %s." % (_ranges(missing), direction))
     return problems
 
 
 def pve_reach_unproven(reach, corosync_hosts=()):
-    """The UDP ports of a cluster node that were busy: corosync holds them, and no packet was shown to arrive."""
+    """The UDP ports that were busy and are judged by corosync's link state: no probe packet was shown to arrive."""
     lines = []
     for direction, result in sorted(reach.items()):
         udp = result.get("udp")
-        if udp is not None and direction.split(" to ")[-1] in corosync_hosts and udp["busy"]:
+        if udp is not None and udp["busy"] and udp.get("linked"):
             missing = [port for port in udp["busy"] if port not in udp["received"]]
             if missing:
-                lines.append("UDP %s into %s is held by corosync and was not probed." % (_ranges(missing), direction.split(" to ")[-1]))
+                lines.append("UDP %s into %s is held by corosync and was not probed; corosync shows the link connected." % (_ranges(missing), direction.split(" to ")[-1]))
     return lines
+
+
+def pve_join_result(text, rc=None):
+    """What the join helper reported: {"ok": bool, "message": str}. Output that is not the helper's JSON object is a fixed, safe reason."""
+    try:
+        result = json.loads(text or "")
+    except ValueError:
+        result = None
+    if isinstance(result, dict) and isinstance(result.get("ok"), bool) and isinstance(result.get("message"), str):
+        return {"ok": result["ok"], "message": result["message"]}
+    return {"ok": False, "message": "The join helper returned nothing usable (status %s), so the state of the join is unknown." % rc}
+
+
+def pve_link_connected(text):
+    """True when `corosync-cfgtool -n` lists at least one knet link and every one of them is connected."""
+    links = [line for line in (text or "").splitlines() if line.strip().startswith("LINK:")]
+    return bool(links) and all(re.search(r"\bconnected\b", line) and "disconnected" not in line for line in links)
 
 
 def _ranges(ports):
@@ -241,18 +300,34 @@ def _by_name(storages):
     return {entry["storage"]: entry for entry in storages}
 
 
-def pve_storage_conflicts(own, now):
-    """A storage of the cluster that has the id of one the new node had but is another storage: the type or a directory's path differs."""
+def _content(entry):
+    return set(filter(None, str(entry.get("content") or "").split(",")))
+
+
+def pve_storage_conflicts(own, now, new_hostname=None):
+    """A storage of the cluster that has the id of one the new node had but is another storage.
+
+    Another type, another directory path, other content or a restriction to nodes that leave the new
+    node out all make it another storage.
+    """
     current = _by_name(now)
     problems = []
     for entry in own:
         other = current.get(entry["storage"])
         if other is None:
             continue
-        if other.get("type") != entry["type"] or (entry["type"] == "dir" and other.get("path") != entry.get("path")):
+        differs = other.get("type") != entry["type"] or (entry["type"] == "dir" and other.get("path") != entry.get("path"))
+        if not differs and entry.get("content") is not None and _content(other) != _content(entry):
+            differs = True
+        if differs:
             problems.append(
                 "The cluster has a storage %s that is not the new node's own (%s %s against %s %s). Rename one of them and run the join again."
                 % (entry["storage"], other.get("type"), other.get("path", ""), entry["type"], entry.get("path", ""))
+            )
+        elif new_hostname and other.get("nodes") and new_hostname not in str(other["nodes"]).split(","):
+            problems.append(
+                "The cluster has a storage %s restricted to %s, which leaves the new node out. Rename one of them and run the join again."
+                % (entry["storage"], other["nodes"])
             )
     return problems
 
@@ -275,6 +350,8 @@ class FilterModule:
             "pve_cluster_problems": pve_cluster_problems,
             "pve_udp_expected": pve_udp_expected,
             "pve_reach_unproven": pve_reach_unproven,
+            "pve_link_connected": pve_link_connected,
+            "pve_join_result": pve_join_result,
             "pvecm_status": pvecm_status,
             "pve_version_lines": pve_version_lines,
             "pve_active_storages": pve_active_storages,

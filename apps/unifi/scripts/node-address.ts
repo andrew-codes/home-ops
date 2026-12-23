@@ -1,6 +1,5 @@
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
-import { logger } from "@ha/logger"
 import { createHttpsTransport, withUnifiSession } from "@ha/unifi-client"
 
 import { run as runNodeAddress } from "../src/node-address/run"
@@ -62,8 +61,8 @@ const run = async (
 
   const fingerprintPin = process.env.UNIFI_TLS_FINGERPRINT
   if (!fingerprintPin) {
-    logger.warn(
-      "UNIFI_TLS_FINGERPRINT is not set: the controller certificate is accepted without a pin. Run `nx run unifi:probe` to see it, then pin it.",
+    throw new Error(
+      "UNIFI_TLS_FINGERPRINT is not set. A reservation is trusted only from a controller whose certificate is pinned: run `nx run unifi:probe` to see it, then set it.",
     )
   }
   const transport = createHttpsTransport({

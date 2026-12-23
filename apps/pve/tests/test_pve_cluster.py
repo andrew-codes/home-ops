@@ -92,7 +92,12 @@ def settings(**override):
         "reservations": {"192.0.2.5": {"macs": ["aa:bb:cc:00:00:01"]}, "192.0.2.6": {"macs": ["aa:bb:cc:00:00:02"]}},
         "reach": {},
         "corosync_hosts": [],
+        "directions": [],
+        "tcp_ports": [],
         "witness": None,
+        "expected_names": None,
+        "storages": None,
+        "controller_certs": None,
         "api_peer": True,
         "peer_certs": None,
         "api_login": True,
@@ -176,11 +181,31 @@ class ClusterProblemTests(unittest.TestCase):
             ["TCP 8006 does not reach from a to b.", "UDP 5407, 5410 does not reach from a to b.", "UDP 5405 does not reach from b to a."],
         )
 
-    # Review finding udp-fail-open: a bound port on a node in no cluster is not corosync's.
-    def test_a_bound_udp_port_counts_only_on_a_node_that_is_in_a_cluster(self):
-        reach = {"b to a": {"tcp": {}, "udp": {"expected": [5405], "received": [], "busy": [5405]}}}
-        self.assertEqual(self.problems(reach=reach, corosync_hosts=["a"]), [])
-        self.assertEqual(self.problems(reach=reach, corosync_hosts=["b"]), ["UDP 5405 does not reach from b to a."])
+    # Review finding udp-fail-open: a bound port counts only when corosync shows that link connected.
+    def test_a_bound_udp_port_counts_only_when_corosync_shows_its_link_connected(self):
+        busy = {"expected": [5405], "received": [], "busy": [5405], "errors": []}
+        self.assertEqual(self.problems(reach={"b to a": {"tcp": {}, "udp": {**busy, "linked": True}}}), [])
+        self.assertEqual(
+            self.problems(reach={"b to a": {"tcp": {}, "udp": {**busy, "linked": False}}}),
+            ["UDP 5405 does not reach from b to a."],
+        )
+
+    def test_a_listener_that_could_not_bind_for_another_reason_than_use_is_a_problem(self):
+        reach = {"b to a": {"tcp": {}, "udp": {"expected": [5405], "received": [], "busy": [], "errors": [5405], "linked": True}}}
+        (problem,) = self.problems(reach=reach)
+        self.assertIn("UDP 5405 could not be listened on at a", problem)
+
+    # Review finding udp-fail-open: a direction or a port that was never probed is not a pass.
+    def test_a_direction_or_tcp_port_that_was_not_probed_is_refused(self):
+        both = {"tcp": {"22": True}, "udp": {"expected": [5405], "received": [5405], "busy": [], "errors": []}}
+        problems = self.problems(reach={"a to b": both}, directions=["a to b", "b to a"], tcp_ports=[22, 8006])
+        self.assertEqual(problems, ["The ports from b to a were not probed.", "TCP 8006 from a to b was not probed."])
+
+    def test_link_state_of_corosync_cfgtool_judges_every_link(self):
+        connected = "Local node ID 1, transport knet\nnodeid: 2 reachable\n   LINK: 0 udp (192.0.2.5->192.0.2.6) enabled connected mtu: 1397\n"
+        self.assertTrue(CLUSTER.pve_link_connected(connected))
+        self.assertFalse(CLUSTER.pve_link_connected(connected.replace("connected", "disconnected")))
+        self.assertFalse(CLUSTER.pve_link_connected("nodeid: 2 reachable\n"))
 
     # Review finding resume-topology: the same short name at another address is another cluster.
     def test_a_resume_needs_exactly_the_two_named_nodes_at_their_addresses(self):
@@ -230,10 +255,14 @@ class ClusterProblemTests(unittest.TestCase):
         self.assertIn("The new node's API certificate, seen from the other node", problem)
 
     # Review finding udp-fail-open: a busy port on a cluster node is reported, not hidden.
-    def test_a_busy_udp_port_on_a_cluster_node_is_reported_as_not_probed(self):
-        reach = {"a to b": {"udp": {"expected": [5405, 5406], "received": [5406], "busy": [5405]}, "tcp": {}}}
-        self.assertEqual(CLUSTER.pve_reach_unproven(reach, ["b"]), ["UDP 5405 into b is held by corosync and was not probed."])
-        self.assertEqual(CLUSTER.pve_reach_unproven(reach, []), [])
+    def test_a_busy_udp_port_judged_by_the_link_state_is_reported_as_not_probed(self):
+        reach = {"a to b": {"udp": {"expected": [5405, 5406], "received": [5406], "busy": [5405], "linked": True}, "tcp": {}}}
+        self.assertEqual(
+            CLUSTER.pve_reach_unproven(reach, ["b"]),
+            ["UDP 5405 into b is held by corosync and was not probed; corosync shows the link connected."],
+        )
+        reach["a to b"]["udp"]["linked"] = False
+        self.assertEqual(CLUSTER.pve_reach_unproven(reach, ["b"]), [])
 
     # Review finding storage-resume: the kept snapshot decides what is put back and what conflicts.
     def test_the_new_nodes_kept_storages_are_restored_or_refused_by_name_and_path(self):
@@ -252,6 +281,36 @@ class ClusterProblemTests(unittest.TestCase):
         self.assertTrue(CLUSTER.pve_storage_list_ok(json.dumps(own)))
         for text in ("", "{}", "[1]", '[{"storage": "a"}]'):
             self.assertFalse(CLUSTER.pve_storage_list_ok(text))
+
+    # Review finding non-thin storage: a storage of the cluster must be usable on the new node and the same in content.
+    def test_a_cluster_storage_that_leaves_the_new_node_out_or_differs_in_content_is_another_storage(self):
+        own = [{"storage": "scratch", "type": "dir", "path": "/scratch", "content": "images,rootdir"}]
+        same = [{"storage": "scratch", "type": "dir", "path": "/scratch", "content": "rootdir,images", "nodes": "node-b,node-c"}]
+        self.assertEqual(CLUSTER.pve_storage_conflicts(own, same, "node-b"), [])
+        (excluded,) = CLUSTER.pve_storage_conflicts(own, [{**same[0], "nodes": "node-a"}], "node-b")
+        self.assertIn("leaves the new node out", excluded)
+        (content,) = CLUSTER.pve_storage_conflicts(own, [{**same[0], "content": "iso"}], "node-b")
+        self.assertIn("not the new node's own", content)
+
+    def test_the_storages_of_a_node_without_a_thin_pool_are_judged_before_anything_is_written(self):
+        nothin = facts("node-b", "192.0.2.6", thin_pool=False, bridge={"method": "dhcp", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"})
+        first = [{"storage": "local", "type": "dir", "path": "/var/lib/vz"}, {"storage": "scratch", "type": "nfs"}]
+        own = [{"storage": "local", "type": "dir", "path": "/var/lib/vz"}, {"storage": "scratch", "type": "dir", "path": "/scratch"}]
+        ready = {"first": json.dumps(first), "new": json.dumps(own)}
+        (conflict,) = self.problems(new=nothin, restrict_local_lvm=True, storages=ready)
+        self.assertIn("storage scratch that is not the new node's own", conflict)
+        (unreadable,) = self.problems(new=nothin, restrict_local_lvm=True, storages={**ready, "new": "pvesh: failed"})
+        self.assertIn("could not be read", unreadable)
+        (unsupported,) = self.problems(new=nothin, restrict_local_lvm=True, storages={"first": "[]", "new": json.dumps([{"storage": "tank", "type": "zfspool"}])})
+        self.assertIn("cannot be put back after the join", unsupported)
+
+    # Review finding join recovery: output that is not the helper's JSON is a fixed reason, not a template error.
+    def test_the_join_result_is_the_helpers_message_or_a_fixed_reason(self):
+        self.assertEqual(CLUSTER.pve_join_result('{"ok": true, "message": "joined"}', 0), {"ok": True, "message": "joined"})
+        for text in ("", "Traceback (most recent call last)", "[]", '{"ok": "yes"}'):
+            result = CLUSTER.pve_join_result(text, 1)
+            self.assertFalse(result["ok"])
+            self.assertIn("returned nothing usable (status 1)", result["message"])
 
     # Review finding storage-probe-errors.
     def test_active_storages_come_only_from_a_json_list(self):
@@ -488,12 +547,19 @@ class UdpProbeTests(unittest.TestCase):
         time.sleep(0.5)
         subprocess.run([sys.executable, "-I", script, "send", "--host", "127.0.0.1", "--ports", f"{ports[0]}", "--token", "t", "--repeat", "2", "--pause", "0.1"], check=True)
         out, _ = listen.communicate(timeout=10)
-        self.assertEqual(json.loads(out), {"received": [ports[0]], "busy": [], "bound": [ports[0]]})
+        self.assertEqual(json.loads(out), {"received": [ports[0]], "busy": [], "errors": [], "bound": [ports[0]]})
         taken = subprocess.run(
             [sys.executable, "-I", script, "listen", "--ports", str(busy_port), "--token", "t", "--seconds", "1", "--bind", "127.0.0.1"],
             capture_output=True, text=True,
         )
         self.assertEqual(json.loads(taken.stdout)["busy"], [busy_port])
+        # Review finding udp-fail-open: an address this node does not have is an error, never "busy".
+        unbindable = subprocess.run(
+            [sys.executable, "-I", script, "listen", "--ports", str(busy_port), "--token", "t", "--seconds", "1", "--bind", "192.0.2.77"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(json.loads(unbindable.stdout)["errors"], [busy_port])
+        self.assertEqual(json.loads(unbindable.stdout)["busy"], [])
 
 
 if __name__ == "__main__":

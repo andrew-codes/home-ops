@@ -17,6 +17,11 @@ const readReservations = async (
   env: NodeJS.ProcessEnv,
 ): Promise<Record<string, { macs: string[] }>> => {
   const get = configurationApi.get as (name: string) => Promise<string>
+  if (!env.UNIFI_TLS_FINGERPRINT) {
+    throw new Error(
+      "UNIFI_TLS_FINGERPRINT is not set. The router's reservations are read only from a controller whose certificate is pinned: run `nx run unifi:probe` to see it, then set it.",
+    )
+  }
   const transport = createHttpsTransport({
     host: (await get("unifi/ip")).trim(),
     port: env.UNIFI_PORT ? Number(env.UNIFI_PORT) : 443,

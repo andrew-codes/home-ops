@@ -169,6 +169,34 @@ describe("node-address run", () => {
     },
   )
 
+  // Review finding reservation identity: two records for one MAC make the holder of the address ambiguous.
+  test("refuses a node whose MAC has a second record with a fixed address, even when nothing needs writing", async () => {
+    const { ok, writes, lines } = await runWith(
+      [
+        { ...pveNext },
+        {
+          ...nodeB,
+          use_fixedip: true,
+          fixed_ip: "192.0.2.6",
+          network_id: "lan",
+        },
+        {
+          _id: "c3",
+          mac: "AA:BB:CC:00:00:02",
+          name: "old-node-b",
+          use_fixedip: true,
+          fixed_ip: "192.0.2.9",
+          network_id: "lan",
+        },
+      ],
+      { UNIFI_NODE_ADDRESS: "apply" },
+    )
+
+    expect(ok).toBe(false)
+    expect(writes).toEqual([])
+    expect(lines.some((line) => line.startsWith("FAIL"))).toBe(true)
+  })
+
   test("refuses an address outside every network of the controller", async () => {
     const fake = controller([{ ...pveNext }, { ...nodeB }])
     const lines: string[] = []

@@ -24,6 +24,8 @@ ANSIBLE_PLAYBOOK = shutil.which("ansible-playbook")
 
 LIST_USERS = "List PBS users"
 CREATE_USER = "Create PBS backup user"
+REMOVE_MONITOR = "Remove any active MONITOR line from upsmon.conf"
+LOOK_FOR_UPSMON = "Look for an upsmon configuration"
 UPSMON = "Configure upsmon to monitor the NUT server and shut down on FSD/low battery"
 
 # Plain letters, so they read the same in every encoding Ansible writes them in.
@@ -99,7 +101,7 @@ class SecretTaskTests(unittest.TestCase):
         }
         return task
 
-    def run_tasks(self, tasks):
+    def run_tasks(self, tasks, **extra):
         playbook = self.root / "play.yml"
         # JSON is YAML, so the tasks go back as ansible's loader read them.
         playbook.write_text(
@@ -126,6 +128,7 @@ class SecretTaskTests(unittest.TestCase):
                     "nut_server_host": "192.0.2.30",
                     "nut_monitor_username": "monuser",
                     "nut_monitor_password": NUT_PASSWORD,
+                    **extra,
                 }
             )
         )
@@ -211,6 +214,27 @@ class SecretTaskTests(unittest.TestCase):
         again = self.run_tasks([self.upsmon_task()])
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertIn("changed=0", again.stdout)
+
+    def monitor_removal_tasks(self):
+        """The tasks that take a MONITOR line away, pointed at a file of this test."""
+        conf = str(self.nut / "upsmon.conf")
+        look = dict(self.tasks[LOOK_FOR_UPSMON])
+        look["ansible.builtin.stat"] = {"path": conf}
+        remove = dict(self.tasks[REMOVE_MONITOR])
+        remove["ansible.builtin.lineinfile"] = {**remove["ansible.builtin.lineinfile"], "path": conf}
+        return [look, remove]
+
+    def test_a_witness_preparation_leaves_an_existing_ups_monitor_on_and_a_plain_deploy_removes_it(self):
+        # Review finding: preparing the third vote without PBS_ENABLE_NUT must not take down a UPS monitor.
+        conf = self.nut / "upsmon.conf"
+        line = "MONITOR ups@192.0.2.30:3493 1 monuser StandInNutMonitorPassword secondary\n"
+        conf.write_text(line)
+        prepared = self.run_tasks(self.monitor_removal_tasks(), pbs_nut_enabled=False, pbs_qdevice_enabled=True)
+        self.assertEqual(prepared.returncode, 0, prepared.stdout + prepared.stderr)
+        self.assertEqual(conf.read_text(), line)
+        plain = self.run_tasks(self.monitor_removal_tasks(), pbs_nut_enabled=False, pbs_qdevice_enabled=False)
+        self.assertEqual(plain.returncode, 0, plain.stdout + plain.stderr)
+        self.assertEqual(conf.read_text(), "")
 
     def test_without_pipelining_the_monitor_password_is_staged(self):
         result = self.run_tasks([without_pipelining(self.upsmon_task())])

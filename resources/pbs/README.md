@@ -91,7 +91,7 @@ To enable it, run `PBS_ENABLE_NUT=1 OP_VAULT=<vault-name> nx run pbs:deploy`. [`
 
 The UPS name `ups` is an assumption until the TrueNAS side exists. Change `nut_ups_name` in [`scripts/deploy.yml`](scripts/deploy.yml) if the server names it differently.
 
-Without `PBS_ENABLE_NUT=1`, the play removes any active `MONITOR` line from an existing `/etc/nut/upsmon.conf` and stops and disables `nut-monitor`. A host that an earlier run pointed at an old UPS server is therefore left with no active monitor. A host that never had NUT has no file, and nothing happens.
+Without `PBS_ENABLE_NUT=1`, the play removes any active `MONITOR` line from an existing `/etc/nut/upsmon.conf` and stops and disables `nut-monitor`. A host that an earlier run pointed at an old UPS server is therefore left with no active monitor. A host that never had NUT has no file, and nothing happens. A run with `PBS_QDEVICE=1` is the exception: it leaves an existing monitor and `nut-monitor` as they are, so preparing the host for the cluster's third vote never turns UPS monitoring off.
 
 ## Observability
 
@@ -218,7 +218,7 @@ The third vote of the Proxmox VE cluster of `pve-next` and its second node (see 
 PBS_QDEVICE=1 OP_VAULT=home-ops nx run pbs:deploy
 ```
 
-This is the whole PBS deploy, so give it the settings the host already has: with UPS monitoring on, add `PBS_ENABLE_NUT=1` ([NUT UPS monitoring](#nut-ups-monitoring)), or the play removes the monitor line as it does for any run without it.
+This is the whole PBS deploy, so give it the settings the host already has: with UPS monitoring on, add `PBS_ENABLE_NUT=1` ([NUT UPS monitoring](#nut-ups-monitoring)). A run with `PBS_QDEVICE=1` leaves an existing UPS monitor alone even without it.
 
 It installs `corosync-qnetd`, opens TCP 5403 in `ufw` to the two nodes' addresses only (not the LAN), and authorizes the cluster root key for `root`, which `pvecm qdevice setup` uses once from `pve-next`. The key is for setup only: every run of `nx run pve:cluster-join`, successful or not, takes it away again afterwards and checks that the login then fails. Run the deploy right before the join, and if a run was killed before it could clean up, run the join again. The addresses come from the `pve-next` and `PVE_NODE` (default `pve-node-2`) items' `host` fields. The cluster root key is `/root/.ssh/id_rsa.pub` of `pve-next`, read with `ssh root@<pve-next address>` and the SSH agent of the computer that runs the deploy; the deploy stops unless that file holds exactly one key. Without `PBS_QDEVICE=1` the play does not touch any of this, and never removes it: take a live Qdevice out with `pvecm qdevice remove` on the cluster first. The daemon holds no cluster data: removing it costs only the vote.
 

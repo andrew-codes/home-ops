@@ -1,8 +1,16 @@
 ---
 # Before anything changes membership: the PBS VM the third vote needs is reachable from both
 # nodes (corosync-qnetd's TCP port) and pve-next can log in to it as root with its own key,
-# which pvecm qdevice setup does on first contact. Only the login's host key is not judged
-# here: trusting it is written by cluster-create.yml, in join mode only. Changes nothing.
+# which pvecm qdevice setup does on first contact. A host key pve-next already trusts is
+# enforced; on first contact both nodes must see the same key, and cluster-create.yml (join
+# mode only) writes the trust. Changes nothing.
+- name: Require the address of the PBS VM
+  ansible.builtin.assert:
+    that: cluster_qdevice_host is defined and cluster_qdevice_host | trim | length > 0
+    fail_msg: The third vote is the PBS VM, but its address (pbs/ip) is empty. Nothing was changed.
+    quiet: true
+  run_once: true
+
 - name: Test the qnetd port of the PBS VM from each node
   ansible.builtin.wait_for:
     host: "{{ cluster_qdevice_reach }}"
@@ -18,6 +26,29 @@
   check_mode: false
   run_once: true
 
+- name: Read whether pve-next already trusts a host key of the PBS VM
+  ansible.builtin.command: "ssh-keygen -F {{ cluster_qdevice_host }}"
+  delegate_to: "{{ cluster_first_host }}"
+  environment: "{{ hostvars[cluster_first_host].cluster_environment | default({}) }}"
+  register: cluster_witness_known
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  run_once: true
+
+- name: Read the host key of the PBS VM as each node sees it
+  ansible.builtin.command: "ssh-keyscan -T 5 -t ed25519 {{ cluster_qdevice_host }}"
+  delegate_to: "{{ item }}"
+  environment: "{{ hostvars[item].cluster_environment | default({}) }}"
+  loop:
+    - "{{ cluster_first_host }}"
+    - "{{ cluster_new_host }}"
+  register: cluster_witness_keys
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  run_once: true
+
 - name: Log in to the PBS VM from pve-next with its root key
   ansible.builtin.command:
     argv:
@@ -28,9 +59,9 @@
         -o,
         ConnectTimeout=10,
         -o,
-        StrictHostKeyChecking=no,
+        "StrictHostKeyChecking={{ 'yes' if cluster_witness_known.rc == 0 else 'no' }}",
         -o,
-        UserKnownHostsFile=/dev/null,
+        "UserKnownHostsFile={{ '~/.ssh/known_hosts' if cluster_witness_known.rc == 0 else '/dev/null' }}",
         "root@{{ cluster_qdevice_host }}",
         "true",
       ]
@@ -58,5 +89,9 @@
     cluster_witness:
       tcp: "{{ cluster_witness_tcp.results | rejectattr('failed') | list | length == 2 }}"
       login: "{{ cluster_witness_login.rc == 0 }}"
-      configured: "{{ cluster_witness_state.rc == 0 and (cluster_qdevice_host ~ ':') in cluster_witness_state.stdout }}"
+      keys_agree: >-
+        {{ cluster_witness_keys.results | map(attribute='rc') | select('equalto', 0) | list | length == 2
+        and (cluster_witness_keys.results | map(attribute='stdout') | map('trim') | unique | list | length == 1)
+        and (cluster_witness_keys.results[0].stdout | trim | length > 0) }}
+      configured: "{{ cluster_witness_state.rc == 0 and cluster_witness_state.stdout is search('(?m)^\\s*QNetd host:\\s*' ~ (cluster_qdevice_host | regex_escape) ~ ':') }}"
   run_once: true
