@@ -7,12 +7,13 @@ type Sighting = { pid: number; held: Held; isPlaybook: boolean }
 /**
  * A shell function, `walk`, that records for its own process and each ancestor below `stopPid`
  * whether the process's arguments or environment hold the canary in `<dir>/needle`, and whether it
- * is ansible-playbook. The walk reads its own environment directly and an ancestor's with `ps -E`,
- * which shows the environment a process was started with, except for macOS's own programs (such as
- * /bin/sh), whose environment ps leaves out: those read as "unreadable", never as "no". Only those
- * answers and the pid are written to `<dir>/seen`, never a command line or an environment: the
- * processes run with the operator's own environment, which may hold other secrets. The canary is
- * read from the file, so it is in no argument of the walk itself.
+ * is ansible-playbook. Call it as `walk "$@"`: it reads its own arguments and environment directly,
+ * and an ancestor's with `ps -E`, which shows the environment a process was started with, except
+ * for macOS's own programs (such as /bin/sh), whose environment ps leaves out: those read as
+ * "unreadable", never as "no". Only those answers and the pid are written to `<dir>/seen`, never a
+ * command line or an environment: the processes run with the operator's own environment, which
+ * may hold other secrets. The canary is read from the file, so no grep the walk starts holds it
+ * in its arguments.
  */
 const walkFunction = (dir: string, stopPid: number): string => {
   if (dir.includes("'"))
@@ -20,7 +21,7 @@ const walkFunction = (dir: string, stopPid: number): string => {
   const needle = `'${dir}/needle'`
   return [
     "walk() {",
-    `  if /usr/bin/env | /usr/bin/grep -qF -f ${needle}; then held=yes; else held=no; fi`,
+    `  if { /usr/bin/env; printf '%s\\n' "$@"; } | /usr/bin/grep -qF -f ${needle}; then held=yes; else held=no; fi`,
     "  pid=$$",
     `  while [ -n "$pid" ] && [ "$pid" -gt 1 ] && [ "$pid" != ${stopPid} ]; do`,
     `    if /bin/ps -ww -o command= -p "$pid" | /usr/bin/grep -q ansible-playbook; then playbook=yes; else playbook=no; fi`,

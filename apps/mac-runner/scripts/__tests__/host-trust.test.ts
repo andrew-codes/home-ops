@@ -1,145 +1,29 @@
-import {
-  ChildProcess,
-  execFileSync,
-  spawn,
-  spawnSync,
-} from "node:child_process"
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs"
-import net from "node:net"
-import { tmpdir, userInfo } from "node:os"
+import { spawn, spawnSync } from "node:child_process"
+import { readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
+import {
+  sshdAvailable,
+  type SshLab,
+  withSshLab,
+} from "../../test-support/ssh-lab"
 import { connectHost } from "../host"
 import { trustArgs } from "../host-trust"
 import { runPlaybook } from "../playbook"
 
-const SSHD = "/usr/sbin/sshd"
 // runPlaybook reads its secrets from a pipe only on macOS.
 const available =
   process.platform === "darwin" &&
-  spawnSync(SSHD, ["-V"]).error === undefined &&
+  sshdAvailable &&
   spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
 
-const freePort = (): Promise<number> =>
-  new Promise((resolve) => {
-    const server = net.createServer()
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as net.AddressInfo
-      server.close(() => resolve(port))
-    })
-  })
-
 /**
- * A real sshd on a free local port, standing in for the Mac at 127.0.0.1, whose host keys a test
- * picks; an ssh-agent with the operator key; and, first on PATH, an ssh that reads a user
- * configuration the test writes. `connect` is the deploy's own connection (host.ts, with the lab's
- * port in place of 22): remember the key, the probe and the shared connection, then a fresh
- * reconnect with the deploy's options (what Ansible runs once the shared connection is gone) and
- * a play over them.
+ * The lab's connections as the deploy makes them. `connect` is the deploy's own connection
+ * (host.ts, with the lab's port in place of 22): remember the key, the probe and the shared
+ * connection, then a fresh reconnect with the deploy's options (what Ansible runs once the shared
+ * connection is gone) and a play over them. `later` is a fresh connection with only the deploy's
+ * host key options, as a later one after the first.
  */
-const lab = async (dir: string, processes: ChildProcess[]) => {
-  const keygen = (name: string, type = "ed25519") =>
-    execFileSync("ssh-keygen", [
-      "-q",
-      "-t",
-      type,
-      ...(type === "rsa" ? ["-b", "3072"] : []),
-      "-N",
-      "",
-      "-C",
-      name,
-      "-f",
-      path.join(dir, name),
-    ])
-  const publicKey = (name: string) =>
-    readFileSync(path.join(dir, `${name}.pub`), "utf8")
-      .trim()
-      .split(" ")
-      .slice(0, 2)
-      .join(" ")
-  keygen("operator")
-  writeFileSync(
-    path.join(dir, "auth"),
-    readFileSync(path.join(dir, "operator.pub")),
-  )
-  const port = await freePort()
-  let daemon: ChildProcess | undefined
-  const startDaemon = async (...hostKeys: string[]) => {
-    if (daemon) {
-      const stopping = daemon
-      stopping.kill()
-      await new Promise((resolve) => stopping.once("close", resolve))
-    }
-    const config = path.join(dir, `sshd-${hostKeys.join("-")}`)
-    writeFileSync(
-      config,
-      [
-        `Port ${port}`,
-        "ListenAddress 127.0.0.1",
-        ...hostKeys.map((hostKey) => `HostKey ${path.join(dir, hostKey)}`),
-        `AuthorizedKeysFile ${path.join(dir, "auth")}`,
-        "PasswordAuthentication no",
-        "UsePAM no",
-        "StrictModes no",
-        `PidFile ${path.join(dir, `pid-${hostKeys.join("-")}`)}`,
-        "",
-      ].join("\n"),
-    )
-    daemon = spawn(SSHD, ["-D", "-e", "-f", config], { stdio: "ignore" })
-    processes.push(daemon)
-    for (let wait = 0; wait < 100; wait++) {
-      const open = await new Promise<boolean>((resolve) => {
-        const probe = net.connect(port, "127.0.0.1")
-        probe.on("connect", () => (probe.destroy(), resolve(true)))
-        probe.on("error", () => resolve(false))
-      })
-      if (open) return
-      await new Promise((resolve) => setTimeout(resolve, 50))
-    }
-    throw new Error("sshd did not start")
-  }
-  const socket = path.join(dir, "agent.sock")
-  processes.push(spawn("ssh-agent", ["-D", "-a", socket], { stdio: "ignore" }))
-  for (let wait = 0; !existsSync(socket); wait++) {
-    if (wait > 100) throw new Error("ssh-agent did not create its socket")
-    await new Promise((resolve) => setTimeout(resolve, 50))
-  }
-  execFileSync("ssh-add", [path.join(dir, "operator")], {
-    env: { ...process.env, SSH_AUTH_SOCK: socket },
-    stdio: "ignore",
-  })
-  const me = userInfo().username
-  const ssh = execFileSync("/usr/bin/which", ["ssh"], {
-    encoding: "utf8",
-  }).trim()
-  const bin = path.join(dir, "bin")
-  mkdirSync(bin)
-  const wrapper = path.join(bin, "ssh")
-  /** Gives the ssh first on PATH the user configuration `settings` for every host. */
-  const configure = (settings: string[]) => {
-    const config = path.join(dir, "config")
-    writeFileSync(
-      config,
-      [
-        "Host *",
-        ...[...settings, `User ${me}`, `IdentityAgent ${socket}`].map(
-          (line) => `  ${line}`,
-        ),
-        "",
-      ].join("\n"),
-    )
-    writeFileSync(wrapper, `#!/bin/sh\nexec '${ssh}' -F '${config}' "$@"\n`, {
-      mode: 0o755,
-    })
-  }
-  configure([])
+const connections = ({ dir, port, me, wrapper }: SshLab) => {
   const destination = `${me}@127.0.0.1`
   const play = path.join(dir, "play.yml")
   writeFileSync(
@@ -184,44 +68,16 @@ const lab = async (dir: string, processes: ChildProcess[]) => {
         return { reconnected: again.status === 0, log: again.stderr }
       },
     )
-  /** A fresh connection with only the deploy's host key options, as a later one after the first. */
   const later = (knownHostsFile: string) =>
     reconnect(trustArgs("127.0.0.1", port, knownHostsFile).join(" "))
-  const records = (file: string) =>
-    readFileSync(file, "utf8")
-      .split("\n")
-      .filter((line) => line.trim() !== "")
-  return {
-    dir,
-    keygen,
-    publicKey,
-    port,
-    startDaemon,
-    configure,
-    connect,
-    later,
-    records,
-  }
+  return { connect, later }
 }
 
 /** Runs `body` with the lab's ssh first on PATH, where the deploy and Ansible look for ssh. */
-const withLab = async (
+const withLab = (
   prefix: string,
-  body: (theLab: Awaited<ReturnType<typeof lab>>) => Promise<void>,
-) => {
-  const dir = mkdtempSync(path.join(tmpdir(), prefix))
-  const processes: ChildProcess[] = []
-  const savedPath = process.env.PATH
-  try {
-    const theLab = await lab(dir, processes)
-    process.env.PATH = `${path.join(dir, "bin")}:${savedPath}`
-    await body(theLab)
-  } finally {
-    process.env.PATH = savedPath
-    processes.forEach((child) => child.kill())
-    rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
-  }
-}
+  body: (lab: SshLab & ReturnType<typeof connections>) => Promise<void>,
+) => withSshLab(prefix, (lab) => body({ ...lab, ...connections(lab) }))
 
 jest.setTimeout(120_000)
 

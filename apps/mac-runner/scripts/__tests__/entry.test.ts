@@ -36,7 +36,7 @@ const startDeploy = (
   mkdirSync(bin)
   writeFileSync(
     path.join(bin, "ssh"),
-    `#!/bin/sh\n${walkFunction(dir, process.pid)}\nwalk\nexit 255\n`,
+    `#!/bin/sh\n${walkFunction(dir, process.pid)}\nwalk "$@"\nexit 255\n`,
     { mode: 0o755 },
   )
   writeFileSync(
