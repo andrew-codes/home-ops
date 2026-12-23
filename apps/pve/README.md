@@ -646,10 +646,10 @@ boot, so give the host a DHCP reservation.
 
 If `ifreload` applies a bad config and SSH drops:
 
-1. **Physical console.** This automation does not know whether this hardware has IPMI,
-   iDRAC, or an equivalent out-of-band management interface - **check for one and
-   document it here** before running this playbook again. Until then, assume
-   physical console access (keyboard + monitor, or a KVM) is the only fallback.
+1. **Physical console or BMC.** pve-next has an ASUS IPMI Expansion Card (a BMC). Before
+   running this playbook again, check that its remote console works, not just that its web page
+   signs in. If it does not, assume physical console access (keyboard + monitor, or a KVM) is the
+   only fallback.
 2. At the console, log in as root and restore the backup:
    ```bash
    cp /etc/network/interfaces.pre-pve-automation.bak /etc/network/interfaces
@@ -957,8 +957,8 @@ These need a human at the machine (or its console), not this playbook:
 - **The reboot(s)** needed after the GPU and network changes - a manually supervised step
   with console access. Confirm SSH access survives the network step before rebooting for
   the GPU changes, so a stacked failure doesn't leave two things to debug at the console.
-- **Confirming an out-of-band management interface** (IPMI/iDRAC or equivalent) exists
-  for this hardware, or that physical console access is the only fallback.
+- **Confirming the BMC's remote console works** (pve-next has an ASUS IPMI Expansion Card),
+  or that someone is at the physical console, before a restart, a network change or a BIOS update.
 - **Pointing the `provision` targets at pve-next's API** once the guests are on it. The
   Terraform files and `resources/k8s/scripts/provision.ts` already name the node
   `pve-next`, but the `proxmox/*` 1Password entries they read still hold the old host:
@@ -968,7 +968,7 @@ These need a human at the machine (or its console), not this playbook:
 
 Nothing in this repo flashes firmware, so a BIOS update is a step at pve-next's console. It stops every guest on pve-next for about 30 minutes, including the Kubernetes node `k8s-main`, `firstmate-vm` and `windows-dev`, so plan it for a time those guests can stop.
 
-pve-next's board is an ASUS ProArt X870E-CREATOR WIFI. This section covers its BIOS. The onboard network chips are not updated (see [Not updated](#not-updated-the-onboard-network-chips)).
+pve-next's board is an ASUS ProArt X870E-CREATOR WIFI. This section covers its BIOS. BIOS 2604 is upkeep at a planned restart, not a fix for the storage chip dropping off the PCIe bus; the [storage port guard](#13-storage-port-guard-tasksstorage-guardyml) handles that. The onboard network chips are not updated (see [Not updated](#not-updated-the-onboard-network-chips)).
 
 ### Read the running version
 
@@ -993,7 +993,7 @@ timeout 20 gcx api "/api/datasources/proxy/uid/<victorialogs-uid>/select/logsql/
 
 1. Download the BIOS ZIP for the board from ASUS's support page for the ProArt X870E-CREATOR WIFI (its BIOS tab). Take the newest release, and read its notes first.
 2. Verify the ZIP against the SHA-256 that ASUS publishes for that release. Do not go on if the hash does not match. For BIOS 2604 (Nov 26, 2026), the digest recorded when this section was written is `5d3f4e5ad8dae7f10cec13ac218031eeba076642bc8089929d806f35f4c138e9`, and it is the digest of the ZIP, not of the file inside it.
-3. Extract the `.CAP` file from the ZIP.
+3. Extract the `.CAP` file from the ZIP. Record its SHA-256 now; the flash steps compare against it.
 4. Copy only the `.CAP` file to the top level of a USB stick formatted as FAT32. Keep nothing else on it. The ZIP does not go on the stick.
 
 ### Settings to note before, and set back after
@@ -1009,10 +1009,10 @@ The flash can reset these settings. Before the flash, write down the current val
 
 ### Before the shutdown
 
-Before the flash shuts pve-next down, confirm a way back in that does not need pve-next to boot, and keep it open until the checks below pass:
+Before the flash shuts pve-next down, confirm a way back in that does not need pve-next to boot. Check it works, not just that it exists:
 
-- the BMC card's web page answers and signs in, or
-- someone is at pve-next's console with its keyboard and screen.
+- Sign in to the BMC card's web page, open its remote console, and confirm the console shows the screen and takes keyboard input; or
+- have someone at pve-next's physical console, with a keyboard and monitor connected.
 
 Do not start the flash without one of them.
 
@@ -1020,8 +1020,19 @@ Do not start the flash without one of them.
 
 1. Reboot pve-next from its console with the stick in a USB port, and open the BIOS setup.
 2. Start EZ Flash 3, choose the `.CAP` file on the stick, and let the flash finish. Do not power off or reset while it runs. If EZ Flash 3 rejects the file, check the file and the stick against the steps above; do not switch to FlashBack for that.
-3. If the board does not start after the flash (no display and no POST), recover with BIOS FlashBack, following ASUS's board manual for the file name, the stick and the button sequence. FlashBack is for a board that will not start, not for a file that EZ Flash 3 rejects.
-4. Set the settings above back to their noted values, then boot.
+3. Set the settings above back to their noted values, then boot.
+
+### FlashBack, only for a board that will not start
+
+Use this only when pve-next does not start after the flash (no display and no POST). It is not a fallback for a file that EZ Flash 3 rejects. Follow the BIOS FlashBack section of ASUS's user manual for the ProArt X870E-CREATOR WIFI; the section number is in the manual's table of contents, and the copy checked for this section listed it as 2.7.
+
+1. Use the capsule from the ZIP's `.CAP` file, renamed to the file name ASUS's BIOS page for this board gives for FlashBack. Check the name on that page; do not guess it. Then compare the renamed file's SHA-256 with the value recorded when it was extracted. Use it only when they match.
+2. Copy the renamed file to the top level of a FAT32 stick with nothing else on it.
+3. Plug the stick into the USB port that the manual marks for BIOS FlashBack. Use that port only.
+4. Keep the PC switched off but connected to mains power, so the board has standby power. The board's standby light must be on.
+5. Press the BIOS FlashBack button and hold it as the manual describes, until its FlashBack light blinks. Let go.
+6. Wait for the update to finish: the FlashBack light goes out when it is complete. Do not switch the power off before that.
+7. Power on, then set the settings above back to their noted values.
 
 ### Checks after the flash
 
@@ -1037,17 +1048,23 @@ Run these after the restart, in order. The storage guard runs every 15 seconds, 
 3. **Identity:** `storage_guard_state{...,state="identity_mismatch"}` is emitted at 0 as well as 1, so read only the series that is 1. If it is 1, the guard halted. Do not reset on that state alone. The operator, as root on the host, reads the guard's `status` first:
 
    ```bash
-   python3 /usr/local/lib/storage-guard/storage-guard.py --nic "<port>" --bridge vmbr1 status
+   python3 /usr/local/lib/storage-guard/storage-guard.py --nic "nic1" --bridge vmbr1 status
    ```
 
    Run `reset --forget-identity` only when all of these hold, and otherwise keep the halt and investigate:
-   - the status `identity` shows the learned vendor and device ids (`8086:125c` for the I226-V) and the learned hardware address (`mac`);
-   - the chip with those ids answers at its new address, and the port named `nic1` reports that same hardware address (`cat /sys/class/net/<port>/address`);
-   - the chip sits below the learned parent port.
+   - the status `identity` `mac` equals nic1's live hardware address: `cat "/sys/class/net/nic1/address"`;
+   - nic1's live device path ends at the chip's new PCI address, and that address has the learned ids (`8086:125c` for the I226-V): `basename "$(readlink -f "/sys/class/net/nic1/device")"`, then `cat "/sys/bus/pci/devices/<new-address>/vendor"` and `.../device`;
+   - the chip sits below the learned parent port, the one `identity` names.
 
-   The [storage port guard](#13-storage-port-guard-tasksstorage-guardyml) section has the reset command, with the `--forget-identity` option.
+   Then run the reset:
+
+   ```bash
+   python3 /usr/local/lib/storage-guard/storage-guard.py --nic "nic1" --bridge vmbr1 reset --forget-identity
+   ```
+
+   After the reset, repeat the storage guard checks in step 2 from VictoriaMetrics. They must all hold again before the host is treated as back to normal.
 4. **BIOS version:** both `node_dmi_info` queries above must show the new version, and the `DMI:` line of the next boot must name it.
-5. **BMC card:** its web page must answer and sign in.
+5. **BMC card:** its remote console must still work, as confirmed before the shutdown.
 
 ### Not updated: the onboard network chips
 
