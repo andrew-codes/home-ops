@@ -2,7 +2,9 @@
 
 Provisions `pve-next`, the physical Proxmox VE 9.3 hypervisor that replaces the old
 `pve` host and, once the guests are restored onto it, underpins the whole home lab.
-This app configures `pve-next` only. The old host's 1Password entries (`proxmox/*`,
+It also sets up any other Proxmox VE 9.x node the operator installs: see
+[Adding another node](#adding-another-node). Without `PVE_NODE` every target configures
+`pve-next`, as it always did. The old host's 1Password entries (`proxmox/*`,
 `proxmox2/ip`, `pve-nas-iso/*`) are still read by other apps, and are not changed here -
 see [Secrets](#secrets).
 
@@ -48,6 +50,101 @@ cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
    health, trim and metrics reach the cluster - see
    [Observability](#10-observability-tasksobservabilityyml-taskslogsyml). `nx run pve:deploy-metrics`
    runs the metric server step alone - see [Metrics](#11-metrics-metricsyml).
+
+## Adding another node
+
+`PVE_NODE` names the 1Password item of a node other than `pve-next`. The only item the repository
+knows is `pve-node-2`, the second hypervisor:
+
+```bash
+PVE_NODE=pve-node-2 PVE_NODE_RESERVATION=confirmed OP_VAULT=home-ops nx run pve:deploy
+PVE_NODE=pve-node-2 OP_VAULT=home-ops nx run pve:deploy-observability   # after k8s-main is up
+PVE_NODE=pve-node-2 OP_VAULT=home-ops nx run pve:deploy-metrics
+```
+
+Not from an agent session ([AGENTS.md](AGENTS.md)). Without `PVE_NODE`, or with `PVE_NODE=pve-next`,
+each of the three targets configures `pve-next` from the `pve-next` item as before. Any other value
+is refused, so a typo never deploys to `pve-next`, and so is a blank `PVE_NODE`. `deploy-gpu`, `verify-gpu`,
+`probe-storage`, `deploy-storage`, `verify-storage` and `deploy-storage-guard` are `pve-next`'s: they refuse a
+`PVE_NODE` other than `pve-next` before they read a host, instead of ignoring it and acting on `pve-next`.
+`deploy-observability` and `deploy-metrics` check the host name the same way `deploy` does.
+
+1. **Install Proxmox VE 9.3.1 from the ISO** with the final host name, no guests, and the default ext4
+   layout with LVM-thin. Nothing else is set by hand: the rest is this deploy. The installer writes the
+   management bridge with a fixed address even when it prefilled the fields from DHCP, and the first
+   `deploy` reloads the bridge as DHCP.
+2. **Save the node in 1Password** (vault `home-ops`), item `pve-node-2`: `hostname` (the host name
+   given in the installer), `host` (the address the deploy connects to) and `password` (the root
+   password). None of them is written in this repository.
+3. **Reserve the node's address on the router**: bind the MAC of its port to the address the node has
+   now, so the lease it gets at the reload is that same address. Read the reservation back from the
+   router and check it equals the item's `host`. Only then set `PVE_NODE_RESERVATION=confirmed`: `deploy`
+   of a node stops without it, before it contacts the node; without the reservation the reload can move
+   the node and the play stops waiting on the old address, see [Network](#9-network-tasksnetworkyml).
+4. **Activate the node's metrics alert** (read and write access to 1Password and the cluster, so from
+   Andrew's MacBook Pro, with `OP_VAULT=home-ops` set). `PVEExpectedNodeMetricsMissing` stays quiet until the
+   node's private name is in the sealed secret `pve-expected-nodes`. The seal generator takes one input, the
+   environment. It seals every name in `sealedSecretNames` of
+   [`packages/configuration-1password`](../../packages/configuration-1password/src/index.ts), writes one
+   `<item>-sealed.yaml` per item under `infrastructure/production/secrets`, and rebuilds that folder's
+   `kustomization.yaml` resource list from the same names, so a name missing from `sealedSecretNames` at the
+   next seal drops its secret and Flux prunes it. So: (a) with `op`, create the item `pve-expected-nodes` with
+   the field `PVE_EXPECTED_NODE_2` set to the `hostname` of the `pve-node-2` item, not by hand; (b) add
+   `"pve-expected-nodes/PVE_EXPECTED_NODE_2"` to `sealedSecretNames` (it is not listed before this step,
+   because the generator fails on a listed field that has no value); (c) run
+   `yarn nx g @ha/secrets:seal production`; (d) commit the three results together: the `sealedSecretNames`
+   line, `pve-expected-nodes-sealed.yaml` and the changed `kustomization.yaml` (not the other re-sealed
+   files); (e) after Flux applies it, read back that the rule shows the node's name
+   (`kubectl get vmrule pve-expected-nodes -o yaml`), before the deploy. Only the 1Password approval prompt
+   needs a person.
+5. **Run the read-only checks** below.
+6. **Run `deploy`** with `PVE_NODE=pve-node-2` and `PVE_NODE_RESERVATION=confirmed`. The play first checks
+   that the machine at `host` is named `hostname`, so an address that reaches another machine, `pve-next`
+   included, stops it before it changes anything.
+
+**Read-only checks.** Before the first deploy, these confirm what the node will depend on:
+the router's reservation for the node's port equals the item's `host`; the NAS answers as the UPS (NUT)
+server on its port and admits the node's client (the node's [NUT client](#8-nut-ups-monitoring-tasksnut-clientyml)
+runs a shutdown-capable monitor, so the shared UPS assumption must hold before it starts); and the
+`nut` item's monitor account is the one the NAS knows. After `deploy-observability`, the node's logs and
+host metrics are looked up in VictoriaLogs and VictoriaMetrics with `gcx` (`hostname` for logs, the `host`
+label for `memory_memtotal`). What only a person can confirm or do: the UPS cable on the physical node,
+the deploy commands themselves, and console access to recover the network.
+
+A node gets the [version check](#0-proxmox-version-check-tasksversionyml) (any 9.x from 9.3),
+[repositories](#1-package-repositories-tasksrepositoriesyml), [time zone](#2-time-zone-taskstimezoneyml),
+[admin user and keys](#3-ssh-access-tasksshyml), the [LXC cgroup pass](#3c-lxc-cgroup-keys-taskslxc-cgroupyml),
+the [NUT client](#8-nut-ups-monitoring-tasksnut-clientyml), the [network](#9-network-tasksnetworkyml) and
+[SSH hardening](#3b-ssh-hardening-tasksssh-hardeningyml). `deploy-observability` adds its
+[logs, NVMe health and trim](#10-observability-tasksobservabilityyml-taskslogsyml) and
+`deploy-metrics` its [metrics](#11-metrics-metricsyml).
+
+**What stays `pve-next`'s.** The profile of each node is in
+[`vars/nodes/`](src/deploy/vars/nodes): `pve-next.yml` for a run without `PVE_NODE`, `member.yml` for a node.
+It switches two settings, both on for `pve-next` and off for a node:
+
+| Setting                    | What it turns on                                                                                                      |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `pve_node_gpu`             | [GPU passthrough](#7-nvidia-rtx-5080-gpu-passthrough-tasksgpu-passthroughyml); it fails on a host with no NVIDIA card |
+| `pve_node_cluster_objects` | The datacenter objects: storages `nas-iso` and `pbs-nas`, job `daily-pbs`, the failure mail target and matcher        |
+
+Joining a cluster replaces the joining node's `/etc/pve` with the cluster's, so the datacenter objects
+are managed from `pve-next` only: a node's `deploy` does not create its own copies. The metric server is
+a datacenter object too: `deploy-metrics` and `deploy-observability` manage it from `pve-next`, and from
+a node only while the node is on its own, before it joins. A joined node leaves the shared entry to
+`pve-next`, whose run always has it as the first host of its cluster. The storage bridge and its port guard have no setting:
+their own targets are `pve-next`'s. Forming the cluster is not part of this deploy.
+
+**Addresses.** A node keeps DHCP with a router reservation, which is what `pve-next` does. The deploy
+never writes a fixed address, so the reservation is what keeps the node's address (see step 1).
+
+**Root's key file.** On a Proxmox VE node `/root/.ssh/authorized_keys` can be a link into
+`/etc/pve/priv`, the cluster file system, and a join merges that file across nodes. SSH hardening writes
+through the link: the keys land in the file it points at, and the link stays, as with a plain file. The write
+stays an atomic replacement: the cluster file system takes a rename, so no in-place fallback is used. A real
+node has not been checked to link the file, so both shapes are handled.
+No run on a real node is recorded yet: the first `deploy` of a new node is that run, and it stops with
+password logins still on if a key does not land.
 
 ## What the automation does
 
@@ -117,7 +214,7 @@ This task file leaves root alone; root's key and the password logins are handled
 Runs last in the play (tag `ssh-hardening`), because the rest of the play still logs in as root
 with the password. It:
 
-- Adds the same public keys (`proxmox-ssh-key/public`) to `/root/.ssh/authorized_keys`, once each, and
+- Adds the same public keys (`proxmox-ssh-key/public`) to `/root/.ssh/authorized_keys` (or the file it links to in `/etc/pve/priv`, see [Adding another node](#adding-another-node)), once each, and
   stops if a line is not a public key or **any** key is not in the file when read back. Password logins stay on
   until every key is there.
 - Writes the drop-in `/etc/ssh/sshd_config.d/00-pve-hardening.conf` with
@@ -502,7 +599,8 @@ have this host's IP allow-listed as a permitted client, the same as
 <!-- prettier-ignore-end -->
 
 The address is **never set here**: the host takes it from DHCP, and the bridge stays on
-DHCP. The task sets the DNS servers to `1.1.1.1` and `8.8.8.8` (search domain
+DHCP, also on a node installed with a fixed address: the first reload moves it to DHCP, so
+its router reservation must be in place before the first `deploy`, see [Adding another node](#adding-another-node). The task sets the DNS servers to `1.1.1.1` and `8.8.8.8` (search domain
 `smith-simms.family`) and makes the node name resolve to the DHCP address.
 
 - The primary bridge is **detected, not assumed**: the playbook reads
@@ -537,7 +635,8 @@ DHCP. The task sets the DNS servers to `1.1.1.1` and `8.8.8.8` (search domain
   on your machine, so the host is named explicitly; `ansible_host` inside a task delegated to
   localhost is localhost's own. The address is not guessed: if DHCP gave the host a new one, the
   play stops after 60 seconds saying so. The reload is already applied then. Find the address
-  with `ip -br addr show vmbr0` on the console, put it in `pve-next/host`, and run `deploy` again.
+  with `ip -br addr show vmbr0` on the console, put it in the `host` field of the item of the selected node
+  (`pve-next/host`, or `pve-node-2/host` with `PVE_NODE=pve-node-2`), and run `deploy` again.
   A DHCP reservation on the router avoids it.
 - **`/etc/hosts` and `/etc/resolv.conf`** are written by
   [`files/pve-host-network.py`](src/deploy/files/pve-host-network.py), installed in
@@ -668,8 +767,8 @@ The deploy does not run a trim itself, so the first one is the next Sunday slot.
 
 ### 11. Metrics ([`metrics.yml`](src/deploy/metrics.yml))
 
-A separate playbook, `nx run pve:deploy-metrics`, points pve-next's Proxmox metric server
-at the VictoriaMetrics on the k8s-main VM. It is separate from `deploy` because k8s-main
+A separate playbook, `nx run pve:deploy-metrics`, points the Proxmox metric server
+at the VictoriaMetrics on the k8s-main VM. The entry is the cluster's: `pve-next` manages it, and a node selected with `PVE_NODE` only while it is on its own (no `corosync.conf`), so a joined node never takes it over. It is separate from `deploy` because k8s-main
 is restored onto pve-next after the host is set up, so VictoriaMetrics is not there yet
 when `deploy` runs.
 
@@ -678,7 +777,7 @@ when `deploy` runs.
   InfluxDB metric server `victoriametrics` over HTTP to `k8s/ip` port `30080` (the
   `vmsingle` NodePort), reconciled only on drift. The tasks were moved out of
   `observability.yml` unchanged.
-- Before it saves anything it checks `http://<k8s/ip>:30080/health` from pve-next, so it
+- Before it saves anything it checks `http://<k8s/ip>:30080/health` from the selected node, so it
   stops with a clear message while k8s-main is not up, instead of saving a metric server
   that sends nothing.
 - It connects as the admin user `andrew` (`pve_admin_user`), which the `deploy` target creates, with the operator's SSH key and sudo,
@@ -688,23 +787,24 @@ when `deploy` runs.
 
 #### Dashboard and host alerts
 
-The `Proxmox VE host` dashboard in Grafana (`deployments/base/grafana/dashboards/pve.json`, uid `pve-host`) shows the host with no agent installed on it. Nothing new is installed for it: it reads three sources that already reach VictoriaMetrics, two of them set up by this app:
+The `Proxmox VE host` dashboard in Grafana (`deployments/base/grafana/dashboards/pve.json`, uid `pve-host`) shows the hosts with no agent installed on them. Its Node variable lists the nodes by the `host` label of the metric stream and shows all of them by default, so a node that starts reporting appears with no change here. The sensor and drive speed panels read node_exporter in two containers, which see the host those containers run on (pve-next today), so they do not follow the picked node and say so in their titles. Nothing new is installed for it: it reads three sources that already reach VictoriaMetrics, two of them set up by this app:
 
 - **The Proxmox metric stream** (this section) carries the host (`object="nodes"`: CPU, load, memory, swap, network ports), each guest (`object="qemu"` or `"lxc"`: CPU, memory, network, disk I/O, uptime) and each storage (`object="storages"`: used, total, active). Per-guest disk use is not reported for virtual machines. A stopped guest stays in the stream with an uptime of 0, so the panels count a guest as running only while its uptime is above 0.
 - **node_exporter in the tailscale and pihole-1 containers** reads the host's own sensors and its NVMe drive, because a container sees the host's `/sys`. The dashboard and the alerts join those series on `instance` with `node_uname_info{release=~".+-pve"}` (the host kernel) and take `max`, so either container is enough, and Pi-hole 2 (on the NAS) is left out. If both stop, only the temperature and drive speed panels go empty. The mainboard's `T_Sensor` reads a constant -62 C and the case fan 0, so the dashboard leaves them out.
 - **The NVMe health and trim timers** ([NVMe health](#nvme-health-tasksnvme-healthyml), [Weekly TRIM](#weekly-trim-taskstrimyml)) carry drive wear, spare capacity, errors and temperature.
 
-Rows: Overview (CPU, memory, `local-lvm` use, CPU temperature, drive write time, guests running, memory over time), Host, Guests, Storage, Drive and sensors, and Is the data arriving (the age of each source).
+Rows: Overview (CPU, memory, `local-lvm` use, CPU temperature, drive write time, guests running, memory over time), Host, Guests, Storage, Drive and sensors, and Is the data arriving (the age of each source). Every panel follows the Node picker except the ones titled `(not per node)`: CPU temperature, drive speed and the sensor sources come from node_exporter in the tailscale and pihole-1 containers, which read the host they run on (pve-next today), so those panels follow the containers, not the picked node. The Guests table has a Node column.
 
-The `pve-host` rule group in [`pve-vmrules.yaml`](../../deployments/production/alerting/pve-vmrules.yaml) covers five host problems with six rules. All are warnings except `PVELocalLVMCritical`:
+The `pve-host` rule group in [`pve-vmrules.yaml`](../../deployments/production/alerting/pve-vmrules.yaml) covers five host problems with six rules, and `PVEExpectedNodeMetricsMissing` (a separate rule in [`pve-expected-nodes`](../../deployments/production/pve-expected-nodes)) names the other nodes that must report. All are warnings except `PVELocalLVMCritical`:
 
-| Alert                                    | Fires when                                                                                                                                                                              |
-| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PVEHostMetricsMissing`                  | no host metrics from the metric stream for 10 minutes                                                                                                                                   |
-| `PVEMemoryHigh`                          | memory over 97% used for 30 minutes (under 4 GiB available of 123.5 GiB; the host sits near 95% for days without harm). It reports low available memory, not a guest about to be killed |
-| `PVELocalLVMHigh`, `PVELocalLVMCritical` | `local-lvm` over 80% (warning) or 90% (critical) for 30 minutes. The warning keeps firing while the critical alert is pending, and Alertmanager hides it once the critical one fires    |
-| `PVECPUTemperatureHigh`                  | CPU Tctl (`k10temp` `temp1`) over 90 C for 15 minutes                                                                                                                                   |
-| `PVEDriveWriteSlow`                      | `nvme0n1` takes over 100 ms on average per write for 2 minutes                                                                                                                          |
+| Alert                                    | Fires when                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `PVEHostMetricsMissing`                  | pve-next sent no host metrics from the metric stream for 10 minutes, also if it never reported. Other nodes are covered by `PVEExpectedNodeMetricsMissing`, so one outage raises one alert                                                                                                                                                                                                                                                                   |
+| `PVEExpectedNodeMetricsMissing`          | a node named in the sealed secret `pve-expected-nodes` (field `PVE_EXPECTED_NODE_2`, filled from the `hostname` of its item) sent no host metrics for 10 minutes, also if it never did. Without the secret the rule names `pve-next`, which it leaves to the rule above, so it stays quiet. Retiring a node means taking its name out of that field, which stops its alert. A further node needs a field, a line in the rule file and its entry in apps.yaml |
+| `PVEMemoryHigh`                          | memory over 97% used for 30 minutes on a host (under 4 GiB available of 123.5 GiB on `pve-next`, which sits near 95% for days without harm). It reports low available memory, not a guest about to be killed                                                                                                                                                                                                                                                 |
+| `PVELocalLVMHigh`, `PVELocalLVMCritical` | `local-lvm` of a node over 80% (warning) or 90% (critical) for 30 minutes. The warning keeps firing while the critical alert is pending, and Alertmanager hides it once the critical one fires                                                                                                                                                                                                                                                               |
+| `PVECPUTemperatureHigh`                  | CPU Tctl (`k10temp` `temp1`) over 90 C for 15 minutes                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `PVEDriveWriteSlow`                      | `nvme0n1` takes over 100 ms on average per write for 2 minutes                                                                                                                                                                                                                                                                                                                                                                                               |
 
 A stopped guest has no alert: the Pi-hole and tailscale containers have their own, and the development VMs may be off on purpose. If the host itself goes down, so do Grafana and the alerts (k8s-main runs on it), which the Healthchecks.io heartbeat covers. `nx run pve:test` unit-tests every rule with `vmalert-tool`.
 
@@ -885,13 +985,17 @@ values, and `apps/pihole` (Pi-hole 1; Pi-hole 2 is on TrueNAS, not here), `apps/
 
 **Create these (new):**
 
-| Item           | Field      | Value                                                                                                                       |
-| -------------- | ---------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `pve-next`     | `host`     | The DNS name or DHCP address the deploy connects to. Not an address this automation sets.                                   |
-| `pve-next`     | `password` | The root password chosen in the installer. Read at run time, handed to `ansible-playbook` in its environment, never logged. |
-| `pve-next-iso` | `share`    | The SMB share name of the TrueNAS `isos` dataset.                                                                           |
-| `pve-next-iso` | `username` | The TrueNAS SMB account for that share.                                                                                     |
-| `pve-next-iso` | `password` | Its password.                                                                                                               |
+| Item                 | Field                 | Value                                                                                                                                                                                                                                                           |
+| -------------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pve-next`           | `host`                | The DNS name or DHCP address the deploy connects to. Not an address this automation sets.                                                                                                                                                                       |
+| `pve-next`           | `password`            | The root password chosen in the installer. Read at run time, handed to `ansible-playbook` in its environment, never logged.                                                                                                                                     |
+| `pve-next-iso`       | `share`               | The SMB share name of the TrueNAS `isos` dataset.                                                                                                                                                                                                               |
+| `pve-next-iso`       | `username`            | The TrueNAS SMB account for that share.                                                                                                                                                                                                                         |
+| `pve-next-iso`       | `password`            | Its password.                                                                                                                                                                                                                                                   |
+| `pve-node-2`         | `hostname`            | The second node's host name, as given in its installer. The play stops on a host with another name.                                                                                                                                                             |
+| `pve-node-2`         | `host`                | The address the deploy connects to.                                                                                                                                                                                                                             |
+| `pve-node-2`         | `password`            | Its root password, read like `pve-next`'s.                                                                                                                                                                                                                      |
+| `pve-expected-nodes` | `PVE_EXPECTED_NODE_2` | Sealed secret, created in the activation step of [Adding another node](#adding-another-node) (the name joins `sealedSecretNames` there): the host name of the second node, read by the `PVEExpectedNodeMetricsMissing` rule through Flux. Not read by this app. |
 
 **Reused as they are (check, do not change):**
 
@@ -945,6 +1049,7 @@ OP_VAULT=home-ops nx run pve:deploy            # set up pve-next, as root
 OP_VAULT=home-ops nx run pve:deploy-gpu        # only the GPU passthrough preparation, as root
 OP_VAULT=home-ops nx run pve:verify-gpu        # after the reboot it asks for: read-only PASS or FAIL checks
 OP_VAULT=home-ops nx run pve:deploy-metrics    # once k8s-main is restored and running
+PVE_NODE=pve-node-2 PVE_NODE_RESERVATION=confirmed OP_VAULT=home-ops nx run pve:deploy   # the same, for the second node, once its router reservation is read back
 ```
 
 <!-- prettier-ignore-start -->
@@ -1015,20 +1120,20 @@ requires takes down every guest on `pve-next` and is done from the console.
 
 ## Nx targets
 
-| Target                       | What it does                                                                                                                                                                                                                                                                                                                        |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `test`                       | Python unit tests (`python3 -m unittest`): the NVMe health, trim and storage guard scripts, `gpu-inspect.py`, the playbook filters, `pve-host-network.py`, and the task files run against stand-in commands and a fake sysfs (needs `ansible-playbook`); then the `pve` alert rules with `vmalert-tool` in docker. No host contact. |
-| `lint`                       | `ansible-playbook --syntax-check` against all ten playbooks - no host contact, safe to run anytime.                                                                                                                                                                                                                                 |
-| `deploy`                     | Runs the full playbook against pve-next over SSH, as root, with the password from 1Password only before an operator key logs in. Not from an agent session - see [AGENTS.md](AGENTS.md).                                                                                                                                            |
-| `deploy-gpu`                 | Runs only the [GPU passthrough](#7-nvidia-rtx-5080-gpu-passthrough-tasksgpu-passthroughyml) preparation (read-only pre-check, then changes only what differs, never reboots), as root like `deploy`. Not from an agent session.                                                                                                     |
-| `verify-gpu`                 | After the reboot `deploy-gpu` asks for: read-only `PASS`/`FAIL` checks that the IOMMU, kernel parameters, `vfio-pci` binding, group isolation and reset method are live. Not from an agent session.                                                                                                                                 |
-| `probe-storage`              | Read-only: lists every physical port of pve-next with its link, speed, address and bridge, so the spare port can be chosen. Not from an agent session - it logs in to the host.                                                                                                                                                     |
-| `deploy-storage`             | Adds the [storage bridge](#12-storage-bridge-tasksstorage-bridgeyml) over `PVE_STORAGE_NIC` (no default). Reports only unless `PVE_STORAGE_BRIDGE=apply`; needs no cable. Not from an agent session.                                                                                                                                |
-| `verify-storage`             | Read-only `PASS`/`FAIL` checks of the storage bridge; the link check needs `STORAGE_LINKS_CABLED=confirmed`. Not from an agent session.                                                                                                                                                                                             |
-| `deploy-storage-guard`       | Installs the [storage port guard](#13-storage-port-guard-tasksstorage-guardyml) over `PVE_STORAGE_NIC` (no default) and nothing else; ends by printing whether it runs and power saving is off. Not from an agent session.                                                                                                          |
-| `deploy-metrics`             | Points pve-next's metric server at VictoriaMetrics on k8s-main, as the admin user `andrew` with your SSH key. Run it after k8s-main is up.                                                                                                                                                                                          |
-| `deploy-observability`       | Runs only the [observability](#10-observability-tasksobservabilityyml-taskslogsyml) tasks against pve-next, as the admin user `andrew` with your SSH key. Run it after k8s-main is up. Not from an agent session.                                                                                                                   |
-| `deploy-guest-observability` | Runs only the log forwarding against the [Proxmox guests](#proxmox-guests) this repo manages. Not from an agent session.                                                                                                                                                                                                            |
+| Target                       | What it does                                                                                                                                                                                                                                                                                                                                                                                           |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `test`                       | Python unit tests (`python3 -m unittest`): the NVMe health, trim and storage guard scripts, `gpu-inspect.py`, the playbook filters, `pve-host-network.py`, the per-node profiles, and the task files run against stand-in commands and a fake sysfs (needs `ansible-playbook`); `jest` for the target scripts (`PVE_NODE`); then the `pve` alert rules with `vmalert-tool` in docker. No host contact. |
+| `lint`                       | `ansible-playbook --syntax-check` against all ten playbooks - no host contact, safe to run anytime.                                                                                                                                                                                                                                                                                                    |
+| `deploy`                     | Runs the full playbook against pve-next (or with `PVE_NODE` the node of that 1Password item) over SSH, as root, with the password from 1Password only before an operator key logs in. Not from an agent session - see [AGENTS.md](AGENTS.md).                                                                                                                                                          |
+| `deploy-gpu`                 | Runs only the [GPU passthrough](#7-nvidia-rtx-5080-gpu-passthrough-tasksgpu-passthroughyml) preparation (read-only pre-check, then changes only what differs, never reboots), as root like `deploy`. Not from an agent session.                                                                                                                                                                        |
+| `verify-gpu`                 | After the reboot `deploy-gpu` asks for: read-only `PASS`/`FAIL` checks that the IOMMU, kernel parameters, `vfio-pci` binding, group isolation and reset method are live. Not from an agent session.                                                                                                                                                                                                    |
+| `probe-storage`              | Read-only: lists every physical port of pve-next with its link, speed, address and bridge, so the spare port can be chosen. Not from an agent session - it logs in to the host.                                                                                                                                                                                                                        |
+| `deploy-storage`             | Adds the [storage bridge](#12-storage-bridge-tasksstorage-bridgeyml) over `PVE_STORAGE_NIC` (no default). Reports only unless `PVE_STORAGE_BRIDGE=apply`; needs no cable. Not from an agent session.                                                                                                                                                                                                   |
+| `verify-storage`             | Read-only `PASS`/`FAIL` checks of the storage bridge; the link check needs `STORAGE_LINKS_CABLED=confirmed`. Not from an agent session.                                                                                                                                                                                                                                                                |
+| `deploy-storage-guard`       | Installs the [storage port guard](#13-storage-port-guard-tasksstorage-guardyml) over `PVE_STORAGE_NIC` (no default) and nothing else; ends by printing whether it runs and power saving is off. Not from an agent session.                                                                                                                                                                             |
+| `deploy-metrics`             | Points the cluster's metric server (pve-next's, or with `PVE_NODE` a node's while it stands alone) at VictoriaMetrics on k8s-main, as the admin user `andrew` with your SSH key. Run it after k8s-main is up.                                                                                                                                                                                          |
+| `deploy-observability`       | Runs only the [observability](#10-observability-tasksobservabilityyml-taskslogsyml) tasks against pve-next, or with `PVE_NODE` that node, as the admin user `andrew` with your SSH key. Run it after k8s-main is up. Not from an agent session.                                                                                                                                                        |
+| `deploy-guest-observability` | Runs only the log forwarding against the [Proxmox guests](#proxmox-guests) this repo manages. Not from an agent session.                                                                                                                                                                                                                                                                               |
 
 `deploy` is deliberately excluded from `yarn deploy/all` in the root `package.json`,
 alongside `andrew-mbp`, `dorri-mbp` and `gaming-pc` - see

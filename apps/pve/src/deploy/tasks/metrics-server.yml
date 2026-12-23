@@ -9,7 +9,10 @@
 # The cluster's VictoriaMetrics InfluxDB endpoint. Metric servers are
 # cluster-wide (/cluster/metrics/server). Hosts in one cluster share a single
 # entry, so only the first host of each cluster manages it; a standalone host
-# manages its own.
+# manages its own. A node other than pve-next (pve_node_cluster_objects false) manages it
+# only while it has no corosync.conf at all: every run has a one-host inventory, so a joined
+# node would always be first of its cluster and take over the entry pve-next owns. A
+# corosync.conf whose cluster name cannot be read still counts as joined.
 - name: Detect Proxmox cluster membership
   ansible.builtin.stat:
     path: "{{ pve_corosync_conf | default('/etc/pve/corosync.conf') }}"
@@ -30,9 +33,13 @@
 - name: Decide whether this host manages its cluster's metric server
   ansible.builtin.set_fact:
     pve_metric_server_owner: >-
+      {% if pve_node_cluster_objects | default(true) | bool -%}
       {{ pve_cluster_name == ''
          or (ansible_play_hosts_all | map('extract', hostvars, 'pve_cluster_name') | list).index(pve_cluster_name)
             == ansible_play_hosts_all.index(inventory_hostname) }}
+      {%- else -%}
+      {{ not pve_corosync_stat.stat.exists }}
+      {%- endif %}
 
 - name: List the configured metric servers
   ansible.builtin.command: pvesh get /cluster/metrics/server --output-format json

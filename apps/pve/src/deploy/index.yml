@@ -1,5 +1,6 @@
 ---
-# Sets up pve-next, the Proxmox VE 9.3 host that replaces the old host. It connects
+# Sets up pve-next, the Proxmox VE 9.3 host that replaces the old host, or with PVE_NODE
+# set, another Proxmox VE 9.x node (see vars/nodes/). It connects
 # as root with the root password, which scripts/deploy.ts reads from 1Password at
 # run time and hands to ansible-playbook in its environment, never on the command
 # line. Every later run uses the admin user this play creates (pve_admin_user, andrew), with the operator's
@@ -12,6 +13,9 @@
   remote_user: root
   vars_files:
     - vars/pve-next.yml
+    # What differs per node. scripts/deploy.ts passes pve_node_profile only for a node other
+    # than pve-next, so a run without PVE_NODE gets pve-next's profile.
+    - "vars/nodes/{{ pve_node_profile | default('pve-next') }}.yml"
   handlers:
     - import_tasks: handlers/main.yml
 
@@ -36,18 +40,22 @@
 
     - name: ISO storage (TrueNAS SMB share)
       ansible.builtin.import_tasks: tasks/storage-nas-iso.yml
+      when: pve_node_cluster_objects | bool
       tags: [storage, nas-iso]
 
     - name: Proxmox Backup Server storage
       ansible.builtin.import_tasks: tasks/storage-pbs.yml
+      when: pve_node_cluster_objects | bool
       tags: [storage, pbs]
 
     - name: Daily backup job to PBS and the failure mail
       ansible.builtin.import_tasks: tasks/backup-job.yml
+      when: pve_node_cluster_objects | bool
       tags: [backup]
 
     - name: NVIDIA RTX 5080 passthrough preparation
       ansible.builtin.import_tasks: tasks/gpu-passthrough.yml
+      when: pve_node_gpu | bool
       tags: [gpu]
 
     - name: LXC configs (drop the deprecated lxc.cgroup.devices.allow)

@@ -1,6 +1,8 @@
-This project configures `pve-next`, the physical Proxmox VE 9.3 hypervisor - the machine every VM and container in the home lab runs on once it replaces the old host. Read [README.md](README.md) before changing anything here.
+This project configures `pve-next`, the physical Proxmox VE 9.3 hypervisor - the machine every VM and container in the home lab runs on once it replaces the old host - and, with `PVE_NODE` set (`nx run pve:deploy`, `deploy-observability`, `deploy-metrics`), any other Proxmox VE 9.x node. Read [README.md](README.md) before changing anything here.
 
 # Never Run `nx run pve:deploy` From An Agent Session
+
+The same holds with `PVE_NODE` set: a node's deploy rewrites that node's network, SSH daemon and root key file.
 
 This is not a lab machine with a snapshot to roll back to - it is the host underneath everything else. `nx run pve:deploy` rewrites `/etc/network/interfaces`, `/etc/hosts` and `/etc/resolv.conf` and reloads networking with `ifreload`, which can cut SSH access to `pve-next` (and therefore to every VM/LXC behind it) if the bridge name is wrong. It also edits the kernel command line (GRUB or systemd-boot) and initramfs for IOMMU/vfio, which only take effect after a reboot - a reboot this playbook never performs itself. `nx run pve:deploy-gpu` edits those same boot files and is just as off limits; `nx run pve:verify-gpu` only reads, but it still logs in to the host. The same goes for `deploy-storage` (it brings up `vmbr1`) and `deploy-storage-guard` (it installs a root timer that removes and rescans the storage port's PCIe device on the host everything runs on), and `probe-storage` and `verify-storage` read but log in too. The spare port of the storage bridge is never guessed: `PVE_STORAGE_NIC` has no default.
 
@@ -12,6 +14,10 @@ ansible-playbook --syntax-check src/deploy/index.yml
 ```
 
 `pve` is excluded from `yarn deploy/all` in the root `package.json` for the same reason `andrew-mbp`, `dorri-mbp` and `gaming-pc` are - this is a one-at-a-time, manually supervised deploy, not a fleet target.
+
+# Settings Only pve-next Has Live In `vars/nodes/pve-next.yml`
+
+The GPU and the datacenter objects (`nas-iso`, `pbs-nas`, `daily-pbs`, the failure mail target and matcher) are switched by `pve_node_*` variables, on in `src/deploy/vars/nodes/pve-next.yml` and off in `member.yml`. A new pve-next-only step in `index.yml` gets a switch there and a `when:` on its import, never a node name in a task. The storage bridge, its port guard and the GPU targets are separate targets that refuse a `PVE_NODE` other than `pve-next` (`requirePveNext` in `scripts/node.ts`). A node's `deploy` never writes a fixed address: its router reservation must exist before the first deploy, because the first reload moves the bridge from the installer's fixed address to DHCP. A join replaces the joining node's datacenter objects with the cluster's, so a node must not create its own copies. Never write a node's name, address or password in the repository: they come from its 1Password item (`scripts/node.ts`). `tests/test_pve_nodes.py` pins what `pve-next` resolves and lists; a change that moves it is a change to `pve-next`'s deploy.
 
 # The GPU PCI Ids Are Discovered, Never Hardcoded
 

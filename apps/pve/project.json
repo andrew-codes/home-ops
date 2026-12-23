@@ -28,6 +28,7 @@
       "options": {
         "commands": [
           "python3 -m unittest discover -s tests",
+          "jest",
           "bash scripts/test-rules.sh"
         ],
         "parallel": false,

@@ -5,10 +5,11 @@ import { logger } from "@ha/logger"
 import { ansibleKeyList } from "@ha/ssh-public-keys"
 import path from "path"
 
+import { defaultNode, resolveNode } from "./node"
 import { withOperatorIdentity } from "./operator-identity"
 
 /**
- * Sets up pve-next. The passwords are read from 1Password here and reach
+ * Sets up pve-next, or with PVE_NODE the node of that 1Password item (see node.ts). The passwords are read from 1Password here and reach
  * ansible-playbook in its environment (see runPlaybook's secretVars), so they are
  * never on a command line or in a log. The root password goes only to a run that
  * no operator key logs in to, the first one (see operator-identity.ts). Settings
@@ -17,19 +18,46 @@ import { withOperatorIdentity } from "./operator-identity"
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
-  logger.info("Deploying pve-next host configuration")
+  const node = await resolveNode(configurationApi, process.env)
+  if (
+    node.item !== defaultNode &&
+    process.env.PVE_NODE_RESERVATION !== "confirmed"
+  ) {
+    // The installer leaves the bridge with a fixed address and the first reload moves it to
+    // DHCP: without a reservation of that address the node can move and the play loses it.
+    throw new Error(
+      `${node.item} is deployed only after its router reservation is read back and equals the host field of its item. Set PVE_NODE_RESERVATION=confirmed once it does.`,
+    )
+  }
+  logger.info(`Deploying ${node.item} host configuration`)
 
-  const pveNextHost = await configurationApi.get("pve-next/host")
-  const rootPassword = await configurationApi.get("pve-next/password")
+  const pveNextHost = node.host
+  const rootPassword = await node.rootPassword()
   const operatorKeys = await configurationApi.get("proxmox-ssh-key/public")
   const truenasHost = await configurationApi.get("truenas/ip")
-  const isoShare = await configurationApi.get("pve-next-iso/share")
-  const isoUsername = await configurationApi.get("pve-next-iso/username")
-  const isoPassword = await configurationApi.get("pve-next-iso/password")
-  const pbsHost = await configurationApi.get("pbs/ip")
-  const pbsUsername = await configurationApi.get("pbs/backup-username")
-  const pbsPassword = await configurationApi.get("pbs/backup-password")
-  const pbsFingerprint = await configurationApi.get("pbs/fingerprint")
+  // The ISO and PBS storages and the backup job are pve-next's, so a node that skips them
+  // neither needs their credentials nor hands them to Ansible.
+  const clusterObjects =
+    node.item === defaultNode
+      ? {
+          vars: {
+            nas_iso_host: truenasHost,
+            nas_iso_share: await configurationApi.get("pve-next-iso/share"),
+            nas_iso_username: await configurationApi.get(
+              "pve-next-iso/username",
+            ),
+            pbs_host: await configurationApi.get("pbs/ip"),
+            pbs_username: await configurationApi.get("pbs/backup-username"),
+            pbs_fingerprint: await configurationApi.get("pbs/fingerprint"),
+          },
+          secretVars: {
+            nas_iso_password: await configurationApi.get(
+              "pve-next-iso/password",
+            ),
+            pbs_password: await configurationApi.get("pbs/backup-password"),
+          },
+        }
+      : { vars: {}, secretVars: {} }
   const nutMonitorUsername = await configurationApi.get("nut/monitor-username")
   const nutMonitorPassword = await configurationApi.get("nut/monitor-password")
 
@@ -46,12 +74,8 @@ const run = async (
           // The operator key once one logs in, the password only before: the first run has
           // only the password, and once the playbook has run, root accepts keys only.
           ...login.vars,
-          nas_iso_host: truenasHost,
-          nas_iso_share: isoShare,
-          nas_iso_username: isoUsername,
-          pbs_host: pbsHost,
-          pbs_username: pbsUsername,
-          pbs_fingerprint: pbsFingerprint,
+          ...node.vars,
+          ...clusterObjects.vars,
           // The UPS (NUT) server is the TrueNAS box, see apps/truenas.
           nut_server_host: truenasHost,
           nut_server_port: 3493,
@@ -64,8 +88,7 @@ const run = async (
           // holding a quote or a colon cannot break it.
           ...login.secretVars,
           ssh_public_keys: ansibleKeyList(sshPublicKeys),
-          nas_iso_password: isoPassword,
-          pbs_password: pbsPassword,
+          ...clusterObjects.secretVars,
           nut_monitor_password: nutMonitorPassword,
         },
       ),

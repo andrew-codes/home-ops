@@ -1,0 +1,28 @@
+---
+# The Proxmox VE nodes that must report their metrics, other than pve-next (whose rule is
+# PVEHostMetricsMissing in the pve VMRule). A node that never reported, or whose history is gone,
+# has no series for a rule to find, so its host name has to be known beforehand. That name is
+# private: it comes from the sealed secret pve-expected-nodes (1Password item of the same name,
+# field PVE_EXPECTED_NODE_2) through Flux's postBuild substitution, and is never in this repository.
+# Without the secret the default is pve-next, which the rule leaves out, so nothing fires.
+# Adding another node means adding a field, a line below and its entry in apps.yaml.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: pve-expected-nodes
+spec:
+  groups:
+    - name: pve-expected-nodes
+      rules:
+        - alert: PVEExpectedNodeMetricsMissing
+          expr: >-
+            label_replace(vector(1), "host", "${PVE_EXPECTED_NODE_2:-pve-next}", "", "")
+            unless on (host)
+            (last_over_time(memory_memtotal{object="nodes"}[5m]) or label_replace(vector(1), "host", "pve-next", "", ""))
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Proxmox node {{ $labels.host }} is not reporting metrics"
+            description: "No host metrics have arrived from the Proxmox metric stream for {{ $labels.host }}, a node named in the sealed secret pve-expected-nodes, for 10 minutes. It may never have been set up (run `deploy-metrics` with its PVE_NODE), be down, or have lost the InfluxDB metric server entry of its cluster."
+            dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host

@@ -1,11 +1,12 @@
 ---
-# Points pve-next's external metric server at the VictoriaMetrics that runs on the
-# k8s-main VM, and nothing else. It is separate from index.yml because k8s-main is
+# Points the Proxmox external metric server at the VictoriaMetrics that runs on the
+# k8s-main VM, and nothing else. It is the cluster's entry: pve-next manages it, and a node
+# (PVE_NODE) only while it is on its own, see tasks/metrics-server.yml. It is separate from index.yml because k8s-main is
 # restored onto pve-next after the host is set up, so VictoriaMetrics is not there
 # yet when index.yml runs. Run it once k8s-main is up: it stops with a clear message
 # if the endpoint does not answer. Connects as the admin user pve_admin_user (andrew, in vars/pve-next.yml) that index.yml created, with
 # the operator's SSH key. See scripts/deploy-metrics.ts.
-- name: Send pve-next metrics to VictoriaMetrics on k8s-main
+- name: Send the metrics of the selected Proxmox node to VictoriaMetrics on k8s-main
   hosts: all
   become: yes
   become_method: ansible.builtin.sudo
@@ -15,6 +16,7 @@
   remote_user: "{{ pve_admin_user }}"
   vars_files:
     - vars/pve-next.yml
+    - "vars/nodes/{{ pve_node_profile | default('pve-next') }}.yml"
 
   tasks:
     - name: Check the observability node address is set
@@ -22,7 +24,11 @@
         that:
           - observability_host is defined
           - observability_host | string | length > 0
-        fail_msg: observability_host must be the address of the k8s-main VM.
+          - pve_node_name is not defined or ansible_facts['hostname'] == pve_node_name
+        fail_msg: >-
+          {{ 'The host at this address is named "' ~ ansible_facts['hostname'] ~ '", not "' ~ pve_node_name ~ '", the name in the vault item of the selected node. Nothing was changed.'
+             if pve_node_name is defined and ansible_facts['hostname'] != pve_node_name
+             else 'observability_host must be the address of the k8s-main VM.' }}
         quiet: true
 
     # VictoriaMetrics answers /health with 200 once it is up. A host that cannot

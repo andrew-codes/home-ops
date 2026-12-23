@@ -1,11 +1,11 @@
 ---
-# Sends pve-next's logs and metrics to the cluster: rsyslog to VictoriaLogs, the
+# Sends the logs and metrics of pve-next, or with PVE_NODE of that node, to the cluster: rsyslog to VictoriaLogs, the
 # NVMe health and trim timers, and the metric server. Run it once k8s-main is
 # restored onto pve-next, because the log check needs the Kubernetes node to answer.
 # It connects as the admin user pve_admin_user (andrew, in vars/pve-next.yml) that
 # index.yml created, with the operator's SSH key.
 # See scripts/deploy-observability.ts. metrics.yml runs the metric server step alone.
-- name: Send pve-next logs and metrics to the cluster
+- name: Send the logs and metrics of the selected Proxmox node to the cluster
   hosts: all
   become: yes
   become_method: ansible.builtin.sudo
@@ -15,6 +15,7 @@
   remote_user: "{{ pve_admin_user }}"
   vars_files:
     - vars/pve-next.yml
+    - "vars/nodes/{{ pve_node_profile | default('pve-next') }}.yml"
   handlers:
     - import_tasks: handlers/main.yml
 

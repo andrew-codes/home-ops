@@ -27,6 +27,8 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 
 from fake_storage_sysfs import FakeHost, guard_module
@@ -173,6 +175,56 @@ class PlaybookTaskTests(unittest.TestCase):
         result = self.run_tasks("version.yml")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("refuses to configure", result.stdout)
+
+    # Intent: HOO-529 part multi-node-deploy. A node other than pve-next is deployed by the
+    # host name in its 1Password item, and the play stops when the host at the address has another.
+    def test_version_accepts_the_node_whose_name_it_was_given(self):
+        self.answer("pveversion", "pve-manager/9.3.1/abc (running kernel: 7.0.6-2-pve)\n")
+        result = self.run_tasks("version.yml", {"pve_node_name": "node-b", "ansible_facts": {"hostname": "node-b"}})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_version_stops_on_a_host_that_is_not_the_node_it_was_given(self):
+        self.answer("pveversion", "pve-manager/9.3.1/abc (running kernel: 7.0.6-2-pve)\n")
+        result = self.run_tasks("version.yml", {"pve_node_name": "node-b", "ansible_facts": {"hostname": "pve-next"}})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('is named "pve-next", not "node-b"', result.stdout)
+
+    def test_version_names_the_node_it_refuses_on_an_old_series(self):
+        self.answer("pveversion", "pve-manager/8.3.4/abc (running kernel: 6.8.12-8-pve)\n")
+        result = self.run_tasks("version.yml", {"pve_node_name": "node-b", "ansible_facts": {"hostname": "node-b"}})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('node-b reports "pve-manager/8.3.4', result.stdout)
+
+    # network.yml and interfaces.j2 on a node the installer left with a fixed address.
+    # Intent (review of HOO-529 part multi-node-deploy): the installer writes the management
+    # bridge with a fixed address even when DHCP prefilled its fields, and the first deploy
+    # moves it to DHCP, keeping the physical port. The address then stays only with the router's
+    # reservation, which the README makes a step before the first deploy.
+    INSTALLER_INTERFACES = (
+        "auto lo\niface lo inet loopback\n\niface nic0 inet manual\n\n"
+        "auto vmbr0\niface vmbr0 inet static\n\taddress 192.0.2.10/24\n\tgateway 192.0.2.1\n"
+        "\tbridge-ports nic0\n\tbridge-stp off\n\tbridge-fd 0\n\nsource /etc/network/interfaces.d/*\n"
+    )
+
+    def test_a_node_installed_with_a_fixed_address_is_written_back_on_dhcp_keeping_its_port(self):
+        text = (DEPLOY / "tasks" / "network.yml").read_text()
+        lookup = re.search(r"(?ms)^- name: Capture the bridge's current bridge-ports.*?shell: \|\n(.*?)^  args:", text).group(1)
+        installed = self.root / "installer-interfaces"
+        installed.write_text(self.INSTALLER_INTERFACES)
+        script = lookup.replace("{{ primary_bridge }}", "vmbr0").replace("/etc/network/interfaces", str(installed))
+        ports = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout
+        out = self.root / "interfaces.out"
+        tasks = self.root / "render.yml"
+        tasks.write_text(f"- ansible.builtin.template:\n    src: interfaces.j2\n    dest: {out}\n")
+        result = self.run_tasks(str(tasks), {
+            "primary_bridge": "vmbr0", "bridge_ports_lookup": {"stdout": ports},
+            "dns_servers": ["1.1.1.1", "8.8.8.8"], "search_domain": "example.test", "ansible_managed": "Ansible managed",
+        })
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        rendered = out.read_text()
+        self.assertIn("auto vmbr0\niface vmbr0 inet dhcp\n    bridge-ports nic0\n", rendered)
+        self.assertNotIn("inet static", rendered)
+        self.assertNotIn("192.0.2.10", rendered)
 
     # storage-guard-report.yml, the last step of storage-guard.yml
 
@@ -623,7 +675,114 @@ class PlaybookTaskTests(unittest.TestCase):
         output = result.stdout + result.stderr
         self.assertNotEqual(result.returncode, 0, output)
         self.assertIn(f"192.0.2.1:{port}", output)
-        self.assertIn("DHCP gave pve-next a different address", output)
+        self.assertIn("DHCP gave pve-next a different address", " ".join(output.split()))
+        self.assertIn("pve-next/host 1Password field", " ".join(output.split()))
+
+    def node_answering_later(self, ready):
+        """A loopback port held from now on, so no other program can take it, that refuses
+        connections until `ready()` is true and then accepts one. Returns the port and an event set
+        once a connection was accepted: proof that the play connected after the reload and did not
+        just finish before the node was back. The client can finish its handshake before the
+        listener thread records the accept, so callers wait on the event, never read it at once."""
+        held = socket.socket()
+        held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        held.bind(("127.0.0.1", 0))
+        accepted = threading.Event()
+
+        def serve():
+            for _ in range(900):
+                if ready():
+                    break
+                time.sleep(0.1)
+            time.sleep(3)
+            try:
+                held.listen(5)
+                held.settimeout(20)
+                connection, _ = held.accept()
+                connection.close()
+                accepted.set()
+            except OSError:
+                pass
+
+        thread = threading.Thread(target=serve)
+        self.addCleanup(thread.join)
+        self.addCleanup(held.close)
+        thread.start()
+        return held.getsockname()[1], accepted
+
+    def test_the_shipped_network_task_checks_the_file_reloads_and_waits_for_the_node_to_come_back(self):
+        # Intent (review of HOO-529 part multi-node-deploy): the first reload of a node installed with
+        # a fixed address runs through the shipped task: the file is written back on DHCP, checked
+        # with the parser, reloaded, and the play then waits until the node answers again. The task
+        # file is copied with its /etc and /usr/local paths moved under a scratch directory, owners
+        # set to the current user, and cut before the step that rewrites /etc/hosts and resolv.conf.
+        # A loopback listener that starts after the reload stands in for sshd; no lease or router.
+        tasks = self.root / "net"
+        (tasks / "etc" / "network").mkdir(parents=True)
+        (tasks / "etc" / "dhcp").mkdir(parents=True)
+        installed = tasks / "etc" / "network" / "interfaces"
+        installed.write_text(self.INSTALLER_INTERFACES)
+        user, group = pwd.getpwuid(os.getuid()).pw_name, str(os.getgid())
+        text = (DEPLOY / "tasks" / "network.yml").read_text()
+        text = text[:text.index("# Runs the same helper the post-up line runs")]
+        text = (text.replace("/etc/network/interfaces", str(installed)).replace("/etc/dhcp", str(tasks / "etc" / "dhcp"))
+                .replace("/usr/local/lib/pve-host-network", str(tasks / "helper"))
+                .replace("owner: root", f"owner: {user}").replace("group: root", f"group: {group}"))
+        (tasks / "network.yml").write_text(text)
+        for name in ("interfaces-syntax-check.yml", "wait-for-ssh.yml"):
+            shutil.copy(DEPLOY / "tasks" / name, tasks / name)
+        shutil.copy(DEPLOY / "files" / "pve-host-network.py", tasks / "pve-host-network.py")
+        (self.root / "files").symlink_to(DEPLOY / "files")
+        reloaded = self.root / "reloaded"
+        ifreload = self.root / "bin" / "ifreload"
+        ifreload.write_text(
+            f"#!/bin/sh\necho \"ifreload $*\" >> {self.root}/ifreload.log\n"
+            f'[ "$*" = "--all" ] && touch {reloaded}\nexit 0\n'
+        )
+        port, accepted = self.node_answering_later(lambda: reloaded.exists())
+        result = self.run_tasks(
+            str(tasks / "network.yml"),
+            {"pve_ssh_port": port, "pve_ssh_wait_timeout": 30, "dns_servers": ["1.1.1.1"], "search_domain": "example.test",
+             "ansible_managed": "Ansible managed", "ansible_facts": {"default_ipv4": {"interface": "vmbr0"}}},
+            inventory=["127.0.0.1"],
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.root / "ifreload.log").read_text().splitlines(), ["ifreload --all --syntax-check", "ifreload --all"])
+        self.assertIn("iface vmbr0 inet dhcp", installed.read_text())
+        self.assertIn("bridge-ports nic0", installed.read_text())
+        self.assertTrue(accepted.wait(5), "nothing connected to the node after the reload, so the play did not wait for it")
+
+    def test_the_ssh_wait_recovery_names_the_item_of_the_selected_node_not_pve_next(self):
+        # Intent (review of HOO-529 part multi-node-deploy): a node that loses its lease at the
+        # reload must not send the operator to replace pve-next/host.
+        port = self.listen_on_localhost()
+        result = self.run_tasks(
+            "wait-for-ssh.yml",
+            {"pve_ssh_port": port, "pve_ssh_wait_timeout": 2, "pve_node_name": "node-b", "pve_node_item": "pve-node-2",
+             "primary_bridge": "vmbr7"},
+            inventory=["192.0.2.1"],
+        )
+        output = " ".join((result.stdout + result.stderr).split())
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn("pve-node-2/host 1Password field", output)
+        self.assertIn("with PVE_NODE=pve-node-2", output)
+        self.assertIn("ip -br addr show vmbr7", output)
+        self.assertLess(output.index("reservation"), output.index("1Password field"))
+        self.assertNotIn("pve-next/host", output)
+
+    def test_the_ssh_wait_reconnects_when_the_node_answers_again_a_little_after_its_reload(self):
+        # Intent (review of HOO-529 part multi-node-deploy): after the first reload the node is
+        # unreachable for a moment and then answers at the same reserved address. A loopback
+        # listener that starts late stands in for sshd coming back; no lease or router is involved.
+        started = time.monotonic()
+        port, accepted = self.node_answering_later(lambda: time.monotonic() - started > 4)
+        result = self.run_tasks(
+            "wait-for-ssh.yml",
+            {"pve_ssh_port": port, "pve_ssh_wait_timeout": 30},
+            inventory=["127.0.0.1"],
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(accepted.wait(5), "nothing connected to the late listener, so the wait did not wait")
 
     def test_the_ssh_wait_passes_when_the_host_answers(self):
         port = self.listen_on_localhost()
@@ -898,6 +1057,34 @@ class PlaybookTaskTests(unittest.TestCase):
         self.assertEqual(write[write.index("--server") + 1], "k8s.example")
         self.assertEqual(write[write.index("--port") + 1], "30080")
         self.assertEqual(write[write.index("--influxdbproto") + 1], "http")
+
+    # Intent (review of HOO-529 part multi-node-deploy): every run has a one-host inventory, so a
+    # node that has joined a cluster is always first of its cluster. Only pve-next, which owns the
+    # cluster's objects, may then manage the shared metric server entry.
+    def metric_server_run(self, profile_vars, joined=True, corosync_text="totem {\n  cluster_name: homelab\n  version: 2\n}\n"):
+        corosync = self.root / "corosync.conf"
+        corosync.write_text(corosync_text)
+        self.answer("pvesh get /cluster/metrics/server", "[]")
+        variables = {"observability_host": "k8s.example", **profile_vars}
+        variables["pve_corosync_conf"] = str(corosync if joined else self.root / "no-corosync.conf")
+        result = self.run_tasks("metrics-server.yml", variables, inventory=["host-a"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return self.calls()
+
+    def test_a_joined_node_leaves_the_shared_metric_server_to_pve_next(self):
+        self.assertEqual(self.metric_server_run({"pve_node_cluster_objects": False}), [])
+
+    def test_a_node_whose_corosync_file_has_no_readable_cluster_name_counts_as_joined(self):
+        calls = self.metric_server_run({"pve_node_cluster_objects": False}, corosync_text="totem {\n  version: 2\n}\n")
+        self.assertEqual(calls, [])
+
+    def test_the_first_node_of_a_cluster_manages_the_shared_metric_server(self):
+        calls = self.metric_server_run({"pve_node_cluster_objects": True})
+        self.assertEqual([c[1] for c in calls if c[1] in ("create", "set")], ["create"])
+
+    def test_a_standalone_node_manages_its_own_metric_server(self):
+        calls = self.metric_server_run({"pve_node_cluster_objects": False}, joined=False)
+        self.assertEqual([c[1] for c in calls if c[1] in ("create", "set")], ["create"])
 
     # gpu-precheck.yml and gpu-verify.yml (read-only, on a fake sysfs)
 

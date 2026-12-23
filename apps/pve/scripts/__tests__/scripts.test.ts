@@ -1,0 +1,279 @@
+import { runPlaybook } from "@ha/ansible"
+import { withSshPublicKeyIdentities } from "@ha/ssh-public-keys"
+import type { ConfigurationApi } from "@ha/configuration-api"
+import type { Configuration } from "@ha/configuration-workspace"
+
+import deploy from "../deploy"
+import deployGpu from "../deploy-gpu"
+import deployMetrics from "../deploy-metrics"
+import deployObservability from "../deploy-observability"
+import deployStorage from "../deploy-storage"
+import deployStorageGuard from "../deploy-storage-guard"
+import probeStorage from "../probe-storage"
+import verifyGpu from "../verify-gpu"
+import verifyStorage from "../verify-storage"
+
+jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
+jest.mock("@ha/logger", () => ({
+  logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+}))
+// Only the ssh probe is replaced: operator-identity.ts runs for real, so what reaches the play
+// as login variables and secret variables is what the target builds.
+jest.mock("@ha/ssh-public-keys", () => ({
+  ...jest.requireActual("@ha/ssh-public-keys"),
+  withSshPublicKeyIdentities: jest.fn(),
+}))
+
+// Intent: HOO-529 part multi-node-deploy. PVE_NODE=pve-node-2 deploys the node of the
+// 1Password item pve-node-2 (fields hostname, host, password); without PVE_NODE every target
+// behaves as it did for pve-next. The values are made up: the real ones never enter the repository.
+const KEY =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto laptop"
+
+const values: Record<string, string> = {
+  "pve-next/host": "192.0.2.5",
+  "pve-next/password": " next root password\n",
+  "pve-node-2/hostname": "node-b\n",
+  "pve-node-2/host": "192.0.2.6",
+  "pve-node-2/password": "\tnode two root password ",
+  "proxmox-ssh-key/public": `${KEY}\n`,
+  "truenas/ip": "192.0.2.20",
+  "pve-next-iso/share": "isos",
+  "pve-next-iso/username": "iso-user",
+  "pve-next-iso/password": "iso-password",
+  "pbs/ip": "192.0.2.21",
+  "pbs/backup-username": "backup",
+  "pbs/backup-password": "backup-password",
+  "pbs/fingerprint": "AA:BB",
+  "nut/monitor-username": "monitor",
+  "nut/monitor-password": "monitor-password",
+  "k8s/ip": "192.0.2.30",
+}
+
+const configuration = (
+  overrides: Record<string, string> = {},
+): ConfigurationApi<Configuration> => {
+  const all = { ...values, ...overrides }
+  return {
+    get: jest.fn(async (name: string) => {
+      if (!(name in all)) throw new Error(`no value for ${name}`)
+      return all[name]
+    }),
+    getNames: () => [...Object.keys(all), "pve-node-2/hostname"],
+    set: jest.fn(),
+  } as unknown as ConfigurationApi<Configuration>
+}
+
+const run = jest.mocked(runPlaybook)
+const identity = jest.mocked(withSshPublicKeyIdentities)
+let keyLogsIn = false
+const originalEnv = process.env
+
+beforeEach(() => {
+  jest.clearAllMocks()
+  // The shared jest config resets mock implementations between tests, so it is set here.
+  keyLogsIn = false
+  identity.mockImplementation((async (_keys, _methods, use) =>
+    use(async () => ({ ansibleVars: {}, found: keyLogsIn }))) as never)
+  process.env.PVE_STORAGE_NIC = "nic1"
+  process.env = { ...originalEnv }
+  delete process.env.PVE_NODE
+})
+afterAll(() => {
+  process.env = originalEnv
+})
+
+const nodeTargets = [
+  ["deploy", deploy],
+  ["deploy-metrics", deployMetrics],
+  ["deploy-observability", deployObservability],
+] as const
+
+const pveNextOnlyTargets = [
+  ["deploy-gpu", deployGpu],
+  ["verify-gpu", verifyGpu],
+  ["deploy-storage", deployStorage],
+  ["deploy-storage-guard", deployStorageGuard],
+  ["probe-storage", probeStorage],
+  ["verify-storage", verifyStorage],
+] as const
+
+// The host a play was pointed at, whichever way the target reaches it.
+const hostsPlayed = () => run.mock.calls.map((call) => call[1])
+
+describe.each(nodeTargets)("%s", (_name, target) => {
+  beforeEach(() => {
+    process.env.PVE_NODE_RESERVATION = "confirmed"
+  })
+
+  it("configures pve-next at its own address, with no node variables, without PVE_NODE", async () => {
+    await target(configuration())
+    const [, hosts, vars] = run.mock.calls[0]
+    expect(hosts).toEqual(["192.0.2.5"])
+    expect(vars).not.toHaveProperty("pve_node_name")
+    expect(vars).not.toHaveProperty("pve_node_profile")
+  })
+
+  it("configures pve-next with PVE_NODE=pve-next as it does without PVE_NODE", async () => {
+    process.env.PVE_NODE = "pve-next"
+    await target(configuration())
+    expect(hostsPlayed()).toEqual([["192.0.2.5"]])
+  })
+
+  it("configures the node at the address of its item, and tells the play which machine it expects", async () => {
+    process.env.PVE_NODE = "pve-node-2"
+    await target(configuration())
+    const [, hosts, vars] = run.mock.calls[0]
+    expect(hosts).toEqual(["192.0.2.6"])
+    expect(vars).toMatchObject({
+      pve_node_profile: "member",
+      pve_node_name: "node-b",
+      pve_node_item: "pve-node-2",
+    })
+  })
+
+  it.each(["pve-next", "PVE-Next"])(
+    "refuses a node item whose hostname is %s, the existing node, before any play",
+    async (hostname) => {
+      process.env.PVE_NODE = "pve-node-2"
+      await expect(
+        target(configuration({ "pve-node-2/hostname": `${hostname}\n` })),
+      ).rejects.toThrow(/existing node/)
+      expect(run).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([
+    ["is blank", ""],
+    ["is only spaces", "   "],
+    ["names no item", "pve-node-3"],
+  ])(
+    "refuses a selector that %s, and plays nothing",
+    async (_why, selector) => {
+      process.env.PVE_NODE = selector
+      await expect(target(configuration())).rejects.toThrow()
+      expect(run).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([
+    ["a list of hosts", "192.0.2.6,192.0.2.5"],
+    ["a host with a space", "192.0.2.6 192.0.2.5"],
+    ["an empty host", ""],
+  ])("refuses a node whose item holds %s", async (_why, host) => {
+    process.env.PVE_NODE = "pve-node-2"
+    await expect(
+      target(configuration({ "pve-node-2/host": host })),
+    ).rejects.toThrow(/host field/)
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it("refuses a host name that is not one", async () => {
+    process.env.PVE_NODE = "pve-node-2"
+    await expect(
+      target(configuration({ "pve-node-2/hostname": "node b; reboot" })),
+    ).rejects.toThrow(/not a host name/)
+    expect(run).not.toHaveBeenCalled()
+  })
+})
+
+// Intent: the plan keeps pve-next's operations with pve-next. A selector naming another node
+// must stop these targets before they contact a host, not be ignored.
+describe.each(pveNextOnlyTargets)("%s", (_name, target) => {
+  it("acts on pve-next without PVE_NODE and with PVE_NODE=pve-next", async () => {
+    for (const selector of [undefined, "pve-next"]) {
+      run.mockClear()
+      if (selector) process.env.PVE_NODE = selector
+      await target(configuration())
+      expect(hostsPlayed()).toEqual([["192.0.2.5"]])
+    }
+  })
+
+  it.each(["pve-node-2", "", "  ", "member"])(
+    "refuses PVE_NODE=%j before it reads a host or runs a play",
+    async (selector) => {
+      process.env.PVE_NODE = selector
+      const api = configuration()
+      await expect(target(api)).rejects.toThrow()
+      expect(api.get).not.toHaveBeenCalled()
+      expect(run).not.toHaveBeenCalled()
+    },
+  )
+})
+
+describe("deploy", () => {
+  beforeEach(() => {
+    process.env.PVE_NODE_RESERVATION = "confirmed"
+  })
+
+  it("stops a node's deploy until its router reservation is confirmed, before any host contact", async () => {
+    process.env.PVE_NODE = "pve-node-2"
+    delete process.env.PVE_NODE_RESERVATION
+    await expect(deploy(configuration())).rejects.toThrow(/reservation/)
+    expect(identity).not.toHaveBeenCalled()
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it("needs no reservation for pve-next, whose address was never moved by it", async () => {
+    delete process.env.PVE_NODE_RESERVATION
+    await deploy(configuration())
+    expect(run).toHaveBeenCalledTimes(1)
+  })
+
+  it("logs in to pve-next with its root password exactly as saved when no key logs in", async () => {
+    await deploy(configuration())
+    expect(run.mock.calls[0][4]).toMatchObject({
+      ansible_password: " next root password\n",
+    })
+  })
+
+  it("logs in to the node with the root password of its own item, exactly as saved", async () => {
+    process.env.PVE_NODE = "pve-node-2"
+    await deploy(configuration())
+    const [, hosts, vars, , secretVars] = run.mock.calls[0]
+    expect(hosts).toEqual(["192.0.2.6"])
+    expect(secretVars).toMatchObject({
+      ansible_password: "\tnode two root password ",
+    })
+    expect(JSON.stringify(vars)).not.toContain("root password")
+  })
+
+  it("hands no password to the play once an operator key logs in", async () => {
+    keyLogsIn = true
+    process.env.PVE_NODE = "pve-node-2"
+    await deploy(configuration())
+    expect(run.mock.calls[0][4]).not.toHaveProperty("ansible_password")
+  })
+
+  it("gives pve-next the ISO and PBS credentials its storages and backup job use", async () => {
+    await deploy(configuration())
+    const [, , vars, , secretVars] = run.mock.calls[0]
+    expect(vars).toMatchObject({
+      nas_iso_share: "isos",
+      pbs_host: "192.0.2.21",
+    })
+    expect(secretVars).toMatchObject({
+      nas_iso_password: "iso-password",
+      pbs_password: "backup-password",
+    })
+  })
+
+  it("neither reads nor passes the ISO and PBS credentials for a node, which skips every task that uses them", async () => {
+    process.env.PVE_NODE = "pve-node-2"
+    const api = configuration()
+    await deploy(api)
+    const asked = jest.mocked(api.get).mock.calls.map(([name]) => String(name))
+    expect(asked.filter((name) => /iso|pbs/.test(name))).toEqual([])
+    const [, , vars, , secretVars] = run.mock.calls[0]
+    expect(
+      Object.keys(vars as object).filter((key) => /iso|pbs/.test(key)),
+    ).toEqual([])
+    expect(
+      Object.keys(secretVars as object).filter((key) => /iso|pbs/.test(key)),
+    ).toEqual([])
+    expect(vars).toMatchObject({ nut_monitor_username: "monitor" })
+    expect(secretVars).toMatchObject({
+      nut_monitor_password: "monitor-password",
+    })
+  })
+})

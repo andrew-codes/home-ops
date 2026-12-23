@@ -2,7 +2,7 @@
   "annotations": {
     "list": []
   },
-  "description": "Proxmox VE host pve-next: CPU, memory, guests, storage, drive and sensors. Host, guest and storage series come from the Proxmox metric stream; temperatures and drive speed come from node_exporter in two containers that see the host's own sensors; drive health comes from the nvme-health timer in apps/pve.",
+  "description": "Proxmox VE hosts, one or all of them (the Node variable): CPU, memory, guests, storage, drive and sensors. Host, guest and storage series come from the Proxmox metric stream; temperatures and drive speed come from node_exporter in two containers that see the sensors of the host they run on, pve-next, so they follow the containers, not the picked node (they run on pve-next today); drive health comes from the nvme-health timer in apps/pve.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -35,6 +35,33 @@
         "options": [],
         "refresh": 1,
         "regex": "",
+        "skipUrlSync": false
+      },
+      {
+        "name": "node",
+        "label": "Node",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "definition": "label_values(memory_memtotal{object=\"nodes\"}, host)",
+        "query": {
+          "query": "label_values(memory_memtotal{object=\"nodes\"}, host)",
+          "refId": "node"
+        },
+        "current": {
+          "selected": true,
+          "text": ["All"],
+          "value": ["$__all"]
+        },
+        "hide": 0,
+        "includeAll": true,
+        "multi": true,
+        "options": [],
+        "refresh": 2,
+        "regex": "/^(?!pve$).+/",
+        "sort": 1,
         "skipUrlSync": false
       }
     ]
@@ -74,8 +101,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "100 * last_over_time(cpustat_cpu{object=\"nodes\",host=\"pve-next\"}[5m])",
-          "legendFormat": "",
+          "expr": "100 * last_over_time(cpustat_cpu{object=\"nodes\",host=~\"$node\"}[5m])",
+          "legendFormat": "{{host}}",
           "refId": "A",
           "instant": true,
           "range": false
@@ -147,8 +174,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "100 * (1 - last_over_time(memory_memavailable{object=\"nodes\",host=\"pve-next\"}[5m]) / last_over_time(memory_memtotal{object=\"nodes\",host=\"pve-next\"}[5m]))",
-          "legendFormat": "",
+          "expr": "100 * (1 - last_over_time(memory_memavailable{object=\"nodes\",host=~\"$node\"}[5m]) / last_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[5m]))",
+          "legendFormat": "{{host}}",
           "refId": "A",
           "instant": true,
           "range": false
@@ -220,8 +247,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "100 * last_over_time(system_used{object=\"storages\",nodename=\"pve-next\",host=\"local-lvm\"}[5m]) / last_over_time(system_total{object=\"storages\",nodename=\"pve-next\",host=\"local-lvm\"}[5m])",
-          "legendFormat": "",
+          "expr": "100 * last_over_time(system_used{object=\"storages\",nodename=~\"$node\",host=\"local-lvm\"}[5m]) / last_over_time(system_total{object=\"storages\",nodename=~\"$node\",host=\"local-lvm\"}[5m])",
+          "legendFormat": "{{nodename}}",
           "refId": "A",
           "instant": true,
           "range": false
@@ -274,7 +301,7 @@
     },
     {
       "type": "stat",
-      "title": "CPU temperature",
+      "title": "CPU temperature (not per node)",
       "id": 5,
       "datasource": {
         "type": "prometheus",
@@ -343,11 +370,11 @@
         "textMode": "auto",
         "orientation": "auto"
       },
-      "description": "CPU control temperature (k10temp Tctl) read by node_exporter in the tailscale and pihole-1 containers, which see the host's own sensors. PVECPUTemperatureHigh fires above 90 C for 15 minutes."
+      "description": "Not filtered by the Node picker: these series come from node_exporter in the tailscale and pihole-1 containers, which read the sensors and drive of the host they run on (pve-next while they run there), so the panel follows the containers, not the picked node. CPU control temperature (k10temp Tctl) read by node_exporter in the tailscale and pihole-1 containers, which see the host's own sensors. PVECPUTemperatureHigh fires above 90 C for 15 minutes."
     },
     {
       "type": "stat",
-      "title": "Drive write time",
+      "title": "Drive write time (not per node)",
       "id": 6,
       "datasource": {
         "type": "prometheus",
@@ -415,7 +442,7 @@
         "textMode": "auto",
         "orientation": "auto"
       },
-      "description": "Average time a write to nvme0n1 takes, over 5 minutes. PVEDriveWriteSlow fires above 100 ms for 2 minutes; a healthy drive answers in about 1 ms."
+      "description": "Not filtered by the Node picker: these series come from node_exporter in the tailscale and pihole-1 containers, which read the sensors and drive of the host they run on (pve-next while they run there), so the panel follows the containers, not the picked node. Average time a write to nvme0n1 takes, over 5 minutes. PVEDriveWriteSlow fires above 100 ms for 2 minutes; a healthy drive answers in about 1 ms."
     },
     {
       "type": "stat",
@@ -438,7 +465,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(last_over_time(system_uptime{object=~\"qemu|lxc\",nodename=\"pve-next\"}[5m]) > 0) or 0 * count(last_over_time(system_uptime{object=~\"qemu|lxc\",nodename=\"pve-next\"}[5m]))",
+          "expr": "count(last_over_time(system_uptime{object=~\"qemu|lxc\",nodename=~\"$node\"}[5m]) > 0) or 0 * count(last_over_time(system_uptime{object=~\"qemu|lxc\",nodename=~\"$node\"}[5m]))",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -501,8 +528,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "100 * (1 - memory_memavailable{object=\"nodes\",host=\"pve-next\"} / memory_memtotal{object=\"nodes\",host=\"pve-next\"})",
-          "legendFormat": "used",
+          "expr": "100 * (1 - memory_memavailable{object=\"nodes\",host=~\"$node\"} / memory_memtotal{object=\"nodes\",host=~\"$node\"})",
+          "legendFormat": "{{host}} used",
           "refId": "A",
           "range": true
         }
@@ -601,8 +628,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "100 * cpustat_cpu{object=\"nodes\",host=\"pve-next\"}",
-          "legendFormat": "CPU usage",
+          "expr": "100 * cpustat_cpu{object=\"nodes\",host=~\"$node\"}",
+          "legendFormat": "{{host}} CPU usage",
           "refId": "A",
           "range": true
         },
@@ -612,8 +639,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "100 * cpustat_wait{object=\"nodes\",host=\"pve-next\"}",
-          "legendFormat": "I/O wait",
+          "expr": "100 * cpustat_wait{object=\"nodes\",host=~\"$node\"}",
+          "legendFormat": "{{host}} I/O wait",
           "refId": "B",
           "range": true
         }
@@ -691,8 +718,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "cpustat_avg1{object=\"nodes\",host=\"pve-next\"}",
-          "legendFormat": "1 minute",
+          "expr": "cpustat_avg1{object=\"nodes\",host=~\"$node\"}",
+          "legendFormat": "{{host}} 1 minute",
           "refId": "A",
           "range": true
         },
@@ -702,8 +729,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "cpustat_avg5{object=\"nodes\",host=\"pve-next\"}",
-          "legendFormat": "5 minutes",
+          "expr": "cpustat_avg5{object=\"nodes\",host=~\"$node\"}",
+          "legendFormat": "{{host}} 5 minutes",
           "refId": "B",
           "range": true
         },
@@ -713,8 +740,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "cpustat_avg15{object=\"nodes\",host=\"pve-next\"}",
-          "legendFormat": "15 minutes",
+          "expr": "cpustat_avg15{object=\"nodes\",host=~\"$node\"}",
+          "legendFormat": "{{host}} 15 minutes",
           "refId": "C",
           "range": true
         }
@@ -791,8 +818,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "memory_memused{object=\"nodes\",host=\"pve-next\"}",
-          "legendFormat": "used",
+          "expr": "memory_memused{object=\"nodes\",host=~\"$node\"}",
+          "legendFormat": "{{host}} used",
           "refId": "A",
           "range": true
         },
@@ -802,8 +829,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "memory_memavailable{object=\"nodes\",host=\"pve-next\"}",
-          "legendFormat": "available",
+          "expr": "memory_memavailable{object=\"nodes\",host=~\"$node\"}",
+          "legendFormat": "{{host}} available",
           "refId": "B",
           "range": true
         },
@@ -813,8 +840,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "memory_memtotal{object=\"nodes\",host=\"pve-next\"}",
-          "legendFormat": "total",
+          "expr": "memory_memtotal{object=\"nodes\",host=~\"$node\"}",
+          "legendFormat": "{{host}} total",
           "refId": "C",
           "range": true
         },
@@ -824,8 +851,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "memory_swapused{object=\"nodes\",host=\"pve-next\"}",
-          "legendFormat": "swap used",
+          "expr": "memory_swapused{object=\"nodes\",host=~\"$node\"}",
+          "legendFormat": "{{host}} swap used",
           "refId": "D",
           "range": true
         }
@@ -902,8 +929,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "rate(nics_receive{object=\"nodes\",host=\"pve-next\",instance=~\"nic.*\"}[5m])",
-          "legendFormat": "{{instance}} in",
+          "expr": "rate(nics_receive{object=\"nodes\",host=~\"$node\",instance=~\"nic.*\"}[5m])",
+          "legendFormat": "{{host}} {{instance}} in",
           "refId": "A",
           "range": true
         },
@@ -913,8 +940,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "rate(nics_transmit{object=\"nodes\",host=\"pve-next\",instance=~\"nic.*\"}[5m])",
-          "legendFormat": "{{instance}} out",
+          "expr": "rate(nics_transmit{object=\"nodes\",host=~\"$node\",instance=~\"nic.*\"}[5m])",
+          "legendFormat": "{{host}} {{instance}} out",
           "refId": "B",
           "range": true
         }
@@ -1004,7 +1031,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max by (host, nodename, object, vmid) (last_over_time(system_uptime{object=~\"qemu|lxc\",nodename=\"pve-next\"}[5m]))",
+          "expr": "max by (host, nodename, object, vmid) (last_over_time(system_uptime{object=~\"qemu|lxc\",nodename=~\"$node\"}[5m]))",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -1017,7 +1044,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "100 * max by (host, nodename, object, vmid) (last_over_time(system_cpu{object=~\"qemu|lxc\",nodename=\"pve-next\"}[5m]))",
+          "expr": "100 * max by (host, nodename, object, vmid) (last_over_time(system_cpu{object=~\"qemu|lxc\",nodename=~\"$node\"}[5m]))",
           "legendFormat": "",
           "refId": "B",
           "instant": true,
@@ -1030,7 +1057,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "100 * max by (host, nodename, object, vmid) (last_over_time(system_mem{object=~\"qemu|lxc\",nodename=\"pve-next\"}[5m]) / last_over_time(system_maxmem{object=~\"qemu|lxc\",nodename=\"pve-next\"}[5m]))",
+          "expr": "100 * max by (host, nodename, object, vmid) (last_over_time(system_mem{object=~\"qemu|lxc\",nodename=~\"$node\"}[5m]) / last_over_time(system_maxmem{object=~\"qemu|lxc\",nodename=~\"$node\"}[5m]))",
           "legendFormat": "",
           "refId": "C",
           "instant": true,
@@ -1043,7 +1070,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max by (host, nodename, object, vmid) (last_over_time(system_maxmem{object=~\"qemu|lxc\",nodename=\"pve-next\"}[5m]))",
+          "expr": "max by (host, nodename, object, vmid) (last_over_time(system_maxmem{object=~\"qemu|lxc\",nodename=~\"$node\"}[5m]))",
           "legendFormat": "",
           "refId": "D",
           "instant": true,
@@ -1051,7 +1078,7 @@
           "format": "table"
         }
       ],
-      "description": "Every guest with its type, uptime, CPU use and memory use. A guest with an uptime of 0 is stopped; stopped guests are listed so a guest that should be running is easy to spot. Per-guest disk use is not reported for virtual machines, so it is not shown.",
+      "description": "Every guest with the node it runs on, its type, uptime, CPU use and memory use. A guest with an uptime of 0 is stopped; stopped guests are listed so a guest that should be running is easy to spot. Per-guest disk use is not reported for virtual machines, so it is not shown.",
       "fieldConfig": {
         "defaults": {
           "custom": {
@@ -1204,17 +1231,17 @@
           "options": {
             "excludeByName": {
               "Time": true,
-              "nodename": true,
               "__name__": true
             },
             "indexByName": {
               "host": 0,
-              "object": 1,
-              "vmid": 2,
-              "Value #A": 3,
-              "Value #B": 4,
-              "Value #C": 5,
-              "Value #D": 6
+              "nodename": 1,
+              "object": 2,
+              "vmid": 3,
+              "Value #A": 4,
+              "Value #B": 5,
+              "Value #C": 6,
+              "Value #D": 7
             },
             "renameByName": {
               "host": "Guest",
@@ -1223,7 +1250,8 @@
               "Value #A": "Uptime",
               "Value #B": "CPU",
               "Value #C": "Memory used",
-              "Value #D": "Memory assigned"
+              "Value #D": "Memory assigned",
+              "nodename": "Node"
             }
           }
         }
@@ -1250,7 +1278,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "(100 * system_cpu{object=~\"qemu|lxc\",nodename=\"pve-next\"}) and on(vmid, nodename) (system_uptime{object=~\"qemu|lxc\",nodename=\"pve-next\"} > 0)",
+          "expr": "(100 * system_cpu{object=~\"qemu|lxc\",nodename=~\"$node\"}) and on(vmid, nodename) (system_uptime{object=~\"qemu|lxc\",nodename=~\"$node\"} > 0)",
           "legendFormat": "{{host}}",
           "refId": "A",
           "range": true
@@ -1328,7 +1356,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "(100 * system_mem{object=~\"qemu|lxc\",nodename=\"pve-next\"} / system_maxmem{object=~\"qemu|lxc\",nodename=\"pve-next\"}) and on(vmid, nodename) (system_uptime{object=~\"qemu|lxc\",nodename=\"pve-next\"} > 0)",
+          "expr": "(100 * system_mem{object=~\"qemu|lxc\",nodename=~\"$node\"} / system_maxmem{object=~\"qemu|lxc\",nodename=~\"$node\"}) and on(vmid, nodename) (system_uptime{object=~\"qemu|lxc\",nodename=~\"$node\"} > 0)",
           "legendFormat": "{{host}}",
           "refId": "A",
           "range": true
@@ -1407,7 +1435,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "(rate(system_netin{object=~\"qemu|lxc\",nodename=\"pve-next\"}[5m])) and on(vmid, nodename) (system_uptime{object=~\"qemu|lxc\",nodename=\"pve-next\"} > 0)",
+          "expr": "(rate(system_netin{object=~\"qemu|lxc\",nodename=~\"$node\"}[5m])) and on(vmid, nodename) (system_uptime{object=~\"qemu|lxc\",nodename=~\"$node\"} > 0)",
           "legendFormat": "{{host}} in",
           "refId": "A",
           "range": true
@@ -1418,7 +1446,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "(rate(system_netout{object=~\"qemu|lxc\",nodename=\"pve-next\"}[5m])) and on(vmid, nodename) (system_uptime{object=~\"qemu|lxc\",nodename=\"pve-next\"} > 0)",
+          "expr": "(rate(system_netout{object=~\"qemu|lxc\",nodename=~\"$node\"}[5m])) and on(vmid, nodename) (system_uptime{object=~\"qemu|lxc\",nodename=~\"$node\"} > 0)",
           "legendFormat": "{{host}} out",
           "refId": "B",
           "range": true
@@ -1496,7 +1524,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "(rate(system_diskread{object=~\"qemu|lxc\",nodename=\"pve-next\"}[5m])) and on(vmid, nodename) (system_uptime{object=~\"qemu|lxc\",nodename=\"pve-next\"} > 0)",
+          "expr": "(rate(system_diskread{object=~\"qemu|lxc\",nodename=~\"$node\"}[5m])) and on(vmid, nodename) (system_uptime{object=~\"qemu|lxc\",nodename=~\"$node\"} > 0)",
           "legendFormat": "{{host}} read",
           "refId": "A",
           "range": true
@@ -1507,7 +1535,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "(rate(system_diskwrite{object=~\"qemu|lxc\",nodename=\"pve-next\"}[5m])) and on(vmid, nodename) (system_uptime{object=~\"qemu|lxc\",nodename=\"pve-next\"} > 0)",
+          "expr": "(rate(system_diskwrite{object=~\"qemu|lxc\",nodename=~\"$node\"}[5m])) and on(vmid, nodename) (system_uptime{object=~\"qemu|lxc\",nodename=~\"$node\"} > 0)",
           "legendFormat": "{{host}} write",
           "refId": "B",
           "range": true
@@ -1598,8 +1626,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "100 * system_used{object=\"storages\",nodename=\"pve-next\"} / system_total{object=\"storages\",nodename=\"pve-next\"}",
-          "legendFormat": "{{host}} ({{type}})",
+          "expr": "100 * system_used{object=\"storages\",nodename=~\"$node\"} / system_total{object=\"storages\",nodename=~\"$node\"}",
+          "legendFormat": "{{nodename}} {{host}} ({{type}})",
           "refId": "A",
           "range": true
         }
@@ -1685,8 +1713,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "system_used{object=\"storages\",nodename=\"pve-next\"}",
-          "legendFormat": "{{host}} used",
+          "expr": "system_used{object=\"storages\",nodename=~\"$node\"}",
+          "legendFormat": "{{nodename}} {{host}} used",
           "refId": "A",
           "range": true
         },
@@ -1696,8 +1724,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "system_total{object=\"storages\",nodename=\"pve-next\"}",
-          "legendFormat": "{{host}} total",
+          "expr": "system_total{object=\"storages\",nodename=~\"$node\"}",
+          "legendFormat": "{{nodename}} {{host}} total",
           "refId": "B",
           "range": true
         }
@@ -1774,7 +1802,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(system_active{object=\"storages\",nodename=\"pve-next\"} == 0) or 0 * count(system_active{object=\"storages\",nodename=\"pve-next\"})",
+          "expr": "count(system_active{object=\"storages\",nodename=~\"$node\"} == 0) or 0 * count(system_active{object=\"storages\",nodename=~\"$node\"})",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -1841,8 +1869,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "100 * last_over_time(system_used{object=\"storages\",nodename=\"pve-next\",host=\"local-lvm\"}[5m]) / last_over_time(system_total{object=\"storages\",nodename=\"pve-next\",host=\"local-lvm\"}[5m])",
-          "legendFormat": "",
+          "expr": "100 * last_over_time(system_used{object=\"storages\",nodename=~\"$node\",host=\"local-lvm\"}[5m]) / last_over_time(system_total{object=\"storages\",nodename=~\"$node\",host=\"local-lvm\"}[5m])",
+          "legendFormat": "{{nodename}}",
           "refId": "A",
           "instant": true,
           "range": false
@@ -1908,7 +1936,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Drive write time",
+      "title": "Drive write time (not per node)",
       "id": 26,
       "datasource": {
         "type": "prometheus",
@@ -1990,11 +2018,11 @@
           "sort": "desc"
         }
       },
-      "description": "Average time a write to nvme0n1 takes. Read from node_exporter in the tailscale and pihole-1 containers, which see the host's own drive; max over both so either one is enough. The k8s-main alert that watches this drive from inside the guest does not see it."
+      "description": "Not filtered by the Node picker: these series come from node_exporter in the tailscale and pihole-1 containers, which read the sensors and drive of the host they run on (pve-next while they run there), so the panel follows the containers, not the picked node. Average time a write to nvme0n1 takes. Read from node_exporter in the tailscale and pihole-1 containers, which see the host's own drive; max over both so either one is enough. The k8s-main alert that watches this drive from inside the guest does not see it."
     },
     {
       "type": "timeseries",
-      "title": "Drive throughput",
+      "title": "Drive throughput (not per node)",
       "id": 27,
       "datasource": {
         "type": "prometheus",
@@ -2079,11 +2107,11 @@
           "sort": "desc"
         }
       },
-      "description": "Bytes per second written to and read from nvme0n1."
+      "description": "Not filtered by the Node picker: these series come from node_exporter in the tailscale and pihole-1 containers, which read the sensors and drive of the host they run on (pve-next while they run there), so the panel follows the containers, not the picked node. Bytes per second written to and read from nvme0n1."
     },
     {
       "type": "timeseries",
-      "title": "Drive busy time",
+      "title": "Drive busy time (not per node)",
       "id": 28,
       "datasource": {
         "type": "prometheus",
@@ -2158,7 +2186,7 @@
           "sort": "desc"
         }
       },
-      "description": "Share of time nvme0n1 had a request in flight."
+      "description": "Not filtered by the Node picker: these series come from node_exporter in the tailscale and pihole-1 containers, which read the sensors and drive of the host they run on (pve-next while they run there), so the panel follows the containers, not the picked node. Share of time nvme0n1 had a request in flight."
     },
     {
       "type": "timeseries",
@@ -2181,8 +2209,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "last_over_time(nvme_smart_percentage_used{job!=\"gaming-pc\",host=\"pve-next\"}[30m])",
-          "legendFormat": "wear used",
+          "expr": "last_over_time(nvme_smart_percentage_used{job!=\"gaming-pc\",host=~\"$node\"}[30m])",
+          "legendFormat": "{{host}} wear used",
           "refId": "A",
           "range": true
         },
@@ -2192,8 +2220,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "last_over_time(nvme_smart_available_spare_percent{job!=\"gaming-pc\",host=\"pve-next\"}[30m])",
-          "legendFormat": "spare capacity",
+          "expr": "last_over_time(nvme_smart_available_spare_percent{job!=\"gaming-pc\",host=~\"$node\"}[30m])",
+          "legendFormat": "{{host}} spare capacity",
           "refId": "B",
           "range": true
         }
@@ -2252,7 +2280,7 @@
     },
     {
       "type": "timeseries",
-      "title": "CPU temperatures",
+      "title": "CPU temperatures (not per node)",
       "id": 30,
       "datasource": {
         "type": "prometheus",
@@ -2344,11 +2372,11 @@
           "sort": "desc"
         }
       },
-      "description": "k10temp readings of the CPU: Tctl is what the alert watches, Tccd1 and Tccd2 are the two core dies. The board's own CPU sensor is shown beside them."
+      "description": "Not filtered by the Node picker: these series come from node_exporter in the tailscale and pihole-1 containers, which read the sensors and drive of the host they run on (pve-next while they run there), so the panel follows the containers, not the picked node. k10temp readings of the CPU: Tctl is what the alert watches, Tccd1 and Tccd2 are the two core dies. The board's own CPU sensor is shown beside them."
     },
     {
       "type": "timeseries",
-      "title": "Board, memory, network and drive temperatures",
+      "title": "Board, memory, network and drive temperatures (not per node)",
       "id": 31,
       "datasource": {
         "type": "prometheus",
@@ -2422,7 +2450,7 @@
           "sort": "desc"
         }
       },
-      "description": "Every temperature sensor of the host that the CPU chart does not show: GPU, mainboard, VRM, memory modules (hottest of four), network card and the drive. The mainboard's T_Sensor reads a constant -62 C when nothing is attached, so values below -40 C are left out. The case fan reads 0 and is not shown."
+      "description": "Not filtered by the Node picker: these series come from node_exporter in the tailscale and pihole-1 containers, which read the sensors and drive of the host they run on (pve-next while they run there), so the panel follows the containers, not the picked node. Every temperature sensor of the host that the CPU chart does not show: GPU, mainboard, VRM, memory modules (hottest of four), network card and the drive. The mainboard's T_Sensor reads a constant -62 C when nothing is attached, so values below -40 C are left out. The case fan reads 0 and is not shown."
     },
     {
       "type": "row",
@@ -2458,8 +2486,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "time() - tlast_over_time(memory_memtotal{object=\"nodes\",host=\"pve-next\"}[1h])",
-          "legendFormat": "",
+          "expr": "time() - tlast_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[1h])",
+          "legendFormat": "{{host}}",
           "refId": "A",
           "instant": true,
           "range": false
@@ -2528,8 +2556,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "time() - max(last_over_time(nvme_health_push_timestamp_seconds{host=\"pve-next\"}[1h]))",
-          "legendFormat": "",
+          "expr": "time() - max by (host) (last_over_time(nvme_health_push_timestamp_seconds{host=~\"$node\"}[1h]))",
+          "legendFormat": "{{host}}",
           "refId": "A",
           "instant": true,
           "range": false
@@ -2579,7 +2607,7 @@
     },
     {
       "type": "stat",
-      "title": "Sensor sources",
+      "title": "Sensor sources (not per node)",
       "id": 35,
       "datasource": {
         "type": "prometheus",
@@ -2646,7 +2674,7 @@
         "textMode": "auto",
         "orientation": "auto"
       },
-      "description": "Containers whose node_exporter reads the host's own sensors and drive (tailscale and pihole-1). One is enough for the temperature and drive panels; zero empties them."
+      "description": "Not filtered by the Node picker: these series come from node_exporter in the tailscale and pihole-1 containers, which read the sensors and drive of the host they run on (pve-next while they run there), so the panel follows the containers, not the picked node. Containers whose node_exporter reads the host's own sensors and drive (tailscale and pihole-1). One is enough for the temperature and drive panels; zero empties them."
     },
     {
       "type": "stat",
@@ -2669,8 +2697,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "time() - max(last_over_time(pve_trim_last_success_timestamp_seconds{host=\"pve-next\"}[30d]))",
-          "legendFormat": "",
+          "expr": "time() - max by (host) (last_over_time(pve_trim_last_success_timestamp_seconds{host=~\"$node\"}[30d]))",
+          "legendFormat": "{{host}}",
           "refId": "A",
           "instant": true,
           "range": false
@@ -2739,7 +2767,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(last_over_time(system_uptime{object=~\"qemu|lxc\",nodename=\"pve-next\"}[5m]))",
+          "expr": "count(last_over_time(system_uptime{object=~\"qemu|lxc\",nodename=~\"$node\"}[5m]))",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -2802,7 +2830,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(last_over_time(system_total{object=\"storages\",nodename=\"pve-next\"}[5m]))",
+          "expr": "count(last_over_time(system_total{object=\"storages\",nodename=~\"$node\"}[5m]))",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
