@@ -15,7 +15,9 @@ spec:
   groups:
     # One series per monitored node, pve-next included. The pve NVMe reports panel of the Hardware
     # health dashboard shows only these nodes and keeps one listed while it is silent. It reads the
-    # last 2 minutes of the record, so a node taken off here leaves the panel within that time.
+    # last 2 minutes of the record, so once Flux applies a node's removal here, the node leaves the
+    # panel at the dashboard's first refresh (every 5 minutes) after the record has not named it for
+    # 2 minutes.
     # A dashboard cannot take the Flux substitution, whose syntax its Grafana variables share, so
     # the private name reaches it only through this record. Without the secret both lines name
     # pve-next and the or keeps one of them.
