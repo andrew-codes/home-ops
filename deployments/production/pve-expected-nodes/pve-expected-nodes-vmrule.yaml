@@ -5,7 +5,8 @@
 # has to be known beforehand. That name is private: it comes from the sealed secret
 # pve-expected-nodes (1Password item of the same name, field PVE_EXPECTED_NODE_2) through Flux's
 # postBuild substitution, and is never in this repository.
-# Without the secret the default is pve-next, which each rule leaves out, so nothing fires.
+# Without the secret the default is pve-next, which each alert leaves out, so nothing fires; the
+# membership record lists pve-next either way.
 # Adding another node means adding a field, a line in each rule below and its entry in apps.yaml.
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMRule

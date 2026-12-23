@@ -87,7 +87,7 @@ is refused, so a typo never deploys to `pve-next`, and so is a blank `PVE_NODE`.
    that the machine at `host` is named `hostname`, so an address that reaches another machine, `pve-next`
    included, stops it before it changes anything.
 
-**Read-only checks.** Before the first deploy, these confirm what the node will depend on. The read-back of both rules in step 4 (c) is one of them, read-only as that step describes:
+**Read-only checks.** Before the first deploy, these confirm what the node will depend on. The read-back of both rules and the `pve:expected_node` record in step 4 (c) is one of them, read-only as that step describes:
 the router's reservation for the node's port equals the item's `host`; the NAS answers as the UPS (NUT)
 server on its port and admits the node's client (the node's [NUT client](#8-nut-ups-monitoring-tasksnut-clientyml)
 runs a shutdown-capable monitor, so the shared UPS assumption must hold before it starts); and the
