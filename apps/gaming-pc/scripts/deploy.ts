@@ -36,18 +36,24 @@ const run = async (
   const nutMonitorPassword = await configurationApi.get("nut/monitor-password")
   // The UPS (NUT) server is the TrueNAS box, see apps/truenas.
   const nutServerAddress = await configurationApi.get("truenas/ip")
-  // The WinNUT-Client step hands these to its script as environment variables,
-  // and Windows PowerShell drops a variable set to an empty string, so an empty
-  // field would reach the script as "not set", at the end of the play.
-  for (const [field, value] of [
-    ["nut/monitor-username", nutMonitorUsername],
-    ["nut/monitor-password", nutMonitorPassword],
-    ["truenas/ip", nutServerAddress],
-  ]) {
-    if (value === "") {
-      throw new Error(
-        `${field} is empty in 1Password. The WinNUT-Client step needs it: fill it in, then run the deploy again.`,
-      )
+  // Both monitor fields stay blank until the UPS is installed, and the
+  // WinNUT-Client step is skipped until then. The step hands these values to
+  // its script as environment variables, and Windows PowerShell drops a
+  // variable set to an empty string, so a single blank one would reach the
+  // script as "not set", at the end of the play.
+  const nutClientEnabled =
+    nutMonitorUsername !== "" || nutMonitorPassword !== ""
+  if (nutClientEnabled) {
+    for (const [field, value] of [
+      ["nut/monitor-username", nutMonitorUsername],
+      ["nut/monitor-password", nutMonitorPassword],
+      ["truenas/ip", nutServerAddress],
+    ]) {
+      if (value === "") {
+        throw new Error(
+          `${field} is empty in 1Password. The WinNUT-Client step needs it: fill it in, then run the deploy again.`,
+        )
+      }
     }
   }
   // The cluster node scrapes the exporters this deploy installs, so the
@@ -79,6 +85,7 @@ const run = async (
       nut_ups_name: "ups",
       nut_battery_charge_floor: 30,
       nut_monitor_username: nutMonitorUsername,
+      nut_client_enabled: nutClientEnabled,
       k8s_node_ip: k8sNodeIp,
       gaming_pc_storage_wipe: storageWipe,
       gaming_pc_storage_required: storageRequired,

@@ -83,6 +83,7 @@ describe("deploy", () => {
       nut_ups_name: "ups",
       nut_battery_charge_floor: 30,
       nut_monitor_username: "monitor",
+      nut_client_enabled: true,
       k8s_node_ip: "10.2.0.10",
       gaming_pc_storage_wipe: false,
       gaming_pc_storage_required: false,
@@ -124,12 +125,30 @@ describe("deploy", () => {
     expect(runPlaybook).not.toHaveBeenCalled()
   })
 
-  // A deploy reached the WinNUT-Client step with nut/monitor-username empty in
-  // 1Password and stopped there, at the end of the play, with "Required
-  // environment variable NUT_MONITOR_USERNAME is not set": Windows PowerShell
-  // drops a variable set to an empty string. op read gives an empty field as "".
+  // A deploy reached the WinNUT-Client step with both NUT monitor fields blank
+  // in 1Password, as they stay until the UPS is installed, and stopped there,
+  // at the end of the play, with "Required environment variable
+  // NUT_MONITOR_USERNAME is not set". The gaming PC deploy must not wait on the
+  // UPS, so the step is skipped while both are blank. op read gives a blank
+  // field as "".
+  it("turns the WinNUT-Client step off while both NUT monitor fields are blank", async () => {
+    await deploy(
+      configurationApi({
+        "nut/monitor-username": "",
+        "nut/monitor-password": "",
+      }),
+    )
+
+    expect(runPlaybook).toHaveBeenCalledTimes(1)
+    expect((runPlaybook as jest.Mock).mock.calls[0][2]).toMatchObject({
+      nut_client_enabled: false,
+    })
+  })
+
+  // Windows PowerShell drops an environment variable set to an empty string,
+  // so a single blank value reaches configure-nut-client.ps1 as "not set".
   it.each(["nut/monitor-username", "nut/monitor-password", "truenas/ip"])(
-    "stops before the play when %s is empty in 1Password",
+    "stops before the play when only %s is blank in 1Password",
     async (field) => {
       await expect(deploy(configurationApi({ [field]: "" }))).rejects.toThrow(
         `${field} is empty in 1Password`,
