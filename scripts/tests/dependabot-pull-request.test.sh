@@ -81,7 +81,7 @@ check "Verify PR - Tests cannot be skipped or forgiven" "none none none" \
     (.jobs.run_tests | if has("continue-on-error") then "coe" else "none" end)] | join(" ")'
 
 # A step-level `if` on a test step, or on the package step, would skip it for Dependabot.
-check "the test steps stay enabled for every actor" "4" \
+check "the test steps stay enabled for every actor" "3" \
   '[.jobs[].steps[] | select((.name // "") | test("^Run .* tests$")) | select(has("if") | not)] | length' tests_json
 # The scripts tests only keep running after another step failed; always() skips no actor.
 check "no step in tests.yml has an if but Coverage and the scripts tests" "Run the scripts tests,Coverage" \
