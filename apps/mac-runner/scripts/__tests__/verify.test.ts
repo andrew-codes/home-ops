@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import healthy from "./fixtures/healthy-readings.json"
+import sudoPolicies from "./fixtures/sudo-policy-readings.json"
 
 type Reading = { out: string; rc?: number }
 
@@ -52,10 +53,13 @@ const readings = healthy as Record<string, Reading>
 const failing = (lines: { verdict: string; name: string }[]) =>
   lines.filter((line) => line.verdict === "FAIL").map((line) => line.name)
 
+const sudoersRow =
+  "one sudoers file of this deploy (90-mac-runner-admin), owned by root and read-only, and nothing else in the sudo policy lets andrew skip the password"
+
 // Typed from the captain's list of what the Mac must be, so a deleted check shows up here.
 const expectedItems = [
   "andrew has passwordless sudo",
-  "one sudoers file of this deploy (90-mac-runner-admin), owned by root and read-only, and no other sudoers file sets any policy but environment variables to keep",
+  sudoersRow,
   "SSH takes keys only (no password, no keyboard-interactive, no root)",
   "Remote Login is on",
   "authorized_keys holds the operator's keys, and no other",
@@ -141,33 +145,28 @@ suite("verify.yml", () => {
 
   // Intent: devtools' nix-darwin writes its own sudoers file on the real Mac; it is not a second file of this deploy.
   it("passes with the sudoers file nix-darwin adds", () => {
-    const { lines } = verify({ ...readings, sudoers_files: { out: "10-nix-darwin-extra-config\n90-mac-runner-admin\n" } })
-    expect(failing(lines)).toEqual([])
+    const { status, lines } = verify({ ...readings, sudoers_files: { out: "10-nix-darwin-extra-config\n90-mac-runner-admin\n" } })
+    expect({ status, sudoers: lines.find((line) => line.name === sudoersRow)?.verdict }).toEqual({ status: 0, sudoers: "PASS" })
   })
 
-  // Intent: "one sudoers file that BACK-23 removes later": removing it must end passwordless sudo, so
-  // the file nix-darwin owns may hold only environment-variable settings. Any other policy (a grant, or
-  // Defaults that switch authentication off) and an unreadable file cannot be judged and fail.
-  it("fails when the nix-darwin file sets other policy or cannot be read", () => {
-    const row = "one sudoers file of this deploy (90-mac-runner-admin), owned by root and read-only, and no other sudoers file sets any policy but environment variables to keep"
-    const files = { out: "10-nix-darwin-extra-config\n90-mac-runner-admin\n" }
-    const check = (foreign: { out: string; rc?: number }) => failing(verify({ ...readings, sudoers_files: files, sudoers_foreign_text: foreign }).lines)
-    expect(check({ out: "%admin ALL=(ALL) nopasswd: ALL\n" })).toEqual([row])
-    expect(check({ out: "Defaults:andrew !authenticate\n" })).toEqual([row])
-    expect(check({ out: "Defaults !authenticate\n" })).toEqual([row])
-    expect(check({ out: "#includedir /etc/sudoers.d/other\n" })).toEqual([row])
-    expect(check({ out: "@includedir /tmp/x\n" })).toEqual([row])
-    expect(check({ out: "", rc: 1 })).toEqual([row])
-    expect(check({ out: '# written by nix-darwin\n\nDefaults env_keep += "NIX_SSL_CERT_FILE"\n' })).toEqual([])
+  // Intent: "one sudoers file that BACK-23 removes later": removing it must end passwordless sudo, so no
+  // other part of the policy (/etc/sudoers, nix-darwin's file, a file any of them includes) may grant a
+  // rule without a password or switch authentication off, and a policy that cannot be read cannot be
+  // judged. Each reading is `sudo -n -l -U andrew` from sudo 1.9.17, the version macOS 27 ships, with macOS's own
+  // /etc/sudoers, nix-darwin's file and the deploy's file, plus the change the reading is named for.
+  it.each(Object.entries(sudoPolicies))("fails when the sudo policy reads as %s", (_name, policy) => {
+    const { status, lines } = verify({ ...readings, sudo_policy: policy })
+    expect(status).not.toBe(0)
+    expect(failing(lines)).toEqual([sudoersRow])
   })
 
   // Intent: the Mac's sshd prints its keys in mixed case; the real reading must be judged as it is.
   it("reads sshd's mixed-case keys, and still fails when a password is allowed", () => {
+    const row = "SSH takes keys only (no password, no keyboard-interactive, no root)"
     const mixed = (password: string) => `PermitRootLogin no\nPasswordAuthentication ${password}\nKbdInteractiveAuthentication no\n`
-    expect(failing(verify({ ...readings, password_ssh: { out: mixed("no") } }).lines)).toEqual([])
-    expect(failing(verify({ ...readings, password_ssh: { out: mixed("yes") } }).lines)).toEqual([
-      "SSH takes keys only (no password, no keyboard-interactive, no root)",
-    ])
+    const keysOnly = verify({ ...readings, password_ssh: { out: mixed("no") } })
+    expect({ status: keysOnly.status, ssh: keysOnly.lines.find((line) => line.name === row)?.verdict }).toEqual({ status: 0, ssh: "PASS" })
+    expect(failing(verify({ ...readings, password_ssh: { out: mixed("yes") } }).lines)).toEqual([row])
   })
 
   // Intent: "one sudoers file that BACK-23 removes later".
@@ -177,9 +176,7 @@ suite("verify.yml", () => {
       sudoers_files: { out: "90-mac-runner-admin\n91-extra\n" },
     })
     expect(status).not.toBe(0)
-    expect(failing(lines)).toEqual([
-      "one sudoers file of this deploy (90-mac-runner-admin), owned by root and read-only, and no other sudoers file sets any policy but environment variables to keep",
-    ])
+    expect(failing(lines)).toEqual([sudoersRow])
   })
 
   // Intent: the captain's Screen Sharing request.

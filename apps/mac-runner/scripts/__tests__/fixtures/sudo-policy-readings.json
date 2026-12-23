@@ -1,0 +1,18 @@
+{
+  "base_grants_admin_group": {
+    "out": "Matching Defaults entries for andrew on mac-runner:\n    env_reset, env_keep+=BLOCKSIZE, env_keep+=\"COLORFGBG COLORTERM\", env_keep+=__CF_USER_TEXT_ENCODING, env_keep+=\"CHARSET LANG LANGUAGE LC_ALL LC_COLLATE LC_CTYPE\", env_keep+=\"LC_MESSAGES LC_MONETARY LC_NUMERIC LC_TIME\", env_keep+=\"LINES COLUMNS\", env_keep+=LSCOLORS, env_keep+=SSH_AUTH_SOCK, env_keep+=TZ, env_keep+=\"DISPLAY XAUTHORIZATION XAUTHORITY\", env_keep+=\"EDITOR VISUAL\", env_keep+=\"HOME MAIL\", lecture_file=/etc/sudo_lecture, env_keep+=TERMINFO_DIRS, env_keep+=TERMINFO\n\nUser andrew may run the following commands on mac-runner:\n    (ALL) NOPASSWD: ALL\n    (ALL) NOPASSWD: ALL\n"
+  },
+  "base_defaults_no_authenticate": {
+    "out": "Matching Defaults entries for andrew on mac-runner:\n    env_reset, env_keep+=BLOCKSIZE, env_keep+=\"COLORFGBG COLORTERM\", env_keep+=__CF_USER_TEXT_ENCODING, env_keep+=\"CHARSET LANG LANGUAGE LC_ALL LC_COLLATE LC_CTYPE\", env_keep+=\"LC_MESSAGES LC_MONETARY LC_NUMERIC LC_TIME\", env_keep+=\"LINES COLUMNS\", env_keep+=LSCOLORS, env_keep+=SSH_AUTH_SOCK, env_keep+=TZ, env_keep+=\"DISPLAY XAUTHORIZATION XAUTHORITY\", env_keep+=\"EDITOR VISUAL\", env_keep+=\"HOME MAIL\", lecture_file=/etc/sudo_lecture, env_keep+=TERMINFO_DIRS, env_keep+=TERMINFO, !authenticate\n\nUser andrew may run the following commands on mac-runner:\n    (ALL) ALL\n    (ALL) NOPASSWD: ALL\n"
+  },
+  "include_outside_sudoers_d": {
+    "out": "Matching Defaults entries for andrew on mac-runner:\n    env_reset, env_keep+=BLOCKSIZE, env_keep+=\"COLORFGBG COLORTERM\", env_keep+=__CF_USER_TEXT_ENCODING, env_keep+=\"CHARSET LANG LANGUAGE LC_ALL LC_COLLATE LC_CTYPE\", env_keep+=\"LC_MESSAGES LC_MONETARY LC_NUMERIC LC_TIME\", env_keep+=\"LINES COLUMNS\", env_keep+=LSCOLORS, env_keep+=SSH_AUTH_SOCK, env_keep+=TZ, env_keep+=\"DISPLAY XAUTHORIZATION XAUTHORITY\", env_keep+=\"EDITOR VISUAL\", env_keep+=\"HOME MAIL\", lecture_file=/etc/sudo_lecture, env_keep+=TERMINFO_DIRS, env_keep+=TERMINFO\n\nUser andrew may run the following commands on mac-runner:\n    (ALL) ALL\n    (ALL) NOPASSWD: ALL\n    (root) NOPASSWD: /bin/ls\n"
+  },
+  "command_defaults_no_authenticate": {
+    "out": "Matching Defaults entries for andrew on mac-runner:\n    env_reset, env_keep+=BLOCKSIZE, env_keep+=\"COLORFGBG COLORTERM\", env_keep+=__CF_USER_TEXT_ENCODING, env_keep+=\"CHARSET LANG LANGUAGE LC_ALL LC_COLLATE LC_CTYPE\", env_keep+=\"LC_MESSAGES LC_MONETARY LC_NUMERIC LC_TIME\", env_keep+=\"LINES COLUMNS\", env_keep+=LSCOLORS, env_keep+=SSH_AUTH_SOCK, env_keep+=TZ, env_keep+=\"DISPLAY XAUTHORIZATION XAUTHORITY\", env_keep+=\"EDITOR VISUAL\", env_keep+=\"HOME MAIL\", lecture_file=/etc/sudo_lecture, env_keep+=TERMINFO_DIRS, env_keep+=TERMINFO\n\nRunas and Command-specific defaults for andrew:\n    Defaults!/bin/ls !authenticate\n\nUser andrew may run the following commands on mac-runner:\n    (ALL) ALL\n    (ALL) NOPASSWD: ALL\n"
+  },
+  "without_deploy_file": {
+    "out": "sudo: a password is required\n",
+    "rc": 1
+  }
+}

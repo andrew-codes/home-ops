@@ -19,7 +19,8 @@
       sudo_works: sudo -n true
       sudoers_files: "sudo -n ls /etc/sudoers.d"
       sudoers_text: "sudo -n cat {{ sudoers_file }}"
-      sudoers_foreign_text: "for f in {{ sudoers_foreign_files | join(' ') }}; do p=/etc/sudoers.d/$f; if sudo -n test -e $p; then sudo -n cat $p || exit 1; fi; done"
+      # The policy sudo applies to the admin, from /etc/sudoers and every file it includes.
+      sudo_policy: "sudo -n -l -U {{ admin_username }}"
       sudoers_mode: "sudo -n stat -f '%Sp %Su' {{ sudoers_file }}"
       password_ssh: "sudo -n /usr/sbin/sshd -T | grep -Ei '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin) '"
       remote_login: sudo -n launchctl print system/com.openssh.sshd
@@ -112,14 +113,16 @@
         results:
           - name: "{{ admin_username }} has passwordless sudo"
             ok: "{{ r.sudo_works.rc == 0 }}"
-          - name: "one sudoers file of this deploy ({{ sudoers_file | basename }}), owned by root and read-only, and no other sudoers file sets any policy but environment variables to keep"
+          # Removing the deploy's file must end passwordless sudo, so its rule is the one rule without a
+          # password in the whole policy, and no Defaults entry switches authentication off.
+          - name: "one sudoers file of this deploy ({{ sudoers_file | basename }}), owned by root and read-only, and nothing else in the sudo policy lets {{ admin_username }} skip the password"
             ok: >-
               {{ (r.sudoers_files.stdout_lines | reject('in', sudoers_foreign_files) | list) == [sudoers_file | basename] and
                  r.sudoers_text.stdout | trim == admin_username ~ ' ALL=(ALL) NOPASSWD:ALL' and
                  r.sudoers_mode.stdout | trim == '-r--r----- root' and
-                 r.sudoers_foreign_text.rc == 0 and
-                 (r.sudoers_foreign_text.stdout_lines | map('trim') | reject('match', '^(#(?!include).*)?$')
-                   | reject('match', '^Defaults +env_keep *[+]= *"[A-Za-z0-9_ ]+"$') | list) == [] }}
+                 r.sudo_policy.rc == 0 and
+                 '!authenticate' not in r.sudo_policy.stdout and
+                 (r.sudo_policy.stdout_lines | select('search', 'NOPASSWD') | map('trim') | list) == ['(ALL) NOPASSWD: ALL'] }}
           - name: SSH takes keys only (no password, no keyboard-interactive, no root)
             ok: >-
               {{ 'passwordauthentication no' in r.password_ssh.stdout | lower and
