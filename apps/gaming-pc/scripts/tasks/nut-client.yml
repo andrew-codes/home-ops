@@ -51,13 +51,19 @@
     quiet: true
   vars:
     # What the step left, each on one line. Not trimmed, so a value at the
-    # very start or end of one is still found whole.
+    # very start or end of one is still found whole. Without its colour codes:
+    # pwsh colours an error it writes to stderr, and a code between two
+    # characters of a value would hide it from the check below while a
+    # terminal still shows it whole.
     nut_client_message: >-
-      {{ nut_client_config.msg | default('no message') | string | regex_replace('\s+', ' ') }}
+      {{ nut_client_config.msg | default('no message') | string
+         | regex_replace('\x1b\[[0-?]*[ -/]*[@-~]', '') | regex_replace('\s+', ' ') }}
     nut_client_stderr: >-
-      {{ nut_client_config.stderr | default('') | string | regex_replace('\s+', ' ') }}
+      {{ nut_client_config.stderr | default('') | string
+         | regex_replace('\x1b\[[0-?]*[ -/]*[@-~]', '') | regex_replace('\s+', ' ') }}
     nut_client_stdout: >-
-      {{ nut_client_config.stdout | default('') | string | regex_replace('\s+', ' ') }}
+      {{ nut_client_config.stdout | default('') | string
+         | regex_replace('\x1b\[[0-?]*[ -/]*[@-~]', '') | regex_replace('\s+', ' ') }}
     # Without a FAILED line, the first 400 characters of stderr and the last
     # 400 of stdout.
     nut_client_reason: >-

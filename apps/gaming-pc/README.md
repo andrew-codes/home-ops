@@ -490,10 +490,10 @@ monitoring plus auto-shutdown, not just alerting.
   on screen and in `log.txt`. Some failures leave no `FAILED` line, for example
   when `become` fails to sign in or `pwsh` cannot find the script. The task then
   shows `it printed no reason (exit code <n>): <message> | stderr: <first 400 characters> | stdout: <last 400 characters>`,
-  each on one line with its whitespace collapsed. Either way the task withholds
-  the reason when one of those values or the Windows password is in it, or
-  anywhere in Ansible's whole message, stderr or stdout. A value that an excerpt
-  cuts in two is still found that way.
+  each on one line, with its whitespace collapsed and its colour codes removed.
+  Either way the task withholds the reason when one of those values or the
+  Windows password is in it, or anywhere in Ansible's whole message, stderr or
+  stdout. A value that an excerpt cuts in two is still found that way.
 - **The UPS name (`ups`) is the identifier `apps/truenas` gives the TrueNAS UPS
   service** ([`tasks/ups.yml`](../truenas/src/deploy/tasks/ups.yml)). The TrueNAS
   UPS service has `rmonitor` on, so other hosts can connect with the monitor

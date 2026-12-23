@@ -622,7 +622,13 @@ module.exit_json(**result)
     # pwsh writes a script's parse error to stderr alone.
     Set-FakeScript 'function {'
     $play = Invoke-Play $fakeTools
-    Assert-True ($play.Output -match 'it printed no reason \(exit code 1\): non-zero return code \| stderr: .*Missing name after function keyword.* \| stdout: none"') "a script that does not parse, which prints only on stderr, shows that: $(($play.Output -split "`n" | Select-String 'step failed') -join ' | ')"
+    $reason = ($play.Output -split "`n" | Select-String 'step failed') -join ' | '
+    Assert-True ($play.Output -match 'it printed no reason \(exit code 1\): non-zero return code \| stderr: .*Missing name after function keyword.* \| stdout: none"') "a script that does not parse, which prints only on stderr, shows that: $reason"
+    Assert-True (-not $reason.Contains([char]27) -and $reason -notmatch '\\u001b') 'and shows it without the colour codes pwsh gives it'
+    # A colour code in the middle of a value: a terminal shows the value whole.
+    Set-FakeScript "[Console]::Error.WriteLine('cannot sign in as $($monitorUser.Insert(6, "`e[36;1m"))'); exit 1"
+    $play = Invoke-Play $fakeTools
+    Assert-True ($play.Output -match 'its reason was withheld') 'stderr with a colour code inside a NUT setting is withheld'
     Set-FakeScript "[Console]::Error.WriteLine('cannot reach $($serverAddress) as $($monitorUser)'); exit 1"
     $play = Invoke-Play $fakeTools
     Assert-True ($play.Output -match 'its reason was withheld') 'stderr that holds a NUT setting is withheld'
