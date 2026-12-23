@@ -2,7 +2,7 @@
   "annotations": {
     "list": []
   },
-  "description": "Infinitary's estimated spend and tokens by provider, model and token type, from its Usage reporting connection through the OpenTelemetry Collector on firstmate-vm (resources/firstmate-vm, tasks/otel-collector.yml). Each batch is delta data sent once, so every panel sums the points in its window (sum_over_time), never rate or increase. Data starts when Usage reporting is saved.",
+  "description": "Infinitary's estimated spend and tokens, from two independent paths. The provider, model, token and failed-point panels come from Infinitary's Usage reporting connection through the OpenTelemetry Collector on firstmate-vm (resources/firstmate-vm, tasks/otel-collector.yml); each batch is delta data sent once, so those panels sum the points in their window (sum_over_time), never rate or increase, and their data starts when Usage reporting is saved. The Projects and Control4 drivers row comes from the home cost exporter, which writes infinitary_attributed_cost_usd and a heartbeat straight to the same store; its panels count one value per minute and label set, and read through the victoriametrics-cost data source, which skips the store's query cache.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -849,6 +849,366 @@
           "sort": "desc"
         }
       }
+    },
+    {
+      "type": "row",
+      "title": "Projects and Control4 drivers",
+      "id": 18,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 41
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "stat",
+      "title": "Exporter confirmed through",
+      "id": 19,
+      "description": "The minute the home cost exporter has confirmed in the store, from its heartbeat. Spend after it is not in the panels below yet. No heartbeat means the exporter is stopped, held or has never run; it does not mean zero spend.",
+      "gridPos": {
+        "h": 4,
+        "w": 12,
+        "x": 0,
+        "y": 42
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics-cost"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics-cost"
+          },
+          "editorMode": "code",
+          "expr": "last_over_time(infinitary_cost_export_confirmed_through_seconds[1d]) * 1000",
+          "legendFormat": "",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dateTimeAsLocal",
+          "noValue": "No heartbeat",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "orientation": "auto"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Exporter lag",
+      "id": 20,
+      "description": "How far behind now the confirmed minute is. The exporter seals a minute ten minutes after it ends, so about ten to fifteen minutes is normal; a longer lag means the totals below are low, not that spend stopped.",
+      "gridPos": {
+        "h": 4,
+        "w": 12,
+        "x": 12,
+        "y": 42
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics-cost"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics-cost"
+          },
+          "editorMode": "code",
+          "expr": "time() - last_over_time(infinitary_cost_export_confirmed_through_seconds[1d])",
+          "legendFormat": "",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "No heartbeat",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "orange",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              },
+              {
+                "color": "orange",
+                "value": 1800
+              },
+              {
+                "color": "red",
+                "value": 7200
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "No heartbeat",
+                  "color": "orange",
+                  "index": 0
+                }
+              }
+            }
+          ],
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "orientation": "auto"
+      }
+    },
+    {
+      "type": "bargauge",
+      "title": "Spend by project",
+      "id": 21,
+      "description": "Estimated US dollars for each project from the home cost exporter. Project is a listed project key, other, firstmate (the first mate's own work) or unattributed (cost with no task). Each minute's regular bucket and late bucket (a cost posted after its minute was sealed) are both counted, once per project and driver, so a resent minute adds nothing. It always covers the 7 days before the end of the dashboard's range, whatever its length.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 46
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics-cost"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics-cost"
+          },
+          "editorMode": "code",
+          "expr": "sort_desc(sum by (project) (sum_over_time(max_over_time(infinitary_attributed_cost_usd{bucket_kind=~\"regular|late\"}[1m])[7d:1m])))",
+          "legendFormat": "{{project}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "mappings": [],
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "sizing": "auto",
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "legend": {
+          "showLegend": false
+        }
+      }
+    },
+    {
+      "type": "bargauge",
+      "title": "Spend by Control4 driver",
+      "id": 22,
+      "description": "Estimated US dollars of the COD project for each driver. Until Infinitary publishes the driver tags view the exporter reports all of it as unattributed; shared and named drivers then get their own rows, and the rows add up to the project total. Each minute's regular bucket and late bucket (a cost posted after its minute was sealed) are both counted, once per project and driver, so a resent minute adds nothing. It always covers the 7 days before the end of the dashboard's range, whatever its length.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 46
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics-cost"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics-cost"
+          },
+          "editorMode": "code",
+          "expr": "sort_desc(sum by (driver) (sum_over_time(max_over_time(infinitary_attributed_cost_usd{bucket_kind=~\"regular|late\",project=\"COD\"}[1m])[7d:1m])))",
+          "legendFormat": "{{driver}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "mappings": [],
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "sizing": "auto",
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "legend": {
+          "showLegend": false
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Project spend, rolling 24 hours",
+      "id": 23,
+      "description": "Estimated US dollars in the 24 hours before each point, for each project, from the home cost exporter. Each minute's regular bucket and late bucket (a cost posted after its minute was sealed) are both counted, once per project and driver, so a resent minute adds nothing. It ends at the same time as the panels above and follows the dashboard's range; a range of a year draws about one point a day. The store refuses a range past its query limit (about 763 days) with an error.",
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 54
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics-cost"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics-cost"
+          },
+          "editorMode": "code",
+          "expr": "sum by (project) (sum_over_time(max_over_time(infinitary_attributed_cost_usd{bucket_kind=~\"regular|late\"}[1m])[24h:1m]))",
+          "legendFormat": "{{project}}",
+          "refId": "A",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 0,
+            "fillOpacity": 60,
+            "showPoints": "never",
+            "pointSize": 5,
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "maxDataPoints": 200
     }
   ],
   "refresh": "5m",
@@ -870,7 +1230,7 @@
         "multi": false,
         "options": [],
         "refresh": 1,
-        "regex": "",
+        "regex": "/^(?!victoriametrics-cost$).*/",
         "skipUrlSync": false
       }
     ]

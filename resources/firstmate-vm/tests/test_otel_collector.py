@@ -26,6 +26,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -37,6 +38,7 @@ APP = pathlib.Path(__file__).resolve().parent.parent
 ROOT = APP.parent.parent
 DEPLOYMENT = APP / "src" / "deployment"
 DASHBOARD = ROOT / "deployments" / "base" / "grafana" / "dashboards" / "infinitary-spend.json"
+GRAFANA_RELEASE = ROOT / "deployments" / "base" / "grafana" / "helm-release.yaml"
 VMSINGLE = ROOT / "deployments" / "base" / "metrics" / "vmsingle.yaml"
 DOCKER = shutil.which("docker")
 ANSIBLE = shutil.which("ansible-playbook")
@@ -48,6 +50,14 @@ VARS = {
 }
 CACHE = pathlib.Path(tempfile.gettempdir()) / "firstmate-vm-tests"
 DAY = 86400
+_vmsingle = VMSINGLE.read_text()
+CLUSTER_STORE = {
+    "points": re.search(r'search\.maxPointsSubqueryPerTimeseries: "(\d+)"', _vmsingle).group(1),
+    "memory": re.search(r"limits:\n\s+memory: (\d+)Gi", _vmsingle).group(1) + "g",
+}
+# The panels that read the home exporter's series (HOO-522 exporter-panels). The provider panels' tests read
+# 30 days and a year, and a year of one-minute subqueries is past the store's query memory.
+EXPORTER_PANELS = {"Exporter confirmed through", "Exporter lag", "Spend by project", "Spend by Control4 driver", "Project spend, rolling 24 hours"}
 
 # What the posting container runs: reads {"url", "body"} from standard input, posts it the way
 # Infinitary does (JSON, plain http) and prints the status.
@@ -60,6 +70,19 @@ try:
 except urllib.error.HTTPError as error:
     print(error.code)
 """
+
+
+def cost_datasource():
+    """The cost data source's entry exactly as the Helm release provisions it, pointed at the test store."""
+    lines = GRAFANA_RELEASE.read_text().splitlines()
+    start = lines.index("          - name: victoriametrics-cost")
+    block = [lines[start]]
+    for line in lines[start + 1:]:
+        if line.startswith("            "):
+            block.append(line)
+        else:
+            break
+    return re.sub(r"(?m)^(\s+url: ).*$", r"\1http://vm:8428", "\n".join(line[8:] for line in block))
 
 
 def docker_usable():
@@ -130,7 +153,10 @@ def render_config(into, **overrides):
 class Stack:
     """A VictoriaMetrics and a Collector on one throwaway network, torn down by close()."""
 
-    def __init__(self, **config):
+    def __init__(self, collector=True, cluster_store=False, **config):
+        """collector=False leaves the Collector out, for tests that write the store directly. cluster_store=True runs
+        the store as deployments/base/metrics/vmsingle.yaml does: its query cache on, its subquery point limit and its memory limit."""
+        self.collector, self.cluster_store = collector, cluster_store
         self.tag = uuid.uuid4().hex[:10]
         self.dir = pathlib.Path(tempfile.mkdtemp(prefix="otelcol-test-"))
         self.network, self.vm_name, self.collector_name = (f"otel-{kind}-{self.tag}" for kind in ("net", "vm", "col"))
@@ -145,18 +171,23 @@ class Stack:
         docker("network", "create", self.network)
         docker(
             "run", "--detach", "--name", self.vm_name, "--network", self.network, "--network-alias", "vm",
-            "--publish", "127.0.0.1::8428", "victoriametrics/victoria-metrics:v1.156.0",
+            "--publish", "127.0.0.1::8428", *self.store_limits(), "victoriametrics/victoria-metrics:v1.156.0",
             "-retentionPeriod=2y",
             # The store hides the last 30 seconds from every query by default, so a test could not read what it just sent.
             "-search.latencyOffset=0s",
             # A query that ran before every batch was in would otherwise keep its partial answer.
-            "-search.disableCache",
+            *([] if self.cluster_store else ["-search.disableCache"]),
+            *(["-search.maxPointsSubqueryPerTimeseries=" + CLUSTER_STORE["points"]] if self.cluster_store else []),
         )
         self.find_store()
-        self.binary = collector_binary(self.dir)
-        self.config = render_config(self.dir, **config)
-        self.start_collector()
+        if self.collector:
+            self.binary = collector_binary(self.dir)
+            self.config = render_config(self.dir, **config)
+            self.start_collector()
         self.wait_for(lambda: self.get("/health") == "OK", "VictoriaMetrics to answer")
+
+    def store_limits(self):
+        return ["--memory", CLUSTER_STORE["memory"]] if self.cluster_store else []
 
     def find_store(self):
         port = docker("port", self.vm_name, "8428/tcp").stdout.split()[0].rsplit(":", 1)[1]
@@ -188,7 +219,7 @@ class Stack:
         self.grafana_name = f"otel-graf-{self.tag}"
         (self.dir / "datasources.yaml").write_text(
             "apiVersion: 1\ndatasources:\n  - name: victoriametrics\n    uid: vm\n    type: prometheus\n    orgId: 1\n"
-            "    url: http://vm:8428\n    access: proxy\n    isDefault: true\n"
+            "    url: http://vm:8428\n    access: proxy\n    isDefault: true\n" + cost_datasource() + "\n"
         )
         (self.dir / "dashboards.yaml").write_text(
             "apiVersion: 1\nproviders:\n  - name: custom\n    type: file\n    options: {path: /dashboards}\n"
@@ -196,6 +227,9 @@ class Stack:
         docker(
             "run", "--detach", "--name", self.grafana_name, "--network", self.network, "--publish", "127.0.0.1::3000",
             "--env", "GF_SECURITY_ADMIN_PASSWORD=admin",
+            # Grafana otherwise downloads newer copies of its bundled plugins after it starts, and a plugin is
+            # unregistered while its copy is replaced: a query then answers 404 plugin.notRegistered.
+            "--env", "GF_PLUGINS_PREINSTALL_DISABLED=true",
             "--volume", f"{self.dir / 'datasources.yaml'}:/etc/grafana/provisioning/datasources/datasources.yaml:ro",
             "--volume", f"{self.dir / 'dashboards.yaml'}:/etc/grafana/provisioning/dashboards/dashboards.yaml:ro",
             "--volume", f"{DASHBOARD.parent}:/dashboards:ro",
@@ -210,11 +244,14 @@ class Stack:
             self.grafana_url + path, json.dumps(body).encode() if body is not None else None,
             {"Content-Type": "application/json", "Authorization": "Basic " + base64.b64encode(b"admin:admin").decode()},
         )
-        with urllib.request.urlopen(request, timeout=60) as answer:
-            return json.loads(answer.read())
+        try:
+            with urllib.request.urlopen(request, timeout=60) as answer:
+                return json.loads(answer.read())
+        except urllib.error.HTTPError as error:
+            raise AssertionError(f"Grafana answered {error.code} to {path}: {error.read().decode()[:1500]}") from None
 
     def close(self):
-        for name in (self.collector_name, self.vm_name, getattr(self, "grafana_name", None)):
+        for name in (self.collector_name if self.collector else None, self.vm_name, getattr(self, "grafana_name", None)):
             if name is None:
                 continue
             docker("rm", "--force", name, check=False)
@@ -230,7 +267,8 @@ class Stack:
             except OSError:
                 pass
             time.sleep(0.5)
-        raise AssertionError(f"timed out waiting for {what}\n{docker('logs', self.collector_name, check=False).stderr[-3000:]}")
+        logs = docker("logs", self.collector_name, check=False).stderr[-3000:] if self.collector else ""
+        raise AssertionError(f"timed out waiting for {what}\n{logs}")
 
     def get(self, path, **params):
         url = self.query_url + path + ("?" + urllib.parse.urlencode(params) if params else "")
@@ -264,6 +302,21 @@ class Stack:
         """The whole span the tests send into, as explicit bounds: the store reads start=0 as no start and lists only the last few minutes."""
         now = int(time.time())
         return {"start": str(now - 400 * DAY), "end": str(now + 60)}
+
+    def import_samples(self, samples):
+        """Writes exporter samples, each (labels, value, unix seconds), into the store as the exporter's remote write would."""
+        lines = "".join(
+            "infinitary_attributed_cost_usd{%s} %s %d\n" % (",".join(f'{k}="{v}"' for k, v in labels.items()), value, at * 1000)
+            for labels, value, at in samples
+        )
+        request = urllib.request.Request(self.query_url + "/api/v1/import/prometheus", lines.encode(), method="POST")
+        with urllib.request.urlopen(request, timeout=30) as answer:
+            assert answer.status == 204
+
+    def import_gauge(self, name, value, at):
+        request = urllib.request.Request(self.query_url + "/api/v1/import/prometheus", f"{name} {value} {at * 1000}\n".encode(), method="POST")
+        with urllib.request.urlopen(request, timeout=30) as answer:
+            assert answer.status == 204
 
     def series_names(self):
         return set(self.get("/api/v1/label/__name__/values", **self.window())["data"])
@@ -491,6 +544,8 @@ class SpendPipelineTests(unittest.TestCase):
         failure = {"Failed points", "Failed points over time"}
         self.assertTrue(failure <= set(self.panels()))
         for title, panel in self.panels().items():
+            if title in EXPORTER_PANELS:
+                continue
             for days in (30, 365):
                 (target,) = panel["targets"]
                 expr = target["expr"].replace("$__range", f"{days}d").replace("$__interval", "5m")
@@ -645,6 +700,8 @@ class ProvisionedDashboardTests(unittest.TestCase):
         failure = {"Failed points", "Failed points over time"}
         spend = sum(c["usd"] for c in self.kept)
         for panel in panels:
+            if panel["title"] in EXPORTER_PANELS:
+                continue
             for days in (30, 365):
                 (target,) = panel["targets"]
                 with self.subTest(panel=panel["title"], days=days):
@@ -657,6 +714,7 @@ class ProvisionedDashboardTests(unittest.TestCase):
                     if panel["title"] == "Failed points over time":
                         self.assertEqual(sum(sum(s) for s in series), 5.0)
         self.assertTrue(failure <= {p["title"] for p in panels})
+        self.assertTrue(EXPORTER_PANELS <= {p["title"] for p in panels})
 
     def test_the_failure_trend_has_markers_on_and_its_30_day_target_returns_the_failure_as_its_only_nonzero_sample(self):
         # A line needs two samples; with markers hidden a single sample between gaps is drawn as nothing, though the legend still reads it.
@@ -680,3 +738,182 @@ class DashboardWiringTests(unittest.TestCase):
             for block in generators
         }
         self.assertIn(f"dashboards/{DASHBOARD.name}", files[mounted])
+
+
+@unittest.skipUnless(docker_usable(), "docker is needed")
+class ExporterPanelsTests(unittest.TestCase):
+    """HOO-522 exporter-panels: Grafana shows spend by project, by Control4 driver and per project over time, and says how far the exporter has confirmed.
+
+    The samples have the wire shape the finished exporter sends (PERS-1): one sample per minute at the minute's
+    end, labelled project, driver and bucket_kind (regular, or late for a cost posted after its minute was sealed),
+    plus the infinitary_cost_export_confirmed_through_seconds heartbeat. The store keeps its query cache on, as in
+    the cluster. The dashboard file and the cost data source are provisioned into a Grafana of the cluster chart's
+    version, and each saved target is sent through its query API at fixed times."""
+
+    # A whole minute an hour back, taken once per run so the store's retention never ages the samples out. Every sample
+    # and query time is a whole-minute offset from it, and an hour keeps the newest samples clear of the store's recent-data cache.
+    END = int(time.time()) // 60 * 60 - 3600
+
+    @classmethod
+    def setUpClass(cls):
+        cls.stack = Stack(collector=False, cluster_store=True)
+        cls.addClassCleanup(cls.stack.close)
+        end = cls.END
+        cod = {"project": "COD"}
+        cls.samples = [
+            # What the exporter sends today: Control4 spend under driver unattributed.
+            (dict(cod, driver="unattributed", bucket_kind="regular"), 1.25, end - 3600),
+            # The same minute holds a regular and a late bucket; both count.
+            (dict(cod, driver="unattributed", bucket_kind="late"), 0.25, end - 3600),
+            # What the driver rows show once the tags view exists (INA-22): named drivers, one shared row.
+            (dict(cod, driver="steam", bucket_kind="regular"), 2.0, end - 7200),
+            (dict(cod, driver="playstation", bucket_kind="regular"), 2.2, end - 7200),
+            (dict(cod, driver="shared", bucket_kind="regular"), 0.5, end - 5400),
+            # Older than 24 hours, inside 7 days.
+            (dict(cod, driver="steam", bucket_kind="regular"), 4.0, end - 30 * 3600),
+            ({"project": "HOO", "driver": "not_applicable", "bucket_kind": "regular"}, 3.0, end - 5400),
+            ({"project": "firstmate", "driver": "not_applicable", "bucket_kind": "regular"}, 1.4, end - 4020),
+            ({"project": "unattributed", "driver": "not_applicable", "bucket_kind": "regular"}, 0.7, end - 4020),
+            # The 7-day window is (end - 7 days, end] in whole minutes: the first sample is out, the next one in.
+            (dict(cod, driver="steam", bucket_kind="regular"), 9.0, end - 7 * DAY),
+            (dict(cod, driver="steam", bucket_kind="regular"), 0.5, end - 7 * DAY + 60),
+        ]
+        # A year back at one sample a day, older than the 7-day bars so no total above moves.
+        archive = {"project": "archive", "driver": "not_applicable", "bucket_kind": "regular"}
+        cls.samples += [(archive, 2.0, end - n * DAY) for n in range(10, 300)]
+        cls.stack.import_samples(cls.samples)
+        # A resend of the same minutes: the store keeps both copies, so a raw sum would count them twice.
+        cls.stack.import_samples(cls.samples)
+        cls.stack.import_gauge("infinitary_cost_export_confirmed_through_seconds", end - 900, end)
+        cls.stack.start_grafana()
+        # Older samples become searchable a little after newer ones, and the replay doubles the raw total.
+        raw = 2 * sum(value for _, value, _ in cls.samples)
+        cls.stack.wait_for(
+            lambda: [round(v, 6) for v in cls.stack.query("sum(sum_over_time(infinitary_attributed_cost_usd[400d]))", end).values()] == [round(raw, 6)]
+            and cls.stack.query("count(infinitary_cost_export_confirmed_through_seconds)", end) != {},
+            "the samples to be readable",
+        )
+
+    def panel(self, title):
+        dashboard = self.stack.grafana("/api/dashboards/uid/infinitary-spend")["dashboard"]
+        (panel,) = [p for p in dashboard["panels"] if p["title"] == title]
+        return panel
+
+    def frames(self, title, start=None, end=None):
+        """The saved target sent as Grafana sends it for a range, as {legend: [(unix second, value)]}."""
+        panel = self.panel(title)
+        (target,) = panel["targets"]
+        start, end = start or self.END - 7 * DAY, end or self.END
+        instant = bool(target.get("instant"))
+        max_points = panel.get("maxDataPoints", 1000)
+        query = {
+            "refId": target["refId"], "datasource": target["datasource"], "expr": target["expr"],
+            "instant": instant, "range": bool(target.get("range", not instant)),
+            "intervalMs": max((end - start) * 1000 // max_points, 1000), "maxDataPoints": max_points,
+            "legendFormat": target.get("legendFormat", ""),
+        }
+        answer = self.stack.grafana("/api/ds/query", {"queries": [query], "from": str(start * 1000), "to": str(end * 1000)})
+        out = {}
+        for frame in answer["results"][target["refId"]].get("frames", []):
+            if len(frame["schema"]["fields"]) < 2:
+                continue
+            name = frame["schema"]["fields"][1]["config"].get("displayNameFromDS", "")
+            times, values = frame["data"]["values"]
+            out[name] = [(t // 1000, v) for t, v in zip(times, values) if v is not None]
+        return out
+
+    def last(self, title, **window):
+        return {name: points[-1][1] for name, points in self.frames(title, **window).items()}
+
+    def only_value(self, title, **window):
+        (value,) = self.last(title, **window).values()
+        return value
+
+    def approx(self, found, wanted):
+        self.assertEqual(set(found), set(wanted), found)
+        for key, value in wanted.items():
+            self.assertAlmostEqual(found[key], value, places=6, msg=f"{key}: {found}")
+
+    def test_the_cost_source_is_kept_out_of_the_dashboards_source_picker_and_every_exporter_panel_ends_where_the_stats_do(self):
+        dashboard = self.stack.grafana("/api/dashboards/uid/infinitary-spend")["dashboard"]
+        (picker,) = [v for v in dashboard["templating"]["list"] if v["name"] == "datasource"]
+        pattern = picker["regex"].strip("/")
+        self.assertIsNotNone(re.match(pattern, "victoriametrics"))
+        self.assertIsNone(re.match(pattern, "victoriametrics-cost"))
+        # A relative override puts a panel's end at now whatever end was selected, away from the stats and bars.
+        for title in EXPORTER_PANELS:
+            self.assertNotIn("timeFrom", self.panel(title), title)
+
+    def test_no_heartbeat_is_never_drawn_in_the_healthy_colour(self):
+        # An empty result has no value to colour, so Grafana colours the "No heartbeat" text with the thresholds' base step.
+        for title in ("Exporter confirmed through", "Exporter lag"):
+            steps = self.panel(title)["fieldConfig"]["defaults"]["thresholds"]["steps"]
+            self.assertNotEqual(steps[0]["color"], "green", title)
+
+    def test_the_panels_read_the_cost_data_source_that_skips_the_stores_query_cache(self):
+        for title in EXPORTER_PANELS:
+            panel = self.panel(title)
+            with self.subTest(panel=title):
+                self.assertEqual(panel["datasource"]["uid"], "victoriametrics-cost")
+                self.assertEqual(panel["targets"][0]["datasource"]["uid"], "victoriametrics-cost")
+        source = self.stack.grafana("/api/datasources/uid/victoriametrics-cost")
+        self.assertEqual(source["jsonData"]["customQueryParameters"], "nocache=1")
+
+    def test_spend_by_project_counts_each_minute_once_and_covers_exactly_the_last_7_days(self):
+        # The 4.0 sample is in; the 9.0 sample at the window's start minute is out; the 0.5 one after it is in.
+        self.approx(self.last("Spend by project"), {"COD": 1.25 + 0.25 + 2.0 + 2.2 + 0.5 + 4.0 + 0.5, "HOO": 3.0, "firstmate": 1.4, "unattributed": 0.7})
+
+    def test_spend_by_driver_adds_up_to_the_control4_project_with_shared_and_unattributed_apart(self):
+        found = self.last("Spend by Control4 driver")
+        self.approx(found, {"unattributed": 1.5, "steam": 2.0 + 4.0 + 0.5, "playstation": 2.2, "shared": 0.5})
+        self.assertAlmostEqual(sum(found.values()), self.last("Spend by project")["COD"])
+
+    def test_a_dashboard_range_longer_than_7_days_changes_neither_bar_total(self):
+        for start in (self.END - 30 * DAY, self.END - 365 * DAY):
+            with self.subTest(days=(self.END - start) // DAY):
+                self.assertEqual(self.last("Spend by project", start=start), self.last("Spend by project"))
+                self.assertEqual(self.last("Spend by Control4 driver", start=start), self.last("Spend by Control4 driver"))
+
+    def test_the_rolling_chart_answers_over_a_year_with_a_point_a_day_at_most_and_the_store_refuses_ranges_past_its_limit(self):
+        # The archive project has a sample a day, so every day's 24-hour window has one whatever the minute the run starts at.
+        found = self.frames("Project spend, rolling 24 hours", start=self.END - 365 * DAY)
+        self.assertIn("archive", found)
+        self.assertTrue(all(value == 2.0 for _, value in found["archive"]), found["archive"])
+        self.assertGreater(len(found["archive"]), 250)
+        # Grafana's step floor is a day at this range: a year is 366 points, never one a minute.
+        for name, points in found.items():
+            self.assertLessEqual(len(points), 366, name)
+        # 1.1 million one-minute points is 763 days; the panel then shows the store's refusal, never a partial chart.
+        with self.assertRaisesRegex(AssertionError, "too many points"):
+            self.frames("Project spend, rolling 24 hours", start=self.END - 800 * DAY)
+
+    def test_the_rolling_chart_holds_a_sample_for_exactly_24_hours_and_counts_regular_and_late_of_one_minute_together(self):
+        # One-minute steps around the 1.25 + 0.25 minute, read from the store as the saved query asks.
+        (target,) = self.panel("Project spend, rolling 24 hours")["targets"]
+        at = self.END - 3600
+        answer = self.stack.get(
+            "/api/v1/query_range", query=target["expr"],
+            start=str(at - 120), end=str(at + DAY + 120), step="60", nocache="1",
+        )
+        cod = {int(t): float(v) for t, v in next(r["values"] for r in answer["data"]["result"] if r["metric"].get("project") == "COD")}
+        unattributed_driver_cost = 1.5
+        before, first, last, after = cod[at - 60], cod[at], cod[at + DAY - 60], cod.get(at + DAY, 0)
+        # Nothing else enters the window at `at` or leaves it a day later, so each step is this minute's 1.25 + 0.25.
+        self.assertAlmostEqual(first - before, unattributed_driver_cost, places=6)
+        self.assertAlmostEqual(last - after, unattributed_driver_cost, places=6)
+
+    def test_a_cost_posted_late_into_a_window_already_drawn_shows_in_the_next_read(self):
+        # Older than 7 days, so this test's write changes no bar total another test reads.
+        window = (self.END - 21 * DAY, self.END - 20 * DAY + 7200)
+        before = self.last("Project spend, rolling 24 hours", start=window[0], end=window[1])
+        self.stack.import_samples([({"project": "HOO", "driver": "not_applicable", "bucket_kind": "late"}, 5.0, window[1] - 3600)])
+        self.stack.wait_for(lambda: self.stack.query('count_over_time(infinitary_attributed_cost_usd{project="HOO",bucket_kind="late"}[400d])', self.END) != {}, "the late sample to be readable")
+        after = self.frames("Project spend, rolling 24 hours", start=window[0], end=window[1])
+        self.assertAlmostEqual(after["HOO"][-1][1], before.get("HOO", 0) + 5.0, places=6)
+
+    def test_the_coverage_panels_show_the_confirmed_minute_and_the_lag_and_say_no_heartbeat_when_there_is_none(self):
+        confirmed = self.END - 900
+        self.assertEqual(self.only_value("Exporter confirmed through"), confirmed * 1000)
+        self.assertEqual(self.only_value("Exporter lag"), 900)
+        # A window that ends before the first heartbeat has no value to show: no data, not zero.
+        self.assertEqual(self.frames("Exporter lag", start=self.END - 3 * DAY, end=self.END - 2 * DAY), {})

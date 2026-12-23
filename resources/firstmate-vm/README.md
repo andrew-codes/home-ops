@@ -603,6 +603,40 @@ VictoriaMetrics of the cluster's version in Docker, posts bodies in Infinitary 0
 days and a year. Metric and label names keep their dots in the store, so the queries quote them:
 `{"infinitary.cost.usage"}`, `by ("gen_ai.provider.name")`.
 
+### Spend by project and Control4 driver
+
+The dashboard's **Projects and Control4 drivers** row reads what the home cost exporter writes to the same store:
+`infinitary_attributed_cost_usd{project, driver, bucket_kind}` and the heartbeat
+`infinitary_cost_export_confirmed_through_seconds`. One sample is one minute, timestamped at the minute's end.
+`bucket_kind` is `regular`, or `late` for a cost posted after its minute was sealed. `project` is a listed project
+key, `other`, `firstmate` or `unattributed` (cost with no task). `driver` is `unattributed` for the `COD` project and
+`not_applicable` for every other, until Infinitary publishes the driver tags view (INA-22); the driver panel then
+gets `shared` and named drivers without a change here. A resent minute can sit in the store twice, so the panels
+take one value per minute and label set, `max_over_time(...[1m])` inside a one-minute subquery, before they sum,
+and count `regular` and `late` together.
+
+- **Exporter confirmed through** and **Exporter lag** come from the heartbeat. The exporter seals a minute ten
+  minutes after it ends, so a lag of ten to fifteen minutes is normal. A longer lag turns the stat orange, then
+  red, and means the totals below are low, not that spend stopped. No heartbeat for a day reads "No heartbeat":
+  the exporter is stopped, held or has never run.
+- **Spend by project** and **Spend by Control4 driver** cover the 7 days before the end of the dashboard's range
+  (the window is in the query, so a longer or absolute range changes neither). The driver panel is the `COD` project.
+- **Project spend, rolling 24 hours** has the same collapse over a 24-hour window at every point, and about one
+  point a day on a year's range. It follows the dashboard's range, so its right edge lines up with the stats, and draws stacked
+  bands with no outline.
+- All five panels use the **victoriametrics-cost** data source ([`helm-release.yaml`](../../deployments/base/grafana/helm-release.yaml)),
+  the same store with `nocache=1`, so a late cost posted into a window already drawn shows on the next read. The
+  other panels keep the store's cache.
+
+The chart's range is the one limit the query cannot hold: the store evaluates the one-minute subquery across the
+whole range. It answers a year in the tests, with the cluster's point limit and memory limit, and refuses a range
+past that limit (about 763 days) with an error rather than a partial chart.
+
+The ExporterPanelsTests in `tests/test_otel_collector.py` write samples in that shape, with a resend of each, into a
+VictoriaMetrics run with the cluster's query cache, point limit and memory limit, provision the dashboard and the
+cost data source as the cluster does into a Grafana of its chart's version, and send each saved target through
+Grafana's query API at fixed times, including the exact edges of the 7-day and 24-hour windows.
+
 ## devtools
 
 `deploy` applies the personal-profile devtools by default (`devtools_enabled: true` in
