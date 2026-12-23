@@ -226,31 +226,31 @@ class NVMeReportOneRefresh(unittest.TestCase):
 
     def test_a_pushing_node_whose_clock_runs_ahead_shows_its_age(self):
         """A push VictoriaMetrics takes 5 seconds before a read, from a node whose clock runs 6
-        seconds ahead, carries a time 1 second after the read: the node still shows an age, not a state."""
+        seconds ahead, carries a time 1 second after the read: the node still shows an age, 0, not a state."""
         reports = panel("pve NVMe reports")
         cases = {"pve-next's clock runs ahead": ({"pve-next": (5, 30, 6)}, {"pve-next": "age"})}
         self.check(reports, cases, 0)
 
     def check(self, reports, cases, apart):
-        store = Store(self.addCleanup)
-        lines = []
-        readings = {}
-        for number, (name, (nodes, _)) in enumerate(cases.items()):
-            reading = readings[name] = FIRST_READING + number * CASE_EVERY
-            for node, (pushed_ago, recorded_ago, *ahead) in nodes.items():
-                newest = reading - recorded_ago
-                lines += [f'{MEMBERSHIP}{{host="{node}"}} 1 {round((newest - back) * 1000)}' for back in range(0, 901, RECORDED_EVERY)]
-                last = reading - pushed_ago
-                # The value is the node's own clock; the timestamp is when VictoriaMetrics took it.
-                lines += [f'{HEARTBEAT}{{host="{node}"}} {last - back + sum(ahead)} {round((last - back) * 1000)}'
-                          for back in range(0, 3601, EVERY)]
-        store.push(lines)
-        for name, (_, expected) in cases.items():
+        reading = FIRST_READING
+        for name, (nodes, expected) in cases.items():
             with self.subTest(name):
-                got = shown(reports, store, readings[name], apart)
-                kinds = ({tile: "age" if isinstance(value, float) else value for tile, value in got.items()}
-                         if isinstance(got, dict) else got)
-                self.assertEqual(kinds, expected)
+                # A store per case: a silent node's pushes, 8 days old, would land in another case's 7 days.
+                store = Store(self.addCleanup)
+                lines = []
+                for node, (pushed_ago, recorded_ago, *ahead) in nodes.items():
+                    newest = reading - recorded_ago
+                    lines += [f'{MEMBERSHIP}{{host="{node}"}} 1 {round((newest - back) * 1000)}'
+                              for back in range(0, 901, RECORDED_EVERY)]
+                    last = reading - pushed_ago
+                    # The value is the node's own clock; the timestamp is when VictoriaMetrics took it.
+                    lines += [f'{HEARTBEAT}{{host="{node}"}} {last - back + sum(ahead)} {round((last - back) * 1000)}'
+                              for back in range(0, 3601, EVERY)]
+                store.push(lines)
+                # An age is the seconds from the node's push time, by its own clock, to the read, and never below 0.
+                ages = {node: float(max(pushed_ago - sum(ahead), 0)) for node, (pushed_ago, _, *ahead) in nodes.items()}
+                self.assertEqual(shown(reports, store, reading, apart),
+                                 {tile: ages[tile] if kind == "age" else kind for tile, kind in expected.items()})
 
 
 if __name__ == "__main__":
