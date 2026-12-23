@@ -318,15 +318,16 @@ const lostOrderCase = async () => {
 
 // PlayStationSignInFailing, as a sentence: the expression returns one row for the
 // bridge exactly when an account's newest finished poll in the last 5 minutes
-// failed with a refused sign-in, or, after the newest refusal in them, while
-// some account has had no good poll since it and some account has finished
-// fewer than two polls since it, valued at the failed polls in those 5 minutes
-// of every account whose newest finished poll failed. So vmalert's `for:` fires
-// only when the sign-in is still failing an hour after the first evaluation
-// that saw it fail, and the row ends at the refused account's first good poll
-// beside an account that signs in, and up to one poll later beside one whose
-// polls fail with presence errors, as the log cannot tell then which account
-// recovered. A poll is finished once its last line, the account's availability,
+// failed with a refused sign-in, or, after the newest refusal in them, while an
+// account can still be the refused one: its first poll to finish after that
+// refusal ended within 2.5 seconds of it, and since the refusal it has had no
+// good poll and fewer than two polls. The row is valued at the failed polls in
+// those 5 minutes of every account whose newest finished poll failed. So
+// vmalert's `for:` fires only when the row lasts an hour after the first
+// evaluation that saw it. The row ends at the refused account's first good
+// poll, unless another account's failed poll ended within 2.5 seconds of the
+// last refusal: the log cannot tell then which account was refused, and the row
+// lasts until that account's next poll. A poll is finished once its last line, the account's availability,
 // is logged, and the bridge's MQTT messages can come back after the next
 // account's refusal. While the row is there, the naming query lists the accounts
 // whose polls failed when the refusals in the 5 minutes are at least as many as
@@ -936,11 +937,9 @@ const noLastError = async (alert) => {
 // stall or stall again after the refusal keep it firing since that refusal, and
 // a start that finishes with both accounts signed in resolves it.
 const vmalertLostCase = async () => {
-  for (
-    let tries = 0;
-    !(await ruleState("PlayStationSignInLost"))?.lastEvaluation?.startsWith(
-      "2",
-    );
+  let tries = 0
+  while (
+    !(await ruleState("PlayStationSignInLost"))?.lastEvaluation?.startsWith("2")
   ) {
     tries += 1
     if (tries > 120) throw new Error("vmalert never evaluated the rules")
@@ -972,7 +971,7 @@ const vmalertLostCase = async () => {
   let starts = 0
   let readings = 0
   const wrong = []
-  for (let startAt = 0; Date.now() < loopEnd;) {
+  for (let startAt = 0; Date.now() < loopEnd; ) {
     if (Date.now() >= startAt) {
       await ingest(0, [
         start(Date.now(), unfinished[starts % unfinished.length]),
@@ -1121,12 +1120,14 @@ const vmalertOverlapCase = async () => {
     readings += 1
     const [a, ...rest] = got
     activeAt ??= a?.activeAt
-    if (!(
-      rest.length === 0 &&
-      a?.state === "pending" &&
-      a.annotations.summary === summary &&
-      a.activeAt === activeAt
-    ))
+    if (
+      !(
+        rest.length === 0 &&
+        a?.state === "pending" &&
+        a.annotations.summary === summary &&
+        a.activeAt === activeAt
+      )
+    )
       wrong.push(`at ${iso(Date.now())}: ${JSON.stringify(got)}`)
     await sleep(250)
   }
