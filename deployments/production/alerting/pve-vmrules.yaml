@@ -28,14 +28,18 @@ spec:
       rules:
         # If the timer stops, a failing drive would go unnoticed, so its own
         # heartbeat is an alert too. nvme_health_push_timestamp_seconds is written last in each run.
+        # Each node pushes its own heartbeat under its host label, so the rule names the node: a
+        # rule over every host's heartbeat stays quiet while any other node still pushes.
+        # Covers pve-next only, also when it never pushed. Any other node is named in the private
+        # list of deployments/production/pve-expected-nodes, whose rule of the same name covers it.
         - alert: PVENVMeHealthMetricsMissing
-          expr: absent_over_time(nvme_health_push_timestamp_seconds[20m])
+          expr: absent_over_time(nvme_health_push_timestamp_seconds{host="pve-next"}[20m])
           for: 5m
           labels:
             severity: warning
           annotations:
-            summary: "Proxmox host NVMe drive health is not being reported"
-            description: "The NVMe health timer on the Proxmox host has not pushed for 25 minutes, so a failing drive would go unnoticed. On the host run `systemctl status nvme-health.timer nvme-health.service` and `journalctl -u nvme-health`, and run `OP_VAULT=home-ops yarn nx run pve:deploy-observability` to put it back."
+            summary: "Proxmox host {{ $labels.host }} is not reporting its NVMe drive health"
+            description: "The NVMe health timer on {{ $labels.host }} has not pushed for 25 minutes, so a failing drive on that host would go unnoticed. On the host run `systemctl status nvme-health.timer nvme-health.service` and `journalctl -u nvme-health`, and run `OP_VAULT=home-ops yarn nx run pve:deploy-observability` to put it back."
             dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
         - alert: PVENVMeHealthSourceFailing
           expr: last_over_time(nvme_health_collect_ok{job!="gaming-pc"}[15m]) == 0
