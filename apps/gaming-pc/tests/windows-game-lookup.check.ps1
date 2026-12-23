@@ -48,11 +48,13 @@ try {
     New-Item -ItemType Directory -Path (Split-Path -Parent $elsewhereExe) | Out-Null
     Copy-Item -LiteralPath $ping -Destination $gameExe
     Copy-Item -LiteralPath $ping -Destination $elsewhereExe
+    # ping -n 90 ends by itself after about 90 s, so an interrupted run cannot leave
+    # a program running for good.
     # Each process is recorded as soon as it exists, so the finally block kills
     # the first one even when starting the second fails.
-    $game = Start-Process -FilePath $gameExe -ArgumentList '-t', '127.0.0.1' -WindowStyle Hidden -PassThru
+    $game = Start-Process -FilePath $gameExe -ArgumentList '-n', '90', '127.0.0.1' -WindowStyle Hidden -PassThru
     $started += $game
-    $background = Start-Process -FilePath $elsewhereExe -ArgumentList '-t', '127.0.0.1' -WindowStyle Hidden -PassThru
+    $background = Start-Process -FilePath $elsewhereExe -ArgumentList '-n', '90', '127.0.0.1' -WindowStyle Hidden -PassThru
     $started += $background
     Start-Sleep -Seconds 2
 

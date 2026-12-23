@@ -610,12 +610,15 @@ therefore names an application as the current one only when its process runs fro
 library. When a game is missing from the dashboard's **Game** filter, work through these four
 questions in order; each has a different cause and a different fix.
 
-1. **Historical labels.** The **Game** filter lists `app` values that were ever written to
-   `gaming_pc_fps_average`. Windows recorded before this change name background apps and stay
-   in the list until they age out of retention; only new windows follow the rules below.
+1. **Historical labels.** The **Game** filter is `label_values` of `gaming_pc_fps_average` over
+   the dashboard's selected time range, so it lists every `app` written in that range. Windows
+   recorded before this change name background apps and show in the list while they fall inside
+   the range; only new windows follow the rules below.
 2. **Path resolution.** PresentMon's `ProcessID` column is resolved to an executable path with
    `Win32_Process.ExecutablePath`, which is meant to answer for protected processes when run as
-   SYSTEM (the ordinary-user Windows check does not prove that; the first deployed session does).
+   SYSTEM. The ordinary-user Windows check does not prove the SYSTEM lookup, and one deployed game
+   session proves it only for that game, not for protected processes in general (a protected
+   process whose lookup fails is simply not a game).
    PresentMon must write the `ProcessID` column; the summariser stops with an error in
    `fps-exporter.log` and PresentMon restarts when it does not.
    The answer is cached per process id and application name for one 30 s window, so a lookup
