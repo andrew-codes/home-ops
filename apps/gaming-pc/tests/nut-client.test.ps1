@@ -489,32 +489,36 @@ try {
     # that used to end the script before its own try: files that do not load.
     # The FAILED line is read from stdout alone, the stream the deploy reads it from.
     $saveTools = $tools
-    function New-LoadTools([string]$Remove, [string]$NutClient) {
+    function New-LoadTools([string]$Remove, [hashtable]$Replace) {
         $folder = Join-Path $work ('tools-load-' + [guid]::NewGuid())
         New-Item -ItemType Directory -Path $folder | Out-Null
         foreach ($file in 'logging.ps1', 'nut-client.ps1', 'configure-nut-client.ps1') { Copy-Item (Join-Path $src $file) $folder }
         if ($Remove) { Remove-Item -LiteralPath (Join-Path $folder $Remove) }
-        if ($NutClient) { Set-Content -LiteralPath (Join-Path $folder 'nut-client.ps1') -Value $NutClient }
+        foreach ($file in @($Replace.Keys)) { Set-Content -LiteralPath (Join-Path $folder $file) -Value $Replace[$file] }
         return $folder
     }
+    $quoted = "for $monitorUser using $monitorPassword at $serverAddress"
     foreach ($case in @(
-            @{ Name = 'nut-client.ps1 is missing'; Remove = 'nut-client.ps1'; NutClient = $null; Pattern = 'FAILED step=load .*nut-client\.ps1' }
-            @{ Name = 'logging.ps1 is missing'; Remove = 'logging.ps1'; NutClient = $null; Pattern = 'FAILED step=load .*logging\.ps1' }
-            @{ Name = 'nut-client.ps1 does not parse'; Remove = $null; NutClient = 'function {'; Pattern = 'FAILED step=load .*ParseException' }
+            @{ Name = 'nut-client.ps1 is missing'; Remove = 'nut-client.ps1'; Replace = @{}; Pattern = 'FAILED step=load .*nut-client\.ps1' }
+            @{ Name = 'logging.ps1 is missing'; Remove = 'logging.ps1'; Replace = @{}; Pattern = 'FAILED step=load .*logging\.ps1' }
+            @{ Name = 'nut-client.ps1 does not parse'; Remove = $null; Replace = @{ 'nut-client.ps1' = 'function {' }; Pattern = 'FAILED step=load .*ParseException' }
+            @{ Name = 'logging.ps1 does not parse'; Remove = $null; Replace = @{ 'logging.ps1' = 'function {' }; Pattern = 'FAILED step=load .*ParseException' }
+            # A load failure is hidden like any other step's.
+            @{ Name = 'nut-client.ps1 throws quoting the NUT values'; Remove = $null; Replace = @{ 'nut-client.ps1' = "throw 'cannot load $quoted'" }; Pattern = 'FAILED step=load .*cannot load for \*\*\* using \*\*\* at \*\*\*'; Logged = $true }
+            @{ Name = 'logging.ps1 throws quoting the NUT values'; Remove = $null; Replace = @{ 'logging.ps1' = "throw 'cannot log $quoted'" }; Pattern = 'FAILED step=load .*cannot log for \*\*\* using \*\*\* at \*\*\*' }
+            # It loads, but its Write-Log cannot print the reason.
+            @{ Name = "logging.ps1's Write-Log fails"; Remove = $null; Replace = @{ 'logging.ps1' = 'function Write-Log { param([string]$Message) throw "cannot log for $env:NUT_MONITOR_PASSWORD" }' }; Pattern = 'FAILED step=inputs .*cannot log for \*\*\*' }
         )) {
-        $tools = New-LoadTools $case.Remove $case.NutClient
+        $tools = New-LoadTools $case.Remove $case.Replace
         $run = Invoke-Configure $nutEnv
         Assert-Equal 1 $run.ExitCode "$($case.Name): the script exits 1"
         Assert-True ($run.Stdout -match $case.Pattern) "$($case.Name): it prints a FAILED line on stdout: $(($run.Stdout -split "`n" | Select-String 'FAILED') -join ' | ')"
-        Assert-True (-not (Test-HoldsSecret $run.Output)) "$($case.Name): its output holds no NUT secret"
+        Assert-True (-not (Test-HoldsSecret $run.Output)) "$($case.Name): neither stdout nor stderr holds a NUT secret"
+        $logFile = Join-Path $tools 'log.txt'
+        $log = if (Test-Path -LiteralPath $logFile) { Get-Content -Raw -LiteralPath $logFile } else { '' }
+        Assert-True (-not (Test-HoldsSecret $log)) "$($case.Name): nor does log.txt"
+        if ($case.Logged) { Assert-True ($log -match $case.Pattern) "$($case.Name): log.txt has the line, as logging.ps1 loaded" }
     }
-    # A load failure is hidden like any other step's: here nut-client.ps1 stops
-    # while loading with a message that quotes the NUT values.
-    $tools = New-LoadTools $null "throw 'cannot load for $monitorUser using $monitorPassword at $serverAddress'"
-    $run = Invoke-Configure $nutEnv
-    Assert-True ($run.Stdout -match 'FAILED step=load .*for \*\*\* using \*\*\* at \*\*\*') "a load failure that quotes the NUT values shows them hidden: $(($run.Stdout -split "`n" | Select-String 'FAILED') -join ' | ')"
-    Assert-True (-not (Test-HoldsSecret $run.Output)) 'and neither stdout nor stderr holds one'
-    Assert-True (-not (Test-HoldsSecret (Get-Content -Raw -LiteralPath (Join-Path $tools 'log.txt')))) 'nor the local log'
     $tools = $saveTools
 
     Write-Host '== scripts/tasks/nut-client.yml'
@@ -648,6 +652,18 @@ module.exit_json(**result)
     Assert-True ($play.Output -match 'its reason was withheld') 'a message that holds a password with its whitespace collapsed is withheld'
     Assert-True ($play.Output.IndexOf('Win Account Pa55', [StringComparison]::OrdinalIgnoreCase) -lt 0) 'and the play output does not hold that form'
     Remove-Item -LiteralPath $moduleFailure
+
+    # A password that ends in Σ lowers to a final ς on its own, but to σ inside
+    # a longer word, so the lowered password is not in the lowered text.
+    Set-FakeScript "[Console]::Error.WriteLine('cannot sign in with Tr0ub4dorΣx'); exit 1"
+    $play = Invoke-Play $fakeTools -Override @{ nut_monitor_password = 'Tr0ub4dorΣ' }
+    Assert-True ($play.Output -match 'its reason was withheld') 'stderr that holds a password ending in Σ, inside a longer word, is withheld'
+    Assert-True (-not $play.Output.Contains('Tr0ub4dor')) 'and the play output does not hold it'
+    # stderr ends in a q and stdout starts with one. Each field alone holds no
+    # "q q", so the reason holds no password and is shown.
+    Set-FakeScript "[Console]::Error.Write('cannot start xq'); Write-Host 'qx half a line'; exit 1"
+    $play = Invoke-Play $fakeTools -Override @{ nut_monitor_password = 'q q' }
+    Assert-True ($play.Output -match 'it printed no reason \(exit code 1\): non-zero return code \| stderr: cannot start xq \| stdout: qx half a line"') "a password that only two fields side by side would make does not withhold the reason: $(($play.Output -split "`n" | Select-String 'step failed') -join ' | ')"
 
     Write-Host '== the reason the Report task shows (bounded check)'
 

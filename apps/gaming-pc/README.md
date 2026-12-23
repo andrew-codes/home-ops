@@ -487,13 +487,15 @@ monitoring plus auto-shutdown, not just alerting.
   message has them with other whitespace. `step=load` means that `logging.ps1` or
   `nut-client.ps1` did not load or failed while it loaded. The script builds that
   line with the same hiding, so a load error that quotes a NUT value shows `***`
-  on screen and in `log.txt`. Some failures leave no `FAILED` line, for example
+  on screen, and in `log.txt` when `logging.ps1` loaded. If `logging.ps1` cannot
+  print the line, the script prints it itself. Some failures leave no `FAILED` line, for example
   when `become` fails to sign in or `pwsh` cannot find the script. The task then
   shows `it printed no reason (exit code <n>): <message> | stderr: <first 400 characters> | stdout: <last 400 characters>`,
   each on one line, with its whitespace collapsed and its colour codes removed.
   Either way the task withholds the reason when one of those values or the
-  Windows password is in it, or anywhere in Ansible's whole message, stderr or
-  stdout. A value that an excerpt cuts in two is still found that way.
+  Windows password is in it, or in Ansible's whole message, stderr or stdout, in
+  any letter case. It looks in each of those four on its own. A value that an
+  excerpt cuts in two is still found that way.
 - **The UPS name (`ups`) is the identifier `apps/truenas` gives the TrueNAS UPS
   service** ([`tasks/ups.yml`](../truenas/src/deploy/tasks/ups.yml)). The TrueNAS
   UPS service has `rmonitor` on, so other hosts can connect with the monitor
@@ -503,9 +505,10 @@ monitoring plus auto-shutdown, not just alerting.
   clients the step stops and starts, the sign-in task comparison, that the restart
   marker comes before any setting, the load errors, and the Ansible tasks around
   the script with a stand-in `win_shell`. It also runs the real "Report the
-  WinNUT-Client step" task for every monitor password up to 3 characters against
-  every text up to 3 characters, in Ansible's message, stderr, stdout and a
-  `FAILED` line, and checks that no reason it shows holds the password. It
+  WinNUT-Client step" task for every monitor password up to 3 characters made of
+  `q` and a space against every text up to 3 characters made of `q`, `Q` and a
+  line break, in Ansible's message, stderr, stdout and a `FAILED` line. It checks
+  that no reason it shows holds the password. It
   refuses to run on Windows, where it would change the signed-in account's
   WinNUT-Client settings.
   [`tests/nut-client.check.yml`](tests/nut-client.check.yml) runs the real tasks on

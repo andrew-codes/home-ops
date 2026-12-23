@@ -149,10 +149,12 @@ try {
 }
 catch {
     $line = Format-NutClientFailure -Step $Step -ErrorRecord $_ -Secret $Secrets
-    # Write-Log prints the line before it writes the log file, so a log
-    # write that fails after it still leaves the reason on stdout.
-    if ($Logging) { try { Write-Log $line } catch { } }
-    else { Write-Host $line }
+    # The log is best effort; the line on stdout is what the deploy shows. A
+    # Write-Log that fails prints it here instead, and one that fails only
+    # writing the log file, after printing, leaves it on stdout twice.
+    $printed = $false
+    if ($Logging) { try { Write-Log $line; $printed = $true } catch { } }
+    if (-not $printed) { Write-Host $line }
     exit 1
 }
 

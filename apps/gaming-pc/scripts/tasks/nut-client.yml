@@ -77,8 +77,14 @@
          | map('string') | select | list }}
     # Each value also with its whitespace collapsed, as the message, stderr
     # and stdout above have it.
-    nut_client_reason_holds_secret: >-
+    nut_client_secret_pattern: >-
       {{ (nut_client_secret_values + (nut_client_secret_values | map('regex_replace', '\s+', ' ') | list))
-         | map('lower')
-         | select('in', [nut_client_reason, nut_client_message, nut_client_stderr, nut_client_stdout] | join(' ') | lower)
-         | list | length > 0 }}
+         | unique | map('regex_escape') | join('|') }}
+    # ignorecase matches letter by letter. Lowering a whole text instead can
+    # lower a letter differently beside its neighbours, such as a final Σ, so
+    # the lowered value is not found in it. Each text is searched on its own,
+    # so two side by side cannot make a value that neither holds.
+    nut_client_reason_holds_secret: >-
+      {{ nut_client_secret_pattern | length > 0
+         and [nut_client_reason, nut_client_message, nut_client_stderr, nut_client_stdout]
+             | select('search', nut_client_secret_pattern, ignorecase=true) | list | length > 0 }}
