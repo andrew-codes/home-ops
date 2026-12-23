@@ -556,7 +556,11 @@ class OtelCollectorPackageGuestTests(TaskFileTests):
         """Every (address, port) the process listens on, IPv4 and IPv6, read from the kernel's table by the process's socket inodes."""
         inodes = set()
         for fd in pathlib.Path(f"/proc/{pid}/fd").iterdir():
-            target = os.readlink(fd)
+            try:
+                target = os.readlink(fd)
+            except FileNotFoundError:
+                # The Collector opens and closes files while it starts, so a descriptor can go between the listing and the read.
+                continue
             if target.startswith("socket:["):
                 inodes.add(target[8:-1])
         found = set()

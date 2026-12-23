@@ -259,9 +259,14 @@ class Stack:
             for series in answer["data"]["result"]
         }
 
+    @staticmethod
+    def window():
+        """The whole span the tests send into, as explicit bounds: the store reads start=0 as no start and lists only the last few minutes."""
+        now = int(time.time())
+        return {"start": str(now - 400 * DAY), "end": str(now + 60)}
+
     def series_names(self):
-        answer = self.get("/api/v1/label/__name__/values", start="0")
-        return set(answer["data"])
+        return set(self.get("/api/v1/label/__name__/values", **self.window())["data"])
 
 
 def call(provider, model, role, usd, input=0, output=0, cache_read=0, cache_creation=0, **options):
@@ -309,10 +314,15 @@ class SpendPipelineTests(unittest.TestCase):
             """Data older than the newest partition becomes searchable a little later than recent data."""
             cost = cls.stack.query('sum(sum_over_time({"infinitary.cost.usage"}[400d]))')
             counted = cls.stack.query('sum(sum_over_time({"gen_ai.client.token.usage_sum"}[400d]))')
+            # The name and label listings read the index, which lags the samples; the tests that look for
+            # something absent there need it to hold what is present first.
+            listed = cls.stack.series_names() >= {"infinitary.cost.usage", "gen_ai.client.token.usage_sum", "gen_ai.client.token.usage_count", "gen_ai.client.token.usage_bucket"}
             return (
                 len(cost) == len(counted) == 1
                 and abs(list(cost.values())[0] - spend) < 1e-9
                 and list(counted.values())[0] == tokens
+                and listed
+                and {"infinitary.role", "gen_ai.token.type"} <= set(cls.stack.get("/api/v1/labels", **cls.stack.window())["data"])
             )
 
         cls.stack.wait_for(everything_readable, "the batches to be readable")
@@ -358,10 +368,10 @@ class SpendPipelineTests(unittest.TestCase):
         )
 
     def test_the_email_reaches_no_series_and_no_label(self):
-        labels = self.stack.get("/api/v1/labels", start="0")["data"]
+        labels = self.stack.get("/api/v1/labels", **self.stack.window())["data"]
         self.assertNotIn("user.email", labels)
         for label in labels:
-            values = self.stack.get(f"/api/v1/label/{urllib.parse.quote(label, safe='')}/values", start="0")["data"]
+            values = self.stack.get(f"/api/v1/label/{urllib.parse.quote(label, safe='')}/values", **self.stack.window())["data"]
             self.assertNotIn(usage.EMAIL, values, label)
 
     def test_the_collector_listens_on_the_loopback_address_only(self):
