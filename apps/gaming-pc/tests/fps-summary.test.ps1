@@ -267,6 +267,46 @@ try {
 }
 finally { Remove-Item -LiteralPath $steamDir -Recurse -Force -ErrorAction SilentlyContinue }
 
+# Bounded check of the eligibility rule: every pair of programs, each in one of
+# five path classes presenting 0, 5, 30 or 31 frames in a 1 s window (MinFps 15),
+# is run through the real summariser. The expected winner is worked out here from
+# the rule alone: only an inside-library program that is not a skip-listed Steam
+# tool and ran at 15 fps or more can be named, and then the one with the most frames.
+$classes = @{
+    inside    = 'D:\SteamLibrary\steamapps\common\Some Game\game.exe'
+    outside   = 'C:\Program Files\Vendor\agent.exe'
+    lookalike = 'D:\SteamLibrary\steamapps\commonX\game.exe'
+    tool      = 'D:\SteamLibrary\steamapps\common\Tool\tool.exe'
+    unknown   = $null
+}
+$counts = 0, 5, 30, 31
+$boundedCases = 0
+$boundedBad = [Collections.Generic.List[string]]::new()
+foreach ($a in $classes.Keys) { foreach ($b in $classes.Keys) { foreach ($na in $counts) { foreach ($nb in $counts) {
+    $boundedCases++
+    $script:boundedPaths = @{ '1' = $classes[$a]; '2' = $classes[$b] }
+    $names = @{ '1' = $(if ($a -eq 'tool') { 'DSX.exe' } else { 'ProgramA.exe' }); '2' = $(if ($b -eq 'tool') { 'wallpaper64.exe' } else { 'ProgramB.exe' }) }
+    $pairResolver = New-FpsGameResolver -GetRoots { $roots } -GetProcessPath {
+        param($ProcessId)
+        if ($null -eq $script:boundedPaths[[string]$ProcessId]) { throw 'no path' }
+        $script:boundedPaths[[string]$ProcessId]
+    }
+    $rows = @($header)
+    for ($i = 0; $i -lt $na; $i++) { $rows += New-PidRow $names['1'] 1 '10.000' }
+    for ($i = 0; $i -lt $nb; $i++) { $rows += New-PidRow $names['2'] 2 '10.000' }
+    for ($i = 0; $i -lt 120; $i++) { $rows += New-PidRow 'dwm.exe' 9 '16.667' }
+    $run = Invoke-Run -Lines $rows -IsGame $pairResolver
+    $eligible = @()
+    if ($a -eq 'inside' -and $na -ge 15) { $eligible += @{ Name = 'ProgramA.exe'; Count = $na } }
+    if ($b -eq 'inside' -and $nb -ge 15) { $eligible += @{ Name = 'ProgramB.exe'; Count = $nb } }
+    $best = ($eligible | ForEach-Object { $_.Count } | Measure-Object -Maximum).Maximum
+    $allowed = @($eligible | Where-Object { $_.Count -eq $best } | ForEach-Object { $_.Name })
+    $named = (Get-Sample $run.Windows[0] 'gaming_pc_active_app_info').App
+    $ok = if ($allowed.Count -eq 0) { $run.Windows[0] -eq '' -and $run.File -eq '' } else { $allowed -contains $named }
+    if (-not $ok) { $boundedBad.Add("$a/$na $b/$nb named '$named'") }
+} } } }
+Assert-Equal 0 $boundedBad.Count "eligibility holds for all $boundedCases pairs of path class and frame count ($($boundedBad -join '; '))"
+
 # A header without ProcessID cannot say which process presented, so it is an error.
 $threw = $false
 try { Invoke-Run -Lines @('Application,MsBetweenPresents', 'a,1') | Out-Null } catch { $threw = $true }
