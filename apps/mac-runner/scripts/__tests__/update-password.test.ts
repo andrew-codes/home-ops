@@ -49,6 +49,7 @@ type Mode =
   | "interrupted-after-install"
   | "finished-earlier"
   | "status-published-late"
+  | "marker-unreadable"
 
 // A softwareupdate that behaves like the real one where it matters here: it takes the password on
 // stdin, keeps its arguments, and a successful install "restarts" the Mac by moving the boot time.
@@ -62,6 +63,7 @@ const stub = (directory: string, mode: Mode) => {
       "nothing-pending",
       "interrupted-after-install",
       "finished-earlier",
+      "marker-unreadable",
     ].includes(mode)
       ? "Software Update Tool\n\nFinding available software\nNo new software available.\n"
       : pendingListing,
@@ -118,10 +120,17 @@ const prepare = (directory: string, mode: Mode) => {
   const copy = path.join(directory, "deployment")
   cpSync(deployment, copy, { recursive: true, dereference: true })
   const updateTasks = path.join(copy, "tasks", "macos-update.yml")
-  const patched = readFileSync(updateTasks, "utf8").replace(
+  let patched = readFileSync(updateTasks, "utf8").replace(
     /ansible\.builtin\.reboot:[\s\S]*?post_reboot_delay:[^\n]*\n/,
     'ansible.builtin.shell: "{{ macos_restart_command }}"\n',
   )
+  if (mode === "status-published-late") {
+    // The wrapper stays between the installer's end and the move of its status for five seconds,
+    // longer than a poll or the old three-second recheck.
+    const slowed = patched.replace("          rc=$?\n", "          rc=$?; sleep 5\n")
+    if (slowed === patched) throw new Error("the publication step was not found")
+    patched = slowed
+  }
   if (patched.includes("ansible.builtin.reboot"))
     throw new Error("the restart task was not replaced")
   writeFileSync(updateTasks, patched)
@@ -142,6 +151,7 @@ const prepare = (directory: string, mode: Mode) => {
         "nothing-pending",
         "interrupted-after-install",
         "finished-earlier",
+        "marker-unreadable",
       ].includes(mode)
         ? {}
         : { admin_password: canary }),
@@ -170,6 +180,8 @@ const updateOnce = (
       writeFileSync(path.join(directory, "update.boot"), "1000\n")
       writeFileSync(path.join(directory, "update.status"), "0\n")
     }
+    // A marker that exists and cannot be read as a file: the run must stop, not read "no marker".
+    if (mode === "marker-unreadable") mkdirSync(path.join(directory, "update.boot"))
     if (mode === "finished-earlier") {
       writeFileSync(path.join(directory, "update.boot"), "900\n")
       writeFileSync(path.join(directory, "update.status"), "0\n")
@@ -311,6 +323,13 @@ suite("the macOS update task and the admin password", () => {
   it("waits through the moment between the installer's end and its published exit status", () => {
     const result = updateOnce("status-published-late")
     expect({ status: result.status, boot: result.boot, why: result.status === 0 ? "" : result.output }).toEqual({ status: 0, boot: "2000", why: "" })
+  })
+
+  // Intent: an update outstanding from an earlier run is never forgotten because its marker could not be read.
+  it("stops when the marker of an earlier run cannot be read", () => {
+    const result = updateOnce("marker-unreadable")
+    expect(result.status).not.toBe(0)
+    expect(result.boot).toBe("1000")
   })
 
   it("does not restart for a marker of an earlier boot", () => {

@@ -218,6 +218,11 @@ suite("verify.yml", () => {
     expect(failing(lines)).toEqual(["macOS is 27, no 27 update is waiting and no install is waiting for its restart"])
   })
 
+  it("fails when the update marker exists but cannot be read", () => {
+    const { lines } = verify({ ...readings, update_marker: { out: "", rc: 1 } })
+    expect(failing(lines)).toEqual(["macOS is 27, no 27 update is waiting and no install is waiting for its restart"])
+  })
+
   it("fails when another runner version than the pinned one answers", () => {
     expect(failing(verify({ ...readings, ci_runner: { out: "2.339.10\n" } }).lines)).toEqual([
       "backroom-ci runs the GitHub Actions runner 2.339.1",

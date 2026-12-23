@@ -46,6 +46,7 @@ if (tool === "dscl") {
   } else if (op === "-read" && target.startsWith("/Users/")) {
     process.stdout.write(`GeneratedUID: ${uuidOf(path.basename(target))}\n`)
   } else if (op === "-read") {
+    if ((state.unreadableRecords ?? []).includes(path.basename(target))) fail(1, "record unavailable")
     const g = group(path.basename(target))
     process.stdout.write(
       [

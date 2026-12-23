@@ -347,6 +347,7 @@ const hostKeyArgs = (
   strict: boolean,
   probe: boolean,
   knownHostsFile: string,
+  port?: number,
 ): string[] => {
   if (!strict) {
     return [
@@ -357,20 +358,30 @@ const hostKeyArgs = (
   }
   // The file is named so the probe, the shared connection, Ansible's reconnects and the
   // documented `ssh-keygen -R` after a wipe all use one store, whatever the user's
-  // configuration says. HashKnownHosts=no keeps an entry readable by address.
+  // configuration says. The port is the one Ansible reconnects to, so every connection is one
+  // endpoint and the record looked up afterwards is the one they all used.
   return [
     "-o",
     "StrictHostKeyChecking=accept-new",
     "-o",
     `UserKnownHostsFile=${knownHostsFile}`,
-    "-o",
-    "HashKnownHosts=no",
+    ...(port === undefined ? [] : ["-o", `Port=${port}`]),
   ]
 }
 
-/** Whether the store holds a record for this very endpoint, hashed or not. */
-const hostIsRemembered = async (file: string, entry: string | undefined): Promise<boolean> =>
-  entry !== undefined && (await run("ssh-keygen", ["-F", entry, "-f", file], 10_000)).ok
+/**
+ * Whether the store holds, for this very endpoint (hashed or not), the key the server just
+ * presented, so a record of some other key can never stand in for it.
+ */
+const hostIsRemembered = async (
+  file: string,
+  entry: string | undefined,
+  fingerprint: string | undefined,
+): Promise<boolean> => {
+  if (entry === undefined || fingerprint === undefined) return false
+  const found = await run("ssh-keygen", ["-l", "-F", entry, "-f", file], 10_000)
+  return found.ok && found.stdout.split(/\s+/).includes(fingerprint)
+}
 
 const defaultKnownHostsFile = (): string => join(homedir(), ".ssh", "known_hosts")
 
@@ -576,6 +587,7 @@ const configuredFor = async (
   identityFiles: string[]
   /** How known_hosts names the endpoint: the host, or [host]:port off port 22. */
   hostEntry: string | undefined
+  host: string | undefined
 }> => {
   const { ok, stdout } = await run(sshCommand, ["-G", destination], 10_000)
   const lines = ok ? stdout.split("\n") : []
@@ -604,10 +616,14 @@ const configuredFor = async (
   const port = values("port")[0]
   const hostEntry =
     host === undefined ? undefined : port === undefined || port === "22" ? host : `[${host}]:${port}`
-  return { agent: agent || undefined, identityFiles, hostEntry }
+  return { agent: agent || undefined, identityFiles, hostEntry, host }
 }
 
-type Connection = { close: () => Promise<void> }
+type Connection = {
+  close: () => Promise<void>
+  /** The host key the server presented on this connection, as SHA256:... */
+  hostKey: string | undefined
+}
 
 /**
  * Opens the one ssh connection the deploy's commands and file transfers share: a
@@ -623,6 +639,7 @@ const openConnection = async (
   fingerprint: string,
   strictHostKeys: boolean,
   knownHostsFile: string,
+  port?: number,
 ): Promise<Connection> => {
   const child = spawn(
     sshCommand,
@@ -641,7 +658,7 @@ const openConnection = async (
       "BatchMode=yes",
       "-o",
       "ConnectTimeout=10",
-      ...hostKeyArgs(strictHostKeys, false, knownHostsFile),
+      ...hostKeyArgs(strictHostKeys, false, knownHostsFile, port),
       destination,
     ],
     { stdio: ["ignore", "ignore", "pipe"], env: process.env },
@@ -671,7 +688,7 @@ const openConnection = async (
       `The server accepted a different key than the selected one for ${destination}, so the deploy would not be tied to it.`,
     )
   }
-  return { close }
+  return { close, hostKey: /Server host key: \S+ (SHA256:\S+)/.exec(log)?.[1] }
 }
 
 const hostOf = (destination: string): string =>
@@ -704,6 +721,8 @@ type Isolation = {
   strictHostKeys?: boolean
   /** The store strict mode remembers hosts in; ~/.ssh/known_hosts by default. */
   knownHostsFile?: string
+  /** Strict mode: the port every connection of the deploy uses, whatever the configuration says. */
+  port?: number
 }
 
 /**
@@ -744,6 +763,7 @@ const withSshPublicKeyIdentities = async <T>(
     hostKey,
     strictHostKeys = false,
     knownHostsFile = defaultKnownHostsFile(),
+    port,
   }: Isolation,
 ): Promise<T> => {
   if (strictHostKeys) await requireWritableKnownHosts(knownHostsFile)
@@ -832,7 +852,7 @@ const withSshPublicKeyIdentities = async <T>(
         ...pinArgs,
         // First on the line, so it outranks a permissive user configuration and is carried
         // into Ansible's own reconnects through ansible_ssh_common_args.
-        ...(strictHostKeys ? hostKeyArgs(true, false, knownHostsFile) : []),
+        ...(strictHostKeys ? hostKeyArgs(true, false, knownHostsFile, port) : []),
         "-o",
         "IdentitiesOnly=yes",
         "-o",
@@ -855,7 +875,7 @@ const withSshPublicKeyIdentities = async <T>(
         const identityArgs = identityArgsFor(index)
         const args = identityArgs.join(" ")
         if (await login(args)) {
-          connection = await openConnection(
+          const opened = await openConnection(
             sshCommand,
             destination,
             identityArgs,
@@ -863,8 +883,16 @@ const withSshPublicKeyIdentities = async <T>(
             fingerprintOf(blob),
             strictHostKeys,
             knownHostsFile,
+            port,
           )
-          if (strictHostKeys && !(await hostIsRemembered(knownHostsFile, configured.hostEntry))) {
+          connection = opened
+          const entry =
+            port === undefined || configured.host === undefined
+              ? configured.hostEntry
+              : port === 22
+                ? configured.host
+                : `[${configured.host}]:${port}`
+          if (strictHostKeys && !(await hostIsRemembered(knownHostsFile, entry, opened.hostKey))) {
             await stop()
             throw new Error(
               `The Mac's host key is not recorded in ${knownHostsFile}, so the deploy stops before it hands over a password.`,
@@ -910,6 +938,7 @@ const withSshPublicKeyIdentities = async <T>(
 
 export {
   parseHostKey,
+  hostIsRemembered,
   probeSshLogin,
   ansibleKeyList,
   encodeSshPublicKeysForPowerShell,

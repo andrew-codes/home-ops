@@ -1,4 +1,4 @@
-import { probeSshLogin, withSshPublicKeyIdentities } from "../index"
+import { hostIsRemembered, probeSshLogin, withSshPublicKeyIdentities } from "../index"
 import { ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process"
 import { chmodSync, mkdirSync, symlinkSync } from "node:fs"
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -105,7 +105,7 @@ const freePort = (): Promise<number> =>
             const again = await reconnect(identity.sshCommonArgs)
             return { found: identity.found, args: identity.sshCommonArgs, reconnected: again.status === 0, reconnectLog: again.stderr }
           },
-          { destination, sshCommand: wrapper, strictHostKeys: true, knownHostsFile },
+          { destination, sshCommand: wrapper, strictHostKeys: true, knownHostsFile, port },
         )
 
       const first = await startDaemon("hostA")
@@ -123,6 +123,31 @@ const freePort = (): Promise<number> =>
       expect(afterSwap.found).toBe(false)
       expect(afterSwap.reconnected).toBe(false)
       expect(afterSwap.reconnectLog).toContain("REMOTE HOST IDENTIFICATION HAS CHANGED")
+
+      // The deploy's port is the one every connection uses, whatever the configuration names: a
+      // different port is a different endpoint and finds no sshd.
+      const elsewhere = await withSshPublicKeyIdentities(
+        [operatorKey],
+        "publickey",
+        async (select) => {
+          const identity = await select((args) =>
+            probeSshLogin(destination, args, { sshCommand: wrapper, strictHostKeys: true, knownHostsFile }),
+          )
+          return identity
+        },
+        { destination, sshCommand: wrapper, strictHostKeys: true, knownHostsFile, port: port + 1 },
+      )
+      expect(elsewhere.found).toBe(false)
+      expect(elsewhere.sshCommonArgs).toContain(`Port=${port + 1}`)
+
+      // A record of another key under the same name never stands in for the key just presented.
+      const recorded = join(dir, "recorded_known_hosts")
+      const keyA = readFileSync(join(dir, "hostA.pub"), "utf8").trim().split(" ")
+      writeFileSync(recorded, `127.0.0.1 ${keyA[0]} ${keyA[1]}\n`)
+      const fingerprintOf = (name: string) =>
+        execFileSync("ssh-keygen", ["-lf", join(dir, `${name}.pub`)], { encoding: "utf8" }).split(" ")[1]
+      expect(await hostIsRemembered(recorded, "127.0.0.1", fingerprintOf("hostA"))).toBe(true)
+      expect(await hostIsRemembered(recorded, "127.0.0.1", fingerprintOf("hostB"))).toBe(false)
 
       // A store that cannot be written stops the deploy before any connection is made.
       const locked = join(dir, "locked")

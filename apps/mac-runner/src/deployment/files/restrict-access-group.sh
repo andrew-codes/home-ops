@@ -19,9 +19,12 @@ field() {
     /^[^ \t]/ { on = 0 }
     on { print }'
 }
-load() { dump="$(dscl . -read "/Groups/$1")"; }
+# Returns 2 when the record cannot be read, 1 when the admin is missing from either field, 0 when
+# the admin is in both. errexit is off inside the conditionals that call these, so a failed read
+# is returned explicitly: an unreadable record must never look like a record without the admin.
+load() { dump="$(dscl . -read "/Groups/$1")" || return 2; }
 direct() {
-  load "$1"
+  load "$1" || return 2
   case " $(field GroupMembership | tr '\n' ' ') " in *" $admin "*) ;; *) return 1 ;; esac
   case " $(field GroupMembers | tr '\n' ' ') " in *" $admin_uuid "*) ;; *) return 1 ;; esac
 }
@@ -43,7 +46,10 @@ if ! exists "$group"; then
   changed=yes
 fi
 
-if ! direct "$group"; then
+rc=0
+direct "$group" || rc=$?
+if [ "$rc" = 2 ]; then echo "$group cannot be read; nothing was changed" >&2; exit 1; fi
+if [ "$rc" = 1 ]; then
   dseditgroup -o edit -a "$admin" -t user "$group"; changed=yes
   load "$group"
   case " $(field GroupMembers | tr '\n' ' ') " in *" $admin_uuid "*) ;; *) dscl . -append "/Groups/$group" GroupMembers "$admin_uuid" ;; esac

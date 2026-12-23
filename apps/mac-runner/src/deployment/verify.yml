@@ -31,7 +31,7 @@
       macos_version: sw_vers --productVersion
       macos_pending: "softwareupdate -l 2>&1"
       update_boot: "{{ macos_boot_probe }}"
-      update_marker: "cat {{ macos_update_marker | quote }} 2>/dev/null || true"
+      update_marker: "if test -e {{ macos_update_marker | quote }}; then cat {{ macos_update_marker | quote }}; fi"
       clt: xcode-select -p
       clt_works: "clang --version"
       homebrew: "{{ devtools_homebrew }} --version"
@@ -142,7 +142,7 @@
             ok: >-
               {{ r.macos_version.stdout | trim is match('^27\.') and
                  listing_valid | bool and listing_pending | length == 0 and
-                 r.update_boot.rc == 0 and r.update_boot.stdout | trim != '' and
+                 r.update_boot.rc == 0 and r.update_boot.stdout | trim != '' and r.update_marker.rc == 0 and
                  r.update_marker.stdout | trim != r.update_boot.stdout | trim }}
           - name: the Xcode command line tools are installed and compile
             ok: "{{ r.clt.rc == 0 and r.clt_works.rc == 0 }}"

@@ -13,15 +13,15 @@ const ADMIN = "ADMIN-0000-UUID"
 const GROUP = "com.apple.access_ssh"
 
 type Group = { members: string[]; uuids: string[]; nested: string[] }
-type State = { groups: Record<string, Group>; snapshots: Record<string, Group>[]; unreadable?: boolean; dropUuids?: boolean }
+type State = { groups: Record<string, Group>; snapshots: Record<string, Group>[]; unreadable?: boolean; dropUuids?: boolean; unreadableRecords?: string[] }
 
-const run = (initial: Record<string, Group>, options: { unreadable?: boolean; dropUuids?: boolean; state?: State } = {}) => {
+const run = (initial: Record<string, Group>, options: { unreadable?: boolean; dropUuids?: boolean; unreadableRecords?: string[]; state?: State } = {}) => {
   const dir = mkdtempSync(path.join(tmpdir(), "access-group-"))
   try {
     for (const tool of ["dscl", "dseditgroup"]) symlinkSync(stub, path.join(dir, tool))
     chmodSync(stub, 0o755)
     const stateFile = path.join(dir, "state.json")
-    const first: State = options.state ?? { groups: initial, snapshots: [], unreadable: options.unreadable, dropUuids: options.dropUuids }
+    const first: State = options.state ?? { groups: initial, snapshots: [], unreadable: options.unreadable, dropUuids: options.dropUuids, unreadableRecords: options.unreadableRecords }
     writeFileSync(stateFile, JSON.stringify(first))
     const play = () =>
       spawnSync("/bin/bash", [script, GROUP, "andrew"], {
@@ -100,5 +100,17 @@ describe("restrict-access-group.sh", () => {
     const { result, state } = run({}, { dropUuids: true })
     expect(result.status).not.toBe(0)
     expect(Object.keys(state.groups)).toEqual([])
+  })
+
+  // Intent: access is never narrowed on a read that failed; a record that lists but cannot be read
+  // is left exactly as it was, instead of being taken for a group without the admin.
+  test("an existing group listed but unreadable is left untouched and the run fails", () => {
+    const { result, state } = run(
+      { [GROUP]: { members: ["guest"], uuids: ["UUID-OF-guest"], nested: ["NESTED-1"] } },
+      { unreadableRecords: [GROUP] },
+    )
+    expect(result.status).not.toBe(0)
+    expect(state.snapshots).toEqual([])
+    expect(state.groups[GROUP]).toEqual({ members: ["guest"], uuids: ["UUID-OF-guest"], nested: ["NESTED-1"] })
   })
 })

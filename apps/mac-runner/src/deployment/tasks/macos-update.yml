@@ -33,9 +33,12 @@
 
 - name: Read the boot and the marker of an earlier run
   ansible.builtin.shell: |
-    echo "boot=$({{ macos_boot_probe }})"
-    if test -f {{ macos_update_marker | quote }}; then echo "marker=$(cat {{ macos_update_marker | quote }})"; fi
-    if test -f {{ macos_update_status | quote }}; then echo "status=$(cat {{ macos_update_status | quote }})"; fi
+    # An unreadable boot time, marker or status stops the run: it is never read as "none".
+    set -e
+    boot=$({{ macos_boot_probe }})
+    echo "boot=$boot"
+    if test -e {{ macos_update_marker | quote }}; then marker=$(cat {{ macos_update_marker | quote }}); echo "marker=$marker"; fi
+    if test -e {{ macos_update_status | quote }}; then status=$(cat {{ macos_update_status | quote }}); echo "status=$status"; fi
   register: macos_state
   changed_when: false
   check_mode: false
@@ -111,17 +114,15 @@
 
     # The exit status is published whole (written aside, then moved), so a file that exists is a
     # result. A missing file with no installer running is the wrapper between the installer's end
-    # and that move, so it is looked at again before it counts as "none".
+    # and that move: it is waited for up to 30 seconds before it counts as "none".
     - name: Wait for the installer to end
       ansible.builtin.shell: |
-        if test -f {{ macos_update_status | quote }}; then cat {{ macos_update_status | quote }}
-        elif pgrep -x softwareupdate >/dev/null; then exit 1
-        else
-          sleep 3
-          if test -f {{ macos_update_status | quote }}; then cat {{ macos_update_status | quote }}
-          elif pgrep -x softwareupdate >/dev/null; then exit 1
-          else echo none; fi
-        fi
+        for waited in $(seq 0 30); do
+          if test -f {{ macos_update_status | quote }}; then cat {{ macos_update_status | quote }}; exit 0; fi
+          if pgrep -x softwareupdate >/dev/null; then exit 1; fi
+          sleep 1
+        done
+        echo none
       register: macos_install_status
       changed_when: false
       failed_when: false

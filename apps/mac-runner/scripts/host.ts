@@ -108,7 +108,7 @@ const withHost = async <T>(
         },
       })
     },
-    { destination: `${username}@${ip}`, strictHostKeys: true },
+    { destination: `${username}@${ip}`, strictHostKeys: true, port: 22 },
   )
 }
 
