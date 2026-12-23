@@ -11,7 +11,9 @@ name: "Run all tests"
 #   - every other run falls back to the repository secret NX_CLOUD_READ_ONLY_TOKEN, which only reads;
 #   - Dependabot and fork pull requests get neither secret, so Nx finds no token, makes no cloud
 #     call and runs every test.
-# Only the steps that run test targets get the token. Coverage uploads set NX_NO_CLOUD, because
+# A run with a token audits every cache miss: the test runs under strace and fails on a file or tool
+# its Nx inputs do not declare, so only audited passes reach the cache and a hit needs no audit
+# (scripts/bin/check-test-inputs.py --run). Only the steps that run test targets get the token. Coverage uploads set NX_NO_CLOUD, because
 # they hold the Codecov token.
 on:
   workflow_call:
@@ -22,11 +24,6 @@ on:
         default: ""
       cache_environment:
         description: "The environment whose Nx Cloud token may write to the cache. Only main's workflow names one."
-        type: string
-        default: ""
-
-      check_inputs_base:
-        description: "The commit to compare with, to trace the tests whose inputs changed. Empty traces every test."
         type: string
         default: ""
 
@@ -62,12 +59,16 @@ jobs:
         run: corepack enable
       - name: Install deps
         run: yarn
+      - name: Install strace
+        run: sudo apt-get install --yes strace
       - name: Run firstmate-vm Python tests
         # The part's number is in the target's configuration name; ci_parts.py splits the tests.
         run: |
           # Without a token (Dependabot and fork runs) the tests run with no cache of either kind.
+          # With one, each cache miss runs under strace and fails on an undeclared read, so only
+          # audited passes reach the cache.
           skip=""; [ -n "$NX_CLOUD_ACCESS_TOKEN" ] || skip="--skip-nx-cache"
-          yarn nx run firstmate-vm:test/ci-part:part-${{ matrix.part }} $skip
+          python3 scripts/bin/check-test-inputs.py --run $skip firstmate-vm:test/ci-part:part-${{ matrix.part }}
         env:
           NX_CLOUD_ACCESS_TOKEN: ${{ secrets.NX_CLOUD_ACCESS_TOKEN || secrets.NX_CLOUD_READ_ONLY_TOKEN }}
 
@@ -98,10 +99,12 @@ jobs:
         run: corepack enable
       - name: Install deps
         run: yarn
+      - name: Install strace
+        run: sudo apt-get install --yes strace
       - name: Run pve and windows-dev tests
         run: |
           skip=""; [ -n "$NX_CLOUD_ACCESS_TOKEN" ] || skip="--skip-nx-cache"
-          yarn nx run-many --target=test --parallel --projects=pve,windows-dev $skip
+          python3 scripts/bin/check-test-inputs.py --run $skip pve:test windows-dev:test
         env:
           NX_CLOUD_ACCESS_TOKEN: ${{ secrets.NX_CLOUD_ACCESS_TOKEN || secrets.NX_CLOUD_READ_ONLY_TOKEN }}
 
@@ -139,6 +142,10 @@ jobs:
         with:
           terraform_version: "1.15.3"
           terraform_wrapper: false
+      - name: Install strace
+        run: sudo apt-get install --yes strace
+      - name: Check the parser of the audit
+        run: python3 -m unittest scripts/tests/test_check_test_inputs.py
       # The ops-runner tests seal with a real kubeseal and a throwaway key.
       - name: Install kubeseal
         run: |
@@ -147,16 +154,10 @@ jobs:
           sudo tar -xzf kubeseal.tar.gz -C /usr/local/bin kubeseal
           rm kubeseal.tar.gz
       - name: Run all other tests
-        # The Jest and rule tests of firstmate-vm overlap the other projects instead of waiting for
-        # them. Both commands are waited for, so every failure shows in one run.
+        # The Jest and rule tests of firstmate-vm run beside the other projects' tests.
         run: |
-          status=0
           skip=""; [ -n "$NX_CLOUD_ACCESS_TOKEN" ] || skip="--skip-nx-cache"
-          yarn nx run firstmate-vm:test/not-python $skip &
-          not_python=$!
-          yarn nx run-many --target=test --parallel --all --exclude=firstmate-vm,pve,windows-dev $skip || status=1
-          wait "$not_python" || status=1
-          exit "$status"
+          python3 scripts/bin/check-test-inputs.py --run $skip --all-tests-except firstmate-vm,pve,windows-dev firstmate-vm:test/not-python
         env:
           NX_CLOUD_ACCESS_TOKEN: ${{ secrets.NX_CLOUD_ACCESS_TOKEN || secrets.NX_CLOUD_READ_ONLY_TOKEN }}
       - name: Coverage
@@ -170,46 +171,6 @@ jobs:
           # This step holds a secret, so Nx sends nothing to the cloud and caches nothing here.
           NX_NO_CLOUD: "true"
 
-  trace_inputs:
-    name: Tests - inputs cover every read (part ${{ matrix.part }} of 4)
-    runs-on: ubuntu-latest
-    # A test that replays from the cache reads nothing new, so only the targets whose inputs changed
-    # since the base are traced, in uncached runs split over four jobs. The test steps are
-    # not given the Nx Cloud token.
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: ${{ inputs.ref }}
-      - name: Use the Docker Hub cache
-        uses: ./.github/actions/docker-hub-cache
-      - name: Extract node version from package.json
-        id: node_version
-        run: |
-          version="$(jq -r '.engines.node | gsub(">="; "")' package.json)"
-          echo "value=$version" >> "$GITHUB_OUTPUT"
-      - name: Use Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "${{ steps.node_version.outputs.value }}"
-      - name: Use Yarn
-        run: corepack enable
-      - name: Install deps
-        run: yarn
-      - name: Install strace
-        run: sudo apt-get install --yes strace
-      - name: Check the parser of the audit
-        run: python3 -m unittest scripts/tests/test_check_test_inputs.py
-      - name: Fail on a test input that is not declared
-        run: python3 scripts/bin/check-test-inputs.py --changed "$BASE" --shard ${{ matrix.part }}/4
-        env:
-          BASE: ${{ inputs.check_inputs_base }}
-
   verify:
     name: All test jobs succeeded
     # always() keeps this job running when a test job failed or was skipped; its own result is
@@ -219,7 +180,6 @@ jobs:
       - firstmate_vm
       - pve_windows_dev
       - other
-      - trace_inputs
     runs-on: ubuntu-latest
     steps:
       - name: Fail unless every test job succeeded
@@ -227,10 +187,8 @@ jobs:
           echo "firstmate-vm: $FIRSTMATE_VM"
           echo "pve and windows-dev: $PVE_WINDOWS_DEV"
           echo "everything else: $OTHER"
-          echo "inputs cover every read: $INPUTS"
-          [ "$FIRSTMATE_VM" = success ] && [ "$PVE_WINDOWS_DEV" = success ] && [ "$OTHER" = success ] && [ "$INPUTS" = success ]
+          [ "$FIRSTMATE_VM" = success ] && [ "$PVE_WINDOWS_DEV" = success ] && [ "$OTHER" = success ]
         env:
           FIRSTMATE_VM: ${{ needs.firstmate_vm.result }}
           PVE_WINDOWS_DEV: ${{ needs.pve_windows_dev.result }}
           OTHER: ${{ needs.other.result }}
-          INPUTS: ${{ needs.trace_inputs.result }}
