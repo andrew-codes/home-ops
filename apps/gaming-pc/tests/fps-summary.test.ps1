@@ -268,7 +268,7 @@ try {
 finally { Remove-Item -LiteralPath $steamDir -Recurse -Force -ErrorAction SilentlyContinue }
 
 # Bounded check of the eligibility rule: every pair of programs, each in one of
-# five path classes presenting 0, 5, 30 or 31 frames in a 1 s window (MinFps 15),
+# five path classes presenting 0, 14, 15 or 31 frames in a 1 s window (MinFps 15),
 # is run through the real summariser. The expected winner is worked out here from
 # the rule alone: only an inside-library program that is not a skip-listed Steam
 # tool and ran at 15 fps or more can be named, and then the one with the most frames.
@@ -279,7 +279,7 @@ $classes = @{
     tool      = 'D:\SteamLibrary\steamapps\common\Tool\tool.exe'
     unknown   = $null
 }
-$counts = 0, 5, 30, 31
+$counts = 0, 14, 15, 31
 $boundedCases = 0
 $boundedBad = [Collections.Generic.List[string]]::new()
 foreach ($a in $classes.Keys) { foreach ($b in $classes.Keys) { foreach ($na in $counts) { foreach ($nb in $counts) {
