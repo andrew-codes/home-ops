@@ -605,21 +605,36 @@ days and a year. Metric and label names keep their dots in the store, so the que
 
 ### Spend by project and Control4 driver
 
-The dashboard's **Projects and Control4 drivers** row reads `infinitary_attributed_cost_usd`, which the home cost
-exporter writes (a separate change; the row shows no data until it runs). One sample is one minute of one
-project, driver and bucket kind (`regular`, or `late` for a cost posted after its minute was sealed), and a resent
-minute can sit in the store twice. The three panels therefore take one value per minute and label set,
-`max_over_time(...[1m])` inside a one-minute subquery, before they sum, and count `regular` and `late` buckets.
+The dashboard's **Projects and Control4 drivers** row reads what the home cost exporter writes to the same store:
+`infinitary_attributed_cost_usd{project, driver, bucket_kind}` and the heartbeat
+`infinitary_cost_export_confirmed_through_seconds`. One sample is one minute, timestamped at the minute's end.
+`bucket_kind` is `regular`, or `late` for a cost posted after its minute was sealed. `project` is a listed project
+key, `other`, `firstmate` or `unattributed` (cost with no task). `driver` is `unattributed` for the `COD` project and
+`not_applicable` for every other, until Infinitary publishes the driver tags view (INA-22); the driver panel then
+gets `shared` and named drivers without a change here. A resent minute can sit in the store twice, so the panels
+take one value per minute and label set, `max_over_time(...[1m])` inside a one-minute subquery, before they sum,
+and count `regular` and `late` together.
 
-- **Spend by project** sums by `project`; samples with no project show as `projectless`.
-- **Spend by Control4 driver** is the `COD` project by `driver`. `shared` and `unattributed` keep their own rows, so
-  the rows add up to the project total.
-- **Project spend, rolling 24 hours** is the same collapse over a 24-hour window at every point.
+- **Exporter confirmed through** and **Exporter lag** come from the heartbeat. The exporter seals a minute ten
+  minutes after it ends, so a lag of ten to fifteen minutes is normal. A longer lag turns the stat orange, then
+  red, and means the totals below are low, not that spend stopped. No heartbeat for a day reads "No heartbeat":
+  the exporter is stopped, held or has never run.
+- **Spend by project** and **Spend by Control4 driver** cover the 7 days before the end of the dashboard's range
+  (the window is in the query, so a longer or absolute range changes neither). The driver panel is the `COD` project.
+- **Project spend, rolling 24 hours** has the same collapse over a 24-hour window at every point, and at most 200
+  points a line.
+- All five panels use the **victoriametrics-cost** data source ([`helm-release.yaml`](../../deployments/base/grafana/helm-release.yaml)),
+  the same store with `nocache=1`, so a late cost posted into a window already drawn shows on the next read. The
+  other panels keep the store's cache.
 
-All three show the last 7 days whatever the dashboard's range, because a one-minute subquery over 30 days is past
-the store's query memory in the lab; 14 days is the provisional cap. The ExporterPanelsTests in
-`tests/test_otel_collector.py` write exporter-shaped samples, with a resend of each, into a VictoriaMetrics of the
-cluster's version and send each panel's target through a Grafana of the cluster chart's version.
+The chart's range is the one limit the query cannot hold: the store evaluates the one-minute subquery across the
+whole range. It answers a year in the tests, with the cluster's point limit and memory limit, and refuses a range
+past that limit (about 763 days) with an error rather than a partial chart.
+
+The ExporterPanelsTests in `tests/test_otel_collector.py` write samples in that shape, with a resend of each, into a
+VictoriaMetrics run with the cluster's query cache, point limit and memory limit, provision the dashboard and the
+cost data source as the cluster does into a Grafana of its chart's version, and send each saved target through
+Grafana's query API at fixed times, including the exact edges of the 7-day and 24-hour windows.
 
 ## devtools
 

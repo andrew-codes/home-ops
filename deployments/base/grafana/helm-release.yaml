@@ -37,6 +37,20 @@ spec:
               # -vmalert.proxyURL (deployments/base/metrics/vmsingle.yaml). Keep
               # type: prometheus, Grafana rejects the VictoriaMetrics plugin type here.
               manageAlerts: true
+          # The same store for the home cost exporter's panels. nocache=1 makes every
+          # query on this source skip the store's rollup result cache, which would
+          # otherwise keep serving a window's old total after a late cost posts into it
+          # (HOO-405). Only these panels pay for that; every other panel keeps the cache.
+          - name: victoriametrics-cost
+            uid: victoriametrics-cost
+            type: prometheus
+            orgId: 1
+            url: http://vmsingle-vmsingle.default.svc.cluster.local:8428
+            access: proxy
+            updateIntervalSeconds: 10
+            editable: false
+            jsonData:
+              customQueryParameters: nocache=1
           - name: victorialogs
             type: victoriametrics-logs-datasource
             orgId: 1
