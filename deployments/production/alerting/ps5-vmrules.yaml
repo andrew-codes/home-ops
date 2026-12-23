@@ -95,21 +95,31 @@ spec:
         # account fails now when its newest counted poll in the last 5 minutes was
         # not good, and fails on a refusal when that poll was given one. When the
         # messages of two failing accounts overlap, a refusal can go to the other
-        # account's poll, so after the newest refused poll the rule also keeps the
-        # row until a poll of any account is good or every account has polled
-        # twice more. The rule gives one row for the bridge while an account fails
-        # on a refusal or that wait lasts, valued at the failed polls of every
-        # failing account. The refused account's first good poll clears it, which
-        # starts the hour of `for:` over. An account refused at start is never
-        # polled, which PlayStationSignInLost covers.
+        # account's poll, and then neither account's next good poll shows that the
+        # refused one recovered. So after the newest refusal given to a poll, the
+        # rule also keeps the row while some account has had no good poll since
+        # that refusal and some account has finished fewer than two polls since
+        # it: an account's first poll to finish after a refusal can be the refused
+        # one, and its second surely started after it. The rule gives one row for
+        # the bridge while an account fails on a refusal or that wait lasts,
+        # valued at the failed polls of every failing account. The refused
+        # account's first good poll clears it when every account has had a good
+        # poll since the refusal; while another account's polls fail with other
+        # errors, it clears up to one poll later. Either clears it and starts the
+        # hour of `for:` over. An account refused at start is never polled, which
+        # PlayStationSignInLost covers.
         #
         # The row has no account label, because the refusal line does not name its
         # account, and a label that changes makes vmalert start a new alert and its
         # hour over. The summary's query names the account only while it is the
-        # one account whose polls failed in the last 5 minutes. It reads each
-        # account's polls from its own messages and counts only finished ones, so
-        # the state message of a poll whose availability is not logged yet counts
-        # for nothing.
+        # one account whose polls failed in the last 5 minutes and one of the
+        # refusals in them must be its own: every account has finished a poll
+        # since the newest refusal, so none belongs to an unfinished poll, or the
+        # refusals while running are at least as many as the accounts, more than
+        # the unfinished polls of the other accounts, one each, can hold. It reads
+        # each account's polls from its own messages and counts only finished
+        # ones, so the state message of a poll whose availability is not logged
+        # yet counts for nothing.
         - alert: PlayStationSignInFailing
           expr: |-
             _time:5m {kubernetes.pod_namespace="default", kubernetes.container_name="ps5"}
@@ -138,25 +148,30 @@ spec:
             | format if (refusal:="") "0" as refusal
             | format if ("Activity for this account will not be tracked") "1" as start_refusal
             | format if (start_refusal:="") "0" as start_refusal
-            | total_stats by (failed_poll) sum(refusal) as refusals, sum(start_refusal) as start_refusals
+            | format if (refusal:=1) "<_time>" as refusal_at
+            | format if (refusal_at:="") "0" as refusal_at
+            | total_stats by (failed_poll)
+                sum(refusal) as refusals,
+                sum(start_refusal) as start_refusals,
+                max(refusal_at) as refusal_line_at
             | filter completes:=1
             | math refusals - start_refusals as refused
-            | format if (fails:=1 refused:>0) "<_time>" as refused_at
+            | format if (fails:=1 refused:>0) "<refusal_line_at>" as refused_at
             | format if (refused_at:="") "0" as refused_at
-            | format if (poll_states:>0) "<_time>" as good_at
-            | format if (good_at:="") "0" as good_at
-            | total_stats max(refused_at) as last_refused_at, max(good_at) as last_good_at
+            | total_stats max(refused_at) as last_refused_at
             | math _time - last_refused_at as after_refused
             | stats by (account_id)
                 count() as polls,
                 count() if (poll_states:>0) as good_polls,
                 count() if (after_refused:>0) as polls_after_refused,
+                count() if (after_refused:>0 poll_states:>0) as good_polls_after_refused,
                 max(account_poll) as last_poll,
                 max(account_poll) if (poll_states:>0) as last_good_poll,
                 max(account_poll) if (fails:=1 refused:>0) as last_refused_poll,
-                max(last_refused_at) as last_refused_at,
-                max(last_good_at) as last_good_at
-            | total_stats min(polls_after_refused) as fewest_polls_after_refused
+                max(last_refused_at) as last_refused_at
+            | total_stats
+                min(polls_after_refused) as fewest_polls_after_refused,
+                min(good_polls_after_refused) as fewest_good_polls_after_refused
             | math polls - good_polls as failed_polls,
                 last_poll - last_good_poll as polls_since_good,
                 last_poll - last_refused_poll as polls_since_refused
@@ -165,10 +180,10 @@ spec:
                 count() if (polls_since_refused:=0) as refused_now,
                 sum(failed_polls) as failed_polls,
                 max(last_refused_at) as last_refused_at,
-                max(last_good_at) as last_good_at,
-                max(fewest_polls_after_refused) as fewest_polls_after_refused
-            | math last_refused_at - last_good_at as refused_after_good
-            | filter refused_now:>0 or (refused_after_good:>0 fewest_polls_after_refused:<2)
+                max(fewest_polls_after_refused) as fewest_polls_after_refused,
+                max(fewest_good_polls_after_refused) as fewest_good_polls_after_refused
+            | filter refused_now:>0
+                or (last_refused_at:>0 fewest_good_polls_after_refused:=0 fewest_polls_after_refused:<2)
             | fields failed_polls
           for: 1h
           labels:
@@ -178,7 +193,8 @@ spec:
             summary: |-
               {{- $failed := query `
                 _time:5m {kubernetes.pod_namespace="default", kubernetes.container_name="ps5"}
-                  "MQTT Message received ps5-mqtt/account/"
+                  ("MQTT Message received ps5-mqtt/account/" OR "Is your NPSSO code valid?"
+                    OR "Activity for this account will not be tracked")
                   kubernetes.container_id:in(
                     _time:14d {kubernetes.pod_namespace="default", kubernetes.container_name="ps5"}
                     | sort by (_time desc) | limit 1 | fields kubernetes.container_id
@@ -186,17 +202,39 @@ spec:
                 | extract_regexp "ps5-mqtt/account/(?P<account_id>[0-9]+)(?P<topic>/availability)?$"
                 | format if (topic:"/availability") "1" as completes
                 | format if (completes:="") "0" as completes
+                | format if ("Is your NPSSO code valid?") "1" as refusal
+                | format if (refusal:="") "0" as refusal
+                | format if ("Activity for this account will not be tracked") "1" as start_refusal
+                | format if (start_refusal:="") "0" as start_refusal
                 | math round(_time / 1000) as _time
+                | format if (refusal:=1) "<_time>" as refusal_at
+                | format if (refusal_at:="") "0" as refusal_at
+                | total_stats
+                    sum(refusal) as refusals,
+                    sum(start_refusal) as start_refusals,
+                    max(refusal_at) as last_refusal_at
+                | filter account_id:!""
                 | sort by (_time)
                 | running_stats by (account_id) sum(completes) as account_completed
                 | math account_completed + 1 - completes as account_poll
                 | stats by (account_id, account_poll)
                     count() if (topic:"/availability") as availability,
-                    count() if (topic:"") as states
+                    count() if (topic:"") as states,
+                    max(_time) as done_at,
+                    max(refusals) as refusals,
+                    max(start_refusals) as start_refusals,
+                    max(last_refusal_at) as last_refusal_at
                 | filter availability:>0
-                | stats by (account_id) count() as polls, count() if (states:>0) as good_polls
-                | math polls - good_polls as failed_polls
-                | filter failed_polls:>0
+                | math done_at - last_refusal_at as after_refusal
+                | stats by (account_id)
+                    count() as polls,
+                    count() if (states:>0) as good_polls,
+                    count() if (after_refusal:>0) as polls_after_refusal,
+                    max(refusals) as refusals,
+                    max(start_refusals) as start_refusals
+                | total_stats count() as accounts, min(polls_after_refusal) as fewest_polls_after_refusal
+                | math polls - good_polls as failed_polls, refusals - start_refusals - accounts as spare_refusals
+                | filter failed_polls:>0 (spare_refusals:>=0 or fewest_polls_after_refusal:>0)
                 | fields account_id, failed_polls
               ` -}}
               PS5 bridge cannot sign in to {{ if eq (len $failed) 1 }}PlayStation account {{ $failed | first | label "account_id" }}{{ else }}a PlayStation account{{ end }}: renew its token
@@ -206,9 +244,10 @@ spec:
               sign-in and the NPSSO token, and the bridge's log says "Is your NPSSO code valid?". The account's
               PlayStation entities in Home Assistant stay unavailable. When the summary names the account, it is the
               Home Assistant MQTT device "PSN <username>" whose topics start with ps5-mqtt/account/<that id>. When it
-              names none, polls of more than one account failed in the last 5 minutes, and the log does not say
-              which one PlayStation refused: restart the bridge, and PlayStationSignInLost names each account whose
-              sign-in PlayStation refuses at start. Renew the NPSSO token in the psn-accounts secret and restart the
+              names none, polls of more than one account failed in the last 5 minutes, or a refusal can still belong
+              to another account's poll that has not finished, and the log does not say which account PlayStation
+              refused: restart the bridge, and PlayStationSignInLost names each account whose sign-in PlayStation
+              refuses at start. Renew the NPSSO token in the psn-accounts secret and restart the
               bridge, as https://smithsimms.atlassian.net/wiki/spaces/HA/pages/333971458 says.
             runbook_url: https://smithsimms.atlassian.net/wiki/spaces/HA/pages/333971458
             dashboard_url: https://grafana.smith-simms.family/d/logs/logs?orgId=1&from=now-24h&to=now&var-namespace=default&var-container=ps5
