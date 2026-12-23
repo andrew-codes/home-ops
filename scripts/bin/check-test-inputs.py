@@ -14,12 +14,14 @@ runs no command and needs no audit, because the pass it replays was audited when
         do not cover.
   trace the command must start in the trace, or there is nothing to judge.
 
-The task knows its target from the NX_TASK_TARGET_* variables Nx sets. The audit runs when the run
-has an Nx Cloud token, whose results other runs reuse, or when AUDIT_TEST_INPUTS=1 asks for it, as
-`AUDIT_TEST_INPUTS=1 yarn nx run-many --target=test --skip-nx-cache` does to check every test. It
-needs strace; with a token and no strace the task fails instead of running unaudited. With neither
-token nor request the command runs as it is. Set TRACE_LOG_DIR to keep the raw traces off a small
-/tmp.
+The task knows its target from the NX_TASK_TARGET_* variables Nx sets. The audit runs when
+AUDIT_TEST_INPUTS=1, which CI sets on every step that may use the cache. The variable and this
+file are Nx inputs of every cacheable test (testShared in nx.json), so a result an audited run
+stores is keyed apart from an ordinary local result, and a change to this file misses every old
+pass. It needs strace; when the audit is asked for and strace is missing the task fails instead of
+running unaudited. Without the variable the command runs as it is. Arguments after the command are
+appended to it, as Nx forwards them to a test command. Set TRACE_LOG_DIR to keep the raw traces off
+a small /tmp.
 """
 
 import json
@@ -184,7 +186,10 @@ def read_accesses(lines, start_dir, commands):
 
 
 def tracked_files():
-    out = sh(["git", "ls-files", "-z"]).stdout
+    done = sh(["git", "ls-files", "-z"])
+    if done.returncode != 0:
+        raise SystemExit(f"cannot list the tracked files, so the reads cannot be judged: {done.stderr}")
+    out = done.stdout
     return {f for f in out.split("\0") if f}
 
 
@@ -262,11 +267,12 @@ def resolved_inputs(target):
 
 
 def audit_wanted():
-    return bool(os.environ.get("NX_CLOUD_ACCESS_TOKEN")) or os.environ.get("AUDIT_TEST_INPUTS") == "1"
+    return os.environ.get("AUDIT_TEST_INPUTS") == "1"
 
 
-def exec_command(command):
+def exec_command(command, args=()):
     """Runs the task's command; with the audit on, fails unless every read was declared."""
+    command = " ".join([command, *(shlex.quote(a) for a in args)])
     plain = ["sh", "-c", command]
     if not audit_wanted():
         return subprocess.run(plain).returncode
@@ -289,9 +295,9 @@ def exec_command(command):
 
 
 def main(argv):
-    if len(argv) != 2 or argv[0] != "--exec":
-        raise SystemExit("usage: check-test-inputs.py --exec '<command>'")
-    return exec_command(argv[1])
+    if len(argv) < 2 or argv[0] != "--exec":
+        raise SystemExit("usage: check-test-inputs.py --exec '<command>' [arguments...]")
+    return exec_command(argv[1], argv[2:])
 
 
 if __name__ == "__main__":
