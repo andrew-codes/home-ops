@@ -13,8 +13,9 @@ metadata:
   name: pve-expected-nodes
 spec:
   groups:
-    # One series per monitored node, pve-next included, so the pve NVMe reports panel of the
-    # Hardware health dashboard keeps a node listed while it is silent, until it is taken off here.
+    # One series per monitored node, pve-next included. The pve NVMe reports panel of the Hardware
+    # health dashboard shows only these nodes and keeps one listed while it is silent. It reads the
+    # last 2 minutes of the record, so a node taken off here leaves the panel within that time.
     # A dashboard cannot take the Flux substitution, whose syntax its Grafana variables share, so
     # the private name reaches it only through this record. Without the secret both lines name
     # pve-next and the or keeps one of them.
