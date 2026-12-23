@@ -36,6 +36,20 @@ const run = async (
   const nutMonitorPassword = await configurationApi.get("nut/monitor-password")
   // The UPS (NUT) server is the TrueNAS box, see apps/truenas.
   const nutServerAddress = await configurationApi.get("truenas/ip")
+  // The WinNUT-Client step hands these to its script as environment variables,
+  // and Windows PowerShell drops a variable set to an empty string, so an empty
+  // field would reach the script as "not set", at the end of the play.
+  for (const [field, value] of [
+    ["nut/monitor-username", nutMonitorUsername],
+    ["nut/monitor-password", nutMonitorPassword],
+    ["truenas/ip", nutServerAddress],
+  ]) {
+    if (value === "") {
+      throw new Error(
+        `${field} is empty in 1Password. The WinNUT-Client step needs it: fill it in, then run the deploy again.`,
+      )
+    }
+  }
   // The cluster node scrapes the exporters this deploy installs, so the
   // firewall rules for their ports name this address and no other.
   const k8sNodeIp = await configurationApi.get("k8s/ip")

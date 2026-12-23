@@ -124,6 +124,21 @@ describe("deploy", () => {
     expect(runPlaybook).not.toHaveBeenCalled()
   })
 
+  // A deploy reached the WinNUT-Client step with nut/monitor-username empty in
+  // 1Password and stopped there, at the end of the play, with "Required
+  // environment variable NUT_MONITOR_USERNAME is not set": Windows PowerShell
+  // drops a variable set to an empty string. op read gives an empty field as "".
+  it.each(["nut/monitor-username", "nut/monitor-password", "truenas/ip"])(
+    "stops before the play when %s is empty in 1Password",
+    async (field) => {
+      await expect(deploy(configurationApi({ [field]: "" }))).rejects.toThrow(
+        `${field} is empty in 1Password`,
+      )
+
+      expect(runPlaybook).not.toHaveBeenCalled()
+    },
+  )
+
   it("leaves no file in the project holding a password or a key", async () => {
     await deploy(configurationApi())
 

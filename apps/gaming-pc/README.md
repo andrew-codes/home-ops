@@ -524,6 +524,12 @@ monitoring plus auto-shutdown, not just alerting.
   `nut/monitor-username` / `nut/monitor-password` 1Password fields via
   `configurationApi` in [`scripts/deploy.ts`](scripts/deploy.ts) - one monitor
   account for every client, matching how the NAS itself models it.
+- **An empty NUT value stops the deploy before the play starts.** When
+  `nut/monitor-username`, `nut/monitor-password` or `truenas/ip` is empty in
+  1Password, `deploy.ts` stops and names that field. The step hands those values
+  to its script as environment variables, and Windows PowerShell drops a variable
+  set to an empty string, so without this the play ran to its last step and
+  failed with `Required environment variable NUT_MONITOR_USERNAME is not set`.
 
 ### The Microsoft Store apps are best-effort
 
