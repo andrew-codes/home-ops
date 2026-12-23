@@ -8,6 +8,10 @@ test lands in a part without anyone listing it. A part holds whole units: a clas
 setUpClass is one unit, because it builds a Docker image once for all its tests and two
 processes would build it twice; every other test is a unit of its own. Units go to
 parts * processes buckets by weight, heaviest first, and bucket b belongs to part b % parts.
+
+A part fails when a test skips, other than those that run only inside the disposable guest. A
+test here skips when a tool or the Docker daemon it needs is missing, and Nx stores a passing part
+for reuse, so a pass must mean every test ran.
 """
 
 import argparse
@@ -38,6 +42,9 @@ WEIGHTS = {
 }
 PREFIX_WEIGHTS = {"test_verify.": 20}
 DEFAULT_WEIGHT = 1
+# These run only inside the Ubuntu guest that test_otel_collector.PackageInstallInGuestTests
+# starts, which fails when one of them skips there; everywhere else they skip.
+GUEST_ONLY = ("test_deploy.OtelCollectorPackageGuestTests.",)
 
 
 def weight(unit, ids):
@@ -164,6 +171,11 @@ def main():
     print(f"classes with a fixture in {label}, fixture and tests together:")
     for seconds, name in sorted((t for _, _, timed in results for t in timed), reverse=True):
         print(f"  {seconds:8.2f}s {name}")
+    guest_only = sum(1 for units in groups for _, ids in units for i in ids if i.startswith(GUEST_ONLY))
+    if skipped > guest_only:
+        print(f"{label} fails: {skipped - guest_only} tests skipped beyond the {guest_only} that run only in the guest, "
+              "so a tool or the Docker daemon they need is missing")
+        return 1
     return 1 if any(code for code, _, _ in results) else 0
 
 
