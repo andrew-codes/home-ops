@@ -5151,7 +5151,7 @@ const RAW_RUNTIME_STATE =
         "packageDependencies": [\
           ["@hono/node-server", "virtual:7e30592d96b6e4806582d8f5e82c357b87c4f4c33a598a982659bd5a5d5d7cf48a573f6b72278f4c4154d580288d0e12df2a50bb4e4307fda4328a576f512e07#npm:2.1.11"],\
           ["@types/hono", null],\
-          ["hono", "npm:4.13.24"]\
+          ["hono", "npm:4.13.28"]\
         ],\
         "packagePeers": [\
           "@types/hono",\
@@ -5175,7 +5175,7 @@ const RAW_RUNTIME_STATE =
           ["@hono/node-ws", "virtual:7e30592d96b6e4806582d8f5e82c357b87c4f4c33a598a982659bd5a5d5d7cf48a573f6b72278f4c4154d580288d0e12df2a50bb4e4307fda4328a576f512e07#npm:1.3.1"],\
           ["@types/hono", null],\
           ["@types/hono__node-server", null],\
-          ["hono", "npm:4.13.24"],\
+          ["hono", "npm:4.13.28"],\
           ["ws", "virtual:30b3c046622fc7f5b0f26e93e84f623a7805eb7f3640a688e54d4f5345af7a1b3576c6720b03642934eb81ce8f25676e9ea43b974b80d731a78013fbd38f6101#npm:8.23.0"]\
         ],\
         "packagePeers": [\
@@ -5201,7 +5201,7 @@ const RAW_RUNTIME_STATE =
           ["@hono/zod-validator", "virtual:7e30592d96b6e4806582d8f5e82c357b87c4f4c33a598a982659bd5a5d5d7cf48a573f6b72278f4c4154d580288d0e12df2a50bb4e4307fda4328a576f512e07#npm:0.7.6"],\
           ["@types/hono", null],\
           ["@types/zod", null],\
-          ["hono", "npm:4.13.24"],\
+          ["hono", "npm:4.13.28"],\
           ["zod", "npm:4.6.7"]\
         ],\
         "packagePeers": [\
@@ -5907,7 +5907,7 @@ const RAW_RUNTIME_STATE =
           ["dedent", "virtual:f7679858c638e2e5ade31901dd2b1e5007918fdc7d84fefb11f4200f46ba2e43b9d662fb793507b517bb1e725144e51f6d68f60f9f6100fd52144f042f58f0bc#npm:1.7.2"],\
           ["dotenv", "npm:16.6.1"],\
           ["exit-hook", "npm:4.0.0"],\
-          ["hono", "npm:4.13.24"],\
+          ["hono", "npm:4.13.28"],\
           ["langsmith", "virtual:3bda92c588ffef2ad850deb7b535e5896dbf71b5d2da497290f7e82e65857176d6a0a0bf2f8def6f4c4da198348d53f5bb2915f905432c11002ea63ebb145d38#npm:0.14.6"],\
           ["open", "npm:10.2.0"],\
           ["semver", "npm:7.8.6"],\
@@ -12343,10 +12343,10 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["hono", [\
-      ["npm:4.13.24", {\
-        "packageLocation": "./.yarn/cache/hono-npm-4.13.24-45dbdbe8ee-13c73f9cd8.zip/node_modules/hono/",\
+      ["npm:4.13.28", {\
+        "packageLocation": "./.yarn/cache/hono-npm-4.13.28-36d3bbbb73-59f7b03bf1.zip/node_modules/hono/",\
         "packageDependencies": [\
-          ["hono", "npm:4.13.24"]\
+          ["hono", "npm:4.13.28"]\
         ],\
         "linkType": "HARD"\
       }]\
