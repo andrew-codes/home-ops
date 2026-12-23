@@ -1,5 +1,5 @@
 import { describe, expect, test } from "@jest/globals"
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
 import {
   existsSync,
@@ -47,6 +47,28 @@ describe("buildPlaybookCommand", () => {
       `"ansible_python_interpreter":"/usr/bin/python3.11"`,
     )
     expect(command).not.toContain(`"/usr/bin/python3"`)
+  })
+
+  // Intent: a deploy run from a checkout whose path has spaces (or quotes) must still start.
+  test("hands a playbook and key path with spaces to ansible-playbook as one argument each", () => {
+    const command = buildPlaybookCommand(
+      "/Users/dev/My Projects/it's/play.yml",
+      ["a"],
+      {},
+      "/Users/dev/My Keys/id key",
+    )
+    const run = spawnSync(
+      "sh",
+      ["-c", `ansible-playbook() { for argument in "$@"; do echo "ARG:$argument"; done; }; ${command}`],
+      { encoding: "utf8" },
+    )
+
+    expect(run.stdout.split("\n")).toEqual(
+      expect.arrayContaining([
+        "ARG:/Users/dev/My Projects/it's/play.yml",
+        "ARG:/Users/dev/My Keys/id key",
+      ]),
+    )
   })
 
   test("passes the private key when given", () => {

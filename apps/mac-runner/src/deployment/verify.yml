@@ -20,7 +20,7 @@
       sudoers_files: "sudo -n ls /etc/sudoers.d"
       sudoers_text: "sudo -n cat {{ sudoers_file }}"
       sudoers_mode: "sudo -n stat -f '%Sp %Su' {{ sudoers_file }}"
-      password_ssh: "sudo -n /usr/sbin/sshd -T | grep -E '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin) '"
+      password_ssh: "sudo -n /usr/sbin/sshd -T | grep -Ei '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin) '"
       remote_login: sudo -n launchctl print system/com.openssh.sshd
       authorized_keys: "cat {{ admin_home }}/.ssh/authorized_keys"
       computer_name: scutil --get ComputerName
@@ -113,14 +113,14 @@
             ok: "{{ r.sudo_works.rc == 0 }}"
           - name: "exactly one sudoers file ({{ sudoers_file | basename }}), owned by root and read-only"
             ok: >-
-              {{ r.sudoers_files.stdout_lines == [sudoers_file | basename] and
+              {{ (r.sudoers_files.stdout_lines | reject('in', sudoers_foreign_files) | list) == [sudoers_file | basename] and
                  r.sudoers_text.stdout | trim == admin_username ~ ' ALL=(ALL) NOPASSWD:ALL' and
                  r.sudoers_mode.stdout | trim == '-r--r----- root' }}
           - name: SSH takes keys only (no password, no keyboard-interactive, no root)
             ok: >-
-              {{ 'passwordauthentication no' in r.password_ssh.stdout and
-                 'kbdinteractiveauthentication no' in r.password_ssh.stdout and
-                 'permitrootlogin no' in r.password_ssh.stdout }}
+              {{ 'passwordauthentication no' in r.password_ssh.stdout | lower and
+                 'kbdinteractiveauthentication no' in r.password_ssh.stdout | lower and
+                 'permitrootlogin no' in r.password_ssh.stdout | lower }}
           - name: Remote Login is on
             ok: "{{ r.remote_login.rc == 0 }}"
           - name: "authorized_keys holds the operator's keys, and no other"

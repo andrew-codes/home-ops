@@ -139,6 +139,21 @@ suite("verify.yml", () => {
     expect(failing(lines)).toEqual(["backroom-ci is a standard user (not an administrator)"])
   })
 
+  // Intent: devtools' nix-darwin writes its own sudoers file on the real Mac; it is not a second file of this deploy.
+  it("passes with the sudoers file nix-darwin adds", () => {
+    const { lines } = verify({ ...readings, sudoers_files: { out: "10-nix-darwin-extra-config\n90-mac-runner-admin\n" } })
+    expect(failing(lines)).toEqual([])
+  })
+
+  // Intent: the Mac's sshd prints its keys in mixed case; the real reading must be judged as it is.
+  it("reads sshd's mixed-case keys, and still fails when a password is allowed", () => {
+    const mixed = (password: string) => `PermitRootLogin no\nPasswordAuthentication ${password}\nKbdInteractiveAuthentication no\n`
+    expect(failing(verify({ ...readings, password_ssh: { out: mixed("no") } }).lines)).toEqual([])
+    expect(failing(verify({ ...readings, password_ssh: { out: mixed("yes") } }).lines)).toEqual([
+      "SSH takes keys only (no password, no keyboard-interactive, no root)",
+    ])
+  })
+
   // Intent: "one sudoers file that BACK-23 removes later".
   it("fails when a second sudoers file exists", () => {
     const { status, lines } = verify({
