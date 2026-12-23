@@ -1,10 +1,10 @@
 import { execFile, spawn } from "node:child_process"
 import { createHash, createPublicKey } from "node:crypto"
-import { constants as fsConstants, existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import net from "node:net"
-import { access, appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
-import { homedir, tmpdir, userInfo } from "node:os"
-import { dirname, join } from "node:path"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir, userInfo } from "node:os"
+import { join } from "node:path"
 
 /**
  * Reads the SSH public key lists held in the Home Ops 1Password fields: one
@@ -337,133 +337,13 @@ const acceptedFingerprint = (log: string): string | undefined => {
 }
 
 /**
- * The host key options of a connection. Off, as the deploys of the other machines
- * run: nothing is checked or remembered. Strict, a first sight of a host is
- * remembered in the named known_hosts file and a later different key is refused,
- * so a password never goes to an impostor. A probe that is not strict also leaves
- * known_hosts alone.
- *
- * Strict options come first on every command line, so they outrank the user's
- * configuration, and they are the same for the probe, the shared connection and
- * Ansible's reconnects but for the store: the first connections use
- * `knownHostsFile` (accept-new), the reconnects the pin of the key the shared
- * connection verified (yes).
- */
-const hostKeyArgs = (
-  strict: boolean,
-  probe: boolean,
-  knownHostsFile: string,
-  {
-    entry,
-    port,
-    pinned = false,
-  }: {
-    /** How the store names the endpoint: the host, or [host]:port off port 22. */
-    entry?: string
-    port?: number
-    pinned?: boolean
-  } = {},
-): string[] => {
-  if (!strict) {
-    return [
-      "-o",
-      "StrictHostKeyChecking=no",
-      ...(probe ? ["-o", "UserKnownHostsFile=/dev/null"] : []),
-    ]
-  }
-  return [
-    "-o",
-    `StrictHostKeyChecking=${pinned ? "yes" : "accept-new"}`,
-    // The named file is the only store, whatever the configuration says, so the documented
-    // `ssh-keygen -R` after a wipe forgets the one record every connection trusts: no global
-    // file, DNS record, command or certificate authority vouches for a key.
-    "-o",
-    `UserKnownHostsFile=${knownHostsFile}`,
-    "-o",
-    "GlobalKnownHostsFile=/dev/null",
-    "-o",
-    "VerifyHostKeyDNS=no",
-    "-o",
-    "KnownHostsCommand=none",
-    "-o",
-    "HostKeyAlgorithms=-*-cert-v01@openssh.com",
-    // The store keeps the first key alone: the server adds none of its other keys and no
-    // address record goes beside it.
-    "-o",
-    "UpdateHostKeys=no",
-    "-o",
-    "CheckHostIP=no",
-    // One endpoint under one name: the record looked up after the first connection, and
-    // pinned for the reconnects, is the one every connection used.
-    ...(entry === undefined ? [] : ["-o", `HostKeyAlias=${entry}`]),
-    ...(port === undefined ? [] : ["-o", `Port=${port}`]),
-  ]
-}
-
-/** How known_hosts names an endpoint: the host, or [host]:port off port 22. */
-const knownHostsEntry = (host: string, port: number | string | undefined): string =>
-  port === undefined || String(port) === "22" ? host : `[${host}]:${port}`
-
-/**
- * Writes the record of the key the server just presented, and only that key, to `pinFile`, so a
- * later connection can be held to it by itself. Returns false when no such record exists.
- */
-const pinPresentedKey = async (
-  file: string,
-  entry: string | undefined,
-  fingerprint: string | undefined,
-  pinFile: string,
-): Promise<boolean> => {
-  if (entry === undefined || fingerprint === undefined) return false
-  const found = await run("ssh-keygen", ["-F", entry, "-f", file], 10_000)
-  if (!found.ok) return false
-  const probeFile = `${pinFile}.candidate`
-  const kept: string[] = []
-  for (const line of found.stdout.split("\n")) {
-    if (line.trim() === "" || line.startsWith("#")) continue
-    await writeFile(probeFile, `${line}\n`, { mode: 0o600 })
-    const shown = await run("ssh-keygen", ["-l", "-f", probeFile], 10_000)
-    if (shown.ok && shown.stdout.split(/\s+/).includes(fingerprint)) kept.push(line)
-  }
-  await rm(probeFile, { force: true })
-  if (kept.length === 0) return false
-  await writeFile(pinFile, `${kept.join("\n")}\n`, { mode: 0o600 })
-  return true
-}
-
-const defaultKnownHostsFile = (): string => join(homedir(), ".ssh", "known_hosts")
-
-/**
- * Makes sure a first sight of the host can be remembered: the file's folder exists and the
- * file can be written. Throws before any connection, so a password is never handed to a host
- * whose key could not be kept. The path has no blanks because it travels in ssh arguments.
- */
-const requireWritableKnownHosts = async (file: string): Promise<void> => {
-  if (/\s/.test(file)) {
-    throw new Error(`The known hosts file ${file} has a blank in its path; ssh arguments cannot carry it.`)
-  }
-  try {
-    await mkdir(dirname(file), { recursive: true, mode: 0o700 })
-    await appendFile(file, "", { mode: 0o600 })
-    await access(file, fsConstants.W_OK)
-  } catch (error) {
-    throw new Error(
-      `The known hosts file ${file} cannot be written, so the Mac's host key could not be remembered: ${(error as Error).message}`,
-    )
-  }
-}
-
-/**
  * Whether one fresh, non-interactive connection to `destination` (user@host) logs
  * in with the one identity in `sshCommonArgs`. It never shares a connection; a
  * rejected key, no route or a locked agent read as "no". The login counts only
  * when the key the server accepted is the selected one, as ssh's own log shows by
- * fingerprint. By default it trusts every host key and writes no known_hosts
- * entry. With `strictHostKeys` it checks the host's key against `knownHostsFile`
- * alone, under the name ssh's configuration gives the endpoint, remembers a first
- * sight there and fails on a different key; `sshCommonArgs` from
- * withSshPublicKeyIdentities already lead with those options for the deploy's
- * own endpoint.
+ * fingerprint. It trusts every host key and writes no known_hosts entry, unless
+ * `hostKeyArgs` (ssh `-o` options, the same a deploy gives
+ * withSshPublicKeyIdentities) decide host key trust instead.
  */
 const probeSshLogin = async (
   destination: string,
@@ -471,13 +351,11 @@ const probeSshLogin = async (
   {
     connectTimeoutSeconds = 5,
     sshCommand = "ssh",
-    strictHostKeys = false,
-    knownHostsFile = defaultKnownHostsFile(),
+    hostKeyArgs,
   }: {
     connectTimeoutSeconds?: number
     sshCommand?: string
-    strictHostKeys?: boolean
-    knownHostsFile?: string
+    hostKeyArgs?: ReadonlyArray<string>
   } = {},
 ): Promise<boolean> => {
   const selectedFile = identityFileOf(sshCommonArgs)
@@ -487,9 +365,6 @@ const probeSshLogin = async (
   const selected = fingerprintOf(
     blobOf(readFileSync(publicHalfOf(selectedFile), "utf8")),
   )
-  const entry = strictHostKeys
-    ? (await configuredFor(sshCommand, destination)).hostEntry
-    : undefined
   // A probe shares no connection, so the deploy's own ControlPath is left out.
   const tokens = sshCommonArgs.split(/\s+/).filter(Boolean)
   const args = tokens.filter(
@@ -500,6 +375,8 @@ const probeSshLogin = async (
   const probe = await run(
     sshCommand,
     [
+      // ssh keeps the first value it reads for an option, so the host key options lead.
+      ...(hostKeyArgs ?? []),
       ...args,
       "-v",
       "-o",
@@ -512,7 +389,14 @@ const probeSshLogin = async (
       "BatchMode=yes",
       "-o",
       `ConnectTimeout=${connectTimeoutSeconds}`,
-      ...hostKeyArgs(strictHostKeys, true, knownHostsFile, { entry }),
+      ...(hostKeyArgs === undefined
+        ? [
+            "-o",
+            "StrictHostKeyChecking=no",
+            "-o",
+            "UserKnownHostsFile=/dev/null",
+          ]
+        : []),
       destination,
       "exit",
     ],
@@ -638,13 +522,7 @@ const startKeyAgent = async (
 const configuredFor = async (
   sshCommand: string,
   destination: string,
-): Promise<{
-  agent: string | undefined
-  identityFiles: string[]
-  /** How known_hosts names the endpoint: the host, or [host]:port off port 22. */
-  hostEntry: string | undefined
-  host: string | undefined
-}> => {
+): Promise<{ agent: string | undefined; identityFiles: string[] }> => {
   const { ok, stdout } = await run(sshCommand, ["-G", destination], 10_000)
   const lines = ok ? stdout.split("\n") : []
   const values = (name: string): string[] =>
@@ -668,17 +546,10 @@ const configuredFor = async (
       ? join(home, file.slice(2))
       : file.replace(/%d/g, home),
   )
-  const host = values("hostname")[0]
-  const port = values("port")[0]
-  const hostEntry = host === undefined ? undefined : knownHostsEntry(host, port)
-  return { agent: agent || undefined, identityFiles, hostEntry, host }
+  return { agent: agent || undefined, identityFiles }
 }
 
-type Connection = {
-  close: () => Promise<void>
-  /** The host key the server presented on this connection, as SHA256:... */
-  hostKey: string | undefined
-}
+type Connection = { close: () => Promise<void> }
 
 /**
  * Opens the one ssh connection the deploy's commands and file transfers share: a
@@ -692,7 +563,6 @@ const openConnection = async (
   identityArgs: string[],
   controlPath: string,
   fingerprint: string,
-  hostArgs: string[],
 ): Promise<Connection> => {
   const child = spawn(
     sshCommand,
@@ -711,7 +581,10 @@ const openConnection = async (
       "BatchMode=yes",
       "-o",
       "ConnectTimeout=10",
-      ...hostArgs,
+      // The deploy runs with Ansible's host key checking off; the connection it
+      // shares must not be stricter than the one it replaces.
+      "-o",
+      "StrictHostKeyChecking=no",
       destination,
     ],
     { stdio: ["ignore", "ignore", "pipe"], env: process.env },
@@ -741,7 +614,7 @@ const openConnection = async (
       `The server accepted a different key than the selected one for ${destination}, so the deploy would not be tied to it.`,
     )
   }
-  return { close, hostKey: /Server host key: \S+ (SHA256:\S+)/.exec(log)?.[1] }
+  return { close }
 }
 
 const hostOf = (destination: string): string =>
@@ -771,15 +644,11 @@ type Isolation = {
    */
   hostKey?: string
   /**
-   * Check the host's key on every connection of the deploy, the probes, the shared
-   * connection and Ansible's reconnects: a first sight is remembered in
-   * `knownHostsFile`, the only store consulted, and a different key is refused.
+   * Instead of `hostKey`, the ssh `-o` options that decide host key trust, for a deploy
+   * that keeps its own store of host keys. They take the place of the pin's options:
+   * they lead every option list, the probe's, the shared master's and Ansible's own.
    */
-  strictHostKeys?: boolean
-  /** The store strict mode remembers hosts in; ~/.ssh/known_hosts by default. */
-  knownHostsFile?: string
-  /** Strict mode: the port every connection of the deploy uses, whatever the configuration says. */
-  port?: number
+  hostKeyArgs?: ReadonlyArray<string>
 }
 
 /**
@@ -793,13 +662,14 @@ type Isolation = {
  * (so the user's other agent keys are not offered), certificate algorithms off,
  * and, when the user's configuration names that key's private file, that file by
  * its name. The rest of the ssh configuration (route, jump hosts and their logins,
- * and, unless `strictHostKeys`, host verification) is left alone, so a key file it
- * names for the target may still be tried after the selected key; such a login
- * never counts, because the probe and the first connection check the accepted
- * key's fingerprint. A later reconnect is not checked, but it tries the selected
- * key first. For the first key that logs in, the deploy also opens one
- * control-master connection and multiplexes its commands and transfers over it.
- * When no key logs in, the deploy gets password options if
+ * and host verification unless `hostKey` or `hostKeyArgs` decide it) is left
+ * alone, so a key file it names for the target may
+ * still be tried after the selected key; such a login never counts, because the
+ * probe and the first connection check the accepted key's fingerprint. A later
+ * reconnect is not checked, but it tries the selected key first. For the first
+ * key that logs in, the deploy also opens one control-master connection and
+ * multiplexes its commands and
+ * transfers over it. When no key logs in, the deploy gets password options if
  * `preferredAuthentications` allows a password (the Proxmox first run) and
  * otherwise the first key's options, which fail on their own.
  *
@@ -814,16 +684,17 @@ const withSshPublicKeyIdentities = async <T>(
       login: (sshCommonArgs: string) => Promise<boolean>,
     ) => Promise<SshIdentity>,
   ) => Promise<T>,
-  {
-    destination,
-    sshCommand = "ssh",
-    hostKey,
-    strictHostKeys = false,
-    knownHostsFile = defaultKnownHostsFile(),
-    port,
-  }: Isolation,
+  { destination, sshCommand = "ssh", hostKey, hostKeyArgs }: Isolation,
 ): Promise<T> => {
-  if (strictHostKeys) await requireWritableKnownHosts(knownHostsFile)
+  if (hostKey !== undefined && hostKeyArgs !== undefined) {
+    throw new Error("Give the host key or the host key options, not both.")
+  }
+  // sshCommonArgs travel as one string that Ansible and the probe split at blanks.
+  if (hostKeyArgs?.some((arg) => /\s/.test(arg))) {
+    throw new Error(
+      "A host key option holds a blank, which the ssh options cannot carry.",
+    )
+  }
   const directory = await mkdtemp(join(tmpdir(), "operator-keys-"))
   // A unix socket path is limited to 104 characters on macOS, and this folder, the
   // socket's name and the suffix ssh adds to it take 33. macOS's own temp directory
@@ -854,7 +725,7 @@ const withSshPublicKeyIdentities = async <T>(
     }
     // ssh keeps the first value of an option, so these lead every option list below and
     // outrank the "no" that the probe, the master and Ansible add after them.
-    let pinArgs: string[] = []
+    let pinArgs: string[] = [...(hostKeyArgs ?? [])]
     if (hostKey !== undefined) {
       const key = parseHostKey(hostKey)
       const knownHosts = join(directory, "known_hosts")
@@ -877,19 +748,11 @@ const withSshPublicKeyIdentities = async <T>(
     }
     const pinned = pinArgs.join(" ")
     const configured = await configuredFor(sshCommand, destination)
-    const entry =
-      port === undefined || configured.host === undefined
-        ? configured.hostEntry
-        : knownHostsEntry(configured.host, port)
-    if (strictHostKeys && entry === undefined) {
-      throw new Error(`ssh names no host for ${destination}, so its host key cannot be checked.`)
-    }
-    const firstHostArgs = hostKeyArgs(strictHostKeys, false, knownHostsFile, { entry, port })
     const passwordMethods = preferredAuthentications
       .split(",")
       .filter((method) => method !== "publickey")
     const varsFor = (sshCommonArgs: string): Record<string, string> => ({
-      ...(hostKey !== undefined ? { ansible_host_key_checking: "true" } : {}),
+      ...(pinArgs.length > 0 ? { ansible_host_key_checking: "true" } : {}),
       ansible_ssh_common_args: sshCommonArgs,
       ansible_ssh_executable: sshCommand,
       ansible_ssh_args: "-C -o ControlMaster=auto -o ControlPersist=60s",
@@ -900,7 +763,7 @@ const withSshPublicKeyIdentities = async <T>(
       ansible_ssh_private_key_file: "/dev/null",
     })
     /** The ssh options that offer this key and no other identity. */
-    const identityArgsFor = (index: number, hostArgs?: string[]): string[] => {
+    const identityArgsFor = (index: number): string[] => {
       const blob = blobOf(keys[index])
       // A configured private file for this very key keeps working under its name.
       const own = configured.identityFiles.find((file) => {
@@ -915,9 +778,6 @@ const withSshPublicKeyIdentities = async <T>(
       })
       return [
         ...pinArgs,
-        // First on the line, so it outranks a permissive user configuration and is carried
-        // into Ansible's own reconnects through ansible_ssh_common_args.
-        ...(hostArgs ?? (strictHostKeys ? firstHostArgs : [])),
         "-o",
         "IdentitiesOnly=yes",
         "-o",
@@ -940,30 +800,14 @@ const withSshPublicKeyIdentities = async <T>(
         const identityArgs = identityArgsFor(index)
         const args = identityArgs.join(" ")
         if (await login(args)) {
-          const opened = await openConnection(
+          connection = await openConnection(
             sshCommand,
             destination,
             identityArgs,
             controlPath,
             fingerprintOf(blob),
-            firstHostArgs,
           )
-          connection = opened
-          let reconnectArgs = args
-          if (strictHostKeys) {
-            const pinFile = join(directory, "pinned_known_hosts")
-            if (!(await pinPresentedKey(knownHostsFile, entry, opened.hostKey, pinFile))) {
-              await stop()
-              throw new Error(
-                `The Mac's host key is not recorded in ${knownHostsFile}, so the deploy stops before it hands over a password.`,
-              )
-            }
-            reconnectArgs = identityArgsFor(
-              index,
-              hostKeyArgs(true, false, pinFile, { entry, port, pinned: true }),
-            ).join(" ")
-          }
-          const sshCommonArgs = `${reconnectArgs} -o ControlPath=${controlPath}`
+          const sshCommonArgs = `${args} -o ControlPath=${controlPath}`
           return {
             sshCommonArgs,
             ansibleVars: varsFor(sshCommonArgs),
@@ -1003,7 +847,6 @@ const withSshPublicKeyIdentities = async <T>(
 
 export {
   parseHostKey,
-  pinPresentedKey,
   probeSshLogin,
   ansibleKeyList,
   encodeSshPublicKeysForPowerShell,

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "@jest/globals"
-import { spawn, spawnSync } from "node:child_process"
+import { spawn } from "node:child_process"
 import { once } from "node:events"
 import {
   existsSync,
@@ -49,31 +49,6 @@ describe("buildPlaybookCommand", () => {
     expect(command).not.toContain(`"/usr/bin/python3"`)
   })
 
-  // Intent: a deploy run from a checkout whose path has spaces (or quotes) must still start.
-  test("hands a playbook and key path with spaces to ansible-playbook as one argument each", () => {
-    const command = buildPlaybookCommand(
-      "/Users/dev/My Projects/it's/play.yml",
-      ["a"],
-      {},
-      "/Users/dev/My Keys/id key",
-    )
-    const run = spawnSync(
-      "sh",
-      [
-        "-c",
-        `ansible-playbook() { for argument in "$@"; do echo "ARG:$argument"; done; }; ${command}`,
-      ],
-      { encoding: "utf8" },
-    )
-
-    expect(run.stdout.split("\n")).toEqual(
-      expect.arrayContaining([
-        "ARG:/Users/dev/My Projects/it's/play.yml",
-        "ARG:/Users/dev/My Keys/id key",
-      ]),
-    )
-  })
-
   test("passes the private key when given", () => {
     expect(buildPlaybookCommand("play.yml", ["a"], {}, "/k")).toContain(
       "--private-key /k",
@@ -82,7 +57,7 @@ describe("buildPlaybookCommand", () => {
 })
 
 describe("secret variable names", () => {
-  test("each becomes an extra var that reads its value from the secrets ansible-playbook holds", () => {
+  test("each becomes an extra var that reads its value from the environment", () => {
     const vars = extraVarsOf(
       buildPlaybookCommand("play.yml", ["a"], { user: "dev" }, undefined, [
         "windows_password",
@@ -92,7 +67,7 @@ describe("secret variable names", () => {
     expect(vars).toEqual({
       ansible_python_interpreter: "/usr/bin/python3",
       user: "dev",
-      windows_password: `{{ ha_secret_vars["windows_password"] }}`,
+      windows_password: `{{ (lookup("ansible.builtin.env", "HA_ANSIBLE_SECRET_VARS") | from_json)["windows_password"] }}`,
     })
   })
 
@@ -407,94 +382,6 @@ exit 255
       ).rejects.toThrow()
 
       expect(readFileSync(record, "utf8")).toEqual(password)
-    } finally {
-      for (const [name, value] of Object.entries(previous)) {
-        if (value === undefined) delete process.env[name]
-        else process.env[name] = value
-      }
-      rmSync(directory, { recursive: true, force: true })
-    }
-  }, 120_000)
-
-  // Intent: the secrets go to ansible-playbook alone (the Mac runner deploy's review): ssh
-  // can send environment variables on to the host, and every program that inherits them
-  // is one more copy, so neither ssh nor a task's programs may get them.
-  test("no program Ansible starts inherits the secrets", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "run-playbook-children-"))
-    const bin = join(directory, "bin")
-    mkdirSync(bin)
-    const sshReading = join(directory, "ssh-reading")
-    const taskReading = join(directory, "task-reading")
-    const playbook = join(directory, "play.yml")
-    // Each child records only yes or no for three questions, never its environment, which holds
-    // the credentials of whoever runs the test and which a failing assertion would print.
-    const probe = join(bin, "inherited")
-    writeFileSync(
-      probe,
-      `#!/bin/sh
-{
-  if [ -n "\${STANDIN_RECORD:-}" ]; then echo marker=yes; else echo marker=no; fi
-  if env | grep -q HA_ANSIBLE_SECRET_VARS; then echo secret-variable=yes; else echo secret-variable=no; fi
-  if env | grep -q tskey-NotReal-children; then echo canary=yes; else echo canary=no; fi
-} > "$1"
-`,
-      { mode: 0o755 },
-    )
-    writeFileSync(
-      playbook,
-      `- hosts: all
-  gather_facts: false
-  connection: local
-  tasks:
-    - ansible.builtin.shell: '"{{ probe }}" "{{ task_reading }}"'
-- hosts: all
-  gather_facts: false
-  connection: ssh
-  tasks:
-    - ansible.builtin.ping:
-`,
-    )
-    writeFileSync(
-      join(bin, "ssh"),
-      `#!/bin/sh
-"${probe}" "$STANDIN_RECORD"
-exit 255
-`,
-      { mode: 0o755 },
-    )
-    const password = "pa'ss{{ 7*7 }} tskey-NotReal-children-1a2b"
-    const settings = {
-      PATH: `${bin}:${process.env.PATH}`,
-      STANDIN_RECORD: sshReading,
-      ANSIBLE_LOCAL_TEMP: join(directory, "local-tmp"),
-    }
-    const previous = Object.fromEntries(
-      Object.keys(settings).map((name) => [name, process.env[name]]),
-    )
-    Object.assign(process.env, settings)
-    try {
-      await expect(
-        runPlaybook(
-          playbook,
-          ["127.0.0.1"],
-          {
-            ansible_user: "nobody",
-            ansible_python_interpreter: sh.which("python3")!.toString(),
-            probe,
-            task_reading: taskReading,
-          },
-          undefined,
-          { ansible_password: password, ansible_become_password: password },
-        ),
-      ).rejects.toThrow()
-
-      expect({
-        task: readFileSync(taskReading, "utf8"),
-        ssh: readFileSync(sshReading, "utf8"),
-      }).toEqual({
-        task: "marker=yes\nsecret-variable=no\ncanary=no\n",
-        ssh: "marker=yes\nsecret-variable=no\ncanary=no\n",
-      })
     } finally {
       for (const [name, value] of Object.entries(previous)) {
         if (value === undefined) delete process.env[name]

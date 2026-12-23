@@ -1,12 +1,12 @@
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import {
-  ansibleKeyList,
   parseSshPublicKeys,
   withSshPublicKeyIdentities,
 } from "@ha/ssh-public-keys"
 import { readFile } from "node:fs/promises"
 import { requireValue } from "./config"
+import { knownHostsFileFor, rememberHostKey, trustArgs } from "./host-trust"
 import { canLogin } from "./ssh-probe"
 
 type Host = {
@@ -14,8 +14,8 @@ type Host = {
   username: string
   /** How Ansible reaches the Mac over SSH, and who the admin user is. */
   hostVars: Record<string, any>
-  /** The operator keys as Ansible data, for runPlaybook's secret variables. */
-  secretVars: Record<string, any>
+  /** The operator keys, for runPlaybook's secret variables. */
+  secretVars: Record<string, ReadonlyArray<string>>
 }
 
 // macOS account names: what the account's home folder and the sudoers line use.
@@ -55,10 +55,63 @@ const readKeys = async (
       )
 
 /**
- * The deploy-side connection to the Mac: its address and admin account, and the
- * operator keys. Each key is tried on its own connection and the first that
- * logs in is used, so the key list the play then writes always holds the one
- * that got in. The password is not read here.
+ * The deploy's connection to a Mac at `ip` and `port` as `username`. The Mac's host key is
+ * remembered in `knownHostsFile` the first time and every connection is held to it
+ * (host-trust.ts). Each operator key is tried on its own connection and the first that logs in is
+ * used, so the key list the play then writes always holds the one that got in.
+ */
+const connectHost = async <T>(
+  {
+    ip,
+    port,
+    username,
+    keys,
+    knownHostsFile,
+  }: {
+    ip: string
+    port: number
+    username: string
+    keys: ReadonlyArray<string>
+    knownHostsFile: string
+  },
+  use: (host: Host) => Promise<T>,
+): Promise<T> => {
+  const destination = `${username}@${ip}`
+  await rememberHostKey(destination, ip, port, knownHostsFile)
+  const hostKeyArgs = trustArgs(ip, port, knownHostsFile)
+
+  return withSshPublicKeyIdentities(
+    keys,
+    "publickey",
+    async (select) => {
+      const identity = await select((args) =>
+        canLogin(destination, args, hostKeyArgs),
+      )
+      if (!identity.found) {
+        throw new Error(
+          `SSH to ${destination} rejects every key in the operator list, the Mac does not answer, or its host key is not the one ${knownHostsFile} holds. Check that Remote Login is on and that one of the keys is in the account's authorized_keys; after a wipe, remove that file (README, "After a wipe").`,
+        )
+      }
+      return use({
+        ip,
+        username,
+        secretVars: { admin_ssh_public_keys: keys },
+        hostVars: {
+          ansible_user: username,
+          ansible_connection: "ssh",
+          ...identity.ansibleVars,
+          ansible_port: port,
+          admin_username: username,
+        },
+      })
+    },
+    { destination, hostKeyArgs },
+  )
+}
+
+/**
+ * The deploy-side connection to the Mac: its address and admin account, and the operator keys,
+ * from the target's options or 1Password, over port 22. The password is not read here.
  */
 const withHost = async <T>(
   configurationApi: ConfigurationApi<Configuration>,
@@ -84,31 +137,9 @@ const withHost = async <T>(
     configurationApi,
     options?.sshPublicKeysFile as string | undefined,
   )
-
-  return withSshPublicKeyIdentities(
-    keys,
-    "publickey",
-    async (select) => {
-      const identity = await select((args) => canLogin(ip, username, args))
-      if (!identity.found) {
-        throw new Error(
-          `SSH to ${username}@${ip} rejects every key in the operator list, the Mac does not answer, or its host key changed. Check that Remote Login is on and that one of the keys is in the account's authorized_keys; after a wipe, forget the old host key (README, "After a wipe").`,
-        )
-      }
-      return use({
-        ip,
-        username,
-        secretVars: { admin_ssh_public_keys: ansibleKeyList(keys) },
-        hostVars: {
-          ansible_user: username,
-          ansible_connection: "ssh",
-          ...identity.ansibleVars,
-          ansible_port: 22,
-          admin_username: username,
-        },
-      })
-    },
-    { destination: `${username}@${ip}`, strictHostKeys: true, port: 22 },
+  return connectHost(
+    { ip, port: 22, username, keys, knownHostsFile: knownHostsFileFor(ip) },
+    use,
   )
 }
 
@@ -122,5 +153,5 @@ const devtoolsGate = (
   return {}
 }
 
-export { assertAccountName, assertIpv4, devtoolsGate, withHost }
+export { assertAccountName, assertIpv4, connectHost, devtoolsGate, withHost }
 export type { Host }

@@ -5,9 +5,9 @@
   "projectType": "application",
   "targets": {
     "deploy": {
-      "executor": "@ha/nx-executors:invoke",
+      "executor": "nx:run-commands",
       "options": {
-        "module": "scripts/deploy.ts",
+        "command": "./scripts/deploy.sh",
         "cwd": "{projectRoot}"
       }
     },

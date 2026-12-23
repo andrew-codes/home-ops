@@ -1,21 +1,19 @@
 import { probeSshLogin } from "@ha/ssh-public-keys"
 
 /**
- * Whether the operator can log in over SSH right now. A read-only probe that
- * remembers the Mac's host key the first time and refuses a different one later:
- * the deploy sends the admin password over the connection it vets, so a changed
- * key (a wiped Mac, or an impostor) stops here until the old key is forgotten by
- * hand (README, "After a wipe").
+ * Whether the operator can log in over SSH right now: a read-only probe held to the host key
+ * options of every deploy connection (host-trust.ts), so a Mac whose key is not the remembered
+ * one reads as "no" and gets no password.
  */
 const canLogin = (
-  ip: string,
-  username: string,
+  destination: string,
   sshCommonArgs: string,
+  hostKeyArgs: ReadonlyArray<string>,
   connectTimeoutSeconds = 5,
 ): Promise<boolean> =>
-  probeSshLogin(`${username}@${ip}`, sshCommonArgs, {
+  probeSshLogin(destination, sshCommonArgs, {
     connectTimeoutSeconds,
-    strictHostKeys: true,
+    hostKeyArgs,
   })
 
 export { canLogin }
