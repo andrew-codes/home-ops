@@ -622,7 +622,8 @@ and count `regular` and `late` together.
 - **Spend by project** and **Spend by Control4 driver** cover the 7 days before the end of the dashboard's range
   (the window is in the query, so a longer or absolute range changes neither). The driver panel is the `COD` project.
 - **Project spend, rolling 24 hours** has the same collapse over a 24-hour window at every point, and at most 200
-  points a line.
+  points a line. It follows the dashboard's range, so its right edge lines up with the stats, and draws stacked
+  bands with no outline.
 - All five panels use the **victoriametrics-cost** data source ([`helm-release.yaml`](../../deployments/base/grafana/helm-release.yaml)),
   the same store with `nocache=1`, so a late cost posted into a window already drawn shows on the next read. The
   other panels keep the store's cache.

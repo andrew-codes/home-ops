@@ -747,8 +747,9 @@ class ExporterPanelsTests(unittest.TestCase):
     the cluster. The dashboard file and the cost data source are provisioned into a Grafana of the cluster chart's
     version, and each saved target is sent through its query API at fixed times."""
 
-    END = 1797768000  # 2026-12-20 12:00:00 UTC, a whole minute; every sample and query time is fixed relative to it
-    EXPORTER_METRIC = "infinitary_attributed_cost_usd"
+    # A whole minute an hour back, taken once per run so the store's retention never ages the samples out. Every sample
+    # and query time is a whole-minute offset from it, and an hour keeps the newest samples clear of the store's recent-data cache.
+    END = int(time.time()) // 60 * 60 - 3600
 
     @classmethod
     def setUpClass(cls):
@@ -768,8 +769,8 @@ class ExporterPanelsTests(unittest.TestCase):
             # Older than 24 hours, inside 7 days.
             (dict(cod, driver="steam", bucket_kind="regular"), 4.0, end - 30 * 3600),
             ({"project": "HOO", "driver": "not_applicable", "bucket_kind": "regular"}, 3.0, end - 5400),
-            ({"project": "firstmate", "driver": "not_applicable", "bucket_kind": "regular"}, 1.4, end - 4000),
-            ({"project": "unattributed", "driver": "not_applicable", "bucket_kind": "regular"}, 0.7, end - 4000),
+            ({"project": "firstmate", "driver": "not_applicable", "bucket_kind": "regular"}, 1.4, end - 4020),
+            ({"project": "unattributed", "driver": "not_applicable", "bucket_kind": "regular"}, 0.7, end - 4020),
             # The 7-day window is (end - 7 days, end] in whole minutes: the first sample is out, the next one in.
             (dict(cod, driver="steam", bucket_kind="regular"), 9.0, end - 7 * DAY),
             (dict(cod, driver="steam", bucket_kind="regular"), 0.5, end - 7 * DAY + 60),
@@ -826,6 +827,22 @@ class ExporterPanelsTests(unittest.TestCase):
         self.assertEqual(set(found), set(wanted), found)
         for key, value in wanted.items():
             self.assertAlmostEqual(found[key], value, places=6, msg=f"{key}: {found}")
+
+    def test_the_cost_source_is_kept_out_of_the_dashboards_source_picker_and_every_exporter_panel_ends_where_the_stats_do(self):
+        dashboard = self.stack.grafana("/api/dashboards/uid/infinitary-spend")["dashboard"]
+        (picker,) = [v for v in dashboard["templating"]["list"] if v["name"] == "datasource"]
+        pattern = picker["regex"].strip("/")
+        self.assertIsNotNone(re.match(pattern, "victoriametrics"))
+        self.assertIsNone(re.match(pattern, "victoriametrics-cost"))
+        # A relative override puts a panel's end at now whatever end was selected, away from the stats and bars.
+        for title in EXPORTER_PANELS:
+            self.assertNotIn("timeFrom", self.panel(title), title)
+
+    def test_no_heartbeat_is_never_drawn_in_the_healthy_colour(self):
+        # An empty result has no value to colour, so Grafana colours the "No heartbeat" text with the thresholds' base step.
+        for title in ("Exporter confirmed through", "Exporter lag"):
+            steps = self.panel(title)["fieldConfig"]["defaults"]["thresholds"]["steps"]
+            self.assertNotEqual(steps[0]["color"], "green", title)
 
     def test_the_panels_read_the_cost_data_source_that_skips_the_stores_query_cache(self):
         for title in EXPORTER_PANELS:
