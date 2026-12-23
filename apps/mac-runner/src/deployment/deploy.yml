@@ -1,8 +1,9 @@
 ---
 # Setup of the dedicated Mac mini over SSH as its admin user, with the operator's key. Transport
 # settings (user, ssh, key) come from scripts/host.ts. The admin password arrives in
-# ansible_become_password and admin_password through ansible-playbook's environment, never a
-# file or a command line, and is used only until the sudoers file exists, and for a macOS update.
+# ansible_become_password and admin_password on a pipe ansible-playbook reads as an extra-vars
+# file (scripts/playbook.ts), never an environment, a file or a command line, and is used only
+# until the sudoers file exists, and for a macOS update.
 # Every task is safe to re-run. Nothing here joins Infinitary to a first mate.
 - name: Set up the Mac runner
   hosts: all
