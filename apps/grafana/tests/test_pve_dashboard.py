@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[3]
 DASHBOARD = ROOT / "deployments/base/grafana/dashboards/pve.json"
 
 HEARTBEAT = "nvme_health_push_timestamp_seconds"
+HOST_QUERY = 'memory_memtotal{object="nodes",host=~"$node"}'
 # The host series of the Proxmox metric stream, as pve-next reports it (apps/pve/tests).
 HOST_SERIES = 'memory_memtotal{object="nodes",host="%s"} 132607143936 %d'
 # The nvme-health timer of each Proxmox VE node pushes every 5 minutes.
@@ -36,15 +37,21 @@ HEARTBEATS = {
 }
 # The dashboard's default range.
 RANGE = DAY
-# Seconds from a node's last host reading to the reading. The stream sends every 10
-# seconds. The Node picker lists a node by these readings over the dashboard's range, and
-# VictoriaMetrics finds them by UTC day, so it also lists a node whose last reading came
-# before the range on the day the range starts: 24 hours and 30 minutes is on that day
-# because every reading falls at least an hour past midnight UTC.
+# Seconds from a node's last host reading to the reading, negative for a node whose
+# readings all come after it. The stream sends every 10 seconds. The Node picker lists a
+# node by these readings over the dashboard's range, and VictoriaMetrics finds them by UTC
+# day, so it also lists a node whose last reading came before the range on the day the
+# range starts, and one whose first reading comes after the range ends on the day it ends.
+# Every reading falls on an odd whole hour past midnight UTC, from 01:00 to 23:00: 24 hours
+# and 30 minutes before it is on the day the range starts, and 30 minutes after it is on
+# the day the range ends.
+BEFORE_RANGE = "silent since before the range, on its first day"
+AFTER_RANGE = "first reading after the range, on its last day"
 HOST_READINGS = {
     "reporting": 10,
     "silent 2 hours": 2 * 3600,
-    "silent since before the range, on its first day": RANGE + 30 * 60,
+    BEFORE_RANGE: RANGE + 30 * 60,
+    AFTER_RANGE: -30 * 60,
     "silent 3 days": 3 * DAY,
 }
 NODES = ("pve-next", "second-node", "third-node")
@@ -97,6 +104,14 @@ def expected_tiles(case, reading):
 
 
 class Store(VictoriaMetrics):
+    stopped = False
+
+    def stop(self):
+        """Stops it once, so the cleanup the helper registered finds it already stopped."""
+        if not self.stopped:
+            self.stopped = True
+            super().stop()
+
     def push(self, lines):
         """Writes through the endpoint the nvme-health timer posts to, with each push's own time."""
         urllib.request.urlopen(f"{self.url}/api/v1/import/prometheus", "\n".join(lines).encode(), timeout=120)
@@ -140,16 +155,45 @@ class NVMeTimerAge(unittest.TestCase):
         states = list(itertools.product(HEARTBEATS, HOST_READINGS))
         cases = [dict(zip(NODES, case)) for case in itertools.product(states, repeat=len(NODES))]
         chunks = [cases[start:start + CASES_PER_STORE] for start in range(0, len(cases), CASES_PER_STORE)]
-        with concurrent.futures.ThreadPoolExecutor(len(chunks)) as pool:
-            results = list(pool.map(lambda chunk: self.wrong_cases(timer_age, chunk), chunks))
+        # One store at a time, each stopped before the next starts: a store holds about
+        # 2 GiB, and a store per chunk side by side ran the shared host out of memory.
+        results = [self.wrong_cases(timer_age, chunk) for chunk in chunks]
         checked = sum(count for count, _ in results)
         wrong = [line for _, lines in results for line in lines]
         if wrong:
             self.fail(f"{len(wrong)} of {checked} cases differ:\n" + "\n".join(wrong[:10]))
 
+    def test_the_boundary_fixture_rejects_a_panel_without_the_day_fallback(self):
+        """Break check of the picker's two UTC-day boundaries: a node listed only for its
+        readings on the day the range starts, or only for those on the day it ends, has no
+        tile once the matching fallback is taken out of the second query, while the
+        committed panel shows each."""
+        timer_age = panel("NVMe timer age")
+        others = {node: ("pushing", "reporting") for node in NODES[1:]}
+        cases = [{NODES[0]: ("never pushed", host), **others} for host in (BEFORE_RANGE, AFTER_RANGE)]
+        fallback = timer_age["targets"][1]["expr"]
+        starts = f" or last_over_time({HOST_QUERY}[1d] offset $__range)"
+        ends = f" or last_over_time({HOST_QUERY}[1d] offset -1d)"
+        self.assertIn(starts, fallback)
+        self.assertIn(ends, fallback)
+        self.assertEqual(self.wrong_cases(timer_age, cases), (2, []))
+        for removed, host in ((starts, BEFORE_RANGE), (ends, AFTER_RANGE)):
+            broken = json.loads(json.dumps(timer_age))
+            broken["targets"][1]["expr"] = fallback.replace(removed, "")
+            checked, wrong = self.wrong_cases(broken, cases)
+            self.assertEqual(checked, 2)
+            self.assertEqual(len(wrong), 1, wrong)
+            self.assertIn(host, wrong[0])
+
     def wrong_cases(self, timer_age, chunk):
         """How many cases of chunk it checked, and a line for each the panel shows wrong."""
         store = Store(self.addCleanup)
+        try:
+            return self.read_cases(store, timer_age, chunk)
+        finally:
+            store.stop()
+
+    def read_cases(self, store, timer_age, chunk):
         grafana = Grafana(store, dashboard())
         readings = [FIRST_READING + number * CASE_EVERY for number in range(len(chunk))]
         # With no node in the picker the panel has no node to show, and what Grafana puts in
