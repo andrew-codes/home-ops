@@ -16,9 +16,20 @@ runs no command and needs no audit, because the pass it replays was audited when
         (docker run or create, -v, --volume or --mount), outside the target's resolved inputs. The
         container's processes belong to the Docker daemon, not to the traced command, so what they
         read never reaches the trace: every tracked file under a mounted path counts as read. A
-        docker run or create with an option the audit does not know, or with arguments the trace
-        cut short, fails, because its mounts cannot be told apart from its image and command.
+        container start fails when the audit cannot know every host folder it binds: an option the
+        audit does not know or arguments the trace cut short, past which its mounts cannot be told
+        apart from its image and command; a mount whose host folder it cannot tell; mounts taken
+        from another container (--volumes-from) or from a volume driver; and docker volume create
+        with driver options, docker compose, stack and service, which can bind host folders the
+        trace never shows.
   trace the command must start in the trace, or there is nothing to judge.
+
+A file reached through a linked folder counts as the file it reaches, in or out of the
+repository: an open is judged by the path strace reports for the descriptor it returned, and any
+other look by the real path of its folder.
+
+The command never gets the Nx Cloud token: only Nx reads and writes the cache, and the output of
+a test is what the cache stores.
 
 The task knows its target from the NX_TASK_TARGET_* variables Nx sets. The audit runs when
 AUDIT_TEST_INPUTS=1, which CI sets on every step that may use the cache. The variable and this
@@ -30,6 +41,7 @@ appended to it, as Nx forwards them to a test command. Set TRACE_LOG_DIR to keep
 a small /tmp.
 """
 
+import functools
 import json
 import os
 import pathlib
@@ -67,7 +79,8 @@ WRITE_FLAGS = ("O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND")
 AT_PATH_CALLS = {"openat", "newfstatat", "statx", "faccessat", "faccessat2", "readlinkat", "execveat"}
 PLAIN_PATH_CALLS = {"open", "stat", "lstat", "access", "readlink", "execve"}
 LINE = re.compile(r"^(\d+)\s+(.*)$")
-RESULT = re.compile(r"^(\w+)\((.*)\)\s+=\s+(-?\d+|\?)(?:[\s<].*)?$")
+# strace -y follows a returned descriptor with the path it refers to, such as = 3</repo/a.txt>.
+RESULT = re.compile(r"^(\w+)\((.*)\)\s+=\s+(-?\d+|\?)(?:<(.*)>)?(?:\s.*)?$")
 FIRST_ARG = re.compile(r'^(?:AT_FDCWD|\d+)<([^>]*)>, "((?:[^"\\]|\\.)*)"')
 PLAIN_ARG = re.compile(r'^"((?:[^"\\]|\\.)*)"')
 ARGV = re.compile(r'^, \[((?:"(?:[^"\\]|\\.)*"(?:, )?)*)\]')
@@ -97,6 +110,9 @@ CONTAINER_FLAG_OPTIONS = {
 }
 SHORT_VALUE_OPTIONS = set("acehlmpuvw")
 SHORT_FLAG_OPTIONS = set("diPqt")
+# Docker's rule for the name of a volume; a -v source that is neither a path nor a name is an error.
+VOLUME_NAME = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]+$")
+CLOUD_PREFIX = "NX_CLOUD_"
 
 
 def sh(args, **kwargs):
@@ -126,34 +142,60 @@ def join_split_lines(lines):
 
 
 def parse_calls(lines):
-    """Every call that succeeded, as (pid, name, args, result)."""
+    """Every call that succeeded, as (pid, name, args, result, path of the returned descriptor or None)."""
     for pid, call in join_split_lines(lines):
         m = RESULT.match(call)
-        if m and m.group(3) not in ("?",) and int(m.group(3)) >= 0:
-            yield pid, m.group(1), m.group(2), m.group(3)
+        if m and m.group(3) != "?" and int(m.group(3)) >= 0:
+            yield pid, m.group(1), m.group(2), m.group(3), m.group(4)
 
 
 def bind_source(kind, value):
-    """The host path a -v/--volume or --mount value binds, or None for a named or anonymous volume."""
+    """What a -v/--volume or --mount value binds, as (host path or None, None), or (None, why) when
+    the audit cannot tell which host folder it binds. A named or anonymous volume and a tmpfs bind
+    no host folder."""
+    unknown = (None, f"{kind} {value}, whose host folder the audit cannot tell")
     if kind == "--mount":
+        # Docker reads the value as CSV; a quoted field may hold a comma, so it is not split here.
+        if '"' in value:
+            return unknown
         fields = dict(f.split("=", 1) if "=" in f else (f, "") for f in value.split(","))
-        if fields.get("type") != "bind":
-            return None
-        return fields.get("source") or fields.get("src")
-    source = value.split(":", 1)[0] if ":" in value else ""
-    return source if source.startswith(("/", ".")) else None
+        source = fields.get("source", fields.get("src", ""))
+        mount_type = fields.get("type", "volume")
+        if mount_type == "bind":
+            return (source, None) if source else unknown
+        if mount_type == "tmpfs":
+            return None, None
+        # A volume's options or driver can make it a bind of a host folder.
+        if mount_type == "volume" and not any(k.startswith("volume-") for k in fields):
+            return (None, None) if not source or VOLUME_NAME.match(source) else unknown
+        return unknown
+    source, colon, _ = value.partition(":")
+    if not colon:
+        return None, None
+    if source.startswith(("/", ".")):
+        return source, None
+    return (None, None) if VOLUME_NAME.match(source) else unknown
 
 
 def container_mounts(argv, cwd):
-    """The host paths a docker run or create binds into its container.
+    """The host paths a docker command binds into a container.
 
-    Returns (paths, unknown); unknown names an option the audit does not know, because past it the
-    image, after which the container's own command and its options start, cannot be found."""
+    Returns (paths, why); why says what keeps the audit from knowing every host folder the command
+    binds, such as an option it does not know, past which the image, after which the container's
+    own command and its options start, cannot be found."""
     args = argv[1:]
     while args and args[0].startswith("-"):
         # Of docker's global options, these take their value as the next argument.
         takes_value = ("--config", "--context", "-c", "--host", "-H", "--log-level", "-l", "--tlscacert", "--tlscert", "--tlskey")
         args = args[2:] if args[0] in takes_value else args[1:]
+    if args[:1] in (["compose"], ["stack"], ["service"]):
+        return [], f"docker {args[0]}, which starts containers from a definition the audit does not read"
+    if args[:2] == ["volume", "create"]:
+        for arg in args[2:]:
+            option = arg.partition("=")[0] if arg.startswith("--") else arg[:2]
+            if option in ("--opt", "--driver", "-o", "-d"):
+                return [], f"docker volume create with {option}, which can bind a host folder"
+        return [], None
     if args[:1] == ["container"]:
         args = args[1:]
     if args[:1] not in (["run"], ["create"]):
@@ -166,26 +208,35 @@ def container_mounts(argv, cwd):
         if arg.startswith("--"):
             name, has_value, value = arg.partition("=")
             if name not in CONTAINER_VALUE_OPTIONS | CONTAINER_FLAG_OPTIONS:
-                return paths, name
+                return [], f"a docker container with {name}, an option the audit does not know"
+            if name in ("--volumes-from", "--volume-driver"):
+                return [], f"a docker container with {name}, which can bind host folders the audit does not see"
             if name in CONTAINER_VALUE_OPTIONS and not has_value:
                 value = next(rest, "")
             if name in ("--volume", "--mount"):
-                paths.append(bind_source(name, value))
+                path, why = bind_source(name, value)
+                if why:
+                    return [], f"a docker container with {why}"
+                paths.append(path)
             continue
         letters = arg[1:]
         for i, letter in enumerate(letters):
             if letter in SHORT_VALUE_OPTIONS:
                 value = letters[i + 1:] or next(rest, "")
                 if letter == "v":
-                    paths.append(bind_source("--volume", value))
+                    path, why = bind_source("--volume", value)
+                    if why:
+                        return [], f"a docker container with {why}"
+                    paths.append(path)
                 break
             if letter not in SHORT_FLAG_OPTIONS:
-                return paths, "-" + letter
+                return [], f"a docker container with -{letter}, an option the audit does not know"
     return [os.path.normpath(os.path.join(cwd, p)) for p in paths if p], None
 
 
 def task_pids(calls, commands):
-    """Returns inside(pid, index): whether that call belongs to the target's own commands.
+    """Returns inside(pid, index), whether that call belongs to the target's own commands, and the
+    commands that started.
 
     Nx runs each command as `sh -c <command>`; the rest of the log is Nx and Yarn reading the
     workspace, which is not what the test depends on. A shell may exec its last command in place,
@@ -194,7 +245,7 @@ def task_pids(calls, commands):
     parent = {}
     started = {}
     seen = set()
-    for index, (pid, name, args, result) in enumerate(calls):
+    for index, (pid, name, args, result, _) in enumerate(calls):
         if name in ("clone", "clone3", "fork", "vfork") and int(result) > 0:
             parent[result] = (pid, index)
         elif name in ("execve", "execveat"):
@@ -215,12 +266,15 @@ def task_pids(calls, commands):
     return inside, seen
 
 
-def read_accesses(lines, start_dir, commands):
-    """Paths the target's commands read, and the commands that started, from one pass over the trace.
+def read_accesses(log, start_dir, commands):
+    """Paths the target's commands read, and the commands that started, from the trace file at log.
+
+    A trace runs to gigabytes, so it is read twice and never held: the first pass finds the
+    target's processes, the second keeps each distinct read once.
 
     The paths are (path, kind) with kind 'read', 'exec', 'link', 'stat', 'mount' or 'opaque'. A
-    'mount' is a host path a container started by docker binds; an 'opaque' describes a start of
-    docker whose mounts cannot be read from its arguments.
+    'mount' is a host path a container started by docker binds; an 'opaque' describes a docker
+    command whose host binds the audit cannot know.
 
     A 'write' marks a file the test created, which is not an input: a program the test writes and
     starts is its own stub, not a tool.
@@ -229,11 +283,17 @@ def read_accesses(lines, start_dir, commands):
     neither reads the content of what a link points to.
 
     A path opened for writing is the test's own output, so it does not count."""
-    calls = list(parse_calls(lines))
-    inside, started = task_pids(calls, commands)
+    with open(log) as lines:
+        inside, started = task_pids(parse_calls(lines), commands)
+    with open(log) as lines:
+        reads = dict.fromkeys(accesses(parse_calls(lines), start_dir, inside))
+    return list(reads), started
+
+
+def accesses(calls, start_dir, inside):
+    """Each (path, kind) the target's processes looked at, in trace order."""
     cwds = {}
-    reads = []
-    for index, (pid, name, args, result) in enumerate(calls):
+    for index, (pid, name, args, result, opened) in enumerate(calls):
         cwd = cwds.setdefault(pid, str(start_dir))
         if name in ("clone", "clone3", "fork", "vfork"):
             cwds[result] = cwd
@@ -257,29 +317,34 @@ def read_accesses(lines, start_dir, commands):
                     continue
                 base, path = cwd, unescape(arg.group(1))
             if name in ("openat", "open") and any(f in args for f in WRITE_FLAGS):
-                reads.append((os.path.normpath(os.path.join(base, path)), "write"))
+                yield os.path.normpath(os.path.join(base, path)), "write"
                 continue
             if name.startswith("exec"):
                 kind = "exec"
-                # A failed exec is one try of a PATH search; only the docker that started can start a container.
-                if os.path.basename(path) == "docker" and not result.startswith("-"):
+                if os.path.basename(path) == "docker-compose":
+                    yield "docker-compose, which starts containers from a definition the audit does not read", "opaque"
+                elif os.path.basename(path) == "docker":
                     argv = ARGV.match(args[arg.end():])
                     if argv:
                         argv = [unescape(a) for a in STRING.findall(argv.group(1))]
-                        mounted, unknown = container_mounts(argv, cwd)
-                        reads += [(p, "mount") for p in mounted]
-                        if unknown:
-                            reads.append((f"a docker container with {unknown}, an option the audit does not know", "opaque"))
+                        mounted, why = container_mounts(argv, cwd)
+                        yield from ((p, "mount") for p in mounted)
+                        if why:
+                            yield why, "opaque"
                     else:
-                        reads.append(("docker with arguments the trace does not hold whole", "opaque"))
+                        yield "docker with arguments the trace does not hold whole", "opaque"
             elif name in ("lstat", "readlink", "readlinkat") or "AT_SYMLINK_NOFOLLOW" in args:
                 kind = "link"
             elif name not in ("open", "openat"):
                 kind = "stat"
             else:
                 kind = "read"
-            reads.append((os.path.normpath(os.path.join(base, path)), kind))
-    return reads, started
+                if opened:
+                    # The kernel's own path for what was opened, every link on the way followed,
+                    # even one in a folder the test has removed since.
+                    yield opened, kind
+                    continue
+            yield os.path.normpath(os.path.join(base, path)), kind
 
 
 def tracked_files():
@@ -302,15 +367,25 @@ def traced(command, spec, env, cwd=None, capture=False):
             text=True,
             **({"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT} if capture else {}),
         )
-        reads, started = read_accesses(log, cwd or ROOT, set(spec["commands"]))
+        reads, started = read_accesses(log.name, cwd or ROOT, set(spec["commands"]))
     return proc, reads, started
+
+
+@functools.cache
+def real_folder(folder):
+    return os.path.realpath(folder)
 
 
 def undeclared_files(reads, inputs, tracked):
     root = str(ROOT) + os.sep
     gaps = set()
     for path, kind in reads:
-        if kind in ("mount", "opaque") or not path.startswith(root):
+        if kind in ("mount", "opaque"):
+            continue
+        # A folder on the way may be a link, into the repository or out of it; the last part of
+        # the path is judged below, because a look at a link itself does not read what it points to.
+        path = os.path.join(real_folder(os.path.dirname(path)), os.path.basename(path))
+        if not path.startswith(root):
             continue
         rel = path[len(root):]
         if os.path.islink(path):
@@ -370,14 +445,27 @@ def audit_target():
     return ":".join(parts)
 
 
-def resolved_inputs(target):
-    """The files and runtime tool inputs Nx resolved for the target."""
+def target_inputs(target):
+    """What Nx resolved as the target's inputs, as nx show target inputs --json reports them."""
     env = {**os.environ, "NX_DAEMON": "false", "NX_NO_CLOUD": "true"}
     project, name, *config = target.split(":")
-    out = sh(["yarn", "nx", "show", "target", "inputs", f"{project}:{name}", *(["-c", config[0]] if config else []), "--json"], env=env)
-    if out.returncode != 0:
-        raise SystemExit(f"cannot resolve the inputs of {target}: {out.stderr}")
-    found = json.loads(out.stdout)
+    # Nx can exit before a pipe has taken all it wrote, which cuts the JSON at 8 KiB on Linux; a
+    # file takes all of it.
+    with tempfile.TemporaryFile("w+") as out:
+        done = subprocess.run(
+            ["yarn", "nx", "show", "target", "inputs", f"{project}:{name}", *(["-c", config[0]] if config else []), "--json"],
+            text=True, stdout=out, stderr=subprocess.PIPE, cwd=ROOT, env=env,
+        )
+        out.seek(0)
+        text = out.read()
+    if done.returncode != 0:
+        raise SystemExit(f"cannot resolve the inputs of {target}: {done.stderr}")
+    return json.loads(text)
+
+
+def resolved_inputs(target):
+    """The files and runtime tool inputs Nx resolved for the target."""
+    found = target_inputs(target)
     return set(found["files"]), {shlex.split(r)[0] for r in found.get("runtime", [])}
 
 
@@ -389,14 +477,14 @@ def exec_command(command, args=()):
     """Runs the task's command; with the audit on, fails unless every read was declared."""
     command = " ".join([command, *(shlex.quote(a) for a in args)])
     plain = ["sh", "-c", command]
+    env = {k: v for k, v in os.environ.items() if not k.startswith(CLOUD_PREFIX)}
     if not audit_wanted():
-        return subprocess.run(plain).returncode
+        return subprocess.run(plain, env=env).returncode
     if shutil.which("strace") is None:
         print("FAIL  strace is not installed, and a run that may be cached must be audited", file=sys.stderr)
         return 1
     target = audit_target()
     inputs, tools = resolved_inputs(target)
-    env = {**os.environ}
     proc, reads, started = traced(plain, {"commands": [command]}, env, cwd=os.getcwd())
     if proc.returncode != 0:
         return proc.returncode
@@ -411,7 +499,7 @@ def exec_command(command, args=()):
         for rel, files in undeclared_mounts(reads, inputs, tracked)
     ]
     problems += [f"FAIL  {target}: starts {c}, so the mounts of its container are not known"
-                 for c, kind in dict.fromkeys(reads) if kind == "opaque"]
+                 for c, kind in reads if kind == "opaque"]
     problems += [f"FAIL  {target}: starts {t}, which its resolved inputs give no version" for t in undeclared_tools(reads, tools)]
     print("\n".join(problems), file=sys.stderr)
     return 1 if problems else 0
