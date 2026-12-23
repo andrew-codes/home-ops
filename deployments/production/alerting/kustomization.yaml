@@ -16,3 +16,4 @@ resources:
   - home-guard-vmrules.yaml
   - etcd-backup-vmrules.yaml
   - nightly-backup-vmrules.yaml
+  - ps5-vmrules.yaml

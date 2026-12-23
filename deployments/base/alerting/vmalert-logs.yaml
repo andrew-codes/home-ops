@@ -1,0 +1,43 @@
+---
+# The rule engine for LogsQL rules. vmalert reads one datasource, so the VMRules
+# that query VictoriaLogs (deployments/base/logs) instead of VictoriaMetrics get
+# their own vmalert. It loads only the VMRules labelled for it; their groups set
+# "type: vlogs", which the operator's VMRule validation needs to read them as
+# LogsQL. Alert state is written to and restored from the main VMSingle, like
+# the main vmalert's, so "for:" timers survive a restart and the Alert history
+# dashboard records these alerts too. It sends to the same Alertmanager.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMAlert
+metadata:
+  name: logs
+spec:
+  replicaCount: 1
+  evaluationInterval: 1m
+  # Not selectAllByDefault: only the VMRules that carry the label below. The
+  # main vmalert (vmalert.yaml) skips them.
+  selectAllByDefault: false
+  ruleNamespaceSelector: {}
+  ruleSelector:
+    matchLabels:
+      home-ops/rule-engine: logs
+  disableSelfServiceScrape: true
+  datasource:
+    url: http://vlsingle-vlsingle.default.svc.cluster.local:9428
+  remoteWrite:
+    url: http://vmsingle-vmsingle.default.svc.cluster.local:8428
+  remoteRead:
+    url: http://vmsingle-vmsingle.default.svc.cluster.local:8428
+  notifier:
+    url: http://vmalertmanager-vmalertmanager.default.svc.cluster.local:9093
+  extraArgs:
+    # Like vmalert.yaml's source link, but it opens Grafana Explore on the
+    # victorialogs datasource, with the same query model as the Jira incident
+    # template's logs link (vmalertmanager.yaml).
+    external.url: https://grafana.smith-simms.family
+    external.alert.source: 'explore?schemaVersion=1&panes={"p":{"datasource":"victorialogs","queries":[{"refId":"A","expr":{{ .Expr|jsonEscape|queryEscape }}}],"range":{"from":"{{ (.ActiveAt.Add (parseDurationTime "-1h")).UnixMilli }}","to":"now"}}}&orgId=1'
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 128Mi

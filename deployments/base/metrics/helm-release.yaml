@@ -122,6 +122,12 @@ spec:
           static_configs:
             - targets:
                 - "vmalert-storage-link.default.svc.cluster.local:8080"
+        # The rule engine for LogsQL rules (deployments/base/alerting/vmalert-logs.yaml),
+        # so TargetDown and VMAlertRuleErrors cover it like the main vmalert.
+        - job_name: "vmalert-logs"
+          static_configs:
+            - targets:
+                - "vmalert-logs.default.svc.cluster.local:8080"
         - job_name: "alertmanager"
           static_configs:
             - targets:
