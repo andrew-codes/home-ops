@@ -44,16 +44,20 @@ const run = async (
   const nutClientEnabled =
     nutMonitorUsername !== "" || nutMonitorPassword !== ""
   if (nutClientEnabled) {
-    for (const [field, value] of [
-      ["nut/monitor-username", nutMonitorUsername],
-      ["nut/monitor-password", nutMonitorPassword],
-      ["truenas/ip", nutServerAddress],
+    for (const [field, value, other] of [
+      ["nut/monitor-username", nutMonitorUsername, "nut/monitor-password"],
+      ["nut/monitor-password", nutMonitorPassword, "nut/monitor-username"],
     ]) {
       if (value === "") {
         throw new Error(
-          `${field} is empty in 1Password. The WinNUT-Client step needs it: fill it in, then run the deploy again.`,
+          `${field} is empty in 1Password, but ${other} is filled in. Fill in ${field}, or empty both to skip the WinNUT-Client step until the UPS is installed, then run the deploy again.`,
         )
       }
+    }
+    if (nutServerAddress === "") {
+      throw new Error(
+        "truenas/ip is empty in 1Password. The WinNUT-Client step needs it to reach the NUT server: fill it in, then run the deploy again.",
+      )
     }
   }
   // The cluster node scrapes the exporters this deploy installs, so the
