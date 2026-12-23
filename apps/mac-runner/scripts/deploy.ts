@@ -3,7 +3,7 @@ import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import path from "path"
-import { optionalPassword } from "./config"
+import { takePassword } from "./config"
 import { devtoolsGate, withHost } from "./host"
 
 /**
@@ -21,7 +21,7 @@ const run = async (
   _context?: unknown,
   options?: Record<string, unknown>,
 ): Promise<void> => {
-  const password = optionalPassword()
+  const password = takePassword()
   if (!password) {
     logger.info(
       "No admin password was given (MAC_RUNNER_PASSWORD), so the play relies on the passwordless sudo an earlier deploy set up.",

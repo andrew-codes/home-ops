@@ -2,6 +2,7 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import path from "path"
+import { takePassword } from "./config"
 import { withHost } from "./host"
 
 /**
@@ -14,6 +15,9 @@ const run = async (
   _context?: unknown,
   options?: Record<string, unknown>,
 ): Promise<void> => {
+  // Verify uses no password, so one handed to it leaves the environment before
+  // any program starts.
+  takePassword()
   await withHost(configurationApi, options, async (host) => {
     await runPlaybook(
       path.join(__dirname, "..", "src", "deployment", "verify.yml"),

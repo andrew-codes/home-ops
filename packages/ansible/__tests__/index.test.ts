@@ -79,7 +79,7 @@ describe("buildPlaybookCommand", () => {
 })
 
 describe("secret variable names", () => {
-  test("each becomes an extra var that reads its value from the environment", () => {
+  test("each becomes an extra var that reads its value from the secrets ansible-playbook holds", () => {
     const vars = extraVarsOf(
       buildPlaybookCommand("play.yml", ["a"], { user: "dev" }, undefined, [
         "windows_password",
@@ -89,7 +89,7 @@ describe("secret variable names", () => {
     expect(vars).toEqual({
       ansible_python_interpreter: "/usr/bin/python3",
       user: "dev",
-      windows_password: `{{ (lookup("ansible.builtin.env", "HA_ANSIBLE_SECRET_VARS") | from_json)["windows_password"] }}`,
+      windows_password: `{{ ha_secret_vars["windows_password"] }}`,
     })
   })
 
@@ -404,6 +404,78 @@ exit 255
       ).rejects.toThrow()
 
       expect(readFileSync(record, "utf8")).toEqual(password)
+    } finally {
+      for (const [name, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+      rmSync(directory, { recursive: true, force: true })
+    }
+  }, 120_000)
+
+  // Intent: the secrets go to ansible-playbook alone (the Mac runner deploy's review): ssh
+  // can send environment variables on to the host, and every program that inherits them
+  // is one more copy, so neither ssh nor a task's programs may get them.
+  test("no program Ansible starts inherits the secrets", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "run-playbook-children-"))
+    const bin = join(directory, "bin")
+    mkdirSync(bin)
+    const sshEnvironment = join(directory, "ssh-environment")
+    const taskEnvironment = join(directory, "task-environment")
+    const playbook = join(directory, "play.yml")
+    writeFileSync(
+      playbook,
+      `- hosts: all
+  gather_facts: false
+  connection: local
+  tasks:
+    - ansible.builtin.shell: env > "{{ task_environment }}"
+- hosts: all
+  gather_facts: false
+  connection: ssh
+  tasks:
+    - ansible.builtin.ping:
+`,
+    )
+    writeFileSync(
+      join(bin, "ssh"),
+      `#!/bin/sh
+env > "$STANDIN_RECORD"
+exit 255
+`,
+      { mode: 0o755 },
+    )
+    const password = "pa'ss{{ 7*7 }} tskey-NotReal-children-1a2b"
+    const settings = {
+      PATH: `${bin}:${process.env.PATH}`,
+      STANDIN_RECORD: sshEnvironment,
+      ANSIBLE_LOCAL_TEMP: join(directory, "local-tmp"),
+    }
+    const previous = Object.fromEntries(
+      Object.keys(settings).map((name) => [name, process.env[name]]),
+    )
+    Object.assign(process.env, settings)
+    try {
+      await expect(
+        runPlaybook(
+          playbook,
+          ["127.0.0.1"],
+          {
+            ansible_user: "nobody",
+            ansible_python_interpreter: sh.which("python3")!.toString(),
+            task_environment: taskEnvironment,
+          },
+          undefined,
+          { ansible_password: password, ansible_become_password: password },
+        ),
+      ).rejects.toThrow()
+
+      for (const environment of [taskEnvironment, sshEnvironment]) {
+        const text = readFileSync(environment, "utf8")
+        expect(text).toContain(`STANDIN_RECORD=${sshEnvironment}`)
+        expect(text).not.toContain("HA_ANSIBLE_SECRET_VARS")
+        expect(text).not.toContain("tskey-NotReal-children")
+      }
     } finally {
       for (const [name, value] of Object.entries(previous)) {
         if (value === undefined) delete process.env[name]
