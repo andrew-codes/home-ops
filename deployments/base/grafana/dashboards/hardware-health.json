@@ -1985,7 +1985,7 @@
       "type": "stat",
       "title": "pve NVMe reports",
       "id": 22,
-      "description": "Time since each Proxmox VE node last pushed its NVMe SMART log (every 5 minutes), one value per node, so a node whose timer stops stays visible while another keeps pushing. A value turns amber after 15 minutes and red after 25. A node that has not pushed for 7 days drops off. Which nodes the PVENVMeHealthMetricsMissing alert watches is set by its rule, not by this panel.",
+      "description": "Time since each Proxmox VE node last pushed its NVMe SMART log (every 5 minutes), one value per node, so a node whose timer stops stays visible while another keeps pushing. A value turns amber after 15 minutes and red after 25. A monitored node (one the pve:expected_node record of the pve-expected-nodes rules lists) that has not pushed for 7 days, or never has, shows \"none in 7 days\" in red until it is taken off that list. Any other node drops off 7 days after its last push. Which nodes the PVENVMeHealthMetricsMissing alert watches is set by its rule, not by this panel.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2006,6 +2006,18 @@
           "expr": "time() - max by (host) (last_over_time(nvme_health_push_timestamp_seconds[7d]))",
           "legendFormat": "{{host}}",
           "refId": "A",
+          "range": false,
+          "instant": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "max by (host) (last_over_time(pve:expected_node[10m])) unless on (host) last_over_time(nvme_health_push_timestamp_seconds[7d])",
+          "legendFormat": "{{host}}",
+          "refId": "B",
           "range": false,
           "instant": true
         }
@@ -2048,7 +2060,31 @@
           "decimals": 0,
           "noValue": "never"
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "1": {
+                        "text": "none in 7 days",
+                        "color": "red",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "reduceOptions": {

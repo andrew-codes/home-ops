@@ -1,0 +1,23 @@
+# The membership record of the expected nodes with the name of a node substituted ("second-node",
+# the host name its private secret would hold). Intent: pve-next and the named node are listed
+# whether or not they report, and a host that reports without being named is not.
+rule_files:
+  - rules-expected.yaml
+evaluation_interval: 1m
+
+tests:
+  - name: pve-next and the named node are listed while neither reports, and an unnamed host that reports is not
+    interval: 1m
+    input_series:
+      - series: 'nvme_health_push_timestamp_seconds{host="unnamed"}'
+        values: "1x30"
+      - series: 'memory_memtotal{object="nodes",host="unnamed"}'
+        values: "132607143936x30"
+    metricsql_expr_test:
+      - expr: pve:expected_node
+        eval_time: 10m
+        exp_samples:
+          - labels: 'pve:expected_node{host="pve-next"}'
+            value: 1
+          - labels: 'pve:expected_node{host="second-node"}'
+            value: 1

@@ -13,6 +13,17 @@ metadata:
   name: pve-expected-nodes
 spec:
   groups:
+    # One series per monitored node, pve-next included, so the pve NVMe reports panel of the
+    # Hardware health dashboard keeps a node listed while it is silent, until it is taken off here.
+    # A dashboard cannot take the Flux substitution, whose syntax its Grafana variables share, so
+    # the private name reaches it only through this record. Without the secret both lines name
+    # pve-next and the or keeps one of them.
+    - name: pve-node-membership
+      rules:
+        - record: pve:expected_node
+          expr: >-
+            label_replace(vector(1), "host", "pve-next", "", "")
+            or label_replace(vector(1), "host", "${PVE_EXPECTED_NODE_2:-pve-next}", "", "")
     - name: pve-expected-nodes
       rules:
         - alert: PVEExpectedNodeMetricsMissing
