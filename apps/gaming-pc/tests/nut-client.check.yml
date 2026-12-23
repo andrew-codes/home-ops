@@ -13,11 +13,12 @@
 #     ansible-playbook -i '<host ip>,' -e ansible_user=<windows username> \
 #     apps/gaming-pc/tests/nut-client.check.yml
 #
-# It refuses to run on a host that already has WinNUT-Client, because it removes
-# WinNUT-Client and its settings at the end. The NUT values are test values for
-# 127.0.0.1, where nothing listens, so WinNUT-Client only retries its
-# connection and never shuts the host down; check_monitor_password must not
-# appear anywhere in the output. In order it checks that:
+# It refuses to run on a host that already has WinNUT-Client or any of its
+# folders, settings or sign-in task, because it removes all of them at the end.
+# The NUT values are test values for 127.0.0.1, where nothing listens, so
+# WinNUT-Client only retries its connection and never shuts the host down;
+# check_monitor_password must not appear anywhere in the output. In order it
+# checks that:
 #   1. a first run writes the settings, registers the sign-in task and starts
 #      WinNUT-Client in the signed-in session;
 #   2. a rerun changes nothing and keeps the same client;
@@ -28,9 +29,9 @@
 #      locate step and no NUT setting;
 #   6. the next run restarts the client that run 5 left with older settings.
 # Each run's RESULT line also says how many clients it stopped. At the end it
-# removes everything it added, keeping an install folder that was there
-# before, and checks that no program file, setting, task or scripts folder of
-# its own is left.
+# removes everything it added, even when a run failed early, and checks that no
+# WinNUT folder, program file, setting, task or scripts folder is left and that
+# HKCU\Software\gaming-pc is there only if it was there before.
 - name: Check the gaming PC's WinNUT-Client step on a disposable Windows host
   hosts: all
   gather_facts: false
@@ -49,6 +50,21 @@
     nut_battery_charge_floor: 30
     check_monitor_password: nut-check-Pa55-not-a-secret
     check_task_name: Gaming-PC-WinNUT-Client
+    # The folders the installers and WinNUT-Client make, found by name, not
+    # from the step under test: the MSI's WinNUT-client, winget's
+    # nutdotnet.WinNUT package folder, and WinNUT-Client's NUTDotNet data
+    # folder (its AssemblyCompany), where it writes its log file when one is
+    # turned on. The check refuses a host with any of them, so each one found
+    # later is the check's own.
+    check_folders: |
+      function Get-CheckWinNutFolder {
+        $roots = @("$env:LOCALAPPDATA\Programs", ${env:ProgramFiles(x86)}, $env:ProgramFiles,
+          "$env:LOCALAPPDATA\Microsoft\WinGet\Packages", $env:APPDATA, $env:LOCALAPPDATA) |
+          Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+        @(Get-ChildItem -LiteralPath $roots -Directory -ErrorAction SilentlyContinue |
+          Where-Object { $_.Name -like 'WinNUT*' -or $_.Name -like 'nutdotnet*' } |
+          ForEach-Object FullName)
+      }
     # Reads the host's state with code of its own, not nut-client.ps1's, so a
     # bug there cannot also hide itself here. NutLogin and NutPassword are
     # decrypted the way WinNUT-Client's SerializedProtectedString does
@@ -111,6 +127,7 @@
       ansible.windows.win_powershell:
         script: |
           param($TaskName)
+          {{ check_folders }}
           $roots = @(
             'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
             'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
@@ -121,15 +138,9 @@
             settings = (Test-Path 'HKCU:\Software\WinNUT') -or (Test-Path 'HKCU:\Software\gaming-pc\nut-client')
             running = @(Get-Process -Name 'WinNUT-Client' -ErrorAction SilentlyContinue).Count -gt 0
             task = [bool](Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)
-            program_files = @(
-              @(foreach ($root in "$env:LOCALAPPDATA\Programs", ${env:ProgramFiles(x86)}, $env:ProgramFiles) { Join-Path $root 'WinNUT-client\WinNUT-Client.exe' }) +
-              @(Get-ChildItem -Path "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Filter 'nutdotnet.WinNUT*' -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'WinNUT-Client.exe' }) |
-              Where-Object { Test-Path -LiteralPath $_ })
-            # Folders an earlier install left behind; the cleanup keeps them.
-            install_folders = @(
-              @(foreach ($root in "$env:LOCALAPPDATA\Programs", ${env:ProgramFiles(x86)}, $env:ProgramFiles) { Join-Path $root 'WinNUT-client' }) +
-              @(Get-ChildItem -Path "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Filter 'nutdotnet.WinNUT*' -Directory -ErrorAction SilentlyContinue | ForEach-Object FullName) |
-              Where-Object { Test-Path -LiteralPath $_ })
+            folders = @(Get-CheckWinNutFolder)
+            # The step writes under it; the cleanup removes it only if the check made it.
+            gaming_pc_key = Test-Path 'HKCU:\Software\gaming-pc'
           }
         parameters:
           TaskName: "{{ check_task_name }}"
@@ -139,13 +150,14 @@
       ansible.builtin.assert:
         that:
           - not before.result.installed
-          - before.result.program_files | length == 0
+          - before.result.folders | length == 0
           - not before.result.settings
           - not before.result.running
           - not before.result.task
         fail_msg: >-
-          This host already has WinNUT-Client installed, configured, running or
-          its sign-in task; the cleanup would remove it, so the check stops here.
+          This host already has WinNUT-Client installed, configured or running,
+          or has one of its folders or its sign-in task; the cleanup would remove
+          it, so the check stops here.
 
     - name: Check the step and clean up
       block:
@@ -473,7 +485,8 @@
         - name: Remove WinNUT-Client, its settings, its sign-in task and the scripts folder
           ansible.windows.win_powershell:
             script: |
-              param($Folder, $TaskName, $Executable, [string]$Moved, [string[]]$KeepFolders)
+              param($Folder, $TaskName, $Executable, [string]$Moved, [string]$GamingPcKeyExisted)
+              {{ check_folders }}
               $ErrorActionPreference = 'Continue'
               Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
               Get-Process -Name 'WinNUT-Client' -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -483,19 +496,16 @@
                 Move-Item -LiteralPath "$Executable.check-moved" -Destination $Executable -Force
               }
               & pwsh -NoProfile -Command ". '$Folder\logging.ps1'; . '$Folder\winget.ps1'; Uninstall-WingetPackage -Id nutdotnet.WinNUT -Name WinNUT-Client"
-              # The uninstall can leave the install folder (WinNUT-Client
-              # writes its log there). It goes only when the check's install
-              # made it: a folder there before the check is kept.
-              if ($Executable) {
-                $installFolder = Split-Path -Parent $Executable
-                if ((Test-Path -LiteralPath $installFolder) -and @($KeepFolders | Where-Object { $_ -eq $installFolder }).Count -eq 0) {
-                  Remove-Item -LiteralPath $installFolder -Recurse -Force
-                }
+              # An uninstall can leave its folder behind with files the
+              # client wrote. This runs even when run 1 failed before it read
+              # the host, so it finds the folders by name.
+              foreach ($leftover in @(Get-CheckWinNutFolder)) {
+                Remove-Item -LiteralPath $leftover -Recurse -Force
               }
               Remove-Item -LiteralPath 'HKCU:\Software\WinNUT' -Recurse -Force -ErrorAction SilentlyContinue
               Remove-Item -LiteralPath 'HKCU:\Software\gaming-pc\nut-client' -Recurse -Force -ErrorAction SilentlyContinue
-              if ((Test-Path 'HKCU:\Software\gaming-pc') -and -not (Get-ChildItem 'HKCU:\Software\gaming-pc') -and
-                  -not (Get-Item 'HKCU:\Software\gaming-pc').Property) {
+              if ($GamingPcKeyExisted -ne 'True' -and (Test-Path 'HKCU:\Software\gaming-pc') -and
+                  -not (Get-ChildItem 'HKCU:\Software\gaming-pc') -and -not (Get-Item 'HKCU:\Software\gaming-pc').Property) {
                 Remove-Item -LiteralPath 'HKCU:\Software\gaming-pc' -Force
               }
               Remove-Item -LiteralPath $Folder -Recurse -Force -ErrorAction SilentlyContinue
@@ -504,7 +514,7 @@
               TaskName: "{{ check_task_name }}"
               Executable: "{{ after_first.result.task.execute | default('') }}"
               Moved: "{{ moved_exe is defined and moved_exe is succeeded }}"
-              KeepFolders: "{{ before.result.install_folders }}"
+              GamingPcKeyExisted: "{{ before.result.gaming_pc_key }}"
           when: check_dir.path is defined
           become: yes
           become_method: runas
@@ -516,6 +526,7 @@
           ansible.windows.win_powershell:
             script: |
               param($TaskName, $Folder, $Executable)
+              {{ check_folders }}
               $roots = @(
                 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
                 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
@@ -526,12 +537,12 @@
                 settings = (Test-Path 'HKCU:\Software\WinNUT') -or (Test-Path 'HKCU:\Software\gaming-pc\nut-client')
                 running = @(Get-Process -Name 'WinNUT-Client' -ErrorAction SilentlyContinue).Count -gt 0
                 task = [bool](Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)
-                program_files = @(
-                  @(if ($Executable) { $Executable; "$Executable.check-moved" }) +
-                  @(foreach ($root in "$env:LOCALAPPDATA\Programs", ${env:ProgramFiles(x86)}, $env:ProgramFiles) { Join-Path $root 'WinNUT-client\WinNUT-Client.exe' }) +
-                  @(Get-ChildItem -Path "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Filter 'nutdotnet.WinNUT*' -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'WinNUT-Client.exe' }) |
+                folders = @(Get-CheckWinNutFolder)
+                # The program the step found, wherever it was.
+                program_files = @(@(if ($Executable) { $Executable; "$Executable.check-moved" }) |
                   Where-Object { Test-Path -LiteralPath $_ })
                 scripts_folder = [bool]($Folder -and (Test-Path -LiteralPath $Folder))
+                gaming_pc_key = Test-Path 'HKCU:\Software\gaming-pc'
               }
             parameters:
               TaskName: "{{ check_task_name }}"
@@ -546,5 +557,7 @@
               - not left.result.settings
               - not left.result.running
               - not left.result.task
+              - left.result.folders | length == 0
               - left.result.program_files | length == 0
               - not left.result.scripts_folder
+              - left.result.gaming_pc_key == before.result.gaming_pc_key
