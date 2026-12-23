@@ -481,12 +481,24 @@ monitoring plus auto-shutdown, not just alerting.
   credentials are passed as process environment variables, not command-line
   arguments, for the same reason. `no_log` hides a failure too, so on failure the
   script prints one line, which the next task, "Report the WinNUT-Client step",
-  shows: `FAILED step=<inputs|settings|locate|autostart|start> <exception>: <message> (<file>:<line>)`,
-  with the monitor username, the monitor password and the server address replaced
-  by `***` in any letter case, also where the message had them with other
-  whitespace. That task checks again and withholds a reason that still holds one of
-  them or the Windows password. A failure that prints nothing, such as `become`
-  failing to sign in, shows Ansible's own message, checked the same way.
+  shows: `FAILED step=<load|inputs|settings|locate|autostart|start> <exception>: <message> (<file>:<line>)`.
+  In that line the script replaces the monitor username, the monitor password and
+  the server address with `***`. It does so in any letter case, and also where the
+  message has them with other whitespace. `step=load` means that `logging.ps1` or
+  `nut-client.ps1` did not load or failed while it loaded. The script builds that
+  line with the same hiding, so a load error that quotes a NUT value shows `***`.
+  The line always reaches the screen, even when `logging.ps1` cannot print it.
+  Writing it to `log.txt` too is best effort: that needs `logging.ps1` to have
+  loaded and the file write to work. Some failures leave no `FAILED` line, for
+  example when `become` fails to sign in, `pwsh` cannot find the script, or
+  Ansible cannot read the step's result, which fails the step even when its exit
+  code is 0. The task then
+  shows `it printed no reason (exit code <n>): <message> | stderr: <first 400 characters> | stdout: <last 400 characters>`,
+  each on one line, with its whitespace collapsed and its colour codes removed.
+  Either way the task withholds the reason when one of those values or the
+  Windows password is in it, or in Ansible's whole message, stderr or stdout, in
+  any letter case. It looks in each of those four on its own. A value that an
+  excerpt cuts in two is still found that way.
 - **The UPS name (`ups`) is the identifier `apps/truenas` gives the TrueNAS UPS
   service** ([`tasks/ups.yml`](../truenas/src/deploy/tasks/ups.yml)). The TrueNAS
   UPS service has `rmonitor` on, so other hosts can connect with the monitor
@@ -494,12 +506,18 @@ monitoring plus auto-shutdown, not just alerting.
 - **Checked without the gaming PC.** [`tests/nut-client.test.ps1`](tests/nut-client.test.ps1)
   (in the test target) checks the lookup, the hiding of the NUT settings, which
   clients the step stops and starts, the sign-in task comparison, that the restart
-  marker comes before any setting, and the Ansible tasks around the script with a
-  stand-in `win_shell`. It refuses to run on Windows, where it would change the
-  signed-in account's WinNUT-Client settings.
+  marker comes before any setting, the load errors, and the Ansible tasks around
+  the script with a stand-in `win_shell`. It also runs the real "Report the
+  WinNUT-Client step" task for every monitor password up to 3 characters made of
+  `q` and a space against every text up to 3 characters made of `q`, `Q` and a
+  line break, in Ansible's message, stderr, stdout and a `FAILED` line. It checks
+  that no reason it shows holds the password. It
+  refuses to run on Windows, where it would change the signed-in account's
+  WinNUT-Client settings.
   [`tests/nut-client.check.yml`](tests/nut-client.check.yml) runs the real tasks on
-  a disposable Windows host such as windows-dev, with test values for 127.0.0.1,
-  and removes everything it installed; its header says how to run it.
+  a disposable Windows host such as windows-dev, with test values for 127.0.0.1.
+  It includes two load errors and a scripts folder that is not there, and it
+  removes everything it installed; its header says how to run it.
 - The monitor account is shared with
   [`pve`](../pve/README.md#nut-monitor-account-and-ups-name) and
   [`pbs`](../../resources/pbs/README.md#nut-ups-monitoring), all reading the same

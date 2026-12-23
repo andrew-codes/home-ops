@@ -7,7 +7,11 @@
 #   - WinNUT-Client.exe is found where winget's real installers put it.
 #   - The reason the step prints never holds the NUT monitor password, the
 #     monitor username or the server address, as given or with its whitespace
-#     collapsed, in any letter case (bounded checks).
+#     collapsed, in any letter case, whichever step failed, loading the
+#     script's own files included (bounded checks).
+#   - The reason the deploy shows is withheld whenever one of them or the
+#     Windows password is anywhere in the step's message, stderr or stdout, so
+#     no excerpt shows part of one (bounded check of the Report task).
 #   - After a passing step no client that read older settings runs; while the
 #     user is signed in one with the current settings runs in their session and
 #     none outside it; none starts beside one already there; and a client the
@@ -50,6 +54,10 @@ if ($IsWindows) {
 $src = Join-Path $PSScriptRoot '..' 'src'
 function Write-Log { param([string]$Message) }
 . (Join-Path $src 'nut-client.ps1')
+# Hide-NutClientSecret and Format-NutClientFailure. The step itself must not
+# run here: it would load logging.ps1 over the Write-Log above and write a
+# log.txt into src.
+$loaded = . (Join-Path $src 'configure-nut-client.ps1') *>&1 | Out-String
 
 # Values shaped like deploy.ts's: a monitor account, its password and an
 # address. 192.0.2.0/24 is the documentation range, never a real host.
@@ -67,6 +75,9 @@ function Test-HoldsSecret([string]$Text) {
 $work = Join-Path ([IO.Path]::GetTempPath()) ("nut-client-test-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
+    Write-Host '== loading the scripts'
+    Assert-Equal '' $loaded.Trim() 'dot-sourcing configure-nut-client.ps1 defines its functions and runs no step'
+
     Write-Host '== locating WinNUT-Client.exe'
 
     function New-Exe([string]$Folder) {
@@ -448,8 +459,11 @@ try {
         foreach ($name in $nutEnv.Keys) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
         try {
             foreach ($name in $nutEnv.Keys) { Set-EnvironmentValue $name $Environment[$name] }
-            $output = & pwsh -NoProfile -File (Join-Path $tools 'configure-nut-client.ps1') 2>&1 | Out-String
-            return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $output }
+            $errFile = Join-Path $work 'configure-stderr.txt'
+            $stdout = & pwsh -NoProfile -File (Join-Path $tools 'configure-nut-client.ps1') 2>$errFile | Out-String
+            $code = $LASTEXITCODE
+            $stderr = (Get-Content -Raw -LiteralPath $errFile -ErrorAction SilentlyContinue) ?? ''
+            return [pscustomobject]@{ ExitCode = $code; Stdout = $stdout; Stderr = $stderr; Output = $stdout + $stderr }
         }
         finally {
             foreach ($name in $saved.Keys) { Set-EnvironmentValue $name $saved[$name] }
@@ -470,6 +484,42 @@ try {
     $run = Invoke-Configure ($nutEnv.Clone() | ForEach-Object { $_.Remove('NUT_MONITOR_PASSWORD'); $_ })
     Assert-True ($run.Output -match 'FAILED step=inputs .*NUT_MONITOR_PASSWORD is not set') 'a missing input is named, by its variable'
     Assert-Equal 1 $run.ExitCode 'and exits 1'
+
+    # The deploy hid a failure that printed nothing on stdout. These are the paths
+    # that used to end the script before its own try: files that do not load.
+    # The FAILED line is read from stdout alone, the stream the deploy reads it from.
+    $saveTools = $tools
+    function New-LoadTools([string]$Remove, [hashtable]$Replace) {
+        $folder = Join-Path $work ('tools-load-' + [guid]::NewGuid())
+        New-Item -ItemType Directory -Path $folder | Out-Null
+        foreach ($file in 'logging.ps1', 'nut-client.ps1', 'configure-nut-client.ps1') { Copy-Item (Join-Path $src $file) $folder }
+        if ($Remove) { Remove-Item -LiteralPath (Join-Path $folder $Remove) }
+        foreach ($file in @($Replace.Keys)) { Set-Content -LiteralPath (Join-Path $folder $file) -Value $Replace[$file] }
+        return $folder
+    }
+    $quoted = "for $monitorUser using $monitorPassword at $serverAddress"
+    foreach ($case in @(
+            @{ Name = 'nut-client.ps1 is missing'; Remove = 'nut-client.ps1'; Replace = @{}; Pattern = 'FAILED step=load .*nut-client\.ps1' }
+            @{ Name = 'logging.ps1 is missing'; Remove = 'logging.ps1'; Replace = @{}; Pattern = 'FAILED step=load .*logging\.ps1' }
+            @{ Name = 'nut-client.ps1 does not parse'; Remove = $null; Replace = @{ 'nut-client.ps1' = 'function {' }; Pattern = 'FAILED step=load .*ParseException' }
+            @{ Name = 'logging.ps1 does not parse'; Remove = $null; Replace = @{ 'logging.ps1' = 'function {' }; Pattern = 'FAILED step=load .*ParseException' }
+            # A load failure is hidden like any other step's.
+            @{ Name = 'nut-client.ps1 throws quoting the NUT values'; Remove = $null; Replace = @{ 'nut-client.ps1' = "throw 'cannot load $quoted'" }; Pattern = 'FAILED step=load .*cannot load for \*\*\* using \*\*\* at \*\*\*'; Logged = $true }
+            @{ Name = 'logging.ps1 throws quoting the NUT values'; Remove = $null; Replace = @{ 'logging.ps1' = "throw 'cannot log $quoted'" }; Pattern = 'FAILED step=load .*cannot log for \*\*\* using \*\*\* at \*\*\*' }
+            # It loads, but its Write-Log cannot print the reason.
+            @{ Name = "logging.ps1's Write-Log fails"; Remove = $null; Replace = @{ 'logging.ps1' = 'function Write-Log { param([string]$Message) throw "cannot log for $env:NUT_MONITOR_PASSWORD" }' }; Pattern = 'FAILED step=inputs .*cannot log for \*\*\*' }
+        )) {
+        $tools = New-LoadTools $case.Remove $case.Replace
+        $run = Invoke-Configure $nutEnv
+        Assert-Equal 1 $run.ExitCode "$($case.Name): the script exits 1"
+        Assert-True ($run.Stdout -match $case.Pattern) "$($case.Name): it prints a FAILED line on stdout: $(($run.Stdout -split "`n" | Select-String 'FAILED') -join ' | ')"
+        Assert-True (-not (Test-HoldsSecret $run.Output)) "$($case.Name): neither stdout nor stderr holds a NUT secret"
+        $logFile = Join-Path $tools 'log.txt'
+        $log = if (Test-Path -LiteralPath $logFile) { Get-Content -Raw -LiteralPath $logFile } else { '' }
+        Assert-True (-not (Test-HoldsSecret $log)) "$($case.Name): nor does log.txt"
+        if ($case.Logged) { Assert-True ($log -match $case.Pattern) "$($case.Name): log.txt has the line, as logging.ps1 loaded" }
+    }
+    $tools = $saveTools
 
     Write-Host '== scripts/tasks/nut-client.yml'
 
@@ -498,6 +548,13 @@ tools = re.search(r'-File "(.+)/configure-nut-client\.ps1"', command)
 if tools and os.path.exists(os.path.join(tools.group(1), "module-failure.txt")):
     with open(os.path.join(tools.group(1), "module-failure.txt")) as reason:
         module.fail_json(msg=reason.read().strip())
+# A module-output.txt makes it print that instead of a result and exit 0, as
+# a module whose result is cut short does: Ansible cannot read the result but
+# keeps the exit code.
+if tools and os.path.exists(os.path.join(tools.group(1), "module-output.txt")):
+    with open(os.path.join(tools.group(1), "module-output.txt")) as output:
+        print(output.read(), end="")
+    raise SystemExit(0)
 done = subprocess.run(command, shell=True, capture_output=True, text=True, stdin=subprocess.DEVNULL)
 result = dict(rc=done.returncode, stdout=done.stdout, stderr=done.stderr,
               stdout_lines=done.stdout.splitlines(), stderr_lines=done.stderr.splitlines(), changed=True)
@@ -570,6 +627,24 @@ module.exit_json(**result)
     $play = Invoke-Play $fakeTools
     Assert-True ($play.Output -match 'it printed no reason \(exit code 3\): non-zero return code') "a failure without a FAILED line says so with its exit code: $(($play.Output -split "`n" | Select-String 'step failed') -join ' | ')"
 
+    Set-FakeScript "[Console]::Error.WriteLine('pwsh: boom from start-up'); Write-Host 'half a line'; exit 1"
+    $play = Invoke-Play $fakeTools
+    Assert-True ($play.Output -match 'it printed no reason \(exit code 1\): non-zero return code \| stderr: pwsh: boom from start-up \| stdout: half a line"') "a failure without a FAILED line shows the start of stderr and the end of stdout: $(($play.Output -split "`n" | Select-String 'step failed') -join ' | ')"
+    # pwsh writes a script's parse error to stderr alone.
+    Set-FakeScript 'function {'
+    $play = Invoke-Play $fakeTools
+    $reason = ($play.Output -split "`n" | Select-String 'step failed') -join ' | '
+    Assert-True ($play.Output -match 'it printed no reason \(exit code 1\): non-zero return code \| stderr: .*Missing name after function keyword.* \| stdout: none"') "a script that does not parse, which prints only on stderr, shows that: $reason"
+    Assert-True (-not $reason.Contains([char]27) -and $reason -notmatch '\\u001b') 'and shows it without the colour codes pwsh gives it'
+    # A colour code in the middle of a value: a terminal shows the value whole.
+    Set-FakeScript "[Console]::Error.WriteLine('cannot sign in as $($monitorUser.Insert(6, "`e[36;1m"))'); exit 1"
+    $play = Invoke-Play $fakeTools
+    Assert-True ($play.Output -match 'its reason was withheld') 'stderr with a colour code inside a NUT setting is withheld'
+    Set-FakeScript "[Console]::Error.WriteLine('cannot reach $($serverAddress) as $($monitorUser)'); exit 1"
+    $play = Invoke-Play $fakeTools
+    Assert-True ($play.Output -match 'its reason was withheld') 'stderr that holds a NUT setting is withheld'
+    Assert-True (-not (Test-HoldsSecret $play.Output)) 'and the play output holds none'
+
     $moduleFailure = Join-Path $fakeTools 'module-failure.txt'
     Set-Content -LiteralPath $moduleFailure -Value 'runas: The user name or password is incorrect.'
     $play = Invoke-Play $fakeTools
@@ -584,6 +659,141 @@ module.exit_json(**result)
     Assert-True ($play.Output -match 'its reason was withheld') 'a message that holds a password with its whitespace collapsed is withheld'
     Assert-True ($play.Output.IndexOf('Win Account Pa55', [StringComparison]::OrdinalIgnoreCase) -lt 0) 'and the play output does not hold that form'
     Remove-Item -LiteralPath $moduleFailure
+
+    # The result cut short after a RESULT line: exit code 0, but no result.
+    $moduleOutput = Join-Path $fakeTools 'module-output.txt'
+    Set-Content -LiteralPath $moduleOutput -Value '{"changed": true, "rc": 0, "stdout": "RESULT configure=Present autostart=Present start=Present stopped=0'
+    $play = Invoke-Play $fakeTools
+    $reason = ($play.Output -split "`n" | Select-String 'step failed') -join ' | '
+    Assert-True ($play.ExitCode -ne 0) 'a module result Ansible cannot read fails the play, though the exit code is 0'
+    Assert-True ($play.Output -match 'WinNUT-Client step failed: it printed no reason \(exit code 0\): Module result deserialization failed') "and says so: $reason"
+    Assert-True (-not $play.Output.Contains('RESULT configure')) 'without the output it could not read'
+    Remove-Item -LiteralPath $moduleOutput
+
+    # A password that ends in Σ lowers to a final ς on its own, but to σ inside
+    # a longer word, so the lowered password is not in the lowered text.
+    Set-FakeScript "[Console]::Error.WriteLine('cannot sign in with Tr0ub4dorΣx'); exit 1"
+    $play = Invoke-Play $fakeTools -Override @{ nut_monitor_password = 'Tr0ub4dorΣ' }
+    Assert-True ($play.Output -match 'its reason was withheld') 'stderr that holds a password ending in Σ, inside a longer word, is withheld'
+    Assert-True (-not $play.Output.Contains('Tr0ub4dor')) 'and the play output does not hold it'
+    # stderr ends in a q and stdout starts with one. Each field alone holds no
+    # "q q", so the reason holds no password and is shown.
+    Set-FakeScript "[Console]::Error.Write('cannot start xq'); Write-Host 'qx half a line'; exit 1"
+    $play = Invoke-Play $fakeTools -Override @{ nut_monitor_password = 'q q' }
+    Assert-True ($play.Output -match 'it printed no reason \(exit code 1\): non-zero return code \| stderr: cannot start xq \| stdout: qx half a line"') "a password that only two fields side by side would make does not withhold the reason: $(($play.Output -split "`n" | Select-String 'step failed') -join ' | ')"
+
+    Write-Host '== the reason the Report task shows (bounded check)'
+
+    # The Report task, taken from scripts/tasks/nut-client.yml itself, runs
+    # once for each case with the case as the step's result, in one
+    # ansible-playbook run on one local host. The cases: every monitor password
+    # up to 3 characters over q and a space, against every text up to 3
+    # characters over q, Q and a line break, put in Ansible's message, at the
+    # end of stderr across its 400-character cut, at the start of stdout across
+    # its 400-character cut, or in a FAILED line. The task collapses a line
+    # break to a space, so the texts need no space of their own. Neither the
+    # padding nor the task's own words nor the other values hold a q. More
+    # hosts only make the run slower: Ansible's main process does the work.
+    function Split-Line([string]$Text) {
+        # Python's splitlines, which gives win_shell's stdout_lines.
+        if (-not $Text) { return , @() }
+        $lines = @($Text -split "`n")
+        if ($Text.EndsWith("`n")) { $lines = @($lines | Select-Object -SkipLast 1) }
+        return , $lines
+    }
+    $pad = 'x' * 398
+    $reportCases = [Collections.Generic.List[object]]::new()
+    foreach ($password in @(Get-Words @('q', ' ') 3 | Where-Object { $_.Trim() })) {
+        foreach ($text in (Get-Words @('q', 'Q', "`n") 3)) {
+            $failedLine = "12:00:00: FAILED step=settings System.Exception: $text"
+            foreach ($result in @(
+                    @{ msg = $text }
+                    @{ rc = 1; msg = 'non-zero return code'; stdout = ''; stdout_lines = @(); stderr = $pad + $text }
+                    @{ rc = 1; msg = 'non-zero return code'; stdout = $text + $pad; stdout_lines = (Split-Line ($text + $pad)); stderr = '' }
+                    @{ rc = 1; msg = 'non-zero return code'; stdout = $failedLine; stdout_lines = (Split-Line $failedLine); stderr = '' }
+                )) {
+                $reportCases.Add(@{ password = $password; text = $text; result = $result })
+            }
+        }
+    }
+    $reportCaseData = @($reportCases | ForEach-Object { @{ password = $_.password; result = $_.result } })
+    $reportDir = Join-Path $work 'report-check'
+    New-Item -ItemType Directory -Path $reportDir | Out-Null
+    @{
+        cases                = $reportCaseData
+        report_task_file     = $taskFile
+        report_dir           = $reportDir
+        windows_password     = $windowsPassword
+        nut_monitor_username = $monitorUser
+        nut_server_address   = $serverAddress
+    } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $reportDir 'vars.json')
+    # !unsafe keeps the loop's own templates as text until the task file is written.
+    Set-Content -LiteralPath (Join-Path $reportDir 'play.yml') -Value @'
+- hosts: all
+  connection: local
+  gather_facts: false
+  vars:
+    report_loop: !unsafe
+      loop: "{{ cases }}"
+      loop_control: { label: case }
+      register: outcomes
+      ignore_errors: true
+      no_log: true
+      vars:
+        nut_client_config: "{{ item.result }}"
+        nut_monitor_password: "{{ item.password }}"
+  tasks:
+    - name: Write the Report task with the cases as its loop
+      ansible.builtin.copy:
+        content: "{{ [lookup('file', report_task_file) | from_yaml | selectattr('name', 'equalto', 'Report the WinNUT-Client step') | first | combine(report_loop, recursive=true)] | to_nice_yaml }}"
+        dest: "{{ report_dir }}/report.yml"
+    - ansible.builtin.include_tasks: "{{ report_dir }}/report.yml"
+    - name: Keep what the Report task showed for each case
+      ansible.builtin.copy:
+        content: "{{ outcomes.results | map(attribute='msg') | list | to_json }}"
+        dest: "{{ report_dir }}/outcomes.json"
+'@
+    $saved = @{}
+    $settings = @{
+        ANSIBLE_LOCAL_TEMP = (Join-Path $work 'ansible-tmp')
+        ANSIBLE_HOME       = (Join-Path $work 'ansible-home')
+        ANSIBLE_NOCOLOR    = '1'
+    }
+    foreach ($name in $settings.Keys) { $saved[$name] = [Environment]::GetEnvironmentVariable($name); Set-EnvironmentValue $name $settings[$name] }
+    try {
+        $reportOutput = & $ansible.Source --inventory 'reporthost,' --extra-vars "@$(Join-Path $reportDir 'vars.json')" --extra-vars "ansible_python_interpreter=$python" (Join-Path $reportDir 'play.yml') 2>&1 | Out-String
+        $reportExit = $LASTEXITCODE
+    }
+    finally {
+        foreach ($name in $saved.Keys) { Set-EnvironmentValue $name $saved[$name] }
+    }
+    # The task fails on purpose for every case, so its ignored failures fill the
+    # output; only the end, with the recap, tells why the play itself failed.
+    Assert-Equal 0 $reportExit "the bounded check's play runs$(if ($reportExit -ne 0) { ": $((($reportOutput.TrimEnd() -split "`n") | Select-Object -Last 15) -join "`n")" })"
+    $outcomesFile = Join-Path $reportDir 'outcomes.json'
+    $reportOutcomes = if (Test-Path -LiteralPath $outcomesFile) { @(Get-Content -Raw -LiteralPath $outcomesFile | ConvertFrom-Json) } else { @() }
+    $reportLeaks = [Collections.Generic.List[string]]::new()
+    $reportShown = [Collections.Generic.List[string]]::new()
+    $reportWithheld = [Collections.Generic.List[string]]::new()
+    $reportMissing = 0
+    for ($i = 0; $i -lt $reportCases.Count; $i++) {
+        $case = $reportCases[$i]
+        if ($i -ge $reportOutcomes.Count) { $reportMissing++; continue }
+        $shown = [string]$reportOutcomes[$i]
+        $value = ($case.password -replace '\s+', ' ').ToLowerInvariant()
+        $where = if (-not $case.result.ContainsKey('rc')) { 'message' } elseif ($case.result.stderr) { 'stderr' } elseif ($case.result.stdout -like '*FAILED*') { 'FAILED line' } else { 'stdout' }
+        $what = "password '$($case.password)', text '$($case.text -replace "`n", '\n')' in the $where gave '$($shown.Substring(0, [Math]::Min(160, $shown.Length)) -replace "`n", '\n')'"
+        $withheld = $shown -match 'its reason was withheld'
+        if (($shown -replace '\s+', ' ').ToLowerInvariant().Contains($value)) { $reportLeaks.Add($what) }
+        $present = @(@($case.result.msg, $case.result.stderr, $case.result.stdout) |
+                Where-Object { $_ -and ($_ -replace '\s+', ' ').ToLowerInvariant().Contains($value) }).Count -gt 0
+        if ($present -and -not $withheld) { $reportShown.Add($what) }
+        if ($case.text -notmatch 'q' -and $withheld) { $reportWithheld.Add($what) }
+    }
+    Assert-Equal 0 $reportMissing "the Report task ran for every one of $($reportCases.Count) cases"
+    Assert-Equal 0 $reportLeaks.Count "no reason shown holds the password in any letter case or whitespace$(if ($reportLeaks.Count) { "; first: $($reportLeaks[0])" })"
+    Assert-Equal 0 $reportShown.Count "a reason taken from a message, stderr or stdout that holds the password is withheld$(if ($reportShown.Count) { "; first: $($reportShown[0])" })"
+    Assert-Equal 0 $reportWithheld.Count "and a reason with no part of it is shown$(if ($reportWithheld.Count) { "; first: $($reportWithheld[0])" })"
 
     foreach ($case in @(
             @{ Line = 'RESULT configure=Present autostart=Present start=Present stopped=0'; Changed = $false }
