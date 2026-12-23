@@ -102,7 +102,7 @@
           },
           "editorMode": "code",
           "expr": "100 * last_over_time(cpustat_cpu{object=\"nodes\",host=~\"$node\"}[5m])",
-          "legendFormat": "",
+          "legendFormat": "{{host}}",
           "refId": "A",
           "instant": true,
           "range": false
@@ -175,7 +175,7 @@
           },
           "editorMode": "code",
           "expr": "100 * (1 - last_over_time(memory_memavailable{object=\"nodes\",host=~\"$node\"}[5m]) / last_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[5m]))",
-          "legendFormat": "",
+          "legendFormat": "{{host}}",
           "refId": "A",
           "instant": true,
           "range": false
@@ -248,7 +248,7 @@
           },
           "editorMode": "code",
           "expr": "100 * last_over_time(system_used{object=\"storages\",nodename=~\"$node\",host=\"local-lvm\"}[5m]) / last_over_time(system_total{object=\"storages\",nodename=~\"$node\",host=\"local-lvm\"}[5m])",
-          "legendFormat": "",
+          "legendFormat": "{{nodename}}",
           "refId": "A",
           "instant": true,
           "range": false
@@ -1870,7 +1870,7 @@
           },
           "editorMode": "code",
           "expr": "100 * last_over_time(system_used{object=\"storages\",nodename=~\"$node\",host=\"local-lvm\"}[5m]) / last_over_time(system_total{object=\"storages\",nodename=~\"$node\",host=\"local-lvm\"}[5m])",
-          "legendFormat": "",
+          "legendFormat": "{{nodename}}",
           "refId": "A",
           "instant": true,
           "range": false
@@ -2487,7 +2487,7 @@
           },
           "editorMode": "code",
           "expr": "time() - tlast_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[1h])",
-          "legendFormat": "",
+          "legendFormat": "{{host}}",
           "refId": "A",
           "instant": true,
           "range": false
@@ -2557,7 +2557,7 @@
           },
           "editorMode": "code",
           "expr": "time() - max by (host) (last_over_time(nvme_health_push_timestamp_seconds{host=~\"$node\"}[1h]))",
-          "legendFormat": "",
+          "legendFormat": "{{host}}",
           "refId": "A",
           "instant": true,
           "range": false
@@ -2698,7 +2698,7 @@
           },
           "editorMode": "code",
           "expr": "time() - max by (host) (last_over_time(pve_trim_last_success_timestamp_seconds{host=~\"$node\"}[30d]))",
-          "legendFormat": "",
+          "legendFormat": "{{host}}",
           "refId": "A",
           "instant": true,
           "range": false
