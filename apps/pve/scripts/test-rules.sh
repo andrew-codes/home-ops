@@ -67,7 +67,8 @@ render expected-ks-named.yaml | docker run --rm -i "$yq_image" '{"groups": .spec
 render expected-ks.yaml | docker run --rm -i "$yq_image" '{"groups": .spec.groups}' >"$work/rules-expected-default.yaml"
 # A placeholder left unresolved would become a literal host label no node has, so the default would not be the quiet pve-next, and neither render may keep one.
 ! grep -q '\${' "$work/rules-expected.yaml" "$work/rules-expected-default.yaml" || { echo "a Flux substitution was not applied" >&2; exit 1; }
-cp "$root/tests/pve-rules-expected.test.yaml" "$root/tests/pve-rules-expected-default.test.yaml" "$work/"
+cp "$root/tests/pve-rules-expected.test.yaml" "$root/tests/pve-rules-expected-default.test.yaml" \
+  "$root/tests/pve-node-membership.test.yaml" "$root/tests/pve-node-membership-default.test.yaml" "$work/"
 
 cp "$root/tests/pve-rules-committed.test.yaml" "$root/tests/pve-rules.test.yaml" "$root/tests/pve-rules-recorded.test.yaml" "$root/tests/pve-rules-gap.test.yaml" "$work/"
 
@@ -79,7 +80,8 @@ docker run --rm -v "$work:/work:ro" -w /work "$image" \
 docker run --rm -v "$work:/work:ro" -w /work "$image" \
   unittest --disableAlertgroupLabel --files=/work/pve-rules-recorded.test.yaml --files=/work/pve-rules-gap.test.yaml
 docker run --rm -v "$work:/work:ro" -w /work "$image" \
-  unittest --disableAlertgroupLabel --files=/work/pve-rules-expected.test.yaml --files=/work/pve-rules-expected-default.test.yaml
+  unittest --disableAlertgroupLabel --files=/work/pve-rules-expected.test.yaml --files=/work/pve-rules-expected-default.test.yaml \
+  --files=/work/pve-node-membership.test.yaml --files=/work/pve-node-membership-default.test.yaml
 
 # The bounded check of PVENVMeHealthMetricsMissing (tests/nvme_heartbeat_cases.py) runs every push
 # history of two named nodes and an unnamed host, for each state of the secret, against both rule

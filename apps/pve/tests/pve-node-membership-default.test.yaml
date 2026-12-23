@@ -1,0 +1,18 @@
+# The membership record of the expected nodes with Flux's default (no sealed secret yet). Intent:
+# only pve-next is listed, so the dashboard shows no node that nobody named.
+rule_files:
+  - rules-expected-default.yaml
+evaluation_interval: 1m
+
+tests:
+  - name: without the secret only pve-next is listed
+    interval: 1m
+    input_series:
+      - series: 'nvme_health_push_timestamp_seconds{host="other"}'
+        values: "1x30"
+    metricsql_expr_test:
+      - expr: pve:expected_node
+        eval_time: 10m
+        exp_samples:
+          - labels: 'pve:expected_node{host="pve-next"}'
+            value: 1

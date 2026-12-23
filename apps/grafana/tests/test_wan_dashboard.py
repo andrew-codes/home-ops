@@ -2,13 +2,13 @@
 
 import json
 import re
-import subprocess
 import tempfile
 import time
 import unittest
-import urllib.parse
 import urllib.request
 from pathlib import Path
+
+from victoria_metrics import VictoriaMetrics
 
 ROOT = Path(__file__).resolve().parents[3]
 DASHBOARD = ROOT / "deployments/base/grafana/dashboards/wan.json"
@@ -45,47 +45,18 @@ def query(title, legend=""):
     return expr
 
 
-class Store:
-    """A VictoriaMetrics of the version and query limits that run in the cluster.
-    It stores only what the cluster's UnPoller scrape job keeps."""
+class Store(VictoriaMetrics):
+    """A VictoriaMetrics that stores only what the cluster's UnPoller scrape job keeps."""
 
-    def __init__(self):
-        settings = VMSINGLE.read_text()
-        version = re.search(r"^    tag: (v\S+)$", settings, re.M)[1]
-        limits = [f"-{name}={value}" for name, value in re.findall(r'^    (search\.\w+): "?([^"\n]+)"?$', settings, re.M)]
+    def __init__(self, add_cleanup):
         job = SCRAPES.read_text().split('- job_name: "unpoller"')[1].split("- job_name:")[0]
         (keep,) = re.findall(r'^ +regex: "(.+)"$', job, re.M)
         relabel = tempfile.NamedTemporaryFile("w", suffix=".yaml")
+        add_cleanup(relabel.close)
         relabel.write(f"- source_labels: [__name__]\n  regex: '{keep}'\n  action: keep\n")
         relabel.flush()
         Path(relabel.name).chmod(0o644)
-        self.relabel = relabel
-        self.container = subprocess.run(
-            ["docker", "run", "-d", "--rm", "-p", "127.0.0.1::8428", "-v", f"{relabel.name}:/relabel.yaml:ro",
-             f"victoriametrics/victoria-metrics:{version}",
-             "-retentionPeriod=100y", "-search.latencyOffset=0s", "-relabelConfig=/relabel.yaml",
-             # The cluster's readings arrive as they are made, so nothing there empties the
-             # results a refresh reads. Old timestamps written here would.
-             "-search.disableAutoCacheReset",
-             *limits],
-            capture_output=True, text=True, check=True,
-        ).stdout.strip()
-        port = subprocess.run(["docker", "port", self.container, "8428"], capture_output=True, text=True,
-                              check=True).stdout.rsplit(":", 1)[1].strip()
-        self.url = f"http://127.0.0.1:{port}"
-        deadline = time.monotonic() + 30
-        while True:
-            try:
-                urllib.request.urlopen(f"{self.url}/health", timeout=1)
-                return
-            except OSError:
-                if time.monotonic() > deadline:
-                    raise
-                time.sleep(0.1)
-
-    def stop(self):
-        subprocess.run(["docker", "stop", "-t", "1", self.container], capture_output=True, check=True)
-        self.relabel.close()
+        super().__init__(add_cleanup, "-relabelConfig=/relabel.yaml", mounts=[(relabel.name, "/relabel.yaml")])
 
     def write(self, series):
         """series is a list of (name, labels, {timestamp: value})."""
@@ -130,7 +101,7 @@ class Store:
         """The merge runs in the background: wait until the store returns what the test needs."""
         deadline = time.monotonic() + 60
         while True:
-            result = self._get("/api/v1/query", query=expr, time=when)
+            result = self.get("/api/v1/query", query=expr, time=when)
             values = [float(v) for series in result for _, v in series["values"]]
             if holds(values):
                 return
@@ -138,22 +109,16 @@ class Store:
                 raise AssertionError(f"The store did not return the changed readings of {expr}: {values}")
             time.sleep(0.5)
 
-    def _get(self, path, **parameters):
-        url = f"{self.url}{path}?{urllib.parse.urlencode(parameters)}"
-        with urllib.request.urlopen(url, timeout=60) as response:
-            data = json.load(response)["data"]
-        return data["result"] if isinstance(data, dict) else data
-
     def at(self, expr, when, window):
         """The value a stat panel shows for a time range of window seconds ending at when."""
-        result = self._get("/api/v1/query", query=expr.replace("$__range", f"{window}s"), time=when)
+        result = self.get("/api/v1/query", query=expr.replace("$__range", f"{window}s"), time=when)
         return float(result[0]["value"][1]) if result else None
 
     def over(self, expr, start, end, step):
         """The points a graph panel draws, by their timestamp."""
         expr = expr.replace("$__interval", f"{step}s").replace("$__rate_interval", f"{step}s")
         expr = expr.replace("$__range", f"{end - start}s").replace("$plan_mbps", "1000")
-        result = self._get("/api/v1/query_range", query=expr, start=start, end=end, step=step)
+        result = self.get("/api/v1/query_range", query=expr, start=start, end=end, step=step)
         return {int(t): float(v) for series in result for t, v in series["values"]}
 
 
@@ -163,8 +128,7 @@ class DataUsed(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.store = Store()
-        cls.addClassCleanup(cls.store.stop)
+        cls.store = Store(cls.addClassCleanup)
 
     def test_totals_equal_the_bytes_counted_across_restarts_and_gaps(self):
         """Every placement of one router restart and one stretch of missed scrapes
@@ -238,8 +202,7 @@ class DataUsedOnRefresh(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.store = Store()
-        cls.addClassCleanup(cls.store.stop)
+        cls.store = Store(cls.addClassCleanup)
 
     def test_the_running_total_keeps_the_bytes_moved_while_readings_were_missing(self):
         """Readings stop for 15 minutes, as when the router cannot be read,
@@ -274,8 +237,7 @@ class BusyTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.store = Store()
-        cls.addClassCleanup(cls.store.stop)
+        cls.store = Store(cls.addClassCleanup)
 
     def test_a_test_is_busy_only_when_other_traffic_filled_the_line_before_it(self):
         start = 1_700_000_040
@@ -351,8 +313,7 @@ class OutageOnRefresh(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.store = Store()
-        cls.addClassCleanup(cls.store.stop)
+        cls.store = Store(cls.addClassCleanup)
 
     def test_the_last_test_is_not_drawn_again_when_readings_return(self):
         # Both ends of each range sit on a whole 5 minute step, as Grafana sends
@@ -392,8 +353,7 @@ class LongRanges(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.store = Store()
-        cls.addClassCleanup(cls.store.stop)
+        cls.store = Store(cls.addClassCleanup)
 
     def test_every_query_answers_over_90_days_and_the_whole_retention(self):
         years = int(re.search(r'^  retentionPeriod: "(\d+)y"$', VMSINGLE.read_text(), re.M)[1])
@@ -429,8 +389,7 @@ class StoredReadings(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.store = Store()
-        cls.addClassCleanup(cls.store.stop)
+        cls.store = Store(cls.addClassCleanup)
 
     def test_readings_about_devices_on_the_network_are_not_stored(self):
         """Names UnPoller 5.12.0 exports for clients, leases, firewall rules,
@@ -442,7 +401,7 @@ class StoredReadings(unittest.TestCase):
         at = 1_700_000_040
         self.store.write([(name, {"name": "laptop", "mac": "00:00:5e:00:53:01"}, {at: 1}) for name in dropped]
                          + [(SENT, WAN, {at: 1})])
-        stored = self.store._get("/api/v1/series", start=at - 60, **{"match[]": '{__name__!=""}'})
+        stored = self.store.get("/api/v1/series", start=at - 60, **{"match[]": '{__name__!=""}'})
         self.assertEqual([s["__name__"] for s in stored], [SENT])
 
 

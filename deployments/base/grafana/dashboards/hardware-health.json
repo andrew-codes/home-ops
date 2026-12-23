@@ -1985,7 +1985,7 @@
       "type": "stat",
       "title": "pve NVMe reports",
       "id": 22,
-      "description": "Seconds since the pve host last pushed its NVMe SMART log (every 5 minutes). PVENVMeHealthMetricsMissing fires after 25 minutes.",
+      "description": "Time since each Proxmox VE node last pushed its NVMe SMART log (every 5 minutes), one value per node, so a node whose timer stops stays visible while another keeps pushing. It lists the nodes the pve:expected_node record of the pve-expected-nodes rules names. A value turns amber after 15 minutes and red after 25. A listed node that has not pushed for 7 days, or never has, shows \"none in 7 days\" in red. After Flux applies a node's removal from the record, the node leaves the panel at the first refresh (every 5 minutes) once the record has not named it for 2 minutes 30 seconds: the panel reads the last 2 minutes of the record as VictoriaMetrics evaluates it, 30 seconds behind the clock. If the record stops arriving, \"node list\" shows \"missing\" in amber and the panel shows the age of every node that pushed in the last 7 days, so a node silent longer may be absent. Which nodes the PVENVMeHealthMetricsMissing alert watches is set by its two definitions, in the pve and pve-expected-nodes rules, not by this panel.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2003,8 +2003,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "time() - max(nvme_health_push_timestamp_seconds)",
-          "legendFormat": "",
+          "expr": "(clamp_min(time() - max by (host) (last_over_time(nvme_health_push_timestamp_seconds[7d])), 0) and on (host) last_over_time(pve:expected_node[2m])) or (clamp_min(time() - max by (host) (last_over_time(nvme_health_push_timestamp_seconds[7d])), 0) unless on () last_over_time(pve:expected_node[2m])) or -(max by (host) (last_over_time(pve:expected_node[2m])) unless on (host) last_over_time(nvme_health_push_timestamp_seconds[7d])) or label_replace(-2 * absent_over_time(pve:expected_node[2m]), \"host\", \"node list\", \"\", \"\")",
+          "legendFormat": "{{host}}",
           "refId": "A",
           "range": false,
           "instant": true
@@ -2043,6 +2043,21 @@
                   "color": "text"
                 }
               }
+            },
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "none in 7 days",
+                  "color": "red",
+                  "index": 0
+                },
+                "-2": {
+                  "text": "missing",
+                  "color": "orange",
+                  "index": 1
+                }
+              }
             }
           ],
           "decimals": 0,
@@ -2059,7 +2074,11 @@
         "colorMode": "value",
         "graphMode": "none",
         "justifyMode": "auto",
-        "textMode": "auto",
+        "textMode": "value_and_name",
+        "wideLayout": false,
+        "text": {
+          "titleSize": 12
+        },
         "orientation": "auto"
       }
     },

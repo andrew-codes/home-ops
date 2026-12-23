@@ -5,7 +5,8 @@
 # has to be known beforehand. That name is private: it comes from the sealed secret
 # pve-expected-nodes (1Password item of the same name, field PVE_EXPECTED_NODE_2) through Flux's
 # postBuild substitution, and is never in this repository.
-# Without the secret the default is pve-next, which each rule leaves out, so nothing fires.
+# Without the secret the default is pve-next, which each alert leaves out, so nothing fires; the
+# membership record lists pve-next either way.
 # Adding another node means adding a field, a line in each rule below and its entry in apps.yaml.
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMRule
@@ -13,6 +14,20 @@ metadata:
   name: pve-expected-nodes
 spec:
   groups:
+    # One series per monitored node, pve-next included. The pve NVMe reports panel of the Hardware
+    # health dashboard shows only these nodes and keeps one listed while it is silent. It reads the
+    # last 2 minutes of the record as VictoriaMetrics evaluates it, 30 seconds behind the clock, so
+    # once Flux applies a node's removal here, the node leaves the panel at the dashboard's first
+    # refresh (every 5 minutes) after the record has not named it for 2 minutes 30 seconds.
+    # A dashboard cannot take the Flux substitution, whose syntax its Grafana variables share, so
+    # the private name reaches it only through this record. Without the secret both lines name
+    # pve-next and the or keeps one of them.
+    - name: pve-node-membership
+      rules:
+        - record: pve:expected_node
+          expr: >-
+            label_replace(vector(1), "host", "pve-next", "", "")
+            or label_replace(vector(1), "host", "${PVE_EXPECTED_NODE_2:-pve-next}", "", "")
     - name: pve-expected-nodes
       rules:
         - alert: PVEExpectedNodeMetricsMissing
