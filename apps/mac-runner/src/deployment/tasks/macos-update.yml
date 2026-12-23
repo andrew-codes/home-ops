@@ -88,6 +88,8 @@
         quiet: true
       when: macos_marker_current | bool
 
+    # An install an earlier run started has ended by now, so any softwareupdate running is another
+    # process's. pgrep exits 1 only when it found none.
     - name: Look for an installer that is already running
       ansible.builtin.command: pgrep -x softwareupdate
       register: macos_installer_running
@@ -96,8 +98,8 @@
 
     - name: Refuse another process's installer
       ansible.builtin.assert:
-        that: macos_installer_running.rc != 0 or macos_marker_current | bool
-        fail_msg: "A softwareupdate that this deploy did not start is running. Let it finish, then deploy again."
+        that: macos_installer_running.rc == 1
+        fail_msg: "A softwareupdate that this deploy did not start is running, or pgrep could not tell. Let it finish, then deploy again."
         quiet: true
 
     - name: Require the admin password
@@ -109,13 +111,13 @@
           (the MAC_RUNNER_PASSWORD secret of the app).
         quiet: true
       no_log: true
-      when: macos_install_start | bool and macos_installer_running.rc != 0
+      when: macos_install_start | bool
 
     - name: Note the boot this install starts under, and clear the last exit status
       ansible.builtin.shell: |
         rm -f {{ macos_update_status | quote }} {{ (macos_update_status ~ '.partial') | quote }}
         echo {{ macos_boot_now | quote }} > {{ macos_update_marker | quote }}
-      when: macos_install_start | bool and macos_installer_running.rc != 0
+      when: macos_install_start | bool
 
     - name: Start the install
       ansible.builtin.shell: |
@@ -128,7 +130,7 @@
       vars:
         ansible_pipelining: true
       no_log: true
-      when: macos_install_start | bool and macos_installer_running.rc != 0
+      when: macos_install_start | bool
 
     - name: Wait for the installer to end
       ansible.builtin.include_tasks: wait-installer.yml
@@ -140,6 +142,20 @@
           softwareupdate did not finish the install (exit status
           {{ macos_install_status.stdout | default('none') | trim }}). Its output is withheld because
           it handles the password; run softwareupdate -l on the Mac to see where it stands.
+        quiet: true
+
+    # An installer that started while this one ran would be cut off by the restart. The next deploy
+    # restarts the Mac from the marker once it has ended.
+    - name: Look for an installer that is still running
+      ansible.builtin.command: pgrep -x softwareupdate
+      register: macos_installer_before_restart
+      failed_when: false
+      changed_when: false
+
+    - name: Refuse to restart during another installer
+      ansible.builtin.assert:
+        that: macos_installer_before_restart.rc == 1
+        fail_msg: "A softwareupdate that this deploy did not start is running, or pgrep could not tell. Let it finish, then deploy again to restart the Mac."
         quiet: true
 
     - name: Restart the Mac and wait for it to come back

@@ -15,6 +15,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir, userInfo } from "node:os"
@@ -51,6 +52,8 @@ type Mode =
   | "status-published-late"
   | "marker-unreadable"
   | "resume-publishing"
+  | "resume-beside-another-installer"
+  | "another-installer-during-install"
 
 // A softwareupdate that behaves like the real one where it matters here: it takes the password on
 // stdin, keeps its arguments, and a successful install "restarts" the Mac by moving the boot time.
@@ -65,6 +68,7 @@ const stub = (directory: string, mode: Mode) => {
       "interrupted-after-install",
       "finished-earlier",
       "marker-unreadable",
+      "resume-beside-another-installer",
     ].includes(mode)
       ? "Software Update Tool\n\nFinding available software\nNo new software available.\n"
       : pendingListing,
@@ -83,6 +87,7 @@ case "$1" in
     cat > "$d/stdin.txt"
     ${mode === "install-fails" ? 'echo "Install failed: authentication was refused"; exit 1' : ""}
     ${mode === "install-hangs" ? "sleep 60" : ""}
+    ${mode === "another-installer-during-install" ? '"$d/other/softwareupdate" 60 </dev/null >/dev/null 2>&1 & echo $! > "$d/other.pid"' : ""}
     ${
       mode === "after-install-unreadable"
         ? `printf 'Software Update Tool\\n\\nFinding available software\\n* Label: macOS Tahoe 27.4-27E100\\n' > "$d/pending.txt"`
@@ -93,6 +98,10 @@ esac
 `,
   )
   chmodSync(path.join(bin, "softwareupdate"), 0o755)
+  // An installer another process started. pgrep finds a process by the name it was started under,
+  // which a link gives sleep; a shell script runs under its interpreter's name.
+  mkdirSync(path.join(directory, "other"))
+  symlinkSync("/bin/sleep", path.join(directory, "other", "softwareupdate"))
   return bin
 }
 
@@ -105,12 +114,13 @@ const filesUnder = (directory: string): string[] =>
 // The stand-in installer sleeps in the hanging case; it must not outlive its test, because the
 // update task refuses to start beside a softwareupdate it did not start.
 const stopInstaller = (directory: string) => {
-  const pidFile = path.join(directory, "installer.pid")
-  if (!existsSync(pidFile)) return
-  try {
-    process.kill(Number(readFileSync(pidFile, "utf8").trim()), "SIGKILL")
-  } catch {
-    // already gone
+  for (const pidFile of ["installer.pid", "other.pid"].map((name) => path.join(directory, name))) {
+    if (!existsSync(pidFile)) continue
+    try {
+      process.kill(Number(readFileSync(pidFile, "utf8").trim()), "SIGKILL")
+    } catch {
+      // already gone
+    }
   }
 }
 
@@ -164,6 +174,7 @@ const prepare = (directory: string, mode: Mode) => {
         "finished-earlier",
         "marker-unreadable",
         "resume-publishing",
+        "resume-beside-another-installer",
       ].includes(mode)
         ? {}
         : { admin_password: canary }),
@@ -190,9 +201,13 @@ const updateOnce = (
     const { bin, copy, vars } = prepare(directory, mode)
     // An earlier run stopped after its installer ended (boot 1000, exit status 0) or the Mac has
     // restarted since (the marker names boot 900).
-    if (mode === "interrupted-after-install") {
+    if (mode === "interrupted-after-install" || mode === "resume-beside-another-installer") {
       writeFileSync(path.join(directory, "update.boot"), "1000\n")
       writeFileSync(path.join(directory, "update.status"), "0\n")
+    }
+    if (mode === "resume-beside-another-installer") {
+      const other = spawn(path.join(directory, "other", "softwareupdate"), ["60"], { detached: true, stdio: "ignore" })
+      writeFileSync(path.join(directory, "other.pid"), `${other.pid}\n`)
     }
     // An earlier run stopped while its installer had ended and its wrapper had not yet published
     // the exit status: the listing still shows the update, the marker names this boot and no
@@ -377,6 +392,30 @@ suite("the macOS update task and the admin password", () => {
       argv: result.argv,
       why: result.status === 0 ? "" : result.output,
     }).toEqual({ status: 0, boot: "2000", argv: "", why: "" })
+  })
+
+  // Intent: the deploy never restarts the Mac under a softwareupdate it did not start; the marker keeps
+  // the restart for the next deploy.
+  it("does not restart while another installer runs, after finishing an earlier run's install", () => {
+    const result = updateOnce("resume-beside-another-installer")
+    expect({
+      status: result.status === 0,
+      refused: result.output.includes("A softwareupdate that this deploy did not start is running"),
+      boot: result.boot,
+      markerLeft: result.markerLeft,
+    }).toEqual({ status: false, refused: true, boot: "1000", markerLeft: true })
+  })
+
+  it("does not restart while an installer that started during its own install runs", () => {
+    const result = updateOnce("another-installer-during-install")
+    expect({
+      status: result.status === 0,
+      installed: result.argv.includes("macOS Tahoe 27.4-27E100"),
+      refused: result.output.includes("A softwareupdate that this deploy did not start is running"),
+      boot: result.boot,
+      markerLeft: result.markerLeft,
+      leaked: result.leaked,
+    }).toEqual({ status: false, installed: true, refused: true, boot: "1000", markerLeft: true, leaked: false })
   })
 
   it("does not restart for a marker of an earlier boot", () => {
