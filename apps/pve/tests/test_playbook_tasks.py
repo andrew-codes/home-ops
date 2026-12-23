@@ -680,13 +680,14 @@ class PlaybookTaskTests(unittest.TestCase):
 
     def node_answering_later(self, ready):
         """A loopback port held from now on, so no other program can take it, that refuses
-        connections until `ready()` is true and then accepts one. Returns the port and the list
-        that holds a time once a connection was accepted: proof that the play connected after the
-        reload and did not just finish before the node was back."""
+        connections until `ready()` is true and then accepts one. Returns the port and an event set
+        once a connection was accepted: proof that the play connected after the reload and did not
+        just finish before the node was back. The client can finish its handshake before the
+        listener thread records the accept, so callers wait on the event, never read it at once."""
         held = socket.socket()
         held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         held.bind(("127.0.0.1", 0))
-        accepted = []
+        accepted = threading.Event()
 
         def serve():
             for _ in range(900):
@@ -699,7 +700,7 @@ class PlaybookTaskTests(unittest.TestCase):
                 held.settimeout(20)
                 connection, _ = held.accept()
                 connection.close()
-                accepted.append(time.monotonic())
+                accepted.set()
             except OSError:
                 pass
 
@@ -749,7 +750,7 @@ class PlaybookTaskTests(unittest.TestCase):
         self.assertEqual((self.root / "ifreload.log").read_text().splitlines(), ["ifreload --all --syntax-check", "ifreload --all"])
         self.assertIn("iface vmbr0 inet dhcp", installed.read_text())
         self.assertIn("bridge-ports nic0", installed.read_text())
-        self.assertTrue(accepted, "nothing connected to the node after the reload, so the play did not wait for it")
+        self.assertTrue(accepted.wait(5), "nothing connected to the node after the reload, so the play did not wait for it")
 
     def test_the_ssh_wait_recovery_names_the_item_of_the_selected_node_not_pve_next(self):
         # Intent (review of HOO-529 part multi-node-deploy): a node that loses its lease at the
@@ -781,7 +782,7 @@ class PlaybookTaskTests(unittest.TestCase):
             inventory=["127.0.0.1"],
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertTrue(accepted, "nothing connected to the late listener, so the wait did not wait")
+        self.assertTrue(accepted.wait(5), "nothing connected to the late listener, so the wait did not wait")
 
     def test_the_ssh_wait_passes_when_the_host_answers(self):
         port = self.listen_on_localhost()
