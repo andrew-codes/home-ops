@@ -649,8 +649,10 @@ class PackageInstallInGuestTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="otelcol-guest-") as folder:
             package = pathlib.Path(folder) / f"otelcol-contrib_{VARS['otelcol_version']}_linux_amd64.deb"
             shutil.copyfile(collector_package(), package)
+            # Only this project is mounted: the guest test reads nothing outside it, and the cache audit
+            # (scripts/bin/check-test-inputs.py) counts every tracked file under a mount as an input.
             done = docker(
-                "run", "--rm", "--platform", "linux/amd64", "--volume", f"{ROOT}:/repo:ro", "--volume", f"{folder}:/pkg:ro",
+                "run", "--rm", "--platform", "linux/amd64", "--volume", f"{APP}:/repo/resources/firstmate-vm:ro", "--volume", f"{folder}:/pkg:ro",
                 "--env", "FIRSTMATE_TEST_GUEST=1", "--env", "PYTHONDONTWRITEBYTECODE=1", "--env", f"FIRSTMATE_TEST_DEB=file:///pkg/{package.name}",
                 "--workdir", "/repo/resources/firstmate-vm/tests", GUEST_IMAGE,
                 "python3", "-m", "unittest", "test_deploy.OtelCollectorPackageGuestTests", "-v",
