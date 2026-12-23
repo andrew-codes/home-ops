@@ -128,6 +128,17 @@ def task_pids(calls, commands):
     return inside
 
 
+def missing_commands(lines, commands):
+    """The configured commands whose `sh -c` never started in the trace."""
+    seen = set()
+    for pid, name, args, result in parse_calls(lines):
+        if name in ("execve", "execveat"):
+            m = re.search(r'\["(?:[^"\\]|\\.)*", "-c", "((?:[^"\\]|\\.)*)"\]', args)
+            if m:
+                seen.add(unescape(m.group(1)))
+    return [c for c in commands if c not in seen]
+
+
 def read_accesses(lines, start_dir, commands):
     """Paths the target's commands read, as (path, kind) with kind 'read', 'exec', 'link' or 'stat'.
 
@@ -224,11 +235,14 @@ def declared_tools():
     named = json.loads((ROOT / "nx.json").read_text())["namedInputs"]["testTools"]
     return {shlex.split(i["runtime"])[0] for i in named if isinstance(i, dict) and "runtime" in i}
 
-def trace_target(target, spec):
-    """Runs the target through Nx, uncached, under strace; returns its reads and whether it passed."""
+def trace_target(target, spec, command=None):
+    """Runs the target through Nx, uncached, under strace; returns its reads and whether it passed.
+
+    It passes only when the run exited 0 and every configured command started in the trace: a
+    command with no trace has no reads, and its files would look declared."""
     env = {**os.environ, "NX_DAEMON": "false", "NX_NO_CLOUD": "true"}
     project, name, *config = target.split(":")
-    command = ["yarn", "nx", "run", f"{project}:{name}" + (f":{config[0]}" if config else ""), "--skip-nx-cache", "--excludeTaskDependencies"]
+    command = command or ["yarn", "nx", "run", f"{project}:{name}" + (f":{config[0]}" if config else ""), "--skip-nx-cache", "--excludeTaskDependencies"]
     # TRACE_LOG_DIR holds the raw traces, which run to gigabytes. It is not TMPDIR: the tests make
     # their own temp folders there, and a long path breaks the Unix sockets Ansible opens in them.
     with tempfile.NamedTemporaryFile("r", suffix=".strace", dir=os.environ.get("TRACE_LOG_DIR")) as log:
@@ -238,8 +252,11 @@ def trace_target(target, spec):
             env=env,
         )
         reads = read_accesses(log, ROOT, set(spec["commands"]))
-    # A run that left no reads has no trace to judge, whatever its exit status.
-    return reads, proc.returncode == 0 and bool(reads)
+        log.seek(0)
+        missing = missing_commands(log, spec["commands"])
+    for c in missing:
+        print(f"      no trace of the command: {c}")
+    return reads, proc.returncode == 0 and bool(reads) and not missing
 
 
 def undeclared_files(reads, inputs, tracked):

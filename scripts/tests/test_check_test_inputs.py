@@ -73,5 +73,21 @@ class UndeclaredFilesTests(unittest.TestCase):
         self.assertEqual(["apps/b/undeclared.txt"], check.undeclared_files(reads, {"apps/a/declared.txt"}, tracked))
 
 
+class TraceTargetTests(unittest.TestCase):
+    # Intent: review of the cache change - the trace must cover each configured command of a
+    # target, or a command with no trace passes with no reads (gaming-pc, pve, tailscale, pbs).
+    def run_target(self, shell):
+        spec = {"commands": ["echo one", "echo two"]}
+        return check.trace_target("p:test", spec, command=["sh", "-c", shell])
+
+    def test_a_run_where_every_command_started_passes(self):
+        _reads, passed = self.run_target("sh -c 'echo one'; sh -c 'echo two'")
+        self.assertTrue(passed)
+
+    def test_a_run_where_one_command_never_started_is_rejected(self):
+        _reads, passed = self.run_target("sh -c 'echo one'")
+        self.assertFalse(passed)
+
+
 if __name__ == "__main__":
     unittest.main()
