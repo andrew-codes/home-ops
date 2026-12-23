@@ -2568,7 +2568,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "group by (host) (last_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[$__range])) unless on (host) last_over_time(nvme_health_push_timestamp_seconds[7d])",
+          "expr": "group by (host) (last_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[$__range]) or last_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[1d] offset $__range)) unless on (host) last_over_time(nvme_health_push_timestamp_seconds[7d])",
           "legendFormat": "{{host}}",
           "refId": "B",
           "instant": true,

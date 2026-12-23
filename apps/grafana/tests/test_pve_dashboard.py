@@ -34,13 +34,17 @@ HEARTBEATS = {
     "stopped just outside 7 days ago": KEPT_FOR + 60,
     "never pushed": None,
 }
+# The dashboard's default range.
+RANGE = DAY
 # Seconds from a node's last host reading to the reading. The stream sends every 10
 # seconds. The Node picker lists a node by these readings over the dashboard's range, and
-# VictoriaMetrics finds them by day, so a node silent for 3 days is out of a 24 hour picker
-# and one silent for 2 hours is still in it.
+# VictoriaMetrics finds them by UTC day, so it also lists a node whose last reading came
+# before the range on the day the range starts: 24 hours and 30 minutes is on that day
+# because every reading falls at least an hour past midnight UTC.
 HOST_READINGS = {
     "reporting": 10,
     "silent 2 hours": 2 * 3600,
+    "silent since before the range, on its first day": RANGE + 30 * 60,
     "silent 3 days": 3 * DAY,
 }
 NODES = ("pve-next", "second-node", "third-node")
@@ -53,9 +57,10 @@ NONE = "none"
 # 7 days and 2 hours after the one before: no reading sees the pushes of another case,
 # and the Node picker's days hold no host reading of another case. VictoriaMetrics takes
 # an imported timestamp below 2^31 for seconds, not milliseconds, so the first pushes
-# come after that many milliseconds. A store holds as many cases as fit before today.
+# come after that many milliseconds. The readings fall on odd hours past midnight UTC.
+# A store holds as many cases as fit before today.
 CASE_EVERY = KEPT_FOR + 2 * 3600
-FIRST_READING = 40 * DAY
+FIRST_READING = 40 * DAY + 3600
 CASES_PER_STORE = 2500
 
 
@@ -80,11 +85,12 @@ def mapped_text(panel, ref_id, value):
     return value
 
 
-def expected_tiles(case):
-    """What the panel must show for each node's (heartbeat, host readings), by the rule:
-    every node in the Node picker shows its own age while it pushed in the last 7 days,
-    otherwise none, and no other node shows."""
-    picked = [node for node, (_, host) in case.items() if HOST_READINGS[host] < DAY]
+def expected_tiles(case, reading):
+    """What the panel must show at reading for each node's (heartbeat, host readings), by
+    the rule: every node in the Node picker shows its own age while it pushed in the last
+    7 days, otherwise none, and no other node shows."""
+    first_day = (reading - RANGE) // DAY * DAY
+    picked = [node for node, (_, host) in case.items() if reading - HOST_READINGS[host] >= first_day]
     ages = {node: HEARTBEATS[heartbeat] for node, (heartbeat, _) in case.items()}
     return {node: float(ages[node]) if ages[node] is not None and ages[node] <= KEPT_FOR else NONE
             for node in picked}
@@ -125,29 +131,32 @@ class Grafana:
 class NVMeTimerAge(unittest.TestCase):
     def test_each_picked_node_shows_its_own_heartbeat_age_whatever_the_others_do(self):
         """A node whose NVMe health timer stopped more than an hour ago dropped off this
-        panel while another node kept pushing. Every heartbeat and host reading history of
-        three nodes beside the retired host: each node in the Node picker shows exactly one
-        tile, the seconds since its own last heartbeat while it pushed in the last 7 days,
-        otherwise none, and no other node shows."""
+        panel while another node kept pushing. Every combination of the heartbeat and host
+        reading states above for three nodes beside the retired host, with at least one
+        node picked: each node in the Node picker shows exactly one tile, the seconds since
+        its own last heartbeat while it pushed in the last 7 days, otherwise none, and no
+        other node shows."""
         timer_age = panel("NVMe timer age")
         states = list(itertools.product(HEARTBEATS, HOST_READINGS))
         cases = [dict(zip(NODES, case)) for case in itertools.product(states, repeat=len(NODES))]
-        # With no node in the picker the panel has no node to show, and what Grafana puts in
-        # place of $node then is not what this check is about, so those cases are left out.
-        cases = [case for case in cases if expected_tiles(case)]
         chunks = [cases[start:start + CASES_PER_STORE] for start in range(0, len(cases), CASES_PER_STORE)]
         with concurrent.futures.ThreadPoolExecutor(len(chunks)) as pool:
-            wrong = [line for lines in pool.map(lambda chunk: self.wrong_cases(timer_age, chunk), chunks)
-                     for line in lines]
+            results = list(pool.map(lambda chunk: self.wrong_cases(timer_age, chunk), chunks))
+        checked = sum(count for count, _ in results)
+        wrong = [line for _, lines in results for line in lines]
         if wrong:
-            self.fail(f"{len(wrong)} of {len(cases)} cases differ:\n" + "\n".join(wrong[:10]))
+            self.fail(f"{len(wrong)} of {checked} cases differ:\n" + "\n".join(wrong[:10]))
 
-    def wrong_cases(self, timer_age, cases):
+    def wrong_cases(self, timer_age, chunk):
+        """How many cases of chunk it checked, and a line for each the panel shows wrong."""
         store = Store(self.addCleanup)
         grafana = Grafana(store, dashboard())
+        readings = [FIRST_READING + number * CASE_EVERY for number in range(len(chunk))]
+        # With no node in the picker the panel has no node to show, and what Grafana puts in
+        # place of $node then is not what this check is about, so those cases are left out.
+        cases = [(case, reading) for case, reading in zip(chunk, readings) if expected_tiles(case, reading)]
         lines = []
-        for number, case in enumerate(cases):
-            reading = FIRST_READING + number * CASE_EVERY
+        for case, reading in cases:
             for node, (heartbeat, host) in {**case, RETIRED: ("never pushed", "reporting")}.items():
                 last_host = reading - HOST_READINGS[host]
                 for sent in range(last_host - 900, last_host + 1, 60):
@@ -169,11 +178,10 @@ class NVMeTimerAge(unittest.TestCase):
             # A name shown twice would be two tiles for one node.
             return dict(tiles) if len({name for name, _ in tiles}) == len(tiles) else tiles
 
-        readings = [FIRST_READING + number * CASE_EVERY for number in range(len(cases))]
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
-            results = list(pool.map(shown, readings))
-        return [f"{case}: expected {expected_tiles(case)}, got {got}"
-                for case, got in zip(cases, results) if got != expected_tiles(case)]
+            results = list(pool.map(shown, [reading for _, reading in cases]))
+        return len(cases), [f"{case}: expected {expected_tiles(case, reading)}, got {got}"
+                            for (case, reading), got in zip(cases, results) if got != expected_tiles(case, reading)]
 
 
 if __name__ == "__main__":
