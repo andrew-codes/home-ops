@@ -3,7 +3,10 @@
 Intent: the check must report a tracked file a test reads outside its inputs, and only that.
 """
 
+import contextlib
 import importlib.util
+import io
+import itertools
 import json
 import unittest.mock
 import os
@@ -122,6 +125,19 @@ class ExecModeTests(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertIn("starts perl", result.stderr)
 
+    def test_a_pass_that_left_no_usable_trace_fails_the_task(self):
+        # Real strace always records the command it starts, so the stand-in is the tracer's answer:
+        # the command succeeded and the trace holds no start of it and no reads.
+        untraced = subprocess.CompletedProcess(["strace"], 0, "", "")
+        env = {"NX_TASK_TARGET_PROJECT": "string-utils", "NX_TASK_TARGET_TARGET": "test", "AUDIT_TEST_INPUTS": "1"}
+        stderr = io.StringIO()
+        with unittest.mock.patch.dict(os.environ, env), unittest.mock.patch.object(
+            check, "traced", return_value=(untraced, [], set())
+        ), contextlib.redirect_stderr(stderr):
+            status = check.exec_command("true")
+        self.assertEqual(1, status)
+        self.assertIn("left no trace", stderr.getvalue())
+
     def test_an_unreadable_tracked_file_list_fails_the_audit(self):
         failed = subprocess.CompletedProcess(["git", "ls-files"], 128, "", "fatal: not a git repository")
         with unittest.mock.patch.object(check, "sh", return_value=failed):
@@ -179,6 +195,52 @@ class CacheOrderTests(unittest.TestCase):
             [("ordinary", "miss"), ("audited", "miss"), ("audited", "hit"), ("ordinary", "hit")],
             events,
         )
+
+
+class AuditOrderSpecTests(unittest.TestCase):
+    """A bounded check of every order of runs, over a model of how Nx stores and replays a test.
+
+    Rule: a result an audited run receives, from the cache or from its own pass, was produced by an
+    audited run of the same audit code that passed its audit. The model's key has the parts Nx
+    hashes (the audit mode and the audit code; CacheKeyTests ties both to the real inputs) and
+    stores only a task that succeeded; a rejected audit fails the task. Bound: every sequence of up to six runs, each one
+    ordinary or audited, under audit code 1 or 2, passing or failing its audit. The broken models
+    drop one part of the design and must each have a counterexample."""
+
+    BOUND = 6
+    RUNS = [(mode, code, passes) for mode in ("ordinary", "audited") for code in (1, 2) for passes in (True, False)]
+
+    @staticmethod
+    def violations(sequence, key_mode=True, key_code=True, store_before_audit=False):
+        cache = {}
+        for mode, code, passes in sequence:
+            key = (mode if key_mode else None, code if key_code else None)
+            result = cache.get(key)
+            if result is None:
+                if passes or (store_before_audit and mode == "audited"):
+                    result = (mode, code, passes)
+                    cache[key] = result
+                if not passes and mode == "audited":
+                    result = None
+            if mode == "audited" and result is not None and result != ("audited", code, True):
+                return True
+        return False
+
+    def counterexamples(self, **design):
+        for length in range(1, self.BOUND + 1):
+            for sequence in itertools.product(self.RUNS, repeat=length):
+                if self.violations(sequence, **design):
+                    return sequence
+        return None
+
+    def test_the_designed_key_and_storage_order_admit_no_unaudited_reuse(self):
+        self.assertIsNone(self.counterexamples())
+
+    def test_each_broken_design_has_a_counterexample(self):
+        ordinary_then_audited = (("ordinary", 1, True), ("audited", 1, True))
+        self.assertEqual(ordinary_then_audited, self.counterexamples(key_mode=False))
+        self.assertEqual((("audited", 1, True), ("audited", 2, True)), self.counterexamples(key_code=False))
+        self.assertEqual((("audited", 1, False), ("audited", 1, True)), self.counterexamples(store_before_audit=True))
 
 
 if __name__ == "__main__":
