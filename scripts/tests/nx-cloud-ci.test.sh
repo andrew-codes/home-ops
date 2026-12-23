@@ -28,6 +28,9 @@ pr_json="$(read_yaml "$WORKFLOWS/pull-request-master.yml")" || exit 1
 # Read from the files, not from the Nx project graph: building the graph hashes every file in the
 # repository, which would make every file an input of this test.
 nx_json="$(cat "$ROOT/nx.json")"
+scripts_json="$(cat "$ROOT/scripts/project.json")"
+windows_dev_json="$(cat "$ROOT/resources/windows-dev/project.json")"
+http_heartbeat_json="$(cat "$ROOT/packages/http-heartbeat/project.json")"
 targets_json="$(cd "$ROOT" && git ls-files -z '**/project.json' | xargs -0 jq -s '[.[] | .targets // {} | to_entries[] | {name: .key, cache: .value.cache}]')" || {
   echo "FAIL  could not read the project files" >&2
   exit 1
@@ -92,6 +95,16 @@ check "the read-write secret is read only where the token is set" "NX_CLOUD_ACCE
   '[.jobs[].steps[]? | select(.env != null) | .env | to_entries[] | select(.value | tostring | test("secrets.NX_CLOUD_ACCESS_TOKEN")) | .key] | unique | join(",")' tests_json
 check "the token goes only to steps that run test targets" "firstmate-vm Python tests,pve and windows-dev tests,all other tests" \
   '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | .name | sub("^Run "; "")] | join(",")' tests_json
+# Intent: only tests whose reads the trace check can see completely are cached. scripts:test reads
+# the whole repository through a scratch clone, and windows-dev's tests time out under the trace.
+check "scripts:test is uncached" "false" '.targets.test.cache | tostring' scripts_json
+check "windows-dev:test is uncached" "false" '.targets.test.cache | tostring' windows_dev_json
+check "http-heartbeat's tests, cleanup and coverage all use its own folder" "0" \
+  '[.. | strings | select(test("mqtt-heartbeat"))] | length' http_heartbeat_json
+
+# Intent: a run with an empty token (Dependabot, forks) runs every test with no cache of either kind.
+check "each token step skips the cache when the token is empty" "3" \
+  '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | select(.run | contains("[ -n \"$NX_CLOUD_ACCESS_TOKEN\" ] || skip=\"--skip-nx-cache\"") and contains("$skip"))] | length' tests_json
 check "the coverage step, which holds the Codecov token, uses no cloud" "true" \
   '[.jobs.other.steps[] | select(.name == "Coverage") | .env.NX_NO_CLOUD] | first' tests_json
 

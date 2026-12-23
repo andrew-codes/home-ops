@@ -6,6 +6,7 @@
   "targets": {
     "test": {
       "executor": "nx:run-commands",
+      "cache": false,
       "inputs": [
         "^default",
         "testShared",
