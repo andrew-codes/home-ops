@@ -91,10 +91,14 @@ function Get-VdfLibraryFolders {
             $t = $tokens[$i]
             if ($t.Type -eq '{') { $depth++; $i++; continue }
             if ($t.Type -eq '}') { $depth--; $i++; continue }
-            if ($depth -eq 1 -and $t.Value -eq 'path' -and $i + 1 -lt $tokens.Count -and $tokens[$i + 1].Type -eq 'String') {
-                $path = $tokens[$i + 1].Value
-                $i += 2
-                continue
+            # A string at depth 1 is a key: its value is consumed with it, so a value that
+            # happens to read "path" (a label, say) is never taken for the path key.
+            if ($depth -eq 1 -and $t.Type -eq 'String') {
+                if ($i + 1 -lt $tokens.Count -and $tokens[$i + 1].Type -eq 'String') {
+                    if ($t.Value -eq 'path') { $path = $tokens[$i + 1].Value }
+                    $i += 2
+                    continue
+                }
             }
             $i++
         }

@@ -614,7 +614,10 @@ questions in order; each has a different cause and a different fix.
    `gaming_pc_fps_average`. Windows recorded before this change name background apps and stay
    in the list until they age out of retention; only new windows follow the rules below.
 2. **Path resolution.** PresentMon's `ProcessID` column is resolved to an executable path with
-   `Win32_Process.ExecutablePath`, which answers for protected processes when run as SYSTEM.
+   `Win32_Process.ExecutablePath`, which is meant to answer for protected processes when run as
+   SYSTEM (the ordinary-user Windows check does not prove that; the first deployed session does).
+   PresentMon must write the `ProcessID` column; the summariser stops with an error in
+   `fps-exporter.log` and PresentMon restarts when it does not.
    The answer is cached per process id and application name for one 30 s window, so a lookup
    that failed is tried again in the next window. A failed lookup counts as not a game.
 3. **Frame eligibility.** A process counts when its executable is inside a game library: every

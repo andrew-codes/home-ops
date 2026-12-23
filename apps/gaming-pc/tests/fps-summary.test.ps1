@@ -33,14 +33,17 @@ function Get-Sample {
 # Runs the summariser over the given lines. Every clock read advances time by
 # TickMs, and the loop reads the clock once per line, so one line is TickMs.
 function Invoke-Run {
-    param([string[]]$Lines, [int]$WindowSeconds = 1, [int]$TickMs = 10, [double]$MinFps = 15)
+    param([string[]]$Lines, [int]$WindowSeconds = 1, [int]$TickMs = 10, [double]$MinFps = 15, [scriptblock]$IsGame)
+    # Without IsGame the summariser counts every process, as the tests before the game folders did.
+    $extra = @{}
+    if ($IsGame) { $extra.IsGame = $IsGame }
 
     $script:clock = 0
     $script:windows = [Collections.Generic.List[string]]::new()
     $out = Join-Path ([IO.Path]::GetTempPath()) ("fps-test-{0}.prom" -f [guid]::NewGuid())
     try {
         Invoke-FpsSummariser -Reader ([IO.StringReader]::new(($Lines -join "`n") + "`n")) `
-            -OutputPath $out -WindowSeconds $WindowSeconds -MinFps $MinFps `
+            -OutputPath $out -WindowSeconds $WindowSeconds -MinFps $MinFps @extra `
             -Now { $script:clock += $TickMs; $script:clock } `
             -OnWindow { param($Text) $script:windows.Add($Text) }
         $file = if (Test-Path -LiteralPath $out) { [IO.File]::ReadAllText($out) } else { '<missing>' }
@@ -178,39 +181,11 @@ $resolver = New-FpsGameResolver -GetRoots { $roots } -GetProcessPath {
     $paths[[string]$ProcessId]
 }
 function New-PidRow { param($App, $ProcessId, $Ms) "$App,$ProcessId,0x1,DXGI,0,0,0,Hardware: Independent Flip,Application,0,$Ms" }
-function Invoke-GameRun {
-    param([string[]]$Lines)
-    $script:clock = 0
-    $script:windows = [Collections.Generic.List[string]]::new()
-    $out = Join-Path ([IO.Path]::GetTempPath()) ("fps-test-{0}.prom" -f [guid]::NewGuid())
-    try {
-        Invoke-FpsSummariser -Reader ([IO.StringReader]::new(($Lines -join "`n") + "`n")) `
-            -OutputPath $out -WindowSeconds 1 -IsGame $resolver `
-            -Now { $script:clock += 10; $script:clock } `
-            -OnWindow { param($Text) $script:windows.Add($Text) }
-        return @{ Windows = $script:windows; File = [IO.File]::ReadAllText($out) }
-    }
-    finally { Remove-Item -LiteralPath $out, "$out.tmp" -Force -ErrorAction SilentlyContinue }
-}
 
 # One second is 1000 rows (1 ms of fake clock each): the game presents 60 frames
 # at 16.667 ms beside webview2 and the Logitech agent at 72 each (13.889 ms), the
 # rest being dwm.exe. Both background apps out-present the game; only the
 # folder check keeps them from being named. The header costs the first window a row.
-function Invoke-GameRun1ms {
-    param([string[]]$Lines)
-    $script:clock = 0
-    $script:windows = [Collections.Generic.List[string]]::new()
-    $out = Join-Path ([IO.Path]::GetTempPath()) ("fps-test-{0}.prom" -f [guid]::NewGuid())
-    try {
-        Invoke-FpsSummariser -Reader ([IO.StringReader]::new(($Lines -join "`n") + "`n")) `
-            -OutputPath $out -WindowSeconds 1 -IsGame $resolver `
-            -Now { $script:clock += 1; $script:clock } `
-            -OnWindow { param($Text) $script:windows.Add($Text) }
-        return @{ Windows = $script:windows }
-    }
-    finally { Remove-Item -LiteralPath $out, "$out.tmp" -Force -ErrorAction SilentlyContinue }
-}
 $mixed = @($header)
 for ($i = 0; $i -lt 3000; $i++) {
     $slot = $i % 1000
@@ -219,7 +194,7 @@ for ($i = 0; $i -lt 3000; $i++) {
     elseif ($slot -lt 204) { $mixed += New-PidRow 'W40kSoulstorm.exe' 10 '16.667' }
     else { $mixed += New-PidRow 'dwm.exe' 50 '16.667' }
 }
-$result = Invoke-GameRun1ms -Lines $mixed
+$result = Invoke-Run -Lines $mixed -TickMs 1 -IsGame $resolver
 Assert-Equal 3 $result.Windows.Count 'three windows with a game beside background apps'
 $avg = Get-Sample $result.Windows[1] 'gaming_pc_fps_average'
 Assert-Equal 'W40kSoulstorm.exe' $avg.App 'the 60 fps game is named although two background apps present 72 fps'
@@ -238,7 +213,7 @@ for ($i = 0; $i -lt 300; $i++) {
     # Wallpaper Engine is installed by Steam, so its path is inside a library.
     if ($i % 4 -eq 0) { $background += New-PidRow 'wallpaper64.exe' 60 '13.889' }
 }
-$result = Invoke-GameRun -Lines $background
+$result = Invoke-Run -Lines $background -IsGame $resolver
 Assert-Equal 3 $result.Windows.Count 'three windows of background apps'
 Assert-Equal '' ($result.Windows -join '') 'background apps alone name nothing'
 Assert-Equal '' $result.File 'the textfile is empty when only background apps present'
@@ -254,7 +229,7 @@ $reused = @($header)
 for ($i = 0; $i -lt 30; $i++) { $reused += New-PidRow 'msedgewebview2.exe' 10 '13.889' }
 for ($i = 0; $i -lt 50; $i++) { $reused += New-PidRow 'W40kSoulstorm.exe' 10 '16.667' }
 for ($i = 0; $i -lt 120; $i++) { $reused += New-PidRow 'dwm.exe' 50 '16.667' }
-$result = Invoke-GameRun -Lines $reused
+$result = Invoke-Run -Lines $reused -IsGame $resolver
 Assert-Equal 'W40kSoulstorm.exe' (Get-Sample $result.Windows[0] 'gaming_pc_fps_average').App 'a reused process id is checked again for the new program'
 
 # A lookup that fails once (the process was not queryable yet) is asked again in the next window.
@@ -263,7 +238,7 @@ $script:pathAnswers.Enqueue('')
 $script:pathAnswers.Enqueue($paths['10'])
 $retry = @($header)
 for ($i = 0; $i -lt 200; $i++) { $retry += New-PidRow 'W40kSoulstorm.exe' 10 '16.667' }
-$result = Invoke-GameRun -Lines $retry
+$result = Invoke-Run -Lines $retry -IsGame $resolver
 Assert-Equal '' $result.Windows[0] 'a failed lookup names nothing in its window'
 Assert-Equal 'W40kSoulstorm.exe' (Get-Sample $result.Windows[1] 'gaming_pc_fps_average').App 'a failed lookup is retried in the next window'
 
@@ -285,6 +260,10 @@ try {
     $torn = Get-FpsCurrentGameRoots -SteamPath $steamDir
     Assert-Equal $true ($torn -contains 'D:\SteamLibrary\steamapps\common\') 'a half-written libraryfolders.vdf keeps the libraries found before'
     Assert-Equal $true ($torn -contains 'G:\') 'a half-written libraryfolders.vdf keeps the fixed roots'
+
+    [IO.File]::WriteAllText($vdfFile, '')
+    $blank = Get-FpsCurrentGameRoots -SteamPath $steamDir
+    Assert-Equal $true ($blank -contains 'D:\SteamLibrary\steamapps\common\') 'a blank libraryfolders.vdf keeps the libraries found before'
 }
 finally { Remove-Item -LiteralPath $steamDir -Recurse -Force -ErrorAction SilentlyContinue }
 

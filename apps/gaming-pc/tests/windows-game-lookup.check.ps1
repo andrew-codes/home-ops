@@ -58,6 +58,8 @@ try {
 
     $path = Get-FpsProcessPath -ProcessId $game.Id
     Assert-Check ($path -eq $gameExe) "CIM returns the started program's path ($path)"
+    $backgroundPath = Get-FpsProcessPath -ProcessId $background.Id
+    Assert-Check ($backgroundPath -eq $elsewhereExe) "CIM returns the path of the program outside the library ($backgroundPath)"
 
     $roots = Get-FpsCurrentGameRoots -SteamPath $steam
     Assert-Check ($roots -contains ($library + '\steamapps\common\')) 'the second library in libraryfolders.vdf is a game root'
@@ -105,6 +107,11 @@ finally {
     Start-Sleep -Milliseconds 500
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
+
+# Cleanup is part of the check: nothing this script started may still run or exist.
+Start-Sleep -Milliseconds 500
+Assert-Check (@($started | Where-Object { $_ -and -not $_.HasExited }).Count -eq 0) 'every started program has exited'
+Assert-Check (-not (Test-Path -LiteralPath $work)) 'the temporary folder is gone'
 
 if ($script:Failures -gt 0) { Write-Host "`n$script:Failures failure(s)"; exit 1 }
 Write-Host "`nall passed"

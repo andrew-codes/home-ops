@@ -58,6 +58,20 @@ Assert-Equal 2 $parsed.Libraries.Count 'parses both libraries'
 Assert-Equal 'D:\Games' $parsed.Libraries[1].Path 'unescapes the doubled backslashes in a path'
 Assert-Equal 2 $parsed.NextKey 'the next key follows the highest one'
 
+# A label that reads "path" must not replace the library's real path (HOO-572 review).
+$labelled = @'
+"libraryfolders"
+{
+	"0"
+	{
+		"label"		"path"
+		"path"		"D:\\Real"
+		"contentid"		"path"
+	}
+}
+'@
+Assert-Equal 'D:\Real' (Get-VdfLibraryFolders -Text $labelled).Libraries[0].Path 'a value that reads "path" is not taken for the path key'
+
 # --- Adding a library keeps everything else ---------------------------------
 
 $updated = Add-VdfLibrary -Text $existing -LibraryPath 'G:\SteamLibrary' -SteamPath $steamDir

@@ -150,7 +150,9 @@ function Get-FpsCurrentGameRoots {
     $vdf = ''
     try {
         $vdf = [IO.File]::ReadAllText((Join-Path $SteamPath 'config\libraryfolders.vdf'))
-        $script:FpsLastSteamLibraryRoots = @(Get-FpsSteamLibraryRoots -VdfText $vdf)
+        # A blank or library-less file is a bad read, not a library list that emptied.
+        $parsed = @(Get-FpsSteamLibraryRoots -VdfText $vdf)
+        if ($parsed.Count -gt 0) { $script:FpsLastSteamLibraryRoots = $parsed }
     }
     catch { $vdf = '' }
     $drives = @()
