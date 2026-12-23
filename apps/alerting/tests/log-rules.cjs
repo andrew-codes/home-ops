@@ -833,6 +833,46 @@ const failingCases = async () => {
     )
   }
 
+  // The first account refused from minute 10 to 19, then failing with presence
+  // errors, while the second account, polled 150 ms after it, signs in. The
+  // second account's good poll right after each refusal shows the refusal was
+  // not its own, so the row ends when the first account's first presence-error
+  // poll finishes, before the second account's next poll ends. Only this case
+  // reads the rule's "since the refusal it has had no good poll" deciding the
+  // row: elsewhere the refused account's own good poll ends it, or the account
+  // that can hold the wait has no good poll.
+  {
+    const tenant = (nextTenant += 1)
+    const c = start(T0, signedIn)
+    const cycle = (m) => T0 + POLLS_FROM + m * MINUTE
+    const polls = poll(c, cycle(0), cycle(30), MINUTE, (account, at) => {
+      if (account === ACCOUNTS[1] || at < cycle(10)) return "accountPolled"
+      return at < cycle(20) ? "runningSignInRefused" : "pollWithoutPresence"
+    })
+    await ingest(tenant, [c])
+    const doneAt = (account, at) =>
+      polls.find((p) => p.account === account && p.at === at).done
+    const presenceError = doneAt(ACCOUNTS[0], cycle(20))
+    const otherNext = doneAt(ACCOUNTS[1], cycle(20))
+    const readings = [
+      [cycle(15) + 30 * SECOND, "row"],
+      [presenceError - 0.5, "row"],
+      [presenceError + 1.5, "none"],
+      [otherNext + 1.5, "none"],
+    ]
+    const got = await rowsAt(
+      tenant,
+      readings.map(([at]) => at),
+    )
+    expectRows(
+      "PlayStationSignInFailing when the first account's refused polls turn into presence errors beside the second account signed in",
+      readings.map(
+        ([at], i) => `${isoMicro(at)} ${got[i].length > 0 ? "row" : "none"}`,
+      ),
+      readings.map(([at, want]) => `${isoMicro(at)} ${want}`),
+    )
+  }
+
   // A restart after 40 minutes of refused polls starts from nothing.
   {
     const tenant = (nextTenant += 1)
@@ -1158,7 +1198,7 @@ const main = async () => {
     process.exit(1)
   }
   console.log(
-    `PlayStationSignInLost: ${lostSequences} sequences of 1 to 3 starts read at every moment as the rule says, a refusal on the second counts before its start's later web server line, and in vmalert a start that refuses an account and stalls fires it, restarts that crash or stall keep it and a start that finishes signed in resolves it; PlayStationSignInFailing: ${failingLengths} failures of 1 to 90 minutes have a row until the refused account's first good poll beside an account that signs in or whose failed polls come before it, and up to a poll later beside one whose failed polls end right after it, also when read between a poll's lines and with MQTT messages 100 ms late, fire only when the sign-in stayed lost for an hour, and are named only beside an account that signs in once a refusal must be the account's own; with MQTT messages 200 ms late a refusal before the other failing account's availability keeps one row with no account named until each account that can be the refused one has had a good poll or two polls since it, also when the other account signs in first, and beside an account that signs in only the refused account counts and is named; refused starts and presence errors give none; and in vmalert a late availability keeps the alert, the summary drops the account without the alert starting over, and the alert keeps its start when the other failing account signs in before the refused one's next poll (${checks} checks)`,
+    `PlayStationSignInLost: ${lostSequences} sequences of 1 to 3 starts read at every moment as the rule says, a refusal on the second counts before its start's later web server line, and in vmalert a start that refuses an account and stalls fires it, restarts that crash or stall keep it and a start that finishes signed in resolves it; PlayStationSignInFailing: ${failingLengths} failures of 1 to 90 minutes have a row until the refused account's first good poll beside an account that signs in or whose failed polls come before it, and up to a poll later beside one whose failed polls end right after it, also when read between a poll's lines and with MQTT messages 100 ms late, fire only when the sign-in stayed lost for an hour, and are named only beside an account that signs in once a refusal must be the account's own; with MQTT messages 200 ms late a refusal before the other failing account's availability keeps one row with no account named until each account that can be the refused one has had a good poll or two polls since it, also when the other account signs in first, and beside an account that signs in only the refused account counts and is named; refused starts and presence errors give none, and a refusal that turns into presence errors beside an account that signs in ends when the first presence-error poll finishes; and in vmalert a late availability keeps the alert, the summary drops the account without the alert starting over, and the alert keeps its start when the other failing account signs in before the refused one's next poll (${checks} checks)`,
   )
 }
 
