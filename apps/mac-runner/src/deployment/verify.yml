@@ -25,6 +25,8 @@
       # The policy sudo applies to the admin, from /etc/sudoers and every file it includes.
       sudo_policy: "sudo -n -l -U {{ admin_username }}"
       sudoers_mode: "sudo -n stat -f '%Sp %Su' {{ sudoers_file }}"
+      # Whether sudo reads the deploy's file, and the policy without it, judged in a disposable copy.
+      sudo_without_deploy: "sudo -n /bin/sh -c {{ lookup('ansible.builtin.file', 'sudo-policy-without.sh') | quote }} sudo-policy-without {{ sudoers_file | quote }}"
       # sshd's settings for this very connection, as the admin and as root, so a Match block that
       # applies to them is counted. SSH_CONNECTION holds the client's address and port, then the Mac's.
       password_ssh: >-
@@ -130,8 +132,9 @@
         results:
           - name: "{{ admin_username }} has passwordless sudo"
             ok: "{{ r.sudo_works.rc == 0 }}"
-          # Removing the deploy's file must end passwordless sudo, so its rule is the one rule without a
-          # password in the whole policy, and no Defaults entry switches authentication off.
+          # Removing the deploy's file must end passwordless sudo: sudo reads that file, its rule is the
+          # one rule without a password in the admin's policy, no Defaults entry switches authentication
+          # off, and a copy of the policy without the file grants no one a way past the password.
           - name: "one sudoers file of this deploy ({{ sudoers_file | basename }}), owned by root and read-only, and nothing else in the sudo policy lets {{ admin_username }} skip the password"
             ok: >-
               {{ (r.sudoers_files.stdout_lines | reject('in', sudoers_foreign_files) | list) == [sudoers_file | basename] and
@@ -139,7 +142,9 @@
                  r.sudoers_mode.stdout | trim == '-r--r----- root' and
                  r.sudo_policy.rc == 0 and
                  '!authenticate' not in r.sudo_policy.stdout and
-                 (r.sudo_policy.stdout_lines | select('search', 'NOPASSWD') | map('trim') | list) == ['(ALL) NOPASSWD: ALL'] }}
+                 (r.sudo_policy.stdout_lines | select('search', 'NOPASSWD') | map('trim') | list) == ['(ALL) NOPASSWD: ALL'] and
+                 r.sudo_without_deploy.rc == 0 and
+                 r.sudo_without_deploy.stdout_lines == ['deploy-file-read=yes', 'remaining-parses=yes'] }}
           # Exactly these lines: a reading that is missing one, or has a line more, is not judged a pass.
           - name: SSH takes keys only (no password, no keyboard-interactive, no root)
             ok: >-

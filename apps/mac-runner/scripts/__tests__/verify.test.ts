@@ -212,6 +212,35 @@ suite("verify.yml", () => {
     },
   )
 
+  // Intent: "one sudoers file that BACK-23 removes later": the deploy's file must be the one sudo reads, and
+  // the policy without it, judged in a copy, must leave no way past the password. Each reading is what
+  // files/sudo-policy-without.sh prints for it (sudo-policy.test.ts runs the script itself).
+  it.each([
+    [
+      "sudo does not read the deploy's file",
+      "deploy-file-read=no\nremaining-parses=yes\n",
+      0,
+    ],
+    [
+      "the copy does not reproduce the policy",
+      "deploy-file-read=yes\nremaining-parses=no\n",
+      0,
+    ],
+    [
+      "another file grants a rule without a password",
+      "deploy-file-read=yes\nremaining-parses=yes\nskip=/private/etc/sudoers.d/91-extra:1\n",
+      0,
+    ],
+    ["the script could not read the policy", "", 1],
+  ])("fails when %s", (_name, out, rc) => {
+    const { status, lines } = verify({
+      ...readings,
+      sudo_without_deploy: { out, rc },
+    })
+    expect(status).not.toBe(0)
+    expect(failing(lines)).toEqual([sudoersRow])
+  })
+
   // Intent: "one sudoers file that BACK-23 removes later".
   it("fails when a second sudoers file exists", () => {
     const { status, lines } = verify({
