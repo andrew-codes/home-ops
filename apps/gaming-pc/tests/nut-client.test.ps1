@@ -471,6 +471,26 @@ try {
     Assert-True ($run.Output -match 'FAILED step=inputs .*NUT_MONITOR_PASSWORD is not set') 'a missing input is named, by its variable'
     Assert-Equal 1 $run.ExitCode 'and exits 1'
 
+    # The deploy hid a failure that printed nothing on stdout. These are the paths
+    # that used to end the script before its own try: files that do not load.
+    $saveTools = $tools
+    foreach ($case in @(
+            @{ Name = 'nut-client.ps1 is missing'; Remove = 'nut-client.ps1'; Replace = $null; Pattern = 'FAILED step=load .*nut-client\.ps1' }
+            @{ Name = 'logging.ps1 is missing'; Remove = 'logging.ps1'; Replace = $null; Pattern = 'FAILED step=load .*logging\.ps1' }
+            @{ Name = 'nut-client.ps1 does not parse'; Remove = $null; Replace = 'function {'; Pattern = 'FAILED step=load ' }
+        )) {
+        $tools = Join-Path $work ('tools-load-' + [guid]::NewGuid())
+        New-Item -ItemType Directory -Path $tools | Out-Null
+        foreach ($file in 'logging.ps1', 'nut-client.ps1', 'configure-nut-client.ps1') { Copy-Item (Join-Path $src $file) $tools }
+        if ($case.Remove) { Remove-Item -LiteralPath (Join-Path $tools $case.Remove) }
+        if ($case.Replace) { Set-Content -LiteralPath (Join-Path $tools 'nut-client.ps1') -Value $case.Replace }
+        $run = Invoke-Configure $nutEnv
+        Assert-Equal 1 $run.ExitCode "$($case.Name): the script exits 1"
+        Assert-True ($run.Output -match $case.Pattern) "$($case.Name): it prints a FAILED line on stdout: $(($run.Output -split "`n" | Select-String 'FAILED') -join ' | ')"
+        Assert-True (-not (Test-HoldsSecret $run.Output)) "$($case.Name): its output holds no NUT secret"
+    }
+    $tools = $saveTools
+
     Write-Host '== scripts/tasks/nut-client.yml'
 
     $ansible = Get-Command ansible-playbook -ErrorAction SilentlyContinue
@@ -569,6 +589,14 @@ module.exit_json(**result)
     Set-FakeScript "Write-Host 'nothing useful'; exit 3"
     $play = Invoke-Play $fakeTools
     Assert-True ($play.Output -match 'it printed no reason \(exit code 3\): non-zero return code') "a failure without a FAILED line says so with its exit code: $(($play.Output -split "`n" | Select-String 'step failed') -join ' | ')"
+
+    Set-FakeScript "[Console]::Error.WriteLine('pwsh: boom from start-up'); Write-Host 'half a line'; exit 1"
+    $play = Invoke-Play $fakeTools
+    Assert-True ($play.Output -match 'it printed no reason \(exit code 1\): .*stderr: .*pwsh: boom from start-up.*stdout: .*half a line') "a failure that printed only stderr shows it: $(($play.Output -split "`n" | Select-String 'step failed') -join ' | ')"
+    Set-FakeScript "[Console]::Error.WriteLine('cannot reach $($serverAddress) as $($monitorUser)'); exit 1"
+    $play = Invoke-Play $fakeTools
+    Assert-True ($play.Output -match 'its reason was withheld') 'stderr that holds a NUT setting is withheld'
+    Assert-True (-not (Test-HoldsSecret $play.Output)) 'and the play output holds none'
 
     $moduleFailure = Join-Path $fakeTools 'module-failure.txt'
     Set-Content -LiteralPath $moduleFailure -Value 'runas: The user name or password is incorrect.'

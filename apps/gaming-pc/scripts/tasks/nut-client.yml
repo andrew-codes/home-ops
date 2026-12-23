@@ -34,8 +34,8 @@
 
 # The script's FAILED line already has the monitor credentials and the server
 # address hidden. This checks again, in any letter case and with whitespace
-# collapsed, before showing it or Ansible's own message (a become or
-# connection failure prints no FAILED line), and withholds a reason that still
+# collapsed, before showing it or what the step printed otherwise (a become,
+# connection or PowerShell start-up failure prints no FAILED line, only stderr), and withholds a reason that still
 # holds one of them or the Windows password.
 - name: Report the WinNUT-Client step
   ansible.builtin.assert:
@@ -49,7 +49,9 @@
     nut_client_reason: >-
       {{ nut_client_config.stdout_lines | default([]) | select('search', '(^|: )FAILED ') | list | last
          | default('it printed no reason (exit code ' ~ (nut_client_config.rc | default('none')) ~ '): '
-                   ~ (nut_client_config.msg | default('no message')), true) }}
+                   ~ (nut_client_config.msg | default('no message'))
+                   ~ ' | stderr: ' ~ ((nut_client_config.stderr | default('') | string | regex_replace('\s+', ' ') | trim)[:400] or 'none')
+                   ~ ' | stdout: ' ~ ((nut_client_config.stdout | default('') | string | regex_replace('\s+', ' ') | trim)[-400:] or 'none'), true) }}
     nut_client_secret_values: >-
       {{ [nut_monitor_password, nut_monitor_username, nut_server_address, windows_password]
          | map('string') | select | list }}

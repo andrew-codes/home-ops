@@ -20,14 +20,20 @@ param()
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
-. (Join-Path $ScriptDir 'logging.ps1')
-. (Join-Path $ScriptDir 'nut-client.ps1')
+$Step = 'load'
 
+# Everything, the two dot-sourced files included, runs inside the try below: a
+# failure to load them has to print its reason too, not only reach stderr,
+# which the deploy's no_log'd step shows nothing of. Without the helper
+# functions the line hides the NUT values with a plain replace.
 $Secrets = @($env:NUT_MONITOR_PASSWORD, $env:NUT_MONITOR_USERNAME, $env:NUT_SERVER_ADDRESS)
-$Step = 'inputs'
 
 try {
+    $ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
+    . (Join-Path $ScriptDir 'logging.ps1')
+    . (Join-Path $ScriptDir 'nut-client.ps1')
+
+    $Step = 'inputs'
     $RequiredEnvVars = @(
         'NUT_SERVER_ADDRESS', 'NUT_SERVER_PORT', 'NUT_UPS_NAME',
         'NUT_MONITOR_USERNAME', 'NUT_MONITOR_PASSWORD', 'NUT_BATTERY_CHARGE_FLOOR'
@@ -67,8 +73,23 @@ try {
     Set-WinNutClientRestartPending -Pending $false
 }
 catch {
-    $line = Format-NutClientFailure -Step $Step -ErrorRecord $_ -Secret $Secrets
-    try { Write-Log $line } catch { Write-Host $line }
+    $failure = $_
+    try {
+        $line = Format-NutClientFailure -Step $Step -ErrorRecord $failure -Secret $Secrets
+    }
+    catch {
+        # Format-NutClientFailure is missing or broke: build the line by hand.
+        $text = 'step={0} {1}: {2}' -f $Step, $failure.Exception.GetType().FullName, $failure.Exception.Message
+        foreach ($value in @($Secrets | Where-Object { $_ })) {
+            $text = [regex]::Replace($text, [regex]::Escape($value), '***', 'IgnoreCase')
+        }
+        $line = 'FAILED ' + (($text -replace '\s+', ' ').Trim())
+    }
+    # Write-Log prints before it writes the log file, so a log write that
+    # fails after the print still leaves the reason on stdout; without
+    # Write-Log (logging.ps1 did not load) the line is printed directly.
+    if (Get-Command Write-Log -ErrorAction SilentlyContinue) { try { Write-Log $line } catch { } }
+    else { Write-Host $line }
     exit 1
 }
 
