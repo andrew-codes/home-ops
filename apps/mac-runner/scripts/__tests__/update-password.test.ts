@@ -114,7 +114,9 @@ const filesUnder = (directory: string): string[] =>
 // The stand-in installer sleeps in the hanging case; it must not outlive its test, because the
 // update task refuses to start beside a softwareupdate it did not start.
 const stopInstaller = (directory: string) => {
-  for (const pidFile of ["installer.pid", "other.pid"].map((name) => path.join(directory, name))) {
+  for (const pidFile of ["installer.pid", "other.pid"].map((name) =>
+    path.join(directory, name),
+  )) {
     if (!existsSync(pidFile)) continue
     try {
       process.kill(Number(readFileSync(pidFile, "utf8").trim()), "SIGKILL")
@@ -148,8 +150,12 @@ const prepare = (directory: string, mode: Mode) => {
   if (mode === "status-published-late") {
     // The wrapper stays between the installer's end and the move of its status for five seconds,
     // longer than a poll or the old three-second recheck.
-    const slowed = patched.replace("          rc=$?\n", "          rc=$?; sleep 5\n")
-    if (slowed === patched) throw new Error("the publication step was not found")
+    const slowed = patched.replace(
+      "          rc=$?\n",
+      "          rc=$?; sleep 5\n",
+    )
+    if (slowed === patched)
+      throw new Error("the publication step was not found")
     patched = slowed
   }
   if (patched.includes("ansible.builtin.reboot"))
@@ -201,12 +207,19 @@ const updateOnce = (
     const { bin, copy, vars } = prepare(directory, mode)
     // An earlier run stopped after its installer ended (boot 1000, exit status 0) or the Mac has
     // restarted since (the marker names boot 900).
-    if (mode === "interrupted-after-install" || mode === "resume-beside-another-installer") {
+    if (
+      mode === "interrupted-after-install" ||
+      mode === "resume-beside-another-installer"
+    ) {
       writeFileSync(path.join(directory, "update.boot"), "1000\n")
       writeFileSync(path.join(directory, "update.status"), "0\n")
     }
     if (mode === "resume-beside-another-installer") {
-      const other = spawn(path.join(directory, "other", "softwareupdate"), ["60"], { detached: true, stdio: "ignore" })
+      const other = spawn(
+        path.join(directory, "other", "softwareupdate"),
+        ["60"],
+        { detached: true, stdio: "ignore" },
+      )
       writeFileSync(path.join(directory, "other.pid"), `${other.pid}\n`)
     }
     // An earlier run stopped while its installer had ended and its wrapper had not yet published
@@ -225,7 +238,8 @@ const updateOnce = (
       )
     }
     // A marker that exists and cannot be read as a file: the run must stop, not read "no marker".
-    if (mode === "marker-unreadable") mkdirSync(path.join(directory, "update.boot"))
+    if (mode === "marker-unreadable")
+      mkdirSync(path.join(directory, "update.boot"))
     if (mode === "finished-earlier") {
       writeFileSync(path.join(directory, "update.boot"), "900\n")
       writeFileSync(path.join(directory, "update.status"), "0\n")
@@ -291,7 +305,12 @@ const updateOnce = (
     }
     stopInstaller(directory)
     // An interrupted ansible-playbook can still be writing its async result when the directory goes.
-    rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+    rmSync(directory, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 200,
+    })
   }
 }
 
@@ -373,7 +392,11 @@ suite("the macOS update task and the admin password", () => {
 
   it("waits through the moment between the installer's end and its published exit status", () => {
     const result = updateOnce("status-published-late")
-    expect({ status: result.status, boot: result.boot, why: result.status === 0 ? "" : result.output }).toEqual({ status: 0, boot: "2000", why: "" })
+    expect({
+      status: result.status,
+      boot: result.boot,
+      why: result.status === 0 ? "" : result.output,
+    }).toEqual({ status: 0, boot: "2000", why: "" })
   })
 
   // Intent: an update outstanding from an earlier run is never forgotten because its marker could not be read.
@@ -400,7 +423,9 @@ suite("the macOS update task and the admin password", () => {
     const result = updateOnce("resume-beside-another-installer")
     expect({
       status: result.status === 0,
-      refused: result.output.includes("A softwareupdate that this deploy did not start is running"),
+      refused: result.output.includes(
+        "A softwareupdate that this deploy did not start is running",
+      ),
       boot: result.boot,
       markerLeft: result.markerLeft,
     }).toEqual({ status: false, refused: true, boot: "1000", markerLeft: true })
@@ -411,11 +436,20 @@ suite("the macOS update task and the admin password", () => {
     expect({
       status: result.status === 0,
       installed: result.argv.includes("macOS Tahoe 27.4-27E100"),
-      refused: result.output.includes("A softwareupdate that this deploy did not start is running"),
+      refused: result.output.includes(
+        "A softwareupdate that this deploy did not start is running",
+      ),
       boot: result.boot,
       markerLeft: result.markerLeft,
       leaked: result.leaked,
-    }).toEqual({ status: false, installed: true, refused: true, boot: "1000", markerLeft: true, leaked: false })
+    }).toEqual({
+      status: false,
+      installed: true,
+      refused: true,
+      boot: "1000",
+      markerLeft: true,
+      leaked: false,
+    })
   })
 
   it("does not restart for a marker of an earlier boot", () => {

@@ -1,5 +1,13 @@
 import { spawnSync } from "node:child_process"
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 
@@ -9,7 +17,8 @@ import path from "node:path"
 // "IsHidden: 1". The real tasks run against a stand-in dscl that prints what the Mac printed.
 const deployment = path.join(__dirname, "..", "..", "src", "deployment")
 const play = path.join(__dirname, "fixtures", "hidden-play.yml")
-const hasAnsible = spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
+const hasAnsible =
+  spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
 
 const dscl = (state: string) => `#!/bin/bash
 S=${JSON.stringify(state)}
@@ -21,7 +30,9 @@ esac
 `
 const argsOf = (call: string) => call.split(" ")[1]
 
-const withDscl = (use: (run: () => { rc: number; output: string; calls: string[] }) => void) => {
+const withDscl = (
+  use: (run: () => { rc: number; output: string; calls: string[] }) => void,
+) => {
   const root = mkdtempSync(path.join(tmpdir(), "hidden-user-test-"))
   try {
     const state = path.join(root, "state")
@@ -34,15 +45,38 @@ const withDscl = (use: (run: () => { rc: number; output: string; calls: string[]
     cpSync(deployment, copy, { recursive: true, dereference: true })
     writeFileSync(path.join(copy, "play.yml"), readFileSync(play, "utf8"))
     use(() => {
-      const result = spawnSync("ansible-playbook", ["--connection", "local", "--inventory", "localhost,", path.join(copy, "play.yml")], {
-        encoding: "utf8",
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: root, ANSIBLE_NOCOLOR: "1", ANSIBLE_LOCAL_TEMP: path.join(root, "lt"), ANSIBLE_REMOTE_TEMP: path.join(root, "rt") },
-      })
+      const result = spawnSync(
+        "ansible-playbook",
+        [
+          "--connection",
+          "local",
+          "--inventory",
+          "localhost,",
+          path.join(copy, "play.yml"),
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            PATH: `${bin}:${process.env.PATH}`,
+            HOME: root,
+            ANSIBLE_NOCOLOR: "1",
+            ANSIBLE_LOCAL_TEMP: path.join(root, "lt"),
+            ANSIBLE_REMOTE_TEMP: path.join(root, "rt"),
+          },
+        },
+      )
       let calls: string[] = []
       try {
-        calls = readFileSync(path.join(state, "calls"), "utf8").trim().split("\n")
+        calls = readFileSync(path.join(state, "calls"), "utf8")
+          .trim()
+          .split("\n")
       } catch {}
-      return { rc: result.status ?? -1, output: `${result.stdout}${result.stderr}`, calls }
+      return {
+        rc: result.status ?? -1,
+        output: `${result.stdout}${result.stderr}`,
+        calls,
+      }
     })
   } finally {
     rmSync(root, { recursive: true, force: true })
@@ -60,7 +94,9 @@ suite("hiding the CI user from the login window", () => {
       const second = run()
       expect(second.rc).toBe(0)
       expect(second.output).toMatch(/changed=0/)
-      expect(second.calls.slice(first.calls.length).map(argsOf)).toEqual(["-read"])
+      expect(second.calls.slice(first.calls.length).map(argsOf)).toEqual([
+        "-read",
+      ])
     })
   })
 })

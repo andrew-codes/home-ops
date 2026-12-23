@@ -2,18 +2,30 @@
   "sudo_works": { "out": "" },
   "sudoers_files": { "out": "90-mac-runner-admin\n" },
   "sudoers_text": { "out": "andrew ALL=(ALL) NOPASSWD:ALL\n" },
-  "sudo_policy": { "out": "Matching Defaults entries for andrew on mac-runner:\n    env_reset, env_keep+=BLOCKSIZE, env_keep+=\"COLORFGBG COLORTERM\", env_keep+=__CF_USER_TEXT_ENCODING, env_keep+=\"CHARSET LANG LANGUAGE LC_ALL LC_COLLATE LC_CTYPE\", env_keep+=\"LC_MESSAGES LC_MONETARY LC_NUMERIC LC_TIME\", env_keep+=\"LINES COLUMNS\", env_keep+=LSCOLORS, env_keep+=SSH_AUTH_SOCK, env_keep+=TZ, env_keep+=\"DISPLAY XAUTHORIZATION XAUTHORITY\", env_keep+=\"EDITOR VISUAL\", env_keep+=\"HOME MAIL\", lecture_file=/etc/sudo_lecture, env_keep+=TERMINFO_DIRS, env_keep+=TERMINFO\n\nUser andrew may run the following commands on mac-runner:\n    (ALL) ALL\n    (ALL) NOPASSWD: ALL\n" },
+  "sudo_policy": {
+    "out": "Matching Defaults entries for andrew on mac-runner:\n    env_reset, env_keep+=BLOCKSIZE, env_keep+=\"COLORFGBG COLORTERM\", env_keep+=__CF_USER_TEXT_ENCODING, env_keep+=\"CHARSET LANG LANGUAGE LC_ALL LC_COLLATE LC_CTYPE\", env_keep+=\"LC_MESSAGES LC_MONETARY LC_NUMERIC LC_TIME\", env_keep+=\"LINES COLUMNS\", env_keep+=LSCOLORS, env_keep+=SSH_AUTH_SOCK, env_keep+=TZ, env_keep+=\"DISPLAY XAUTHORIZATION XAUTHORITY\", env_keep+=\"EDITOR VISUAL\", env_keep+=\"HOME MAIL\", lecture_file=/etc/sudo_lecture, env_keep+=TERMINFO_DIRS, env_keep+=TERMINFO\n\nUser andrew may run the following commands on mac-runner:\n    (ALL) ALL\n    (ALL) NOPASSWD: ALL\n"
+  },
   "sudoers_mode": { "out": "-r--r----- root\n" },
-  "password_ssh": { "out": "andrew PermitRootLogin no\nandrew PasswordAuthentication no\nandrew KbdInteractiveAuthentication no\nroot PermitRootLogin no\nroot PasswordAuthentication no\nroot KbdInteractiveAuthentication no\n" },
-  "remote_login": { "out": "system/com.openssh.sshd = {\n\tactive count = 0\n}\n" },
-  "authorized_keys": { "out": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOPERATORKEYONEXXXXXXXXXXXXXXXXXXXXXXXXXXXX firstmate\n" },
+  "password_ssh": {
+    "out": "andrew PermitRootLogin no\nandrew PasswordAuthentication no\nandrew KbdInteractiveAuthentication no\nroot PermitRootLogin no\nroot PasswordAuthentication no\nroot KbdInteractiveAuthentication no\n"
+  },
+  "remote_login": {
+    "out": "system/com.openssh.sshd = {\n\tactive count = 0\n}\n"
+  },
+  "authorized_keys": {
+    "out": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOPERATORKEYONEXXXXXXXXXXXXXXXXXXXXXXXXXXXX firstmate\n"
+  },
   "computer_name": { "out": "Mac runner\n" },
   "host_name": { "out": "mac-runner\n" },
   "local_host_name": { "out": "mac-runner\n" },
-  "power": { "out": "System-wide power settings:\nCurrently in use:\n standby              0\n Sleep On Power Button 1\n autorestartatconnect 1\n autorestart          1\n powernap             1\n networkoversleep     0\n disksleep            0\n sleep                0 (sleep prevented by powerd)\n ttyskeepawake        1\n displaysleep         0\n tcpkeepalive         1\n powermode            0\n womp                 1\n" },
+  "power": {
+    "out": "System-wide power settings:\nCurrently in use:\n standby              0\n Sleep On Power Button 1\n autorestartatconnect 1\n autorestart          1\n powernap             1\n networkoversleep     0\n disksleep            0\n sleep                0 (sleep prevented by powerd)\n ttyskeepawake        1\n displaysleep         0\n tcpkeepalive         1\n powermode            0\n womp                 1\n"
+  },
   "filevault": { "out": "FileVault is Off.\n" },
   "macos_version": { "out": "27.3.1\n" },
-  "macos_pending": { "out": "Software Update Tool\n\nFinding available software\nNo new software available.\n" },
+  "macos_pending": {
+    "out": "Software Update Tool\n\nFinding available software\nNo new software available.\n"
+  },
   "clt": { "out": "/Library/Developer/CommandLineTools\n" },
   "clt_works": { "out": "compiled\n" },
   "homebrew": { "out": "Homebrew 5.1.0\n" },
@@ -22,29 +34,66 @@
   "devtools": { "out": "" },
   "admin_node": { "out": "/Users/andrew/.volta/bin/node\n2\n" },
   "admin_python": { "out": "/etc/profiles/per-user/andrew/bin/python3\n2\n" },
-  "admin_go": { "out": "/etc/profiles/per-user/andrew/bin/go\ngo version go1.26.10 darwin/arm64\n" },
+  "admin_go": {
+    "out": "/etc/profiles/per-user/andrew/bin/go\ngo version go1.26.10 darwin/arm64\n"
+  },
   "admin_home_mode": { "out": "700\n" },
-  "ci_exists": { "out": "staff everyone localaccounts _appserverusr com.apple.sharepoint.group.1\n" },
+  "ci_exists": {
+    "out": "staff everyone localaccounts _appserverusr com.apple.sharepoint.group.1\n"
+  },
   "ci_hidden": { "out": "dsAttrTypeNative:IsHidden: 1\n" },
   "ci_home_mode": { "out": "700 backroom-ci\n" },
-  "ci_reads_ssh": { "out": "cat: /Users/andrew/.ssh/authorized_keys: Permission denied\n", "rc": 1 },
-  "ci_reads_keychains": { "out": "ls: /Users/andrew/Library/Keychains: Permission denied\n", "rc": 1 },
-  "ci_reads_documents": { "out": "ls: /Users/andrew/Documents: Permission denied\n", "rc": 1 },
-  "admin_uuid": { "out": "GeneratedUID: 6E4A0D21-7B13-4C5E-9A88-0F1D2C3B4A59\n" },
-  "ssh_group": { "out": "GroupMembers: 6E4A0D21-7B13-4C5E-9A88-0F1D2C3B4A59\nGroupMembership: andrew\nGeneratedUID: ABCDEF01-2345-6789-ABCD-EF0123456789\nPrimaryGroupID: 399\nRecordName: com.apple.access_ssh\n" },
-  "admin_ssh_member": { "out": "yes andrew is a member of com.apple.access_ssh\n" },
-  "ci_ssh_member": { "out": "no backroom-ci is NOT a member of com.apple.access_ssh\n", "rc": 67 },
-  "admin_screen_member": { "out": "yes andrew is a member of com.apple.access_screensharing\n" },
-  "ci_screen_member": { "out": "no backroom-ci is NOT a member of com.apple.access_screensharing\n", "rc": 67 },
-  "ci_sudo": { "out": "User backroom-ci is not allowed to run sudo on mac-runner.\n" },
+  "ci_reads_ssh": {
+    "out": "cat: /Users/andrew/.ssh/authorized_keys: Permission denied\n",
+    "rc": 1
+  },
+  "ci_reads_keychains": {
+    "out": "ls: /Users/andrew/Library/Keychains: Permission denied\n",
+    "rc": 1
+  },
+  "ci_reads_documents": {
+    "out": "ls: /Users/andrew/Documents: Permission denied\n",
+    "rc": 1
+  },
+  "admin_uuid": {
+    "out": "GeneratedUID: 6E4A0D21-7B13-4C5E-9A88-0F1D2C3B4A59\n"
+  },
+  "ssh_group": {
+    "out": "GroupMembers: 6E4A0D21-7B13-4C5E-9A88-0F1D2C3B4A59\nGroupMembership: andrew\nGeneratedUID: ABCDEF01-2345-6789-ABCD-EF0123456789\nPrimaryGroupID: 399\nRecordName: com.apple.access_ssh\n"
+  },
+  "admin_ssh_member": {
+    "out": "yes andrew is a member of com.apple.access_ssh\n"
+  },
+  "ci_ssh_member": {
+    "out": "no backroom-ci is NOT a member of com.apple.access_ssh\n",
+    "rc": 67
+  },
+  "admin_screen_member": {
+    "out": "yes andrew is a member of com.apple.access_screensharing\n"
+  },
+  "ci_screen_member": {
+    "out": "no backroom-ci is NOT a member of com.apple.access_screensharing\n",
+    "rc": 67
+  },
+  "ci_sudo": {
+    "out": "User backroom-ci is not allowed to run sudo on mac-runner.\n"
+  },
   "ci_go": { "out": "go version go1.27.5 darwin/arm64\n" },
   "ci_packer": { "out": "Packer v1.16.3\n" },
   "ci_qemu": { "out": "QEMU emulator version 11.2.0\n" },
   "ci_xz": { "out": "xz (XZ Utils) 5.8.5\nliblzma 5.8.5\n" },
-  "ci_swtpm": { "out": "TPM emulator version 0.10.2, Copyright (c) 2014-2022 IBM Corp.\n" },
-  "update_boot": { "out": "{ sec = 1790000000, usec = 123456 } Mon Sep 21 10:13:20 2026\n" },
-  "update_marker": { "out": "{ sec = 1780000000, usec = 654321 } Fri Jun 29 01:46:40 2026\n" },
+  "ci_swtpm": {
+    "out": "TPM emulator version 0.10.2, Copyright (c) 2014-2022 IBM Corp.\n"
+  },
+  "update_boot": {
+    "out": "{ sec = 1790000000, usec = 123456 } Mon Sep 21 10:13:20 2026\n"
+  },
+  "update_marker": {
+    "out": "{ sec = 1780000000, usec = 654321 } Fri Jun 29 01:46:40 2026\n"
+  },
   "ci_runner": { "out": "2.339.1\n" },
-  "screen_group": { "out": "GroupMembers: 6E4A0D21-7B13-4C5E-9A88-0F1D2C3B4A59\nGroupMembership: andrew\nGeneratedUID: ABCDEF01-2345-6789-ABCD-EF0123456790\nPrimaryGroupID: 398\nRecordName: com.apple.access_screensharing\n" },
+  "screen_group": {
+    "out": "GroupMembers: 6E4A0D21-7B13-4C5E-9A88-0F1D2C3B4A59\nGroupMembership: andrew\nGeneratedUID: ABCDEF01-2345-6789-ABCD-EF0123456790\nPrimaryGroupID: 398\nRecordName: com.apple.access_screensharing\n"
+  },
   "screen_port": { "out": "RFB" }
 }

@@ -55,7 +55,7 @@
       infinitary: "test -d {{ infinitary_app }} && /usr/bin/codesign --verify --deep --strict {{ infinitary_app }}"
       devtools: "{{ devtools_applied_command }}"
       admin_node: "{{ as_admin }} 'cd / && command -v node && node -p 1+1'"
-      admin_python: "{{ as_admin }} 'cd / && command -v python3 && python3 -c \"print(1 + 1)\"'"
+      admin_python: '{{ as_admin }} ''cd / && command -v python3 && python3 -c "print(1 + 1)"'''
       admin_go: "{{ as_admin }} 'cd / && command -v go && go version'"
       admin_home_mode: "stat -f '%Lp' {{ admin_home }}"
       ci_exists: "id -Gn {{ ci_username }}"

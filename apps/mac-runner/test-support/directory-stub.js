@@ -11,7 +11,8 @@ const stateFile = process.env.DIRECTORY_STATE
 const state = JSON.parse(fs.readFileSync(stateFile, "utf8"))
 const tool = path.basename(process.argv[1])
 const args = process.argv.slice(2)
-const uuidOf = (user) => (user === "andrew" ? "ADMIN-0000-UUID" : `UUID-OF-${user}`)
+const uuidOf = (user) =>
+  user === "andrew" ? "ADMIN-0000-UUID" : `UUID-OF-${user}`
 
 const save = () => {
   state.snapshots.push(JSON.parse(JSON.stringify(state.groups)))
@@ -21,7 +22,9 @@ const fail = (code, message) => {
   process.stderr.write(`${message}\n`)
   process.exit(code)
 }
-const group = (name) => state.groups[name] ?? fail(56, `<dscl_cmd> DS Error: -14136 (eDSRecordNotFound)`)
+const group = (name) =>
+  state.groups[name] ??
+  fail(56, `<dscl_cmd> DS Error: -14136 (eDSRecordNotFound)`)
 const wrap = (key, values) => {
   if (values.length === 0) return ""
   const chunks = []
@@ -34,7 +37,9 @@ const wrap = (key, values) => {
     line += (line ? " " : "") + value
   }
   chunks.push(line)
-  return chunks.map((chunk, index) => (index === 0 ? `${key}: ${chunk}` : ` ${chunk}`)).join("\n")
+  return chunks
+    .map((chunk, index) => (index === 0 ? `${key}: ${chunk}` : ` ${chunk}`))
+    .join("\n")
 }
 
 if (state.unreadable) fail(1, "directory unavailable")
@@ -46,7 +51,8 @@ if (tool === "dscl") {
   } else if (op === "-read" && target.startsWith("/Users/")) {
     process.stdout.write(`GeneratedUID: ${uuidOf(path.basename(target))}\n`)
   } else if (op === "-read") {
-    if ((state.unreadableRecords ?? []).includes(path.basename(target))) fail(1, "record unavailable")
+    if ((state.unreadableRecords ?? []).includes(path.basename(target)))
+      fail(1, "record unavailable")
     const g = group(path.basename(target))
     process.stdout.write(
       [
@@ -61,11 +67,14 @@ if (tool === "dscl") {
     )
   } else if (op === "-append" || op === "-delete") {
     const g = group(path.basename(target))
-    const list = { GroupMembers: "uuids", GroupMembership: "members", NestedGroups: "nested" }[key]
+    const list = {
+      GroupMembers: "uuids",
+      GroupMembership: "members",
+      NestedGroups: "nested",
+    }[key]
     if (op === "-append") {
       if (!(state.dropUuids && key === "GroupMembers")) g[list].push(value)
-    }
-    else g[list] = g[list].filter((item) => item !== value)
+    } else g[list] = g[list].filter((item) => item !== value)
     save()
   } else if (op === "-change" && key === "RecordName") {
     const g = group(path.basename(target))
@@ -74,7 +83,8 @@ if (tool === "dscl") {
     save()
   } else fail(2, `unsupported dscl ${args.join(" ")}`)
 } else if (tool === "dseditgroup") {
-  const get = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined)
+  const get = (flag) =>
+    args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined
   const op = get("-o")
   const name = args[args.length - 1]
   if (op === "create") {
@@ -87,7 +97,8 @@ if (tool === "dscl") {
     const user = get("-a") ?? get("-d")
     if (args.includes("-a")) {
       if (!g.members.includes(user)) g.members.push(user)
-      if (!state.dropUuids && !g.uuids.includes(uuidOf(user))) g.uuids.push(uuidOf(user))
+      if (!state.dropUuids && !g.uuids.includes(uuidOf(user)))
+        g.uuids.push(uuidOf(user))
     } else {
       g.members = g.members.filter((member) => member !== user)
       g.uuids = g.uuids.filter((uuid) => uuid !== uuidOf(user))

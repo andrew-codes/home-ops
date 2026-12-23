@@ -1,5 +1,12 @@
 import { spawnSync } from "node:child_process"
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 
@@ -9,7 +16,8 @@ import path from "node:path"
 // stand-in brew that enforces that refusal; only Homebrew itself is a stand-in.
 const deployment = path.join(__dirname, "..", "..", "src", "deployment")
 const play = path.join(__dirname, "fixtures", "brew-play.yml")
-const hasAnsible = spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
+const hasAnsible =
+  spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
 
 const brewStandIn = (state: string) => `#!/bin/bash
 S=${JSON.stringify(state)}
@@ -30,7 +38,10 @@ case "$1" in
 esac
 `
 
-const withBrew = (use: (run: () => { rc: number; output: string; calls: string[] }) => void, dropTrust = false) => {
+const withBrew = (
+  use: (run: () => { rc: number; output: string; calls: string[] }) => void,
+  dropTrust = false,
+) => {
   const root = mkdtempSync(path.join(tmpdir(), "brew-tools-test-"))
   try {
     const state = path.join(root, "state")
@@ -44,20 +55,52 @@ const withBrew = (use: (run: () => { rc: number; output: string; calls: string[]
     writeFileSync(path.join(copy, "play.yml"), readFileSync(play, "utf8"))
     const tasks = path.join(copy, "tasks", "ci-brew.yml")
     let text = readFileSync(tasks, "utf8").replace("poll: 30", "poll: 1")
-    if (dropTrust) text = text.replace(/- name: Trust the Packer formula[\s\S]*?(?=- name: Install the tools)/, "")
+    if (dropTrust)
+      text = text.replace(
+        /- name: Trust the Packer formula[\s\S]*?(?=- name: Install the tools)/,
+        "",
+      )
     writeFileSync(tasks, text)
     const vars = path.join(root, "vars.json")
-    writeFileSync(vars, JSON.stringify({ admin_home: home, devtools_homebrew: brew }))
+    writeFileSync(
+      vars,
+      JSON.stringify({ admin_home: home, devtools_homebrew: brew }),
+    )
     use(() => {
-      const result = spawnSync("ansible-playbook", ["--connection", "local", "--inventory", "localhost,", "--extra-vars", `@${vars}`, path.join(copy, "play.yml")], {
-        encoding: "utf8",
-        env: { ...process.env, HOME: home, ANSIBLE_NOCOLOR: "1", ANSIBLE_ASYNC_DIR: path.join(root, "async"), ANSIBLE_LOCAL_TEMP: path.join(root, "lt"), ANSIBLE_REMOTE_TEMP: path.join(root, "rt") },
-      })
+      const result = spawnSync(
+        "ansible-playbook",
+        [
+          "--connection",
+          "local",
+          "--inventory",
+          "localhost,",
+          "--extra-vars",
+          `@${vars}`,
+          path.join(copy, "play.yml"),
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            HOME: home,
+            ANSIBLE_NOCOLOR: "1",
+            ANSIBLE_ASYNC_DIR: path.join(root, "async"),
+            ANSIBLE_LOCAL_TEMP: path.join(root, "lt"),
+            ANSIBLE_REMOTE_TEMP: path.join(root, "rt"),
+          },
+        },
+      )
       let calls: string[] = []
       try {
-        calls = readFileSync(path.join(state, "calls"), "utf8").trim().split("\n")
+        calls = readFileSync(path.join(state, "calls"), "utf8")
+          .trim()
+          .split("\n")
       } catch {}
-      return { rc: result.status ?? -1, output: `${result.stdout}${result.stderr}`, calls }
+      return {
+        rc: result.status ?? -1,
+        output: `${result.stdout}${result.stderr}`,
+        calls,
+      }
     })
   } finally {
     rmSync(root, { recursive: true, force: true })
@@ -71,7 +114,9 @@ suite("Homebrew tools", () => {
     withBrew((run) => {
       const first = run()
       expect(first.rc).toBe(0)
-      expect(first.calls.map((c) => c.split(" ").slice(0, 3).join(" "))).toEqual([
+      expect(
+        first.calls.map((c) => c.split(" ").slice(0, 3).join(" ")),
+      ).toEqual([
         "bundle check --file",
         "tap hashicorp/tap",
         "trust --formula hashicorp/tap/packer",
@@ -80,7 +125,9 @@ suite("Homebrew tools", () => {
       const second = run()
       expect(second.rc).toBe(0)
       expect(second.output).toMatch(/changed=0/)
-      expect(second.calls.slice(first.calls.length).map((c) => c.split(" ")[0])).toEqual(["bundle"])
+      expect(
+        second.calls.slice(first.calls.length).map((c) => c.split(" ")[0]),
+      ).toEqual(["bundle"])
     })
   })
 

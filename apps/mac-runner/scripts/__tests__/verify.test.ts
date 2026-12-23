@@ -8,7 +8,14 @@ import sudoPolicies from "./fixtures/sudo-policy-readings.json"
 
 type Reading = { out: string; rc?: number }
 
-const playbook = path.join(__dirname, "..", "..", "src", "deployment", "verify.yml")
+const playbook = path.join(
+  __dirname,
+  "..",
+  "..",
+  "src",
+  "deployment",
+  "verify.yml",
+)
 const hasAnsible =
   spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
 
@@ -36,12 +43,26 @@ const verify = (readings: Record<string, Reading>) => {
     )
     const run = spawnSync(
       "ansible-playbook",
-      ["--connection", "local", "--inventory", "localhost,", "--extra-vars", `@${vars}`, playbook],
-      { encoding: "utf8", env: { ...process.env, ANSIBLE_NOCOLOR: "1", ANSIBLE_FORCE_COLOR: "0" } },
+      [
+        "--connection",
+        "local",
+        "--inventory",
+        "localhost,",
+        "--extra-vars",
+        `@${vars}`,
+        playbook,
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, ANSIBLE_NOCOLOR: "1", ANSIBLE_FORCE_COLOR: "0" },
+      },
     )
-    const lines = [...run.stdout.matchAll(/"msg": "(PASS|FAIL) - ([^"]*)"/g)].map(
-      (match) => ({ verdict: match[1], name: match[2].replace(/\\"/g, '"') }),
-    )
+    const lines = [
+      ...run.stdout.matchAll(/"msg": "(PASS|FAIL) - ([^"]*)"/g),
+    ].map((match) => ({
+      verdict: match[1],
+      name: match[2].replace(/\\"/g, '"'),
+    }))
     return { status: run.status, lines, output: run.stdout + run.stderr }
   } finally {
     rmSync(directory, { recursive: true, force: true })
@@ -99,7 +120,11 @@ const suite = hasAnsible ? describe : describe.skip
 suite("verify.yml", () => {
   it("prints PASS for every item on a healthy Mac and exits 0", () => {
     const { status, lines, output } = verify(readings)
-    expect({ status, failing: failing(lines), output: status === 0 ? "" : output }).toEqual({
+    expect({
+      status,
+      failing: failing(lines),
+      output: status === 0 ? "" : output,
+    }).toEqual({
       status: 0,
       failing: [],
       output: "",
@@ -109,21 +134,31 @@ suite("verify.yml", () => {
 
   // Intent: "no sleep" and "restart after a power cut".
   it("fails the sleep item when the Mac sleeps after ten minutes", () => {
-    const power = readings.power.out.replace(/ sleep {16}0 \(sleep prevented by powerd\)/, " sleep                10")
+    const power = readings.power.out.replace(
+      / sleep {16}0 \(sleep prevented by powerd\)/,
+      " sleep                10",
+    )
     const { status, lines } = verify({ ...readings, power: { out: power } })
     expect(status).not.toBe(0)
-    expect(failing(lines)).toEqual(["the Mac never sleeps and restarts after a power cut"])
+    expect(failing(lines)).toEqual([
+      "the Mac never sleeps and restarts after a power cut",
+    ])
   })
 
   // Intent: "key-only SSH", for the connection the deploy itself makes: a Match block that lets the
   // admin or root sign in another way fails, and so does a reading that has no connection to judge.
   // Each reading is `sshd -T -C` from OpenSSH 10.6 with the deploy's settings and the Match block the
   // reading is named for; the healthy reading is the same with no Match block.
-  it.each(Object.entries(sshdPolicies))("fails the SSH item when sshd for this connection reads as %s", (_name, policy) => {
-    const { status, lines } = verify({ ...readings, password_ssh: policy })
-    expect(status).not.toBe(0)
-    expect(failing(lines)).toEqual(["SSH takes keys only (no password, no keyboard-interactive, no root)"])
-  })
+  it.each(Object.entries(sshdPolicies))(
+    "fails the SSH item when sshd for this connection reads as %s",
+    (_name, policy) => {
+      const { status, lines } = verify({ ...readings, password_ssh: policy })
+      expect(status).not.toBe(0)
+      expect(failing(lines)).toEqual([
+        "SSH takes keys only (no password, no keyboard-interactive, no root)",
+      ])
+    },
+  )
 
   // Intent: the CI user "cannot read andrew's private folders or keychain".
   it("fails when the CI user can read the admin's keychains", () => {
@@ -144,13 +179,23 @@ suite("verify.yml", () => {
       ci_exists: { out: "staff everyone localaccounts admin\n" },
     })
     expect(status).not.toBe(0)
-    expect(failing(lines)).toEqual(["backroom-ci is a standard user (not an administrator)"])
+    expect(failing(lines)).toEqual([
+      "backroom-ci is a standard user (not an administrator)",
+    ])
   })
 
   // Intent: devtools' nix-darwin writes its own sudoers file on the real Mac; it is not a second file of this deploy.
   it("passes with the sudoers file nix-darwin adds", () => {
-    const { status, lines } = verify({ ...readings, sudoers_files: { out: "10-nix-darwin-extra-config\n90-mac-runner-admin\n" } })
-    expect({ status, sudoers: lines.find((line) => line.name === sudoersRow)?.verdict }).toEqual({ status: 0, sudoers: "PASS" })
+    const { status, lines } = verify({
+      ...readings,
+      sudoers_files: {
+        out: "10-nix-darwin-extra-config\n90-mac-runner-admin\n",
+      },
+    })
+    expect({
+      status,
+      sudoers: lines.find((line) => line.name === sudoersRow)?.verdict,
+    }).toEqual({ status: 0, sudoers: "PASS" })
   })
 
   // Intent: "one sudoers file that BACK-23 removes later": removing it must end passwordless sudo, so no
@@ -158,11 +203,14 @@ suite("verify.yml", () => {
   // rule without a password or switch authentication off, and a policy that cannot be read cannot be
   // judged. Each reading is `sudo -n -l -U andrew` from sudo 1.9.17, the version macOS 27 ships, with macOS's own
   // /etc/sudoers, nix-darwin's file and the deploy's file, plus the change the reading is named for.
-  it.each(Object.entries(sudoPolicies))("fails when the sudo policy reads as %s", (_name, policy) => {
-    const { status, lines } = verify({ ...readings, sudo_policy: policy })
-    expect(status).not.toBe(0)
-    expect(failing(lines)).toEqual([sudoersRow])
-  })
+  it.each(Object.entries(sudoPolicies))(
+    "fails when the sudo policy reads as %s",
+    (_name, policy) => {
+      const { status, lines } = verify({ ...readings, sudo_policy: policy })
+      expect(status).not.toBe(0)
+      expect(failing(lines)).toEqual([sudoersRow])
+    },
+  )
 
   // Intent: "one sudoers file that BACK-23 removes later".
   it("fails when a second sudoers file exists", () => {
@@ -180,14 +228,24 @@ suite("verify.yml", () => {
   // program does not build.
   it.each([
     ["andrew runs devtools' Node.js", "admin_node", { out: "", rc: 1 }],
-    ["andrew runs devtools' Python", "admin_python", { out: "/usr/bin/python3\n2\n" }],
+    [
+      "andrew runs devtools' Python",
+      "admin_python",
+      { out: "/usr/bin/python3\n2\n" },
+    ],
     ["andrew runs devtools' Go", "admin_go", { out: "", rc: 1 }],
-    ["the Xcode command line tools are installed and compile", "clt_works", { out: "", rc: 1 }],
+    [
+      "the Xcode command line tools are installed and compile",
+      "clt_works",
+      { out: "", rc: 1 },
+    ],
     // What `clang --version` prints: the tools answer, but nothing was built and run.
     [
       "the Xcode command line tools are installed and compile",
       "clt_works",
-      { out: "Apple clang version 21.0.0 (clang-2100.0.123.102)\nTarget: arm64-apple-darwin27.3.1\n" },
+      {
+        out: "Apple clang version 21.0.0 (clang-2100.0.123.102)\nTarget: arm64-apple-darwin27.3.1\n",
+      },
     ],
   ])("fails %s when %s reads %j", (row, probe, reading) => {
     const { status, lines } = verify({ ...readings, [probe]: reading })
@@ -204,7 +262,11 @@ suite("verify.yml", () => {
 
   // Intent: "verify prints PASS for every item": a skipped devtools or an unreadable access list is no PASS.
   it("fails when devtools is not applied", () => {
-    const { lines } = verify({ ...readings, devtools: { out: "", rc: 1 }, infinitary: { out: "", rc: 1 } })
+    const { lines } = verify({
+      ...readings,
+      devtools: { out: "", rc: 1 },
+      infinitary: { out: "", rc: 1 },
+    })
     expect(failing(lines)).toEqual([
       "devtools is applied",
       "Infinitary is installed and its signature holds (not joined to a first mate)",
@@ -217,11 +279,18 @@ suite("verify.yml", () => {
   })
 
   it("fails when another account or a nested group is in the SSH access list", () => {
-    const another = verify({ ...readings, ssh_group: { out: "GroupMembers: 6E4A0D21-7B13-4C5E-9A88-0F1D2C3B4A59 UUID-OF-guest\nGroupMembership: andrew guest\n" } })
+    const another = verify({
+      ...readings,
+      ssh_group: {
+        out: "GroupMembers: 6E4A0D21-7B13-4C5E-9A88-0F1D2C3B4A59 UUID-OF-guest\nGroupMembership: andrew guest\n",
+      },
+    })
     expect(failing(another.lines)).toEqual(["only andrew may use SSH"])
     const nested = verify({
       ...readings,
-      ssh_group: { out: "GroupMembers: 6E4A0D21-7B13-4C5E-9A88-0F1D2C3B4A59\nGroupMembership: andrew\nNestedGroups: ABCDEF01-2345-6789-ABCD-EF0123456780\n" },
+      ssh_group: {
+        out: "GroupMembers: 6E4A0D21-7B13-4C5E-9A88-0F1D2C3B4A59\nGroupMembership: andrew\nNestedGroups: ABCDEF01-2345-6789-ABCD-EF0123456780\n",
+      },
     })
     expect(failing(nested.lines)).toEqual(["only andrew may use SSH"])
   })
@@ -230,64 +299,99 @@ suite("verify.yml", () => {
   // which the member names do not show, and a member on a wrapped line of a long list.
   it("fails when an account is in the member UUID list only, or on a wrapped line", () => {
     const admin = "6E4A0D21-7B13-4C5E-9A88-0F1D2C3B4A59"
-    const hidden = verify({ ...readings, ssh_group: { out: `GroupMembers: ${admin} 11111111-2222-3333-4444-555555555555\nGroupMembership: andrew\n` } })
+    const hidden = verify({
+      ...readings,
+      ssh_group: {
+        out: `GroupMembers: ${admin} 11111111-2222-3333-4444-555555555555\nGroupMembership: andrew\n`,
+      },
+    })
     expect(failing(hidden.lines)).toEqual(["only andrew may use SSH"])
-    const wrapped = verify({ ...readings, screen_group: { out: `GroupMembers: ${admin}\nGroupMembership: andrew\n guest\n` } })
+    const wrapped = verify({
+      ...readings,
+      screen_group: {
+        out: `GroupMembers: ${admin}\nGroupMembership: andrew\n guest\n`,
+      },
+    })
     expect(failing(wrapped.lines)).toEqual(["only andrew may share the screen"])
-    const noUuid = verify({ ...readings, ssh_group: { out: "GroupMembership: andrew\n" } })
+    const noUuid = verify({
+      ...readings,
+      ssh_group: { out: "GroupMembership: andrew\n" },
+    })
     expect(failing(noUuid.lines)).toEqual(["only andrew may use SSH"])
   })
 
   it("fails when the Screen Sharing list cannot be read or holds a nested group", () => {
-    expect(failing(verify({ ...readings, screen_group: { out: "", rc: 56 } }).lines)).toEqual([
-      "only andrew may share the screen",
-    ])
+    expect(
+      failing(verify({ ...readings, screen_group: { out: "", rc: 56 } }).lines),
+    ).toEqual(["only andrew may share the screen"])
     const nested = verify({
       ...readings,
-      screen_group: { out: "GroupMembers: 6E4A0D21-7B13-4C5E-9A88-0F1D2C3B4A59\nGroupMembership: andrew\nNestedGroups: ABCDEF01-2345-6789-ABCD-EF0123456780\n" },
+      screen_group: {
+        out: "GroupMembers: 6E4A0D21-7B13-4C5E-9A88-0F1D2C3B4A59\nGroupMembership: andrew\nNestedGroups: ABCDEF01-2345-6789-ABCD-EF0123456780\n",
+      },
     })
     expect(failing(nested.lines)).toEqual(["only andrew may share the screen"])
   })
 
   it("fails when the runner's entry points are missing", () => {
-    expect(failing(verify({ ...readings, ci_runner: { out: "", rc: 1 } }).lines)).toEqual([
-      "backroom-ci runs the GitHub Actions runner 2.339.1",
-    ])
+    expect(
+      failing(verify({ ...readings, ci_runner: { out: "", rc: 1 } }).lines),
+    ).toEqual(["backroom-ci runs the GitHub Actions runner 2.339.1"])
   })
 
   // Intent: an unfinished update cannot count as ready.
   it("fails while an install of this boot waits for its restart", () => {
-    const boot = "{ sec = 1790000000, usec = 123456 } Mon Sep 21 10:13:20 2026\n"
-    const { lines } = verify({ ...readings, update_marker: { out: boot }, macos_pending: { out: "Software Update Tool\n\nFinding available software\nNo new software available.\n" } })
-    expect(failing(lines)).toEqual(["macOS is 27, no 27 update is waiting and no install is waiting for its restart"])
+    const boot =
+      "{ sec = 1790000000, usec = 123456 } Mon Sep 21 10:13:20 2026\n"
+    const { lines } = verify({
+      ...readings,
+      update_marker: { out: boot },
+      macos_pending: {
+        out: "Software Update Tool\n\nFinding available software\nNo new software available.\n",
+      },
+    })
+    expect(failing(lines)).toEqual([
+      "macOS is 27, no 27 update is waiting and no install is waiting for its restart",
+    ])
   })
 
   it("fails when the update marker exists but cannot be read", () => {
     const { lines } = verify({ ...readings, update_marker: { out: "", rc: 1 } })
-    expect(failing(lines)).toEqual(["macOS is 27, no 27 update is waiting and no install is waiting for its restart"])
+    expect(failing(lines)).toEqual([
+      "macOS is 27, no 27 update is waiting and no install is waiting for its restart",
+    ])
   })
 
   it("fails when another runner version than the pinned one answers", () => {
-    expect(failing(verify({ ...readings, ci_runner: { out: "2.339.10\n" } }).lines)).toEqual([
-      "backroom-ci runs the GitHub Actions runner 2.339.1",
-    ])
+    expect(
+      failing(verify({ ...readings, ci_runner: { out: "2.339.10\n" } }).lines),
+    ).toEqual(["backroom-ci runs the GitHub Actions runner 2.339.1"])
   })
 
   it("fails when the CI user may share the screen through a nested group", () => {
     const { lines } = verify({
       ...readings,
-      ci_screen_member: { out: "yes backroom-ci is a member of com.apple.access_screensharing\n" },
+      ci_screen_member: {
+        out: "yes backroom-ci is a member of com.apple.access_screensharing\n",
+      },
     })
     expect(failing(lines)).toEqual(["only andrew may share the screen"])
   })
 
   it("fails when the update list cannot be read, and when a macOS 27 update is pending", () => {
-    expect(failing(verify({ ...readings, macos_pending: { out: "", rc: 1 } }).lines)).toEqual([
+    expect(
+      failing(verify({ ...readings, macos_pending: { out: "", rc: 1 } }).lines),
+    ).toEqual([
       "macOS is 27, no 27 update is waiting and no install is waiting for its restart",
     ])
     // A listing whose entry names no version is not read as "nothing pending".
-    const unreadable = "Software Update found the following new or updated software:\n* Label: macOS Tahoe 27.4-27E100\n\tTitle: macOS\n"
-    expect(failing(verify({ ...readings, macos_pending: { out: unreadable } }).lines)).toEqual([
+    const unreadable =
+      "Software Update found the following new or updated software:\n* Label: macOS Tahoe 27.4-27E100\n\tTitle: macOS\n"
+    expect(
+      failing(
+        verify({ ...readings, macos_pending: { out: unreadable } }).lines,
+      ),
+    ).toEqual([
       "macOS is 27, no 27 update is waiting and no install is waiting for its restart",
     ])
     const pending = [
@@ -298,7 +402,9 @@ suite("verify.yml", () => {
       "\tTitle: macOS Tahoe 27.4, Version: 27.4, Size: 5000000KiB, Recommended: YES, Action: restart,",
       "",
     ].join("\n")
-    expect(failing(verify({ ...readings, macos_pending: { out: pending } }).lines)).toEqual([
+    expect(
+      failing(verify({ ...readings, macos_pending: { out: pending } }).lines),
+    ).toEqual([
       "macOS is 27, no 27 update is waiting and no install is waiting for its restart",
     ])
   })

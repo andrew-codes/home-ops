@@ -1,5 +1,13 @@
 import { execFileSync, spawnSync } from "node:child_process"
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir, userInfo } from "node:os"
 import path from "node:path"
 
@@ -8,14 +16,30 @@ import path from "node:path"
 // revision. Real git, the real devtools tasks and the real applied check; only setup/macOS.sh is a stand-in.
 const deployment = path.join(__dirname, "..", "..", "src", "deployment")
 const play = path.join(__dirname, "fixtures", "devtools-play.yml")
-const hasAnsible = spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
+const hasAnsible =
+  spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
 const admin = userInfo().username
 const uid = userInfo().uid
 
 const git = (cwd: string, ...args: string[]) =>
-  execFileSync("git", ["-C", cwd, "-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { encoding: "utf8" })
+  execFileSync(
+    "git",
+    [
+      "-C",
+      cwd,
+      "-c",
+      "commit.gpgsign=false",
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@example.test",
+      ...args,
+    ],
+    { encoding: "utf8" },
+  )
 
-const flake = (user: string, id: number) => `{\n  user = "${user}";\n  uid = ${id};\n  other = 1;\n}\n`
+const flake = (user: string, id: number) =>
+  `{\n  user = "${user}";\n  uid = ${id};\n  other = 1;\n}\n`
 
 const setup = (failFlag: string) => `#!/bin/bash
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -29,8 +53,20 @@ ln -sfn "$SCRIPT_DIR" "$HOME/.dotfiles"
 exit 0
 `
 
-type Outcome = { rc: number; applied: number; output: string; stamp: string | undefined }
-type Setup = { home: string; origin: string; fail: string; checkout: string; run: () => Outcome; check: () => Outcome }
+type Outcome = {
+  rc: number
+  applied: number
+  output: string
+  stamp: string | undefined
+}
+type Setup = {
+  home: string
+  origin: string
+  fail: string
+  checkout: string
+  run: () => Outcome
+  check: () => Outcome
+}
 
 const withDevtools = (use: (s: Setup) => void) => {
   const root = mkdtempSync(path.join(tmpdir(), "devtools-test-"))
@@ -40,7 +76,9 @@ const withDevtools = (use: (s: Setup) => void) => {
     const fail = path.join(root, "fail")
     git(origin, "init", "-q", "-b", "main")
     writeFileSync(path.join(origin, "flake.nix"), flake("upstream", 501))
-    writeFileSync(path.join(origin, "setup", "macOS.sh"), setup(fail), { mode: 0o755 })
+    writeFileSync(path.join(origin, "setup", "macOS.sh"), setup(fail), {
+      mode: 0o755,
+    })
     git(origin, "add", "-A")
     git(origin, "commit", "-q", "-m", "first")
 
@@ -51,7 +89,10 @@ const withDevtools = (use: (s: Setup) => void) => {
     writeFileSync(path.join(copy, "play.yml"), readFileSync(play, "utf8"))
     // The async poll interval is a minute-scale wait the stand-in setup does not need.
     const tasks = path.join(copy, "tasks", "devtools.yml")
-    writeFileSync(tasks, readFileSync(tasks, "utf8").replace("poll: 30", "poll: 1"))
+    writeFileSync(
+      tasks,
+      readFileSync(tasks, "utf8").replace("poll: 30", "poll: 1"),
+    )
     const brew = path.join(root, "brew")
     const app = path.join(root, "Infinitary.app")
     writeFileSync(brew, "")
@@ -70,20 +111,55 @@ const withDevtools = (use: (s: Setup) => void) => {
     )
     const checkout = path.join(home, "developer", "repos", "devtools")
     const playbook = (tags: string[]) => {
-      const result = spawnSync("ansible-playbook", ["--connection", "local", "--inventory", "localhost,", "--extra-vars", `@${vars}`, ...tags, path.join(copy, "play.yml")], {
-        encoding: "utf8",
-        env: { ...process.env, HOME: home, ANSIBLE_NOCOLOR: "1", ANSIBLE_ASYNC_DIR: path.join(root, "async"), ANSIBLE_LOCAL_TEMP: path.join(root, "lt"), ANSIBLE_REMOTE_TEMP: path.join(root, "rt") },
-      })
+      const result = spawnSync(
+        "ansible-playbook",
+        [
+          "--connection",
+          "local",
+          "--inventory",
+          "localhost,",
+          "--extra-vars",
+          `@${vars}`,
+          ...tags,
+          path.join(copy, "play.yml"),
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            HOME: home,
+            ANSIBLE_NOCOLOR: "1",
+            ANSIBLE_ASYNC_DIR: path.join(root, "async"),
+            ANSIBLE_LOCAL_TEMP: path.join(root, "lt"),
+            ANSIBLE_REMOTE_TEMP: path.join(root, "rt"),
+          },
+        },
+      )
       const output = `${result.stdout}${result.stderr}`
-      const stampFile = path.join(home, ".local", "state", "mac-runner", "devtools-applied")
+      const stampFile = path.join(
+        home,
+        ".local",
+        "state",
+        "mac-runner",
+        "devtools-applied",
+      )
       return {
         rc: result.status ?? -1,
         applied: Number(/applied-check-rc=(\d+)/.exec(output)?.[1] ?? -1),
         output,
-        stamp: existsSync(stampFile) ? readFileSync(stampFile, "utf8").trim() : undefined,
+        stamp: existsSync(stampFile)
+          ? readFileSync(stampFile, "utf8").trim()
+          : undefined,
       }
     }
-    use({ home, origin, fail, checkout, run: () => playbook([]), check: () => playbook(["--tags", "check"]) })
+    use({
+      home,
+      origin,
+      fail,
+      checkout,
+      run: () => playbook([]),
+      check: () => playbook(["--tags", "check"]),
+    })
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -96,11 +172,18 @@ suite("devtools setup", () => {
     withDevtools(({ run, checkout, origin }) => {
       const first = run()
       const head = git(origin, "rev-parse", "HEAD").trim()
-      expect({ rc: first.rc, applied: first.applied, stamp: first.stamp }).toEqual({ rc: 0, applied: 0, stamp: `${head} personal` })
+      expect({
+        rc: first.rc,
+        applied: first.applied,
+        stamp: first.stamp,
+      }).toEqual({ rc: 0, applied: 0, stamp: `${head} personal` })
       expect(git(checkout, "diff", "--stat").trim()).not.toBe("")
       const second = run()
       expect(second.output).toMatch(/changed=0/)
-      expect({ rc: second.rc, applied: second.applied }).toEqual({ rc: 0, applied: 0 })
+      expect({ rc: second.rc, applied: second.applied }).toEqual({
+        rc: 0,
+        applied: 0,
+      })
     })
   })
 
@@ -108,15 +191,22 @@ suite("devtools setup", () => {
     withDevtools(({ run, checkout, origin }) => {
       run()
       const flakePath = path.join(checkout, "flake.nix")
-      writeFileSync(flakePath, readFileSync(flakePath, "utf8").replace("other = 1", "other = 2"))
+      writeFileSync(
+        flakePath,
+        readFileSync(flakePath, "utf8").replace("other = 1", "other = 2"),
+      )
       git(checkout, "add", "flake.nix")
       writeFileSync(path.join(origin, "setup", "extra"), "x")
       git(origin, "add", "-A")
       git(origin, "commit", "-q", "-m", "second")
       const result = run()
       expect(result.output).toContain("has local changes")
-      expect(git(checkout, "rev-parse", "HEAD").trim()).not.toBe(git(origin, "rev-parse", "HEAD").trim())
-      expect(git(checkout, "diff", "--cached").trim()).toContain("+  other = 2;")
+      expect(git(checkout, "rev-parse", "HEAD").trim()).not.toBe(
+        git(origin, "rev-parse", "HEAD").trim(),
+      )
+      expect(git(checkout, "diff", "--cached").trim()).toContain(
+        "+  other = 2;",
+      )
       expect(result.stamp).toMatch(/ personal local-changes$/)
     })
   })
@@ -124,7 +214,9 @@ suite("devtools setup", () => {
   it("pulls a newer devtools over setup's own rewrite of flake.nix", () => {
     withDevtools(({ run, checkout, origin }) => {
       run()
-      expect(readFileSync(path.join(checkout, "flake.nix"), "utf8")).toContain(`user = "${admin}";`)
+      expect(readFileSync(path.join(checkout, "flake.nix"), "utf8")).toContain(
+        `user = "${admin}";`,
+      )
       writeFileSync(path.join(origin, "setup", "extra"), "x")
       git(origin, "add", "-A")
       git(origin, "commit", "-q", "-m", "second")
@@ -141,25 +233,40 @@ suite("devtools setup", () => {
   // setup changes only the value on its two lines; an operator's change to those lines, a comment on
   // one or its removal included, is local work that a pull would throw away.
   it.each([
-    ["removes the uid line", (text: string) => text.replace(/^[ \t]*uid = \d+;\n/m, "")],
-    ["comments the user line", (text: string) => text.replace(`user = "${admin}";`, `user = "${admin}"; # this Mac's admin`)],
-  ])("keeps an operator's edit that %s and does not pull over it", (_edit, edit) => {
-    withDevtools(({ run, checkout, origin }) => {
-      run()
-      const flakePath = path.join(checkout, "flake.nix")
-      const edited = edit(readFileSync(flakePath, "utf8"))
-      writeFileSync(flakePath, edited)
-      writeFileSync(path.join(origin, "setup", "extra"), "x")
-      git(origin, "add", "-A")
-      git(origin, "commit", "-q", "-m", "second")
-      const result = run()
-      expect({
-        localChanges: result.output.includes("has local changes"),
-        pulled: git(checkout, "rev-parse", "HEAD").trim() === git(origin, "rev-parse", "HEAD").trim(),
-        kept: readFileSync(flakePath, "utf8") === edited,
-      }).toEqual({ localChanges: true, pulled: false, kept: true })
-    })
-  })
+    [
+      "removes the uid line",
+      (text: string) => text.replace(/^[ \t]*uid = \d+;\n/m, ""),
+    ],
+    [
+      "comments the user line",
+      (text: string) =>
+        text.replace(
+          `user = "${admin}";`,
+          `user = "${admin}"; # this Mac's admin`,
+        ),
+    ],
+  ])(
+    "keeps an operator's edit that %s and does not pull over it",
+    (_edit, edit) => {
+      withDevtools(({ run, checkout, origin }) => {
+        run()
+        const flakePath = path.join(checkout, "flake.nix")
+        const edited = edit(readFileSync(flakePath, "utf8"))
+        writeFileSync(flakePath, edited)
+        writeFileSync(path.join(origin, "setup", "extra"), "x")
+        git(origin, "add", "-A")
+        git(origin, "commit", "-q", "-m", "second")
+        const result = run()
+        expect({
+          localChanges: result.output.includes("has local changes"),
+          pulled:
+            git(checkout, "rev-parse", "HEAD").trim() ===
+            git(origin, "rev-parse", "HEAD").trim(),
+          kept: readFileSync(flakePath, "utf8") === edited,
+        }).toEqual({ localChanges: true, pulled: false, kept: true })
+      })
+    },
+  )
 
   it("keeps an index-only edit of flake.nix that the worktree undoes, and does not restore over it", () => {
     withDevtools(({ run, checkout, origin }) => {
@@ -174,7 +281,9 @@ suite("devtools setup", () => {
       git(origin, "commit", "-q", "-m", "second")
       const result = run()
       expect(result.output).toContain("has local changes")
-      expect(git(checkout, "diff", "--cached").trim()).toContain("+  other = 2;")
+      expect(git(checkout, "diff", "--cached").trim()).toContain(
+        "+  other = 2;",
+      )
     })
   })
 
@@ -184,8 +293,13 @@ suite("devtools setup", () => {
       rmSync(path.join(home, ".dotfiles"))
       expect(check().applied).toBe(1)
       const rerun = run()
-      expect({ rc: rerun.rc, applied: rerun.applied }).toEqual({ rc: 0, applied: 0 })
-      expect(rerun.output).toMatch(/Install and configure devtools[\s\S]*changed: \[localhost\]/)
+      expect({ rc: rerun.rc, applied: rerun.applied }).toEqual({
+        rc: 0,
+        applied: 0,
+      })
+      expect(rerun.output).toMatch(
+        /Install and configure devtools[\s\S]*changed: \[localhost\]/,
+      )
     })
   })
 
@@ -196,20 +310,31 @@ suite("devtools setup", () => {
       writeFileSync(fail, "")
       const failed = run()
       expect(failed.rc).not.toBe(0)
-      expect({ stamp: failed.stamp, applied: check().applied }).toEqual({ stamp: undefined, applied: 1 })
+      expect({ stamp: failed.stamp, applied: check().applied }).toEqual({
+        stamp: undefined,
+        applied: 1,
+      })
     })
   })
 
   it("fails the applied check for a stamp of another revision and passes the real one", () => {
     withDevtools(({ run, check, home, origin }) => {
       run()
-      const stampFile = path.join(home, ".local", "state", "mac-runner", "devtools-applied")
+      const stampFile = path.join(
+        home,
+        ".local",
+        "state",
+        "mac-runner",
+        "devtools-applied",
+      )
       const real = readFileSync(stampFile, "utf8")
       writeFileSync(stampFile, "0000 personal\n")
       expect(check().applied).toBe(1)
       writeFileSync(stampFile, real)
       expect(check().applied).toBe(0)
-      expect(real.trim()).toBe(`${git(origin, "rev-parse", "HEAD").trim()} personal`)
+      expect(real.trim()).toBe(
+        `${git(origin, "rev-parse", "HEAD").trim()} personal`,
+      )
     })
   })
 })
