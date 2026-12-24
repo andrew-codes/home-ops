@@ -127,11 +127,17 @@ describe("the etcd-backup upload script", () => {
     expect(run.stdout).toContain("read back etcd-snapshot.db: identical")
     expect(run.stdout).toContain("read back pki.tar.gz: identical")
 
+    // cmp compares the whole restored bytes: neither file may carry anything
+    // before or after the expected content.
     const restore = inContainer(
-      "restic restore latest --tag etcd --target /work/out --verify && cat /work/out/etcd-snapshot.db && echo && tar -xzOf /work/out/pki.tar.gz pki/ca.key",
+      [
+        "restic restore latest --tag etcd --target /work/out --verify",
+        "printf 'etcd snapshot bytes' | cmp - /work/out/etcd-snapshot.db",
+        "tar -xzOf /work/out/pki.tar.gz pki/ca.key > /work/ca.key",
+        "printf 'ca key bytes' | cmp - /work/ca.key",
+      ].join(" && "),
     )
     expect(restore.status).toBe(0)
-    expect(restore.stdout).toMatch(/etcd snapshot bytes\nca key bytes$/)
   })
 
   it.each(["/etcd-snapshot.db", "/pki.tar.gz"])(

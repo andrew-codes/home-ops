@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { parse } from "yaml"
 
 const deploy = path.join(__dirname, "..")
 
@@ -54,11 +55,13 @@ type Host = {
 }
 
 // The quota the deployment sets for the dataset, read from its vars.
-const QUOTA = Number(
-  /^ {2}fast\/nfs\/home-assistant-config:\n(?: {4}.*\n)*? {4}quota: (\d+)$/m.exec(
+const QUOTA: number = (
+  parse(
     fs.readFileSync(path.join(deploy, "vars", "cloudsync.yml"), "utf8"),
-  )?.[1],
-)
+  ) as {
+    truenas_dataset_properties: Record<string, { quota?: number }>
+  }
+).truenas_dataset_properties["fast/nfs/home-assistant-config"].quota!
 
 const ace = (
   tag: string,
