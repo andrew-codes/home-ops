@@ -1,0 +1,9 @@
+---
+# One reading of screen_permission_command, for deploy and verify. Input: permission_out and
+# permission_rc. Output: screen_permitted is true only when the privacy database was read and grants
+# Screen Sharing every service in screen_permission_services.
+- name: Judge Screen Sharing's permission
+  ansible.builtin.set_fact:
+    screen_permitted: >-
+      {{ permission_rc | int == 0 and
+         (screen_permission_services | difference(permission_out.splitlines() | map('trim') | list)) | length == 0 }}

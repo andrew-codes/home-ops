@@ -1,0 +1,11 @@
+---
+# Runs only the deploy's Screen Sharing checks, for screen-check.test.ts.
+- name: Screen Sharing checks
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - vars/main.yml
+  vars:
+    admin_username: andrew
+  tasks:
+    - ansible.builtin.import_tasks: tasks/screen-check.yml

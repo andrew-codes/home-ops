@@ -92,6 +92,19 @@ macos_restart_command: shutdown -r now
 sudoers_foreign_files:
   - 10-nix-darwin-extra-config
 
+# Screen Sharing's permission to read the screen and take clicks. macOS grants both only when a
+# person switches Screen Sharing on in System Settings: a service started with launchctl signs a
+# viewer in and then shows it nothing. The grants live in the system privacy database (TCC), which
+# System Integrity Protection lets root read, over SSH only with Remote Login's full disk access
+# for remote users, and lets no script write. The command prints each service the database grants
+# Screen Sharing's agent, one per line.
+screen_permission_command: >-
+  sqlite3 -readonly '/Library/Application Support/com.apple.TCC/TCC.db'
+  "select service from access where client = 'com.apple.screensharing.agent' and auth_value = 2 order by service"
+screen_permission_services:
+  - kTCCServicePostEvent
+  - kTCCServiceScreenCapture
+
 # Root-owned, so the runner download stays out of reach of the CI user.
 ci_staging_dir: /Library/Application Support/mac-runner
 

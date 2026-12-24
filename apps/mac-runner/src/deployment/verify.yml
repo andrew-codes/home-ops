@@ -81,6 +81,7 @@
       ci_runner: "{{ as_ci }} {{ runner_ready_command | quote }}"
       screen_group: "dscl . -read /Groups/com.apple.access_screensharing"
       screen_port: "sleep 1 | nc -w 3 127.0.0.1 5900 | head -c 3"
+      screen_permission: "sudo -n {{ screen_permission_command }}"
 
   tasks:
     - name: Require the admin account and its keys
@@ -126,6 +127,12 @@
         group_out: "{{ r.screen_group.stdout }}"
         group_rc: "{{ r.screen_group.rc }}"
         admin_uuid: "{{ r.admin_uuid.stdout | regex_replace('^GeneratedUID: *', '') | trim if r.admin_uuid.rc == 0 else '' }}"
+
+    - name: Read Screen Sharing's permission
+      ansible.builtin.include_tasks: tasks/interpret-screen.yml
+      vars:
+        permission_out: "{{ r.screen_permission.stdout }}"
+        permission_rc: "{{ r.screen_permission.rc }}"
 
     - name: Work out each check
       ansible.builtin.set_fact:
@@ -233,6 +240,8 @@
             ok: "{{ r.ci_runner.rc == 0 and r.ci_runner.stdout | trim == actions_runner_version }}"
           - name: Screen Sharing answers on port 5900
             ok: "{{ r.screen_port.stdout | trim == 'RFB' }}"
+          - name: macOS lets Screen Sharing read the screen and take clicks
+            ok: "{{ screen_permitted | bool }}"
           - name: "only {{ admin_username }} may share the screen"
             ok: >-
               {{ group_states.screen | bool and

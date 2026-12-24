@@ -111,6 +111,7 @@ const expectedItems = [
   "backroom-ci runs swtpm",
   "backroom-ci runs the GitHub Actions runner 2.339.1",
   "Screen Sharing answers on port 5900",
+  "macOS lets Screen Sharing read the screen and take clicks",
   "only andrew may share the screen",
 ]
 
@@ -302,6 +303,21 @@ suite("verify.yml", () => {
     const { status, lines } = verify({ ...readings, screen_port: { out: "" } })
     expect(status).not.toBe(0)
     expect(failing(lines)).toEqual(["Screen Sharing answers on port 5900"])
+  })
+
+  // Intent: the live finding that Screen Sharing turned on from the command line answers on port
+  // 5900, signs a viewer in and shows nothing: verify must fail while macOS keeps the screen and
+  // clicks from it, and when it cannot read the privacy database. The readings are the Mac mini's.
+  it("fails while macOS keeps the screen from Screen Sharing, or its grants cannot be read", () => {
+    const row = "macOS lets Screen Sharing read the screen and take clicks"
+    expect(
+      failing(verify({ ...readings, screen_permission: { out: "" } }).lines),
+    ).toEqual([row])
+    expect(
+      failing(
+        verify({ ...readings, screen_permission: { out: "", rc: 1 } }).lines,
+      ),
+    ).toEqual([row])
   })
 
   // Intent: "verify prints PASS for every item": a skipped devtools or an unreadable access list is no PASS.

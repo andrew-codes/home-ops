@@ -8,40 +8,5 @@
   vars:
     access_group: com.apple.access_screensharing
 
-- name: Look for the Screen Sharing service
-  ansible.builtin.command: launchctl print system/com.apple.screensharing
-  register: screen_service
-  failed_when: false
-  changed_when: false
-  check_mode: false
-
-# `launchctl enable` clears the disabled mark that Settings leaves when Screen Sharing is off, and
-# `bootstrap` loads the service now. Both are what Settings' switch does; macOS refuses them on
-# some releases, and the next task says what to click then.
-- name: Turn Screen Sharing on
-  ansible.builtin.shell: |
-    launchctl enable system/com.apple.screensharing
-    launchctl bootstrap system /System/Library/LaunchDaemons/com.apple.screensharing.plist
-  when: screen_service.rc != 0
-  register: screen_enable
-  failed_when: false
-
-# A port that is open is not enough: the service must answer with its protocol banner.
-- name: Check that the screen answers
-  ansible.builtin.shell: "sleep 1 | nc -w 3 127.0.0.1 5900 | head -c 3"
-  register: screen_banner
-  changed_when: false
-  check_mode: false
-  until: screen_banner.stdout | trim == 'RFB'
-  retries: 10
-  delay: 3
-  ignore_errors: true
-
-- name: Say what to click when macOS refused
-  ansible.builtin.fail:
-    msg: >-
-      Screen Sharing does not answer. macOS may have refused to turn it on from the command line.
-      Turn it on once, in System Settings, General, Sharing: switch Screen Sharing on, click its
-      info button, and under "Allow access for" choose "Only these users" and add {{ admin_username }}.
-      Then run deploy again.
-  when: screen_banner.stdout | default('') | trim != 'RFB'
+- name: Check Screen Sharing
+  ansible.builtin.import_tasks: screen-check.yml
