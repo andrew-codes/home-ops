@@ -484,6 +484,8 @@ class ClusterPlaybookTests(unittest.TestCase):
             probe.bind(("127.0.0.1", 0))
             first = probe.getsockname()[1]
             probe.close()
+            if first >= 65535:
+                continue
             neighbour = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             try:
                 neighbour.bind(("127.0.0.1", first + 1))
