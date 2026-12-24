@@ -16,6 +16,11 @@
     "secret": {
       "type": "string",
       "description": "Seal only the Kubernetes Secret of this name, reading only its registered 1Password fields. Without it, every registered secret is sealed."
+    },
+    "target": {
+      "type": "string",
+      "enum": ["trivy-regcred"],
+      "description": "Seal the registry credential into the Trivy namespace instead of the default one. Implies secret regcred."
     }
   },
   "required": ["env"],

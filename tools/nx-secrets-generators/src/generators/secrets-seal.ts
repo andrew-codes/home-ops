@@ -259,7 +259,8 @@ export async function secretsSealGenerator(
   options: SecretsGeneratorSchema,
 ) {
   env.ENV = options.env
-  const { secret: onlySecret } = options
+  const onlySecret =
+    options.target === "trivy-regcred" ? "regcred" : options.secret
 
   let secrets: Record<string, Record<string, string>> = {}
   for (const name of namesToSeal(onlySecret)) {
@@ -280,7 +281,10 @@ export async function secretsSealGenerator(
   const infrastructureDir = `./infrastructure/${options.env}`
   const secretsDir = path.join(infrastructureDir, DEFAULT_DIRECTORY)
   for (const [k8sName, kv] of Object.entries(secrets)) {
-    const { namespace, directory } = targetOf(k8sName)
+    const { namespace, directory } =
+      options.target === "trivy-regcred"
+        ? { namespace: "trivy-system", directory: "trivy-operator" }
+        : targetOf(k8sName)
     try {
       if (isEmpty(Object.keys(kv))) {
         console.debug(`No values found for ${k8sName}`)

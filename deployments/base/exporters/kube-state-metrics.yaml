@@ -29,6 +29,9 @@ spec:
         - apiGroups: ["velero.io"]
           resources: ["backups", "backuprepositories"]
           verbs: ["list", "watch"]
+        - apiGroups: ["aquasecurity.github.io"]
+          resources: ["clusterrbacassessmentreports", "rbacassessmentreports"]
+          verbs: ["list", "watch"]
     # Exports kube_job_labels, which names the repository of each Velero
     # maintenance Job for the Velero backups dashboard. The Job name cannot: it
     # starts with "repo" for every repository name longer than 36 characters.
@@ -46,6 +49,43 @@ spec:
         kind: CustomResourceStateMetrics
         spec:
           resources:
+            - groupVersionKind:
+                group: aquasecurity.github.io
+                version: v1alpha1
+                kind: ClusterRbacAssessmentReport
+              metricNamePrefix: kube_trivy_cluster_rbac
+              labelsFromPath:
+                role: [metadata, ownerReferences, "0", name]
+              metrics:
+                - name: check_success
+                  help: Whether a Trivy cluster RBAC check passed.
+                  each:
+                    type: Gauge
+                    gauge:
+                      path: [report, checks]
+                      valueFrom: [success]
+                      labelsFromPath:
+                        check_id: [checkID]
+                        severity: [severity]
+            - groupVersionKind:
+                group: aquasecurity.github.io
+                version: v1alpha1
+                kind: RbacAssessmentReport
+              metricNamePrefix: kube_trivy_rbac
+              labelsFromPath:
+                namespace: [metadata, namespace]
+                role: [metadata, ownerReferences, "0", name]
+              metrics:
+                - name: check_success
+                  help: Whether a Trivy namespaced RBAC check passed.
+                  each:
+                    type: Gauge
+                    gauge:
+                      path: [report, checks]
+                      valueFrom: [success]
+                      labelsFromPath:
+                        check_id: [checkID]
+                        severity: [severity]
             - groupVersionKind:
                 group: velero.io
                 version: v1

@@ -66,6 +66,19 @@ spec:
         external_labels:
           cluster: "home-ops"
       scrape_configs:
+        - job_name: "trivy-operator"
+          scrape_interval: "60s"
+          static_configs:
+            - targets:
+                - "trivy-operator.trivy-system.svc.cluster.local:80"
+          metric_relabel_configs:
+            - source_labels: [__name__, severity]
+              regex: "trivy_vulnerability_id;(Critical|High)"
+              target_label: __tmp_trivy_keep
+              replacement: keep
+            - source_labels: [__name__, __tmp_trivy_keep]
+              regex: "trivy_vulnerability_id;"
+              action: drop
         - job_name: "hass"
           scrape_interval: "60s"
           metrics_path: "/api/prometheus"

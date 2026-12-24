@@ -1,0 +1,188 @@
+# Intent: HOO-705 selects fixable critical CVEs and a two-hour rescan hold.
+# The series labels and CVEs come from the appdaemon and etcd reports in a kind cluster.
+rule_files:
+  - trivy-rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - name: a fixable critical image finding fires and remains active across a report refresh
+    interval: 1m
+    input_series:
+      - series: 'trivy_vulnerability_id{image_registry="index.docker.io",image_repository="acockburn/appdaemon",image_tag="4.4.2",severity="Critical",fixed_version="1.20.2-r1",vuln_id="CVE-2024-37371"}'
+        values: '1x10 stale _x19 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CriticalVulnerabilityFixable
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: CriticalVulnerabilityFixable
+        exp_alerts:
+          - exp_labels:
+              image_registry: index.docker.io
+              image_repository: acockburn/appdaemon
+              image_tag: 4.4.2
+              category: security
+              severity: warning
+              incident: "true"
+            exp_annotations:
+              summary: "Fixable critical vulnerabilities in index.docker.io/acockburn/appdaemon:4.4.2"
+              description: "The image has 1 critical vulnerability findings with a fixed package version. A fixed image may not yet be available."
+              dashboard_url: https://grafana.smith-simms.family/d/trivy-operator/trivy-operator
+      - eval_time: 20m
+        alertname: CriticalVulnerabilityFixable
+        exp_alerts:
+          - exp_labels:
+              image_registry: index.docker.io
+              image_repository: acockburn/appdaemon
+              image_tag: 4.4.2
+              category: security
+              severity: warning
+              incident: "true"
+            exp_annotations:
+              summary: "Fixable critical vulnerabilities in index.docker.io/acockburn/appdaemon:4.4.2"
+              description: "The image has 1 critical vulnerability findings with a fixed package version. A fixed image may not yet be available."
+              dashboard_url: https://grafana.smith-simms.family/d/trivy-operator/trivy-operator
+  - name: an unfixed critical finding and a fixable high finding do not fire
+    interval: 1m
+    input_series:
+      - series: 'trivy_vulnerability_id{image_registry="registry.k8s.io",image_repository="etcd",image_tag="3.5.24-0",severity="Critical",fixed_version="",vuln_id="CVE-2026-37236"}'
+        values: '1x15'
+      - series: 'trivy_vulnerability_id{image_registry="index.docker.io",image_repository="acockburn/appdaemon",image_tag="4.4.2",severity="High",fixed_version="0.46.2",vuln_id="CVE-2026-24049"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CriticalVulnerabilityFixable
+        exp_alerts: []
+  - name: a critical namespaced role finding fires
+    interval: 1m
+    input_series:
+      - series: 'kube_trivy_rbac_check_success{namespace="default",role="trivy-alert-fixture",check_id="AVD-KSV-0044",severity="CRITICAL"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: CriticalRoleFinding
+        exp_alerts:
+          - exp_labels:
+              namespace: default
+              role: trivy-alert-fixture
+              check_id: AVD-KSV-0044
+              category: security
+              severity: warning
+              incident: "true"
+            exp_annotations:
+              summary: "Critical RBAC finding AVD-KSV-0044 on default/Role/trivy-alert-fixture"
+              description: "Trivy found a critical RBAC issue. Inspect the report before changing the role."
+              dashboard_url: https://grafana.smith-simms.family/d/trivy-operator/trivy-operator
+  - name: a clean image secret report does not alert
+    interval: 1m
+    input_series:
+      - series: 'trivy_image_exposedsecrets{image_registry="index.docker.io",image_repository="acockburn/appdaemon",image_tag="4.4.2",severity="Critical"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ImageSecretExposed
+        exp_alerts: []
+  - name: missing reports alert after two hours
+    interval: 1m
+    input_series:
+      - series: 'trivy_image_vulnerabilities{image_registry="index.docker.io",image_repository="acockburn/appdaemon",image_tag="4.4.2",severity="Critical"}'
+        values: '7x5 stale _x125'
+    alert_rule_test:
+      - eval_time: 120m
+        alertname: TrivyReportsMissing
+        exp_alerts: []
+      - eval_time: 127m
+        alertname: TrivyReportsMissing
+        exp_alerts:
+          - exp_labels:
+              category: security
+              severity: warning
+              incident: "true"
+            exp_annotations:
+              summary: "Trivy image reports are missing"
+              description: "No image vulnerability reports have been available for two hours. Check the operator and scan jobs."
+              dashboard_url: https://grafana.smith-simms.family/d/trivy-operator/trivy-operator
+  - name: the detected high-severity private key raises an image alert
+    interval: 1m
+    input_series:
+      - series: 'trivy_exposedsecrets_info{image_registry="trivy-registry.trivy-system.svc.cluster.local:5000",image_repository="test-secret",image_tag="local",secret_rule_id="private-key",severity="High"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ImageSecretExposed
+        exp_alerts:
+          - exp_labels:
+              image_registry: trivy-registry.trivy-system.svc.cluster.local:5000
+              image_repository: test-secret
+              image_tag: local
+              category: security
+              severity: warning
+              incident: "true"
+            exp_annotations:
+              summary: "Critical secret or private key in trivy-registry.trivy-system.svc.cluster.local:5000/test-secret:local"
+              description: "Trivy found a critical secret or a private key in this image. Treat the secret as compromised."
+              dashboard_url: https://grafana.smith-simms.family/d/trivy-operator/trivy-operator
+  - name: by-design cluster checks are quiet but a new check on the same role alerts
+    interval: 1m
+    input_series:
+      - series: 'kube_trivy_cluster_rbac_check_success{role="cluster-admin",check_id="AVD-KSV-0044",severity="CRITICAL"}'
+        values: '0x15'
+      - series: 'kube_trivy_cluster_rbac_check_success{role="cluster-admin",check_id="AVD-KSV-0041",severity="CRITICAL"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: CriticalClusterRoleFinding
+        exp_alerts:
+          - exp_labels:
+              role: cluster-admin
+              check_id: AVD-KSV-0041
+              category: security
+              severity: warning
+              incident: "true"
+            exp_annotations:
+              summary: "Critical RBAC finding AVD-KSV-0041 on ClusterRole/cluster-admin"
+              description: "Trivy found a critical cluster RBAC issue. Inspect the report before changing the role."
+              dashboard_url: https://grafana.smith-simms.family/d/trivy-operator/trivy-operator
+  - name: a known Velero role finding stays quiet while a new check alerts
+    interval: 1m
+    input_series:
+      - series: 'kube_trivy_rbac_check_success{namespace="velero",role="velero-server",check_id="AVD-KSV-0044",severity="CRITICAL"}'
+        values: '0x15'
+      - series: 'kube_trivy_rbac_check_success{namespace="velero",role="velero-server",check_id="AVD-KSV-0041",severity="CRITICAL"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: CriticalRoleFinding
+        exp_alerts:
+          - exp_labels:
+              namespace: velero
+              role: velero-server
+              check_id: AVD-KSV-0041
+              category: security
+              severity: warning
+              incident: "true"
+            exp_annotations:
+              summary: "Critical RBAC finding AVD-KSV-0041 on velero/Role/velero-server"
+              description: "Trivy found a critical RBAC issue. Inspect the report before changing the role."
+              dashboard_url: https://grafana.smith-simms.family/d/trivy-operator/trivy-operator
+  - name: a critical configuration finding from the Tiller check alerts
+    interval: 1m
+    input_series:
+      - series: 'trivy_resource_configaudits{name="replicaset-tiller-config-fixture-7b5766db6d",namespace="default",resource_kind="ReplicaSet",resource_name="tiller-config-fixture-7b5766db6d",severity="Critical"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: CriticalConfigurationFinding
+        exp_alerts:
+          - exp_labels:
+              namespace: default
+              resource_kind: ReplicaSet
+              resource_name: tiller-config-fixture-7b5766db6d
+              category: security
+              severity: warning
+              incident: "true"
+            exp_annotations:
+              summary: "Critical configuration finding on default/ReplicaSet/tiller-config-fixture-7b5766db6d"
+              description: "Trivy found a critical configuration issue. Inspect the report before changing the workload."
+              dashboard_url: https://grafana.smith-simms.family/d/trivy-operator/trivy-operator

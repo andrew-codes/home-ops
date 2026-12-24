@@ -1,0 +1,54 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: trivy-operator
+  namespace: trivy-system
+spec:
+  interval: 5m
+  chart:
+    spec:
+      chart: trivy-operator
+      version: 0.39.0
+      sourceRef:
+        kind: HelmRepository
+        name: trivy
+        namespace: default
+  install:
+    crds: CreateReplace
+    remediation:
+      retries: -1
+  upgrade:
+    crds: CreateReplace
+    remediation:
+      retries: 3
+  values:
+    image:
+      tag: 0.37.0@sha256:4dfe61ed257069e865b695f4bf9b7a03c858507aa14a281358902c7716048a46
+    operator:
+      builtInTrivyServer: true
+      scanJobsConcurrentLimit: 2
+      sbomGenerationEnabled: false
+      infraAssessmentScannerEnabled: false
+      accessGlobalSecretsAndServiceAccount: false
+      privateRegistryScanSecretsNames:
+        trivy-system: regcred
+      metricsVulnIdEnabled: true
+      metricsExposedSecretInfo: true
+    trivy:
+      image:
+        tag: 0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+      storageClassEnabled: false
+      ignoreUnfixed: false
+      ignoreFileName: .trivyignore.yaml
+      ignoreFile:
+        vulnerabilities: []
+    service:
+      headless: false
+    serviceMonitor:
+      enabled: false
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        memory: 512Mi

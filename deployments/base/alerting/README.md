@@ -872,3 +872,9 @@ At most a few more checks (for example backup jobs that ping on success) are exp
   `dashboard_url` annotations in the rules.
 - If Home Assistant is down, pushes fail (`AlertmanagerNotificationsFailing` is visible in Grafana).
   Healthchecks.io is independent of Home Assistant.
+
+## Trivy security findings
+
+The Trivy security rules notify on fixable Critical image vulnerabilities, Critical image secrets, High private keys, and Critical configuration and RBAC findings. Security incidents follow the existing Jira route and a normal Home Assistant push route with a 24-hour repeat. A two-hour firing hold bridges report refreshes. The complete absence of image vulnerability reports also alerts; it does not detect one missing workload report.
+
+The operator, dashboard, per-check RBAC exceptions and private-image credential procedure are documented in [Trivy Operator](../../../infrastructure/base/trivy-operator/README.md).

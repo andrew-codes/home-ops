@@ -1,0 +1,14 @@
+---
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: regcred
+  namespace: trivy-system
+spec:
+  encryptedData:
+    .dockerconfigjson: AgAZgoIxUKdbObklnYx+vNSdhhE4wAil6Dt/+x/0DElAJpaHncACtaY5Tvlk4wjSJcDZ3ZR5QJS/Ms+YBXMaiTqgC/fCphhuD58eHchkIMwqQ2iSvMt0Qj/SOZwyyhxXl4fBnxb6jiZKDiBL6wml3guzPFkmlTn7HjScDDmAChQ1ho+5mCUwANs2FeMdwU6WJYqHAHLgEGiTsn7Sz9a4fitsWpABSutei79vvL5miJJHWwyo0VdxgB/bhdBLcKlS8Gw+SC1CGI/FGM/yojSqQoQ+V1H58jM5Xs7j+dhJii7Kcd2wKalNXJeCyinWzG/98JrQ3RPRuKD2xw4WNozE9AxRuOTJQTTBqnsIDozxWsuWMKfh7v5iUWqR4ebScfqNHM969cX2uRRQfUoUxalGLJMvXJP5H8tSKWDTZnJBXSI+5osUsMJ3TrfdDUXljfdYzDoo+DSwZKco6AYrATJ7qnWESnDS+vXNglbGqBnople6AxZcu+GPYLlADhM2EJK0lFEQscV4/Zi3qTUX79ytWnT+TQOJUhwFv5e9AsnlspV/zalkpYIefn6Mh7yQQ/NdmiiR3TLlEjZFEt787aLWVJxa7uSIetdwvcOTGJs/wopSIb8GJk8f6VksdCt3htuGqJewyqV5r5p6c/DMUcUnPh5m5vY9D0cxrHNpGZlXNmTVrZBmFAwdegzDN+6lNMrVu3Unj0wt2MvcgZizfmzASFoHSklDIRgEThNOmfaN857/f2uWyJo2Xz9pELi4Z/KiC9e3ef3pQ2hXMdX+TL0IrJcERz1rwlXQB+vemi+MSln0YV2VWExxPeXRiaREGv2uA2EVQXQHVF0nmYyArWuYljpE8d+6fDv9O9z6pqrOwA1riEHPFJH+GXVw15vkqRJdeEtlywDCYvE+eMnYKsKwejpN73EACMNGf/vnAHi3Ztcd+a/D4q1Nxei3Ey2a0Gn15MNj2+c3eXgGmhw/tkV60avcmwi8s/SBuQ==
+  template:
+    metadata:
+      name: regcred
+      namespace: trivy-system
+    type: kubernetes.io/dockerconfigjson

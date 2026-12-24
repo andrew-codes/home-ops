@@ -5,6 +5,7 @@ resources:
   - ../../base/alerting
   - truenas-vmrules.yaml
   - truenas-health-vmrules.yaml
+  - trivy-vmrules.yaml
   - pbs-vmrules.yaml
   - gaming-pc-vmrules.yaml
   - pihole-vmrules.yaml
