@@ -112,11 +112,32 @@ esac
   return bin
 }
 
+// Each poll of the wait task makes and removes Ansible's module files under the run's temporary
+// folders, so a folder or file listed here may be gone by the time it is read. One that is gone
+// holds nothing at that moment; any other error still fails the test.
+const emptyIfGone = <T>(read: () => T, empty: T): T => {
+  try {
+    return read()
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return empty
+    throw error
+  }
+}
+
 const filesUnder = (directory: string): string[] =>
-  readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+  emptyIfGone(
+    () => readdirSync(directory, { withFileTypes: true }),
+    [],
+  ).flatMap((entry) => {
     const full = path.join(directory, entry.name)
     return entry.isDirectory() ? filesUnder(full) : [full]
   })
+
+const textOf = (file: string): string =>
+  emptyIfGone(
+    () => (statSync(file).isFile() ? readFileSync(file, "utf8") : ""),
+    "",
+  )
 
 // The stand-in installer sleeps in the hanging case; it must not outlive its test, because the
 // update task refuses to start beside a softwareupdate it did not start.
@@ -304,8 +325,7 @@ const updateOnce = (
       : ""
     const everythingElse = filesUnder(directory)
       .filter((file) => file !== vars && path.basename(file) !== "stdin.txt")
-      .filter((file) => statSync(file).isFile())
-      .map((file) => readFileSync(file, "utf8"))
+      .map(textOf)
       .join("\n")
     const leaked = [
       run.stdout,
@@ -697,8 +717,7 @@ const holdingTheInstaller = async () => {
     const processes = execFileSync("ps", ["-eo", "args"], { encoding: "utf8" })
     const files = filesUnder(directory)
       .filter((file) => file !== vars && path.basename(file) !== "stdin.txt")
-      .filter((file) => statSync(file).isFile())
-      .map((file) => readFileSync(file, "utf8"))
+      .map(textOf)
       .join("\n")
     const argv = existsSync(path.join(directory, "argv.txt"))
       ? readFileSync(path.join(directory, "argv.txt"), "utf8")
