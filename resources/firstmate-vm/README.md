@@ -675,7 +675,7 @@ The rule every panel applies at a point in time, floored to the grid (`$__from` 
   50 points it would draw weeks and a bar would skip the rest of each. Grafana puts the steps at midnight UTC for an
   absolute range and at midnight in the browser's offset for a relative one. The first bar is cut at the range's start and
   the last at its end (both edges use the stat's rule, also when the end falls exactly on a midnight), so over a range with
-  no pause the bars add up to the stat above them. A bar has a value, 0 when nothing closed, wherever both ends are known, and a day that deleted a task can read
+  no pause the bars add up to the stat above them. Grafana draws a bar at most 200 pixels wide whatever `barWidthFactor` says, so on a range shorter than the plot's width in pixels divided by 200 days (2 days on a 400-pixel plot, 5 on a 1000-pixel one) the bars are narrower than a day and a first bar clipped by the range's start can lie outside the drawn area; its closes are still in the legend total and the stat. A bar has a value, 0 when nothing closed, wherever both ends are known, and a day that deleted a task can read
   negative.
 - **When snapshots are missing**, a pause leaves the totals inside it unknown. A stat whose start or end falls in a pause
   is **Unavailable** and the bars on either side of a missing midnight are left out. The stat over a range that
