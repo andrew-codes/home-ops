@@ -6,9 +6,9 @@ The `firstmate` development VM on `pve-next`: Ubuntu 24.04 LTS with an XFCE desk
 development happens, so it carries the QEMU guest agent, an admin account from 1Password and the
 personal-profile devtools.
 
-**The VM is live.** An agent session must never run `provision`, `deploy` or `verify` against it, and runs
-`kernel-limits` only after the captain's yes (see [AGENTS.md](AGENTS.md)). What the code and tests could not
-check is listed in [Not verified](#not-verified).
+**The VM is live.** An agent session must never run `provision`, `deploy` or `verify` against it. It runs
+`kernel-limits` (see [AGENTS.md](AGENTS.md)) and [`tailscale-update`](#updating-tailscale-without-a-full-deploy)
+only after the captain's yes. What the code and tests could not check is listed in [Not verified](#not-verified).
 
 ## Run order
 
@@ -250,10 +250,11 @@ hostname `firstmate` ([`tasks/tailscale.yml`](src/deployment/tasks/tailscale.yml
 
 ### Updating Tailscale without a full deploy
 
-The captain runs `OP_VAULT=home-ops nx run firstmate-vm:tailscale-update` from Andrew’s MacBook Pro.
+A crewmate runs `OP_VAULT=home-ops nx run firstmate-vm:tailscale-update` from Andrew’s MacBook Pro, and only after
+the captain says yes to that run.
 It refreshes the signed Noble repository, upgrades only Tailscale, starts the daemon if needed and enables
 automatic updates. It never joins a tailnet or reads an auth key. A current package is not reinstalled.
-The update can interrupt tailnet connections. Drain crews and obtain approval before the first live rollout.
+The update can interrupt tailnet connections, so drain crews before each run.
 
 Before the window, the crew proves the non-tailnet path read-only; the captain only chooses the window, consents
 and signs in where asked. From Andrew’s MacBook Pro, read the LAN address in `firstmate-vm/ip`, the
