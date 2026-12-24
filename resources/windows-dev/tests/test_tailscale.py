@@ -378,6 +378,13 @@ class TailscaleStepTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("msiexec exit code 1603", result.output)
 
+    def test_firewall_is_limited_even_when_installer_requires_restart(self):
+        result = self.run_play([node("NeedsLogin")], STUB_MSIEXEC_RC="3010")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requires a restart", result.output)
+        self.assertEqual(len(self.rules()), 2)
+        self.assertEqual(self.calls(), [])
+
     def test_a_name_already_taken_on_the_tailnet_fails_the_deploy(self):
         self.install()
         result = self.run_play([node("Running", name="windows-dev-1")], key=None)

@@ -94,7 +94,7 @@ function Install-Tailscale {
       $installedVersion = ConvertTo-TailscaleVersion (($installed.StdOut -split "`r?`n")[0].Trim())
       $msiVersion = ConvertTo-TailscaleVersion (Get-TailscaleMsiVersion $file)
       if ($installedVersion -ge $msiVersion) { return $false }
-      $before = Get-TailscaleStatus
+      $before = Get-TailscaleStatus -RequireIdentity
       $signedOut = $before.BackendState -eq 'NeedsLogin' -or ($before.BackendState -eq 'NoState' -and -not $before.HaveNodeKey)
       if (-not $signedOut) {
         if (-not $before.Self.ID) { throw 'Cannot upgrade a signed-in Tailscale client without its node identity.' }
@@ -136,11 +136,19 @@ function Limit-TailnetInbound {
 }
 
 function Get-TailscaleStatus {
+  param([switch]$RequireIdentity)
   $deadline = (Get-Date).AddSeconds($TailscaleSettleSeconds)
+  $started = $false
   while ($true) {
     $r = Invoke-Tailscale 'status', '--json'
     $status = if ($r.ExitCode -eq 0) { $r.StdOut | ConvertFrom-Json }
-    if ($status -and $status.BackendState -notin 'NoState', 'Starting') { return $status }
+    $signedOut = $status -and ($status.BackendState -eq 'NeedsLogin' -or ($status.BackendState -eq 'NoState' -and -not $status.HaveNodeKey))
+    $needsIdentity = $RequireIdentity -and $status -and -not $signedOut -and -not $status.Self.ID
+    if ($status -and $status.BackendState -notin 'NoState', 'Starting' -and -not $needsIdentity) { return $status }
+    if ($needsIdentity -and $status.BackendState -eq 'Stopped' -and -not $started) {
+      Invoke-TailscaleUp $script:TailscaleUpgradeSettings
+      $started = $true
+    }
     if ((Get-Date) -ge $deadline) {
       if ($status) { return $status }
       throw "tailscale status failed (exit code $($r.ExitCode)): $($r.Output)"
@@ -167,16 +175,17 @@ function Connect-Tailnet {
   # Joins only when the node is not signed in, so a second deploy needs no key.
   param([string]$AuthKey, [string]$Hostname)
 
-  $installed = Install-Tailscale
-  # Before the join, so that the node is never on the tailnet without the limit.
+  # Before installation or join, including an installer that requires a restart.
   $limited = Limit-TailnetInbound
 
   # Unattended: stays connected with nobody signed in. Routes: Windows accepts subnet
   # routes by default, and the tailnet's subnet router advertises the home network
   # itself, which would send windows-dev's own LAN traffic through the tunnel.
   $settings = '--unattended', '--accept-routes=false', "--hostname=$Hostname"
+  $script:TailscaleUpgradeSettings = $settings
+  $installed = Install-Tailscale
 
-  $status = Get-TailscaleStatus
+  $status = if ($script:PreUpgradeIdentity) { Get-TailscaleStatus -RequireIdentity } else { Get-TailscaleStatus }
   $state = $status.BackendState
   # Join only a node Tailscale reports signed out. Every other state is signed in: one
   # waiting for approval has spent its one-time key, and NoState with a node key is a
@@ -209,7 +218,7 @@ function Connect-Tailnet {
     $joined = $true
   }
 
-  $status = Get-TailscaleStatus
+  $status = if ($script:PreUpgradeIdentity) { Get-TailscaleStatus -RequireIdentity } else { Get-TailscaleStatus }
   if ($script:PreUpgradeIdentity -and $status.Self.ID -ne $script:PreUpgradeIdentity) {
     throw 'Tailscale lost or replaced its signed-in node identity during the upgrade; it was not rejoined.'
   }

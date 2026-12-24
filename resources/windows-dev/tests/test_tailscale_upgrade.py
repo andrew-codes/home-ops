@@ -100,7 +100,8 @@ function Limit-TailnetInbound { $false }
 function Get-TailscaleStatus {
   $script:reads++
   if ($script:reads -eq 1) { return [pscustomobject]@{ BackendState = 'Running'; Self = @{ ID = 'old-node' } } }
-  return [pscustomobject]@{ BackendState = $script:state; HaveNodeKey = $false; Self = @{ ID = $script:id; DNSName = 'windows-dev.example.ts.net.' } }
+  $id = if ($script:reads -ge 3 -and $script:finalId) { $script:finalId } else { $script:id }
+  return [pscustomobject]@{ BackendState = $script:state; HaveNodeKey = $false; Self = @{ ID = $id; DNSName = 'windows-dev.example.ts.net.' } }
 }
 function Invoke-Tailscale { param([string[]]$Arguments)
   if ($Arguments[0] -eq 'version') { return [pscustomobject]@{ ExitCode = 0; StdOut = '1.104.6' } }
@@ -108,8 +109,8 @@ function Invoke-Tailscale { param([string[]]$Arguments)
   [pscustomobject]@{ ExitCode = 0; Output = '' }
 }
 Set-Content (Get-TailscalePath) 'stand-in'
-$results = foreach ($case in @(@('Running', 'old-node'), @('NeedsLogin', ''), @('Running', 'new-node'))) {
-  $script:reads = 0; $script:calls = @(); $script:state = $case[0]; $script:id = $case[1]
+$results = foreach ($case in @(@('Running', 'old-node', ''), @('NeedsLogin', '', ''), @('Running', 'new-node', ''), @('Running', 'old-node', 'new-node'))) {
+  $script:reads = 0; $script:calls = @(); $script:state = $case[0]; $script:id = $case[1]; $script:finalId = $case[2]
   $errorMessage = ''
   try { $null = Connect-Tailnet -AuthKey 'unused' -Hostname 'windows-dev' } catch { $errorMessage = $_.Exception.Message }
   @{ calls = @($script:calls); error = $errorMessage }
@@ -123,9 +124,38 @@ ConvertTo-Json -InputObject @($results) -Depth 6 -Compress
             results = json.loads(done.stdout)
             self.assertEqual(results[0]["calls"], ["set"])
             self.assertEqual(results[0]["error"], "")
-            for result in results[1:]:
+            for result in results[1:3]:
                 self.assertEqual(result["calls"], [])
                 self.assertIn("lost or replaced its signed-in node identity", result["error"])
+            self.assertEqual(results[3]["calls"], ["set"])
+            self.assertIn("lost or replaced its signed-in node identity", results[3]["error"])
+
+    def test_stopped_joined_client_waits_for_its_network_map_without_a_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            harness = Path(tmp) / "status.ps1"
+            harness.write_text(r"""
+$ErrorActionPreference = 'Stop'
+. $env:SCRIPT
+$script:reads = 0; $script:up = @(); $script:TailscaleUpgradeSettings = @('--unattended', '--accept-routes=false', '--hostname=windows-dev')
+function Start-Sleep { param($Seconds) }
+function Invoke-TailscaleUp { param([string[]]$Arguments, [string]$Secret) $script:up = @($Arguments) }
+function Invoke-Tailscale { param([string[]]$Arguments)
+  $script:reads++
+  $state = if ($script:reads -eq 1) { 'Stopped' } else { 'Running' }
+  $id = if ($script:reads -ge 3) { 'node-id-1' } else { '' }
+  $status = @{ BackendState = $state; HaveNodeKey = $true; Self = @{ ID = $id } }
+  [pscustomobject]@{ ExitCode = 0; StdOut = ($status | ConvertTo-Json -Compress); Output = '' }
+}
+$status = Get-TailscaleStatus -RequireIdentity
+@{ id = $status.Self.ID; reads = $script:reads; up = $script:up } | ConvertTo-Json -Compress
+""")
+            done = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File", str(harness)],
+                                  capture_output=True, text=True, env=dict(os.environ, SCRIPT=str(SCRIPT)), timeout=120)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            result = json.loads(done.stdout)
+            self.assertEqual(result["id"], "node-id-1")
+            self.assertEqual(result["reads"], 3)
+            self.assertEqual(result["up"], ["--unattended", "--accept-routes=false", "--hostname=windows-dev"])
 
     def test_approved_version_order_property(self):
         # Rule: a signed MSI runs only when the installed version is older.
