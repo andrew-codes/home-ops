@@ -266,9 +266,9 @@ Stop the VM first: it refuses while a device is on the network. It needs the fin
 
 ### What is not proven
 
-The router refuses a match on listed addresses that does not name its `matching_target_type`, so both ends name it. That it refuses a return rule towards External or Gateway is taken from public UniFi clients, not seen on this router.
+The router refuses a match on listed addresses that does not name its `matching_target_type`, so both ends name it. It accepted the writes that create the gateway network without DHCP, switched off, and its zone. That it refuses a return rule towards External or Gateway is taken from public UniFi clients, not seen on this router.
 
-Not proven against a live UDM: that the router takes the rest of each policy as written, that its own External rule lets the replies to CI back, the address match and comma separated port list on the allows, the field names of a gateway network without DHCP, that a switched off network can join a zone, which port settings the switch reports, and that the controller's own return rules are marked as its own and leave the blocks in the planned order. The tests use an in-memory controller. `ci-verify` reads what the controller stores, so that the router refuses CI is only shown by a probe from a runner pod once the cluster is up.
+Not proven against a live UDM: that the router takes the rest of each policy as written, that its own External rule lets the replies to CI back, the address match and comma separated port list on the allows, that the zone reads back holding the network, which port settings the switch reports, and that the controller's own return rules are marked as its own and leave the blocks in the planned order. The tests use an in-memory controller. `ci-verify` reads what the controller stores, so that the router refuses CI is only shown by a probe from a runner pod once the cluster is up.
 
 ## Where this fits
 

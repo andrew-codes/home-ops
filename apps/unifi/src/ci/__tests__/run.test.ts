@@ -138,12 +138,17 @@ describe("from what the refused apply left", () => {
     expect(verified.ok).toBe(true)
   })
 
-  test("a refused write stops with the network off and says how to look", async () => {
-    // The first write switches the network off; the second is a policy.
-    const controller = leftByTheRefusedApply({ failWrite: 2 })
+  test("a failure once the network is on switches it off and says how to look", async () => {
+    // Writes 1 to 20: network off, the 18 policies, network on. Write 21
+    // enables the first allow.
+    const controller = leftByTheRefusedApply({ failWrite: 21 })
 
     const { text } = await apply(controller)
 
+    expect(
+      controller.state.networks.find((n) => n.name === "CI")?.enabled,
+    ).toBe(false)
+    expect(enabledAllows(controller.state)).toEqual([])
     expect(text).toContain("Run yarn nx run unifi:ci-plan to see")
   })
 })
