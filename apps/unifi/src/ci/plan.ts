@@ -11,7 +11,6 @@ import {
   diffPolicies,
   listed,
   orderProblem,
-  POLICY_PATHS,
   overlaps,
   policyBase,
   shapeEvidence,
@@ -108,7 +107,6 @@ const ciShapeEvidence = (
   observed: RunnerObserved,
 ): { missing: string[]; notes: string[] } => ({
   missing: shapeEvidence(observed, {
-    policy: POLICY_PATHS,
     network: Object.keys(desiredNetwork),
     profile: [],
   }).missing,

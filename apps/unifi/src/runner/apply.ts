@@ -304,8 +304,8 @@ const ensurePolicies = async (
   }
 
   // The order and the absence of other allows are read from what the
-  // controller stored, before anything is enabled and not only before it is
-  // written: a rule that was moved or added since would put the allow first.
+  // controller stored, right before anything is enabled: a rule moved or added
+  // since the first read could put another allow first.
   const extra = conflictingAllows(stored, runners._id, wanted)
   const unsafe =
     duplicateNames(ourStored).length > 0

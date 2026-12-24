@@ -528,8 +528,8 @@ const PROFILE_PATHS = [
 ]
 /**
  * Fields apply writes that a controller only shows once such an object
- * exists. They are not required up front; apply writes the rule disabled and
- * reads each back before it enables anything.
+ * exists. They are not required up front; apply reads every rule back, and only
+ * the HTTPS allow waits, disabled, for that read.
  */
 const READ_BACK_FIELDS = [
   "policy.source.ips and policy.destination.ips (a match on addresses)",
@@ -547,18 +547,15 @@ const READ_BACK_FIELDS = [
 const shapeEvidence = (
   observed: RunnerObserved,
   /** What another network writes of each, in place of the Mac's. */
-  written: { policy: string[]; network: string[]; profile: string[] } = {
-    policy: POLICY_PATHS,
+  written: { network: string[]; profile: string[] } = {
     network: NETWORK_PATHS,
     profile: PROFILE_PATHS,
   },
 ): { missing: string[]; notes: string[] } => {
   const missing = [
-    ...written.policy
-      .filter(
-        (path) => !observed.policies.some((p) => get(p, path) !== undefined),
-      )
-      .map((path) => `policy.${path}`),
+    ...POLICY_PATHS.filter(
+      (path) => !observed.policies.some((p) => get(p, path) !== undefined),
+    ).map((path) => `policy.${path}`),
     ...written.network
       .filter(
         (path) => !observed.networks.some((n) => get(n, path) !== undefined),
@@ -574,7 +571,7 @@ const shapeEvidence = (
       .map((path) => `profile.${path}`),
   ]
   const notes: string[] = [
-    `Only confirmed by reading each rule back after it is written: ${READ_BACK_FIELDS.join("; ")}. The domain rule is written disabled and enabled after the read-back; the SSH and DNS allows are written enabled and read back before the Mac's port is touched. The policy order and the absence of other allows are read from one list before the policy batch and again from the stored list before the HTTPS rule is enabled; the port's link and assignment are read again right before the port write.`,
+    `Only confirmed by reading each rule back after it is written: ${READ_BACK_FIELDS.join("; ")}. The domain rule is written disabled and enabled after the read-back; the SSH and DNS allows are written enabled and read back before the Mac's port is touched. Which policies are ours and their order are checked before the policy batch; their order and the absence of other allows are checked on the stored list before the HTTPS rule is enabled; the port's link and assignment are read again right before the port write.`,
   ]
   if (
     !observed.policies.some(
@@ -958,7 +955,6 @@ export type {
   Step,
 }
 export {
-  POLICY_PATHS,
   anyEnd,
   blockedZones,
   buildPlan,
@@ -981,7 +977,6 @@ export {
   prefixed,
   samePolicy,
   shapeEvidence,
-  WEB_POLICY,
   withPrefix,
   zoneByKey,
 }
