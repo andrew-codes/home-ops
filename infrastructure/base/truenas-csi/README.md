@@ -9,7 +9,7 @@ Every PVC of the deployed workloads has moved off the Synology: the block volume
 | Piece                                                                                         | Where                                                                                               |
 | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | External snapshot controller and VolumeSnapshot CRDs (`external-snapshotter` v8.7.1)          | [`../snapshot-controller`](../snapshot-controller), Kustomization `snapshot-controller`             |
-| The driver, chart `truenas-csi` 1.4.0 with driver image `v1.4.0`                              | [`helm-release.yaml`](helm-release.yaml), Kustomization `truenas-csi`, namespace `truenas-csi`      |
+| The driver, chart `truenas-csi` 1.4.0 with driver image `v1.4.0` and the sidecar tags overridden in its values | [`helm-release.yaml`](helm-release.yaml), Kustomization `truenas-csi`, namespace `truenas-csi`      |
 | StorageClasses `truenas-iscsi` and `truenas-nfs`, VolumeSnapshotClass `truenas-snapshotclass` | Values of the HelmRelease                                                                           |
 | The API key Secret `truenas` in `truenas-csi`                                                 | Sealed by the seal generator, see [The API key](#the-api-key)                                       |
 | `iscsi-lock-cleaner` DaemonSet, which removes a stale open-iscsi lock                         | [`iscsi-lock-cleaner.yaml`](iscsi-lock-cleaner.yaml), see [A stale iSCSI lock](#a-stale-iscsi-lock) |
