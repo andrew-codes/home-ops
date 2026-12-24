@@ -21,7 +21,8 @@ runs no command and needs no audit, because the pass it replays was audited when
         apart from its image and command; a mount whose host folder it cannot tell; mounts taken
         from another container (--volumes-from) or from a volume driver; and docker volume create
         with driver options, docker compose, stack and service, which can bind host folders the
-        trace never shows.
+        trace never shows. The compose plugin started only to give the Docker CLI its metadata, as
+        docker info does, starts nothing.
   trace the command must start in the trace, or there is nothing to judge.
 
 A file reached through a linked folder counts as the file it reaches, in or out of the
@@ -87,6 +88,8 @@ FIRST_ARG = re.compile(r'^(?:AT_FDCWD|\d+)<([^>]*)>, "((?:[^"\\]|\\.)*)"')
 PLAIN_ARG = re.compile(r'^"((?:[^"\\]|\\.)*)"')
 ARGV = re.compile(r'^, \[((?:"(?:[^"\\]|\\.)*"(?:, )?)*)\]')
 STRING = re.compile(r'"((?:[^"\\]|\\.)*)"')
+# The only argument the Docker CLI passes a plugin when it asks for the plugin's metadata.
+PLUGIN_METADATA = "docker-cli-plugin-metadata"
 
 # The options of docker run and docker create that take a value, so the image, and the
 # container's own command after it, can be told apart from the options.
@@ -339,7 +342,12 @@ def accesses(calls, start_dir, inside):
             if name.startswith("exec"):
                 kind = "exec"
                 if os.path.basename(path) == "docker-compose":
-                    yield "docker-compose, which starts containers from a definition the audit does not read", "opaque"
+                    # docker info, which tests run to see whether a daemon answers, asks each Docker
+                    # CLI plugin it finds for its metadata; that query starts no container.
+                    argv = ARGV.match(args[arg.end():])
+                    argv = [unescape(a) for a in STRING.findall(argv.group(1))] if argv else []
+                    if argv[1:] != [PLUGIN_METADATA]:
+                        yield "docker-compose, which starts containers from a definition the audit does not read", "opaque"
                 elif os.path.basename(path) == "docker":
                     argv = ARGV.match(args[arg.end():])
                     if argv:

@@ -224,13 +224,13 @@ class ExecModeTests(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertIn("starts perl", result.stderr)
 
-    def run_with_docker(self, command):
-        """Runs the task with a docker that starts nothing ahead on PATH.
+    def run_with_docker(self, command, name="docker"):
+        """Runs the task with a program by that name ahead on PATH that starts nothing.
 
         The audit reads only the arguments the test passes to docker; the container itself runs
         under the Docker daemon, outside the trace, so a real daemon would add nothing it sees."""
         with tempfile.TemporaryDirectory() as bin_dir:
-            docker = pathlib.Path(bin_dir, "docker")
+            docker = pathlib.Path(bin_dir, name)
             docker.write_text("#!/bin/sh\nexit 0\n")
             docker.chmod(0o755)
             with unittest.mock.patch.dict(os.environ, {"PATH": f"{bin_dir}:{os.environ['PATH']}"}):
@@ -253,6 +253,15 @@ class ExecModeTests(unittest.TestCase):
     def test_a_mount_of_a_declared_folder_passes(self):
         result = self.run_with_docker('docker run --rm -it -v "$(pwd):/src:ro" -w /src alpine python3 -m unittest -v')
         self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_the_docker_clis_query_of_a_plugins_metadata_starts_no_container(self):
+        # Hosted cold run: docker info, which the firstmate-vm tests run, starts the runner's
+        # compose plugin with this one argument, and the audit failed every part for it.
+        query = self.run_with_docker('"$(command -v docker-compose)" docker-cli-plugin-metadata', name="docker-compose")
+        self.assertEqual(0, query.returncode, query.stderr)
+        start = self.run_with_docker("docker-compose up -d", name="docker-compose")
+        self.assertEqual(1, start.returncode)
+        self.assertIn("starts docker-compose, which starts containers from a definition the audit does not read", start.stderr)
 
     def test_a_container_start_with_an_option_the_audit_does_not_know_fails_the_task(self):
         result = self.run_with_docker("docker run --rm --made-up-option x alpine true")
