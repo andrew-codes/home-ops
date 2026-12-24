@@ -1,7 +1,7 @@
 # @ha/terraform
 
-Runs Terraform for the projects that provision a guest (resources/k8s, resources/windows-dev, resources/firstmate-vm,
-apps/pihole, apps/tailscale).
+Runs Terraform for the projects that provision a guest (resources/k8s, resources/k8s-ci, resources/windows-dev,
+resources/firstmate-vm, apps/pihole, apps/tailscale).
 
 ## Where the states live
 
@@ -11,13 +11,14 @@ project's `provision.tf` names its own key:
 | Project                  | Key                              |
 | ------------------------ | -------------------------------- |
 | `resources/k8s`          | `k8s/terraform.tfstate`          |
+| `resources/k8s-ci`       | `k8s-ci/terraform.tfstate`       |
 | `resources/windows-dev`  | `windows-dev/terraform.tfstate`  |
 | `resources/firstmate-vm` | `firstmate-vm/terraform.tfstate` |
 | `apps/pihole`            | `pihole/terraform.tfstate`       |
 | `apps/tailscale`         | `tailscale/terraform.tfstate`    |
 
 Every clone uses the same files. Deleting a clone, running the tests or running `clean/provision` cannot remove them.
-`apply`, `plan`, `applyPlan` and `statePull` read the bucket from the 1Password item `terraform-state` (vault from
+`apply`, `plan`, `applyPlan`, `destroy` and `statePull` read the bucket from the 1Password item `terraform-state` (vault from
 `OP_VAULT`), run `terraform init --upgrade` and give Terraform the key as `AWS_*`
 variables:
 
@@ -42,7 +43,7 @@ Things that are easy to get wrong:
   folder until you or the system clear it.
 - Terraform gives no error for an empty or wrong place: it only plans to create. A script that must not write to the host
   for a guest that exists reads the state with `statePull` first and stops: `provision` of resources/k8s, windows-dev
-  (also `finish-install`) and firstmate-vm, and `vm-plan` and `vm-apply` of resources/k8s.
+  (also `finish-install`), firstmate-vm and k8s-ci, and `vm-plan` and `vm-apply` of resources/k8s.
 - Do not import a lost state. For a cloned VM an import plans a replacement, and for a container Terraform follows the old
   container id and plans to replace the running one. For windows-dev, which is installed from an ISO, an import has not
   been tried.

@@ -1,0 +1,15 @@
+# Managed by Ansible (resources/k8s-ci). One server with the built-in SQLite store.
+node-name: {{ node_name }}
+node-ip: {{ node_ip }}
+tls-san:
+  - {{ node_ip }}
+disable:
+  - traefik
+  - servicelb
+  - local-storage
+disable-helm-controller: true
+secrets-encryption: true
+write-kubeconfig-mode: "0600"
+{% for line in k3s_extra_config | default([]) %}
+{{ line }}
+{% endfor %}

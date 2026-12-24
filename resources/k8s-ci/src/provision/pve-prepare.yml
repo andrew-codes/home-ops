@@ -1,0 +1,173 @@
+---
+# Gets the new Proxmox node ready for Terraform to create the CI VM. It refuses
+# before any write unless the node is in the cluster: Proxmox cannot join a node
+# that already holds a guest, a template included. Logs in as the admin user
+# `PVE_NODE=pve-node-2 nx run pve:deploy` created.
+- name: Prepare the CI node for the k8s-ci VM
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+
+  vars:
+    # Proxmox keeps snippets in <storage path>/snippets and does not create the
+    # directory when it enables the content type.
+    snippet_dir: "{{ (snippet_storage_config.stdout | from_json)['path'] | default('/var/lib/vz') }}/snippets"
+    # Overridable so the tests can run the play as an unprivileged user.
+    snippet_owner: root
+    snippet_group: root
+    template_image_url: https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
+    template_image_checksum: sha256:https://cloud-images.ubuntu.com/noble/current/SHA256SUMS
+    template_image_path: /var/tmp/noble-server-cloudimg-amd64.img
+
+  tasks:
+    - name: Refuse to touch a node that is not in the cluster
+      ansible.builtin.import_tasks: tasks/cluster-gate.yml
+
+    - name: Read every guest of the cluster
+      ansible.builtin.command: pvesh get /cluster/resources --type vm --output-format json
+      register: guests_read
+      changed_when: false
+
+    - name: Find the guests that hold this project's ids
+      ansible.builtin.set_fact:
+        guests: "{{ guests_read.stdout | from_json }}"
+        vm_guest: "{{ guests_read.stdout | from_json | selectattr('vmid', 'equalto', vm_id | int) | list }}"
+        template_guest: "{{ guests_read.stdout | from_json | selectattr('vmid', 'equalto', template_id | int) | list }}"
+
+    - name: Refuse a VM id that belongs to something else
+      ansible.builtin.assert:
+        that: vm_guest[0].name == vm_name and vm_guest[0].node == pve_node
+        fail_msg: Guest {{ vm_id }} exists and is not the {{ vm_name }} VM on this node. Nothing was changed.
+        quiet: true
+      when: vm_guest | length > 0
+
+    # Terraform gives no error for an empty or wrong place for the state: it only plans a new VM.
+    - name: Refuse to run without the state of a VM that exists
+      ansible.builtin.fail:
+        msg: >-
+          Guest {{ vm_id }} is already the {{ vm_name }} VM, and the Terraform state in the shared state bucket
+          (key k8s-ci/terraform.tfstate) does not hold it. Nothing was changed. See packages/terraform/README.md.
+      when: vm_guest | length > 0 and not (vm_in_state | bool)
+
+    - name: Refuse a template id that belongs to something else
+      ansible.builtin.assert:
+        that:
+          - template_guest[0].name == template_name
+          - template_guest[0].node == pve_node
+          - template_guest[0].template | default(0) | int == 1
+        fail_msg: >-
+          Guest {{ template_id }} exists and is not the {{ template_name }} template on this node. Nothing was
+          changed. If a stopped run left it half built, run `qm destroy {{ template_id }}` on the node.
+        quiet: true
+      when: template_guest | length > 0
+
+    - name: Read the disk storage
+      ansible.builtin.command: pvesh get /nodes/{{ pve_node }}/storage/{{ disk_storage }}/status --output-format json
+      register: disk_status
+      failed_when: false
+      changed_when: false
+
+    - name: Require a disk storage that holds VM disks
+      ansible.builtin.assert:
+        that:
+          - disk_status.rc == 0
+          - "'images' in (disk_status.stdout | from_json).content.split(',')"
+          - vm_guest | length > 0 or (disk_status.stdout | from_json).avail / 1073741824 >= disk_gib | int
+        fail_msg: >-
+          Storage {{ disk_storage }} is missing on this node, does not hold VM disks or has less than
+          {{ disk_gib }} GiB free. Nothing was changed. `pvesm status` on the node lists the storages.
+        quiet: true
+
+    - name: Read the node's memory
+      ansible.builtin.command: pvesh get /nodes/{{ pve_node }}/status --output-format json
+      register: node_status
+      changed_when: false
+
+    - name: Add up the other running guests of this node
+      ansible.builtin.set_fact:
+        total_mib: "{{ ((node_status.stdout | from_json).memory.total / 1048576) | int }}"
+        others_mib: >-
+          {{ (guests | selectattr('node', 'equalto', pve_node) | selectattr('status', 'equalto', 'running')
+              | rejectattr('vmid', 'equalto', vm_id | int) | map(attribute='maxmem') | map('int') | sum
+              / 1048576) | int }}
+
+    - name: Stop when the VM does not fit in the node's memory
+      ansible.builtin.fail:
+        msg: >-
+          Not enough memory: the node's other running guests are configured with {{ others_mib }} MiB, this VM
+          needs {{ memory_mib }} MiB and the node keeps {{ host_reserve_mib }} MiB, of {{ total_mib }} MiB.
+          Nothing was changed.
+      when: (others_mib | int) + (memory_mib | int) + (host_reserve_mib | int) > (total_mib | int)
+
+    - name: Read the content types of the snippet storage
+      ansible.builtin.command: pvesh get /storage/{{ snippet_storage }} --output-format json
+      register: snippet_storage_config
+      changed_when: false
+
+    - name: Enable snippets on the snippet storage
+      ansible.builtin.command: >-
+        pvesm set {{ snippet_storage }} --content
+        {{ ((snippet_storage_config.stdout | from_json).content.split(',') + ['snippets']) | unique | join(',') }}
+      when: "'snippets' not in (snippet_storage_config.stdout | from_json).content.split(',')"
+
+    - name: Create the snippets directory
+      ansible.builtin.file:
+        path: "{{ snippet_dir }}"
+        state: directory
+        owner: "{{ snippet_owner }}"
+        group: "{{ snippet_group }}"
+        mode: "0755"
+
+    - name: Write the cloud-init user-data snippet
+      ansible.builtin.copy:
+        content: "{{ lookup('template', 'templates/cloud-init-user.yaml.j2') }}"
+        dest: "{{ snippet_dir }}/{{ snippet_name }}"
+        owner: "{{ snippet_owner }}"
+        group: "{{ snippet_group }}"
+        mode: "0644"
+
+    - name: Build the template
+      when: template_guest | length == 0
+      block:
+        - name: Download the Ubuntu 24.04 cloud image
+          ansible.builtin.get_url:
+            url: "{{ template_image_url }}"
+            checksum: "{{ template_image_checksum }}"
+            dest: "{{ template_image_path }}"
+            mode: "0644"
+
+        - name: Create the template VM
+          ansible.builtin.command: >-
+            qm create {{ template_id }} --name {{ template_name }}
+            --memory 2048 --cores 2 --ostype l26
+            --net0 virtio,bridge=vmbr0
+            --scsihw virtio-scsi-pci --agent enabled=1 --serial0 socket
+
+        # A half-built template would be refused by every later run.
+        - name: Finish the template
+          block:
+            - name: Import the image as the boot disk
+              ansible.builtin.command: >-
+                qm set {{ template_id }}
+                --scsi0 {{ disk_storage }}:0,import-from={{ template_image_path }},discard=on
+                --ide2 {{ disk_storage }}:cloudinit
+                --boot order=scsi0
+
+            - name: Convert the VM to a template
+              ansible.builtin.command: qm template {{ template_id }}
+          rescue:
+            - name: Remove the half-built template
+              ansible.builtin.command: qm destroy {{ template_id }}
+
+            - name: Report why the template was not built
+              ansible.builtin.fail:
+                msg: "The template was not built and was removed: {{ ansible_failed_result.stderr | default(ansible_failed_result.msg) }}"
+
+        - name: Remove the downloaded image
+          ansible.builtin.file:
+            path: "{{ template_image_path }}"
+            state: absent

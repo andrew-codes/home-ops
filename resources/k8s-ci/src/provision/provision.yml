@@ -1,0 +1,28 @@
+---
+# Waits for the new CI VM: its guest agent answers (asked on its node with
+# `qm agent`) and SSH accepts connections from this machine. Changes nothing.
+- name: Wait for the k8s-ci VM to boot and become reachable
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+
+  tasks:
+    - name: Wait for the guest agent to answer
+      ansible.builtin.command: qm agent {{ vm_id }} ping
+      register: agent_ping
+      until: agent_ping.rc == 0
+      retries: 72
+      delay: 5
+      changed_when: false
+
+    - name: Wait for SSH on the guest
+      ansible.builtin.wait_for:
+        host: "{{ guest_ip }}"
+        port: 22
+        timeout: 300
+      delegate_to: localhost
+      become: false

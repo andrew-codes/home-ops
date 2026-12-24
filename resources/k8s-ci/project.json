@@ -1,0 +1,55 @@
+{
+  "name": "resource-k8s-ci",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "{projectRoot}/src",
+  "projectType": "application",
+  "targets": {
+    "provision": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": { "module": "scripts/provision.ts", "cwd": "{projectRoot}" }
+    },
+    "deploy": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": { "module": "scripts/deploy.ts", "cwd": "{projectRoot}" }
+    },
+    "verify": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": { "module": "scripts/verify.ts", "cwd": "{projectRoot}" }
+    },
+    "destroy": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": { "module": "scripts/destroy.ts", "cwd": "{projectRoot}" }
+    },
+    "lint": {
+      "executor": "nx:run-commands",
+      "options": {
+        "commands": [
+          "ansible-playbook --syntax-check --inventory localhost, src/provision/pve-prepare.yml",
+          "ansible-playbook --syntax-check --inventory localhost, src/provision/provision.yml",
+          "ansible-playbook --syntax-check --inventory localhost, src/deployment/deploy.yml",
+          "ansible-playbook --syntax-check --inventory localhost, src/deployment/verify.yml",
+          "terraform -chdir=src/provision fmt -check -recursive",
+          "bash scripts/test-terraform.sh"
+        ],
+        "parallel": false,
+        "cwd": "{projectRoot}"
+      }
+    },
+    "test": {
+      "executor": "nx:run-commands",
+      "inputs": [
+        "default",
+        "{workspaceRoot}/apps/pve/src/deploy/vars/pve-next.yml"
+      ],
+      "outputs": ["{projectRoot}/.test-runs/unit"],
+      "options": { "command": "jest", "cwd": "{projectRoot}" }
+    },
+    "test/cluster": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": { "command": "bash tests/cluster.sh", "cwd": "{projectRoot}" }
+    }
+  },
+  "tags": [],
+  "implicitDependencies": []
+}

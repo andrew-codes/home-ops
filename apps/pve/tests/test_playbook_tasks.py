@@ -1016,6 +1016,8 @@ class PlaybookTaskTests(unittest.TestCase):
             "--mode": "snapshot",
             "--enabled": "1",
             "--notification-mode": "notification-system",
+            # The CI machine (resources/k8s-ci) holds nothing worth restoring.
+            "--exclude": "30200",
         }.items():
             self.assertEqual(job[job.index(flag) + 1], value, flag)
 
@@ -1051,6 +1053,7 @@ class PlaybookTaskTests(unittest.TestCase):
                         "mode": "snapshot",
                         "enabled": 1,
                         "notification-mode": "notification-system",
+                        "exclude": "30200",
                     }
                 ]
             ),
@@ -1086,6 +1089,18 @@ class PlaybookTaskTests(unittest.TestCase):
         self.assertEqual(write[1:3], ["set", "/cluster/backup/daily-pbs"])
         self.assertEqual(write[write.index("--schedule") + 1], "21:00")
         self.assertEqual(write[write.index("--mode") + 1], "snapshot")
+
+    def test_backup_job_without_the_exclusion_is_given_it(self):
+        self.converged_answers()
+        jobs = json.loads(self.answers["pvesh get /cluster/backup"]["stdout"])
+        del jobs[0]["exclude"]
+        self.answer("pvesh get /cluster/backup", json.dumps(jobs))
+        result = self.run_tasks("backup-job.yml")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        (write,) = self.writes()
+        self.assertEqual(write[1:3], ["set", "/cluster/backup/daily-pbs"])
+        self.assertEqual(write[write.index("--all") + 1], "1")
+        self.assertEqual(write[write.index("--exclude") + 1], "30200")
 
     # metrics-server.yml
 

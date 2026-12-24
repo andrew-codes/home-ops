@@ -1,0 +1,23 @@
+---
+# The version last installed decides what may come next: Kubernetes skips no minor
+# version and never goes back, and k3s's own build number (+k3sN) counts too.
+- name: Read the installed version
+  ansible.builtin.command: cat {{ state_dir }}/k3s-version
+  register: installed
+  failed_when: false
+  changed_when: false
+
+- name: Refuse a downgrade or a skipped minor version
+  vars:
+    old: "{{ installed.stdout | trim | regex_replace('^v', '') | regex_replace('\\+k3s', '.') }}"
+    new: "{{ k3s_version | regex_replace('^v', '') | regex_replace('\\+k3s', '.') }}"
+  ansible.builtin.assert:
+    that:
+      - new is version(old, '>=')
+      - new.split('.')[0] == old.split('.')[0]
+      - (new.split('.')[1] | int) - (old.split('.')[1] | int) <= 1
+    fail_msg: >-
+      k3s {{ installed.stdout | trim }} is installed and the pin is {{ k3s_version }}. Upgrade one minor
+      version at a time and never downgrade. Nothing was changed.
+    quiet: true
+  when: installed.rc == 0

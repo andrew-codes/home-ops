@@ -1,0 +1,15 @@
+---
+# Every pin of the CI cluster. An upgrade is a changed pin and another
+# `nx run resource-k8s-ci:deploy`; k3s moves one minor version at a time.
+k3s_version: v1.37.4+k3s1
+k3s_sha256: ad6b0a993104a25431e33689048daa021c446e0dbe084da22ab3efe4cea65107
+flux_version: 2.9.5
+flux_sha256: b853df82adfd7736f580692f9f734473d571606307139f8fd20c2a80dd1ff473
+
+# What Flux reads: the public artifact .github/workflows/flux-artifact.yml publishes.
+# No Git source and no secret exist on this cluster.
+flux_oci_url: oci://ghcr.io/andrew-codes/home-ops-flux
+flux_oci_tag: latest
+flux_path: ./clusters/ci
+
+state_dir: /var/lib/k8s-ci
