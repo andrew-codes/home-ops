@@ -412,8 +412,9 @@ ssh <username>@<ip> 'Get-ScheduledTaskInfo "home-ops Infinitary update"'
 windows-dev on the tailnet as `windows-dev`
 ([`tasks/tailscale.yml`](src/deployment/tasks/tailscale.yml), [`tailscale.ps1`](src/deployment/files/tailscale.ps1)):
 
-- **Install.** The newest stable MSI from `pkgs.tailscale.com`, run only when its Authenticode
-  signature is valid and Tailscale's. A guest that has Tailscale is left on its version.
+- **Install and update.** The stable MSI from `pkgs.tailscale.com` is run only when its Authenticode
+  signature is valid and Tailscale's. A missing client is installed; an older client is upgraded.
+  A client at the MSI version or newer is left alone. An upgrade can briefly interrupt tailnet access.
 - **Unattended.** It stays connected with nobody signed in.
 - **No subnet routes.** Windows accepts them by default, and the tailnet's subnet router advertises the
   home network itself, so `--accept-routes=false` keeps windows-dev's LAN traffic on the LAN. No
@@ -573,7 +574,7 @@ Over SSH, idempotently, with at most one reboot:
 | `enable-ssh`        | Repairs an installed VM that has no SSH server, see [No SSH](#if-it-goes-wrong). Runs on `pve-next` through the guest agent. `deploy` runs it by itself when SSH does not work.  |
 | `deploy`            | Step 3 above.                                                                                                                                                                    |
 | `deploy-infinitary` | Only the [Infinitary](#infinitary) steps of `deploy`, on a guest `deploy` has set up.                                                                                            |
-| `deploy-tailscale`  | Only the [Tailscale](#tailscale) step of `deploy`, on a guest whose SSH works. No reboot, so work on the guest carries on.                                                       |
+| `deploy-tailscale`  | Only the [Tailscale](#tailscale) step of `deploy`, on a guest whose SSH works. No reboot; an upgrade can briefly interrupt tailnet access.                                 |
 | `plan`              | Read-only: plans the finished VM against the shared state and prints each change. Create, delete or replace means the state does not hold this VM.                               |
 | `clean/provision`   | Removes the clone's Terraform working files and any leftover local state. Not before the bucket holds the VM's state.                                                            |
 

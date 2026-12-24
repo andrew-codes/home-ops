@@ -62,6 +62,9 @@ STUB = f"""#!{sys.executable}
 import json, os, sys
 root = os.environ["STUB_ROOT"]
 argv = sys.argv[1:]
+if argv[:1] == ["version"]:
+    print(os.environ.get("STUB_INSTALLED_VERSION", "1.106.6"))
+    sys.exit(0)
 if argv[:1] == ["status"]:
     if os.environ.get("STUB_STATUS_ERROR"):
         sys.stderr.write(os.environ["STUB_STATUS_ERROR"] + "\\n")
@@ -106,6 +109,19 @@ function Invoke-WebRequest { param($Uri, $OutFile, [switch]$UseBasicParsing)
   Set-Content -Path $OutFile -Value 'msi' }
 function Get-AuthenticodeSignature { param($FilePath)
   [pscustomobject]@{ Status = $env:STUB_SIGNATURE; SignerCertificate = [pscustomobject]@{ Subject = $env:STUB_SIGNER } } }
+function New-Object { param($ComObject)
+  if ($ComObject -ne 'WindowsInstaller.Installer') { throw "Unexpected COM object $ComObject" }
+  $record = [pscustomobject]@{}
+  $record | Add-Member ScriptMethod StringData { param($index) $env:STUB_MSI_VERSION }
+  $view = [pscustomobject]@{ Record = $record }
+  $view | Add-Member ScriptMethod Execute { }
+  $view | Add-Member ScriptMethod Fetch { $this.Record }
+  $database = [pscustomobject]@{ View = $view }
+  $database | Add-Member ScriptMethod OpenView { param($query) $this.View }
+  $installer = [pscustomobject]@{ Database = $database }
+  $installer | Add-Member ScriptMethod OpenDatabase { param($file, $mode) $this.Database }
+  return $installer
+}
 function Start-Process { param($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru)
   Add-Content (Join-Path $env:STUB_ROOT 'installs') "$FilePath $($ArgumentList -join ' ')"
   if ($env:STUB_MSIEXEC_RC -eq '0') {
@@ -173,6 +189,7 @@ class TailscaleStepTests(unittest.TestCase):
             STUB_SIGNATURE="Valid",
             STUB_SIGNER=SIGNER,
             STUB_MSIEXEC_RC="0",
+            STUB_MSI_VERSION="1.106.6",
         )
 
     def install(self):
@@ -272,7 +289,8 @@ class TailscaleStepTests(unittest.TestCase):
             (self.root / f"rule-windows-dev-tailnet-{protocol}").write_text("{}")
         result = self.run_play([node("Running")], key=None)
         self.assert_passed(result)
-        self.assertEqual(self.lines("downloads") + self.lines("installs"), [])
+        self.assertEqual(self.lines("downloads"), ["https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi"])
+        self.assertEqual(self.lines("installs"), [])
         self.assertEqual(
             [c["argv"] for c in self.calls()],
             [["set", "--unattended", "--accept-routes=false", "--hostname=windows-dev"]])

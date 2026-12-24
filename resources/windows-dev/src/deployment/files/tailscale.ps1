@@ -39,10 +39,27 @@ function Invoke-Tailscale {
   [pscustomobject]@{ ExitCode = $code; Output = & $text $lines; StdOut = & $text $stdout }
 }
 
+function ConvertTo-TailscaleVersion {
+  param([string]$Text)
+  if ($Text -notmatch '^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$') {
+    throw "Cannot compare Tailscale version '$Text'."
+  }
+  $revision = if ($Matches[4]) { [int]$Matches[4] } else { 0 }
+  return [version]::new([int]$Matches[1], [int]$Matches[2], [int]$Matches[3], $revision)
+}
+
+function Get-TailscaleMsiVersion {
+  param([string]$File)
+  $installer = New-Object -ComObject WindowsInstaller.Installer
+  $database = $installer.OpenDatabase($File, 0)
+  $view = $database.OpenView('SELECT `Value` FROM `Property` WHERE `Property` = ''ProductVersion''')
+  $view.Execute()
+  $record = $view.Fetch()
+  if (-not $record) { throw 'The Tailscale installer has no ProductVersion.' }
+  return $record.StringData(1)
+}
+
 function Install-Tailscale {
-  # Returns $true when it installed Tailscale, $false when it was already there.
-  # Tailscale updates itself after that, as the tailnet is set to.
-  if (Test-Path (Get-TailscalePath)) { return $false }
   $temp = [IO.Path]::GetTempPath()
   $file = Join-Path $temp 'tailscale-setup.msi'
   $log = Join-Path $temp 'tailscale-install.log'
@@ -51,6 +68,13 @@ function Install-Tailscale {
     $sig = Get-AuthenticodeSignature -FilePath $file
     if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Tailscale Inc\.') {
       throw "The downloaded Tailscale installer is not validly signed by Tailscale (status $($sig.Status))."
+    }
+    if (Test-Path (Get-TailscalePath)) {
+      $installed = Invoke-Tailscale 'version'
+      if ($installed.ExitCode -ne 0) { throw "Cannot read the installed Tailscale version: $($installed.Output)" }
+      $installedVersion = ConvertTo-TailscaleVersion (($installed.StdOut -split "`r?`n")[0].Trim())
+      $msiVersion = ConvertTo-TailscaleVersion (Get-TailscaleMsiVersion $file)
+      if ($installedVersion -ge $msiVersion) { return $false }
     }
     # TS_NOLAUNCH keeps the installer from opening the app on the autologon desktop.
     $p = Start-Process -FilePath msiexec.exe -ArgumentList '/i', "`"$file`"", '/qn', '/norestart', 'TS_NOLAUNCH=1', '/L*v', "`"$log`"" -Wait -PassThru
