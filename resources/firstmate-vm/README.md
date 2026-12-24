@@ -704,9 +704,8 @@ wrong selector, `increase()`, counting samples, a borrowed older snapshot at a h
 instead of by the marker) were run once against the final queries and the tests each broke are kept with the change's
 evidence, not as permanent tests tied to the queries' wording. Reading a range end that falls exactly on a midnight as an interior midnight fails the live-midnight test, which pins the
 query's now() to a minute after a midnight whose snapshot has not been written (a complete 23:55 snapshot and nothing at
-midnight) and checks both charts and the stat. Both charts and both stats were drawn in a
-headless browser in a non-UTC zone at the head that was reviewed (empty, one-day, midnight-ended and partial-day ranges), and no pre-merge read of the live store counts as proof: the live confirmation is made after
-merge from the computer the project's rules name.
+midnight) and checks both charts and the stat. No pre-merge read of the live store counts as proof: the live
+confirmation is made after merge from the computer the project's rules name.
 
 **Known limits.** The newest snapshot up to 15 minutes old stands in for a range end within 15 minutes of now, so closes
 made in those minutes show once the next marker arrives. The exporter does not restore samples the store has pruned.
