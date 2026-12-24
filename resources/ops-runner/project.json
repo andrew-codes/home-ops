@@ -40,7 +40,10 @@
       "executor": "nx:run-commands",
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
-        "commands": ["node --test tests/*.test.mts", "jest"],
+        "commands": [
+          "env -u NODE_OPTIONS node --test tests/*.test.mts",
+          "jest"
+        ],
         "parallel": false,
         "cwd": "{projectRoot}"
       }
@@ -48,7 +51,7 @@
     "test/deploy": {
       "executor": "nx:run-commands",
       "options": {
-        "command": "node tests/deploy.journey.mts",
+        "command": "env -u NODE_OPTIONS node tests/deploy.journey.mts",
         "cwd": "{projectRoot}"
       }
     }
