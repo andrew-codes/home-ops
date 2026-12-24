@@ -5,6 +5,8 @@
 // k8s-main only.
 import type { FirewallPolicyBody } from "@ha/unifi-client"
 
+import type { Connection } from "../../test-support/decide"
+import { decidedBy } from "../../test-support/decide"
 import { run } from "../run"
 import { NODE, fakeController } from "../test-support/controller"
 
@@ -46,58 +48,11 @@ const HOME = [
   "169.254.1.1",
 ]
 
-interface Connection {
-  from: { zone: string; ip: string }
-  to: { zone: string; ip: string; port: number }
-  protocol: "tcp" | "udp" | "icmp"
-  family: "IPV4" | "IPV6"
-  state: "NEW" | "INVALID"
-}
-
-const toNumber = (ip: string): number =>
-  ip.split(".").reduce((sum, octet) => sum * 256 + Number(octet), 0)
-
-const inRange = (ip: string, range: string): boolean => {
-  const [base, bits] = range.split("/") as [string, string | undefined]
-  const size = 2 ** (32 - Number(bits ?? 32))
-  return Math.floor(toNumber(ip) / size) === Math.floor(toNumber(base) / size)
-}
-
-const matches = (policy: FirewallPolicyBody, c: Connection): boolean => {
-  const end = (
-    side: "source" | "destination",
-    at: { zone: string; ip: string },
-  ) => {
-    const want = policy[side]
-    if (want?.zone_id !== at.zone) {
-      return false
-    }
-    return (
-      want.matching_target === "ANY" ||
-      (want.ips ?? []).some((range) => inRange(at.ip, range))
-    )
-  }
-  const port = policy.destination
-  return (
-    policy.enabled === true &&
-    (policy.ip_version === "BOTH" || policy.ip_version === c.family) &&
-    (policy.protocol === "all" || policy.protocol === c.protocol) &&
-    (policy.connection_state_type === "ALL" ||
-      (policy.connection_states as string[]).includes(c.state)) &&
-    end("source", c.from) &&
-    end("destination", c.to) &&
-    (port?.port_matching_type !== "SPECIFIC" ||
-      (c.protocol !== "icmp" &&
-        String(port.port).split(",").includes(String(c.to.port))))
-  )
-}
-
 /** The first matching policy wins; `undefined` is left to the router's default. */
 const decide = (
   policies: FirewallPolicyBody[],
   connection: Connection,
-): string | undefined =>
-  policies.find((policy) => matches(policy, connection))?.action
+): string | undefined => decidedBy(policies, connection)?.action
 
 /** The captain's words, not the policies: what may open a new connection. */
 const mayOpen = (
@@ -203,7 +158,7 @@ describe("who may open a connection into or out of CI", () => {
       to: { zone: zoneId("Internal"), ip: MACBOOK, port: 50000 },
       protocol: "tcp" as const,
       family: "IPV4" as const,
-      state: "ESTABLISHED" as unknown as "NEW",
+      state: "ESTABLISHED" as const,
     }
 
     expect(decide(policies, reply)).toBeUndefined()
@@ -216,7 +171,7 @@ describe("who may open a connection into or out of CI", () => {
       to: { zone: zoneId("CI"), ip: "192.168.50.10", port: 50000 },
       protocol: "tcp" as const,
       family: "IPV4" as const,
-      state: "ESTABLISHED" as unknown as "NEW",
+      state: "ESTABLISHED" as const,
     }
 
     expect(decide(policies, reply)).toBeUndefined()

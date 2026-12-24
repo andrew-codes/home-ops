@@ -200,6 +200,28 @@ const listed = (ips: string[]) => ({
 
 const policyName = (suffix: string): string => `${RUNNER.policyPrefix}${suffix}`
 
+/**
+ * A rule the router lists by itself: a default it has for a zone, or the return
+ * rule it makes for an allow. That one is reported to be named after the allow,
+ * and no public source shows that it carries `predefined`.
+ */
+const isRouters = (policy: FirewallPolicyBody): boolean =>
+  policy.predefined === true ||
+  (policy.connection_state_type === "RESPOND_ONLY" &&
+    policy.name.endsWith(" (Return)"))
+
+/** The policies under a name prefix, without the router's own. */
+const withPrefix = (
+  policies: FirewallPolicy[],
+  prefix: string,
+): FirewallPolicy[] =>
+  policies.filter(
+    (policy) => !isRouters(policy) && policy.name.startsWith(prefix),
+  )
+
+const prefixed = (policies: FirewallPolicy[]): FirewallPolicy[] =>
+  withPrefix(policies, RUNNER.policyPrefix)
+
 const WEB_POLICY = policyName("https to GitHub and package sources")
 
 /**
@@ -223,6 +245,10 @@ const desiredPolicies = (context: PolicyContext): Array<FirewallPolicyBody> => {
     ...policyBase,
     action: "BLOCK",
     create_allow_respond: false,
+  }
+  const onlyNew = {
+    connection_state_type: "CUSTOM",
+    connection_states: ["NEW", "INVALID"],
   }
   return [
     ...context.sources.map((source) => ({
@@ -269,6 +295,9 @@ const desiredPolicies = (context: PolicyContext): Array<FirewallPolicyBody> => {
     // IPv6 has no allow anywhere, so the catch-all blocks cover both families.
     ...context.otherZones.map((zone) => ({
       ...block,
+      // Replies to SSH go back to the Internal zone through the router's return
+      // rules, which it evaluates after every custom rule.
+      ...(zone._id === context.internalZone ? onlyNew : {}),
       ip_version: "BOTH",
       name: policyName(`block to ${zone.name}`),
       protocol: "all",
@@ -280,9 +309,8 @@ const desiredPolicies = (context: PolicyContext): Array<FirewallPolicyBody> => {
     // are evaluated first.
     ...context.otherZones.map((zone) => ({
       ...block,
+      ...onlyNew,
       ip_version: "BOTH",
-      connection_state_type: "CUSTOM",
-      connection_states: ["NEW", "INVALID"],
       name: policyName(`block from ${zone.name}`),
       protocol: "all",
       source: anyEnd(zone._id),
@@ -469,9 +497,6 @@ const POLICY_PATHS = [
   "source.matching_target",
   "destination.zone_id",
   "destination.matching_target",
-  "destination.ips",
-  "destination.port",
-  "destination.port_matching_type",
   "schedule.mode",
   "connection_states",
   "match_opposite_protocol",
@@ -503,36 +528,34 @@ const PROFILE_PATHS = [
 ]
 /**
  * Fields apply writes that a controller only shows once such an object
- * exists. They are not required up front; apply writes the rule disabled and
- * reads each back before it enables anything.
+ * exists. They are not required up front; apply reads every rule back, and only
+ * the HTTPS allow waits, disabled, for that read.
  */
 const READ_BACK_FIELDS = [
-  "policy.source.ips (an IP match on the SSH allows)",
+  "policy.source.ips and policy.destination.ips (a match on addresses)",
+  "policy.destination.port and policy.destination.port_matching_type (a match on a port)",
   "policy.destination.web_domains (the domain list)",
   "policy.source.matching_target_type and policy.destination.matching_target_type (how a match on addresses or domains is given)",
 ]
 
 /**
  * What the controller already holds, field by field, against what apply
- * writes. A path counts as seen when some live object carries it. The domain
- * list key only exists on a policy that matches by name, so it is reported
- * apart and checked by reading back after the write.
+ * writes. A path counts as seen when some live object carries it. The keys of
+ * an address, port or domain match only exist on a policy that has one, so they
+ * are not listed and are checked by reading back after the write.
  */
 const shapeEvidence = (
   observed: RunnerObserved,
   /** What another network writes of each, in place of the Mac's. */
-  written: { policy: string[]; network: string[]; profile: string[] } = {
-    policy: POLICY_PATHS,
+  written: { network: string[]; profile: string[] } = {
     network: NETWORK_PATHS,
     profile: PROFILE_PATHS,
   },
 ): { missing: string[]; notes: string[] } => {
   const missing = [
-    ...written.policy
-      .filter(
-        (path) => !observed.policies.some((p) => get(p, path) !== undefined),
-      )
-      .map((path) => `policy.${path}`),
+    ...POLICY_PATHS.filter(
+      (path) => !observed.policies.some((p) => get(p, path) !== undefined),
+    ).map((path) => `policy.${path}`),
     ...written.network
       .filter(
         (path) => !observed.networks.some((n) => get(n, path) !== undefined),
@@ -548,7 +571,7 @@ const shapeEvidence = (
       .map((path) => `profile.${path}`),
   ]
   const notes: string[] = [
-    `Only confirmed by reading each rule back after it is written: ${READ_BACK_FIELDS.join("; ")}. The domain rule is written disabled and enabled after the read-back; the SSH allows are written enabled and read back before the Mac's port is touched. The policy order and the absence of other allows are read from one list before the policy batch and again from the stored list before the HTTPS rule is enabled; the port's link and assignment are read again right before the port write.`,
+    `Only confirmed by reading each rule back after it is written: ${READ_BACK_FIELDS.join("; ")}. The domain rule is written disabled and enabled after the read-back; the SSH and DNS allows are written enabled and read back before the Mac's port is touched. Which policies are ours and their order are checked before the policy batch; their order and the absence of other allows are checked on the stored list before the HTTPS rule is enabled; the port's link and assignment are read again right before the port write.`,
   ]
   if (
     !observed.policies.some(
@@ -618,10 +641,7 @@ const isOurPolicy = (
 const duplicateNames = (policies: FirewallPolicy[]): string[] => {
   const seen = new Set<string>()
   const dup = new Set<string>()
-  for (const policy of policies) {
-    if (!policy.name.startsWith(RUNNER.policyPrefix)) {
-      continue
-    }
+  for (const policy of prefixed(policies)) {
     if (seen.has(policy.name)) {
       dup.add(policy.name)
     }
@@ -640,32 +660,37 @@ const policyProblem = (
   runners: FirewallZone,
   zones: FirewallZone[],
 ): string | undefined => {
-  const prefixed = policies.filter((policy) =>
-    policy.name.startsWith(RUNNER.policyPrefix),
-  )
   const unowned = [
-    ...foreignPolicies(prefixed, runners, zones).map((p) => p.name),
-    ...duplicateNames(prefixed),
+    ...foreignPolicies(policies, runners, zones).map((p) => p.name),
+    ...duplicateNames(policies),
   ]
   return unowned.length > 0
     ? `${unowned.map((name) => `"${name}"`).join(", ")} is not exactly one this made, or is listed twice, so which policies are ours is unclear`
     : undefined
 }
 
-/** Enabled allows into or out of the zone that are not ours: they could open the network. */
+/**
+ * Enabled allows into or out of the zone that could open a connection and are
+ * not among the wanted ones. The router evaluates its own after every custom
+ * rule, so the blocks by zone name come first.
+ */
 const conflictingAllows = (
   policies: FirewallPolicy[],
   zoneId: string,
-  ours: Set<string>,
-): FirewallPolicy[] =>
-  policies.filter(
+  wanted: FirewallPolicyBody[],
+): FirewallPolicy[] => {
+  const ours = new Set(wanted.map((policy) => policy.name))
+  return policies.filter(
     (policy) =>
       !ours.has(policy.name) &&
+      policy.predefined !== true &&
+      policy.connection_state_type !== "RESPOND_ONLY" &&
       policy.enabled !== false &&
       policy.action === "ALLOW" &&
       (policy.source?.zone_id === zoneId ||
         policy.destination?.zone_id === zoneId),
   )
+}
 
 /**
  * Policies under our name prefix that are not exactly ours: ownership is
@@ -677,10 +702,8 @@ const foreignPolicies = (
   zone: FirewallZone | undefined,
   zones: FirewallZone[],
 ): FirewallPolicy[] =>
-  policies.filter(
-    (policy) =>
-      policy.name.startsWith(RUNNER.policyPrefix) &&
-      (!zone || !isOurPolicy(policy, zone, zones)),
+  prefixed(policies).filter(
+    (policy) => !zone || !isOurPolicy(policy, zone, zones),
   )
 
 const buildPlan = (
@@ -803,9 +826,7 @@ const buildPlan = (
   })
 
   const policyChanges: string[] = []
-  const prefixed = observed.policies.filter((policy) =>
-    policy.name.startsWith(RUNNER.policyPrefix),
-  )
+  const ours = prefixed(observed.policies)
   if (external && gateway && internal) {
     const wanted = desiredPolicies({
       runnersZone: zone?._id ?? "(new zone)",
@@ -815,18 +836,18 @@ const buildPlan = (
       otherZones: blockedZones(observed.zones, observed.networks),
       sources: options.sources,
     })
-    const stray = foreignPolicies(prefixed, zone, observed.zones)
-    const duplicated = duplicateNames(prefixed)
+    const stray = foreignPolicies(ours, zone, observed.zones)
+    const duplicated = duplicateNames(ours)
     checks.push({
       name: `every policy named "${RUNNER.policyPrefix}..." is one of ours, tied to the runner zone and listed once${stray.length ? ` (found ${stray.map((p) => p.name).join(", ")})` : ""}${duplicated.length ? ` (twice: ${duplicated.join(", ")})` : ""}`,
       ok: stray.length === 0 && duplicated.length === 0,
     })
-    const problem = zone ? orderProblem(prefixed, wanted) : undefined
+    const problem = zone ? orderProblem(ours, wanted) : undefined
     checks.push({
       name: `our policies keep the planned order${problem ? ` (${problem}; take it out with UNIFI_RUNNER=remove and apply again)` : ""}`,
       ok: problem === undefined,
     })
-    for (const change of diffPolicies(zone ? prefixed : [], wanted)) {
+    for (const change of diffPolicies(zone ? ours : [], wanted)) {
       policyChanges.push(`${change.kind} policy "${change.policy.name}"`)
     }
     if (policyChanges.length > 0) {
@@ -934,7 +955,6 @@ export type {
   Step,
 }
 export {
-  POLICY_PATHS,
   anyEnd,
   blockedZones,
   buildPlan,
@@ -954,8 +974,9 @@ export {
   overlaps,
   policyBase,
   policyProblem,
+  prefixed,
   samePolicy,
   shapeEvidence,
-  WEB_POLICY,
+  withPrefix,
   zoneByKey,
 }

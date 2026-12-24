@@ -8,6 +8,8 @@ import {
   switchState,
 } from "../../storage/test-support/fixtures"
 import { refuseAsRouter } from "../../test-support/refusal"
+import type { ReturnRules } from "../../test-support/routerRules"
+import { routerRules } from "../../test-support/routerRules"
 import type { SshSource } from "../config"
 import type { Remote } from "../reach"
 import { isOurPolicy } from "../plan"
@@ -96,7 +98,8 @@ const iotNetwork: Row = {
 
 /**
  * An in-memory controller with the legacy endpoints and the v2 firewall ones.
- * It refuses the policy writes the router refuses.
+ * It refuses the policy writes the router refuses, and lists the router's own
+ * rules beside the stored ones, which `state.policies` holds.
  * `dropDomains` makes it ignore the domain list, as a version without name
  * matching would. `failWrite` makes the Nth write fail, and `failListAfter`
  * makes policy reads fail after the Nth write. Every write is followed by a
@@ -111,6 +114,7 @@ const fakeController = (
     failWrite?: number
     failListAfter?: number
     uplink?: boolean
+    returnRules?: ReturnRules
     onZoneCreated?: (state: Row) => void
   } = {},
 ) => {
@@ -263,7 +267,16 @@ const fakeController = (
           ) {
             throw new Error("injected failure reading the policies")
           }
-          return state.policies
+          return options.bareFirewall
+            ? state.policies
+            : [
+                ...state.policies,
+                ...routerRules(
+                  state.zones,
+                  state.policies,
+                  options.returnRules,
+                ),
+              ]
       }
       throw new Error(`GET ${path}`)
     },
@@ -424,14 +437,16 @@ describe("plan", () => {
     expect(text).toContain("policy.destination.zone_id")
   })
 
-  test("fails when only part of the fields are seen, such as no policy with a destination port", async () => {
+  test("fails when only part of the fields are seen, such as no profile that says how it treats tagged VLANs", async () => {
     const controller = fakeController()
-    delete controller.state.policies[0]?.destination.port
+    for (const profile of controller.state.profiles) {
+      delete profile.tagged_vlan_mgmt
+    }
 
     const { ok, text } = await go(controller, "plan", {})
 
     expect(ok).toBe(false)
-    expect(text).toContain("policy.destination.port")
+    expect(text).toContain("profile.tagged_vlan_mgmt")
   })
 
   test("a version this was not written for fails the plan itself, and apply refuses before any write", async () => {
@@ -821,7 +836,9 @@ describe("apply", () => {
     const { ok, text } = await go(controller, "apply", CABLED)
 
     expect(ok).toBe(false)
-    expect(text).toContain("another policy allows traffic into or out of")
+    expect(text).toContain(
+      "another policy allows traffic into or out of the runner zone: Allow all to runners",
+    )
     expect(
       controller.state.policies.find((p) => p.name.includes("https to"))
         ?.enabled ?? false,

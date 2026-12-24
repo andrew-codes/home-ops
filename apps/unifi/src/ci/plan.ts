@@ -11,10 +11,10 @@ import {
   diffPolicies,
   listed,
   orderProblem,
-  POLICY_PATHS,
   overlaps,
   policyBase,
   shapeEvidence,
+  withPrefix,
   zoneByKey,
   type RunnerObserved,
 } from "../runner/plan"
@@ -100,24 +100,13 @@ const vlanClashes = (observed: RunnerObserved): UnifiNetwork[] => {
 }
 
 /**
- * An address match or port filter is only on a policy that has one, and each of
- * ours is read back before anything is enabled.
- */
-const READ_BACK_ONLY = [
-  "destination.ips",
-  "destination.port",
-  "destination.port_matching_type",
-]
-
-/**
- * The preflight for what CI writes: the runner's, bar those, and the DHCP pool
- * and port profile fields, which nothing here sets.
+ * The preflight for what CI writes: the runner's, bar the DHCP pool and port
+ * profile fields, which nothing here sets.
  */
 const ciShapeEvidence = (
   observed: RunnerObserved,
 ): { missing: string[]; notes: string[] } => ({
   missing: shapeEvidence(observed, {
-    policy: POLICY_PATHS.filter((path) => !READ_BACK_ONLY.includes(path)),
     network: Object.keys(desiredNetwork),
     profile: [],
   }).missing,
@@ -253,15 +242,8 @@ const wantedFor = (
   })
 }
 
-/**
- * Policies under our prefix. The controller's own are left out: it may name
- * the return rule it makes for an allow after that allow.
- */
 const prefixed = (policies: FirewallPolicy[]): FirewallPolicy[] =>
-  policies.filter(
-    (policy) =>
-      policy.predefined !== true && policy.name.startsWith(CI.policyPrefix),
-  )
+  withPrefix(policies, CI.policyPrefix)
 
 /** The name alone does not say a policy is one this made. */
 const isOwned = (
@@ -292,29 +274,6 @@ const policyProblem = (
   return bad.length > 0
     ? `${bad.map((name) => `"${name}"`).join(", ")} is not exactly one this made, or is listed twice, so which policies are ours is unclear`
     : undefined
-}
-
-/**
- * Enabled allows into or out of the CI zone that could open a connection and
- * are not ours. The controller's own rules are evaluated after every custom
- * one, so the named blocks come first.
- */
-const conflictingAllows = (
-  policies: FirewallPolicy[],
-  zoneId: string,
-  wanted: FirewallPolicyBody[],
-): FirewallPolicy[] => {
-  const ours = new Set(wanted.map((policy) => policy.name))
-  return policies.filter(
-    (policy) =>
-      !ours.has(policy.name) &&
-      policy.predefined !== true &&
-      policy.connection_state_type !== "RESPOND_ONLY" &&
-      policy.enabled !== false &&
-      policy.action === "ALLOW" &&
-      (policy.source?.zone_id === zoneId ||
-        policy.destination?.zone_id === zoneId),
-  )
 }
 
 const buildPlan = (
@@ -421,7 +380,6 @@ export {
   buildPlan,
   ciShapeEvidence,
   clientsOnNetwork,
-  conflictingAllows,
   isOwned,
   desiredNetwork,
   desiredPolicies,

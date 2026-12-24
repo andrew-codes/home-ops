@@ -2,9 +2,10 @@
 // network without changing the Mac's rules, and the two cannot reach each
 // other.
 import { run as runRunner } from "../../runner/run"
-import type { SshSource } from "../../runner/config"
+import type { RunnerPort, SshSource } from "../../runner/config"
+import { SWITCH } from "../../storage/test-support/fixtures"
 import type { Row, State } from "../test-support/controller"
-import { NODE, fakeController } from "../test-support/controller"
+import { MAC_PORT, NODE, fakeController } from "../test-support/controller"
 import { run as runCi } from "../run"
 
 const sshSources: SshSource[] = [
@@ -15,26 +16,38 @@ const sshSources: SshSource[] = [
 
 type Controller = ReturnType<typeof fakeController>
 
-const runner = async (controller: Controller, mode: "apply" | "verify") => {
+const runRunnerWith = async (
+  controller: Controller,
+  mode: "plan" | "apply" | "verify",
+  ports: RunnerPort[] = [],
+  env: NodeJS.ProcessEnv = {},
+) => {
   const lines: string[] = []
-  await runRunner(mode, {
+  const ok = await runRunner(mode, {
     session: controller.session,
-    ports: [],
+    ports,
     sources: sshSources,
-    env: { UNIFI_RUNNER: "apply", RUNNER_VERIFY: "controller" },
+    env: { UNIFI_RUNNER: "apply", RUNNER_VERIFY: "controller", ...env },
     out: (line) => lines.push(line),
     reach: [],
   })
-  return lines
+  return { ok, lines }
 }
 
-const ci = (controller: Controller) =>
-  runCi("apply", {
+const runner = async (controller: Controller, mode: "apply" | "verify") =>
+  (await runRunnerWith(controller, mode)).lines
+
+const ci = (
+  controller: Controller,
+  mode: "apply" | "verify" = "apply",
+  out: (line: string) => void = () => undefined,
+) =>
+  runCi(mode, {
     session: controller.session,
     sources: { macbook: ["10.9.0.20"], k8sMain: ["10.9.0.10"] },
     node: NODE,
     env: { UNIFI_CI: "apply" },
-    out: () => undefined,
+    out,
   })
 
 /** The runner network's rules, without what differs between two controllers. */
@@ -113,4 +126,107 @@ describe("the runner and CI networks together", () => {
       'FAIL - the CI network blocks "Runners" both ways (run yarn nx run unifi:ci-apply if not)',
     ])
   })
+})
+
+describe("the README's order when the CI network is already on the router", () => {
+  const MAC: RunnerPort[] = [{ switchMac: SWITCH, port: MAC_PORT }]
+  const CABLED = { RUNNER_MAC_CABLED: "confirmed" }
+  const CI_VM: Row = {
+    mac: "02:00:00:00:00:50",
+    ip: "192.168.50.10",
+    network: "CI",
+  }
+
+  const macProfile = (state: State): string | undefined => {
+    const id = (state.device.port_overrides as Row[]).find(
+      (override) => override.port_idx === MAC_PORT,
+    )?.portconf_id
+    return state.profiles.find((profile) => profile._id === id)?.name
+  }
+
+  test.each(["marked", "unmarked"] as const)(
+    "takes one runner-apply that fails on the CI blocks, then ci-apply, then the cabled runner-apply (return rules %s)",
+    async (returnRules) => {
+      const controller = fakeController({ returnRules })
+      const { state } = controller
+      expect(await ci(controller)).toBe(true)
+
+      const planned = await runRunnerWith(controller, "plan", MAC)
+      expect(planned.lines.filter((line) => line.includes("FAIL"))).toEqual([])
+      expect(planned.ok).toBe(true)
+
+      const first = await runRunnerWith(controller, "apply", MAC)
+      expect(first.ok).toBe(false)
+      expect(first.lines.slice(-2)).toEqual([
+        'FAIL: the CI network blocks "Runners" both ways (run yarn nx run unifi:ci-apply if not)',
+        "REFUSED: the isolation is not confirmed, so no port was changed.",
+      ])
+      expect(
+        first.lines.filter((line) => line.startsWith("FAIL")),
+      ).toHaveLength(1)
+      expect(runnerRules(state)).toHaveLength(16)
+      expect(runnerRules(state).every((policy) => policy.enabled)).toBe(true)
+      expect(macProfile(state)).toBeUndefined()
+
+      expect(await ci(controller)).toBe(true)
+
+      const cabled = await runRunnerWith(controller, "apply", MAC, CABLED)
+      expect(cabled.ok).toBe(true)
+      expect(macProfile(state)).toBe("Runner access")
+
+      const writes = state.writes.length
+      expect((await runRunnerWith(controller, "apply", MAC, CABLED)).ok).toBe(
+        true,
+      )
+      expect(await ci(controller)).toBe(true)
+      expect(state.writes).toHaveLength(writes)
+
+      const verified = await runRunnerWith(controller, "verify", MAC)
+      expect(verified.lines.filter((line) => line.startsWith("FAIL"))).toEqual([
+        "FAIL - the runner network was tested from the Mac",
+      ])
+      expect(await ci(controller, "verify")).toBe(true)
+    },
+  )
+
+  test("ci-apply writes nothing while the CI VM is on, and the Mac's port waits for it", async () => {
+    const controller = fakeController()
+    const { state } = controller
+    await ci(controller)
+    await runRunnerWith(controller, "apply", MAC)
+    state.clients.push(CI_VM)
+    const writes = state.writes.length
+    const lines: string[] = []
+
+    expect(await ci(controller, "apply", (line) => lines.push(line))).toBe(
+      false,
+    )
+    expect(lines.join("\n")).toContain("Shut the CI VM down")
+    expect((await runRunnerWith(controller, "apply", MAC, CABLED)).ok).toBe(
+      false,
+    )
+    expect(state.writes).toHaveLength(writes)
+
+    state.clients = state.clients.filter((client) => client !== CI_VM)
+    expect(await ci(controller)).toBe(true)
+    expect((await runRunnerWith(controller, "apply", MAC, CABLED)).ok).toBe(
+      true,
+    )
+  })
+})
+
+test("without the CI network, runner-apply passes the first time and the cabled run assigns the port", async () => {
+  const controller = fakeController()
+  const ports: RunnerPort[] = [{ switchMac: SWITCH, port: MAC_PORT }]
+
+  const first = await runRunnerWith(controller, "apply", ports)
+  const cabled = await runRunnerWith(controller, "apply", ports, {
+    RUNNER_MAC_CABLED: "confirmed",
+  })
+
+  expect(first.ok).toBe(true)
+  expect(cabled.ok).toBe(true)
+  expect(controller.state.device.port_overrides).toEqual([
+    expect.objectContaining({ port_idx: MAC_PORT }),
+  ])
 })

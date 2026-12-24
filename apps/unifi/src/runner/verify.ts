@@ -14,6 +14,7 @@ import {
   managedProfileFields,
   networkDrift,
   orderProblem,
+  prefixed,
   samePolicy,
   zoneByKey,
 } from "./plan"
@@ -90,8 +91,9 @@ const verifyRunner = (
       otherZones: blockedZones(observed.zones, observed.networks),
       sources,
     })
+    const ours = prefixed(observed.policies)
     const found = wanted.map((policy) =>
-      observed.policies.find((entry) => entry.name === policy.name),
+      ours.find((entry) => entry.name === policy.name),
     )
     wanted.forEach((policy, at) => {
       const stored = found[at]
@@ -100,12 +102,7 @@ const verifyRunner = (
         ok: stored !== undefined && samePolicy(stored, policy),
       })
     })
-    const order = orderProblem(
-      observed.policies.filter((entry) =>
-        entry.name.startsWith(RUNNER.policyPrefix),
-      ),
-      wanted,
-    )
+    const order = orderProblem(ours, wanted)
     checks.push({
       name: `the policies are evaluated in the planned order (their index rises)${order ? ` (${order})` : ""}`,
       ok: order === undefined,
@@ -115,11 +112,7 @@ const verifyRunner = (
       name: `each policy of ours is listed once${duplicated.length ? ` (twice: ${duplicated.join(", ")})` : ""}`,
       ok: duplicated.length === 0,
     })
-    const extra = conflictingAllows(
-      observed.policies,
-      zone._id,
-      new Set(wanted.map((policy) => policy.name)),
-    )
+    const extra = conflictingAllows(observed.policies, zone._id, wanted)
     checks.push({
       name: `no other policy allows traffic into or out of "${RUNNER.zoneName}", and every other zone's new connections in are blocked except the SSH sources${extra.length ? ` (found ${extra.map((p) => p.name).join(", ")})` : ""}`,
       ok: extra.length === 0,
