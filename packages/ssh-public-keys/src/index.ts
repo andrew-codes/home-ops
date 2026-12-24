@@ -667,10 +667,14 @@ const withSshPublicKeyIdentities = async <T>(
   { destination, sshCommand = "ssh", hostKey }: Isolation,
 ): Promise<T> => {
   const directory = await mkdtemp(join(tmpdir(), "operator-keys-"))
-  // Kept short and under /tmp: a unix socket path is limited to about 104 bytes
-  // and macOS's own temp directory is already half of that.
+  // A unix socket path is limited to 104 characters on macOS, and this folder, the
+  // socket's name and the suffix ssh adds to it take 33. macOS's own temp directory
+  // leaves room for them; under a longer one the sockets go to /tmp.
   const controlDirectory = await mkdtemp(
-    join(existsSync("/tmp") ? "/tmp" : tmpdir(), "ssh-cp-"),
+    join(
+      tmpdir().length > 70 && existsSync("/tmp") ? "/tmp" : tmpdir(),
+      "ssh-cp-",
+    ),
   )
   const controlPath = join(controlDirectory, "m")
   const agentSocket = join(controlDirectory, "a")

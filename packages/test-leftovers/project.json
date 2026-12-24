@@ -6,6 +6,7 @@
   "targets": {
     "test": {
       "executor": "nx:run-commands",
+      "inputs": ["default", "{workspaceRoot}/packages/configure-jest/src/**/*"],
       "options": {
         "command": "python3 -m unittest discover -s tests",
         "cwd": "{projectRoot}"

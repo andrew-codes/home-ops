@@ -945,7 +945,7 @@ describe("deploy", () => {
     // The deploy offers the probed key and adds its own connection socket.
     expect(vars.ansible_ssh_common_args).toMatch(
       new RegExp(
-        `^${probes[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} -o ControlPath=/tmp/ssh-cp-\\w+/m$`,
+        `^${probes[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} -o ControlPath=/\\S+/ssh-cp-\\w+/m$`,
       ),
     )
   })

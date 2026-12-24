@@ -8,6 +8,8 @@
       "executor": "nx:run-commands",
       "inputs": [
         "default",
+        "{workspaceRoot}/packages/configure-jest/src/**/*",
+        "{workspaceRoot}/packages/test-leftovers/leftovers.*",
         "{workspaceRoot}/deployments/base/alerting/**/*",
         "{workspaceRoot}/deployments/production/alerting/**/*",
         "{workspaceRoot}/deployments/base/metrics/helm-release.yaml",

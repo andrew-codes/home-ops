@@ -161,10 +161,9 @@ done
 
     def test_a_run_inside_another_belongs_to_the_outer_one(self):
         inner = f"{leftovers.shlex.join(RUNS['Python'])} </dev/null"
-        outer = self.start(["bash", "-c", f". {PACKAGE}/leftovers.sh\n{inner} || exit\ncat"])
+        outer = self.start(["bash", "-c", f". {PACKAGE}/leftovers.sh\n{inner} || exit\necho ended\ncat"])
         made = self.made_by(outer)
-        # The inner run has ended once this outlives it: only then does the outer shell reach its cat.
-        time.sleep(1)
+        self.assertEqual(outer.stdout.readline(), "ended\n")
         self.assertEqual(self.left(made), made)
         outer.stdin.close()
         outer.wait()
