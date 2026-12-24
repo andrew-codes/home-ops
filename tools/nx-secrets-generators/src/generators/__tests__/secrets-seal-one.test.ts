@@ -31,11 +31,13 @@ const directoryOf: Record<string, string> = {
   "velero-repo-credentials": "velero",
 }
 
+// The runner App belongs to the CI cluster's seal, which a production run never
+// includes; the isolation tests in secrets-seal.test.ts own it.
 const secrets = [
   ...new Set(
     sealedOnePasswordConfiguration.getNames().map((name) => name.split("/")[0]),
   ),
-]
+].filter((name) => name !== "arc-github-app")
 
 // What the stand-in vault returns for a reference. Each holds "disposable", so a
 // plain copy of any value can be searched for.

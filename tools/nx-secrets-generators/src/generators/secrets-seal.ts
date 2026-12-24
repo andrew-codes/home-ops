@@ -353,6 +353,9 @@ export async function secretsSealGenerator(
   env.ENV = options.env
   const onlySecret =
     options.target === "trivy-regcred" ? "regcred" : options.secret
+  // CI seals only the App, into its own directory. Like a run of one Secret it
+  // has nothing else to carry on with, and it has no shared secrets list.
+  const sealsOne = onlySecret !== undefined || options.env === "ci"
 
   let secrets: Record<string, Record<string, string>> = {}
   for (const name of namesToSeal(onlySecret, options.env)) {
@@ -435,7 +438,7 @@ export async function secretsSealGenerator(
         tree.write(sealedPath, sealedSecret)
         // A full run rewrites the shared directory's list below. A run of one
         // Secret must keep the other entries, so it only adds its own.
-        if (directory !== DEFAULT_DIRECTORY || onlySecret !== undefined) {
+        if (directory !== DEFAULT_DIRECTORY || sealsOne) {
           addKustomizationResource(
             tree,
             path.join(infrastructureDir, directory, "kustomization.yaml"),
@@ -447,7 +450,7 @@ export async function secretsSealGenerator(
         // would read as sealed.
         if (
           k8sName === "regcred" ||
-          onlySecret !== undefined ||
+          sealsOne ||
           error instanceof SecretValueError ||
           error instanceof SealError
         ) {
@@ -458,7 +461,7 @@ export async function secretsSealGenerator(
     }
   }
 
-  if (onlySecret !== undefined) {
+  if (sealsOne) {
     return
   }
 
