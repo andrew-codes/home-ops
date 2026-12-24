@@ -642,67 +642,67 @@ Grafana's query API at fixed times, including the exact edges of the 7-day and 2
 
 ### Tasks and pull requests
 
-The dashboard's **Tasks and pull requests** row reads two running totals the home cost exporter sends to the same
-store: `infinitary_tasks_closed_total{project, reason}` and `infinitary_changes_merged_total{project, kind}`. The
-exporter sent one total a day for the history it backfilled from Dec 14, and sends every five minutes now. A total is
-the count at that moment, so the panels subtract the total at the start of their window from the total at its end:
+The dashboard's **Tasks and pull requests** row reads three series the home cost exporter sends to the same store:
+`infinitary_tasks_closed_total{project, reason}`, `infinitary_changes_merged_total{project, kind}` and the label-less
+`infinitary_task_counts_complete_since_seconds`. The exporter sends a complete snapshot at every five-minute UTC grid
+point: every series it has ever sent (a series that left the record keeps sending 0), then, only after the store accepted
+those, one marker sample whose value is the record's origin, the Unix second of its first counted close or merge. A total
+is the count at that moment, so the panels subtract the total at the start of their window from the total at its end:
 `sum_over_time` would add the totals up, and `increase()` reads a total that drops after a deleted task as a counter
-reset. A resend of a total changes nothing, and a deletion inside the window lowers the count (a day's bar can be
-negative). The exporter's first sample for a new series is a 0 and a series that drops keeps sending 0, but the history
-written before that has series whose first sample is already their count, so the queries do not rely on a 0: a series
-with no total before the window counts from zero. `delta()` would miss that first count, because it starts from a
-series' first sample in the window.
+reset. A deletion inside the window lowers the count (a day's bar can be negative). Catch-up passes can leave several
+samples with the same value at one grid point, so the queries never count samples, they only test that a marker is there.
+
+The rule every panel applies at a point in time, floored to the grid (`$__from` and `$__to` are floored to 300 s):
+
+- With a marker there, the total is the sum of the series' latest samples, a series with none counting 0. The latest
+  marker up to 15 minutes before the point is used, because the newest marker trails now by 1 to 11 minutes; a series
+  with a sample newer than that marker (a snapshot still being written) makes the total unknown.
+- A point at or before the origin has a total of 0.
+- Anything else is unknown, never 0. The stat then shows **Unavailable** and the bar is left out.
 
 - **Tasks completed** counts the reasons `answered`, `finished`, `merged`, `landed`, `released` and `settled`, and leaves
-  out `superseded` and the dropped reasons. **Pull requests merged** counts `kind="merged"`. Both stats cover exactly the
-  dashboard's range, from the `$__from` and `$__to` the browser puts into the query. A total is the latest sample in
-  the day up to that moment, which holds the daily history and the five-minute samples.
+  out `superseded` and the dropped reasons. **Pull requests merged** counts `kind="merged"`. Both stats cover the
+  dashboard's range, from the `$__from` and `$__to` the browser puts into the query.
 - **Tasks completed per day** and **Pull requests merged per day** are bars stacked by project. A bar is one day from its
-  time to the next midnight. The panel allows 1000 points, so Grafana keeps a one-day step for any range the store holds
-  (it keeps two years); with 50 points it would draw weeks and a bar would skip the rest of each. Grafana puts the steps
-  at midnight UTC for an absolute range and at midnight in the browser's offset for a relative one. The first bar is cut
-  at the range's start and the last at its end, so over a range with no gap the bars add up to the stat above them. A
-  step with totals has a bar, 0 when nothing closed, and a day that deleted a task can read negative. A project with no
-  total at one end of a bar counts from 0 there.
-- **When totals are missing**, the panels avoid guessing in the shapes the tests cover (see Known limits). An end of a range or bar is known only when every series that
-  began earlier has a sample in the day before it. A series that has none there but sends again in the next day (the
-  exporter was paused, then resumed, perhaps with a new project's 0 sent first) makes the end unknown: the stat shows
-  **Unavailable** and the bar is left out, for every project. A bar whose start or end is more than a day after the
-  sample before it is left out too, so a two-day gap with midnight-aligned samples blanks the two days around it.
-  The stat over such a range still includes what closed during the gap, because it is a difference of totals, so the
-  bars add up to it only where the range holds no gap.
-- **Before the record**: a range that starts before the oldest sample the store holds (looked up over 800 days, wider
-  than the two years it keeps) counts from zero. A range that starts after older samples but where no total is known
-  (an outage) shows **Unavailable** while those older samples are inside the lookup, so a lookup window that merely
-  starts later than the record cannot pass for its start there. The oldest total the store keeps after it prunes is a
-  known limit.
+  time to the next midnight, from the total at the midnight that ends it minus the total at the midnight that starts it.
+  The panel allows 1000 points, so Grafana keeps a one-day step for any range the store holds (it keeps two years); with
+  50 points it would draw weeks and a bar would skip the rest of each. Grafana puts the steps at midnight UTC for an
+  absolute range and at midnight in the browser's offset for a relative one. The first bar is cut at the range's start and
+  the last at its end (both edges use the stat's rule), so over a range with no gap the bars add up to the stat above
+  them. A bar has a value, 0 when nothing closed, wherever both ends are known, and a day that deleted a task can read
+  negative.
+- **When snapshots are missing**, a pause leaves the totals inside it unknown. A stat whose start or end falls in a pause
+  is **Unavailable** and the bars on either side of a missing midnight are left out. The stat over a range that
+  contains a pause still includes what closed during it, because it is a difference of two known totals, so the bars add
+  up to it only where the range holds no pause.
+- **Before the record and after pruning**: a range that starts at or before the origin counts from zero. A range that
+  starts after the origin where the store no longer holds a snapshot (an outage, or samples pruned after the store's two
+  years) is **Unavailable**; the marker is what tells these apart, and expired samples are not restored.
 - All four use the **victoriametrics** data source the picker selects, with the store's query cache. Each query names its
-  selector and boundary totals once with a `WITH` block. No subquery is involved, so a year costs one point a day.
+  selector and snapshot rule once with a `WITH` block. No subquery is involved, so a year costs one point a day.
 
-The TaskPanelsTests and TaskPanelGapTests in `tests/test_otel_collector.py` write totals in that shape into a
-VictoriaMetrics run with the cluster's point and memory limits: a resend, a dip in each family, every counted reason and
-kind next to the uncounted ones, projects that start inside the range (one with no 0 before its first count, one with),
-a nine-day pause, a day with no sample at a midnight, a series that resumes while a new one sent a 0 just before, and
-older samples that end long before the rest. They provision the dashboard into Grafana and send each saved target
-through its query API, filling `$__from` and `$__to` as the browser does. They check each day present and each unknown
-end blank at 30 days, a year and the store's two years, and that bars add up to the stat where the range has no gap. The
-negative controls (the saved queries with one defence taken out, a wrong selector, `increase()`, `delta()`) were run
-once against the final queries and the tests each broke are kept with the change's evidence, not as permanent tests tied
-to the queries' wording. An earlier version of these queries was also drawn in a real browser, with the first partial
-bar visible and the legend totals equal to the stat; that was not repeated for the current queries.
+The TaskPanelsTests and TaskPanelGapTests in `tests/test_otel_collector.py` write snapshots in that shape into a
+VictoriaMetrics run with the cluster's point and memory limits, each sent twice as a catch-up leaves it: a dip in each
+family, every counted reason and kind next to the uncounted ones, projects that start inside the range (absent before it),
+a nine-day pause, a day with no snapshot at a midnight, a series deleted down to 0, an origin older than the oldest
+snapshot (as after pruning), and a snapshot still being written. They provision the dashboard into Grafana and send each
+saved target through its query API, filling `$__from` and `$__to` as the browser does. They check each day present and
+each unknown end blank at 30 days, a year and the store's two years, a range ending now, and that bars add up to the stat
+where the range has no gap. The negative controls (the saved queries with one defence taken out, a wrong selector,
+`increase()`, counting samples) were run once against the final queries and the tests each broke are kept with the
+change's evidence, not as permanent tests tied to the queries' wording. The final queries were also run read-only against
+the live store for several ranges: each stat equalled the sum of the series' own latest samples at the two ends, and a
+range's bars added up to its stat. They have not been drawn in a real browser.
 
-**Known limits.** The checks above catch a gap of a day or more only when the samples around it have the shape the
-tests use. A recovery that comes more than a day after a new series' isolated 0, a pause where the samples before and
-after sit less than a day from the step's midnight, and the oldest total the store still holds after it prunes a
-series' real start can each still read as one day's change or as a series' first count. They were found in review,
-have no fix here, and need either a store-side repair or more query logic than this row was meant to carry.
+**Known limits.** A snapshot within 15 minutes before a point stands in for it, so a pause shorter than that can place a
+few minutes' closes in a neighbouring bar. The exporter does not restore samples the store has pruned.
 
 The record's own totals have not been compared with these panels' queries for the first backfilled days, so those early
 counts are unconfirmed. After a change to these queries, run each panel's saved expression in `gcx` for a fixed range
 that covers the first backfilled days, and compare each stat with the record's own count for the same days from
 Infinitary's published views (closed tasks by reason, and merge events, for those days, allowing for deletions).
-The two must match; an earlier read-only run that found a stat equal to `delta()` showed only that the store agrees
-with itself, not that it matches the record.
+The two must match; a stat equal to what the store holds shows only that the store agrees with itself, not that it
+matches the record.
 
 ## devtools
 
