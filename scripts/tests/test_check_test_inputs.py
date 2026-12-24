@@ -164,8 +164,9 @@ class ExecModeTests(unittest.TestCase):
     own = "package.json"
     other = "../../apps/pve/project.json"
 
-    def run_task(self, command, audit=True, args=(), token=None):
-        env = {**os.environ, "NX_TASK_TARGET_PROJECT": "string-utils", "NX_TASK_TARGET_TARGET": "test", "NX_NO_CLOUD": "true"}
+    def run_task(self, command, audit=True, args=(), token=None, target=("string-utils", "test")):
+        env = {**os.environ, "NX_NO_CLOUD": "true"}
+        env.update(zip(["NX_TASK_TARGET_PROJECT", "NX_TASK_TARGET_TARGET", "NX_TASK_TARGET_CONFIGURATION"], target))
         env.pop("NX_CLOUD_ACCESS_TOKEN", None)
         env.pop("AUDIT_TEST_INPUTS", None)
         if token is not None:
@@ -224,7 +225,7 @@ class ExecModeTests(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertIn("starts perl", result.stderr)
 
-    def run_with_docker(self, command, name="docker"):
+    def run_with_docker(self, command, name="docker", target=("string-utils", "test")):
         """Runs the task with a program by that name ahead on PATH that starts nothing.
 
         The audit reads only the arguments the test passes to docker; the container itself runs
@@ -234,7 +235,7 @@ class ExecModeTests(unittest.TestCase):
             docker.write_text("#!/bin/sh\nexit 0\n")
             docker.chmod(0o755)
             with unittest.mock.patch.dict(os.environ, {"PATH": f"{bin_dir}:{os.environ['PATH']}"}):
-                return self.run_task(command)
+                return self.run_task(command, target=target)
 
     def test_a_pass_that_mounts_an_undeclared_folder_into_a_container_fails_the_task(self):
         # The shape of firstmate-vm's provisioned dashboard test, which mounts a folder of another
@@ -252,6 +253,15 @@ class ExecModeTests(unittest.TestCase):
 
     def test_a_mount_of_a_declared_folder_passes(self):
         result = self.run_with_docker('docker run --rm -it -v "$(pwd):/src:ro" -w /src alpine python3 -m unittest -v')
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_a_tracked_link_under_a_mounted_folder_is_not_a_file_it_reads(self):
+        # Hosted cold run: firstmate-vm's tests mount src/deployment, whose tracked link library
+        # points to packages/ansible/library, outside the mount, and the audit failed them for it.
+        result = self.run_with_docker(
+            'docker run --rm -v "$(git rev-parse --show-toplevel)/resources/firstmate-vm/src/deployment:/deployment:ro" alpine true',
+            target=("firstmate-vm", "test/ci-part", "part-1"),
+        )
         self.assertEqual(0, result.returncode, result.stderr)
 
     def test_the_docker_clis_query_of_a_plugins_metadata_starts_no_container(self):

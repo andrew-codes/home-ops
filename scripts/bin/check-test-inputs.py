@@ -15,7 +15,8 @@ runs no command and needs no audit, because the pass it replays was audited when
   mount a git-tracked file under a folder or file the command bind-mounts into a container
         (docker run or create, -v, --volume or --mount), outside the target's resolved inputs. The
         container's processes belong to the Docker daemon, not to the traced command, so what they
-        read never reaches the trace: every tracked file under a mounted path counts as read. A
+        read never reaches the trace: every tracked file under a mounted path counts as read, except
+        a tracked link, which holds no content and reaches only what the image and mounts hold. A
         container start fails when the audit cannot know every host folder it binds: an option the
         audit does not know or arguments the trace cut short, past which its mounts cannot be told
         apart from its image and command; a mount whose host folder it cannot tell; mounts taken
@@ -430,7 +431,12 @@ def undeclared_mounts(reads, inputs, tracked):
             continue
         rel = os.path.relpath(real, ROOT)
         under = (lambda f: True) if rel == "." else (lambda f: f == rel or f.startswith(rel + "/"))
-        missing = sorted(f for f in tracked if under(f) and f not in inputs and not f.startswith(DEPENDENCY_STORES))
+        # In the container a link reaches only what the image and the mounts hold, and each mount
+        # is judged here on its own; a link out of its mount dangles there.
+        missing = sorted(
+            f for f in tracked
+            if under(f) and f not in inputs and not f.startswith(DEPENDENCY_STORES) and not (ROOT / f).is_symlink()
+        )
         if missing:
             gaps[rel] = missing
     return sorted(gaps.items())
