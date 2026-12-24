@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 APP = pathlib.Path(__file__).resolve().parent.parent
@@ -27,6 +28,39 @@ ANSIBLE = shutil.which("ansible-playbook")
 spec = importlib.util.spec_from_file_location("pve_storage_nic", HELPER)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
+
+# A checkout of ifupdown2 (github.com/CumulusNetworks/ifupdown2), the parser Proxmox uses. Its
+# source is pure Python and not vendored here; the test that needs it is skipped without it.
+IFUPDOWN2_SOURCE = os.environ.get("IFUPDOWN2_SOURCE")
+
+
+def ifupdown2_vmbr1_ports(interfaces_file):
+    """The bridge-ports ifupdown2's own parser reads for vmbr1, joined over every imported stanza."""
+    import types
+    from unittest import mock
+
+    # Its logger imports systemd, which a test machine may not have, and the parser never uses it.
+    # The stand-in and every module imported under it are dropped again when the block ends, so
+    # no other test sees them.
+    with mock.patch.dict(sys.modules):
+        journal = types.ModuleType("systemd.journal")
+        journal.JournalHandler = object
+        sys.modules["systemd"] = types.ModuleType("systemd")
+        sys.modules["systemd.journal"] = journal
+        sys.path.insert(0, IFUPDOWN2_SOURCE)
+        try:
+            from ifupdown2.ifupdown.networkinterfaces import networkInterfaces
+
+            found = []
+            parser = networkInterfaces(interfaces_file)
+            parser.subscribe("iface_found", found.append)
+            parser.load()
+        finally:
+            sys.path.remove(IFUPDOWN2_SOURCE)
+    return sorted(
+        {port for obj in found if obj.name == "vmbr1" for port in (obj.get_attr_value_first("bridge-ports") or "").split()}
+    )
+
 
 STUB = f"""#!{sys.executable}
 import json, os, sys
@@ -90,6 +124,20 @@ class FakeNet:
             (self.net / master / "brif").mkdir(exist_ok=True)
             (self.net / master / "brif" / name).write_text("")
 
+    def guest_port(self, bridge, name):
+        """A guest's tap or veth: a port of the bridge with no `device` link, as the kernel shows one."""
+        (self.net / name).mkdir(exist_ok=True)
+        (self.net / bridge / "brif").mkdir(exist_ok=True)
+        (self.net / bridge / "brif" / name).write_text("")
+
+    def storage_case(self, physical, guests, bridge="vmbr1"):
+        """vmbr1 holding the physical ports `physical` (of nic1 and nic2) and the guest ports `guests`."""
+        self.bridge(bridge, [])
+        for name in ("nic1", "nic2"):
+            self.nic(name, carrier=False, master=bridge if name in physical else None)
+        for guest in guests:
+            self.guest_port(bridge, guest)
+
     def bridge(self, name, ports):
         directory = self.net / name
         directory.mkdir(exist_ok=True)
@@ -143,9 +191,27 @@ class HelperTests(unittest.TestCase):
 
         self.assertEqual(
             facts["bridges"],
-            [{"name": "vmbr0", "ports": [MANAGEMENT], "addresses": ["10.5.10.5/24"]}],
+            [{"name": "vmbr0", "physical_ports": [MANAGEMENT], "other_ports": [], "addresses": ["10.5.10.5/24"]}],
         )
         self.assertEqual(facts["default_route_interface"], "vmbr0")
+
+    # Intent: HOO-679 part storage-move-tooling - a running guest's tap on vmbr1 is not a
+    # port of the host's wiring, so the report keeps it apart from the physical ports.
+    def test_a_bridge_lists_its_physical_ports_apart_from_its_guest_ports(self):
+        self.fake.storage_case(["nic1"], ["tap120144i1"])
+
+        vmbr1 = next(b for b in self.probe()["bridges"] if b["name"] == "vmbr1")
+
+        self.assertEqual(vmbr1["physical_ports"], ["nic1"])
+        self.assertEqual(vmbr1["other_ports"], ["tap120144i1"])
+
+    def test_a_bridge_with_only_a_guest_port_has_no_physical_port(self):
+        self.fake.storage_case([], ["tap120144i1"])
+
+        vmbr1 = next(b for b in self.probe()["bridges"] if b["name"] == "vmbr1")
+
+        self.assertEqual(vmbr1["physical_ports"], [])
+        self.assertEqual(vmbr1["other_ports"], ["tap120144i1"])
 
     def test_a_port_configured_in_a_file_but_not_yet_up_is_still_reported(self):
         (self.fake.interfaces_d / "other").write_text(
@@ -164,6 +230,16 @@ class HelperTests(unittest.TestCase):
         )
 
         self.assertEqual(spare["configured_in"], ["vmbr9"])
+
+    def test_a_fifo_named_like_an_interfaces_file_is_skipped_not_opened(self):
+        fifo = pathlib.Path(self.dir.name) / "fifo"
+        os.mkfifo(fifo)
+        result = []
+        worker = threading.Thread(target=lambda: result.append(module.bridge_ports_configured([str(fifo)])), daemon=True)
+        worker.start()
+        worker.join(10)
+
+        self.assertEqual(result, [{}])
 
     def test_the_carrier_is_unknown_when_the_kernel_will_not_say(self):
         (self.fake.net / SPARE / "carrier").unlink()
@@ -215,7 +291,7 @@ class StorageTaskTests(unittest.TestCase):
     def writes(self):
         return [c for c in self.calls() if c[0] in ("ifup", "ifreload") and c[1:] != ["--all", "--syntax-check"]]
 
-    def run_tasks(self, task_file, variables=None):
+    def run_tasks(self, task_file, variables=None, timeout=None):
         playbook = self.root / "play.yml"
         playbook.write_text(
             "- hosts: localhost\n"
@@ -246,6 +322,7 @@ class StorageTaskTests(unittest.TestCase):
             capture_output=True,
             text=True,
             cwd=str(self.root),
+            timeout=timeout,
         )
 
     # storage-bridge.yml
@@ -369,6 +446,195 @@ class StorageTaskTests(unittest.TestCase):
         self.assertEqual(self.storage_file.read_text(), "# the previous storage file\n")
         self.assertEqual(self.writes(), [])
 
+    # Intent: HOO-679 part storage-move-tooling (review finding). The move rewrites the storage
+    # stanza of a host that already has one for nic1. ifupdown2 imports every file under
+    # interfaces.d and joins the bridge-ports of each vmbr1 stanza, so no file but `storage`
+    # may be left there, or the move reattaches nic1.
+    PREVIOUS_STANZA = (
+        "iface nic1 inet manual\nauto vmbr1\niface vmbr1 inet manual\n"
+        "    bridge-ports nic1\n    bridge-stp off\n    bridge-fd 0\n"
+    )
+
+    def move_over_a_previous_stanza(self, syntax_ok):
+        self.storage_file = self.fake.interfaces_d / "storage"
+        self.storage_file.write_text(self.PREVIOUS_STANZA)
+        self.fake.storage_case([], ["tap120144i1"])
+        self.answers["ifreload --all --syntax-check"] = {"rc": 0 if syntax_ok else 1}
+        self.run_tasks("storage-bridge.yml", {"pve_storage_nic": "nic2", "pve_storage_apply": True})
+
+    def test_the_move_leaves_one_storage_stanza_in_the_imported_directory_even_when_the_syntax_check_fails(self):
+        for syntax_ok in (True, False):
+            with self.subTest(syntax_ok=syntax_ok):
+                self.move_over_a_previous_stanza(syntax_ok)
+
+                self.assertEqual([f.name for f in self.fake.interfaces_d.iterdir()], ["storage"])
+                joined = module.bridge_ports_configured(
+                    [str(self.fake.interfaces), *map(str, sorted(self.fake.interfaces_d.glob("*")))]
+                )
+                self.assertEqual(
+                    {port for port, bridges in joined.items() if "vmbr1" in bridges},
+                    {"nic2"} if syntax_ok else {"nic1"},
+                )
+
+    @unittest.skipUnless(IFUPDOWN2_SOURCE, "set IFUPDOWN2_SOURCE to a checkout of ifupdown2 to read it with the real parser")
+    def test_ifupdown2_itself_reads_one_vmbr1_stanza_after_the_move(self):
+        for syntax_ok in (True, False):
+            with self.subTest(syntax_ok=syntax_ok):
+                self.move_over_a_previous_stanza(syntax_ok)
+
+                self.assertEqual(
+                    ifupdown2_vmbr1_ports(str(self.fake.interfaces)), ["nic2"] if syntax_ok else ["nic1"]
+                )
+
+    # Intent: HOO-679 part storage-move-tooling (review findings). The play removes only what
+    # it created, and a failed `ifup` that already attached the port is undone.
+    def test_a_directory_at_the_storage_path_is_refused_and_left_alone(self):
+        self.storage_file.mkdir()
+        (self.storage_file / "keep").write_text("not ours\n")
+        self.fake.storage_case([], ["tap120144i1"])
+
+        result = self.run_tasks("storage-bridge.yml", {"pve_storage_nic": "nic2", "pve_storage_apply": True})
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("is not a regular file", result.stdout)
+        self.assertEqual((self.storage_file / "keep").read_text(), "not ours\n")
+        self.assertEqual(self.writes(), [])
+
+    def test_a_failed_syntax_check_removes_the_file_this_run_created(self):
+        self.fake.storage_case([], [])
+        self.answers["ifreload --all --syntax-check"] = {"rc": 1}
+
+        result = self.run_tasks("storage-bridge.yml", {"pve_storage_nic": "nic2", "pve_storage_apply": True})
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.storage_file.exists())
+        self.assertNotIn(["ip", "link", "set", "nic2", "nomaster"], self.calls())
+
+    def test_a_failed_ifup_takes_the_new_port_back_out_of_the_bridge_and_restores_the_file(self):
+        self.storage_file.write_text("# the previous storage file\n")
+        self.fake.storage_case([], ["tap120144i1"])
+        self.answers["ifup vmbr1"] = {"rc": 1}
+
+        result = self.run_tasks("storage-bridge.yml", {"pve_storage_nic": "nic2", "pve_storage_apply": True})
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(["ip", "link", "set", "nic2", "nomaster"], self.calls())
+        self.assertEqual(self.storage_file.read_text(), "# the previous storage file\n")
+
+    def stub(self, name, body):
+        """Replaces a stand-in command by one that logs its call, then runs `body` (Python)."""
+        path = self.root / "bin" / name
+        path.write_text(STUB.replace("sys.stdout.write(answer", body + "\nsys.stdout.write(answer", 1))
+        path.chmod(0o755)
+
+    def attaching_ifup(self):
+        """`ifup vmbr1` as the kernel does it: nic2 joins vmbr1, then the command fails."""
+        self.stub(
+            "ifup",
+            f"os.symlink({str(self.fake.net / 'vmbr1')!r}, {str(self.fake.net / 'nic2' / 'master')!r})\n"
+            "answer = {'rc': 1}",
+        )
+
+    def test_a_failed_ifup_says_the_port_was_taken_out_only_when_it_checked_that_it_was(self):
+        self.fake.storage_case([], ["tap120144i1"])
+        self.attaching_ifup()
+        self.stub("ip", f"os.unlink({str(self.fake.net / 'nic2' / 'master')!r})")
+
+        result = self.run_tasks("storage-bridge.yml", {"pve_storage_nic": "nic2", "pve_storage_apply": True})
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(["ip", "link", "set", "nic2", "nomaster"], self.calls())
+        self.assertIn("nic2 is in no bridge now (checked)", " ".join(result.stdout.split()))
+        self.assertNotIn("STILL A PORT", result.stdout)
+
+    def test_a_failed_ifup_whose_detachment_does_not_work_says_the_port_is_still_in_the_bridge(self):
+        self.fake.storage_case([], ["tap120144i1"])
+        self.attaching_ifup()
+        self.stub("ip", "sys.exit(2)")
+
+        result = self.run_tasks("storage-bridge.yml", {"pve_storage_nic": "nic2", "pve_storage_apply": True})
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("nic2 IS STILL A PORT OF vmbr1", " ".join(result.stdout.split()))
+        self.assertNotIn("is in no bridge now", result.stdout)
+
+    # Intent: HOO-679 review finding. The path check runs before anything opens the file: a FIFO
+    # at the storage path blocks any open, and the facts script reads the interfaces files.
+    def test_a_fifo_at_the_storage_path_is_refused_before_anything_opens_it(self):
+        os.mkfifo(self.storage_file)
+        self.fake.storage_case([], [])
+
+        result = self.run_tasks(
+            "storage-bridge.yml",
+            {
+                "pve_storage_nic": "nic2",
+                "pve_storage_apply": True,
+                "pve_interfaces_files": [str(self.fake.interfaces), str(self.storage_file)],
+            },
+            timeout=90,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("is not a regular file", result.stdout)
+        self.assertEqual(self.writes(), [])
+
+
+    def test_a_failed_ifup_leaves_a_port_that_was_already_in_the_bridge_where_it_was(self):
+        self.fake.storage_case(["nic2"], [])
+        self.answers["ifup vmbr1"] = {"rc": 1}
+
+        result = self.run_tasks("storage-bridge.yml", {"pve_storage_nic": "nic2", "pve_storage_apply": True})
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn(["ip", "link", "set", "nic2", "nomaster"], self.calls())
+        self.assertFalse(self.storage_file.exists())
+
+    # Rule (HOO-679): deploy-storage writes vmbr1 only when it holds no physical port but the
+    # named one, verify-storage passes only when the named port is its one physical port, and
+    # guest ports never change either verdict. Bounded check: every set of physical ports
+    # drawn from nic1 and nic2, with no guest port, one tap and a tap plus a veth, for each
+    # named port, run through the real task files. The expected answers come from the set.
+    GUEST_SETS = ([], ["tap120144i1"], ["tap120144i1", "veth200i0"])
+
+    def test_the_bridge_is_judged_by_its_physical_ports_for_every_port_set(self):
+        cases = 0
+        for physical in ([], ["nic1"], ["nic2"], ["nic1", "nic2"]):
+            for guests in self.GUEST_SETS:
+                for named in ("nic1", "nic2"):
+                    with self.subTest(physical=physical, guests=guests, named=named):
+                        self.fake = FakeNet(self.root / f"case{cases}")
+                        cases += 1
+                        self.fake.storage_case(physical, guests)
+                        if self.storage_file.exists():
+                            self.storage_file.unlink()
+
+                        result = self.run_tasks(
+                            "storage-bridge.yml", {"pve_storage_nic": named, "pve_storage_apply": True}
+                        )
+
+                        if set(physical) <= {named}:
+                            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                            self.assertEqual(self.writes(), [["ifup", "vmbr1"]])
+                            self.assertIn(f"    bridge-ports {named}\n", self.storage_file.read_text())
+                        else:
+                            self.assertNotEqual(result.returncode, 0)
+                            self.assertEqual(self.writes(), [])
+                            self.assertFalse(self.storage_file.exists())
+
+                        verdict = self.run_tasks(
+                            "storage-verify.yml", {"pve_storage_nic": named}
+                        )
+                        bridge_check = f"vmbr1 exists and has exactly {named} as its physical port"
+                        passes = physical == [named]
+                        self.assertIn(("PASS - " if passes else "FAIL - ") + bridge_check, verdict.stdout)
+                        # Whole-run verdict: the only other failing check is the stanza file, which
+                        # exists only after a deploy that was allowed to write it.
+                        if passes:
+                            self.assertEqual(verdict.returncode, 0, verdict.stdout + verdict.stderr)
+                        else:
+                            self.assertNotEqual(verdict.returncode, 0)
+        self.assertEqual(cases, 24)
+
     # storage-verify.yml
 
     def verified_host(self, link=False, speed=None):
@@ -385,7 +651,7 @@ class StorageTaskTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("FAIL", result.stdout)
-        self.assertIn("PASS - vmbr1 exists and has exactly enp5s0 as its port", result.stdout)
+        self.assertIn("PASS - vmbr1 exists and has exactly enp5s0 as its physical port", result.stdout)
         self.assertIn("PAUSED - enp5s0 link check: STORAGE_LINKS_CABLED is not confirmed", result.stdout)
 
     def test_verify_fails_the_link_check_when_the_cable_is_confirmed_but_there_is_no_link(self):
@@ -433,7 +699,7 @@ class StorageTaskTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("enp5s0: aa:bb:cc:dd:ee:01, link down, in no bridge, no address", result.stdout)
         self.assertIn("enp2s0: aa:bb:cc:dd:ee:01, link up at 1000 Mbit/s, port of vmbr0", result.stdout)
-        self.assertIn("vmbr0: ports enp2s0", result.stdout)
+        self.assertIn("vmbr0: physical ports enp2s0", result.stdout)
         self.assertEqual(self.writes(), [])
 
 

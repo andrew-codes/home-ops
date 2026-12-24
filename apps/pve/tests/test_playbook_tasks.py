@@ -33,6 +33,7 @@ import unittest
 
 from fake_storage_sysfs import FakeHost, guard_module
 from fake_sysfs import FakeSysfs
+from test_pve_storage_nic import ADDRESSES, ROUTE, FakeNet
 
 APP = pathlib.Path(__file__).resolve().parent.parent
 DEPLOY = APP / "src" / "deploy"
@@ -225,6 +226,48 @@ class PlaybookTaskTests(unittest.TestCase):
         self.assertIn("auto vmbr0\niface vmbr0 inet dhcp\n    bridge-ports nic0\n", rendered)
         self.assertNotIn("inet static", rendered)
         self.assertNotIn("192.0.2.10", rendered)
+
+    # storage-bridge.yml and storage-verify.yml, with k8s-main's tap on vmbr1.
+    # Intent: HOO-679 part storage-move-tooling - the playbook judges vmbr1 by its physical
+    # ports, so storage can move from nic1 to nic2 while k8s-main runs.
+    def storage_host(self, physical):
+        fake = FakeNet(self.root / "fake")
+        fake.storage_case(physical, ["tap120144i1"])
+        for command in ("ip", "ifup"):
+            stub = self.root / "bin" / command
+            stub.write_text(STUB)
+            stub.chmod(0o755)
+        self.answer("ip -j addr show", json.dumps(ADDRESSES))
+        self.answer("ip -j route show default", json.dumps(ROUTE))
+        return {
+            "pve_sys_net": str(fake.net),
+            "pve_interfaces_files": [str(fake.interfaces)],
+            "pve_storage_interfaces_file": str(self.root / "storage-file"),
+            "pve_storage_nic": "nic2",
+        }
+
+    def test_storage_bridge_reports_vmbr1_up_with_nic2_beside_a_guest_tap(self):
+        variables = self.storage_host(["nic2"])
+
+        result = self.run_tasks("storage-bridge.yml", variables)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("vmbr1: up with nic2", result.stdout)
+
+    def test_storage_bridge_refuses_with_the_physical_port_rule_when_nic1_is_still_in_vmbr1(self):
+        variables = self.storage_host(["nic1"])
+
+        result = self.run_tasks("storage-bridge.yml", {**variables, "pve_storage_apply": True})
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("already has another physical port (guest ports do not count)", result.stdout)
+
+    def test_storage_probe_shows_the_physical_ports_and_the_guest_ports_apart(self):
+        variables = self.storage_host(["nic2"])
+
+        result = self.run_tasks("storage-probe.yml", variables)
+
+        self.assertIn("vmbr1: physical ports nic2, other ports (guests, not counted) tap120144i1", result.stdout)
 
     # storage-guard-report.yml, the last step of storage-guard.yml
 

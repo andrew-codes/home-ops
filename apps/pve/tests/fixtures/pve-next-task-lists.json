@@ -220,6 +220,8 @@
  ],
  "storage-bridge.yml": [
   "Require the name of the spare port\tTAGS: [storage]",
+  "Look at the storage interfaces file\tTAGS: [storage]",
+  "Refuse a storage path that holds something other than a regular file\tTAGS: [storage]",
   "Read the physical ports, the bridges and the default route\tTAGS: [storage]",
   "Record the ports of the host\tTAGS: [storage]",
   "Find the spare port and the bridge\tTAGS: [storage]",

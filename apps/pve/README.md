@@ -827,11 +827,33 @@ What the play checks before it writes anything, and refuses on:
 - the port is not a physical port of the host, or does not exist;
 - the port is already a port of a bridge, or configured as one in any interfaces file (so the port `vmbr0` uses is refused);
 - the port holds an address;
-- `vmbr1` already has another port, or holds the default route.
+- `vmbr1` already has another physical port (an entry whose `/sys/class/net/<port>/device` exists), or holds the default route. A guest's tap or veth on `vmbr1`, such as k8s-main's `tap120144i1`, never counts, so the play does not refuse while k8s-main runs.
 
-It writes `/etc/network/interfaces.d/storage` (picked up by the `source` line in `interfaces.j2`), checks it with `ifreload --all --syntax-check`, and runs `ifup vmbr1`. When the check or `ifup` fails the previous file is put back, or the new one removed. `verify-storage` checks that the port exists, `vmbr1` has exactly that port and no address, the file is what this app writes, the default route is still on the management bridge, and (with the cable confirmed) the link is up, with its speed.
+It writes `/etc/network/interfaces.d/storage` (picked up by the `source` line in `interfaces.j2`), checks it with `ifreload --all --syntax-check`, and runs `ifup vmbr1`. When the check or `ifup` fails the previous file is put back, or the new one removed. `verify-storage` checks that the port exists, `vmbr1` has exactly that physical port (guest ports are ignored) and no address, the file is what this app writes, the default route is still on the management bridge, and (with the cable confirmed) the link is up, with its speed.
 
 Confirmed on 2026-12-15: the spare port is nic1, it sits in its own bridge `vmbr1` that round 1 wrote and brought up on pve-next, and it linked at 1000 Mbit/s. Unconfirmed: that `ifup vmbr1` leaves `vmbr0` untouched on the real host, which the link and bridge checks above would show. The tests run the task files on localhost against a fake `/sys/class/net`, saved `ip -j` answers and stand-in `ifup` and `ifreload`, so they do not show the real host's behaviour.
+
+`probe-storage` lists each bridge's physical ports apart from its other ports (taps, veths, bridges), which the checks above ignore.
+
+#### Moving `vmbr1` to another port
+
+Use this to move storage from one physical port to another, for example nic1 to a new card's port, while k8s-main runs. The play judges only physical ports, so the guest's tap may stay in `vmbr1`. Storage pauses from step 3 until the link is up in step 6. `deploy-storage` keeps no backup file in `/etc/network/interfaces.d`, because ifupdown2 imports every file there and joins the `bridge-ports` of each `vmbr1` stanza; before the first move, check that `ls /etc/network/interfaces.d` shows only `storage`.
+
+The storage port guard (section 13) is built for the I226-V chip of nic1 and refuses any other chip as `no_identity`, so it has to leave before the port does, and it does not guard the new port.
+
+1. While nic1 is still healthy, retire the guard: steps 1 to 3 of the [guard rollback](#storage-port-guard-rollback). A guard that is still running would put nic1 back into `vmbr1` after step 3.
+2. Read the new port with `probe-storage` and make sure it is free (no bridge, no address). Pin its name first if it has a changing one.
+3. Take the old port out of the bridge, at the console or over the management bridge: `ip link set <old> nomaster`.
+4. Write the bridge with the new port: `PVE_STORAGE_NIC=<new> PVE_STORAGE_BRIDGE=apply OP_VAULT=home-ops nx run pve:deploy-storage`. It refuses while another physical port is in `vmbr1`, and a failed syntax check or `ifup` puts the previous file back (a file this run created is removed, a directory or link at that path is refused and never touched) and, after a failed `ifup`, takes the new port back out of the bridge with `ip link set <new> nomaster`.
+5. Read the live bridge membership, and move the cable only on a match: `ls /sys/class/net/vmbr1/brif` must succeed and list `<new>` as the only physical port (a name with a `/sys/class/net/<name>/device` entry) together with k8s-main's tap (`tap120144i1`). Every other result is a stop and never permission to move the cable: a listing that fails or a missing `vmbr1`, only the tap and no physical port, the old port still listed, a second physical port, or the tap missing. After a stop the apply has succeeded, so the new stanza is on disk and the way back is the **Step 5 check failed** entry below, not the one for a failed step 4. On a match, move the cable from the old port to the new one (same switch port).
+6. Check: `STORAGE_LINKS_CABLED=confirmed PVE_STORAGE_NIC=<new> OP_VAULT=home-ops nx run pve:verify-storage`. It passes only when `<new>` is the one physical port of `vmbr1`.
+
+Way back, by how far the move got:
+
+- **Before step 3** (nothing moved): reinstall the guard with `PVE_STORAGE_NIC=<old> OP_VAULT=home-ops nx run pve:deploy-storage-guard`. Leave a new card out if it was the cause.
+- **Step 4 failed** (the cable is still in the old port): the play takes the new port out of `vmbr1` itself and says so only after reading it back; when it says `<new>` IS STILL A PORT OF `vmbr1`, run `ip link set <new> nomaster` yourself. Whatever it said, read the bridge before going on: `ls /sys/class/net/vmbr1/brif` must not list `<new>` (a port with no carrier can still be in the bridge, so `NO-CARRIER` proves nothing). Then put the old port back with `ip link set <old> master vmbr1` and `ip link set <old> up`, check with `verify-storage` for `<old>`, then reinstall the guard as above.
+- **Step 5 check failed** (the apply succeeded, so `/etc/network/interfaces.d/storage` already holds the new port; the cable is still in the old port, leave it there): putting the old port back with `ip link set` alone would leave the new stanza on disk, to attach the new port again at the next boot or `ifup`. Reapply the old stanza instead. First `ip link set <new> nomaster`, then read `ls /sys/class/net/vmbr1/brif` again. If `<old>` is now the only physical port, leave it attached and do not take it down by hand: the live path is already the old one, and only the stanza on disk needs rewriting. If no physical port is listed, the play attaches `<old>` itself. If any other physical port is listed, stop and look. Then run `PVE_STORAGE_NIC=<old> PVE_STORAGE_BRIDGE=apply OP_VAULT=home-ops nx run pve:deploy-storage`, the same rollback as below, which rewrites the old stanza. Storage counts as restored only when `ls /sys/class/net/vmbr1/brif` lists `<old>` as its only physical port and lists k8s-main's tap `tap120144i1`, and `verify-storage` for `<old>` passes. Then reinstall the guard as above.
+- **After step 5 (cable moved):** move the cable back to the old port, `ip link set <new> nomaster`, run `deploy-storage` with `PVE_STORAGE_NIC=<old>`, check with `verify-storage` for `<old>`, then reinstall the guard as above.
 
 #### Storage bridge rollback
 
