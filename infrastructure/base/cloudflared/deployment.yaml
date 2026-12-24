@@ -14,7 +14,7 @@ spec:
     spec:
       containers:
         - name: cloudflared
-          image: cloudflare/cloudflared:2026.10.2
+          image: cloudflare/cloudflared:2026.12.2
           imagePullPolicy: IfNotPresent
           volumeMounts:
             - name: config
