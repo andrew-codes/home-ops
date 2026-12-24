@@ -30,6 +30,7 @@ import { assignProfile, portGate, releaseProfile } from "../ports"
 import type { RunnerPort, SshSource } from "./config"
 import type { Plan, RunnerObserved } from "./plan"
 import {
+  blockedZones,
   buildPlan,
   conflictingAllows,
   desiredNetwork,
@@ -182,7 +183,7 @@ const ensurePolicies = async (
     gatewayZone: gateway._id,
     externalZone: external._id,
     internalZone: internal._id,
-    otherZones: zones.filter((zone) => zone._id !== runners._id),
+    otherZones: blockedZones(zones),
     sources,
   })
   const web = wanted.find(isWeb)

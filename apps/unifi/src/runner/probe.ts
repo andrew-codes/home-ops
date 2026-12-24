@@ -14,6 +14,8 @@ const keys = (value: object | undefined): string =>
 const describeFirewall = (
   observed: RunnerObserved,
   versionKnown: boolean,
+  /** In place of the Mac's runner network's notes, for another network. */
+  ownNotes?: string[],
 ): string[] => {
   const lines: string[] = ["", "Firewall zones (name, key, networks):"]
   for (const zone of observed.zones) {
@@ -67,7 +69,7 @@ const describeFirewall = (
     missing.length === 0
       ? "Compatibility: every field the preflight lists is seen on an existing object. The notes name what is only confirmed by reading back after a write."
       : `Compatibility: NOT seen on any existing object: ${missing.join(", ")}. The plan and apply will refuse.`,
-    ...notes.map((note) => `Note: ${note}`),
+    ...(ownNotes ?? notes).map((note) => `Note: ${note}`),
   )
   return lines
 }

@@ -12,6 +12,7 @@ import type { Observed } from "../storage/plan"
 import { currentProfileId } from "../storage/plan"
 import type { RunnerPort, SshSource } from "./config"
 import { normalizeMac } from "./config"
+import { CI } from "../ci/settings"
 import {
   ALLOWED_DOMAINS,
   KNOWN_MAJOR_VERSIONS,
@@ -132,9 +133,19 @@ const overlaps = (a: string, b: string): boolean => {
   )
 }
 
+/**
+ * The zones the runner network blocks. The CI network is left out: its own
+ * policies block both directions between the two, so adding it changes no rule
+ * here, and `verifyRunner` checks that those blocks are in place.
+ */
+const blockedZones = (zones: FirewallZone[]): FirewallZone[] =>
+  zones.filter(
+    (zone) => zone.name !== RUNNER.zoneName && zone.name !== CI.zoneName,
+  )
+
 const zoneByKey = (
   zones: FirewallZone[],
-  key: "external" | "gateway",
+  key: "external" | "gateway" | "internal",
 ): FirewallZone | undefined =>
   zones.find(
     (zone) =>
@@ -774,9 +785,7 @@ const buildPlan = (
       gatewayZone: gateway._id,
       externalZone: external._id,
       internalZone: internal._id,
-      otherZones: observed.zones.filter(
-        (entry) => entry.name !== RUNNER.zoneName,
-      ),
+      otherZones: blockedZones(observed.zones),
       sources: options.sources,
     })
     const stray = foreignPolicies(prefixed, zone, observed.zones)
@@ -898,6 +907,8 @@ export type {
   Step,
 }
 export {
+  anyEnd,
+  blockedZones,
   buildPlan,
   desiredNetwork,
   desiredPolicies,
@@ -911,6 +922,8 @@ export {
   managedProfileFields,
   networkDrift,
   orderProblem,
+  overlaps,
+  policyBase,
   policyProblem,
   samePolicy,
   shapeEvidence,

@@ -1,8 +1,8 @@
-# UniFi storage VLAN and runner network
+# UniFi storage VLAN, runner network and CI network
 
 Creates the storage VLAN on the UDM and puts the two ports of the storage link into it. The storage link is the 10G NAS NIC 2 and the spare pve-next port, which carry iSCSI between TrueNAS and the `k8s-main` VM so that nothing else shares that network. The whole design is in [the storage network plan](#where-this-fits); this project is only the UniFi part.
 
-It also builds the [runner network](#runner-network) for the Mac that runs CI and the captain's own macOS tests.
+It also builds the [runner network](#runner-network) for the Mac that runs CI and the captain's own macOS tests, and the [CI network](#ci-network) for the VM that runs the Linux CI runner cluster.
 
 It runs on the captain's machine with his own UniFi login. No agent runs it.
 
@@ -114,7 +114,7 @@ The policies, in the order the firewall evaluates them:
 2. DNS (TCP and UDP 53) to the gateway's own address only (`192.168.40.1`). Nothing else in the Gateway zone is reachable.
 3. Block every private range (`10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `169.254/16`) towards the External zone, before the one allow, so a name that resolves to a private address is not reachable.
 4. HTTPS (TCP 443) to the names in `ALLOWED_DOMAINS` (`src/runner/settings.ts`): GitHub, its container registry, the package sources and two Apple names (`apple.com`, `cdn-apple.com`) meant for macOS updates. Whether those two names are enough for updates is not proven until the update row under [After the apply](#after-the-apply-what-is-observed-and-by-whom) has passed. By name, not by address.
-5. Block to every other zone (Internal, External, Gateway, VPN and any later one), one policy each, for IPv4 and IPv6 alike, so the LAN, the NAS, Home Assistant, the Kubernetes API and the Proxmox API are out. A zone added later gets its block the next time the plan runs.
+5. Block to every other zone (Internal, External, Gateway, VPN and any later one, bar the [CI zone](#ci-network), which the CI network's own policies block both ways), one policy each, for IPv4 and IPv6 alike, so the LAN, the NAS, Home Assistant, the Kubernetes API and the Proxmox API are out. A zone added later gets its block the next time the plan runs.
 6. Block every new connection (states `NEW` and `INVALID`) from every other zone into the runner network, one policy each, after the SSH allows of rule 1. Replies to what the Mac started are not new connections and pass. So SSH from the three listed sources is the only way in, and the verify below checks that no other allow exists.
 
 The addresses of the cluster node, firstmate and the captain's computers come from 1Password and the environment, not from this repository.
@@ -152,6 +152,7 @@ The Mac's port is changed only after a fresh read of the controller shows the is
 
 - the Network application is a known version (`11.x`);
 - the controller has what the plan describes, each of our policies is listed once, they are in the planned order (their `index` rises), every other zone's new connections into `Runners` are blocked, and no other policy allows traffic into or out of the `Runners` zone;
+- once a `CI` zone exists, the CI network's two block policies for `Runners` are enabled and as planned;
 - the port is listed in `src/runner/ports.json` and is not an uplink, the zone holds only the runner network and DHCP is on;
 - the Mac, asked over SSH as `RUNNER_MAC_SSH` (allowed from the captain's computers by rule 1), has its default route out of an address on the runner network and through the runner gateway, `RUNNER_MAC_SSH` is that address, its DHCP lease came from the runner gateway, and the gateway answers a DNS query for `github.com` when asked directly. Every probe below then needs the Mac's route to its target to leave through that same interface, and is bound to that address (`curl --interface`, `nc -s`, IPv4, no proxy); if the path cannot be established, that is a FAIL;
 - from the Mac, `curl` gets a 2xx or 3xx answer over HTTPS from `github.com` and `pypi.org`;
@@ -166,7 +167,7 @@ If the Mac cannot be reached over SSH, or `RUNNER_MAC_SSH` is not set, the run f
 OP_VAULT='<vault>' RUNNER_MAC_STOPPED=confirmed UNIFI_RUNNER=remove nx run unifi:runner-apply
 ```
 
-Stop the runner on the Mac and unplug it or turn it off first. While a port still holds the profile, the rollback refuses without `RUNNER_MAC_STOPPED=confirmed` and writes nothing. It then re-reads each switch and releases only the port listed in `src/runner/ports.json` that holds the profile, keeping the port's name and other settings. It puts the port back on `All`, or, on a controller with no profile named `All`, clears only the runner profile from it. If a port holds the profile and `ports.json` is empty, it refuses. Any other port that holds the profile keeps it, and with it the firewall. It deletes the `Runner network - ...` policies, the profile, the network and then the zone only when no port still has the profile, no other profile uses the network and no client is on `192.168.40.0/24`; otherwise the firewall stays. It deletes only policies it recognises as its own, refuses to go on when one of our names is listed twice, and keeps a zone that does not hold exactly the runner network. Before it releases a port or deletes anything, it checks every policy under our name prefix: one that is not exactly ours (our name, our action and our zone at both ends), or a name listed twice, stops the rollback with nothing changed. It also needs the switch to show no link on the Mac's port, as well as `RUNNER_MAC_STOPPED=confirmed`. A policy of someone else, not a controller default, that refers to the runner zone keeps the zone, the network, the profile and our policies, with a KEPT line. A network named `Runners` that is not on VLAN 40 with `192.168.40.1/24` is kept, and so is anything else that is not ours.
+Stop the runner on the Mac and unplug it or turn it off first. While a port still holds the profile, the rollback refuses without `RUNNER_MAC_STOPPED=confirmed` and writes nothing. It then re-reads each switch and releases only the port listed in `src/runner/ports.json` that holds the profile, keeping the port's name and other settings. It puts the port back on `All`, or, on a controller with no profile named `All`, clears only the runner profile from it. If a port holds the profile and `ports.json` is empty, it refuses. Any other port that holds the profile keeps it, and with it the firewall. It deletes the `Runner network - ...` policies, the profile, the network and then the zone only when no port still has the profile, no other profile uses the network and no client is on `192.168.40.0/24`; otherwise the firewall stays. It deletes only policies it recognises as its own, refuses to go on when one of our names is listed twice, and keeps a zone that does not hold exactly the runner network. Before it releases a port or deletes anything, it checks every policy under our name prefix: one that is not exactly ours (our name, our action and our zone at both ends), or a name listed twice, stops the rollback with nothing changed. It also needs the switch to show no link on the Mac's port, as well as `RUNNER_MAC_STOPPED=confirmed`. A policy of someone else, not a controller default, that refers to the runner zone keeps the zone, the network, the profile and our policies, with a KEPT line. The [CI network](#ci-network)'s blocks are such policies: take the CI network out first to remove the runner firewall too. The port is released either way, so a repair works without that. A network named `Runners` that is not on VLAN 40 with `192.168.40.1/24` is kept, and so is anything else that is not ours.
 
 ### What is not proven
 
@@ -185,6 +186,67 @@ Not proven against a live UDM: the field names of a gateway network with DHCP, o
 | The UDM answers DHCP and DNS for the zone                      | The first two checks of `runner-verify`                                                                                                                                                                                                                            | Captain runs it                                                                          |
 
 Only the UniFi commands and the physical cabling are the captain's. The crew can prepare the checkout and the `ports.json` entry once the captain has named the port with the probe. Until the update row has passed, the claim that the two Apple names keep updates working is unproven.
+
+## CI network
+
+A routed VLAN for the VM that runs the Linux CI runner cluster, on the Proxmox node `pve-node-2`, with its own gateway, its own zone and firewall policies. Jobs from a public repository run there, so nothing at home is reachable from it, but it reaches the internet on any port. The code is in `src/ci`, the commands are `ci-probe`, `ci-plan`, `ci-apply` and `ci-verify`. It reuses the runner network's policy code and changes none of the Mac's policies.
+
+| Object                      | Setting                                                                                             |
+| --------------------------- | --------------------------------------------------------------------------------------------------- |
+| Network `CI`                | VLAN 50, gateway on the UDM, no DHCP (the VM has a static address), IPv6 off                        |
+| Firewall zone `CI`          | Holds only that network                                                                             |
+| Policies `CI network - ...` | See below, in this order                                                                            |
+| Switch port                 | None of its own: the VM's NIC is tagged on the node's bridge, so the node's port must pass the VLAN |
+
+The subnet is in `src/ci/settings.ts`. The VM uses public DNS resolvers, so nothing on the router is open to CI: no DNS, DHCP or management.
+
+The policies, in the order the firewall evaluates them:
+
+1. SSH (TCP 22) in from the MacBook Pro (`CI_MACBOOK_IPS`).
+2. The Kubernetes API (TCP 6443) in from the MacBook Pro.
+3. The metric ports (`CI_METRIC_PORTS`: TCP 9100 for the node exporter and 30080 for the runner listener) in from the cluster node (`k8s/ip`).
+4. Block every private range towards the External zone, before the one allow out.
+5. Block the storage network.
+6. Allow CI to the External zone on any port and protocol.
+7. Block from CI to every other zone by name (Internal, Gateway, VPN, the Mac's `Runners` and any later one), for IPv4 and IPv6. The block to Internal covers new connections only (`NEW` and `INVALID`), so replies to the MacBook Pro and the cluster node pass.
+8. Block new connections from every zone into CI by name.
+
+A zone added later gets its two blocks the next time `ci-apply` runs, and `ci-verify` fails until then.
+
+### Run order
+
+Run these from the MacBook Pro whose address is in `CI_MACBOOK_IPS`. Reserve that address on the router first: the SSH and API allows match it exactly. The command below reads it from the default network interface.
+
+```bash
+export OP_VAULT='<vault>'
+export CI_MACBOOK_IPS="$(ipconfig getifaddr "$(route -n get default | awk '/interface:/{print $2}')")"
+nx run unifi:ci-probe                  # read-only: the field names, whether the VLAN is free, the node's port
+nx run unifi:ci-plan                   # read-only: what would change
+UNIFI_CI=apply nx run unifi:ci-apply
+nx run unifi:ci-verify                 # read-only PASS/FAIL
+```
+
+Without `UNIFI_CI=apply`, `ci-apply` prints the plan and says `HELD`. Credentials, `UNIFI_PORT` and `UNIFI_TLS_FINGERPRINT` are as for storage.
+
+### The node's switch port
+
+`ci-probe`, `ci-plan`, `ci-apply` and `ci-verify` find the port behind `pve-node-2` in the controller's client list (by `pve-node-2/host` or `pve-node-2/hostname`) and fail when its profile would drop the tagged VLAN. When the controller does not list the node, the check says so and fails. Set `CI_NODE_PORT='<switch mac>/<port>'` to name the port instead. Only that one port is read: uplinks between switches are not checked.
+
+### How apply writes
+
+Every allow is written disabled. When each rule, the order and the absence of other allows read back as planned, the allows are enabled one at a time, each read back. Any failure disables all of them and says whether each one reads back disabled. A change to anything but an allow is refused while a device is on the CI network, so stop the VM first; repairing an allow is not. A VLAN or subnet another network uses, a network or zone named `CI` that is not ours, and a policy under our prefix that is not exactly ours all stop the run.
+
+### Rollback
+
+```bash
+UNIFI_CI=remove nx run unifi:ci-apply
+```
+
+Stop the VM first: it refuses while a device is on the network. It deletes the allows, then the blocks, the network and the zone. It keeps what it cannot tell is ours, and keeps the zone while someone else's policy refers to it.
+
+### What is not proven
+
+Not proven against a live UDM: the address match and comma separated port list on the allows, the field names of a gateway network without DHCP, and that the controller's own return rules leave the blocks in the planned order. The tests use an in-memory controller. `ci-verify` reads what the controller stores, so that the router refuses CI is only shown by a probe from a runner pod once the cluster is up.
 
 ## Where this fits
 
