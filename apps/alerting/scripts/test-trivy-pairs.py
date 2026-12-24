@@ -17,7 +17,8 @@ if mode not in ("before", "after") or len(sys.argv) != 3:
 before = mode == "before"
 rule_path = sys.argv[2]
 
-# The three newer findings (CVE-2026-123158 on Home Assistant, and on kustomize-controller) come from the December 24
+# The four newer findings (CVE-2026-115490, CVE-2026-116375 and CVE-2026-123158 on Home Assistant, and CVE-2026-123158 on
+# kustomize-controller) come from the December 24
 # scans (Home Assistant 2026.12.2, 2026.12.3 and dev; kustomize v1.9.5),
 # not from the live metric. They use the tag the other pairs of their image use, so each image keeps one tag here.
 PAIRS = [
@@ -32,6 +33,8 @@ PAIRS = [
     ("ghcr.io", "fluxcd/kustomize-controller", "v1.9.5", "CVE-2026-123158", "10.2_p1-r1"),
     ("index.docker.io", "homeassistant/home-assistant", "2026.12", "CVE-2026-135736", "8.1.4-r0"),
     ("index.docker.io", "homeassistant/home-assistant", "2026.12", "CVE-2026-58016", "2.88.4-r1"),
+    ("index.docker.io", "homeassistant/home-assistant", "2026.12", "CVE-2026-115490", "3.6.8-r0"),
+    ("index.docker.io", "homeassistant/home-assistant", "2026.12", "CVE-2026-116375", "3.6.8-r0"),
     ("index.docker.io", "homeassistant/home-assistant", "2026.12", "CVE-2026-123158", "10.3_p1-r2"),
     ("index.docker.io", "library/postgres", "18.3", "CVE-2025-68121", "1.24.13, 1.25.7, 1.26.0-rc.3"),
     ("index.docker.io", "library/postgres", "18.3", "CVE-2026-13221", "5.40.1-6+deb13u1"),
