@@ -2,6 +2,8 @@
 
 Trivy Operator scans cluster workloads for image vulnerabilities and exposed secrets, and assesses Kubernetes configuration and RBAC. The dashboard is **Trivy Operator Dashboard** in Grafana. The operator and its Trivy server run in `trivy-system`; the server uses an `emptyDir` cache and does not depend on the storage link. SBOM generation and node infrastructure assessment are disabled. No node scan job reads etcd data or node keys.
 
+The dashboard vendors Grafana.com dashboard 17813, revision 2. Local changes add the fixable-CVE table, bind VictoriaMetrics, include both RBAC and configuration report scopes, preserve image identities and adjust table wrapping and secret-count scaling. Keep these changes when updating the upstream dashboard.
+
 The operator and scanner images are pinned by digest. Scanner jobs are limited to two at a time. vmagent scrapes the operator every minute and keeps only Critical and High per-CVE series; the vulnerability summary still includes all severities. Kube-state-metrics reads cluster and namespaced RBAC reports and exposes each check separately, using the report's owner name. This keeps hashed role names identifiable and ensures an exception does not hide a different finding on the same role.
 
 ## Alerts
@@ -18,7 +20,7 @@ Trivy's Critical RBAC checks flag some existing permissions that the installed c
 | --- | --- | --- |
 | `cluster-admin` | `AVD-KSV-0044`, `AVD-KSV-0046` | Kubernetes' built-in administrator role has broad permissions. |
 | `admin`, `edit`, `system:aggregate-to-edit` | `AVD-KSV-0041` | Kubernetes aggregates workload-management permissions into its standard roles. |
-| `system:node`, `system:controller:legacy-service-account-token-cleaner`, `kube-state-metrics` | `AVD-KSV-0041` | These existing roles read or manage Secrets for node, token cleanup or metrics functions. |
+| `system:node`, `system:controller:legacy-service-account-token-cleaner`, `kube-state-metrics`, `secrets-unsealer` | `AVD-KSV-0041` | These existing roles read or manage Secrets for node, token cleanup, metrics or sealed-secret reconciliation. |
 | `system:kube-controller-manager` | `AVD-KSV-0041`, `AVD-KSV-0046` | The Kubernetes controller manager operates across resource types. |
 | `system:controller:namespace-controller`, `system:controller:generic-garbage-collector`, `system:controller:resourcequota-controller`, `system:controller:horizontal-pod-autoscaler` | `AVD-KSV-0046` | These built-in controllers discover or manage resources across API groups. |
 | `crd-controller-default` | `AVD-KSV-0041`, `AVD-KSV-0046` | Flux reconciles cluster resources and Secrets. |
@@ -36,10 +38,10 @@ The operator does not have global Secret or ServiceAccount access. Its `regcred`
 OP_VAULT=home-ops yarn nx generate @ha/secrets:seal production --target=trivy-regcred
 ```
 
-The generator reads the existing registry item and updates only the Trivy namespace's sealed credential and kustomization. Rotate the default namespace copy separately when needed. Never commit unsealed credentials.
+The targeted generator reads the existing registry item and updates only the Trivy namespace's sealed credential and kustomization. A full production seal regenerates both namespace-scoped copies, including during sealing-key recovery. Never commit unsealed credentials.
 
 The chart's `.trivyignore.yaml` is the accepted-risk list for vulnerabilities. Add an entry only after review, with its reason and expiry; remove it when the risk no longer applies. Unfixed vulnerabilities remain visible in the dashboard and reports, but do not trigger the fixable-CVE alert.
 
 ## Checking the deployment
 
-From the operator's approved cluster-access environment, check the `trivy-system` pods and the `trivy-operator` vmagent target. Inspect `VulnerabilityReport`, `ExposedSecretReport`, `ConfigAuditReport`, `RbacAssessmentReport` and `ClusterRbacAssessmentReport` resources for individual findings. Cluster role checks are also available as `kube_trivy_cluster_rbac_check_success`. The dashboard's fixable-CVE table groups findings by image registry, repository and tag.
+From the operator's approved cluster-access environment, check the `trivy-system` pods and the `trivy-operator` vmagent target. Inspect `VulnerabilityReport`, `ExposedSecretReport`, `ConfigAuditReport`, `ClusterConfigAuditReport`, `RbacAssessmentReport` and `ClusterRbacAssessmentReport` resources for individual findings. Cluster role checks are also available as `kube_trivy_cluster_rbac_check_success`. The dashboard's fixable-CVE table groups findings by image registry, repository and tag. One image incident covers fixable critical CVEs and exposed secrets together. Jira keeps the original incident description, so use the dashboard and reports for current findings.

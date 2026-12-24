@@ -30,7 +30,7 @@ spec:
           resources: ["backups", "backuprepositories"]
           verbs: ["list", "watch"]
         - apiGroups: ["aquasecurity.github.io"]
-          resources: ["clusterrbacassessmentreports", "rbacassessmentreports"]
+          resources: ["clusterrbacassessmentreports", "rbacassessmentreports", "clusterconfigauditreports"]
           verbs: ["list", "watch"]
     # Exports kube_job_labels, which names the repository of each Velero
     # maintenance Job for the Velero backups dashboard. The Job name cannot: it
@@ -52,10 +52,44 @@ spec:
             - groupVersionKind:
                 group: aquasecurity.github.io
                 version: v1alpha1
+                kind: ClusterConfigAuditReport
+              metricNamePrefix: kube_trivy_cluster_config
+              labelsFromPath:
+                resource_kind: [metadata, ownerReferences, "0", kind]
+                resource_name: [metadata, ownerReferences, "0", name]
+              metrics:
+                - name: critical
+                  help: Critical cluster configuration findings.
+                  each:
+                    type: Gauge
+                    gauge:
+                      path: [report, summary, criticalCount]
+                - name: high
+                  help: High cluster configuration findings.
+                  each:
+                    type: Gauge
+                    gauge:
+                      path: [report, summary, highCount]
+                - name: medium
+                  help: Medium cluster configuration findings.
+                  each:
+                    type: Gauge
+                    gauge:
+                      path: [report, summary, mediumCount]
+                - name: low
+                  help: Low cluster configuration findings.
+                  each:
+                    type: Gauge
+                    gauge:
+                      path: [report, summary, lowCount]
+            - groupVersionKind:
+                group: aquasecurity.github.io
+                version: v1alpha1
                 kind: ClusterRbacAssessmentReport
               metricNamePrefix: kube_trivy_cluster_rbac
               labelsFromPath:
                 role: [metadata, ownerReferences, "0", name]
+                kind: [metadata, ownerReferences, "0", kind]
               metrics:
                 - name: check_success
                   help: Whether a Trivy cluster RBAC check passed.
@@ -75,6 +109,7 @@ spec:
               labelsFromPath:
                 namespace: [metadata, namespace]
                 role: [metadata, ownerReferences, "0", name]
+                kind: [metadata, ownerReferences, "0", kind]
               metrics:
                 - name: check_success
                   help: Whether a Trivy namespaced RBAC check passed.

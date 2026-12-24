@@ -698,6 +698,8 @@ variables:
   resolved: "{{ trigger.json.alerts | selectattr('status', 'eq', 'resolved') | list }}"
   alerts: "{{ firing + resolved }}"
   names: "{{ alerts | map(attribute='labels.alertname') | unique | list }}"
+  truncated: "{{ trigger.json.truncatedAlerts | default(0) | int }}"
+  security_group: "{{ trigger.json.groupLabels.alertname | default('') if trigger.json.commonLabels.category | default('') == 'security' else '' }}"
   title: >-
     {%- if firing | count > 0 -%}
     {{ severity | upper }}: {{ firing[0].annotations.summary }}{% if firing | count > 1 %} (+{{ firing | count - 1 }} more){% endif %}
@@ -711,6 +713,9 @@ variables:
     {% for a in resolved -%}
     ✅ Resolved: {{ a.annotations.summary }}
     {% endfor -%}
+    {% if truncated > 0 -%}
+    {{ truncated }} more alerts are available in Details.
+    {% endif -%}
   details: >-
     {{ grafana }}/alerting/groups?alertmanager=alertmanager{% if names | count == 1 %}&queryString={{ ('alertname="' ~ names[0] ~ '"') | urlencode }}{% endif %}
   dashboard: >-
@@ -740,7 +745,7 @@ actions:
       critical: "{{ severity == 'critical' and firing | count > 0 }}"
       url: "{{ details }}"
       actions: "{{ buttons }}"
-      tag: alertmanager-{{ severity }}
+      tag: "alertmanager-{{ severity }}{% if security_group %}-{{ security_group }}{% endif %}"
       thread: alertmanager
 ```
 
@@ -877,4 +882,4 @@ At most a few more checks (for example backup jobs that ping on success) are exp
 
 The Trivy security rules notify on fixable Critical image vulnerabilities, Critical image secrets, High private keys, and Critical configuration and RBAC findings. Security incidents follow the existing Jira route and a normal Home Assistant push route with a 24-hour repeat. A two-hour firing hold bridges report refreshes. The complete absence of image vulnerability reports also alerts; it does not detect one missing workload report.
 
-The operator, dashboard, per-check RBAC exceptions and private-image credential procedure are documented in [Trivy Operator](../../../infrastructure/base/trivy-operator/README.md).
+The operator, dashboard, per-check RBAC exceptions and private-image credential procedure are documented in [Trivy Operator](../../../infrastructure/base/trivy-operator/README.md). After deploying these rules, update the existing Home Assistant automation above: security groups need distinct notification tags and a visible truncated-alert count.

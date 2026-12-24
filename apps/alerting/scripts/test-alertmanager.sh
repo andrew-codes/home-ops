@@ -55,7 +55,7 @@ route() {
 route "jira-incidents,home-assistant" severity=critical alertname=KubeletDown
 route "jira-incidents,home-assistant" severity=warning incident=true alertname=TargetDown
 trivy_rules="$root/../../deployments/production/alerting/trivy-vmrules.yaml"
-for alert in CriticalVulnerabilityFixable ImageSecretExposed CriticalConfigurationFinding CriticalRoleFinding CriticalClusterRoleFinding TrivyReportsMissing; do
+for alert in CriticalImageFinding CriticalConfigurationFinding CriticalClusterConfigurationFinding CriticalRoleFinding CriticalClusterRoleFinding TrivyReportsMissing; do
   labels="$(yq -r '.spec.groups[].rules[] | select(.alert == "'"$alert"'") | (["alertname=" + .alert] + (.labels | to_entries | map(.key + "=" + .value)))[]' <"$trivy_rules")"
   [[ -n "$labels" ]] || fail "no Trivy rule $alert"
   mapfile -t rule_labels <<<"$labels"

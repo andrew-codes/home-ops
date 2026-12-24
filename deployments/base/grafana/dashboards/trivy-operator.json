@@ -79,7 +79,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "count by (image_registry, image_repository, image_tag) (trivy_vulnerability_id{severity=\"Critical\",fixed_version!=\"\"})",
+          "expr": "count by (image_registry, image_repository, image_tag) (max by (image_registry, image_repository, image_tag, vuln_id) (trivy_vulnerability_id{severity=\"Critical\",fixed_version!=\"\"}))",
           "instant": true,
           "range": false,
           "format": "table",
@@ -93,8 +93,64 @@
         "showHeader": true
       },
       "fieldConfig": {
-        "defaults": {},
-        "overrides": []
+        "defaults": {
+          "custom": {
+            "cellOptions": {
+              "type": "auto",
+              "wrapText": true
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Registry"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Image"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 240
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Tag"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 200
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Fixable findings"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 150
+              }
+            ]
+          }
+        ]
       },
       "transformations": [
         {
@@ -266,7 +322,7 @@
               },
               "editorMode": "code",
               "exemplar": false,
-              "expr": "sum(trivy_resource_configaudits)",
+              "expr": "(sum(trivy_resource_configaudits) or vector(0)) + (sum(kube_trivy_cluster_config_critical) or vector(0)) + (sum(kube_trivy_cluster_config_high) or vector(0)) + (sum(kube_trivy_cluster_config_medium) or vector(0)) + (sum(kube_trivy_cluster_config_low) or vector(0))",
               "hide": false,
               "instant": true,
               "legendFormat": "Misconfiguration",
@@ -294,7 +350,7 @@
               },
               "editorMode": "code",
               "exemplar": false,
-              "expr": "sum(trivy_clusterrole_clusterrbacassessments)",
+              "expr": "(sum(trivy_clusterrole_clusterrbacassessments) or vector(0)) + (sum(trivy_role_rbacassessments) or vector(0))",
               "hide": false,
               "instant": true,
               "legendFormat": "RBAC Assessment",
@@ -619,9 +675,12 @@
               },
               "custom": {
                 "align": "left",
-                "displayMode": "color-text",
-                "filterable": true,
-                "inspect": false
+                "cellOptions": {
+                  "type": "auto",
+                  "wrapText": true
+                },
+                "filterable": false,
+                "inspect": true
               },
               "mappings": [],
               "thresholds": {
@@ -653,24 +712,68 @@
                 },
                 "properties": [
                   {
-                    "id": "custom.displayMode",
-                    "value": "json-view"
-                  },
-                  {
                     "id": "custom.width",
-                    "value": 350
+                    "value": 360
                   }
                 ]
               },
               {
                 "matcher": {
                   "id": "byName",
-                  "options": "image_tag"
+                  "options": "Critical"
                 },
                 "properties": [
                   {
-                    "id": "custom.displayMode",
-                    "value": "json-view"
+                    "id": "custom.width",
+                    "value": 70
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "High"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 70
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Medium"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 70
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Low"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 70
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Unknown"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 70
                   }
                 ]
               }
@@ -692,7 +795,7 @@
               ],
               "show": false
             },
-            "frameIndex": 1,
+            "frameIndex": 0,
             "showHeader": true,
             "sortBy": []
           },
@@ -704,125 +807,37 @@
                 "uid": "${DS_PROMETHEUS}"
               },
               "editorMode": "code",
-              "exemplar": false,
-              "expr": "sum(trivy_image_vulnerabilities{severity=\"Critical\"}) by (image_repository,image_tag)",
+              "expr": "label_join(label_join(max by (image_registry, image_repository, image_tag, severity) (trivy_image_vulnerabilities), \"image_path\", \"/\", \"image_registry\", \"image_repository\"), \"Image\", \":\", \"image_path\", \"image_tag\")",
               "format": "table",
               "instant": true,
               "range": false,
               "refId": "A"
-            },
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${DS_PROMETHEUS}"
-              },
-              "editorMode": "code",
-              "exemplar": false,
-              "expr": "sum(trivy_image_vulnerabilities{severity=\"High\"}) by (image_repository,image_tag)",
-              "format": "table",
-              "hide": false,
-              "instant": true,
-              "range": false,
-              "refId": "B"
-            },
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${DS_PROMETHEUS}"
-              },
-              "editorMode": "code",
-              "exemplar": false,
-              "expr": "sum(trivy_image_vulnerabilities{severity=\"Medium\"}) by (image_repository,image_tag)",
-              "format": "table",
-              "hide": false,
-              "instant": true,
-              "range": false,
-              "refId": "C"
-            },
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${DS_PROMETHEUS}"
-              },
-              "editorMode": "code",
-              "exemplar": false,
-              "expr": "sum(trivy_image_vulnerabilities{severity=\"Low\"}) by (image_repository,image_tag)",
-              "format": "table",
-              "hide": false,
-              "instant": true,
-              "range": false,
-              "refId": "D"
-            },
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${DS_PROMETHEUS}"
-              },
-              "editorMode": "code",
-              "exemplar": false,
-              "expr": "sum(trivy_image_vulnerabilities{severity=\"Unknown\"}) by (image_repository,image_tag)",
-              "format": "table",
-              "hide": false,
-              "instant": true,
-              "range": false,
-              "refId": "E"
             }
           ],
           "title": "Vulnerability by Image",
           "transformations": [
             {
-              "id": "filterFieldsByName",
+              "id": "groupingToMatrix",
               "options": {
-                "include": {
-                  "names": [
-                    "image_repository",
-                    "image_tag",
-                    "Value #A",
-                    "Value #B",
-                    "Value #C",
-                    "Value #D",
-                    "Value #E"
-                  ]
-                }
-              }
-            },
-            {
-              "id": "seriesToColumns",
-              "options": {
-                "byField": "image_repository"
-              }
-            },
-            {
-              "id": "filterFieldsByName",
-              "options": {
-                "include": {
-                  "names": [
-                    "image_repository",
-                    "Value #A",
-                    "Value #B",
-                    "Value #C",
-                    "Value #D",
-                    "Value #E",
-                    "image_tag 1"
-                  ]
-                }
+                "columnField": "severity",
+                "rowField": "Image",
+                "valueField": "Value",
+                "emptyValue": "null"
               }
             },
             {
               "id": "organize",
               "options": {
-                "excludeByName": {
-                  "image_tag": false
+                "indexByName": {
+                  "Image\\severity": 0,
+                  "Critical": 1,
+                  "High": 2,
+                  "Medium": 3,
+                  "Low": 4,
+                  "Unknown": 5
                 },
-                "indexByName": {},
                 "renameByName": {
-                  "Value #A": "Critical",
-                  "Value #B": "High",
-                  "Value #C": "Medium",
-                  "Value #D": "Low",
-                  "Value #E": "Unknown",
-                  "image_repository": "Image",
-                  "image_tag": "Tag"
+                  "Image\\severity": "Image"
                 }
               }
             }
@@ -973,7 +988,7 @@
               },
               "editorMode": "code",
               "exemplar": false,
-              "expr": "sum(trivy_resource_configaudits{severity=\"Critical\"})",
+              "expr": "sum(trivy_resource_configaudits{severity=\"Critical\"}) + (sum(kube_trivy_cluster_config_critical) or vector(0))",
               "instant": true,
               "legendFormat": "Critical",
               "range": false,
@@ -986,7 +1001,7 @@
               },
               "editorMode": "code",
               "exemplar": false,
-              "expr": "sum(trivy_resource_configaudits{severity=\"High\"})",
+              "expr": "sum(trivy_resource_configaudits{severity=\"High\"}) + (sum(kube_trivy_cluster_config_high) or vector(0))",
               "hide": false,
               "instant": true,
               "legendFormat": "High",
@@ -1000,7 +1015,7 @@
               },
               "editorMode": "code",
               "exemplar": false,
-              "expr": "sum(trivy_resource_configaudits{severity=\"Medium\"})",
+              "expr": "sum(trivy_resource_configaudits{severity=\"Medium\"}) + (sum(kube_trivy_cluster_config_medium) or vector(0))",
               "hide": false,
               "instant": true,
               "legendFormat": "Medium",
@@ -1014,7 +1029,7 @@
               },
               "editorMode": "code",
               "exemplar": false,
-              "expr": "sum(trivy_resource_configaudits{severity=\"Low\"})",
+              "expr": "sum(trivy_resource_configaudits{severity=\"Low\"}) + (sum(kube_trivy_cluster_config_low) or vector(0))",
               "hide": false,
               "instant": true,
               "legendFormat": "Low",
@@ -1169,7 +1184,7 @@
               },
               "editorMode": "code",
               "exemplar": false,
-              "expr": "sum(trivy_role_rbacassessments{severity=\"Critical\"})",
+              "expr": "(sum(trivy_role_rbacassessments{severity=\"Critical\"}) or vector(0)) + (sum(trivy_clusterrole_clusterrbacassessments{severity=\"Critical\"}) or vector(0))",
               "instant": true,
               "legendFormat": "Critical",
               "range": false,
@@ -1182,7 +1197,7 @@
               },
               "editorMode": "code",
               "exemplar": false,
-              "expr": "sum(trivy_role_rbacassessments{severity=\"High\"})",
+              "expr": "(sum(trivy_role_rbacassessments{severity=\"High\"}) or vector(0)) + (sum(trivy_clusterrole_clusterrbacassessments{severity=\"High\"}) or vector(0))",
               "hide": false,
               "instant": true,
               "legendFormat": "High",
@@ -1196,7 +1211,7 @@
               },
               "editorMode": "code",
               "exemplar": false,
-              "expr": "sum(trivy_role_rbacassessments{severity=\"Medium\"})",
+              "expr": "(sum(trivy_role_rbacassessments{severity=\"Medium\"}) or vector(0)) + (sum(trivy_clusterrole_clusterrbacassessments{severity=\"Medium\"}) or vector(0))",
               "hide": false,
               "instant": true,
               "legendFormat": "Medium",
@@ -1210,7 +1225,7 @@
               },
               "editorMode": "code",
               "exemplar": false,
-              "expr": "sum(trivy_role_rbacassessments{severity=\"Low\"})",
+              "expr": "(sum(trivy_role_rbacassessments{severity=\"Low\"}) or vector(0)) + (sum(trivy_clusterrole_clusterrbacassessments{severity=\"Low\"}) or vector(0))",
               "hide": false,
               "instant": true,
               "legendFormat": "Low",
@@ -1224,7 +1239,7 @@
               },
               "editorMode": "code",
               "exemplar": false,
-              "expr": "sum(trivy_role_rbacassessments{severity=\"UNKNOWN\"})",
+              "expr": "(sum(trivy_role_rbacassessments{severity=\"Unknown\"}) or vector(0)) + (sum(trivy_clusterrole_clusterrbacassessments{severity=\"Unknown\"}) or vector(0))",
               "hide": false,
               "instant": true,
               "legendFormat": "Unknown",
@@ -1288,7 +1303,8 @@
                 },
                 "thresholdsStyle": {
                   "mode": "off"
-                }
+                },
+                "axisSoftMax": null
               },
               "mappings": [],
               "thresholds": {
@@ -1302,7 +1318,9 @@
                     "value": 1
                   }
                 ]
-              }
+              },
+              "min": 0,
+              "decimals": 0
             },
             "overrides": []
           },
@@ -1362,7 +1380,7 @@
     "list": [
       {
         "current": {},
-        "hide": 0,
+        "hide": 2,
         "includeAll": false,
         "label": "datasource",
         "multi": false,
@@ -1371,7 +1389,7 @@
         "query": "prometheus",
         "queryValue": "",
         "refresh": 1,
-        "regex": "",
+        "regex": "/^victoriametrics$/",
         "skipUrlSync": false,
         "type": "datasource"
       }
