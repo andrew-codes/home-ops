@@ -25,7 +25,9 @@ import threading
 import unittest
 import urllib.parse
 
-from reach_order_spec import order_violations
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+from reach_order_spec import order_violations  # noqa: E402
 
 APP = pathlib.Path(__file__).resolve().parent.parent
 DEPLOY = APP / "src" / "deploy"
