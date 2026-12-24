@@ -760,12 +760,12 @@ class GrafanaPanelReads:
         (panel,) = [p for p in dashboard["panels"] if p["title"] == title]
         return panel
 
-    def frames(self, title, start=None, end=None, expr=None, max_points=None, now=None):
+    def frames(self, title, start=None, end=None, expr=None, max_points=None, now=None, ref="A"):
         """The saved target sent as Grafana sends it for a range, as {legend: [(unix second, value)]}.
         The browser fills $__from and $__to (milliseconds) into the query text; the query API does not, so this does.
         `now` stands in for the store's now() in the query text, so a range can be read as it was the minutes after a midnight."""
         panel = self.panel(title)
-        (target,) = panel["targets"]
+        (target,) = [t for t in panel["targets"] if t["refId"] == ref]
         start, end = start or self.END - 7 * DAY, end or self.END
         instant = bool(target.get("instant"))
         max_points = max_points or panel.get("maxDataPoints", 1000)
@@ -1118,6 +1118,22 @@ class TaskPanelsTests(GrafanaPanelReads, unittest.TestCase):
                     self.assertTrue(set(v for _, v in interior) <= allowed, (project, sorted(set(v for _, v in interior))))
                     every_step = set(range((self.END - 365 * DAY) // DAY * DAY, self.END // DAY * DAY + 1, DAY))
                     self.assertEqual(sorted(every_step - {t for t, _ in found[project]}), sorted(self.M - n * DAY for n in range(min(self.PAUSE), max(self.PAUSE) + 2)))
+
+    def test_the_charts_draw_every_day_of_the_range_as_a_slot_so_both_partial_days_and_the_pause_show(self):
+        # Intent: the captain chose to show both partial days and to leave unsupported days blank. A bar chart puts one
+        # category per joined row, so a day with no bar must still have a row: the grid query supplies one row per step.
+        for title in ("Tasks completed per day", "Pull requests merged per day"):
+            with self.subTest(panel=title):
+                panel = self.panel(title)
+                self.assertEqual(panel["type"], "barchart")
+                self.assertEqual([t["id"] for t in panel["transformations"]], ["joinByField", "filterFieldsByName"])
+                for span in (30, 365):
+                    start = self.END - span * DAY
+                    every_step = list(range(start // DAY * DAY, self.END // DAY * DAY + 1, DAY))
+                    (grid,) = self.frames(title, start=start, ref="B").values()
+                    self.assertEqual([t for t, _ in grid], every_step)
+                    self.assertEqual(every_step[0] <= start, True)
+                    self.assertTrue(all(t in every_step for points in self.bars(title, span).values() for t, _ in points))
 
     def test_a_stat_whose_start_or_end_falls_in_the_pause_is_unavailable_not_zero(self):
         in_pause = self.END - 55 * DAY

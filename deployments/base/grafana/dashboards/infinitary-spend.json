@@ -1356,10 +1356,10 @@
       }
     },
     {
-      "type": "timeseries",
+      "type": "barchart",
       "title": "Tasks completed per day",
       "id": 27,
-      "description": "Tasks closed as answered, finished, merged, landed, released or settled in each day, stacked by project. A bar is one day, from its time to the next midnight; the panel allows enough points for a day's step across the two years the store keeps. Grafana puts the steps at midnight UTC for absolute ranges and at midnight in the browser's offset for relative ranges. The first bar is cut at the range's start and the last at its end, so, over a range without a pause, the buckets the query returns and the legend total add up to the Tasks completed stat; a day with none reads 0. Grafana draws a bar at most 200 pixels wide, so on a range of only a few days the bars can be narrower than a day, and a first bar clipped by the range's start can fall outside the drawn area; the legend total still counts it, so the bars a person can see may add up to less than the stat. Each bar is the total at its end minus the total at its start, so a deleted task lowers it and a project new that day counts from zero. The exporter sends a complete snapshot of its running totals every five minutes and then a marker. A total counts only at the exact five-minute point of a marker, and a snapshot with no series of a family is that family at zero; a point at or before the record's origin counts 0; any other point is unknown, never 0. The one allowance is the end of a range within 15 minutes of now, which reads the newest complete snapshot up to 15 minutes old because the newest marker trails now. A bar is left out when either end is unknown (the bars' interior midnights use exact markers only), so a pause shows as a gap and not as one day's change; the stat over the same range still includes what closed during the pause, so the buckets add up to it only where the range holds none.",
+      "description": "Tasks closed as answered, finished, merged, landed, released or settled in each day, stacked by project. A bar is one day, from its time to the next midnight; the panel allows enough points for a day's step across the two years the store keeps. Grafana puts the steps at midnight UTC for absolute ranges and at midnight in the browser's offset for relative ranges. The first bar is cut at the range's start and the last at its end, so, over a range without a pause, the bars and the legend total add up to the Tasks completed stat; a day with none reads 0. The chart is a bar chart with one labelled slot per day, so the clipped first and last days are always drawn at the same width as the others; a day with no bar is an empty slot, and the slots are dates in the browser's time zone. Each bar is the total at its end minus the total at its start, so a deleted task lowers it and a project new that day counts from zero. The exporter sends a complete snapshot of its running totals every five minutes and then a marker. A total counts only at the exact five-minute point of a marker, and a snapshot with no series of a family is that family at zero; a point at or before the record's origin counts 0; any other point is unknown, never 0. The one allowance is the end of a range within 15 minutes of now, which reads the newest complete snapshot up to 15 minutes old because the newest marker trails now. A bar is left out when either end is unknown (the bars' interior midnights use exact markers only), so a pause shows as a gap and not as one day's change; the stat over the same range still includes what closed during the pause, so the bars add up to it only where the range holds none.",
       "gridPos": {
         "h": 9,
         "w": 12,
@@ -1383,6 +1383,19 @@
           "instant": false,
           "range": true,
           "interval": "1d"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "vector(0)",
+          "legendFormat": "grid",
+          "refId": "B",
+          "instant": false,
+          "range": true,
+          "interval": "1d"
         }
       ],
       "fieldConfig": {
@@ -1394,17 +1407,13 @@
             "mode": "palette-classic"
           },
           "custom": {
-            "drawStyle": "bars",
-            "lineWidth": 1,
-            "fillOpacity": 80,
-            "showPoints": "never",
-            "spanNulls": false,
             "stacking": {
               "mode": "normal",
               "group": "A"
             },
-            "barAlignment": 1,
-            "barWidthFactor": 1
+            "fillOpacity": 80,
+            "lineWidth": 1,
+            "barAlignment": 0
           },
           "mappings": []
         },
@@ -1422,15 +1431,43 @@
         "tooltip": {
           "mode": "multi",
           "sort": "desc"
-        }
+        },
+        "xField": "Time",
+        "stacking": "normal",
+        "showValue": "never",
+        "xTickLabelRotation": 0,
+        "xTickLabelSpacing": 100,
+        "barWidth": 0.9,
+        "groupWidth": 0.9,
+        "orientation": "vertical",
+        "fullHighlight": false
       },
-      "maxDataPoints": 1000
+      "maxDataPoints": 1000,
+      "transformations": [
+        {
+          "id": "joinByField",
+          "options": {
+            "byField": "Time",
+            "mode": "outer"
+          }
+        },
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "exclude": {
+              "names": [
+                "grid"
+              ]
+            }
+          }
+        }
+      ]
     },
     {
-      "type": "timeseries",
+      "type": "barchart",
       "title": "Pull requests merged per day",
       "id": 28,
-      "description": "Pull requests merged (kind merged) in each day, stacked by project. A bar is one day, from its time to the next midnight; the panel allows enough points for a day's step across the two years the store keeps. Grafana puts the steps at midnight UTC for absolute ranges and at midnight in the browser's offset for relative ranges. The first bar is cut at the range's start and the last at its end, so, over a range without a pause, the buckets the query returns and the legend total add up to the Pull requests merged stat; a day with none reads 0. Grafana draws a bar at most 200 pixels wide, so on a range of only a few days the bars can be narrower than a day, and a first bar clipped by the range's start can fall outside the drawn area; the legend total still counts it, so the bars a person can see may add up to less than the stat. Each bar is the total at its end minus the total at its start, so a deleted task lowers it and a project new that day counts from zero. The exporter sends a complete snapshot of its running totals every five minutes and then a marker. A total counts only at the exact five-minute point of a marker, and a snapshot with no series of a family is that family at zero; a point at or before the record's origin counts 0; any other point is unknown, never 0. The one allowance is the end of a range within 15 minutes of now, which reads the newest complete snapshot up to 15 minutes old because the newest marker trails now. A bar is left out when either end is unknown (the bars' interior midnights use exact markers only), so a pause shows as a gap and not as one day's change; the stat over the same range still includes what closed during the pause, so the buckets add up to it only where the range holds none.",
+      "description": "Pull requests merged (kind merged) in each day, stacked by project. A bar is one day, from its time to the next midnight; the panel allows enough points for a day's step across the two years the store keeps. Grafana puts the steps at midnight UTC for absolute ranges and at midnight in the browser's offset for relative ranges. The first bar is cut at the range's start and the last at its end, so, over a range without a pause, the bars and the legend total add up to the Pull requests merged stat; a day with none reads 0. The chart is a bar chart with one labelled slot per day, so the clipped first and last days are always drawn at the same width as the others; a day with no bar is an empty slot, and the slots are dates in the browser's time zone. Each bar is the total at its end minus the total at its start, so a deleted task lowers it and a project new that day counts from zero. The exporter sends a complete snapshot of its running totals every five minutes and then a marker. A total counts only at the exact five-minute point of a marker, and a snapshot with no series of a family is that family at zero; a point at or before the record's origin counts 0; any other point is unknown, never 0. The one allowance is the end of a range within 15 minutes of now, which reads the newest complete snapshot up to 15 minutes old because the newest marker trails now. A bar is left out when either end is unknown (the bars' interior midnights use exact markers only), so a pause shows as a gap and not as one day's change; the stat over the same range still includes what closed during the pause, so the bars add up to it only where the range holds none.",
       "gridPos": {
         "h": 9,
         "w": 12,
@@ -1454,6 +1491,19 @@
           "instant": false,
           "range": true,
           "interval": "1d"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "vector(0)",
+          "legendFormat": "grid",
+          "refId": "B",
+          "instant": false,
+          "range": true,
+          "interval": "1d"
         }
       ],
       "fieldConfig": {
@@ -1465,17 +1515,13 @@
             "mode": "palette-classic"
           },
           "custom": {
-            "drawStyle": "bars",
-            "lineWidth": 1,
-            "fillOpacity": 80,
-            "showPoints": "never",
-            "spanNulls": false,
             "stacking": {
               "mode": "normal",
               "group": "A"
             },
-            "barAlignment": 1,
-            "barWidthFactor": 1
+            "fillOpacity": 80,
+            "lineWidth": 1,
+            "barAlignment": 0
           },
           "mappings": []
         },
@@ -1493,9 +1539,37 @@
         "tooltip": {
           "mode": "multi",
           "sort": "desc"
-        }
+        },
+        "xField": "Time",
+        "stacking": "normal",
+        "showValue": "never",
+        "xTickLabelRotation": 0,
+        "xTickLabelSpacing": 100,
+        "barWidth": 0.9,
+        "groupWidth": 0.9,
+        "orientation": "vertical",
+        "fullHighlight": false
       },
-      "maxDataPoints": 1000
+      "maxDataPoints": 1000,
+      "transformations": [
+        {
+          "id": "joinByField",
+          "options": {
+            "byField": "Time",
+            "mode": "outer"
+          }
+        },
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "exclude": {
+              "names": [
+                "grid"
+              ]
+            }
+          }
+        }
+      ]
     }
   ],
   "refresh": "5m",
