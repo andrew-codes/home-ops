@@ -98,8 +98,14 @@ def firing(registry, repository, tag):
 listed_pairs = {(repository, cve) for _, repository, _, cve, _ in PAIRS}
 rule_text = open(rule_path).read()
 rule_pairs = set()
-for repository, cves in re.findall(r'image_repository="([^"]+)", vuln_id=~"([^"]+)"', rule_text):
+paired_selectors = re.findall(r'image_repository="([^"]+)", vuln_id=~"([^"]+)"', rule_text)
+for repository, cves in paired_selectors:
     rule_pairs.update((repository, cve) for cve in cves.split("|"))
+# The rule has one unfiltered trivy_vulnerability_id selector (severity Critical) and one selector per exception.
+# An exception written without both labels, such as one for a whole image, is not read above, so the count catches it.
+selectors = len(re.findall(r"trivy_vulnerability_id\{", rule_text))
+if selectors != len(paired_selectors) + 1:
+    raise SystemExit(f"Rule has {selectors} trivy_vulnerability_id selectors, but only {len(paired_selectors)} are image and CVE pairs")
 if rule_pairs != listed_pairs:
     only_rule = sorted(rule_pairs - listed_pairs)
     only_pairs = sorted(listed_pairs - rule_pairs)
