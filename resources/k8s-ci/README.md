@@ -41,7 +41,8 @@ keys there without a check, so compare each one:
 1. In the node's shell in the Proxmox web UI, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
 2. On the MacBook Pro, run `ssh-keygen -l -F <host>`, with `<host>` as the `pve-node-2/host` field
    has it. The ED25519 fingerprint must match.
-3. If no key is listed, run `ssh andrew@<host>` and compare the fingerprint before you accept it.
+3. If no ED25519 key is listed, run `ssh -o HostKeyAlgorithms=ssh-ed25519 andrew@<host>` and compare the
+   fingerprint before you accept it.
 4. Do the same for pve-next with the `pve-next/host` field.
 
 `provision` records the key of the VM itself. It reads the key through the node's guest agent.
@@ -50,9 +51,14 @@ keys there without a check, so compare each one:
 the macOS keychain. Copy the cluster's CA over the checked SSH login, then trust it for TLS:
 
 ```sh
-ssh -o StrictHostKeyChecking=yes andrew@<pve-next host> sudo cat /etc/pve/pve-root-ca.pem >pve-root-ca.pem
-security add-trusted-cert -r trustRoot -p ssl -k ~/Library/Keychains/login.keychain-db pve-root-ca.pem
+ssh -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 andrew@<pve-next host> \
+  sudo cat /etc/pve/pve-root-ca.pem >pve-root-ca.pem
+security add-trusted-cert -r trustRoot -p ssl -s <pve-next host> \
+  -k ~/Library/Keychains/login.keychain-db pve-root-ca.pem
 ```
+
+Keep `-s <pve-next host>`, with the value of the `pve-next/host` field. It trusts the CA for that host
+only. Every cluster node holds the CA's private key, so do not trust it for other sites.
 
 The `pve-next/host` value must be a name or an address that the certificate lists. On pve-next,
 `openssl x509 -in /etc/pve/local/pve-ssl.pem -noout -ext subjectAltName` shows them.
@@ -68,7 +74,7 @@ The `pve-next/host` value must be a name or an address that the certificate list
 ## Run order
 
 Run these from the MacBook Pro. The VM accepts SSH and the Kubernetes API from it only. Do
-[Trust the machines](#trust-the-machines) before step 3.
+[Trust the machines](#trust-the-machines) before step 4.
 
 1. Set up the new node, then join it to the Proxmox cluster ([adding another node](../../apps/pve/README.md#adding-another-node),
    [forming the cluster](../../apps/pve/README.md#forming-the-cluster)).
@@ -77,10 +83,14 @@ Run these from the MacBook Pro. The VM accepts SSH and the Kubernetes API from i
 2. Before the first `provision`, make sure that the nightly PBS job leaves VM `30200` out. The
    operator runs `OP_VAULT=home-ops nx run pve:deploy`. Then read the job back on pve-next:
    `sudo pvesh get /cluster/backup/daily-pbs --output-format json` must show `"exclude":"30200"`.
-3. `OP_VAULT=home-ops nx run resource-k8s-ci:provision --diskStorage=<storage>`. On the node,
+3. Before the first `provision`, the operator applies the CI network (`unifi:ci-apply`), and
+   `unifi:ci-verify` passes. Follow the [CI network run order](../../apps/unifi/README.md#ci-network).
+   Without the network, the VM cannot install its guest agent, and `provision` times out after it made
+   the VM.
+4. `OP_VAULT=home-ops nx run resource-k8s-ci:provision --diskStorage=<storage>`. On the node,
    `pvesm status` lists the storages. There is no default.
-4. `OP_VAULT=home-ops nx run resource-k8s-ci:deploy`
-5. `OP_VAULT=home-ops nx run resource-k8s-ci:verify`
+5. `OP_VAULT=home-ops nx run resource-k8s-ci:deploy`
+6. `OP_VAULT=home-ops nx run resource-k8s-ci:verify`
 
 `provision` reads the fields `pve-node-2/hostname`, `pve-node-2/host`, `pve-next/host`,
 `pve-next/password`, `proxmox/ssh-key/public` and `dev/ssh-key/public`.

@@ -4,7 +4,8 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 
-// The captain's choice on the review of this change: verify the SSH host keys.
+// Every login checks the host key, so the play records the key the guest agent
+// reports and no other.
 const playbook = path.join(__dirname, "..", "provision.yml")
 const tmpDirs: string[] = []
 let ssh: net.Server

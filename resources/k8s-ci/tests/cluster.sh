@@ -30,8 +30,9 @@ echo "$name ansible_host=$ip ansible_ssh_private_key_file=$work/key ansible_pyth
 
 play() {
   local playbook="$1"
+  [[ $playbook == */* ]] || playbook="deployment/$playbook"
   shift
-  ansible-playbook --inventory "$work/inventory" "src/deployment/$playbook" \
+  ansible-playbook --inventory "$work/inventory" "src/$playbook" \
     --extra-vars "node_ip=$ip kubeconfig_path=$kubeconfig known_hosts_file=$work/known_hosts" \
     "$@" 2>&1 | tee "$work/last.log"
 }
@@ -41,23 +42,29 @@ fail() {
 }
 pass() { echo "PASS - $*"; }
 
-# clusters/ci comes with the runner manifests; until the artifact holds it, verify
-# applies a small path that every published artifact has.
 # What provision.yml records from the guest agent.
 trust() { echo "$ip $(cut -d' ' -f1,2 <<<"$1")" >"$work/known_hosts"; }
 # Returns when boot is complete, so sshd listens. A container reports "degraded".
 docker exec "$name" systemctl is-system-running --wait >/dev/null || true
 : >"$work/known_hosts"
-for known in "no key" "another key"; do
-  if play deploy.yml >/dev/null; then
-    fail "deploy logged in with $known trusted"
-  fi
-  grep -q "Host key verification failed" "$work/last.log" || fail "with $known trusted, deploy failed for another reason"
-  trust "$(cat "$work/key.pub")"
+for known in "no key" "another key" "a key of another type"; do
+  for playbook in provision/pve-prepare.yml provision/provision.yml deployment/deploy.yml deployment/verify.yml; do
+    # vm_id and guest_ip let provision.yml's first task reach its login.
+    if play "$playbook" --extra-vars "vm_id=30200 guest_ip=$ip" >/dev/null; then
+      fail "$playbook logged in with $known trusted"
+    fi
+    grep -q "Host key verification failed" "$work/last.log" || fail "with $known trusted, $playbook failed for another reason"
+  done
+  case $known in
+  "no key") trust "$(cat "$work/key.pub")" ;;
+  "another key") trust "$(docker exec "$name" cat /etc/ssh/ssh_host_rsa_key.pub)" ;;
+  esac
 done
-pass "deploy refuses a host whose key is not the trusted one"
+pass "every playbook refuses a host whose ED25519 key is not the trusted one"
 trust "$(docker exec "$name" cat /etc/ssh/ssh_host_ed25519_key.pub)"
 
+# clusters/ci comes with the runner manifests; until the artifact holds it, verify
+# applies a small path that every published artifact has.
 stand_in=(--extra-vars "flux_path=./infrastructure/base/sealed-secrets")
 previous=(--extra-vars "k3s_version=v1.36.8+k3s1 k3s_sha256=6f549a6b19f92a3626de9490ac63ae5286504e42de05aca58de85a7d95ac0ae8")
 

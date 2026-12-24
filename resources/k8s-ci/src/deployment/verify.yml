@@ -9,8 +9,6 @@
     - ../ssh.yml
   vars:
     node_name: k8s-ci
-    # provision recorded this key type, and an older entry of another type must not win.
-    host_key_options: -o HostKeyAlgorithms=ssh-ed25519
     kubectl: /usr/local/bin/k3s kubectl
 
   tasks:
