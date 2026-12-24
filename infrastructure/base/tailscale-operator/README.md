@@ -2,7 +2,17 @@
 
 The operator gives a Service or Ingress its own tailnet device, a MagicDNS name and a Tailscale-issued HTTPS certificate. Grafana has one: [`deployments/base/grafana/ingress.yaml`](../../../deployments/base/grafana/ingress.yaml) serves it at `https://grafana.<tailnet>.ts.net`, so the Grafana CLI (`gcx`) works from any tailnet machine. Browsers reach `https://grafana.smith-simms.family` through the `home-gateway` LoadBalancer Service (`infrastructure/production/gateway`, tag `tag:home-gateway`); Grafana is no longer exposed through the Cloudflare tunnel. The Proxmox LXC in `apps/tailscale` (subnet router and exit node) is not involved.
 
-Flux runs the operator through the `tailscale-operator` Kustomization in [`clusters/production/infrastructure.yaml`](../../../clusters/production/infrastructure.yaml), in the `tailscale` namespace. Until the OAuth secret below is sealed and committed, the operator pod cannot start and that Kustomization stays unready. Only the home gateway depends on that Kustomization, and the Grafana Ingress does nothing without the operator.
+Flux runs the operator through the `tailscale-operator` Kustomization in [`clusters/production/infrastructure.yaml`](../../../clusters/production/infrastructure.yaml). That Kustomization lives in the `default` namespace and installs the operator into the `tailscale` namespace. Until the OAuth secret below is sealed and committed, the operator pod cannot start and that Kustomization stays unready. Only the home gateway depends on that Kustomization, and the Grafana Ingress does nothing without the operator.
+
+## Version and upgrades
+
+The HelmRelease pins the chart version. The operator image and the proxy images it creates (the Grafana Ingress proxy and the `home-gateway` proxy) follow the operator's own release, so they all move together. The current pin is chart `1.106.6`, with the operator and default proxy images at `v1.106.6`.
+
+To upgrade, pick the newest stable chart at `https://pkgs.tailscale.com/helmcharts/index.yaml` and set `spec.chart.spec.version`. After the change merges, check that Flux reports the HelmRelease Ready at the new version, that the operator pod and both proxies run the new image, and that each proxy keeps its tailnet device. Then check Grafana over the tailnet and a gateway route.
+
+To roll back, set `spec.chart.spec.version` to `1.104.7`, the previous matched release. Its chart archive is `tailscale-operator-1.104.7-1794525520-55d1df3c16b2ac1871908b78f37b4c341b963b3bb626ab1c18ed48b69620ef8b.tgz`, with sha256 `55d1df3c16b2ac1871908b78f37b4c341b963b3bb626ab1c18ed48b69620ef8b`. The chart's CRDs are templates, so Helm applies them with each release, upgrade and rollback alike. The `crds: CreateReplace` setting in the HelmRelease covers only a chart's `crds/` directory, which this chart does not use.
+
+Chart `1.106.6` stops rendering the static `proxies` Role and RoleBinding that `1.104.7` rendered. The `proxies` ServiceAccount stays. The operator already held `roles` and `rolebindings` permissions in `1.104.7`, and it creates each proxy's account and Role itself. So after the upgrade each proxy gets its own account and Role, and restarts once while it migrates. Check that each proxy comes back Ready and keeps its tailnet device, since the proxies store their state in Secrets.
 
 ## One-time setup
 
