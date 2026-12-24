@@ -29,9 +29,20 @@
       changed_when: false
       failed_when: installed_tailscale.rc != 0 or not installed_tailscale.stdout.startswith('installed ')
 
-    - name: Refresh package indexes
-      ansible.builtin.apt:
-        update_cache: yes
+    - name: Refresh the signed Tailscale package index
+      ansible.builtin.command:
+        argv:
+          - apt-get
+          - -o
+          - Dir::Etc::sourcelist=/etc/apt/sources.list.d/tailscale.list
+          - -o
+          - Dir::Etc::sourceparts=-
+          - -o
+          - APT::Get::List-Cleanup=0
+          - -o
+          - APT::Update::Error-Mode=any
+          - update
+      changed_when: false
 
     - name: Read versions from the stable Noble source
       ansible.builtin.command:
@@ -56,21 +67,20 @@
     - name: Compare the installed and stable versions
       ansible.builtin.import_tasks: compare.yml
 
-    - name: Upgrade only Tailscale when stable is newer
+    - name: Apply the stable package when needed
+      ansible.builtin.import_tasks: install.yml
+
+    - name: Read the client and daemon versions
       ansible.builtin.command:
-        argv:
-          - apt-get
-          - -o
-          - Dir::Etc::sourcelist=/etc/apt/sources.list.d/tailscale.list
-          - -o
-          - Dir::Etc::sourceparts=-
-          - --assume-yes
-          - --only-upgrade
-          - install
-          - "tailscale={{ stable_versions.stdout_lines[0].split('|')[1] | trim }}"
-      environment:
-        DEBIAN_FRONTEND: noninteractive
-      when: needs_update.rc == 0
+        argv: [tailscale, version, --daemon, --json]
+      register: tailscale_versions
+      changed_when: false
+
+    - name: Require matching client and daemon versions
+      ansible.builtin.assert:
+        that:
+          - (tailscale_versions.stdout | from_json).long == (tailscale_versions.stdout | from_json).daemonLong
+        fail_msg: The installed Tailscale client and running daemon differ. Check the daemon before continuing.
 
     - name: Read Tailscale preferences
       ansible.builtin.command:

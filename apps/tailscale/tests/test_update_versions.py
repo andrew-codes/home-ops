@@ -2,20 +2,22 @@
 
 import itertools
 import json
+import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
-COMPARE = pathlib.Path(__file__).resolve().parent.parent / "src/update/compare.yml"
+TASKS = pathlib.Path(__file__).resolve().parent.parent / "src/update"
 ANSIBLE = shutil.which("ansible-playbook")
 DPKG = shutil.which("dpkg")
 
 
 @unittest.skipUnless(ANSIBLE and DPKG, "ansible-playbook and dpkg are required")
 class UpdateVersionTests(unittest.TestCase):
-    def test_only_a_newer_stable_version_selects_an_upgrade(self):
+    def test_only_a_newer_stable_version_invokes_the_package_update(self):
         # These stable releases were reported by the approved inventory.
         versions = ("1.104.7", "1.106.5", "1.106.6")
         plays = []
@@ -33,15 +35,35 @@ class UpdateVersionTests(unittest.TestCase):
                     ]},
                 },
                 "tasks": [
-                    {"import_tasks": str(COMPARE)},
+                    {"import_tasks": str(TASKS / "compare.yml")},
+                    {"import_tasks": str(TASKS / "install.yml")},
                     {"assert": {"that": [f"needs_update.rc == {0 if installed_index < stable_index else 1}"]}},
                 ],
             })
         with tempfile.TemporaryDirectory() as directory:
-            play = pathlib.Path(directory) / "versions.json"
+            root = pathlib.Path(directory)
+            play = root / "versions.json"
             play.write_text(json.dumps(plays))
+            record = root / "packages.jsonl"
+            standin = root / "apt-get"
+            standin.write_text(
+                f"#!{sys.executable}\n"
+                "import json, os, sys\n"
+                "with open(os.environ['PACKAGE_RECORD'], 'a') as out:\n"
+                "    out.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            )
+            standin.chmod(0o755)
             result = subprocess.run(
                 [ANSIBLE, "-i", "localhost,", str(play)],
                 text=True, capture_output=True, check=False,
+                env={**os.environ, "PATH": f"{root}:{os.environ['PATH']}",
+                     "PACKAGE_RECORD": str(record)},
             )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            calls = [json.loads(line) for line in record.read_text().splitlines()]
+        self.assertEqual([call[-1] for call in calls], [
+            "tailscale=1.106.5", "tailscale=1.106.6", "tailscale=1.106.6"
+        ])
+        for call in calls:
+            self.assertIn("--only-upgrade", call)
+            self.assertIn("Dpkg::Options::=--force-confold", call)
