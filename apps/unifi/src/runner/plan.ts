@@ -188,6 +188,16 @@ const anyEnd = (zone: string, extra: Partial<FirewallPolicyEnd> = {}) => ({
   ...extra,
 })
 
+/**
+ * A match on addresses or CIDR ranges listed in the policy itself. The router
+ * refuses a specific match that does not say how it is given.
+ */
+const listed = (ips: string[]) => ({
+  matching_target: "IP",
+  matching_target_type: "SPECIFIC",
+  ips,
+})
+
 const policyName = (suffix: string): string => `${RUNNER.policyPrefix}${suffix}`
 
 const WEB_POLICY = policyName("https to GitHub and package sources")
@@ -205,6 +215,10 @@ const desiredPolicies = (context: PolicyContext): Array<FirewallPolicyBody> => {
     action: "ALLOW",
     create_allow_respond: true,
   }
+  // The router refuses a return rule towards Gateway and External. Replies come
+  // back through its own rules for established connections, which the blocks
+  // into the runner network leave to them by matching new ones only.
+  const allowOut = { ...allow, create_allow_respond: false }
   const block = {
     ...policyBase,
     action: "BLOCK",
@@ -215,23 +229,19 @@ const desiredPolicies = (context: PolicyContext): Array<FirewallPolicyBody> => {
       ...allow,
       name: policyName(`ssh from ${source.label}`),
       protocol: "tcp",
-      source: anyEnd(context.internalZone, {
-        matching_target: "IP",
-        ips: source.ips,
-      }),
+      source: anyEnd(context.internalZone, listed(source.ips)),
       destination: anyEnd(context.runnersZone, {
         port_matching_type: "SPECIFIC",
         port: "22",
       }),
     })),
     {
-      ...allow,
+      ...allowOut,
       name: policyName("dns to the gateway"),
       protocol: "tcp_udp",
       source: anyEnd(context.runnersZone),
       destination: anyEnd(context.gatewayZone, {
-        matching_target: "IP",
-        ips: [RUNNER.gateway],
+        ...listed([RUNNER.gateway]),
         port_matching_type: "SPECIFIC",
         port: "53",
       }),
@@ -241,18 +251,16 @@ const desiredPolicies = (context: PolicyContext): Array<FirewallPolicyBody> => {
       name: policyName("block private addresses"),
       protocol: "all",
       source: anyEnd(context.runnersZone),
-      destination: anyEnd(context.externalZone, {
-        matching_target: "IP",
-        ips: PRIVATE_RANGES,
-      }),
+      destination: anyEnd(context.externalZone, listed(PRIVATE_RANGES)),
     },
     {
-      ...allow,
+      ...allowOut,
       name: WEB_POLICY,
       protocol: "tcp",
       source: anyEnd(context.runnersZone),
       destination: anyEnd(context.externalZone, {
         matching_target: "WEB",
+        matching_target_type: "SPECIFIC",
         web_domains: ALLOWED_DOMAINS,
         port_matching_type: "SPECIFIC",
         port: "443",
@@ -501,6 +509,7 @@ const PROFILE_PATHS = [
 const READ_BACK_FIELDS = [
   "policy.source.ips (an IP match on the SSH allows)",
   "policy.destination.web_domains (the domain list)",
+  "policy.source.matching_target_type and policy.destination.matching_target_type (how a match on addresses or domains is given)",
 ]
 
 /**
@@ -938,6 +947,7 @@ export {
   foreignPolicies,
   isOurPolicy,
   isOurNetwork,
+  listed,
   managedProfileFields,
   networkDrift,
   orderProblem,

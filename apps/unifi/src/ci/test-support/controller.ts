@@ -7,6 +7,7 @@ import {
   switchConfig,
   switchState,
 } from "../../storage/test-support/fixtures"
+import { refuseAsRouter } from "../../test-support/refusal"
 
 const LEGACY = "/proxy/network/api/s/default"
 const V2 = "/proxy/network/v2/api/site/default"
@@ -59,53 +60,12 @@ interface Options {
   store?: (policy: Row) => Row
   /** Fails policy reads once this many writes were made. */
   failReadAfter?: number
-  /** Which policy writes are held to the router's refusals. Every one by default. */
-  judged?: (policy: Row) => boolean
   /** Fails the Nth read of the policies, once. */
   failRead?: number
   /** Runs before every read, so a test can change what the next one sees. */
   beforeRead?: (state: State, path: string) => void
   /** Runs after every write that took effect. */
   afterWrite?: (state: State, write: Write) => void
-}
-
-/**
- * The error the router answers a policy write with, or nothing when it takes
- * it. The source's missing type is what a live Network 11 router answered
- * apply. The destination's code and the return rule's refusal are as public
- * UniFi clients report them from their own routers; the destination's message
- * text is made to match the source's.
- */
-const refusal = (policy: Row, zones: Row[]): Row | undefined => {
-  for (const side of ["source", "destination"] as const) {
-    const end = policy[side]
-    if (
-      end?.matching_target !== "ANY" &&
-      !["SPECIFIC", "OBJECT"].includes(end?.matching_target_type)
-    ) {
-      return {
-        code:
-          side === "source"
-            ? "api.err.MissingFirewallPolicySourceMatchingTargetType"
-            : "api.err.MissingFirewallDestinationMatchingTargetType",
-        message: `Missing Firewall policy ${side} matching target type`,
-      }
-    }
-  }
-  const to = zones.find(
-    (zone) => zone._id === policy.destination?.zone_id,
-  )?.zone_key
-  // Left out, the router takes it as true.
-  if (
-    policy.create_allow_respond !== false &&
-    (policy.action !== "ALLOW" || to === "external" || to === "gateway")
-  ) {
-    return {
-      code: "api.err.FirewallPolicyCreateRespondTrafficPolicyNotAllowed",
-      message: "Firewall policy create respond traffic not allowed",
-    }
-  }
-  return undefined
 }
 
 /**
@@ -176,18 +136,6 @@ const fakeController = (options: Options = {}) => {
   const state = initialState()
   const id = (prefix: string) => `${prefix}-${state.nextId++}`
   const stored = (policy: Row): Row => options.store?.(policy) ?? policy
-
-  const judge = (method: string, path: string, policy: Row): void => {
-    const error =
-      (options.judged?.(policy) ?? true)
-        ? refusal(policy, state.zones)
-        : undefined
-    if (error) {
-      throw new Error(
-        `UniFi ${method} ${path} failed (HTTP 400): ${JSON.stringify({ code: error.code, details: {}, errorCode: 400, message: error.message })}`,
-      )
-    }
-  }
 
   const deviceState = () => {
     const base = switchState([{ idx: NODE_PORT, up: true, speed: 2500 }])
@@ -266,7 +214,7 @@ const fakeController = (options: Options = {}) => {
     post: async (path: string, body: Row) =>
       write({ method: "POST", path, body }, () => {
         if (path === `${V2}/firewall-policies`) {
-          judge("POST", path, body)
+          refuseAsRouter("POST", path, body, state.zones)
           const row = stored({
             ...body,
             _id: id("p"),
@@ -289,7 +237,7 @@ const fakeController = (options: Options = {}) => {
           throw new Error(`PUT ${path}: no such row`)
         }
         if (path.includes("/firewall-policies/")) {
-          judge("PUT", path, { ...row, ...body })
+          refuseAsRouter("PUT", path, { ...row, ...body }, state.zones)
         }
         Object.assign(
           row,
