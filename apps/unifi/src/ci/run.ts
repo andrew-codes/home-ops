@@ -37,7 +37,7 @@ const knownVersion = (info: SysInfo): boolean =>
 const assertKnownVersion = (info: SysInfo): void => {
   if (!knownVersion(info)) {
     throw new Error(
-      `Network application ${info.version} is not one this was written for (${KNOWN_MAJOR_VERSIONS.join(", ")}x). Run nx run unifi:ci-probe and check the payloads before writing.`,
+      `Network application ${info.version} is not one this was written for (${KNOWN_MAJOR_VERSIONS.join(", ")}x). Run yarn nx run unifi:ci-probe and check the payloads before writing.`,
     )
   }
 }
@@ -171,7 +171,7 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
     out("The run did not pass. Fix what failed, then run ci-verify.")
     return false
   }
-  out("Done. Check it with: nx run unifi:ci-verify.")
+  out("Done. Check it with: yarn nx run unifi:ci-verify.")
   return true
 }
 

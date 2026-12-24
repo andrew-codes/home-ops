@@ -144,7 +144,7 @@ const verifyRunner = (
           policy.destination?.zone_id === zone._id),
     )
     checks.push({
-      name: `the CI network blocks "${RUNNER.zoneName}" both ways (run nx run unifi:ci-apply if not)`,
+      name: `the CI network blocks "${RUNNER.zoneName}" both ways (run yarn nx run unifi:ci-apply if not)`,
       ok:
         facing.length === 2 &&
         facing.every((policy) => {

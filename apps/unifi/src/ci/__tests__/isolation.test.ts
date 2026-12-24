@@ -209,6 +209,19 @@ describe("who may open a connection into or out of CI", () => {
     expect(decide(policies, reply)).toBeUndefined()
   })
 
+  test("replies from the internet are not blocked on the way back", async () => {
+    const { policies, zoneId } = await applied()
+    const reply = {
+      from: { zone: zoneId("External"), ip: PUBLIC[0] as string },
+      to: { zone: zoneId("CI"), ip: "192.168.50.10", port: 50000 },
+      protocol: "tcp" as const,
+      family: "IPV4" as const,
+      state: "ESTABLISHED" as unknown as "NEW",
+    }
+
+    expect(decide(policies, reply)).toBeUndefined()
+  })
+
   test.each(ZONE_NAMES)(
     "blocks CI and %s from each other by name",
     async (name) => {

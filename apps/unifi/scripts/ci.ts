@@ -37,10 +37,10 @@ const requireValue = async (
  * The CI network on the UDM, run by the captain from Andrew's MacBook Pro with
  * his own UniFi login.
  *
- *   nx run unifi:ci-probe    read-only: whether the VLAN is free, the new node's port
- *   nx run unifi:ci-plan     read-only: what would change
- *   nx run unifi:ci-apply    writes only with UNIFI_CI=apply (or =remove to take it out)
- *   nx run unifi:ci-verify   read-only PASS/FAIL
+ *   yarn nx run unifi:ci-probe    read-only: whether the VLAN is free, the new node's port
+ *   yarn nx run unifi:ci-plan     read-only: what would change
+ *   yarn nx run unifi:ci-apply    writes only with UNIFI_CI=apply (or =remove to take it out)
+ *   yarn nx run unifi:ci-verify   read-only PASS/FAIL
  *
  * CI_MACBOOK_IPS: the MacBook Pro's address (SSH and the Kubernetes API in).
  * CI_NODE_PORT: <switch mac>/<port> of the new node, only when the controller
@@ -72,7 +72,7 @@ const run = async (
   if (!pin) {
     if (mode !== "probe") {
       throw new Error(
-        `UNIFI_TLS_FINGERPRINT is not set, and unifi:ci-${mode} does not send the login to a router it cannot recognise. Run nx run unifi:ci-probe to see the router's fingerprint, check it, then set it.`,
+        `UNIFI_TLS_FINGERPRINT is not set, and unifi:ci-${mode} does not send the login to a router it cannot recognise. Run yarn nx run unifi:ci-probe to see the router's fingerprint, check it, then set it.`,
       )
     }
     // Only to see the certificate: the request carries no credential.

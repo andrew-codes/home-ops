@@ -175,7 +175,7 @@ const stopClosed = async (
   throw new StopError(
     [
       ...lines,
-      `STOP: ${reason} ${allows}${network} Run nx run unifi:ci-plan to see where it stands.`,
+      `STOP: ${reason} ${allows}${network} Run yarn nx run unifi:ci-plan to see where it stands.`,
     ].join("\n"),
   )
 }

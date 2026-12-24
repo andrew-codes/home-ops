@@ -207,7 +207,7 @@ The policies, in the order the firewall evaluates them:
 3. The metric ports (`CI_METRIC_PORTS`: TCP 9100 for the node exporter and 30080 for the runner listener) in from the cluster node (`k8s/ip`).
 4. Block every private range towards the External zone, before the one allow out.
 5. Block the storage network.
-6. Allow CI to the External zone on any port and protocol.
+6. Allow CI to the External zone on any port and protocol. It asks for no return rule, which the router is reported to refuse towards External: replies come back through the router's own rule for established connections, and the blocks into CI match new connections only.
 7. Block from CI to every other zone by name (Internal, Gateway, VPN, the Mac's `Runners` and any later one), for IPv4 and IPv6. The block to Internal covers new connections only (`NEW` and `INVALID`), so replies to the MacBook Pro and the cluster node pass.
 8. Block new connections from every zone into CI by name.
 
@@ -266,7 +266,9 @@ Stop the VM first: it refuses while a device is on the network. It needs the fin
 
 ### What is not proven
 
-Not proven against a live UDM: the address match and comma separated port list on the allows, the field names of a gateway network without DHCP, that a switched off network can join a zone, which port settings the switch reports, and that the controller's own return rules leave the blocks in the planned order. The tests use an in-memory controller. `ci-verify` reads what the controller stores, so that the router refuses CI is only shown by a probe from a runner pod once the cluster is up.
+The router refuses a match on listed addresses that does not name its `matching_target_type`, so both ends name it. It accepted the writes that create the gateway network without DHCP, switched off, and its zone. That it refuses a return rule towards External or Gateway is taken from public UniFi clients, not seen on this router.
+
+Not proven against a live UDM: that the router takes the rest of each policy as written, that its own External rule lets the replies to CI back, the address match and comma separated port list on the allows, that the zone reads back holding the network, which port settings the switch reports, and that the controller's own return rules are marked as its own and leave the blocks in the planned order. The tests use an in-memory controller. `ci-verify` reads what the controller stores, so that the router refuses CI is only shown by a probe from a runner pod once the cluster is up.
 
 ## Where this fits
 

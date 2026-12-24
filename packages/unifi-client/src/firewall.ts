@@ -16,6 +16,8 @@ interface FirewallZone {
 interface FirewallPolicyEnd {
   zone_id?: string
   matching_target?: string
+  /** How a match other than ANY is given: listed here, or by a group. */
+  matching_target_type?: string
   ips?: string[]
   web_domains?: string[]
   port?: string
