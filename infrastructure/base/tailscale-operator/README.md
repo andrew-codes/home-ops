@@ -4,6 +4,16 @@ The operator gives a Service or Ingress its own tailnet device, a MagicDNS name 
 
 Flux runs the operator through the `tailscale-operator` Kustomization in [`clusters/production/infrastructure.yaml`](../../../clusters/production/infrastructure.yaml), in the `tailscale` namespace. Until the OAuth secret below is sealed and committed, the operator pod cannot start and that Kustomization stays unready. Only the home gateway depends on that Kustomization, and the Grafana Ingress does nothing without the operator.
 
+## Version and upgrades
+
+The HelmRelease pins the chart version. The operator image and the proxy images it creates (the Grafana Ingress proxy and the `home-gateway` proxy) follow the operator's own release, so they all move together. The current pin is chart `1.106.6`, with the operator and default proxy images at `v1.106.6`.
+
+To upgrade, pick the newest stable chart at `https://pkgs.tailscale.com/helmcharts/index.yaml` and set `spec.chart.spec.version`. After the change merges, check that Flux reports the HelmRelease Ready at the new version, that the operator pod runs the new image, and that each proxy StatefulSet runs it too. Then check Grafana over the tailnet and a gateway route.
+
+To roll back, set `spec.chart.spec.version` to the previous matched release. The last release before this pin is `1.104.7`, whose chart archive's sha256 is `55d1df3c16b2ac1871908b78f37b4c341b963b3bb626ab1c18ed48b69620ef8b`. Helm upgrades and downgrades the CRDs with the release (`crds: CreateReplace`).
+
+Chart `1.106.6` no longer renders the static `proxies` Role and RoleBinding, which `1.104.7` did. The chart keeps the `proxies` ServiceAccount, and the operator can now create Roles and RoleBindings itself. After an upgrade, check that each proxy pod stays Ready and keeps its tailnet device, since the proxies store their state in Secrets.
+
 ## One-time setup
 
 1. **Tailscale admin, DNS:** enable MagicDNS and HTTPS Certificates for the tailnet.
