@@ -295,8 +295,7 @@ new_cluster() { # every app up with 1 replica, every volume on the old class and
       echo old:3260 >"$SIM/attached/$p"
     done
   done <"$WORK/rows"
-  # A unit with no workload keeps its bound claims. They are detached, as the attach-detach controller leaves
-  # a volume no pod uses, so recycle must skip them and not wait for a reattach.
+  # Every claim of every unit gets an old-class volume, so the stubs have one to read for each.
   # In a subshell: load_volume sets V_PVCS for every unit, and the cases read it for the unit they test.
   (
     for u in "${VOLUME_ORDER[@]}" "${MADE_ON_ISCSI[@]}"; do

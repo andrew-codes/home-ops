@@ -51,13 +51,6 @@ MADE_ON_ISCSI=(
   control4-licenses-data
 )
 
-# Units whose PVC the repo no longer declares, so Flux prunes it and the retained volume stays on TrueNAS until it is
-# removed. portal-cutover.sh recycles them, and migrate-volume.sh and preflight.sh refuse them, since they are not in
-# VOLUME_ORDER. Their case in load_volume keeps the PVC and manifest that the recycle needs.
-RETIRED_FROM_GIT=(
-  home-assistant-app-daemon-config
-)
-
 load_volume() {
   V_PVCS="" V_MANIFEST="" V_GENERATED="" V_KUSTOMIZATION="" V_EXTRA_KS="" V_HELMRELEASE=""
   V_STATIC_PV="" V_NEW_CLASS="truenas-iscsi" V_NEW_ACCESS="ReadWriteOnce" V_PLAIN_ATTRS=0 V_SCALE="" V_RECREATE="" V_PAUSE="" V_STS="" V_STOP_FIRST="" V_VERIFY="sample" V_VELERO="no" V_VELERO_PVCS="" V_GITCHECK="" V_TARGET_SIZE=""
@@ -131,14 +124,6 @@ load_volume() {
       V_KUSTOMIZATION="metrics"
       V_PAUSE="vmsingle.operator.victoriametrics.com/vmsingle"
       V_SCALE="deployment/vmsingle-vmsingle"
-      ;;
-    home-assistant-app-daemon-config)
-      V_PVCS="home-assistant-app-daemon-config"
-      V_MANIFEST="deployments/base/home-assistant/volumes.yaml"
-      V_KUSTOMIZATION="home-assistant"
-      V_SCALE=""
-      V_VERIFY="full"
-      V_VELERO="yes"
       ;;
     mqtt-data)
       V_PVCS="mqtt-data"

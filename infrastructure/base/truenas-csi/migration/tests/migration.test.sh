@@ -397,40 +397,17 @@ t "the canary runs as a non-root user with an fsGroup" eq "$(yq -r 'select(.kind
 
 # `verify` checks every attachment of the driver, so `recycle all` has to reach every truenas-iscsi volume that git
 # makes: each PVC of a manifest, and by its file each one that a Helm chart or a StatefulSet makes.
-{
-  for f in $(git -C "$REPO_ROOT" grep -l 'storageClassName: truenas-iscsi' -- 'deployments/*.yaml'); do
-    pvcs="$(yq -r 'select(.kind == "PersistentVolumeClaim" and .spec.storageClassName == "truenas-iscsi") | .metadata.name' "$REPO_ROOT/$f")"
-    echo "${pvcs:-$f}"
-  done
-  for u in "${RETIRED_FROM_GIT[@]}"; do load_volume "$u"; echo "$V_PVCS"; done
-} | sort >"$WORK/in-git"
+for f in $(git -C "$REPO_ROOT" grep -l 'storageClassName: truenas-iscsi' -- 'deployments/*.yaml'); do
+  pvcs="$(yq -r 'select(.kind == "PersistentVolumeClaim" and .spec.storageClassName == "truenas-iscsi") | .metadata.name' "$REPO_ROOT/$f")"
+  echo "${pvcs:-$f}"
+done | sort >"$WORK/in-git"
 STORAGE_LINKS_CABLED=confirmed pc recycle all --dry-run --yes >"$WORK/pc13.out" 2>&1
 sed -n 's/^INFO: unit \([^ ]*\)$/\1/p' "$WORK/pc13.out" | while read -r u; do
   load_volume "$u"
   if [ -n "$V_MANIFEST" ]; then tr ' ' '\n' <<<"$V_PVCS"; else echo "$V_GITCHECK"; fi
 done | sort >"$WORK/recycled"
 t "recycle all goes to its end" grep -q '^PASS: recycled ' "$WORK/pc13.out"
-t "recycle all reaches every truenas-iscsi volume in git or retired from it, each one once" diff "$WORK/in-git" "$WORK/recycled"
-
-# A claim that no pod mounts and that is detached has nothing to move, so recycle skips it and goes on. A claim that a
-# pod mounts, or that is still attached, is recycled as before.
-STORAGE_LINKS_CABLED=confirmed pc recycle home-assistant-app-daemon-config --dry-run --yes >"$WORK/pc14.out" 2>&1
-t "recycle skips a claim that no pod mounts and that is detached, and says so" bash -c "grep -q '^SKIP: unit home-assistant-app-daemon-config' '$WORK/pc14.out' && ! grep -q 'is on ' '$WORK/pc14.out' && grep -q '^PASS: recycled home-assistant-app-daemon-config' '$WORK/pc14.out'"
-STUB_PODS="home-assistant-app-daemon-x|home-assistant-app-daemon-config," STORAGE_LINKS_CABLED=confirmed pc recycle home-assistant-app-daemon-config --dry-run --yes >"$WORK/pc15.out" 2>&1
-t "recycle does not skip a claim that a pod mounts as detached and unused" bash -c "! grep -q 'has no pod and its volumes are detached' '$WORK/pc15.out' && grep -q '^PASS: recycled ' '$WORK/pc15.out'"
-STORAGE_LINKS_CABLED=confirmed STUB_VA="$(va home-assistant-app-daemon-config "$OLD")" pc recycle home-assistant-app-daemon-config --dry-run --yes >"$WORK/pc16.out" 2>&1
-t "recycle does not skip a claim that is still attached as detached and unused, before it detaches it" bash -c "! grep -q 'has no pod and its volumes are detached' '$WORK/pc16.out' && grep -q '^PASS: recycled ' '$WORK/pc16.out'"
-
-# A failed read is not an empty answer: a claim whose pod or attachment list cannot be read is not skipped, and the unit
-# is not changed.
-t "a failed pod read stops the unit instead of skipping its claim" bash -c "STORAGE_LINKS_CABLED=confirmed STUB_FAIL_PODS=1 KUBECTL='$WORK/portal-kubectl' MIGRATE_STATE_DIR='$WORK/pstate' '$MIG/portal-cutover.sh' recycle home-assistant-app-daemon-config --dry-run --yes >'$WORK/pc17.out' 2>&1; [ \$? = 1 ] && grep -q 'could not read the state of home-assistant-app-daemon-config' '$WORK/pc17.out' && ! grep -q '^SKIP: unit' '$WORK/pc17.out'"
-t "a failed attachment read stops the unit instead of skipping its claim" bash -c "STORAGE_LINKS_CABLED=confirmed STUB_FAIL_VA=1 KUBECTL='$WORK/portal-kubectl' MIGRATE_STATE_DIR='$WORK/pstate' '$MIG/portal-cutover.sh' recycle home-assistant-app-daemon-config --dry-run --yes >'$WORK/pc18.out' 2>&1; [ \$? = 1 ] && grep -q 'could not read the state of home-assistant-app-daemon-config' '$WORK/pc18.out' && ! grep -q '^SKIP: unit' '$WORK/pc18.out'"
-
-# A workloadless claim with a stale attachment (one that shows for the first read and then is gone, as after the detach) is
-# detached and finishes at once. It does not wait five minutes for a reattach that no workload will make, which would time
-# out here.
-STALE="$(va home-assistant-app-daemon-config "$OLD")"
-t "a workloadless claim with a stale attachment finishes after the detach, without waiting to reattach" bash -c "rm -f '$WORK/va-count'; mkdir -p '$WORK/pstale/portal-cutover'; echo ok >'$WORK/pstale/portal-cutover/canary.ok'; STORAGE_LINKS_CABLED=confirmed STUB_VA='$STALE' STUB_VA_READS=1 KUBECTL='$WORK/portal-kubectl' MIGRATE_STATE_DIR='$WORK/pstale' timeout 60 '$MIG/portal-cutover.sh' recycle home-assistant-app-daemon-config --yes >'$WORK/pc19.out' 2>&1 </dev/null; [ \$? = 0 ] && grep -q '^SKIP: unit home-assistant-app-daemon-config has no workload' '$WORK/pc19.out'"
+t "recycle all reaches every truenas-iscsi volume in git, each one once" diff "$WORK/in-git" "$WORK/recycled"
 
 # A volume that was made on iSCSI has nothing to move from. A phase that starts anyway stops the app, so this is
 # not a dry run: the stub logs what the script would do to the cluster.

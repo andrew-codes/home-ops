@@ -51,7 +51,7 @@ CLASS="${ISCSI_CLASS:-truenas-iscsi}"
 PDIR="$STATE_DIR/portal-cutover"
 # Units the cutover moves: every unit on the iSCSI class.
 CUTOVER_UNITS=()
-for u in "${VOLUME_ORDER[@]}" "${MADE_ON_ISCSI[@]}" "${RETIRED_FROM_GIT[@]}"; do
+for u in "${VOLUME_ORDER[@]}" "${MADE_ON_ISCSI[@]}"; do
   [ "$u" = "$STAYS_ON_NFS" ] || CUTOVER_UNITS+=("$u")
 done
 
@@ -98,21 +98,6 @@ attachments_checked() {
   printf '%s\n' "$raw" | awk -F'|' -v drv="$drv" '$4 == drv { print $1 "|" $2 "|" $3 "|" $5 "|" $6 }'
 }
 attachments() { attachments_checked 2>/dev/null || true; }
-
-# Whether a claim is unused and detached: 0 yes, 1 a pod, the node or an attachment still uses it, 2 a read failed.
-# The skip needs every read to succeed, so a lookup that fails cannot pass for an empty answer.
-claim_unused_detached() { # PVC PV
-  local pvc="$1" pv="$2" pods node atts
-  [ -n "$pv" ] || return 2
-  pods="$(k -n "$NS" get pods --field-selector 'status.phase!=Succeeded,status.phase!=Failed' \
-    -o 'jsonpath={range .items[*]}{.metadata.name}{"|"}{range .spec.volumes[*]}{.persistentVolumeClaim.claimName}{","}{end}{"\n"}{end}')" || return 2
-  node="$(k get node "$NODE" -o 'jsonpath={.status.volumesInUse}')" || return 2
-  atts="$(attachments_checked)" || return 2
-  printf '%s\n' "$pods" | awk -F'|' -v want="$pvc" '{ n = split($2, a, ","); for (i = 1; i <= n; i++) if (a[i] == want) found = 1 } END { exit found }' || return 1
-  printf '%s' "$node" | grep -q -- "$pv" && return 1
-  printf '%s\n' "$atts" | awk -F'|' -v pv="$pv" '$2 == pv { found = 1 } END { exit found }' || return 1
-  return 0
-}
 
 pv_of_pvc() { pvc_field "$1" '{.spec.volumeName}'; }
 
@@ -408,31 +393,6 @@ recycle_unit() {
     }
     pvs="$pvs $pv"
   done
-  # A unit with no workload in git, whose claims no pod mounts and that is detached, has no session to move. A
-  # workload added later attaches through the storage portal. Waiting for a reattach would abort `recycle all`
-  # at this unit. A unit that has a workload is always recycled. A read that fails stops this unit before anything
-  # is changed: it is not taken for a claim that is unused.
-  local unused=1 rc
-  [ -z "$V_SCALE" ] && [ -z "$V_STOP_FIRST" ] || unused=0
-  for pvc in $V_PVCS; do
-    [ "$unused" = 1 ] || break
-    pv="$(pv_of_pvc "$pvc")"
-    claim_unused_detached "$pvc" "$pv"
-    rc=$?
-    case $rc in
-      0) ;;
-      1) unused=0 ;;
-      *)
-        fail "could not read the state of $pvc: unit $unit is not changed. Fix the read and run the same command again."
-        return 1
-        ;;
-    esac
-  done
-  if [ "$unused" = 1 ] && [ -n "$pvs" ]; then
-    RECYCLE_SKIPPED=1
-    skip "unit $unit has no pod and its volumes are detached: nothing to recycle"
-    return 0
-  fi
   # Already on the storage portal: nothing to do.
   local all_new=1
   for pv in $pvs; do
@@ -484,12 +444,6 @@ recycle_unit() {
 
   restore_unit
   ACTIVE_UNIT=""
-  # A unit with no workload ends here: its claims are detached, and no workload will attach them for a reattach to wait on.
-  if [ -z "$V_SCALE" ] && [ -z "$V_STOP_FIRST" ]; then
-    RECYCLE_SKIPPED=1
-    skip "unit $unit has no workload: its volumes are detached, nothing to reattach"
-    return 0
-  fi
   if [ -z "$V_PAUSE" ]; then
     for r in $V_SCALE; do
       [ "$(saved_replicas "$r")" = 0 ] && continue
@@ -519,14 +473,13 @@ phase_recycle() {
   local u
   for u in "${units[@]}"; do
     note "unit $u"
-    RECYCLE_SKIPPED=0
     recycle_unit "$u" || {
       restore_unit
       ACTIVE_UNIT=""
       echo "FAIL: unit $u. Fix the cause and run the same command again." >&2
       exit 1
     }
-    [ "$RECYCLE_SKIPPED" = 1 ] || pass "unit $u is on $STORAGE_PORTAL"
+    pass "unit $u is on $STORAGE_PORTAL"
   done
   echo "PASS: recycled ${units[*]}. Next: portal-cutover.sh verify"
 }
