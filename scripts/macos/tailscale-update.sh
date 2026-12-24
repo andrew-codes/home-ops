@@ -17,59 +17,66 @@ newer() {
   ' "$1" "$2"
 }
 
-result=0
-if [ -e "$app/Contents/_MASReceipt/receipt" ]; then
-  echo 'Tailscale uses the App Store; the Homebrew cask will not replace it.'
-  if [ -z "${1:-}" ]; then
-    echo 'The App Store update was not checked: mas is unavailable.' >&2
-    result=1
-  else
-    mas_bin="$1"
-    installed="$(defaults read "$app/Contents/Info" CFBundleShortVersionString)"
-    store_info="$("$mas_bin" lookup --json 1475387142)"
-    candidate="$(printf '%s' "$store_info" | /usr/bin/ruby -rjson -e 'j = JSON.parse(STDIN.read); abort "Unexpected App Store result" unless j.fetch("adamID") == 1475387142; puts j.fetch("version")')"
-    store_newer="$(newer "$candidate" "$installed")"
-    if [ "$store_newer" = yes ]; then
-      echo "Updating Tailscale through the App Store from $installed to $candidate."
-      "$mas_bin" upgrade 1475387142
-      installed_after="$(defaults read "$app/Contents/Info" CFBundleShortVersionString)"
-      still_older="$(newer "$candidate" "$installed_after")"
-      if [ "$still_older" = yes ]; then
-        echo 'The App Store update was not confirmed; check the App Store and re-run.' >&2
-        result=1
+update_app() {
+  if [ -e "$app/Contents/_MASReceipt/receipt" ]; then
+    echo 'Tailscale uses the App Store; the Homebrew cask will not replace it.'
+    if [ -z "${1:-}" ]; then
+      echo 'The App Store update was not checked: mas is unavailable.' >&2
+      return 1
+    else
+      mas_bin="$1"
+      installed="$(defaults read "$app/Contents/Info" CFBundleShortVersionString)" || return 1
+      store_info="$("$mas_bin" lookup 1475387142)" || {
+        echo 'The App Store lookup failed; the update was not checked.' >&2
+        return 1
+      }
+      candidate="$(printf '%s\n' "$store_info" | /usr/bin/ruby -e 'line = STDIN.gets.to_s; match = /\ATailscale (\d+(?:\.\d+)*) \[.+\]\s*\z/.match(line); abort "Tailscale App Store version unavailable" unless match; puts match[1]')" || return 1
+      store_newer="$(newer "$candidate" "$installed")" || return 1
+      if [ "$store_newer" = yes ]; then
+        echo "Updating Tailscale through the App Store from $installed to $candidate."
+        "$mas_bin" upgrade 1475387142 || return 1
+        installed_after="$(defaults read "$app/Contents/Info" CFBundleShortVersionString)" || return 1
+        still_older="$(newer "$candidate" "$installed_after")" || return 1
+        if [ "$still_older" = yes ]; then
+          echo 'The App Store update was not confirmed; check the App Store and re-run.' >&2
+          return 1
+        fi
+      else
+        echo "Tailscale app $installed is at least as new as App Store $candidate."
       fi
-    else
-      echo "Tailscale app $installed is at least as new as App Store $candidate."
     fi
-  fi
-elif "$brew_bin" list --cask tailscale-app >/dev/null 2>&1; then
-  if [ ! -d "$app" ]; then
-    echo 'Tailscale cask is registered but its app is missing; refusing to replace it.' >&2
-    result=1
+  elif "$brew_bin" list --cask tailscale-app >/dev/null 2>&1; then
+    if [ ! -d "$app" ]; then
+      echo 'Tailscale cask is registered but its app is missing; refusing to replace it.' >&2
+      return 1
+    else
+      installed="$(defaults read "$app/Contents/Info" CFBundleShortVersionString)" || return 1
+      info="$("$brew_bin" info --cask --json=v2 tailscale-app)" || return 1
+      candidate="$(printf '%s' "$info" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read).fetch("casks").fetch(0).fetch("version")')" || return 1
+      receipt="$(printf '%s' "$info" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read).fetch("casks").fetch(0).fetch("installed")')" || return 1
+      app_older="$(newer "$candidate" "$installed")" || return 1
+      receipt_older="$(newer "$candidate" "$receipt")" || return 1
+      if [ "$app_older" = yes ] && [ "$receipt_older" = yes ]; then
+        echo "Upgrading the Tailscale app from $installed to $candidate."
+        "$brew_bin" upgrade --cask --greedy --skip-cask-deps tailscale-app || return 1
+      elif [ "$app_older" = yes ]; then
+        echo "Tailscale app $installed is older than Homebrew $candidate, but its cask receipt is $receipt; not replacing it." >&2
+        return 1
+      else
+        echo "Tailscale app $installed is at least as new as Homebrew $candidate."
+      fi
+    fi
+  elif [ -e "$app" ]; then
+    echo 'Tailscale is not managed by Homebrew; its update was not checked. Leaving the existing app in place.' >&2
+    return 1
   else
-    installed="$(defaults read "$app/Contents/Info" CFBundleShortVersionString)"
-    info="$("$brew_bin" info --cask --json=v2 tailscale-app)"
-    candidate="$(printf '%s' "$info" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read).fetch("casks").fetch(0).fetch("version")')"
-    receipt="$(printf '%s' "$info" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read).fetch("casks").fetch(0).fetch("installed")')"
-    app_older="$(newer "$candidate" "$installed")"
-    receipt_older="$(newer "$candidate" "$receipt")"
-    if [ "$app_older" = yes ] && [ "$receipt_older" = yes ]; then
-      echo "Upgrading the Tailscale app from $installed to $candidate."
-      "$brew_bin" upgrade --cask --greedy --skip-cask-deps tailscale-app
-    elif [ "$app_older" = yes ]; then
-      echo "Tailscale app $installed is older than Homebrew $candidate, but its cask receipt is $receipt; not replacing it." >&2
-      result=1
-    else
-      echo "Tailscale app $installed is at least as new as Homebrew $candidate."
-    fi
+    echo 'Installing the Tailscale app from Homebrew.'
+    "$brew_bin" install --cask --skip-cask-deps tailscale-app || return 1
   fi
-elif [ -e "$app" ]; then
-  echo 'Tailscale is not managed by Homebrew; its update was not checked. Leaving the existing app in place.' >&2
-  result=1
-else
-  echo 'Installing the Tailscale app from Homebrew.'
-  "$brew_bin" install --cask --skip-cask-deps tailscale-app
-fi
+}
+
+result=0
+update_app "$@" || result=$?
 
 formula_info="$("$brew_bin" info --formula --json=v2 tailscale)"
 formula_state="$(printf '%s' "$formula_info" | /usr/bin/ruby -rjson -e '

@@ -23,7 +23,7 @@ case "$*" in
     case "$CLI" in absent) installed='[]'; outdated=false ;; current) installed='[{"version":"1.106.7"}]'; outdated=false ;; outdated) installed='[{"version":"1.104.7"}]'; outdated=true ;; esac
     printf '{"formulae":[{"name":"tailscale","installed":%s,"outdated":%s,"dependencies":[]}]}\n' "$installed" "$outdated" ;;
   'list --cask tailscale-app') [ "$CASK" = yes ] ;;
-  'info --cask --json=v2 tailscale-app') printf '{"casks":[{"token":"tailscale-app","version":"%s","installed":"%s"}]}\n' "$CANDIDATE" "$RECEIPT" ;;
+  'info --cask --json=v2 tailscale-app') [ "${CASK_ERROR:-no}" = no ] || exit 7; printf '{"casks":[{"token":"tailscale-app","version":"%s","installed":"%s"}]}\n' "$CANDIDATE" "$RECEIPT" ;;
   'upgrade --cask --greedy --skip-cask-deps tailscale-app'|'install --cask --skip-cask-deps tailscale-app'|'upgrade --formula --force-bottle tailscale') echo "$*" >> "$WORK/actions" ;;
   *) echo "Unexpected brew command: $*" >&2; exit 1 ;;
 esac
@@ -36,7 +36,7 @@ DEFAULTS
 cat > "$work/bin/mas" <<'MAS'
 #!/usr/bin/env bash
 case "$*" in
-  'lookup --json 1475387142') [ "${MAS_ERROR:-no}" = no ] || exit 7; printf '{"adamID":1475387142,"version":"%s"}\n' "$STORE_VERSION" ;;
+  'lookup 1475387142') [ "${MAS_ERROR:-no}" = no ] || exit 7; printf 'Tailscale %s [Free]\nBy: Tailscale Inc.\n' "$STORE_VERSION" ;;
   'upgrade 1475387142') echo 'mas upgrade 1475387142' >> "$WORK/actions"; if [ "${MAS_NO_UPDATE:-no}" = no ]; then printf '%s\n' "$STORE_VERSION" > "$WORK/app-version"; fi ;;
   *) exit 1 ;;
 esac
@@ -95,11 +95,20 @@ printf '%s\n' 1.106.4 > "$work/app-version"
 export MAS_NO_UPDATE=yes
 if bash "$work/update.sh" "$work/bin/mas" > /dev/null 2>&1; then exit 1; fi
 unset MAS_NO_UPDATE
-export MAS_ERROR=yes
-if bash "$work/update.sh" "$work/bin/mas" > /dev/null 2>&1; then exit 1; fi
+export MAS_ERROR=yes CLI=outdated
+: > "$work/actions"
+if bash "$work/update.sh" "$work/bin/mas" > "$work/store-error" 2>&1; then exit 1; fi
+grep -F 'The App Store lookup failed' "$work/store-error" >/dev/null
+[ "$(cat "$work/actions")" = 'upgrade --formula --force-bottle tailscale' ]
 unset MAS_ERROR
+export CLI=current
 if bash "$work/update.sh" > /dev/null 2>&1; then exit 1; fi
 rm -rf "$work/Tailscale.app/Contents/_MASReceipt"
+export CASK=yes CASK_ERROR=yes CLI=outdated
+: > "$work/actions"
+if bash "$work/update.sh" > /dev/null 2>&1; then exit 1; fi
+[ "$(cat "$work/actions")" = 'upgrade --formula --force-bottle tailscale' ]
+unset CASK_ERROR
 export CASK=no CLI=absent
 : > "$work/actions"
 if bash "$work/update.sh" > /dev/null 2>&1; then exit 1; fi

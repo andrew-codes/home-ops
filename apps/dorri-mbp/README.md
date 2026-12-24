@@ -120,7 +120,7 @@ Beyond the `git` used to clone this repo, nothing needs to be preinstalled - not
 
 1. **Validation.** Platform, all five `ADMIN_*` and `NAS_*` variables, the username's shape, and `primary-user.txt`. All of it before anything is touched.
 2. **Nix.** Installs [Determinate Nix](https://determinate.systems/) if it is not already there - the same Nix the sibling machine runs. Skipped on a machine that has it.
-3. **The dorri-mbp configuration.** Builds this flake's own `darwin-rebuild` if nix-darwin is not installed yet, then `darwin-rebuild switch`. That installs Homebrew (via `nix-homebrew`), every application in `applications.nix`, and turns Spotlight indexing off. The deploy then updates Tailscale on its existing channel.
+3. **The dorri-mbp configuration.** Builds this flake's own `darwin-rebuild` if nix-darwin is not installed yet, then `darwin-rebuild switch`. That installs Homebrew (via `nix-homebrew`), every application in `applications.nix`, and turns Spotlight indexing off. The deploy then checks Tailscale and updates a Homebrew-managed app. It reports when an existing app uses another channel.
 4. **The second administrator account.** Creates it if it does not exist, and puts it in the `admin` group.
 5. **Keyboard shortcuts.** Releases cmd+space from Spotlight and gives it to Raycast, for both accounts.
 6. **Time Machine.** Points Time Machine at the NAS and enables hourly backups on battery as well as AC.

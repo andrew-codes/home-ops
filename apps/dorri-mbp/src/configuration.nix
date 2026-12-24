@@ -2,8 +2,8 @@
 #
 # Deliberately small. This is somebody's laptop, not a development machine:
 # there is no shell configuration, no dotfiles and no home-manager here. The
-# applications live in applications.nix; everything that has to happen per-user
-# or needs a credential lives in setup.sh, which explains why in each case.
+# declared applications live in applications.nix. setup.sh handles Tailscale
+# and the steps that need a user session or credential.
 { primaryUser, ... }:
 
 {
