@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import json
 import sys
+from pathlib import Path
 
 exceptions = {
     "cluster-admin": {"AVD-KSV-0044", "AVD-KSV-0046"},
@@ -89,4 +90,41 @@ for critical in (0, 1, 2):
         "input_series": [{"series": 'kube_trivy_cluster_config_critical{resource_kind="PersistentVolume",resource_name="test-volume"}', "values": f"{critical}x10"}],
         "alert_rule_test": [{"eval_time": "6m", "alertname": "CriticalClusterConfigurationFinding", "exp_alerts": alerts}],
     })
+
+# HOO-705: either report scope must appear; neither must remain no data.
+dashboard_json = json.loads((Path(__file__).resolve().parents[3] / "deployments/base/grafana/dashboards/trivy-operator.json").read_text())
+def panels(items):
+    for panel in items:
+        yield panel
+        yield from panels(panel.get("panels", []))
+for panel in panels(dashboard_json["panels"]):
+    title = panel.get("title")
+    if title not in ("Number and Type of Security Issues", "Severity Breakdown of all Misconfiguration", "Severity Breakdown of RBAC Security Issues"):
+        continue
+    for target in panel["targets"]:
+        if title == "Number and Type of Security Issues" and target["refId"] not in ("B", "D"):
+            continue
+        severity = "Critical" if title == "Number and Type of Security Issues" else {"A": "Critical", "B": "High", "C": "Medium", "D": "Low", "E": "Unknown"}[target["refId"]]
+        if title == "Severity Breakdown of all Misconfiguration" or (title == "Number and Type of Security Issues" and target["refId"] == "B"):
+            scoped = f'trivy_resource_configaudits{{severity="{severity}",namespace="default"}}'
+            cluster = f'kube_trivy_cluster_config_{severity.lower()}{{resource_kind="PersistentVolume",resource_name="trivy-validation-volume"}}'
+        else:
+            scoped = f'trivy_role_rbacassessments{{severity="{severity}",namespace="default"}}'
+            cluster = f'trivy_clusterrole_clusterrbacassessments{{severity="{severity}"}}'
+        for have_scoped, have_cluster in ((False, False), (True, False), (False, True), (True, True)):
+            inputs = []
+            if have_scoped:
+                inputs.append({"series": scoped, "values": "3x10"})
+            if have_cluster:
+                inputs.append({"series": cluster, "values": "2x10"})
+            expected = 3 * have_scoped + 2 * have_cluster
+            tests.append({
+                "name": f"{title} {target['refId']} {severity} namespaced={have_scoped} cluster={have_cluster}",
+                "interval": "1m",
+                "input_series": inputs,
+                "metricsql_expr_test": [{
+                    "expr": target["expr"], "eval_time": "6m",
+                    "exp_samples": [{"labels": "{}", "value": expected}] if inputs else [],
+                }],
+            })
 json.dump({"rule_files": ["trivy-rules.yaml"], "evaluation_interval": "1m", "tests": tests}, sys.stdout)

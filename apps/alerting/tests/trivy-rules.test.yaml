@@ -57,6 +57,20 @@ tests:
               summary: "Critical security findings in index.docker.io/acockburn/appdaemon:4.4.2"
               description: "Trivy found at least one fixable critical CVE, critical image secret or High private key. Check the dashboard for current findings. Treat an exposed secret as compromised. A fixed image may not yet be available."
               dashboard_url: https://grafana.smith-simms.family/d/trivy-operator/trivy-operator
+      - eval_time: 145m
+        alertname: CriticalImageFinding
+        exp_alerts:
+          - exp_labels:
+              image_registry: index.docker.io
+              image_repository: acockburn/appdaemon
+              image_tag: 4.4.2
+              category: security
+              severity: warning
+              incident: "true"
+            exp_annotations:
+              summary: "Critical security findings in index.docker.io/acockburn/appdaemon:4.4.2"
+              description: "Trivy found at least one fixable critical CVE, critical image secret or High private key. Check the dashboard for current findings. Treat an exposed secret as compromised. A fixed image may not yet be available."
+              dashboard_url: https://grafana.smith-simms.family/d/trivy-operator/trivy-operator
       - eval_time: 170m
         alertname: CriticalImageFinding
         exp_alerts: []
@@ -268,7 +282,7 @@ tests:
               summary: "Critical security findings in index.docker.io/acockburn/appdaemon:4.4.2"
               description: "Trivy found at least one fixable critical CVE, critical image secret or High private key. Check the dashboard for current findings. Treat an exposed secret as compromised. A fixed image may not yet be available."
               dashboard_url: https://grafana.smith-simms.family/d/trivy-operator/trivy-operator
-  - name: CVE and secret on one image share an incident and list both findings
+  - name: CVE and secret on one image share one incident
     interval: 1m
     input_series:
       - series: 'trivy_vulnerability_id{image_registry="index.docker.io",image_repository="acockburn/appdaemon",image_tag="4.4.2",severity="Critical",fixed_version="1.20.2-r1",vuln_id="CVE-2024-37371"}'

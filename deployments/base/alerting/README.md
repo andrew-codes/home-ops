@@ -707,15 +707,15 @@ variables:
     ✅ Resolved: {{ resolved[0].annotations.summary }}{% if resolved | count > 1 %} (+{{ resolved | count - 1 }} more){% endif %}
     {%- endif -%}
   message: |-
+    {% if truncated > 0 -%}
+    {{ truncated }} additional alerts omitted.
+    {% endif -%}
     {% for a in firing -%}
     • {{ a.annotations.summary }}
     {% endfor -%}
     {% for a in resolved -%}
     ✅ Resolved: {{ a.annotations.summary }}
     {% endfor -%}
-    {% if truncated > 0 -%}
-    {{ truncated }} more alerts are available in Details.
-    {% endif -%}
   details: >-
     {{ grafana }}/alerting/groups?alertmanager=alertmanager{% if names | count == 1 %}&queryString={{ ('alertname="' ~ names[0] ~ '"') | urlencode }}{% endif %}
   dashboard: >-
