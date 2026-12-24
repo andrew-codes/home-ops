@@ -152,10 +152,9 @@ function Test-TailscaleAtLeastAvailableVersion {
 
     $available = Invoke-Winget @('show', '--id', $Id, '--exact', '--source', 'winget', '--versions', '--accept-source-agreements', '--disable-interactivity')
     if ($available.ExitCode -ne 0) { return $false }
-    $versions = @([regex]::Matches($available.Output, '(?m)^\s*(\d+\.\d+\.\d+(?:\.\d+)?)\s*$') | ForEach-Object {
-            try { [version]$_.Groups[1].Value } catch { }
-        })
-    if ($versions.Count -eq 0) { return $false }
+    $versionMatches = [regex]::Matches($available.Output, '(?m)^\s*(\d+\.\d+\.\d+(?:\.\d+)?)\s*$')
+    if ($versionMatches.Count -eq 0) { return $false }
+    try { $versions = @($versionMatches | ForEach-Object { [version]$_.Groups[1].Value }) } catch { return $false }
     $latest = $versions | Sort-Object -Descending | Select-Object -First 1
     return $installed -ge $latest
 }

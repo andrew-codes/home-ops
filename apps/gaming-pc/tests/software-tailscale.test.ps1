@@ -98,6 +98,10 @@ foreach ($version in @('1.104.6', 'unknown')) {
 Reset-Test; $script:Present = $true; $script:ExitCode = -1978335189; $script:ShowExit = 1
 Invoke-MachinePhase
 Assert-Equal 1 $script:Failures.Count 'unavailable stable version fails closed'
+Reset-Test; $script:Present = $true; $script:ExitCode = -1978335189
+$script:AvailableVersion = "バージョン`n1.106.6`n2147483648.1.1"
+Invoke-MachinePhase
+Assert-Equal 1 $script:Failures.Count 'unparseable version in available list fails closed'
 
 foreach ($exit in @(0, 3010, -1978335135, -1978335189)) {
     Reset-Test; $script:Present = $false; $script:ExitCode = $exit; $script:InstalledVersion = '1.104.6'
