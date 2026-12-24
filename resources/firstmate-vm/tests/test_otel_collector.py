@@ -760,16 +760,17 @@ class GrafanaPanelReads:
         (panel,) = [p for p in dashboard["panels"] if p["title"] == title]
         return panel
 
-    def frames(self, title, start=None, end=None, expr=None, max_points=None):
+    def frames(self, title, start=None, end=None, expr=None, max_points=None, now=None):
         """The saved target sent as Grafana sends it for a range, as {legend: [(unix second, value)]}.
-        The browser fills $__from and $__to (milliseconds) into the query text; the query API does not, so this does."""
+        The browser fills $__from and $__to (milliseconds) into the query text; the query API does not, so this does.
+        `now` stands in for the store's now() in the query text, so a range can be read as it was the minutes after a midnight."""
         panel = self.panel(title)
         (target,) = panel["targets"]
         start, end = start or self.END - 7 * DAY, end or self.END
         instant = bool(target.get("instant"))
         max_points = max_points or panel.get("maxDataPoints", 1000)
         query = {
-            "refId": target["refId"], "datasource": self.resolved(target["datasource"]), "expr": (expr or target["expr"]).replace("$__from", str(start * 1000)).replace("$__to", str(end * 1000)),
+            "refId": target["refId"], "datasource": self.resolved(target["datasource"]), "expr": (expr or target["expr"]).replace("$__from", str(start * 1000)).replace("$__to", str(end * 1000)).replace("now()", str(now) if now else "now()"),
             "instant": instant, "range": bool(target.get("range", not instant)),
             "intervalMs": max((end - start) * 1000 // max_points, 1000), "maxDataPoints": max_points,
             "legendFormat": target.get("legendFormat", ""),
@@ -1339,7 +1340,7 @@ class TwoFamilyFixture(GrafanaPanelReads):
     FAMILIES = TaskPanelGapTests.FAMILIES
 
     @classmethod
-    def build(cls, steady, appearing=None, extra_times=(), extra=(), unmarked=(), live=None):
+    def build(cls, steady, appearing=None, extra_times=(), extra=(), unmarked=(), live=None, skip=()):
         """`live` is a function of the newest snapshot's time returning (extra_times, extra); the newest snapshot is stamped after Grafana is up, so its age does not depend on how long Docker took to start.
 
         `steady` is the family whose series exist at every snapshot (10 a day for S); `appearing` the family whose series first exist at END (1 for P), or None for both steady."""
@@ -1349,7 +1350,7 @@ class TwoFamilyFixture(GrafanaPanelReads):
             cls.stack.start_grafana()
             cls.NEWEST = (int(time.time()) - 360) // 300 * 300
             extra_times, extra = live(cls.NEWEST)
-        midnights = [cls.M - n * DAY for n in range(3, -1, -1)]
+        midnights = [cls.M - n * DAY for n in range(3, -1, -1) if cls.M - n * DAY not in skip]
         times = sorted([*midnights, cls.END, *extra_times])
         counts = {MARKER: 0}
         for name, (label, _, _) in cls.FAMILIES.items():
@@ -1403,6 +1404,35 @@ class LiveTailFixture(TwoFamilyFixture):
     """The newest marker trails now by 1 to 11 minutes (PERS-9); the fixture stamps it 6 to 11 minutes old once Grafana is up, so a range that ends now may read the newest complete snapshot up to 15 minutes old."""
 
     NEWEST = None
+
+
+@unittest.skipUnless(docker_usable(), "docker is needed")
+class LiveMidnightTests(TwoFamilyFixture, unittest.TestCase):
+    """HOO-671 review: a range that ends on a midnight the exporter has not written yet reads the complete snapshot of 23:55, in the bars as in the stat.
+
+    The clock is pinned (`now`) to 1 minute after that midnight, which the real clock cannot be set to without waiting for one.
+    Q is a project that closed 3 in the minutes before 23:55; there is no snapshot at the midnight itself."""
+
+    MID = TwoFamilyFixture.M - DAY
+
+    @classmethod
+    def setUpClass(cls):
+        extra = [(name, {"project": "Q", label: "merged"}, 3, cls.MID - 300) for name, (label, _, _) in cls.FAMILIES.items()]
+        cls.build(steady=None, extra_times=[cls.MID - 300], extra=extra, skip=(cls.MID,))
+
+    def test_the_bars_and_the_stat_of_a_range_ending_on_a_midnight_still_being_written_agree(self):
+        for name, (_, title, chart) in self.FAMILIES.items():
+            with self.subTest(panel=title):
+                window = dict(start=self.MID - DAY, end=self.MID, now=self.MID + 60)
+                # S is 20 at both ends; Q is absent at the start and 3 at 23:55.
+                self.assertEqual(self.only_value(title, **window), 3)
+                found = self.frames(chart, **window)
+                self.assertEqual(dict(found["Q"]), {self.MID - DAY: 3.0})
+                self.assertEqual(sum(v for points in found.values() for _, v in points), 3)
+                # 20 minutes after the midnight is past the 15 the snapshot may stand in for, the end is not known and both are blank.
+                late = dict(window, now=self.MID + 20 * 60)
+                self.assertEqual(self.frames(title, **late), {})
+                self.assertEqual(self.frames(chart, **late), {})
 
 
 @unittest.skipUnless(docker_usable(), "docker is needed")

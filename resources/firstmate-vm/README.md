@@ -693,17 +693,16 @@ sent twice as a catch-up leaves it. They state two rules and check them with ind
 historical boundary never becomes a count, and the daily bars partition the stat wherever their ends are known. The
 boundary cases are a dip in each family, every counted reason and kind next to the uncounted ones, projects absent before
 they start, a nine-day pause, a day with no snapshot at a midnight, series with no marker (a snapshot still being
-written), two snapshots 15 minutes apart with nothing between, a range ending exactly on a midnight, a family with no
+written), two snapshots 15 minutes apart with nothing between, a range ending exactly on a midnight, one ending on a midnight still being written, a family with no
 series at all before its first count (both families in turn), a start before the origin that has its first bar from a
 known zero, an origin older than the oldest snapshot (as after pruning), and a range ending now with a complete or an
 unfinished newest snapshot. They provision the dashboard into Grafana and send each saved target through its query API,
 filling `$__from` and `$__to` as the browser does. The negative controls (the saved queries with one defence taken out, a
 wrong selector, `increase()`, counting samples, a borrowed older snapshot at a historical edge, a start decided by series
 instead of by the marker) were run once against the final queries and the tests each broke are kept with the change's
-evidence, not as permanent tests tied to the queries' wording. One break did not fail any test: reading a range end that
-falls exactly on a midnight as an interior midnight. A historical range ending on a midnight is checked, but gives the same
-answer under both rules; the two differ only for a live end within 15 minutes after a midnight, which a test cannot set up
-without a fixed query clock, so that case has no passing break. The panels have not been
+evidence, not as permanent tests tied to the queries' wording. Reading a range end that falls exactly on a midnight as an interior midnight fails the live-midnight test, which pins the
+query's now() to a minute after a midnight whose snapshot has not been written (a complete 23:55 snapshot and nothing at
+midnight) and checks both charts and the stat. The panels have not been
 drawn in a real browser, and no pre-merge read of the live store counts as proof: the live confirmation is made after
 merge from the computer the project's rules name.
 
