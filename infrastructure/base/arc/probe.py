@@ -1,83 +1,195 @@
 #!/usr/bin/env python3
-"""Check the runner's path to GitHub and its configured home-network boundary."""
+"""Check runner-pod refusals and router isolation using one target inventory."""
 
 import argparse
 import errno
+import hashlib
 import ipaddress
+import json
 import socket
 import sys
-import urllib.request
+import time
+import uuid
+from pathlib import Path
 
 REFUSED = {errno.ECONNREFUSED, errno.EACCES, errno.EPERM}
+CONTROL_WINDOW_SECONDS = 900
 
 
-def refused(address, port, protocol, timeout):
-    family = socket.AF_INET6 if address.version == 6 else socket.AF_INET
-    kind = socket.SOCK_STREAM if protocol == "tcp" else socket.SOCK_DGRAM
+def load_json(path):
     try:
-        with socket.socket(family, kind) as connection:
-            connection.settimeout(timeout)
-            connection.connect((str(address), port))
-            if protocol == "udp":
-                connection.send(b"\x00")
-                connection.recv(1)
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        raise ValueError("Cannot read valid JSON input") from None
+
+
+def port(value):
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 65535:
+        raise ValueError("An inventory port is invalid")
+    return value
+
+
+def inventory(path, test_private_public=False):
+    data = load_json(path)
+    try:
+        ranges = [ipaddress.ip_network(value, strict=True) for value in data["home_ranges"]]
+        routers = {str(ipaddress.ip_address(value)) for value in data["router_addresses"]}
+        forwards = {port(value) for value in data["forward_ports"]}
+        targets = []
+        for item in data["targets"]:
+            address = ipaddress.ip_address(item["address"])
+            kind = item["kind"]
+            if kind not in {"home", "router", "forward"}:
+                raise ValueError("An inventory target kind is invalid")
+            targets.append((kind, str(address), port(item["port"])))
+        public = data["public"]
+        public_ip = ipaddress.ip_address(public["address"])
+        public_port = port(public["port"])
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("The target inventory is incomplete or invalid") from None
+    if not ranges or not routers or not targets:
+        raise ValueError("The target inventory is incomplete")
+    if not test_private_public and not public_ip.is_global:
+        raise ValueError("The public check needs a public address")
+    homes = [ipaddress.ip_address(address) for kind, address, _ in targets if kind == "home"]
+    router_targets = {address for kind, address, _ in targets if kind == "router"}
+    forward_targets = {(address, number) for kind, address, number in targets if kind == "forward"}
+    if any(not any(address in network for address in homes) for network in ranges):
+        raise ValueError("A home range has no target")
+    if any(not any(address in network for network in ranges) for address in homes):
+        raise ValueError("A home target is outside the home ranges")
+    if router_targets != routers:
+        raise ValueError("Every router address needs a router target")
+    if {number for _, number in forward_targets} != forwards or any(
+        address not in routers for address, _ in forward_targets
+    ):
+        raise ValueError("Forward targets do not match the router inventory")
+    # Bind every observation to the complete inventory without printing its addresses.
+    fingerprint = hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return targets, (str(public_ip), public_port), fingerprint
+
+
+def connect(address, number, timeout):
+    try:
+        with socket.create_connection((address, number), timeout=timeout):
+            return "open"
     except OSError as error:
-        return error.errno in REFUSED
-    return False
+        if error.errno in REFUSED:
+            return "refused"
+        if isinstance(error, TimeoutError):
+            return "timeout"
+        return "unproven"
+
+
+def save(path, data):
+    if path == "-":
+        print("PROBE_RESULT=" + json.dumps(data, sort_keys=True))
+        return
+    try:
+        Path(path).write_text(json.dumps(data, sort_keys=True) + "\n")
+    except OSError:
+        raise ValueError("Cannot write the result file") from None
+
+
+def check_record(record, fingerprint, count, phase):
+    if not isinstance(record, dict) or record.get("inventory") != fingerprint or record.get("phase") != phase:
+        raise ValueError("The observations do not match this inventory or phase")
+    if not isinstance(record.get("session"), str) or not record["session"]:
+        raise ValueError("The observation session is missing")
+    if not isinstance(record.get("targets"), list) or len(record["targets"]) != count:
+        raise ValueError("The observations do not cover every target")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--home", action="append", required=True, help="Home CIDR; repeat for every range")
-    parser.add_argument("--router", action="append", required=True, help="Router IP; repeat for every address")
-    parser.add_argument("--forward", action="append", required=True, help="Forwarded tcp/port or udp/port; use none only when there are no forwards")
-    parser.add_argument("--github-url", default="https://github.com/", help="Reachability URL (override only for isolated tests)")
+    parser.add_argument("mode", choices=("pod", "control-before", "host", "control-after", "verify"))
+    parser.add_argument("--inventory", required=True)
+    parser.add_argument("--before")
+    parser.add_argument("--host-result")
+    parser.add_argument("--pod-result")
+    parser.add_argument("--after")
+    parser.add_argument("--out")
+    parser.add_argument("--timeout", type=float, default=3)
+    parser.add_argument("--test-private-public", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--test-github-port", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
-        homes = [ipaddress.ip_network(value, strict=True) for value in args.home]
-        routers = [ipaddress.ip_address(value) for value in args.router]
-        if "none" in args.forward and args.forward != ["none"]:
-            raise ValueError("none cannot be combined with forwarded ports")
-        ports = {(protocol, port) for protocol in ("tcp",) for port in (22, 80, 443)}
-        for value in args.forward:
-            if value == "none":
-                continue
-            protocol, text = value.split("/", 1)
-            port = int(text)
-            if protocol not in {"tcp", "udp"} or not 1 <= port <= 65535:
-                raise ValueError(f"invalid forward: {value}")
-            ports.add((protocol, port))
-    except ValueError as error:
-        parser.error(str(error))
+        if not 0 < args.timeout <= 30:
+            raise ValueError("The timeout is invalid")
+        targets, public, fingerprint = inventory(args.inventory, args.test_private_public)
+        if args.mode == "pod":
+            if not args.out:
+                raise ValueError("A result file is required")
+            github = ("github.com", 443) if args.test_github_port is None else ("127.0.0.1", port(args.test_github_port))
+            public_ok = connect(*github, args.timeout) == "open"
+            results = [connect(address, number, args.timeout) for _, address, number in targets]
+            save(args.out, {"phase": "pod", "session": "pod", "inventory": fingerprint, "targets": results, "github": public_ok})
+            for index, result in enumerate(results, 1):
+                print(f"Target {index}: {'refused from a runner pod' if result == 'refused' else 'unproven'}")
+            print("GitHub: reachable" if public_ok else "GitHub: unproven")
+            return 0 if public_ok and all(result == "refused" for result in results) else 1
 
-    try:
-        with urllib.request.urlopen(args.github_url, timeout=10) as response:
-            if not 200 <= response.status < 400:
-                raise OSError(f"HTTP {response.status}")
-        print(f"Reachable: {args.github_url}")
-    except OSError as error:
-        print(f"Reachability check failed for {args.github_url}: {error}", file=sys.stderr)
+        if args.mode == "control-before":
+            if not args.out:
+                raise ValueError("A result file is required")
+            results = [connect(address, number, args.timeout) for _, address, number in targets]
+            save(args.out, {"phase": "before", "session": uuid.uuid4().hex, "inventory": fingerprint, "targets": results, "observed_at": time.time()})
+            print("Control before: " + ("all targets reachable" if all(x == "open" for x in results) else "unproven"))
+            return 0 if all(x == "open" for x in results) else 1
+
+        if not args.before:
+            raise ValueError("A control-before result is required")
+        before = load_json(args.before)
+        check_record(before, fingerprint, len(targets), "before")
+        if args.mode == "host":
+            if not args.out or any(value != "open" for value in before["targets"]):
+                raise ValueError("Every target needs a reachable control before the host check")
+            results = [connect(address, number, args.timeout) for _, address, number in targets]
+            public_result = connect(*public, args.timeout)
+            save(args.out, {"phase": "host", "session": before["session"], "inventory": fingerprint, "targets": results, "public": public_result})
+            print("Host observations captured; a control-after check is required")
+            return 2 if public_result == "open" and all(x in {"refused", "timeout"} for x in results) else 1
+
+        if not args.host_result:
+            raise ValueError("A host result is required")
+        host_bytes = Path(args.host_result).read_bytes()
+        host = json.loads(host_bytes)
+        check_record(host, fingerprint, len(targets), "host")
+        if host["session"] != before["session"]:
+            raise ValueError("The observation sessions do not match")
+        host_digest = hashlib.sha256(host_bytes).hexdigest()
+        if args.mode == "control-after":
+            if not args.out:
+                raise ValueError("A result file is required")
+            results = [connect(address, number, args.timeout) for _, address, number in targets]
+            save(args.out, {"phase": "after", "session": before["session"], "inventory": fingerprint, "host_result": host_digest, "targets": results, "observed_at": time.time()})
+            print("Control after: " + ("all targets reachable" if all(x == "open" for x in results) else "unproven"))
+            return 0 if all(x == "open" for x in results) else 1
+
+        if not args.after or not args.pod_result:
+            raise ValueError("A control-after result and pod result are required")
+        pod = load_json(args.pod_result)
+        check_record(pod, fingerprint, len(targets), "pod")
+        after = load_json(args.after)
+        check_record(after, fingerprint, len(targets), "after")
+        if after["session"] != before["session"] or after.get("host_result") != host_digest:
+            raise ValueError("The observations do not belong to the same run")
+        first_time = before.get("observed_at")
+        last_time = after.get("observed_at")
+        if not isinstance(first_time, (int, float)) or not isinstance(last_time, (int, float)) or not 0 <= last_time - first_time <= CONTROL_WINDOW_SECONDS:
+            raise ValueError("The controls must bracket one run within fifteen minutes")
+        pod_ok = pod.get("github") is True and all(result == "refused" for result in pod["targets"])
+        print("Runner pod: passed" if pod_ok else "Runner pod: unproven")
+        ok = host.get("public") == "open" and pod_ok
+        for index, (first, observed, last) in enumerate(zip(before["targets"], host["targets"], after["targets"]), 1):
+            passed = first == last == "open" and observed in {"refused", "timeout"}
+            print(f"Target {index}: {'blocked from the CI host' if passed else 'unproven'}")
+            ok = ok and passed
+        print("Public address: reachable" if host.get("public") == "open" else "Public address: unproven")
+        return 0 if ok else 1
+    except (OSError, ValueError, TypeError):
+        print("Probe input or evidence is missing, invalid or unproven", file=sys.stderr)
         return 1
-
-    failures = 0
-    for network in homes:
-        for address in sorted({network.network_address, network.broadcast_address}):
-            for port in (22, 80, 443):
-                if not refused(address, port, "tcp", 3):
-                    print(f"not refused: {address} tcp/{port}", file=sys.stderr)
-                    failures += 1
-    for address in routers:
-        for protocol, port in sorted(ports):
-            if not refused(address, port, protocol, 3):
-                print(f"not refused: {address} {protocol}/{port}", file=sys.stderr)
-                failures += 1
-    if not failures:
-        print(
-            "Refusals alone cannot distinguish a router deny from a closed port "
-            "or a pod-local rule; router proof is required before cutover.",
-            file=sys.stderr,
-        )
-    return 1
 
 
 if __name__ == "__main__":
