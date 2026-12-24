@@ -543,9 +543,8 @@ describe("apply", () => {
     const { ok, text } = await apply(controller)
 
     expect(ok).toBe(false)
-    expect(text).toContain("THESE MAY STILL BE ENABLED")
-    // The stop's own words: the plan printed above them names every policy.
-    expect(text.split("STOP:")[1]).toContain(
+    // The warning's own words: the plan and the stop reason name policies too.
+    expect(text.split("THESE MAY STILL BE ENABLED")[1]).toContain(
       `${PREFIX}ssh from the MacBook Pro`,
     )
   })
