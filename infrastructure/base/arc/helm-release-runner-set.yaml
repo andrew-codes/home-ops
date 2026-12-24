@@ -1,0 +1,155 @@
+# One runner scale set for andrew-codes/control4-drivers. Its name,
+# control4-drivers-linux, is what the repository variable C4_RUNNER_LINUX holds.
+# Each job gets a new pod that is deleted when the job ends, and with no job
+# queued no runner pod exists. The runner image carries the Docker client, but
+# the pods run no Docker daemon and mount no Docker socket, so nothing here runs
+# privileged. The service image build, which needs a daemon, stays on
+# GitHub-hosted runners. A job can reach no home, cluster or other non-public
+# address (runner-egress.nft).
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: control4-drivers-linux
+  namespace: arc-runners
+spec:
+  interval: 1h
+  dependsOn:
+    - name: arc
+      namespace: arc-systems
+  chart:
+    spec:
+      chart: gha-runner-scale-set
+      version: 0.15.1
+      sourceRef:
+        kind: HelmRepository
+        name: actions-runner-controller
+        namespace: default
+  install:
+    # The listener cannot sign in until the sealed-secrets controller has
+    # unsealed arc-github-app, which Flux applies in the same Kustomization, so
+    # the first install can fail its readiness wait. Keep retrying so it recovers
+    # once the Secret exists.
+    remediation:
+      retries: -1
+  upgrade:
+    remediation:
+      retries: 3
+  values:
+    githubConfigUrl: https://github.com/andrew-codes/control4-drivers
+    # The GitHub App's id, installation id and private key, sealed by
+    # `OP_VAULT=home-ops yarn nx g @ha/secrets:seal production --secret=arc-github-app`.
+    githubConfigSecret: arc-github-app
+    runnerScaleSetName: control4-drivers-linux
+    controllerServiceAccount:
+      namespace: arc-systems
+      name: arc-controller
+    minRunners: 0
+    # A CI run has five Linux jobs (build, two license service shards, two driver
+    # shards). Two pods of the size below fit the node's memory headroom, so the
+    # other three wait for a free pod.
+    maxRunners: 2
+    listenerTemplate:
+      spec:
+        containers:
+          - name: listener
+            resources:
+              requests:
+                cpu: 20m
+                memory: 32Mi
+              limits:
+                cpu: 200m
+                memory: 128Mi
+    template:
+      spec:
+        # The router's cluster node policy (README, "Router policy") rejects
+        # this node's address only, so a runner pod on any other node would
+        # reach the router's own console and SSH. A pod waits for this node
+        # rather than run elsewhere; a move changes this, the policy and k8s/ip
+        # together (README, "Moving the cluster to another node").
+        nodeSelector:
+          kubernetes.io/hostname: k8s-main
+        priorityClassName: ci-runners
+        restartPolicy: Never
+        # Jobs run without Docker or Kubernetes container hooks, so nothing in
+        # the pod talks to the Kubernetes API and it carries no API token.
+        automountServiceAccountToken: false
+        # Loads runner-egress.nft into the pod's network namespace, which the
+        # runner container shares, and exits; the runner starts only once it has
+        # exited 0. Flannel's image carries nft, wget, awk and nc, and the node
+        # has already pulled it for the home guard.
+        initContainers:
+          - name: egress
+            image: ghcr.io/flannel-io/flannel:v0.26.4@sha256:b4dcecb6192041d99f57999d70e101c22536c2b058b99f6d00497ca99c470f53
+            imagePullPolicy: IfNotPresent
+            command: ["/bin/sh", "/egress/runner-egress.sh"]
+            # The runners quota refuses a pod with any container that leaves a
+            # request or limit out. A pod's requests are the larger of its init
+            # container's and its containers' sum, so these add nothing.
+            resources:
+              requests:
+                cpu: 10m
+                memory: 16Mi
+                ephemeral-storage: 1Mi
+              limits:
+                cpu: 100m
+                memory: 32Mi
+                ephemeral-storage: 16Mi
+            securityContext:
+              runAsUser: 0
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop: [ALL]
+                add: [NET_ADMIN]
+              seccompProfile:
+                type: RuntimeDefault
+            volumeMounts:
+              - name: egress
+                mountPath: /egress
+                readOnly: true
+        containers:
+          - name: runner
+            image: ghcr.io/actions/actions-runner:2.339.1
+            # With Yarn's default worker threads, yarn install in control4-drivers
+            # used about 2Gi. In async mode Yarn unpacks packages in its main
+            # thread, and the install finished in 1536Mi but not in 1408Mi.
+            env:
+              - name: YARN_TASK_POOL_MODE
+                value: async
+            # The runner image has no compiler, and the driver tests build Lua 5.1
+            # and lua-openssl from source (tools/lua/setup.sh in control4-drivers).
+            # The pod is new for every job, so they are installed on each start.
+            command:
+              - /bin/bash
+              - -c
+              - |
+                set -euo pipefail
+                sudo apt-get update -qq
+                sudo apt-get install -y -qq --no-install-recommends build-essential libssl-dev
+                exec /home/runner/run.sh
+            # Root in this container, which the image's passwordless sudo gives a
+            # job, can then neither change the egress rules nor send raw packets
+            # past them.
+            securityContext:
+              capabilities:
+                drop: [NET_ADMIN, NET_RAW]
+            # Sizing estimate, not a measured minimum: yarn install alone needed
+            # more than 1408Mi, and the runner's Listener, which shares this
+            # container, reached 169Mi as it started, about 1.54Gi together. The
+            # two were measured apart. Two pods of 2.25Gi stay inside the memory
+            # the node had free at the busiest point of a week. The disk limit
+            # counts the checkout, caches and the package installs, which the
+            # pod's own filesystem holds.
+            resources:
+              requests:
+                cpu: 500m
+                memory: 1Gi
+                ephemeral-storage: 1Gi
+              limits:
+                cpu: "2"
+                memory: 2304Mi
+                ephemeral-storage: 5Gi
+        volumes:
+          - name: egress
+            configMap:
+              name: runner-egress

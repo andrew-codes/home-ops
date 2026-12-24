@@ -1,0 +1,21 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - helm-source.yaml
+  - priority-class.yaml
+  - resource-quota.yaml
+  - helm-release-controller.yaml
+  - helm-release-runner-set.yaml
+# The runner pods' egress rules and the script that loads them. The values in
+# helm-release-runner-set.yaml name the ConfigMap, which kustomize cannot rewrite,
+# so it keeps its name. Each runner pod is new for one job and reads it as it
+# starts, so a change reaches the next job without a restart.
+configMapGenerator:
+  - name: runner-egress
+    namespace: arc-runners
+    files:
+      - runner-egress.nft
+      - runner-egress.sh
+    options:
+      disableNameSuffixHash: true

@@ -12,8 +12,9 @@
 #      control4-licenses item. The item goes to op on stdin, through a jq filter
 #      that reads the new value from stdin too, so no value is in op's arguments
 #      or on this command line.
-#   3. Runs the nx seal generator, which re-seals every secret and so changes
-#      every sealed file.
+#   3. Runs the nx seal generator for the control4-licenses Secret alone. It
+#      reads no other 1Password item, so an item elsewhere in the vault that
+#      cannot be sealed cannot stop the run after step 2.
 #   4. Keeps only the new owner-password line from the generator's output: every
 #      other line of the sealed file is the committed one. Sets the pod template's
 #      digest of the new ciphertext in the deployment, so the merge restarts the
@@ -105,8 +106,8 @@ stored="$(op item get "$ITEM" --vault "$VAULT" --format json \
 [ "$stored" = "$expected" ] || fail "the vault does not hold the new password. Check the $ITEM item before running the command again."
 written=1
 
-# Step 3: the nx generator seals every secret from the vault.
-yarn nx g @ha/secrets:seal production || fail "the seal generator failed."
+# Step 3: the nx generator seals the control4-licenses Secret from the vault.
+yarn nx g @ha/secrets:seal production --secret=control4-licenses || fail "the seal generator failed."
 cp "$SEALED" "$WORK/generated.yaml"
 
 # Step 4: back to the committed files, then only the new owner-password line.

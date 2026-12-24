@@ -5,7 +5,11 @@
 #
 # - the vault is a stand-in `op` on PATH that keeps the control4-licenses item in
 #   a file in the test's temp directory, so the value the script writes is the
-#   value the generator then reads back;
+#   value the generator then reads back. It refuses a read of any other item.
+#   Intent (a bug fix): the rotation seals the control4-licenses Secret alone, so
+#   an item elsewhere in the vault, such as the runner App's, cannot stop it
+#   after the new password is written and leave the vault and the deployed
+#   password apart;
 # - the script runs in a scratch clone of this repository, with a scratch bare
 #   repository as its remote;
 # - the seal generator and kubeseal are the real ones. The scratch clone seals
@@ -80,8 +84,8 @@ case "$1" in
     case "$ref" in
       op://home-ops/control4-licenses/owner-password) label=owner-password ;;
       op://home-ops/control4-licenses/lease-private-key) label=lease-private-key ;;
-      *s3-url) printf '%s' 'https://s3.example.invalid'; exit 0 ;;
-      *) printf '%s' 'dummy-value'; exit 0 ;;
+      op://home-ops/control4-licenses/*) printf '%s' 'dummy-value'; exit 0 ;;
+      *) echo "[ERROR] $ref is outside the control4-licenses item" >&2; exit 1 ;;
     esac
     node -e 'const i=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(i.fields.find((f)=>f.label===process.argv[2]).value)' \
       "$VAULT_DIR/item.json" "$label"
@@ -154,6 +158,12 @@ sealed_owner_value() {
 sealed_owner_is_new() {
   git -C "$WORK/repo" show "HEAD:$SEALED" >"$WORK/committed-sealed.yaml" \
     && [ "$(sealed_owner_value)" = "$NEW_PASSWORD" ]
+}
+# Every op read the runs made was of a control4-licenses field, and the
+# rotation read the owner password back through the generator.
+reads_only_control4_licenses() {
+  grep -q '^read .*op://home-ops/control4-licenses/owner-password$' "$VAULT_DIR/argv.log" \
+    && ! grep '^read ' "$VAULT_DIR/argv.log" | grep -qv ' op://home-ops/control4-licenses/'
 }
 token_cleared() {
   grep -q '^token-unset$' "$VAULT_DIR/env.log" && ! grep -q '^token-set$' "$VAULT_DIR/env.log"
@@ -281,6 +291,7 @@ check "the new password is in no op argument" absent_in "$NEW_PASSWORD" "$VAULT_
 check "the new password is in no script output" absent_in "$NEW_PASSWORD" "$WORK/run.out"
 check "the old password is in no script output" absent_in "$OLD_PASSWORD" "$WORK/run.out"
 check "the service account token is unset for every op call" token_cleared
+check "the rotation reads no 1Password item but control4-licenses" reads_only_control4_licenses
 
 # 5. One commit, touching only the Control4 sealed file and the deployment,
 #    pushed to the branch.

@@ -2,6 +2,7 @@ import { sealedOnePasswordConfiguration } from "@ha/configuration-1password"
 import { Tree } from "@nx/devkit"
 import { isEmpty, merge } from "lodash"
 import { spawnSync } from "node:child_process"
+import { createHash, createPrivateKey, createPublicKey } from "node:crypto"
 import path from "node:path"
 import { env } from "node:process"
 import { SecretsGeneratorSchema } from "./schema"
@@ -9,6 +10,7 @@ import { SecretsGeneratorSchema } from "./schema"
 // kubeseal (strict scope) refuses a secret without a namespace.
 const DEFAULT_NAMESPACE = "default"
 const DEFAULT_DIRECTORY = "secrets"
+const ARC_APP_SECRET = "arc-github-app"
 
 // Where a sealed secret is written and which namespace it is sealed for, under
 // ./infrastructure/<env>. A SealedSecret in a namespace that does not exist yet
@@ -18,6 +20,10 @@ const DEFAULT_DIRECTORY = "secrets"
 // existing kustomization.yaml.
 const SECRET_TARGETS: Record<string, { namespace: string; directory: string }> =
   {
+    [ARC_APP_SECRET]: {
+      namespace: "arc-runners",
+      directory: "arc",
+    },
     "tailscale-operator-oauth": {
       namespace: "tailscale",
       directory: "tailscale-operator",
@@ -159,6 +165,88 @@ const dockerConfig = (kv: Record<string, string>) => {
       },
     },
   })
+}
+
+// 1Password keeps a text field on one line, so a key file pasted into one reads
+// back with a space where each line break was. The listener reads the key with
+// golang-jwt's ParseRSAPrivateKeyFromPEM, which needs the line breaks and an
+// RSA key, so the key is rebuilt from its header, base64 body and footer. It is
+// then parsed, so a key that is cut short, is not PEM or is not an RSA private
+// key stops the run here instead of failing the listener's sign-in later. A
+// readable RSA key that is not one of the App's still seals: only GitHub knows
+// the App's keys, so the fingerprint printed is the one GitHub lists under the
+// App's key pairs.
+export const cleanGithubAppPrivateKey = (value: string) => {
+  const field = `${ARC_APP_SECRET}/github_app_private_key`
+  const pem =
+    /^-----BEGIN ([A-Z0-9 ]+)-----([A-Za-z0-9+/=\s]+)-----END \1-----$/.exec(
+      value.replace(/\\n/g, "\n").trim(),
+    )
+  if (!pem) {
+    throw new SecretValueError(`${field} is not a PEM private key.`)
+  }
+  const lines = pem[2].replace(/\s/g, "").match(/.{1,64}/g) ?? []
+  const key = `-----BEGIN ${pem[1]}-----\n${lines.join("\n")}\n-----END ${pem[1]}-----\n`
+  let publicKey: Buffer
+  try {
+    const privateKey = createPrivateKey(key)
+    if (privateKey.asymmetricKeyType !== "rsa") {
+      throw new Error("not an RSA key")
+    }
+    publicKey = createPublicKey(privateKey).export({
+      type: "spki",
+      format: "der",
+    })
+  } catch {
+    throw new SecretValueError(
+      `${field} could not be read as an RSA private key.`,
+    )
+  }
+  return {
+    key,
+    fingerprint: `SHA256:${createHash("sha256").update(publicKey).digest("base64")}`,
+  }
+}
+
+// A blank GitHub App field still seals, and the runner scale set's listener
+// then cannot sign in, so no job is picked up. Each value is checked as it will
+// be sealed, with a literal `\n` read as the newline it becomes in the seal loop,
+// so a value of only escaped newlines is refused too. The controller reads the
+// installation ID with Go's strconv.ParseInt(value, 10, 64) and needs it above
+// 0, and it uses both IDs as they are, so whitespace around them is dropped.
+const MAX_INT64 = 2n ** 63n - 1n
+const githubAppValues = (kv: Record<string, string>) => {
+  const values: Record<string, string> = {}
+  for (const field of [
+    "github_app_id",
+    "github_app_installation_id",
+    "github_app_private_key",
+  ]) {
+    values[field] = kv[field]?.replace(/\\n/g, "\n").trim() ?? ""
+    if (!values[field]) {
+      throw new SecretValueError(`${ARC_APP_SECRET}/${field} is blank`)
+    }
+  }
+  const installationId = values.github_app_installation_id
+  if (
+    !/^[0-9]+$/.test(installationId) ||
+    BigInt(installationId) < 1n ||
+    BigInt(installationId) > MAX_INT64
+  ) {
+    throw new SecretValueError(
+      `${ARC_APP_SECRET}/github_app_installation_id is not a whole number from 1 to ${MAX_INT64}.`,
+    )
+  }
+  const { key, fingerprint } = cleanGithubAppPrivateKey(
+    kv.github_app_private_key,
+  )
+  console.info(`Sealing ${ARC_APP_SECRET} with the App key ${fingerprint}.`)
+  return {
+    ...kv,
+    github_app_id: values.github_app_id,
+    github_app_installation_id: installationId,
+    github_app_private_key: key,
+  }
 }
 
 const secretManifest = (
@@ -310,7 +398,9 @@ export async function secretsSealGenerator(
           const secretValues =
             k8sName === "velero"
               ? withVeleroCloudCredentials(kv, onlySecret === undefined)
-              : kv
+              : k8sName === ARC_APP_SECRET
+                ? githubAppValues(kv)
+                : kv
           manifest = secretManifest(
             k8sName,
             namespace,
