@@ -39,6 +39,13 @@
         "cwd": "{projectRoot}"
       }
     },
+    "kernel-limits": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/kernel-limits.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
     "verify": {
       "executor": "@ha/nx-executors:invoke",
       "options": {
@@ -48,12 +55,18 @@
     },
     "lint": {
       "executor": "nx:run-commands",
+      "inputs": [
+        "default",
+        "^default",
+        "{workspaceRoot}/resources/k8s/src/deployment/tasks/kernel-limits.yml"
+      ],
       "options": {
         "commands": [
           "ansible-playbook --syntax-check --inventory localhost, src/provision/pve-prepare.yml",
           "ansible-playbook --syntax-check --inventory localhost, src/provision/provision.yml",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/deploy.yml",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/tailscale-update.yml",
+          "ansible-playbook --syntax-check --inventory localhost, src/deployment/kernel-limits.yml",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/verify.yml",
           "terraform -chdir=src/provision fmt -check"
         ],
@@ -63,6 +76,11 @@
     },
     "test": {
       "executor": "nx:run-commands",
+      "inputs": [
+        "default",
+        "^default",
+        "{workspaceRoot}/resources/k8s/src/deployment/tasks/kernel-limits.yml"
+      ],
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
         "commands": [

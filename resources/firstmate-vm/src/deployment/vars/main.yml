@@ -4,6 +4,15 @@
 
 timezone: America/New_York
 
+# How many inotify instances one user may hold, the value k8s-main has too
+# (resources/k8s/src/deployment/vars/kernel-limits.yml). Docker takes one as root for every
+# running container and k3s takes about 28 more, so the kernel default of 128 runs out at
+# about 75 containers. A test run that is killed leaves its containers running, and k3s then
+# exits with "inotify_init: too many open files".
+inotify_max_user_instances: 8192
+# Holds this one setting and nothing else: a later line in it would win over the limit.
+inotify_sysctl_file: /etc/sysctl.d/90-inotify.conf
+
 # Infinitary, the stable channel's Ubuntu package (infinitary-labs/infinitary-apps
 # releases). The version and the checksum are pinned together; the checksum is the
 # one the release publishes in infinitary-<version>-linux-amd64.deb.sha256. The pin is

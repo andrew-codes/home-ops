@@ -116,7 +116,8 @@ kernel default is 128. The container runtime takes one as root for every contain
 added, and an app then fails to restart with `EMFILE: too many open files, watch`. `src/deployment/tasks/kernel-limits.yml`
 writes `/etc/sysctl.d/90-inotify.conf`, which holds that one setting, and applies it at once, with no restart. It stops
 before any change if the file also holds another setting. `prepare.yml` (fresh deploy and worker
-nodes) and `playbooks/kernel-limits.yml` share it.
+nodes), `playbooks/kernel-limits.yml` and [`resources/firstmate-vm`](../firstmate-vm/README.md#inotify-limit-for-container-tests)
+share it.
 
 If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run
 `unset OP_SERVICE_ACCOUNT_TOKEN` first.

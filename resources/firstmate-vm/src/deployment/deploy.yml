@@ -19,6 +19,9 @@
     - name: Base packages and time zone
       ansible.builtin.import_tasks: tasks/base.yml
 
+    - name: Kernel limits
+      ansible.builtin.import_tasks: ../../../k8s/src/deployment/tasks/kernel-limits.yml
+
     - name: QEMU guest agent
       ansible.builtin.import_tasks: tasks/guest-agent.yml
 

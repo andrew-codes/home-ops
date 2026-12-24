@@ -52,6 +52,7 @@ COMMANDS = (
 )
 VARS_FILE = (APP / "src" / "deployment" / "vars" / "main.yml").read_text()
 PINNED_COLLECTOR = re.search(r'(?m)^otelcol_version: "(.+)"$', VARS_FILE).group(1)
+INOTIFY_LIMIT = re.search(r"(?m)^inotify_max_user_instances: (\d+)$", VARS_FILE).group(1)
 COLLECTOR_PORT = re.search(r"(?m)^otelcol_receiver_port: (\d+)$", VARS_FILE).group(1)
 COLLECTOR_SELF_PORT = re.search(r"(?m)^otelcol_self_port: (\d+)$", VARS_FILE).group(1)
 COLLECTOR_SOCKETS = (
@@ -222,6 +223,10 @@ class VerifyTests(unittest.TestCase):
         self.profile = self.root / "devtools-profile"
         self.hook = self.root / HOOK_NAME
         self.hook.write_text(HOOK.read_text())
+        self.inotify_live = self.root / "max_user_instances"
+        self.inotify_live.write_text(f"{INOTIFY_LIMIT}\n")
+        self.inotify_drop_in = self.root / "90-inotify.conf"
+        self.inotify_drop_in.write_text(f"fs.inotify.max_user_instances={INOTIFY_LIMIT}\n")
         self.sesman = self.root / "sesman.ini"
         self.sesman.write_text(SESMAN_INI)
         self.pam = self.root / "xrdp-sesman"
@@ -336,6 +341,8 @@ class VerifyTests(unittest.TestCase):
                     "nix_binary": str(self.nix),
                     "xsession_dir": str(self.root / "Xsession.d"),
                     "xsession_hook_file": str(self.hook),
+                    "inotify_live_file": str(self.inotify_live),
+                    "inotify_sysctl_file": str(self.inotify_drop_in),
                     "sesman_ini_file": str(self.sesman),
                     "xrdp_pam_file": str(self.pam),
                     "xrdp_ini_file": str(self.xrdp_ini),
@@ -435,6 +442,26 @@ class VerifyTests(unittest.TestCase):
         self.profile.write_text("personal\n")
         failing = self.failing(self.run_play())
         self.assertEqual(len(failing), 2, failing)
+
+    def assert_only_the_inotify_limit_fails(self):
+        # Intent: k3s test containers cannot start once root holds the kernel default of 128.
+        self.profile.write_text("personal\n")
+        failing = self.failing(self.run_play())
+        self.assertEqual(len(failing), 1, failing)
+        self.assertIn("inotify instances", failing[0])
+
+    def test_reports_an_inotify_limit_that_is_not_live(self):
+        self.inotify_live.write_text("128\n")
+        self.assert_only_the_inotify_limit_fails()
+
+    def test_reports_an_inotify_limit_that_a_restart_would_lose(self):
+        self.inotify_drop_in.unlink()
+        self.assert_only_the_inotify_limit_fails()
+
+    def test_reports_an_inotify_file_whose_later_line_sets_another_limit(self):
+        with self.inotify_drop_in.open("a") as drop_in:
+            drop_in.write("fs.inotify.max_user_instances=128\n")
+        self.assert_only_the_inotify_limit_fails()
 
     def test_reports_xrdp_listening_beyond_loopback(self):
         self.answers["ss -H -ltn"] = {
