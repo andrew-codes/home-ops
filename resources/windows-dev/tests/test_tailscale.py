@@ -116,6 +116,7 @@ function New-Object { param($ComObject)
   $view = [pscustomobject]@{ Record = $record }
   $view | Add-Member ScriptMethod Execute { }
   $view | Add-Member ScriptMethod Fetch { $this.Record }
+  $view | Add-Member ScriptMethod Close { }
   $database = [pscustomobject]@{ View = $view }
   $database | Add-Member ScriptMethod OpenView { param($query) $this.View }
   $installer = [pscustomobject]@{ Database = $database }
@@ -150,8 +151,8 @@ sys.exit(255)
 """
 
 
-def node(state, name="windows-dev", expiry=None, has_key=False):
-    self_node = {"DNSName": f"{name}.example.ts.net."}
+def node(state, name="windows-dev", expiry=None, has_key=False, node_id="node-id-1"):
+    self_node = {"DNSName": f"{name}.example.ts.net.", "ID": node_id}
     if expiry:
         self_node["KeyExpiry"] = expiry
     return {"BackendState": state, "HaveNodeKey": has_key, "Self": self_node}
@@ -295,6 +296,24 @@ class TailscaleStepTests(unittest.TestCase):
             [c["argv"] for c in self.calls()],
             [["set", "--unattended", "--accept-routes=false", "--hostname=windows-dev"]])
         self.assertIn("changed=0", result.stdout)
+
+    def test_upgrade_preserves_a_joined_node_without_using_the_auth_key(self):
+        self.install()
+        result = self.run_play([node("Running"), node("Running"), node("Running")], STUB_INSTALLED_VERSION="1.104.6")
+        self.assert_passed(result)
+        self.assertEqual(len(self.lines("installs")), 1)
+        self.assertEqual([c["argv"][0] for c in self.calls()], ["set"])
+        self.assertIn("changed=1", result.stdout)
+
+    def test_upgrade_does_not_rejoin_a_lost_or_replaced_node(self):
+        for after in (node("NeedsLogin"), node("Running", node_id="another-node")):
+            with self.subTest(after=after):
+                self.install()
+                result = self.run_play([node("Running"), after], STUB_INSTALLED_VERSION="1.104.6")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("lost or replaced its signed-in node identity", result.output)
+                self.assertEqual(self.calls(), [])
+                shutil.rmtree(self.root / "Tailscale")
 
     def test_a_stopped_guest_is_brought_up_without_a_key(self):
         self.install()

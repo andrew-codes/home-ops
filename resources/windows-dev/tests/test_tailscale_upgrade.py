@@ -36,9 +36,10 @@ function Invoke-Tailscale { param([string[]]$Arguments)
   [pscustomobject]@{ ExitCode = 0; StdOut = $script:case.installed; Output = $script:case.installed }
 }
 function Get-TailscaleMsiVersion { param($File) $script:case.msi }
+function Get-TailscaleStatus { [pscustomobject]@{ BackendState = 'Running'; Self = [pscustomobject]@{ ID = 'node-id-1' } } }
 function Start-Process { param($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru)
   $script:invocations += , @($ArgumentList)
-  [pscustomobject]@{ ExitCode = 0 }
+  [pscustomobject]@{ ExitCode = $script:case.rc }
 }
 $results = foreach ($case in (Get-Content -Raw (Join-Path $env:CASE_ROOT 'cases.json') | ConvertFrom-Json)) {
   $script:case = $case
@@ -58,23 +59,73 @@ ConvertTo-Json -InputObject @($results) -Depth 8 -Compress
             return json.loads(result.stdout)
 
     @staticmethod
-    def case(installed, msi="1.106.6", present=True, signature="Valid", signer="CN=Tailscale Inc., O=Tailscale Inc."):
-        return dict(installed=installed, msi=msi, present=present, signature=signature, signer=signer)
+    def case(installed, msi="1.106.6", present=True, signature="Valid", signer="CN=Tailscale Inc., O=Tailscale Inc.", rc=0):
+        return dict(installed=installed, msi=msi, present=present, signature=signature, signer=signer, rc=rc)
 
     def test_approved_install_and_skip_paths(self):
         cases = [self.case("", present=False), self.case("1.104.6"), self.case("1.106.6"),
                  self.case("1.106.7"), self.case("1.106.6.0"),
                  self.case("1.104.6", signature="HashMismatch"),
-                 self.case("1.104.6", signer="CN=Other, O=Other"), self.case("not-a-version")]
+                 self.case("1.104.6", signer="CN=Other, O=Tailscale Inc. Impostor"), self.case("not-a-version"),
+                 self.case("1.104.6", rc=3010), self.case("1.104.6", rc=1641)]
         results = self.run_cases(cases)
-        self.assertEqual([r["changed"] for r in results], [True, True, False, False, False, False, False, False])
-        self.assertEqual([len(r["invocations"]) for r in results], [1, 1, 0, 0, 0, 0, 0, 0])
+        self.assertEqual([r["changed"] for r in results], [True, True, False, False, False, False, False, False, False, False])
+        self.assertEqual([len(r["invocations"]) for r in results], [1, 1, 0, 0, 0, 0, 0, 0, 1, 1])
         self.assertIn("not validly signed", results[5]["error"])
         self.assertIn("not validly signed", results[6]["error"])
         self.assertIn("Cannot compare", results[7]["error"])
+        self.assertIn("requires a restart", results[8]["error"])
+        self.assertIn("restart was initiated", results[9]["error"])
+        self.assertNotEqual(results[0]["invocations"][0][1], results[1]["invocations"][0][1])
+        self.assertNotEqual(results[0]["invocations"][0][-1], results[1]["invocations"][0][-1])
         self.assertIn("TS_NOLAUNCH=1", results[1]["invocations"][0])
         self.assertIn("/qn", results[1]["invocations"][0])
         self.assertIn("/norestart", results[1]["invocations"][0])
+
+    def test_joined_upgrade_never_rejoins_a_lost_or_replaced_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            harness = root / "joined.ps1"
+            harness.write_text(r"""
+$ErrorActionPreference = 'Stop'
+. $env:SCRIPT
+function Get-TailscalePath { Join-Path $env:CASE_ROOT 'installed.exe' }
+function Invoke-WebRequest { param($Uri, $OutFile, [switch]$UseBasicParsing) Set-Content $OutFile 'stand-in' }
+function Get-AuthenticodeSignature { param($FilePath)
+  [pscustomobject]@{ Status = 'Valid'; SignerCertificate = [pscustomobject]@{ Subject = 'CN=Tailscale Inc., O=Tailscale Inc.' } }
+}
+function Get-TailscaleMsiVersion { param($File) '1.106.6' }
+function Start-Process { param($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru) [pscustomobject]@{ ExitCode = 0 } }
+function Limit-TailnetInbound { $false }
+function Get-TailscaleStatus {
+  $script:reads++
+  if ($script:reads -eq 1) { return [pscustomobject]@{ BackendState = 'Running'; Self = @{ ID = 'old-node' } } }
+  return [pscustomobject]@{ BackendState = $script:state; HaveNodeKey = $false; Self = @{ ID = $script:id; DNSName = 'windows-dev.example.ts.net.' } }
+}
+function Invoke-Tailscale { param([string[]]$Arguments)
+  if ($Arguments[0] -eq 'version') { return [pscustomobject]@{ ExitCode = 0; StdOut = '1.104.6' } }
+  $script:calls += $Arguments[0]
+  [pscustomobject]@{ ExitCode = 0; Output = '' }
+}
+Set-Content (Get-TailscalePath) 'stand-in'
+$results = foreach ($case in @(@('Running', 'old-node'), @('NeedsLogin', ''), @('Running', 'new-node'))) {
+  $script:reads = 0; $script:calls = @(); $script:state = $case[0]; $script:id = $case[1]
+  $errorMessage = ''
+  try { $null = Connect-Tailnet -AuthKey 'unused' -Hostname 'windows-dev' } catch { $errorMessage = $_.Exception.Message }
+  @{ calls = @($script:calls); error = $errorMessage }
+}
+ConvertTo-Json -InputObject @($results) -Depth 6 -Compress
+""")
+            env = dict(os.environ, SCRIPT=str(SCRIPT), CASE_ROOT=str(root), TEMP=tmp, TMP=tmp, TMPDIR=tmp)
+            done = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File", str(harness)],
+                                  capture_output=True, text=True, env=env, timeout=120)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            results = json.loads(done.stdout)
+            self.assertEqual(results[0]["calls"], ["set"])
+            self.assertEqual(results[0]["error"], "")
+            for result in results[1:]:
+                self.assertEqual(result["calls"], [])
+                self.assertIn("lost or replaced its signed-in node identity", result["error"])
 
     def test_approved_version_order_property(self):
         # Rule: a signed MSI runs only when the installed version is older.

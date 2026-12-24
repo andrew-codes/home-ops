@@ -1,6 +1,7 @@
 ---
 # Only the Tailscale step of deploy.yml, for `nx run windows-dev:deploy-tailscale`: no
-# reboot, no installs or updates besides Tailscale, so work on the guest carries on.
+# reboot and no installs or updates besides Tailscale. Use LAN SSH: a Tailscale upgrade
+# can briefly interrupt tailnet access.
 - name: Connect windows-dev to the tailnet
   hosts: all
   gather_facts: false

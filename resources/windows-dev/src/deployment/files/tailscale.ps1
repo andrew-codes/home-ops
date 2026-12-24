@@ -50,23 +50,42 @@ function ConvertTo-TailscaleVersion {
 
 function Get-TailscaleMsiVersion {
   param([string]$File)
-  $installer = New-Object -ComObject WindowsInstaller.Installer
-  $database = $installer.OpenDatabase($File, 0)
-  $view = $database.OpenView('SELECT `Value` FROM `Property` WHERE `Property` = ''ProductVersion''')
-  $view.Execute()
-  $record = $view.Fetch()
-  if (-not $record) { throw 'The Tailscale installer has no ProductVersion.' }
-  return $record.StringData(1)
+  $installer = $database = $view = $record = $null
+  try {
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    $database = $installer.OpenDatabase($File, 0)
+    $view = $database.OpenView('SELECT `Value` FROM `Property` WHERE `Property` = ''ProductVersion''')
+    $view.Execute()
+    $record = $view.Fetch()
+    if (-not $record) { throw 'The Tailscale installer has no ProductVersion.' }
+    return $record.StringData(1)
+  } finally {
+    try {
+      if ($view) { $view.Close() }
+    } finally {
+      foreach ($item in $record, $view, $database, $installer) {
+        if ($item -and [Runtime.InteropServices.Marshal]::IsComObject($item)) {
+          $null = [Runtime.InteropServices.Marshal]::ReleaseComObject($item)
+        }
+      }
+    }
+  }
 }
 
 function Install-Tailscale {
   $temp = [IO.Path]::GetTempPath()
-  $file = Join-Path $temp 'tailscale-setup.msi'
-  $log = Join-Path $temp 'tailscale-install.log'
+  $run = [guid]::NewGuid().ToString('N')
+  $file = Join-Path $temp "tailscale-$run.msi"
+  $log = Join-Path $temp "tailscale-$run.log"
+  $script:PreUpgradeIdentity = $null
   try {
     Invoke-WebRequest -Uri 'https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi' -OutFile $file -UseBasicParsing
     $sig = Get-AuthenticodeSignature -FilePath $file
-    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Tailscale Inc\.') {
+    $subject = if ($sig.SignerCertificate) {
+      ([Security.Cryptography.X509Certificates.X500DistinguishedName]::new($sig.SignerCertificate.Subject)).Decode(
+        [Security.Cryptography.X509Certificates.X500DistinguishedNameFlags]::UseNewLines)
+    }
+    if ($sig.Status -ne 'Valid' -or $subject -notmatch '(?m)^O=Tailscale Inc\.\r?$') {
       throw "The downloaded Tailscale installer is not validly signed by Tailscale (status $($sig.Status))."
     }
     if (Test-Path (Get-TailscalePath)) {
@@ -75,6 +94,12 @@ function Install-Tailscale {
       $installedVersion = ConvertTo-TailscaleVersion (($installed.StdOut -split "`r?`n")[0].Trim())
       $msiVersion = ConvertTo-TailscaleVersion (Get-TailscaleMsiVersion $file)
       if ($installedVersion -ge $msiVersion) { return $false }
+      $before = Get-TailscaleStatus
+      $signedOut = $before.BackendState -eq 'NeedsLogin' -or ($before.BackendState -eq 'NoState' -and -not $before.HaveNodeKey)
+      if (-not $signedOut) {
+        if (-not $before.Self.ID) { throw 'Cannot upgrade a signed-in Tailscale client without its node identity.' }
+        $script:PreUpgradeIdentity = $before.Self.ID
+      }
     }
     # TS_NOLAUNCH keeps the installer from opening the app on the autologon desktop.
     $p = Start-Process -FilePath msiexec.exe -ArgumentList '/i', "`"$file`"", '/qn', '/norestart', 'TS_NOLAUNCH=1', '/L*v', "`"$log`"" -Wait -PassThru
@@ -85,6 +110,8 @@ function Install-Tailscale {
     $tail = if (Test-Path $log) { (Get-Content $log -Tail 20) -join "`n" } else { 'no installer log' }
     throw "Installing Tailscale failed (msiexec exit code $($p.ExitCode)). Log $log, last lines:`n$tail"
   }
+  if ($p.ExitCode -eq 3010) { throw 'Tailscale installation requires a restart before completion; no reboot was requested.' }
+  if ($p.ExitCode -eq 1641) { throw 'The Tailscale installer reported that a restart was initiated; upgrade completion is not confirmed.' }
   return $true
 }
 
@@ -155,6 +182,9 @@ function Connect-Tailnet {
   # waiting for approval has spent its one-time key, and NoState with a node key is a
   # node that has not reached Tailscale's servers yet.
   $signedOut = $state -eq 'NeedsLogin' -or ($state -eq 'NoState' -and -not $status.HaveNodeKey)
+  if ($script:PreUpgradeIdentity -and ($signedOut -or $status.Self.ID -ne $script:PreUpgradeIdentity)) {
+    throw 'Tailscale lost or replaced its signed-in node identity during the upgrade; it was not rejoined.'
+  }
   if (-not $signedOut) {
     # Signed in already: enforce the settings, and bring a stopped node up.
     $r = Invoke-Tailscale (@('set') + $settings)
@@ -180,6 +210,9 @@ function Connect-Tailnet {
   }
 
   $status = Get-TailscaleStatus
+  if ($script:PreUpgradeIdentity -and $status.Self.ID -ne $script:PreUpgradeIdentity) {
+    throw 'Tailscale lost or replaced its signed-in node identity during the upgrade; it was not rejoined.'
+  }
   $name = "$($status.Self.DNSName)".Split('.')[0]
   if ($status.BackendState -ne 'Running' -or $name -ne $Hostname) {
     throw "windows-dev is not connected to the tailnet as '$Hostname' (state $($status.BackendState), name '$name'). A name ending in -1 means an old '$Hostname' is still listed in the Tailscale admin console; NeedsMachineAuth means the device waits for your approval there."
