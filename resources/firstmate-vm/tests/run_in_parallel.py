@@ -128,11 +128,25 @@ class Unit:
         return not self.passed() or bool(self.output.strip())
 
 
+def group_has_live_member(group):
+    """Whether a process other than a zombie is in the group, as `ps` lists them."""
+    listing = subprocess.run(["ps", "-A", "-o", "pgid=,stat="], capture_output=True, text=True, check=True).stdout
+    return any(
+        fields[0] == str(group) and not fields[1].startswith("Z")
+        for fields in (line.split() for line in listing.splitlines()) if len(fields) == 2)
+
+
 def kill_group(group, signum):
     try:
         os.killpg(group, signum)
     except ProcessLookupError:
         pass
+    except PermissionError:
+        # macOS refuses a signal to a group that holds only zombies, such as its finished, unreaped
+        # leader, where Linux accepts it. Nothing is left to signal then. Any other refusal means a live
+        # process was left unsignalled, and is raised.
+        if sys.platform != "darwin" or group_has_live_member(group):
+            raise
 
 
 class Runner:

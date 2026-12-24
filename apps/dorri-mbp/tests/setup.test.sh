@@ -89,7 +89,7 @@ preflight() {
 # Machine configuration that must stay untouched.
 stubs() {
   awk '/^os_type=/{exit} {print}' "$SRC_DIR/setup.sh"
-  echo "SCRIPT_DIR=$SRC_DIR"
+  echo "SCRIPT_DIR=$(printf %q "$SRC_DIR")"
   echo "INVOKING_USER=$ME"
   echo "NIX_BIN=/stub-nix"
   echo "TM_CRED_HASH_FILE=$WORK/tm-cred-hash"

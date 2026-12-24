@@ -10,6 +10,7 @@ Needs `ansible-playbook` (skipped without it).
 """
 
 import getpass
+import grp
 import json
 import os
 import pathlib
@@ -74,6 +75,8 @@ class SshKeyTaskTests(unittest.TestCase):
         chosen = [p for p in parts if any(p.startswith(f"- name: {n}") for n in names)]
         self.assertEqual(len(chosen), len(names), "a task the test selects was renamed")
         me = getpass.getuser()
+        # A user's own group is not named after them on macOS, where users share `staff`.
+        mine = grp.getgrgid(os.getgid()).gr_name
         out = "".join(chosen)
         out = out.replace("/home/{{ pve_admin_user }}/.ssh", str(self.root / "admin" / ".ssh"))
         out = out.replace("/root/.ssh", str(self.root / "rootssh"))
@@ -81,7 +84,7 @@ class SshKeyTaskTests(unittest.TestCase):
         out = out.replace("/usr/sbin/sshd", "sshd")
         out = re.sub(r"(?m)^\s*validate: .*\n", "", out)
         out = re.sub(r"(?m)^\s*notify: .*\n", "", out)
-        out = re.sub(r"(?m)^(\s*)(owner|group): .*$", lambda m: f"{m[1]}{m[2]}: {me}", out)
+        out = re.sub(r"(?m)^(\s*)(owner|group): .*$", lambda m: f"{m[1]}{m[2]}: {me if m[2] == 'owner' else mine}", out)
         if drop_root_key is not None:
             # Simulates a key that did not land: the add step skips the first or last key.
             piece = {"first": "ssh_public_keys[1:]", "last": "ssh_public_keys[:-1]"}[drop_root_key]

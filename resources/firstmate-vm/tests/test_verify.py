@@ -194,7 +194,9 @@ class VerifyTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
-        self.root = pathlib.Path(self.dir.name)
+        # Resolved: Ansible's stat reports a symlink's target as a real path, and on macOS the
+        # scratch folder sits behind the /var symlink.
+        self.root = pathlib.Path(self.dir.name).resolve()
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         for command in COMMANDS:

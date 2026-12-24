@@ -38,7 +38,7 @@ def plays_of(path):
             "--args",
             'msg={{ lookup("file", playbook) | from_yaml }}',
             "--extra-vars",
-            f"playbook={path}",
+            json.dumps({"playbook": str(path)}),
         ],
         check=True,
         capture_output=True,

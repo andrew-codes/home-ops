@@ -55,8 +55,11 @@ const inContainer = (command: string, env: Record<string, string> = {}) => {
       "/bin/sh",
       "-v",
       `${sub("repo")}:/repo`,
-      "-v",
-      `${sub("work")}:/work`,
+      // Container-local: restic's reads of a file on a host folder fail with an
+      // I/O error under Docker Desktop on macOS. Each run starts with an empty
+      // /work, so a command that needs the snapshot file writes it first.
+      "--tmpfs",
+      "/work:rw,mode=1777",
       "-v",
       `${sub("host")}:/host-kubernetes:ro`,
       "-v",
@@ -84,15 +87,16 @@ const snapshots = (): { id: string; time: string; tags: string[] }[] =>
   JSON.parse(inContainer("restic snapshots --json").stdout)
 
 const runScript = (env: Record<string, string> = {}) =>
-  inContainer("PATH=/shim:$PATH /bin/sh /scripts/etcd-backup.sh", env)
+  inContainer(
+    "printf 'etcd snapshot bytes' > /work/etcd-snapshot.db && PATH=/shim:$PATH /bin/sh /scripts/etcd-backup.sh",
+    env,
+  )
 
 beforeEach(() => {
   dir = mkdtempSync(path.join(os.tmpdir(), "etcd-backup-"))
   chmodSync(dir, 0o755)
   sub("host/pki/etcd")
-  sub("work")
   sub("shim")
-  writeFileSync(path.join(dir, "work/etcd-snapshot.db"), "etcd snapshot bytes")
   writeFileSync(path.join(dir, "host/pki/ca.key"), "ca key bytes")
   // The shim appends one byte to what `restic dump` returns for the file named
   // in CORRUPT_DUMP, exits any `restic dump` with DUMP_EXIT after writing the right bytes, and fails `restic snapshots` when FAIL_LIST is set.
@@ -123,15 +127,17 @@ describe("the etcd-backup upload script", () => {
     expect(run.stdout).toContain("read back etcd-snapshot.db: identical")
     expect(run.stdout).toContain("read back pki.tar.gz: identical")
 
+    // cmp compares the whole restored bytes: neither file may carry anything
+    // before or after the expected content.
     const restore = inContainer(
-      "restic restore latest --tag etcd --target /work/out --verify",
+      [
+        "restic restore latest --tag etcd --target /work/out --verify",
+        "printf 'etcd snapshot bytes' | cmp - /work/out/etcd-snapshot.db",
+        "tar -xzOf /work/out/pki.tar.gz pki/ca.key > /work/ca.key",
+        "printf 'ca key bytes' | cmp - /work/ca.key",
+      ].join(" && "),
     )
     expect(restore.status).toBe(0)
-    expect(
-      readFileSync(path.join(dir, "work/out/etcd-snapshot.db"), "utf8"),
-    ).toBe("etcd snapshot bytes")
-    const member = inContainer("tar -xzOf /work/out/pki.tar.gz pki/ca.key")
-    expect(member.stdout).toBe("ca key bytes")
   })
 
   it.each(["/etcd-snapshot.db", "/pki.tar.gz"])(
