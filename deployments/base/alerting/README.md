@@ -707,7 +707,7 @@ variables:
     ✅ Resolved: {{ resolved[0].annotations.summary }}{% if resolved | count > 1 %} (+{{ resolved | count - 1 }} more){% endif %}
     {%- endif -%}
   message: |-
-    {% if truncated > 0 -%}
+    {% if truncated > 0 and trigger.json.commonLabels.category | default('') == 'security' -%}
     {{ truncated }} additional alerts omitted.
     {% endif -%}
     {% for a in firing -%}

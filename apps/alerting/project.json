@@ -10,7 +10,8 @@
         "default",
         "{workspaceRoot}/deployments/base/alerting/**/*",
         "{workspaceRoot}/deployments/production/alerting/**/*",
-        "{workspaceRoot}/deployments/base/metrics/helm-release.yaml"
+        "{workspaceRoot}/deployments/base/metrics/helm-release.yaml",
+        "{workspaceRoot}/deployments/base/grafana/dashboards/trivy-operator.json"
       ],
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {

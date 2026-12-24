@@ -97,15 +97,21 @@ def panels(items):
     for panel in items:
         yield panel
         yield from panels(panel.get("panels", []))
-for panel in panels(dashboard_json["panels"]):
-    title = panel.get("title")
-    if title not in ("Number and Type of Security Issues", "Severity Breakdown of all Misconfiguration", "Severity Breakdown of RBAC Security Issues"):
-        continue
-    for target in panel["targets"]:
-        if title == "Number and Type of Security Issues" and target["refId"] not in ("B", "D"):
-            continue
-        severity = "Critical" if title == "Number and Type of Security Issues" else {"A": "Critical", "B": "High", "C": "Medium", "D": "Low", "E": "Unknown"}[target["refId"]]
-        if title == "Severity Breakdown of all Misconfiguration" or (title == "Number and Type of Security Issues" and target["refId"] == "B"):
+required = {21: ("B", "D"), 28: ("A", "B", "C", "D"), 29: ("A", "B", "C", "D", "E")}
+all_panels = list(panels(dashboard_json["panels"]))
+for panel_id, refs in required.items():
+    matches = [panel for panel in all_panels if panel.get("id") == panel_id]
+    if len(matches) != 1:
+        raise SystemExit(f"Expected one dashboard panel {panel_id}, found {len(matches)}")
+    panel = matches[0]
+    title = panel.get("title", str(panel_id))
+    for ref in refs:
+        matches = [target for target in panel.get("targets", []) if target.get("refId") == ref]
+        if len(matches) != 1 or not matches[0].get("expr"):
+            raise SystemExit(f"Expected one query {ref} in dashboard panel {panel_id}")
+        target = matches[0]
+        severity = "Critical" if panel_id == 21 else {"A": "Critical", "B": "High", "C": "Medium", "D": "Low", "E": "Unknown"}[target["refId"]]
+        if panel_id == 28 or (panel_id == 21 and ref == "B"):
             scoped = f'trivy_resource_configaudits{{severity="{severity}",namespace="default"}}'
             cluster = f'kube_trivy_cluster_config_{severity.lower()}{{resource_kind="PersistentVolume",resource_name="trivy-validation-volume"}}'
         else:
