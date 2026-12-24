@@ -698,6 +698,53 @@ describe("apply", () => {
     expect(enabledAllows(controller.state)).toHaveLength(ALLOWS.length)
   })
 
+  test("writes no block on the live network when one changes during an allow repair", async () => {
+    let arrive = false
+    const controller = fakeController({
+      beforeRead: (state, path) => {
+        if (
+          arrive &&
+          path.endsWith("/firewall-policies") &&
+          enabledAllows(state).length === 0
+        ) {
+          arrive = false
+          policy(state, "block to Vpn").enabled = false
+        }
+      },
+    })
+    await apply(controller)
+    policy(controller.state, "metrics from k8s-main").destination.port = "9100"
+    controller.state.clients.push({ mac: "02:00:00:00:00:50", network: "CI" })
+    const writes = controller.state.writes.length
+    arrive = true
+
+    const { ok } = await apply(controller)
+
+    expect(ok).toBe(false)
+    expect(
+      controller.state.writes
+        .slice(writes)
+        .filter((w) => w.body?.action === "BLOCK"),
+    ).toEqual([])
+  })
+
+  test("applies when the controller lists the same zones in another order", async () => {
+    let reordered = false
+    const controller = fakeController({
+      afterWrite: (state) => {
+        if (!reordered && ours(state).length > 0) {
+          reordered = true
+          state.zones.reverse()
+        }
+      },
+    })
+
+    const { ok } = await apply(controller)
+
+    expect(ok).toBe(true)
+    expect(enabledAllows(controller.state)).toHaveLength(ALLOWS.length)
+  })
+
   test("plans on a controller that shows no DHCP pool, port isolation or policy filter", async () => {
     const controller = fakeController()
     for (const stored of controller.state.policies) {

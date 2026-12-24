@@ -115,11 +115,17 @@ const switchOff = async (session: UnifiSession, id: string): Promise<void> => {
   }
 }
 
-/** The zones and names the policies are made of. */
+/**
+ * The zones and names the policies are made of, sorted because the controller
+ * may list the same zones in another order.
+ */
 const shape = (policies: FirewallPolicyBody[]): string =>
-  JSON.stringify(
-    policies.map((p) => [p.name, p.source?.zone_id, p.destination?.zone_id]),
-  )
+  policies
+    .map((p) =>
+      JSON.stringify([p.name, p.source?.zone_id, p.destination?.zone_id]),
+    )
+    .sort()
+    .join()
 
 /** Stops the run with every allow off, or with the ones that may still be on. */
 const stopClosed = async (
@@ -268,7 +274,13 @@ const ensurePolicies = async (
       throw new Error(`could not disable ${open.join(", ")}.`)
     }
     const current = prefixed(await listFirewallPolicies(session))
-    for (const change of diffPolicies(current, wanted.map(staged))) {
+    const changes = diffPolicies(current, wanted.map(staged))
+    // This read is later than the one that found only allows to repair, and a
+    // block is written only with the network off and no device on it.
+    if (!isolating && changes.some((change) => !isAllow(change.policy))) {
+      throw new Error("a block changed while apply was writing.")
+    }
+    for (const change of changes) {
       if (change.kind === "create") {
         const created = await createFirewallPolicy(session, change.policy)
         remember(known, [created])

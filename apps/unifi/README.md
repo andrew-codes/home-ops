@@ -262,7 +262,7 @@ A failure while the policies are written, including a zone added meanwhile, trie
 UNIFI_CI=remove nx run unifi:ci-apply
 ```
 
-Stop the VM first: it refuses while a device is on the network. It needs the fingerprint too. It switches the network off and reads that back before deleting anything, then deletes the allows, the blocks, the network and the zone. A network it cannot confirm off keeps every policy. It keeps what it cannot tell is ours, and keeps the zone while someone else's policy refers to it. If the zone is not deleted after the network was, the run says `INCOMPLETE` and keeps saying so: delete the empty `CI` zone in the UniFi console.
+Stop the VM first: it refuses while a device is on the network. It needs the fingerprint too. It switches the network off and reads that back before deleting anything, then deletes the allows, the blocks, the network and the zone. A network it cannot confirm off keeps every policy. It keeps what it cannot tell is ours, and keeps the zone while someone else's policy refers to it. If the zone is not deleted after the network was, the run says `INCOMPLETE` and keeps saying so. If that empty `CI` zone is the one apply made, delete it in the UniFi console. The run says the same of an empty `CI` zone someone else made, so leave one you did not expect.
 
 ### What is not proven
 

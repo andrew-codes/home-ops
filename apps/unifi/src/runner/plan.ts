@@ -511,7 +511,7 @@ const READ_BACK_FIELDS = [
  */
 const shapeEvidence = (
   observed: RunnerObserved,
-  /** What another network writes of these two, in place of the Mac's. */
+  /** What another network writes of each, in place of the Mac's. */
   written: { policy: string[]; network: string[]; profile: string[] } = {
     policy: POLICY_PATHS,
     network: NETWORK_PATHS,
