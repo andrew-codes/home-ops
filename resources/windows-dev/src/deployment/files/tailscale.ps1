@@ -138,17 +138,12 @@ function Limit-TailnetInbound {
 function Get-TailscaleStatus {
   param([switch]$RequireIdentity)
   $deadline = (Get-Date).AddSeconds($TailscaleSettleSeconds)
-  $started = $false
   while ($true) {
     $r = Invoke-Tailscale 'status', '--json'
     $status = if ($r.ExitCode -eq 0) { $r.StdOut | ConvertFrom-Json }
     $signedOut = $status -and ($status.BackendState -eq 'NeedsLogin' -or ($status.BackendState -eq 'NoState' -and -not $status.HaveNodeKey))
     $needsIdentity = $RequireIdentity -and $status -and -not $signedOut -and -not $status.Self.ID
     if ($status -and $status.BackendState -notin 'NoState', 'Starting' -and -not $needsIdentity) { return $status }
-    if ($needsIdentity -and $status.BackendState -eq 'Stopped' -and -not $started) {
-      Invoke-TailscaleUp $script:TailscaleUpgradeSettings
-      $started = $true
-    }
     if ((Get-Date) -ge $deadline) {
       if ($status) { return $status }
       throw "tailscale status failed (exit code $($r.ExitCode)): $($r.Output)"
@@ -182,7 +177,6 @@ function Connect-Tailnet {
   # routes by default, and the tailnet's subnet router advertises the home network
   # itself, which would send windows-dev's own LAN traffic through the tunnel.
   $settings = '--unattended', '--accept-routes=false', "--hostname=$Hostname"
-  $script:TailscaleUpgradeSettings = $settings
   $installed = Install-Tailscale
 
   $status = if ($script:PreUpgradeIdentity) { Get-TailscaleStatus -RequireIdentity } else { Get-TailscaleStatus }
