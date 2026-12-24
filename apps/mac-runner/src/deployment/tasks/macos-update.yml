@@ -24,6 +24,17 @@
 # after this boot's install reported exit status 0, with no softwareupdate running when it looks;
 # an install that is waited for is always one whose wrapper still runs; and no deploy ends in
 # success while an install of this boot may have succeeded without the restart that follows it.
+#
+# The listing is read before the state. A start task of a stopped deploy may still name its wrapper
+# after this deploy has read the state; that install cannot have cleared the listing first, and
+# the state it publishes makes this deploy's own start fail rather than start a second install.
+- name: List the software updates
+  ansible.builtin.shell: softwareupdate -l 2>&1
+  register: macos_list
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
 - name: Read the boot and the install state of an earlier run
   ansible.builtin.shell: |
     # A boot time that cannot be read, or reads empty, stops the run before the state is used or
@@ -60,8 +71,8 @@
     macos_unknown: "{{ this_boot | bool and state_rc == '' and 'wrapper=running' not in state_lines }}"
 
 # An install whose wrapper is gone may still have its installer running, which can still clear the
-# listing. The listing is read only once none runs, so a pending update it shows means that install
-# did not succeed.
+# listing. The listing is read again only once none runs, so a pending update it shows means that
+# install did not succeed.
 - name: Look for an installer an install of unknown result may have left running
   ansible.builtin.command: pgrep -x softwareupdate
   register: macos_installer_left
@@ -76,18 +87,19 @@
     quiet: true
   when: macos_unknown | bool
 
-- name: List the software updates
+- name: List the software updates again, now that no installer runs
   ansible.builtin.shell: softwareupdate -l 2>&1
-  register: macos_list
+  register: macos_list_again
   changed_when: false
   failed_when: false
   check_mode: false
+  when: macos_unknown | bool
 
 - name: Read the listing
   ansible.builtin.include_tasks: interpret-updates.yml
   vars:
-    listing_out: "{{ macos_list.stdout }}"
-    listing_rc: "{{ macos_list.rc }}"
+    listing_out: "{{ (macos_list_again if macos_unknown | bool else macos_list).stdout }}"
+    listing_rc: "{{ (macos_list_again if macos_unknown | bool else macos_list).rc }}"
 
 - name: Refuse a listing that cannot be read
   ansible.builtin.assert:
@@ -124,7 +136,8 @@
 
 # An earlier boot's state is finished by its restart; a failed install of this boot, or one whose
 # wrapper is gone without a result while the update is still listed, is started again below, or has
-# nothing left to install. This comes after the looks, so no installer it recorded still runs.
+# nothing left to install. It comes after the looks, so a deploy that refuses to start leaves the
+# state as it found it.
 - name: Forget a state that holds no outstanding install
   ansible.builtin.file:
     path: "{{ macos_update_state }}"

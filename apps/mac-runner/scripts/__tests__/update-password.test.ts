@@ -63,7 +63,9 @@ type Mode =
   | "wrapper-starts-late"
   | "starter-stopped-before-naming"
   | "update-gone-before-rc"
-  | "orphan-ends-after-listing"
+  | "orphan-ends-after-first-listing"
+  | "orphan-ends-after-second-listing"
+  | "start-shell-outlives-its-deploy"
   | "boot-probe-fails"
   | "boot-probe-empty"
 
@@ -92,7 +94,7 @@ d=${JSON.stringify(directory)}
 case "$1" in
   -l)
     ${mode === "listing-fails" ? 'echo "Software Update Tool: could not reach the update server"; exit 1' : 'cat "$d/pending.txt"'}
-    ${mode === "orphan-ends-after-listing" ? 'if grep -q "Label:" "$d/pending.txt"; then kill "$(cat "$d/other.pid")"; n=0; until grep -q "No new software" "$d/pending.txt" || test "$n" -ge 100; do n=$((n + 1)); sleep 0.05; done; fi' : ""}
+    ${mode.startsWith("orphan-ends-after-") ? `n=$(($(cat "$d/listings" 2>/dev/null || echo 0) + 1)); echo "$n" > "$d/listings"; if test "$n" -eq ${mode === "orphan-ends-after-first-listing" ? 1 : 2} && grep -q "Label:" "$d/pending.txt"; then kill "$(cat "$d/other.pid")"; k=0; until grep -q "No new software" "$d/pending.txt" || test "$k" -ge 100; do k=$((k + 1)); sleep 0.05; done; fi` : ""}
     ;;
   --install)
     echo $$ > "$d/installer.pid"
@@ -205,6 +207,31 @@ const prepare = (directory: string, mode: Mode) => {
     if (stopped === patched)
       throw new Error("the start task's publication step was not found")
     patched = stopped
+  }
+  // The first run's start shell outlives its deploy: that run ends at the start task, and the shell
+  // publishes the state only once the next run has read it, by the deployed lines. That read then
+  // waits until the install it did not see has recorded its exit status before the run goes on.
+  if (mode === "start-shell-outlives-its-deploy") {
+    const outlived = JSON.stringify(path.join(directory, "outlived"))
+    const read = JSON.stringify(path.join(directory, "state-read"))
+    const publication =
+      /^( +)new=\{\{ macos_update_state \| quote \}\}\.\$\$\n[\s\S]*?exit "\$published"\n/m
+    const found = patched.match(publication)
+    if (!found) throw new Error("the start task's publication was not found")
+    const [lines, indent] = found
+    patched = patched.replace(
+      publication,
+      () =>
+        `${indent}if ! test -e ${outlived}; then touch ${outlived}; (n=0; until test -e ${read} || test "$n" -ge 300; do n=$((n + 1)); sleep 0.1; done\n${lines}${indent}) </dev/null >/dev/null 2>&1 & exit 1; fi\n${lines}`,
+    )
+    const readEnd = "      cat {{ macos_update_state | quote }}\n    fi\n"
+    if (!patched.includes(readEnd))
+      throw new Error("the end of the state read was not found")
+    patched = patched.replace(
+      readEnd,
+      () =>
+        `${readEnd}    if test -e ${outlived} && ! test -e ${read}; then touch ${read}; k=0; until grep -q '^rc=' {{ macos_update_state | quote }} 2>/dev/null || test "$k" -ge 100; do k=$((k + 1)); sleep 0.1; done; fi\n`,
+    )
   }
   if (patched.includes("ansible.builtin.reboot"))
     throw new Error("the restart task was not replaced")
@@ -329,7 +356,7 @@ const updateOnce = (
     // runs under softwareupdate's name. When that installer ends it writes the update away.
     const orphanPid = path.join(directory, "other.pid")
     const pendingFile = path.join(directory, "pending.txt")
-    if (mode === "orphan-ends-after-listing") {
+    if (mode.startsWith("orphan-ends-after-")) {
       const gone = spawnSync("/usr/bin/true").pid
       writeFileSync(state, `boot=1000\npid=${gone}\n`)
       earlierInstaller = spawn(
@@ -389,8 +416,8 @@ const updateOnce = (
         output: `${run.stdout}${run.stderr}`,
         boot: readFileSync(path.join(directory, "boot"), "utf8").trim(),
       })
-      // The orphaned installer ends between the runs, unless the first run's listing outlived it.
-      if (mode === "orphan-ends-after-listing") {
+      // The orphaned installer ends between the runs, unless a listing of the first run ended it.
+      if (mode.startsWith("orphan-ends-after-")) {
         if (readFileSync(pendingFile, "utf8").includes("Label:"))
           process.kill(
             Number(readFileSync(orphanPid, "utf8").trim()),
@@ -405,7 +432,10 @@ const updateOnce = (
     }
     // A wrapper whose start shell never named it gives up within ten seconds; an install it ran
     // would be counted below.
-    if (mode === "starter-stopped-before-naming")
+    if (
+      mode === "starter-stopped-before-naming" ||
+      mode === "start-shell-outlives-its-deploy"
+    )
       waitUntil(
         () =>
           spawnSync("pgrep", ["-f", `${wrapperName} ${state}`]).status === 1,
@@ -782,11 +812,31 @@ suite("the macOS update task and the admin password", () => {
     })
   })
 
-  // Intent: the same finding: an installer that an install of unknown result left running may still
-  // clear the listing, so the deploy lets it end before it reads the listing, and then stops for the
-  // restart that install may need.
-  it("lets an installer an earlier install left running end before it reads the listing", () => {
-    const result = updateOnce("orphan-ends-after-listing", { runs: 2 })
+  // Intent: the same finding: an installer that an install of unknown result left running may clear
+  // the listing after the deploy read it, so the deploy reads the listing again once none runs, and
+  // then stops for the restart that install may need.
+  it("reads the listing again once an installer an earlier install left running has ended", () => {
+    const result = updateOnce("orphan-ends-after-first-listing")
+    expect({
+      succeeded: result.status === 0,
+      restartNamed: result.output.includes("may still need its restart"),
+      boot: result.boot,
+      installs: result.installs,
+      stateLeft: result.stateLeft,
+    }).toEqual({
+      succeeded: false,
+      restartNamed: true,
+      boot: "1000",
+      installs: 0,
+      stateLeft: true,
+    })
+  })
+
+  // Intent: the same finding: while such an installer still runs, the deploy goes no further than
+  // its look, so the installer cannot clear the listing between its read and the start; once it has
+  // ended, the deploy stops for the restart.
+  it("goes no further while an installer an earlier install left running still runs", () => {
+    const result = updateOnce("orphan-ends-after-second-listing", { runs: 2 })
     expect({
       first: result.earlier.map((run) => ({
         failed: run.status !== 0,
@@ -832,6 +882,37 @@ suite("the macOS update task and the admin password", () => {
       })
     },
   )
+
+  // Intent: the written spec's finding at the order that read the state before the listing: a start
+  // shell that outlives its deploy may name its wrapper after the next deploy read the state, and
+  // that install may end before the listing is read. The next deploy must not end in success
+  // without the restart; the one after it restarts the Mac.
+  it("restarts after an install that a stopped deploy's start shell named after the next deploy read the state", () => {
+    const result = updateOnce("start-shell-outlives-its-deploy", { runs: 3 })
+    expect({
+      earlier: result.earlier.map((run) => ({
+        failed: run.status !== 0,
+        boot: run.boot,
+      })),
+      status: result.status,
+      boot: result.boot,
+      installs: result.installs,
+      stateLeft: result.stateLeft,
+      leaked: result.leaked,
+      why: result.status === 0 ? "" : result.output,
+    }).toEqual({
+      earlier: [
+        { failed: true, boot: "1000" },
+        { failed: true, boot: "1000" },
+      ],
+      status: 0,
+      boot: "2000",
+      installs: 1,
+      stateLeft: false,
+      leaked: false,
+      why: "",
+    })
+  })
 
   it("does not restart for an install state of an earlier boot", () => {
     const result = updateOnce("finished-earlier")
