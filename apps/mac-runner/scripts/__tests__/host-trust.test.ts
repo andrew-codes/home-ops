@@ -226,6 +226,58 @@ jest.setTimeout(120_000)
     ),
 )
 
+// Intent: the review finding that moving to the per-address file must not weaken trust: a key the
+// operator's known hosts revokes for the Mac is neither adopted nor learned at first sight, whether
+// a trusted record names it too or the revocation is the only record.
+;(available ? test : test.skip)(
+  "a key the earlier known hosts revokes for the Mac is never trusted after the move",
+  () =>
+    withLab(
+      "mac-runner-revoked-",
+      async ({
+        dir,
+        keygen,
+        publicKey,
+        port,
+        startDaemon,
+        connect,
+        records,
+      }) => {
+        keygen("hostA")
+        await startDaemon("hostA")
+        const earlier = path.join(dir, "earlier_known_hosts")
+        const stores = [
+          {
+            store: "trusted-and-revoked",
+            lines: [
+              `[127.0.0.1]:${port} ${publicKey("hostA")}`,
+              `@revoked [127.0.0.1]:${port} ${publicKey("hostA")}`,
+            ],
+          },
+          {
+            store: "revoked-alone-for-every-host",
+            lines: [`@revoked * ${publicKey("hostA")}`],
+          },
+        ]
+        for (const { store, lines } of stores) {
+          writeFileSync(earlier, `${lines.join("\n")}\n`)
+          const file = path.join(dir, store, "mac-runner-127.0.0.1.known_hosts")
+          await expect(connect(file)).rejects.toThrow(
+            /holds no host key for 127\.0\.0\.1 after the first connection/,
+          )
+          expect({ store, records: records(file) }).toEqual({
+            store,
+            records: [`@revoked 127.0.0.1 ${publicKey("hostA")}`],
+          })
+          // The next deploy meets the file and stops before any connection.
+          await expect(connect(file)).rejects.toThrow(
+            /holds no host key for 127\.0\.0\.1, so the deploy stops before any connection/,
+          )
+        }
+      },
+    ),
+)
+
 // Intent: the same choice: a jump host or proxy the computer's configuration gives the Mac's
 // address still carries every connection, held to the same trust.
 ;(available ? test : test.skip)(

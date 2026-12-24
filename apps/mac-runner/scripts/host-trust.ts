@@ -79,21 +79,18 @@ const readIfPresent = async (file: string): Promise<string | undefined> => {
 }
 
 /**
- * The Mac's records in the store earlier deploys used, renamed to the address the per-address file
- * looks keys up under. Marker lines (@cert-authority, @revoked) are left out: certificates vouch
- * for nothing here.
+ * The keys `file` holds for `entry`, as "type key": those it trusts and those it revokes. A key a
+ * revocation names is never trusted, whatever other record names it. Certificate authority lines
+ * are left out: certificates vouch for nothing here. Hashed records count like plain ones.
  */
-const earlierRecords = async (
-  ip: string,
-  port: number,
-  earlierFile: string,
-): Promise<string[]> => {
-  if ((await readIfPresent(earlierFile)) === undefined) return []
-  const entry = port === 22 ? ip : `[${ip}]:${port}`
+const keysFor = async (
+  entry: string,
+  file: string,
+): Promise<{ trusted: string[]; revoked: string[] }> => {
   const found = await new Promise<string>((resolve, reject) =>
     execFile(
       "ssh-keygen",
-      ["-F", entry, "-f", earlierFile],
+      ["-F", entry, "-f", file],
       { timeout: 10_000, env: process.env },
       (error, stdout) => {
         // ssh-keygen -F exits 1 when the store holds no record for the entry.
@@ -101,45 +98,68 @@ const earlierRecords = async (
         else if (error.code === 1) resolve("")
         else
           reject(
-            new Error(
-              `ssh-keygen could not read ${earlierFile}: ${error.message}`,
-            ),
+            new Error(`ssh-keygen could not read ${file}: ${error.message}`),
           )
       },
     ),
   )
-  return found
+  const records = found
     .split("\n")
     .map((line) => line.trim().split(/\s+/))
-    .filter(
-      ([host, type, key]) =>
-        host !== "" &&
-        !host.startsWith("#") &&
-        !host.startsWith("@") &&
-        type !== undefined &&
-        key !== undefined,
+    .filter(([first]) => first !== "" && !first.startsWith("#"))
+    .map((fields) =>
+      fields[0].startsWith("@")
+        ? { marker: fields[0], key: fields.slice(2, 4) }
+        : { marker: "", key: fields.slice(1, 3) },
     )
-    .map(([, type, key]) => `${ip} ${type} ${key}`)
+    .filter(({ key }) => key.length === 2)
+    .map(({ marker, key }) => ({ marker, key: key.join(" ") }))
+  const revoked = records
+    .filter(({ marker }) => marker === "@revoked")
+    .map(({ key }) => key)
+  const trusted = records
+    .filter(({ marker, key }) => marker === "" && !revoked.includes(key))
+    .map(({ key }) => key)
+  return { trusted, revoked }
 }
 
-const holdsKey = (ip: string, file: string): Promise<boolean> =>
-  new Promise((resolve) =>
-    execFile(
-      "ssh-keygen",
-      ["-F", ip, "-f", file],
-      { timeout: 10_000, env: process.env },
-      (error, stdout) => resolve(error === null && /\S/.test(String(stdout))),
-    ),
+/**
+ * The Mac's records in the store earlier deploys used, renamed to the address the per-address file
+ * looks keys up under: its revocations, then the keys it trusts that none revokes.
+ */
+const earlierRecords = async (
+  ip: string,
+  port: number,
+  earlierFile: string,
+): Promise<{ lines: string[]; trusted: number }> => {
+  if ((await readIfPresent(earlierFile)) === undefined)
+    return { lines: [], trusted: 0 }
+  const { trusted, revoked } = await keysFor(
+    port === 22 ? ip : `[${ip}]:${port}`,
+    earlierFile,
   )
+  return {
+    lines: [
+      ...revoked.map((key) => `@revoked ${ip} ${key}`),
+      ...trusted.map((key) => `${ip} ${key}`),
+    ],
+    trusted: trusted.length,
+  }
+}
+
+const holdsKey = async (ip: string, file: string): Promise<boolean> =>
+  (await keysFor(ip, file)).trusted.length > 0
 
 /**
  * Makes sure `file` holds the Mac's key before any login. An existing `file` must already hold a
- * record for the Mac: one that is empty, unreadable or names only other hosts stops the deploy, so
- * a key once kept is never learned again. Without `file`, the Mac's records in `earlierFile`, which
- * earlier deploys verified, move into it. Only when neither holds the Mac does one connection that
- * accepts a new key and offers no way to sign in end at authentication with the key the Mac
- * presented written to `file`. Throws when `file` holds no key for the Mac afterwards, so no
- * password goes over a connection whose key is not kept.
+ * key for the Mac that it does not revoke: one that is empty, unreadable or names only other hosts
+ * or revoked keys stops the deploy, so a key once kept is never learned again. Without `file`, the
+ * Mac's records in `earlierFile`, which earlier deploys verified, move into it with their
+ * revocations, so the move never trusts a key that store refused. Only when no such key is held
+ * does one connection that accepts a new key and offers no way to sign in end at authentication
+ * with the key the Mac presented written to `file`; ssh refuses a revoked key there as well. Throws
+ * when `file` holds no key for the Mac afterwards, so no password goes over a connection whose key
+ * is not kept.
  */
 const rememberHostKey = async (
   destination: string,
@@ -158,8 +178,13 @@ const rememberHostKey = async (
   }
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
   const kept = await earlierRecords(ip, port, earlierFile)
-  if (kept.length > 0) {
-    await writeFile(file, `${kept.join("\n")}\n`, { mode: 0o600, flag: "wx" })
+  if (kept.lines.length > 0) {
+    await writeFile(file, `${kept.lines.join("\n")}\n`, {
+      mode: 0o600,
+      flag: "wx",
+    })
+  }
+  if (kept.trusted > 0) {
     if (await holdsKey(ip, file)) return
     throw new Error(
       `${file} holds no host key for ${ip} after taking the Mac's records from ${earlierFile}, so the deploy stops before any connection. ${forget}`,
