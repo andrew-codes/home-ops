@@ -862,7 +862,7 @@ when the run that made it has ended: no test process on the guest is older than 
 
 ## Cluster access and Grafana
 
-Crews on this VM do not run `kubectl` against the cluster. Commands that reach the cluster run from Andrew's MacBook Pro, or as a reviewed job on the isolated home-ops runner. A crew reads live metrics, logs and alert state with `gcx` ([AGENTS.md](../../AGENTS.md#troubleshooting-with-gcx)). The rest of this section describes how this VM's `kubectl` is set up.
+Crews on this VM do not run `kubectl` against the cluster. Commands that reach the cluster run from Andrew's MacBook Pro. A crew reads live metrics, logs and alert state with `gcx` ([AGENTS.md](../../AGENTS.md#troubleshooting-with-gcx)). The rest of this section describes how this VM's `kubectl` and `gcx` are set up.
 
 On this VM, and only here, `kubectl` (and `flux`, `k9s`) reach the cluster as the `firstmate` service
 account, and no cluster token sits on disk. `~/.kube/config` holds the API address, the cluster CA and a

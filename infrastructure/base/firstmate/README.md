@@ -1,6 +1,6 @@
 # Firstmate cluster identity
 
-The identity Firstmate uses on firstmate-vm: it reads every resource except Secrets and makes three kinds of change, each held to one field by an admission policy. Flux applies it through the `firstmate` Kustomization in [`clusters/production/infrastructure.yaml`](../../../clusters/production/infrastructure.yaml), after `firstmate-readonly` and `velero`. The Mac keeps the smaller [`firstmate-readonly`](../firstmate-readonly/README.md) identity, which this one leaves as it is.
+The cluster identity held by firstmate-vm. Crews there do not run cluster commands with it; they read metrics, logs and alert state with `gcx` ([AGENTS.md](../../../AGENTS.md)). It reads every resource except Secrets and makes three kinds of change, each held to one field by an admission policy. Flux applies it through the `firstmate` Kustomization in [`clusters/production/infrastructure.yaml`](../../../clusters/production/infrastructure.yaml), after `firstmate-readonly` and `velero`. The Mac keeps the smaller [`firstmate-readonly`](../firstmate-readonly/README.md) identity, which this one leaves as it is.
 
 | Object | Purpose |
 | --- | --- |
@@ -51,7 +51,7 @@ The CRD sets are those of the versions this repository installs: Flux, Velero, e
 
 1. Wait for Flux: `flux get kustomization firstmate -n default`.
 2. Store the token on firstmate-vm as [`resources/firstmate-vm/README.md`](../../../resources/firstmate-vm/README.md) describes: pipe the token of the Secret `firstmate-token` over SSH into the keyring, so it is never printed, written to a file or put on a command line.
-3. Check it from firstmate-vm: `kubectl get pods -A` works, `kubectl get secrets -A` is denied, and `kubectl patch kustomization <name> -n default --type merge -p '{"spec":{"suspend":true}}' --dry-run=server` is refused by the policy.
+3. Check it from Andrew's MacBook Pro over SSH to firstmate-vm, as the walk-through in [`resources/firstmate-vm/README.md`](../../../resources/firstmate-vm/README.md) does: `kubectl get pods -A` works, `kubectl get secrets -A` is denied, and `kubectl patch kustomization <name> -n default --type merge -p '{"spec":{"suspend":true}}' --dry-run=server` is refused by the policy.
 
 # Revoke
 

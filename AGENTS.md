@@ -49,9 +49,8 @@ timeout 20 gcx api "/api/datasources/proxy/uid/<victorialogs-uid>/select/logsql/
 
 # Diagnosing the cluster with kubectl
 
-Commands that reach the live cluster run from Andrew's MacBook Pro, or as a reviewed job on the isolated home-ops runner. A crew on firstmate-vm (the Linux guest `resources/firstmate-vm` builds) does not run `kubectl` against the cluster. To read live state there, use `gcx` as above: metrics, logs and alert state. Reading Kubernetes objects needs the MacBook route or a reviewed runner job.
-`~/.kube/config` on firstmate-vm is read-only on purpose: never chmod, edit or replace it. If a crew on firstmate-vm needs a cluster read that `gcx` cannot give, stop and report it (resources/firstmate-vm/README.md, "Cluster access and Grafana").
-Other computers ask for a reviewed runner job and run no `kubectl` against the cluster themselves.
+Commands that reach the live cluster run from Andrew's MacBook Pro. A crew on firstmate-vm (the Linux guest `resources/firstmate-vm` builds) does not run `kubectl` against the cluster; it reads metrics, logs and alert state with `gcx` as above. Kubernetes object reads have no route from firstmate-vm yet: a crew requests a reviewed job on the isolated home-ops runner once that runner is available, and until then it stops and reports the read.
+`~/.kube/config` on firstmate-vm is read-only on purpose: never chmod, edit or replace it. Never read the keyring item that holds the cluster token, and do not look for another credential. If a crew on firstmate-vm needs a cluster read that `gcx` cannot give, stop and report it (resources/firstmate-vm/README.md, "Cluster access and Grafana").
 
 On every computer, give a throwaway cluster (kind, k3d, minikube) its own kubeconfig and pass it to every command until the cluster is deleted: `kind create cluster --kubeconfig <temp file>`, `kubectl --kubeconfig <temp file>` and `kind delete cluster --kubeconfig <temp file>`, or export `KUBECONFIG=<temp file>` in a subshell that runs them all. Without one, kind makes its context current in `~/.kube/config`, and `kind delete cluster` leaves that file with no current context.
 
