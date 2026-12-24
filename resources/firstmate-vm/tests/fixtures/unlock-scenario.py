@@ -43,17 +43,25 @@ def result(done, start=None):
     return answer
 
 
-def secrets(path, method, *arguments):
-    done = as_tester(["gdbus", "call", "--session", "--dest", "org.freedesktop.secrets", "--object-path", path,
-                      "--method", method, *arguments])
-    assert done.returncode == 0, done.stderr
-    return done.stdout.decode()
+# gnome-keyring can serve a connection's first call before it has recorded the caller
+# (https://gitlab.gnome.org/GNOME/gnome-keyring/-/issues/206). It then answers ReadAlias wrongly, and
+# reading Locked ends the daemon. So both reads share one connection, whose first answer is not used.
+READ_LOCKED = """
+from gi.repository import Gio, GLib
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+def call(path, interface, method, *words):
+    return bus.call_sync("org.freedesktop.secrets", path, interface, method,
+                         GLib.Variant("(" + "s" * len(words) + ")", words), None, 0, 20000, None).unpack()[0]
+for _ in range(2):
+    ring = call("/org/freedesktop/secrets", "org.freedesktop.Secret.Service", "ReadAlias", "default")
+print(call(ring, "org.freedesktop.DBus.Properties", "Get", "org.freedesktop.Secret.Collection", "Locked"))
+"""
 
 
 def locked():
-    ring = secrets("/org/freedesktop/secrets", "org.freedesktop.Secret.Service.ReadAlias", "default").split("'")[1]
-    return "true" in secrets(ring, "org.freedesktop.DBus.Properties.Get",
-                             "org.freedesktop.Secret.Collection", "Locked")
+    done = as_tester(["/usr/bin/python3", "-c", READ_LOCKED])
+    assert done.returncode == 0, done.stderr
+    return {b"True\n": True, b"False\n": False}[done.stdout]
 
 
 def lock_state():
@@ -78,6 +86,9 @@ def lock_by_restarting():
 
 assert as_tester(["dbus-daemon", "--session", f"--address={ENV['DBUS_SESSION_BUS_ADDRESS']}", "--fork"]).returncode == 0
 report = {}
+
+# --- an account that has no keyring at all
+report["no_keyring"] = result(as_tester([PROGRAM]))
 
 # --- the program over every kind of password a field can hold, one line each
 random.seed(SEED)
@@ -267,4 +278,12 @@ for name in ("firstmate-keyring.service", "com.getinfinitary.infinitary.run.serv
 subprocess.run(["chown", "-R", "tester:tester", "/home/tester/.config"], check=True)
 plan = as_tester(["/usr/lib/systemd/systemd", "--user", "--test", "--unit=default.target"])
 report["systemd"] = result(plan)
+
+# --- a keyring service whose first answer to every connection misses the default keyring
+lock_by_restarting()
+stand_in = subprocess.Popen(["setpriv", "--reuid=tester", "--regid=tester", "--init-groups",
+                             "/usr/bin/python3", "/late-keyring.py"], env=ENV, stdout=subprocess.PIPE)
+assert stand_in.stdout.readline() == b"ready\n"
+report["late_service"] = result(as_tester([PROGRAM]))
+stand_in.kill()
 print(json.dumps(report))

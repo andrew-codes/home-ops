@@ -39,7 +39,15 @@ def main():
         return call(ring, "org.freedesktop.DBus.Properties", "Get",
                     GLib.Variant("(ss)", ("org.freedesktop.Secret.Collection", "Locked")))[0]
 
-    ring = call(PATH, SERVICE, "ReadAlias", GLib.Variant("(s)", ("default",)))[0]
+    def default_ring():
+        return call(PATH, SERVICE, "ReadAlias", GLib.Variant("(s)", ("default",)))[0]
+
+    ring = default_ring()
+    if ring == "/":
+        # gnome-keyring can serve a connection's first call before it has recorded the caller, and
+        # then says "/" for a default keyring that is there. By the second call it has.
+        # https://gitlab.gnome.org/GNOME/gnome-keyring/-/issues/206
+        ring = default_ring()
     if ring == "/":
         answer("There is no default keyring.", 1)
     if not locked(ring):

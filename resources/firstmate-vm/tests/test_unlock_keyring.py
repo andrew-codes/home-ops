@@ -61,6 +61,7 @@ class UnlockKeyringTests(unittest.TestCase):
             "--volume", f"{FILES / 'firstmate-keyring.service'}:/unit/firstmate-keyring.service:ro",
             "--volume", f"{FIXTURES / 'unlock-scenario.py'}:/scenario.py:ro",
             "--volume", f"{FIXTURES / 'make-keyring.py'}:/make-keyring.py:ro",
+            "--volume", f"{FIXTURES / 'late-keyring.py'}:/late-keyring.py:ro",
             IMAGE, "python3", "/scenario.py", cls.options or phone_key_options(),
         ]
         try:
@@ -75,6 +76,14 @@ class UnlockKeyringTests(unittest.TestCase):
     def assert_answer(self, key, status, stdout):
         answer = self.report[key]
         self.assertEqual((answer["status"], answer["stdout"]), (status, stdout), answer)
+
+    def test_an_account_with_no_default_keyring_is_told_so(self):
+        self.assert_answer("no_keyring", 1, "There is no default keyring.\n")
+
+    def test_a_first_answer_that_misses_the_default_keyring_is_asked_again(self):
+        # From a stand-in service (fixtures/late-keyring.py), because the real one misses it too rarely to
+        # test. The stand-in's keyring is open, so finding it shows as this answer.
+        self.assert_answer("late_service", 0, ALREADY)
 
     def test_every_one_line_password_opens_its_keyring_byte_for_byte(self):
         # Property test, seed 20261216: see the alphabet and lengths in the scenario.

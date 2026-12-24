@@ -10,6 +10,9 @@ def call(path, interface, method, args):
     return bus.call_sync("org.freedesktop.secrets", path, interface, method, args, None, 0, 20000, None).unpack()
 service, own = "org.freedesktop.Secret.Service", "org.gnome.keyring.InternalUnsupportedGuiltRiddenInterface"
 root = "/org/freedesktop/secrets"
+# gnome-keyring can serve a connection's first call before it has recorded the caller, and it dies
+# when that call is OpenSession (https://gitlab.gnome.org/GNOME/gnome-keyring/-/issues/206).
+call(root, service, "ReadAlias", GLib.Variant("(s)", ("default",)))
 session = call(root, service, "OpenSession", GLib.Variant("(sv)", ("plain", GLib.Variant("s", ""))))[1]
 ring = call(root, own, "CreateWithMasterPassword", GLib.Variant("(a{sv}(oayays))", (
     {"org.freedesktop.Secret.Collection.Label": GLib.Variant("s", sys.argv[1])},
