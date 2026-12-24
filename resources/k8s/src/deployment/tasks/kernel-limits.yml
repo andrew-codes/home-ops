@@ -1,6 +1,7 @@
-# Shared by the node prep playbook (playbooks/prepare.yml) and the standalone
-# playbooks/kernel-limits.yml. It takes effect at once, survives a restart and
-# restarts nothing. Needs the vars in vars/kernel-limits.yml.
+# Shared by the node prep playbook (playbooks/prepare.yml), the standalone
+# playbooks/kernel-limits.yml and resources/firstmate-vm. It takes effect at once,
+# survives a restart and restarts nothing. Needs the vars in vars/kernel-limits.yml;
+# firstmate-vm has its own.
 # The write below replaces the whole file, so a setting that someone else saved
 # in it, such as max_user_watches, would be gone at the next boot. sysctl also
 # takes "/" for "." in a key, so that spelling is this setting too.

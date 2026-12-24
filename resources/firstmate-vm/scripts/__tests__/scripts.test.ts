@@ -11,6 +11,7 @@ import deploy from "../deploy"
 import plan from "../plan"
 import provision from "../provision"
 import { canLogin, waitForPort } from "../ssh-probe"
+import kernelLimits from "../kernel-limits"
 import verify from "../verify"
 
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
@@ -1176,6 +1177,30 @@ describe("verify", () => {
       ...keysVars,
       phone_unlock_key: PHONE_KEY,
     })
+  })
+})
+
+describe("kernel-limits", () => {
+  it("runs only its own playbook on the guest, over ssh, and reads no password or token", async () => {
+    const { api, get } = configurationApi()
+    await kernelLimits(api)
+
+    expect(runPlaybook).toHaveBeenCalledTimes(1)
+    const [playbook, hosts, vars, , secretVars] = (runPlaybook as jest.Mock)
+      .mock.calls[0]
+    expect(playbook).toMatch(/src\/deployment\/kernel-limits\.yml$/)
+    expect(hosts).toEqual(["10.2.0.182"])
+    expect(vars).toMatchObject({
+      ansible_connection: "ssh",
+      admin_username: values["firstmate-vm/username"],
+    })
+    expect(secretVars).toBeUndefined()
+    expect(get.mock.calls.map(([name]) => name).sort()).toEqual([
+      "firstmate-vm/ip",
+      "firstmate-vm/public",
+      "firstmate-vm/username",
+      "k8s/ip",
+    ])
   })
 })
 

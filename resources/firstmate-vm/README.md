@@ -33,7 +33,8 @@ see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
 | `plan`                            | `terraform init` and `terraform plan` only.                                                                                                                           | No                |
 | `provision`                       | Terraform plan, then prepares the host, applies that plan and waits for the guest agent and SSH.                                                                      | Yes               |
-| `deploy`                          | Ansible over SSH as the admin user. Applies devtools too; pass `--devtools=false` to skip it for one run.                                                             | Yes               |
+| `deploy`                          | Ansible over SSH as the admin user. Applies devtools and `kernel-limits` too; pass `--devtools=false` to skip it for one run.                                         | Yes               |
+| `kernel-limits`                   | Raises the guest's [inotify limit](#inotify-limit-for-container-tests) and nothing else. Restarts nothing, so it needs no safe window.                                | Yes               |
 | `verify`                          | Checks over SSH. Exits non-zero when any check fails. Its only write is one probe file, created and removed in the share's `.git`.                                    | Probe file only   |
 | `clean/provision`, `lint`, `test` | Drop the clone's Terraform working files, check syntax and formatting, run the jest, Python and alert rule tests (the last need Docker). None of them touches a host. | Local only        |
 
@@ -749,6 +750,29 @@ yarn run test/all
 ```
 
 On Linux `install` swaps the macOS packages in the checked-in `.yarn/cache` for Linux ones; do not commit that.
+
+## Inotify limit for container tests
+
+The guest allows each user 8192 inotify instances (`fs.inotify.max_user_instances`, `inotify_max_user_instances` in
+[`vars/main.yml`](src/deployment/vars/main.yml)). The kernel default is 128, and that ran out on Dec 24, 2026: k3s in a
+test container exited with `inotify_init: too many open files`.
+
+- **Every running container takes one as root**, whatever is in it. Docker's `containerd-shim` holds it outside the
+  container. The guest's own services take about 22 and one k3s about 28, so 128 is full at about 75 other containers.
+- **A test run that is killed leaves its containers running.** 85 of them had piled up in three days.
+
+`deploy` sets the limit with the same tasks as [`resources/k8s`](../k8s/README.md#kernel-limits). To raise it on the
+running guest without a deploy, run this from Andrew's MacBook Pro. It takes effect at once, lasts across a restart and
+restarts nothing:
+
+```sh
+OP_VAULT=home-ops nx run firstmate-vm:kernel-limits
+```
+
+`verify` checks the live value and the file that restores it at boot, `/etc/sysctl.d/90-inotify.conf`.
+
+The limit does not remove leftover containers, which still use memory. `docker ps` shows them by age. Remove one only
+when the run that made it has ended: no test process on the guest is older than the container.
 
 ## Cluster access and Grafana
 

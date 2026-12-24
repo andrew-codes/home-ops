@@ -47,6 +47,7 @@ class DeployTaskTests(unittest.TestCase):
         names = self.names()
         wanted = [
             "Install the base packages",
+            "Raise the inotify instance limit",
             "Install the QEMU guest agent",
             "Make sure the admin user exists",
             "Set the admin password hash",

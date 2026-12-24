@@ -23,6 +23,7 @@
     sesman_ini_file: /etc/xrdp/sesman.ini
     xrdp_keymap_dir: /etc/xrdp
     pam_keyring_module: /usr/lib/x86_64-linux-gnu/security/pam_gnome_keyring.so
+    inotify_live_file: /proc/sys/fs/inotify/max_user_instances
     # The mount and its settings come from vars/main.yml; the tests point them at stand-ins.
     ha_config_probe: "{{ ha_config_mount }}/.git/firstmate-verify-probe"
     infinitary_update_files:
@@ -84,6 +85,16 @@
       ansible.builtin.command: sshd -T
       register: sshd_settings
       changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Read the inotify instance limit, live and in the file that restores it at boot
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - "{{ inotify_live_file }}"
+        - "{{ inotify_sysctl_file }}"
+      register: inotify_limit
       failed_when: false
       check_mode: false
 
@@ -658,6 +669,11 @@
             ok: "{{ (sshd_settings.stdout_lines | default([])) is contains('passwordauthentication no') }}"
           - name: SSH accepts no root login with a password
             ok: "{{ (sshd_settings.stdout_lines | default([])) | intersect(['permitrootlogin no', 'permitrootlogin prohibit-password', 'permitrootlogin without-password']) | length > 0 }}"
+          - name: "one user may hold {{ inotify_max_user_instances }} inotify instances, now and after a restart ({{ inotify_sysctl_file }})"
+            ok: >-
+              {{ (inotify_limit.results[0].content | default('') | b64decode | trim) == (inotify_max_user_instances | string) and
+                 (inotify_limit.results[1].content | default('') | b64decode | trim)
+                 is match('fs\.inotify\.max_user_instances\s*=\s*' ~ inotify_max_user_instances ~ '$') }}
           - name: LightDM is running
             ok: "{{ (desktop_checks.results[0].stdout | default('') | trim) == 'active' }}"
           - name: the machine boots to the graphical target
