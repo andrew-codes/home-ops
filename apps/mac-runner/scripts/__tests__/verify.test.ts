@@ -306,18 +306,21 @@ suite("verify.yml", () => {
   })
 
   // Intent: the live finding that Screen Sharing turned on from the command line answers on port
-  // 5900, signs a viewer in and shows nothing: verify must fail while macOS keeps the screen and
-  // clicks from it, and when it cannot read the privacy database. The readings are the Mac mini's.
-  it("fails while macOS keeps the screen from Screen Sharing, or its grants cannot be read", () => {
+  // 5900, signs a viewer in and shows nothing: verify must fail unless macOS grants it both the
+  // screen and clicks, and when it cannot read the privacy database. The readings are what the
+  // query prints with neither grant, as on the Mac mini before the switch, and with either alone.
+  it("fails while macOS withholds either grant from Screen Sharing, or its grants cannot be read", () => {
     const row = "macOS lets Screen Sharing read the screen and take clicks"
-    expect(
-      failing(verify({ ...readings, screen_permission: { out: "" } }).lines),
-    ).toEqual([row])
-    expect(
-      failing(
-        verify({ ...readings, screen_permission: { out: "", rc: 1 } }).lines,
-      ),
-    ).toEqual([row])
+    for (const reading of [
+      { out: "" },
+      { out: "kTCCServiceScreenCapture\n" },
+      { out: "kTCCServicePostEvent\n" },
+      { out: "", rc: 1 },
+    ]) {
+      expect(
+        failing(verify({ ...readings, screen_permission: reading }).lines),
+      ).toEqual([row])
+    }
   })
 
   // Intent: "verify prints PASS for every item": a skipped devtools or an unreadable access list is no PASS.

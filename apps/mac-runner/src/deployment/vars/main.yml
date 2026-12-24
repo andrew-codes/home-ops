@@ -97,10 +97,15 @@ sudoers_foreign_files:
 # viewer in and then shows it nothing. The grants live in the system privacy database (TCC), which
 # System Integrity Protection lets root read, over SSH only with Remote Login's full disk access
 # for remote users, and lets no script write. The command prints each service the database grants
-# Screen Sharing's agent, one per line.
+# Screen Sharing's agent, one per line; an auth_value of 2 is a grant and 0 a refusal.
+screen_permission_db: /Library/Application Support/com.apple.TCC/TCC.db
 screen_permission_command: >-
-  sqlite3 -readonly '/Library/Application Support/com.apple.TCC/TCC.db'
+  sqlite3 -readonly '{{ screen_permission_db }}'
   "select service from access where client = 'com.apple.screensharing.agent' and auth_value = 2 order by service"
+# What macOS's sqlite3 prints when the privacy protection keeps that database from the reader, as
+# it does over SSH without Remote Login's full disk access. Any other failure, such as a moved
+# database or a changed table, prints its own error, which the deploy shows as it is.
+screen_permission_refused: authorization denied
 screen_permission_services:
   - kTCCServicePostEvent
   - kTCCServiceScreenCapture

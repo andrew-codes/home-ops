@@ -25,13 +25,21 @@
     permission_out: "{{ screen_permission.stdout }}"
     permission_rc: "{{ screen_permission.rc }}"
 
-- name: Say what to click when the privacy database cannot be read
+- name: Say what to click when macOS keeps the privacy database from remote users
   ansible.builtin.fail:
     msg: >-
-      The deploy cannot read macOS's privacy database, so it cannot tell whether Screen Sharing may
-      show the screen ({{ screen_permission.stderr | trim }}). In System Settings, General, Sharing,
-      click the info button beside Remote Login and turn on "Allow full disk access for remote users".
-      Then run deploy again.
+      macOS keeps its privacy database from this SSH session, so the deploy cannot tell whether
+      Screen Sharing may show the screen ({{ screen_permission.stderr | trim }}). In System Settings,
+      General, Sharing, click the info button beside Remote Login and turn on "Allow full disk access
+      for remote users". Then run deploy again.
+  when: screen_permission.rc != 0 and screen_permission_refused in screen_permission.stderr
+
+- name: Say why the privacy database cannot be read
+  ansible.builtin.fail:
+    msg: >-
+      The deploy cannot read Screen Sharing's grants from macOS's privacy database at
+      {{ screen_permission_db }}, so it cannot tell whether Screen Sharing may show the screen.
+      sqlite3 exited {{ screen_permission.rc }}: {{ screen_permission.stderr | trim }}
   when: screen_permission.rc != 0
 
 - name: Say what to click when Screen Sharing is off or may not show the screen

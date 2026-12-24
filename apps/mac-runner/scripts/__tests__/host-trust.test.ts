@@ -183,7 +183,8 @@ jest.setTimeout(120_000)
 
 // Intent: the review finding that the per-address file must not discard the key earlier deploys
 // kept in the operator's known hosts: a deploy that meets no file of its own holds the Mac to that
-// key from its first connection, so an impostor at the address gets no login.
+// key from its first connection, so an impostor at the address gets no login, and leaves the
+// operator's known hosts as it was.
 ;(available ? test : test.skip)(
   "the key earlier deploys kept for the Mac is copied into its own file before any login",
   () =>
@@ -202,15 +203,14 @@ jest.setTimeout(120_000)
         keygen("hostB")
         keygen("other")
         // The operator's known hosts as earlier deploys left it: other hosts beside the Mac's record.
-        writeFileSync(
-          path.join(dir, "earlier_known_hosts"),
-          [
-            `192.0.2.20 ${publicKey("other")}`,
-            `[127.0.0.1]:${port} ${publicKey("hostA")}`,
-            `@cert-authority * ${publicKey("other")}`,
-            "",
-          ].join("\n"),
-        )
+        const earlier = path.join(dir, "earlier_known_hosts")
+        const earlierText = [
+          `192.0.2.20 ${publicKey("other")}`,
+          `[127.0.0.1]:${port} ${publicKey("hostA")}`,
+          `@cert-authority * ${publicKey("other")}`,
+          "",
+        ].join("\n")
+        writeFileSync(earlier, earlierText)
         const file = path.join(dir, "trust", "mac-runner-127.0.0.1.known_hosts")
 
         await startDaemon("hostB")
@@ -222,6 +222,8 @@ jest.setTimeout(120_000)
         await startDaemon("hostA")
         expect(await connect(file)).toEqual({ reconnected: true, log: "" })
         expect(records(file)).toEqual([`127.0.0.1 ${publicKey("hostA")}`])
+        // A copy: the operator's known hosts keeps the Mac's record and every other line.
+        expect(readFileSync(earlier, "utf8")).toBe(earlierText)
       },
     ),
 )
