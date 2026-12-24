@@ -25,6 +25,8 @@ import threading
 import unittest
 import urllib.parse
 
+from reach_order_spec import order_violations
+
 APP = pathlib.Path(__file__).resolve().parent.parent
 DEPLOY = APP / "src" / "deploy"
 ANSIBLE = shutil.which("ansible-playbook")
@@ -36,6 +38,7 @@ PBS_KEY = "ssh-ed25519 " + base64.b64encode(_PBS_BLOB).decode()
 PBS_EXCHANGE = (
     "debug1: Server host key: ssh-ed25519 SHA256:" + base64.b64encode(hashlib.sha256(_PBS_BLOB).digest()).decode().rstrip("=") + "\n"
     "debug1: Host '192.0.2.50' is known and matches the ED25519 host key.\n"
+    "debug1: SSH2_MSG_NEWKEYS received\ndebug1: SSH2_MSG_SERVICE_ACCEPT received\n"
     "root@192.0.2.50: Permission denied (publickey,password).\n"
 )
 PASSWORD = "root pa$$word 'q\"{{ 7*7 }}"
@@ -69,7 +72,7 @@ sys.stderr.write(answer.get("stderr", ""))
 sys.exit(answer.get("rc", 0))
 """
 
-COMMANDS = ("pveversion", "hostname", "qm", "pct", "lvs", "ip", "pvecm", "pvesh", "ssh", "ss", "corosync-cfgtool")
+COMMANDS = ("pveversion", "hostname", "qm", "pct", "lvs", "ip", "pvecm", "pvesh", "ssh", "ss", "corosync-cfgtool", "corosync-cmapctl")
 
 class FakeApi(http.server.BaseHTTPRequestHandler):
     logins = []
@@ -223,7 +226,7 @@ class ClusterPlaybookTests(unittest.TestCase):
     # Every command the check may run on a node. Anything else, a write included, is a call the check must not make.
     READ_ONLY_CALLS = {
         ("pveversion",), ("hostname", "-s"), ("qm", "list"), ("pct", "list"), ("lvs",), ("ip",),
-        ("ss", "-H", "-lunp"), ("corosync-cfgtool", "-n"),
+        ("ss", "-H", "-lunp"), ("corosync-cfgtool", "-n"), ("corosync-cmapctl", "totem.interface."),
     }
 
     def node_files(self, role):
@@ -251,7 +254,7 @@ class ClusterPlaybookTests(unittest.TestCase):
         A change the stubs do not see, such as a write by a command the play runs outside them, is not covered.
         """
         for call in self.calls(role):
-            command = tuple(call[:3] if call[0] in ("ss", "corosync-cfgtool") else call[:2] if call[0] in ("qm", "pct", "hostname") else call[:1])
+            command = tuple(call[:3] if call[0] in ("ss", "corosync-cfgtool", "corosync-cmapctl") else call[:2] if call[0] in ("qm", "pct", "hostname") else call[:1])
             allowed = command in self.READ_ONLY_CALLS or call[0] in ("pvesh", "pvecm") and call[1:2] in (["get"], ["status"]) or call == self.PBS_SSH
             self.assertTrue(allowed, f"{role} ran {call}")
         self.assertEqual(self.node_files(role), files_before[role])
@@ -292,7 +295,9 @@ class ClusterPlaybookTests(unittest.TestCase):
 
     # HOO-612 findings udp-cluster-host-exemption and scenario-coverage: the nodes are already one cluster whose
     # corosync holds the probed UDP port, so the port is excused only by the evidence of the play's real reads.
-    def two_node_cluster(self, mcastport, held_on="192.0.2.6", link_up=True, holder="corosync"):
+    def two_node_cluster(self, mcastport, held_on="192.0.2.6", link_up=True, holder="corosync", running=None, answers=True):
+        """`mcastport` is what corosync.conf says; `running` (default the same) is what the daemon runs; `answers` False is a daemon that does not answer."""
+        running = mcastport if running is None else running
         conf = (
             "totem {\n  cluster_name: home\n  config_version: 2\n  interface {\n    linknumber: 0\n"
             f"    mcastport: {mcastport}\n  }}\n}}\nnodelist {{\n"
@@ -304,6 +309,7 @@ class ClusterPlaybookTests(unittest.TestCase):
             node["corosync"].write_text(conf)
             node["answers"]["pvecm status"] = {"stdout": "Quorate: Yes\n"}
             node["answers"]["ss -H -lunp"] = {"stdout": f'UNCONN 0 0 {held_on if role == "new" else local}:{self.udp_port} 0.0.0.0:* users:(("{holder}",pid=811,fd=21))\n'}
+            node["answers"]["corosync-cmapctl totem.interface."] = {"stdout": f"totem.interface.0.mcastport (u16) = {running}\n" if answers else "", "rc": 0 if answers else 1}
             node["answers"]["corosync-cfgtool -n"] = {"stdout": f"nodeid: 1 reachable\n   LINK: 0 udp ({local}->{peer}) enabled {'connected' if link_up else 'disconnected'} mtu: 1397\n"}
         self.taken = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.taken.bind(("127.0.0.1", self.udp_port))
@@ -330,6 +336,20 @@ class ClusterPlaybookTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("does not reach from first to new", result.stdout)
         self.assertIn(f"UDP {self.udp_port + 1}, which the check does not probe", result.stdout)
+
+    # HOO-612 finding udp-cluster-host-exemption: the file is only what the next start reads.
+    def test_a_busy_port_is_not_excused_by_a_file_the_running_corosync_does_not_follow(self):
+        for label, arguments, shown in (
+            ("a file naming the busy port while the daemon runs another", {"running": self.udp_port + 1}, f"the running corosync uses link 0 on UDP {self.udp_port + 1}"),
+            ("a daemon that does not answer", {"answers": False}, "did not report the UDP ports"),
+        ):
+            with self.subTest(label):
+                self.two_node_cluster(self.udp_port, **arguments)
+                result = self.run_play()
+                self.assertNotEqual(result.returncode, 0, label)
+                self.assertNotIn("is held by corosync and was not probed", result.stdout, label)
+                self.assertIn(shown, result.stdout, label)
+                self.taken.close()
 
     # Review findings, each with its own scenario ----------------------------------------------
 
@@ -409,8 +429,8 @@ class ClusterPlaybookTests(unittest.TestCase):
     #   request_lost_twice / reply_lost_twice  the same for LOSE_AT and the command after it, so the poll that waits for the
     #                    listener's end is lost too while the receiver comes back for the cleanup;
     #   vanish           the receiver loses its job files before LOSE_AT (a reboot), and answers.
-    # It also logs every command that removed a job file that still said started: async_status reports a job as
-    # finished when its file no longer says so.
+    # It logs each command that runs a module on the receiver, with the job files around it, as the events of
+    # tests/reach_order_spec.py; a job counts as finished when its file no longer says started.
     LOSSY_PLUGIN = (
         "import json, os, pathlib\n"
         "from ansible.errors import AnsibleConnectionFailure\n"
@@ -437,15 +457,18 @@ class ClusterPlaybookTests(unittest.TestCase):
         "        if mode == 'vanish' and seen == at:\n"
         "            for path in pathlib.Path(os.environ['LOSE_ASYNC']).glob('*'):\n"
         "                path.unlink()\n"
-        "        if (mode == 'lost_from' and seen >= at) or (mode == 'request_lost_once' and seen == at) or (mode == 'request_lost_twice' and seen in (at, at + 1)):\n"
-        "            raise AnsibleConnectionFailure('receiver lost')\n"
-        "        before = jobs()\n"
-        "        answer = super().exec_command(cmd, in_data, sudoable)\n"
-        "        removed = [name for name, finished in before.items() if not finished and name not in jobs()]\n"
-        "        if removed:\n"
+        "        module = (__import__('re').search(r'AnsiballZ_(\\w+)\\.py', cmd) or [None, 'other'])[1]\n"
+        "        def note(lost_request, lost_reply, before, after):\n"
         "            with open(os.environ['LOSE_LOG'], 'a') as log:\n"
-        "                log.write(json.dumps({'command': seen, 'removed_before_finished': removed}) + '\\n')\n"
-        "        if (mode == 'reply_lost_from' and seen >= at) or (mode == 'reply_lost_once' and seen == at) or (mode == 'reply_lost_twice' and seen in (at, at + 1)):\n"
+        "                log.write(json.dumps({'module': module, 'request_lost': lost_request, 'reply_lost': lost_reply, 'before': before, 'after': after}) + '\\n')\n"
+        "        before = jobs()\n"
+        "        if (mode == 'lost_from' and seen >= at) or (mode == 'request_lost_once' and seen == at) or (mode == 'request_lost_twice' and seen in (at, at + 1)):\n"
+        "            note(True, False, before, before)\n"
+        "            raise AnsibleConnectionFailure('receiver lost')\n"
+        "        answer = super().exec_command(cmd, in_data, sudoable)\n"
+        "        reply_lost = (mode == 'reply_lost_from' and seen >= at) or (mode == 'reply_lost_once' and seen == at) or (mode == 'reply_lost_twice' and seen in (at, at + 1))\n"
+        "        note(False, reply_lost, before, jobs())\n"
+        "        if reply_lost:\n"
         "            raise AnsibleConnectionFailure('receiver lost')\n"
         "        return answer\n"
     )
@@ -477,7 +500,7 @@ class ClusterPlaybookTests(unittest.TestCase):
     def run_reach_with_a_lossy_receiver(self, mode="lost_from", at=10**9, marked=False, case="lossy"):
         """cluster-reach.yml from pve-next to a receiver that is lost as `mode` says, in its own folder `case`.
 
-        Returns (run, commands the receiver saw, job files left on it, the removals before finished).
+        Returns (run, commands the receiver saw, job files left on it, the events of reach_order_spec).
         """
         work = self.root / case
         work.mkdir(exist_ok=True)
@@ -517,8 +540,8 @@ class ClusterPlaybookTests(unittest.TestCase):
         # The receiver's UDP port is taken by another socket, so the play asks which process holds it.
         result = subprocess.run([ANSIBLE, "-i", str(inventory), "-e", f"@{work / 'reach-vars.json'}", str(work / "reach.yml")],
                                 env=env, capture_output=True, text=True, cwd=str(work), stdin=subprocess.DEVNULL)
-        removals = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
-        return result, int(counter.read_text()) if counter.exists() else 0, sorted(path.name for path in (work / "async").glob("*")), removals
+        events = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        return result, int(counter.read_text()) if counter.exists() else 0, sorted(path.name for path in (work / "async").glob("*")), events
 
     def test_a_receiver_lost_after_its_listener_returned_a_job_id_is_named_and_leaves_no_job_file(self):
         result, _, left, _ = self.run_reach_with_a_lossy_receiver(marked=True)
@@ -526,35 +549,34 @@ class ClusterPlaybookTests(unittest.TestCase):
         self.assertIn("receiver could not be reached while the ports from first to receiver were probed", result.stdout)
         self.assertEqual(left, [])
 
-    # Bounded order spec of cluster-reach.yml (HOO-612 findings preflight-order-spec, async-unknown-completion). The
-    # bound: each of the commands a complete probe sends the receiver, under each way of losing it in LOSSY_PLUGIN.
-    # Rules, written before the check:
-    #   1. a job file is removed only after the listener wrote its result over the file that said it started;
-    #   2. the play never ends in success while the listener's job file is on the receiver;
-    #   3. a job file that is left is named in the failure, or the token that names the listener;
-    #   4. the play fails with a reason it names and never with a templating or decoding error;
-    #   5. a probe that completed has nothing left.
-    # Not reached: a receiver that answers wrongly instead of being lost or resetting.
+    # HOO-612 findings preflight-order-spec, async-unknown-completion, async-operator-cleanup-order. The order of the
+    # listener's launch, completion, removal, a lost reply and a reconnect is written in tests/reach_order_spec.py
+    # (rules 1-6) and exercised by tests/test_reach_order_spec.py on hand-made traces. Here the method is a bounded
+    # replay of the real play: each of the commands a complete probe sends the receiver is lost in each of the
+    # SPEC_MODES (a request, a reply, once, twice in a row, from then on, or the receiver's job files vanish), and
+    # the spec judges every replay's trace and outcome. Rule 7: the play fails with a reason it names and never
+    # with a templating or decoding error. Not reached: a receiver that answers wrongly instead of being lost;
+    # two faults apart from each other; faults on the sender.
     SPEC_MODES = ("lost_from", "reply_lost_from", "request_lost_once", "reply_lost_once", "request_lost_twice", "reply_lost_twice", "vanish")
     UNNAMED_FAILURES = ("The task includes an option with an undefined variable", "Expecting value", "has no attribute", "templating error", "Unable to look up")
 
     def check_reach_order_spec(self, mode, at, case):
-        result, _, left, removals = self.run_reach_with_a_lossy_receiver(mode=mode, at=at, case=case)
+        result, _, left, events = self.run_reach_with_a_lossy_receiver(mode=mode, at=at, case=case)
         out = result.stdout
-        where = f"{mode} at command {at}: {out}"
-        self.assertEqual(removals, [], "rule 1: a job file was removed before its listener finished: " + where)
-        if result.returncode == 0:
-            self.assertEqual(left, [], "rule 2: " + where)
-            return
-        if left:
-            self.assertTrue(f"job file {left[0]} may still be on" in out or "the job's name is unknown" in out or f"listener {left[0]}" in out, "rule 3: " + where)
-        for phrase in self.UNNAMED_FAILURES:
-            self.assertNotIn(phrase, out, "rule 4: " + where)
+        where = f"[bounded replay of the real play, {mode} at command {at}] {out}"
+        outcome = {"success": result.returncode == 0, "left": left, "output": out}
+        self.assertEqual(order_violations(events, outcome), [], "[written order spec] " + where)
+        if result.returncode != 0:
+            for phrase in self.UNNAMED_FAILURES:
+                self.assertNotIn(phrase, out, "rule 7: " + where)
+            if left:
+                self.assertTrue(f"job file {left[0]} may still be on" in out or "the job's name is unknown" in out, "rule 7: " + where)
 
     def test_whatever_command_the_receiver_is_lost_at_the_listener_is_never_left_unreported(self):
-        complete, commands, left, removals = self.run_reach_with_a_lossy_receiver(case="complete")
+        complete, commands, left, events = self.run_reach_with_a_lossy_receiver(case="complete")
         self.assertEqual(complete.returncode, 0, complete.stdout)
-        self.assertEqual((left, removals), ([], []), "rule 5")
+        self.assertEqual(order_violations(events, {"success": True, "left": left, "output": complete.stdout}), [], "[written order spec] a complete probe")
+        self.assertEqual("async_status" in {event["module"] for event in events}, True, events)
         self.assertGreaterEqual(commands, 8, "the probe sent the receiver too few commands for the bound to mean anything")
         cases = [(mode, at) for mode in self.SPEC_MODES for at in range(1, commands + 1)]
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:

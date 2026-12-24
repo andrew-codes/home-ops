@@ -58,6 +58,27 @@ def corosync_conf(paths):
     }
 
 
+def runtime_link_ports():
+    """The link number to UDP port table the running corosync holds, or None when it cannot be read.
+
+    corosync.conf is only what the next start will read; the running daemon keeps its own copy in
+    cmap, where the part after `totem.interface.` is the link number. A node whose daemon is stopped
+    or answers nothing has no table, so its ports are not shown.
+    """
+    try:
+        code, out = run(["corosync-cmapctl", "totem.interface."])
+    except OSError:
+        return None
+    if code != 0:
+        return None
+    ports = {}
+    for number, key, value in re.findall(r"^totem\.interface\.(\d+)\.(\w+)\s+\(\w+\)\s+=\s+(.*?)\s*$", out, re.M):
+        ports.setdefault(number, 5405 + int(number))
+        if key == "mcastport" and value.isdigit():
+            ports[number] = int(value)
+    return ports or None
+
+
 def bridge(interfaces, net_root, name):
     """How the management bridge gets its address, the address it has now and its MAC."""
     method = None
@@ -101,6 +122,12 @@ def fingerprint(certs):
     return None
 
 
+def with_runtime(corosync):
+    """Adds the running daemon's port table to a corosync.conf that exists; a node without one has nothing running to read."""
+    corosync["runtime_link_ports"] = runtime_link_ports() if corosync["present"] else None
+    return corosync
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--corosync", action="append")
@@ -117,7 +144,7 @@ def main():
             "hostname": run(["hostname", "-s"])[1].strip(),
             "pve_manager": ".".join(part for part in match.groups() if part) if match else None,
             "guests": guests("qm", "qemu") + guests("pct", "lxc"),
-            "corosync": corosync_conf(args.corosync or ["/etc/pve/corosync.conf", "/etc/corosync/corosync.conf"]),
+            "corosync": with_runtime(corosync_conf(args.corosync or ["/etc/pve/corosync.conf", "/etc/corosync/corosync.conf"])),
             "epoch": time.time(),
             "bridge": bridge(args.interfaces, args.net_root, args.bridge),
             "thin_pool": thin_pool(args.thin_pool),

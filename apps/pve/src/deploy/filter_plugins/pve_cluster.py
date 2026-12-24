@@ -95,12 +95,23 @@ def pve_cluster_problems(first, new, settings):
     for label, facts in (("pve-next", first), ("The new node", new)):
         if facts["corosync"]["present"]:
             ports = facts["corosync"].get("link_ports")
+            running = facts["corosync"].get("runtime_link_ports")
             if not ports:
                 problems.append("The corosync.conf of %s names no link, so the UDP ports its cluster traffic uses cannot be told." % label)
-            elif not {int(port) for port in ports.values()} <= probed:
+            elif running is None:
+                problems.append(
+                    "The corosync of %s did not report the UDP ports it runs on, so its corosync.conf does not show them: the daemon is stopped or does not answer."
+                    % label
+                )
+            elif {str(link): int(port) for link, port in ports.items()} != {str(link): int(port) for link, port in running.items()}:
+                problems.append(
+                    "The corosync.conf of %s places its links on %s, but the running corosync uses %s. The check cannot tell which ports get the cluster traffic until the daemon runs what the file says."
+                    % (label, _listing_ports(ports), _listing_ports(running))
+                )
+            elif not {int(port) for port in running.values()} <= probed:
                 problems.append(
                     "%s's corosync uses UDP %s, which the check does not probe (it probes %s). It cannot show that those ports get through."
-                    % (label, _ranges({int(port) for port in ports.values()} - probed), _ranges(probed))
+                    % (label, _ranges({int(port) for port in running.values()} - probed), _ranges(probed))
                 )
 
     for label, facts, host in (("pve-next", first, settings["first_host"]), ("The new node", new, settings["new_host"])):
@@ -222,6 +233,10 @@ def pve_reach_unproven(reach, single_member=()):
     return lines
 
 
+def _listing_ports(table):
+    return ", ".join("link %s on UDP %s" % (link, port) for link, port in sorted(table.items(), key=lambda item: int(item[0]))) or "no link"
+
+
 def _fingerprint(key):
     """The SHA256 fingerprint ssh prints for a public key line, from its base64 blob."""
     blob = base64.b64decode(str(key).split()[1])
@@ -233,9 +248,13 @@ def pve_pinned_handshake(results, pinned, hosts):
 
     `results` are the per-node results of `ssh -v` with authentication switched off. A node counts
     only when its own log shows, in this order, the server's host key with the pinned key's
-    fingerprint, OpenSSH's statement that this key is known and matches, and then the server's
-    refusal to authenticate. A refusal alone proves nothing: a denied TCP connect or a closed
-    connection ends the same way before any key exchange. Each node in `hosts` needs exactly one result.
+    fingerprint, OpenSSH's statement that this key is known and matches, the client's receipt of
+    the server's NEWKEYS and of its service acceptance, and then the server's refusal to
+    authenticate. OpenSSH logs the match before it verifies the exchange signature, so the match
+    alone proves nothing; the client sends its own NEWKEYS only after the signature verified, and the
+    server's NEWKEYS and service acceptance show the exchange ran to its end. A refusal alone proves
+    nothing either: a denied TCP connect or a closed connection ends the same way before any key
+    exchange. Each node in `hosts` needs exactly one result.
     """
     try:
         wanted = _fingerprint(pinned)
@@ -250,7 +269,9 @@ def pve_pinned_handshake(results, pinned, hosts):
         text = str(result.get("stderr", ""))
         shown = text.find("Server host key: ")
         known = text.find("is known and matches the ", shown) if shown != -1 else -1
-        denied = text.find("Permission denied", known) if known != -1 else -1
+        keys = text.find("SSH2_MSG_NEWKEYS received", known) if known != -1 else -1
+        accepted = text.find("SSH2_MSG_SERVICE_ACCEPT received", keys) if keys != -1 else -1
+        denied = text.find("Permission denied", accepted) if accepted != -1 else -1
         if "Host key verification failed" in text or denied == -1 or result.get("rc") not in (0, 255):
             return False
         if not text[shown:].startswith("Server host key: %s %s" % (str(pinned).split()[0], wanted)):

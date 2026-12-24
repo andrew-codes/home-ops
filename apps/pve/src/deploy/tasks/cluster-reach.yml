@@ -133,7 +133,7 @@
           {{ (cluster_reach | default({})) | combine({
             direction.from ~ ' to ' ~ direction.to: {
               'tcp': tcp,
-              'udp': {'expected': cluster_udp_ports | pve_udp_expected, 'received': heard.received, 'busy': heard.busy, 'errors': heard.errors | default([]), 'held_by_corosync': (cluster_udp_holder.stdout | pve_udp_held_by_corosync(heard.busy, cluster_new_address if direction.to == cluster_new_host else cluster_first_address)) if cluster_udp_holder is not skipped and cluster_udp_holder.rc | default(1) == 0 else [], 'linked_ports': (cluster_link.stdout | pve_link_ports(cluster_new_address if direction.from == cluster_new_host else cluster_first_address, cluster_new_address if direction.to == cluster_new_host else cluster_first_address, ((hostvars[direction.to].cluster_facts | default({})).corosync | default({})).link_ports | default({}))) if cluster_link is not skipped and cluster_link.rc | default(1) == 0 else []},
+              'udp': {'expected': cluster_udp_ports | pve_udp_expected, 'received': heard.received, 'busy': heard.busy, 'errors': heard.errors | default([]), 'held_by_corosync': (cluster_udp_holder.stdout | pve_udp_held_by_corosync(heard.busy, cluster_new_address if direction.to == cluster_new_host else cluster_first_address)) if cluster_udp_holder is not skipped and cluster_udp_holder.rc | default(1) == 0 else [], 'linked_ports': (cluster_link.stdout | pve_link_ports(cluster_new_address if direction.from == cluster_new_host else cluster_first_address, cluster_new_address if direction.to == cluster_new_host else cluster_first_address, ((hostvars[direction.to].cluster_facts | default({})).corosync | default({})).runtime_link_ports | default({}, true))) if cluster_link is not skipped and cluster_link.rc | default(1) == 0 else []},
             }
           }) }}
 
@@ -173,11 +173,14 @@
     - name: Fail when the listener's job file may be left on the receiver
       ansible.builtin.fail:
         msg: >-
-          {% if cluster_udp_listener.ansible_job_id is defined %}The UDP listener's job file {{ cluster_udp_listener.ansible_job_id }} may still be on {{ direction.to }}
-          ({{ 'its end was not confirmed' if not (cluster_listener_over | bool) else 'its removal failed' }}).
-          Remove it from the async directory of root there.
-          {% else %}{{ direction.to }} was lost while the UDP listener was started, so the job's name is unknown. The listener ends itself after {{ cluster_udp_listen_seconds }} seconds;
-          its job file is a file named by a number in the .ansible_async directory of root on {{ direction.to }}, started for the token {{ cluster_probe_token }}. Look there and remove it.{% endif %}
+          {% if cluster_udp_listener.ansible_job_id is defined and cluster_listener_over | bool %}The UDP listener's job file {{ cluster_udp_listener.ansible_job_id }} may still be on {{ direction.to }}
+          (its removal failed). The listener has ended, so remove it from the async directory of root there.
+          {% elif cluster_udp_listener.ansible_job_id is defined %}The UDP listener's job file {{ cluster_udp_listener.ansible_job_id }} may still be on {{ direction.to }}
+          and the listener's end was not confirmed. The listener ends itself within {{ cluster_udp_listen_seconds }} seconds of its start; do not remove the job file before then.
+          Once the listener has ended, remove the file from the async directory of root there.
+          {% else %}{{ direction.to }} was lost while the UDP listener was started, so the job's name is unknown and the listener's end was not confirmed.
+          The listener ends itself within {{ cluster_udp_listen_seconds }} seconds of its start; do not remove its job file before then.
+          Once the listener has ended, remove its job file, a file named by a number in the .ansible_async directory of root on {{ direction.to }}, started for the token {{ cluster_probe_token }}.{% endif %}
       when: >-
         cluster_udp_listener.ansible_job_id is not defined
         or not (cluster_listener_over | bool)
