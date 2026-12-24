@@ -51,7 +51,7 @@ CLASS="${ISCSI_CLASS:-truenas-iscsi}"
 PDIR="$STATE_DIR/portal-cutover"
 # Units the cutover moves: every unit on the iSCSI class.
 CUTOVER_UNITS=()
-for u in "${VOLUME_ORDER[@]}" "${MADE_ON_ISCSI[@]}"; do
+for u in "${VOLUME_ORDER[@]}" "${MADE_ON_ISCSI[@]}" "${RETIRED_FROM_GIT[@]}"; do
   [ "$u" = "$STAYS_ON_NFS" ] || CUTOVER_UNITS+=("$u")
 done
 

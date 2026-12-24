@@ -397,17 +397,20 @@ t "the canary runs as a non-root user with an fsGroup" eq "$(yq -r 'select(.kind
 
 # `verify` checks every attachment of the driver, so `recycle all` has to reach every truenas-iscsi volume that git
 # makes: each PVC of a manifest, and by its file each one that a Helm chart or a StatefulSet makes.
-for f in $(git -C "$REPO_ROOT" grep -l 'storageClassName: truenas-iscsi' -- 'deployments/*.yaml'); do
-  pvcs="$(yq -r 'select(.kind == "PersistentVolumeClaim" and .spec.storageClassName == "truenas-iscsi") | .metadata.name' "$REPO_ROOT/$f")"
-  echo "${pvcs:-$f}"
-done | sort >"$WORK/in-git"
+{
+  for f in $(git -C "$REPO_ROOT" grep -l 'storageClassName: truenas-iscsi' -- 'deployments/*.yaml'); do
+    pvcs="$(yq -r 'select(.kind == "PersistentVolumeClaim" and .spec.storageClassName == "truenas-iscsi") | .metadata.name' "$REPO_ROOT/$f")"
+    echo "${pvcs:-$f}"
+  done
+  for u in "${RETIRED_FROM_GIT[@]}"; do load_volume "$u"; echo "$V_PVCS"; done
+} | sort >"$WORK/in-git"
 STORAGE_LINKS_CABLED=confirmed pc recycle all --dry-run --yes >"$WORK/pc13.out" 2>&1
 sed -n 's/^INFO: unit \([^ ]*\)$/\1/p' "$WORK/pc13.out" | while read -r u; do
   load_volume "$u"
   if [ -n "$V_MANIFEST" ]; then tr ' ' '\n' <<<"$V_PVCS"; else echo "$V_GITCHECK"; fi
 done | sort >"$WORK/recycled"
 t "recycle all goes to its end" grep -q '^PASS: recycled ' "$WORK/pc13.out"
-t "recycle all reaches every truenas-iscsi volume in git, each one once" diff "$WORK/in-git" "$WORK/recycled"
+t "recycle all reaches every truenas-iscsi volume in git or retired from it, each one once" diff "$WORK/in-git" "$WORK/recycled"
 
 # A claim that no pod mounts and that is detached has nothing to move, so recycle skips it and goes on. A claim that a
 # pod mounts, or that is still attached, is recycled as before.

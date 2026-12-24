@@ -37,21 +37,3 @@ spec:
   accessModes:
     - ReadWriteMany
   storageClassName: ""
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-# No workload mounts this claim since AppDaemon was removed. It stays, with its
-# offsite label, so its data and backups survive until someone decides to delete it.
-metadata:
-  name: home-assistant-app-daemon-config
-  labels:
-    # Selected by the Velero offsite Schedule, see infrastructure/base/velero.
-    backup.smith-simms.family/offsite: "true"
-spec:
-  resources:
-    requests:
-      storage: 10Gi
-  accessModes:
-    - ReadWriteOnce
-  storageClassName: truenas-iscsi
----

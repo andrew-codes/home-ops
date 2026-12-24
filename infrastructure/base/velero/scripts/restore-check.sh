@@ -25,8 +25,7 @@ VELERO_NS="${VELERO_NS:-velero}"
 TIMEOUT="${TIMEOUT:-3600s}"
 # The PVCs the schedule is meant to cover are the ones with the label
 # backup.smith-simms.family/offsite in deployments/: zwave, mqtt-data,
-# homebox-data, golinks-data, couch-colors-votes, ps5-config and
-# home-assistant-app-daemon-config. During the move to truenas-iscsi only the
+# homebox-data, golinks-data, couch-colors-votes and ps5-config. During the move to truenas-iscsi only the
 # labelled PVCs that already sit on that class have a CSI snapshot, so the
 # default is exactly those. Set EXPECTED_PVCS to override it.
 if [ -z "${EXPECTED_PVCS:-}" ]; then

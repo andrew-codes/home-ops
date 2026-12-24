@@ -12,22 +12,21 @@ Three paths put the data that cannot be recreated offsite. The local replication
 
 In scope, because the data cannot be recreated:
 
-| PVC                                | Workload               |
-| ---------------------------------- | ---------------------- |
-| `zwave`                            | Z-Wave JS              |
-| `mqtt-data`                        | Mosquitto              |
-| `homebox-data`                     | Homebox                |
-| `golinks-data`                     | golinks                |
-| `couch-colors-votes`               | couch-colors collector |
-| `ps5-config`                       | PS5 MQTT bridge        |
-| `home-assistant-app-daemon-config` | none, kept             |
-| `control4-licenses-data`           | Control4 licenses      |
+| PVC                      | Workload               |
+| ------------------------ | ---------------------- |
+| `zwave`                  | Z-Wave JS              |
+| `mqtt-data`              | Mosquitto              |
+| `homebox-data`           | Homebox                |
+| `golinks-data`           | golinks                |
+| `couch-colors-votes`     | couch-colors collector |
+| `ps5-config`             | PS5 MQTT bridge        |
+| `control4-licenses-data` | Control4 licenses      |
 
 The Home Assistant database is not in the Velero scope. A block-level snapshot of a running PostgreSQL volume is only crash-consistent, so the database goes through a logical `pg_dump` instead.
 
 Out of scope, because they can be refilled or live elsewhere: `asset-catalog-data`, `couch-colors-data`, `remodel-gallery-captures` (large and refilled by hand), and `home-assistant-config` (stays NFS, on a TrueNAS dataset with its own ZFS snapshots and replication).
 
-The scope is the label `backup.smith-simms.family/offsite: "true"` on the PVC manifests under [`deployments`](../../../deployments). The label of `ps5-config` and `home-assistant-app-daemon-config` is added by the change that moves that volume to `truenas-iscsi`, like the label of the others that are still on NFS. To add a volume to the offsite backup, label its PVC. The Schedule selects on that label only, and backs up only `persistentvolumeclaims` and `persistentvolumes`. Pods, Secrets and ConfigMaps are in git.
+The scope is the label `backup.smith-simms.family/offsite: "true"` on the PVC manifests under [`deployments`](../../../deployments). The label of `ps5-config` is added by the change that moves that volume to `truenas-iscsi`, like the label of the others that are still on NFS. To add a volume to the offsite backup, label its PVC. The Schedule selects on that label only, and backs up only `persistentvolumeclaims` and `persistentvolumes`. Pods, Secrets and ConfigMaps are in git.
 
 ## How the Velero backup works
 

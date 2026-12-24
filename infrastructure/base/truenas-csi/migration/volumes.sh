@@ -38,7 +38,6 @@ VOLUME_ORDER=(
   golinks-data
   victoria-logs-data
   victoria-metrics-data
-  home-assistant-app-daemon-config
   mqtt-data
   zwave
   home-assistant-config
@@ -50,6 +49,13 @@ VOLUME_ORDER=(
 # would stop the app first, and then find nothing to copy.
 MADE_ON_ISCSI=(
   control4-licenses-data
+)
+
+# Units whose PVC the repo no longer declares, so Flux prunes it and the retained volume stays on TrueNAS until it is
+# removed. portal-cutover.sh recycles them, and migrate-volume.sh and preflight.sh refuse them, since they are not in
+# VOLUME_ORDER. Their case in load_volume keeps the PVC and manifest that the recycle needs.
+RETIRED_FROM_GIT=(
+  home-assistant-app-daemon-config
 )
 
 load_volume() {
