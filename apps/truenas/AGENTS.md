@@ -1,11 +1,11 @@
 This project configures the TrueNAS host's metrics exporter and remote syslog so it reports to the cluster. Read [README.md](README.md) before changing anything here.
 
-# Never Run `nx run truenas:deploy` Or `truenas:upgrade` From An Agent Session
+# Never Run `yarn nx run truenas:deploy` Or `truenas:upgrade` From An Agent Session
 
 They write to the live NAS through its middleware (`upgrade` also reboots it). The captain runs them. `upgrade-check` and `storage-verify` are read-only but still contact the host, so leave them to the captain too. The storage network (second NIC, iSCSI path) is live. Its deploy steps that change the cabled path still need `STORAGE_LINKS_CABLED=confirmed` on a future run; only the captain sets it, never you, see the README. Validate with non-mutating commands only:
 
 ```bash
-nx run truenas:lint                            # ansible-playbook --syntax-check, no host contact
+yarn nx run truenas:lint  # ansible-playbook --syntax-check, no host contact
 ansible-playbook --syntax-check src/deploy/index.yml src/upgrade/index.yml
 ```
 

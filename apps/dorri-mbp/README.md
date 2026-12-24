@@ -77,7 +77,7 @@ ADMIN_PASSWORD="$(op read 'op://…')" \
 NAS_HOST=<nas-ip-or-hostname> \
 NAS_USERNAME=<nas-user> \
 NAS_PASSWORD="$(op read 'op://…')" \
-  nx run dorri-mbp:deploy
+  yarn nx run dorri-mbp:deploy
 ```
 
 That runs [`src/setup.sh`](src/setup.sh) straight out of the working tree against this machine.
@@ -104,7 +104,7 @@ Read both passwords from your password manager rather than typing them, so they 
 
 The repo's 1Password-backed configuration API has a `nas/ip` entry but **no** NAS username or password, so those two are supplied by hand - exactly as on `andrew-mbp`. If they are added to 1Password later, [`scripts/deploy.ts`](scripts/deploy.ts) is the place to read them and export them into the environment.
 
-The same contract applies whether `setup.sh` is run directly or through `nx run dorri-mbp:deploy`, which inherits the environment.
+The same contract applies whether `setup.sh` is run directly or through `yarn nx run dorri-mbp:deploy`, which inherits the environment.
 
 ### `src/primary-user.txt`
 
@@ -301,7 +301,7 @@ ADMIN_USERNAME=andrewsmith ADMIN_PASSWORD='…' \
   NAS_HOST=<nas-ip> NAS_USERNAME=<nas-user> NAS_PASSWORD='…' ./src/setup.sh
 ```
 
-or, equivalently, `nx run dorri-mbp:deploy` from the repo root.
+or, equivalently, `yarn nx run dorri-mbp:deploy` from the repo root.
 
 All five required variables are still needed on a re-run, even though the account already exists and the destination is already set - validation runs before the setup knows whether it has anything to do.
 
@@ -348,7 +348,7 @@ Verified without mutating anything:
 - `AutoBackupInterval` (seconds, `3600` for hourly) and `RequiresACPower` (`false` to keep backing up on battery), read off a live macOS 26.5.2 system with `defaults read /Library/Preferences/com.apple.TimeMachine` rather than recalled, because these keys have moved between releases
 - the flake evaluating: `nix flake check`, and `nix eval` of the cask list, `system.primaryUser`, `homebrew.user` and the module assertions
 
-Covered by [`tests/setup.test.sh`](tests/setup.test.sh) (`nx run dorri-mbp:test`), against stubs and fake `sysadminctl` / `tmutil` binaries: the `ADMIN_*` and `NAS_*` validation failing closed before anything changes and naming every missing variable at once across both, the username bound to a short name, `primary-user.txt` mismatches failing closed, an existing account never being re-created or having its password reset, the admin group being repaired only when needed, the root account never being touched, neither password appearing in argv or under `bash -x`, cmd+space being released from Spotlight before Raycast claims it for both accounts, the Time Machine idempotency check reconfiguring on a changed host, user or share rather than keeping a stale destination, reconfiguring when the NAS password has rotated even though the destination URL is unchanged, the destination list being replaced rather than appended to (`-a` is asserted absent, so reintroducing it fails the tests), the schedule being hourly and not AC-only with no exclusions of our own, and both expect scripts' prompt handling, guards and exit-code propagation. No real `tmutil` is invoked, not even for its read-only subcommands. It skips on anything but Apple Silicon macOS, so CI reports a skip rather than a false pass.
+Covered by [`tests/setup.test.sh`](tests/setup.test.sh) (`yarn nx run dorri-mbp:test`), against stubs and fake `sysadminctl` / `tmutil` binaries: the `ADMIN_*` and `NAS_*` validation failing closed before anything changes and naming every missing variable at once across both, the username bound to a short name, `primary-user.txt` mismatches failing closed, an existing account never being re-created or having its password reset, the admin group being repaired only when needed, the root account never being touched, neither password appearing in argv or under `bash -x`, cmd+space being released from Spotlight before Raycast claims it for both accounts, the Time Machine idempotency check reconfiguring on a changed host, user or share rather than keeping a stale destination, reconfiguring when the NAS password has rotated even though the destination URL is unchanged, the destination list being replaced rather than appended to (`-a` is asserted absent, so reintroducing it fails the tests), the schedule being hourly and not AC-only with no exclusions of our own, and both expect scripts' prompt handling, guards and exit-code propagation. No real `tmutil` is invoked, not even for its read-only subcommands. It skips on anything but Apple Silicon macOS, so CI reports a skip rather than a false pass.
 
 Not verified, because it cannot be without a real machine:
 

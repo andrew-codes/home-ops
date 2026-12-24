@@ -15,19 +15,19 @@ Both `prepare.yml` (fresh install) and `upgrade-k8s.yml`
 
 Two distinct, separately invokable nx targets exist. Do not conflate them:
 
-- `nx run resource-k8s:deploy` (`scripts/deploy.ts` -> `src/deployment/deploy.yml`) - the
+- `yarn nx run resource-k8s:deploy` (`scripts/deploy.ts` -> `src/deployment/deploy.yml`) - the
   **fresh** path. Resets any prior kubeadm/CNI/kubelet state first (imports
   `playbooks/reset-k8s.yml`), then provisions/inits a clean cluster. The reset also logs the node
   out of its iSCSI volumes; their data stays on TrueNAS. Safe to (re-)run
-  against a brand-new node or one being intentionally rebuilt. `nx run resource-k8s:provision`
+  against a brand-new node or one being intentionally rebuilt. `yarn nx run resource-k8s:provision`
   runs this after Terraform-provisioning the VM.
-- `nx run resource-k8s:deploy/upgrade` (`scripts/deploy-upgrade.ts` ->
+- `yarn nx run resource-k8s:deploy/upgrade` (`scripts/deploy-upgrade.ts` ->
   `src/deployment/deploy-upgrade.yml` -> `playbooks/upgrade-k8s.yml`) - the **upgrade in
   place** path. Never calls `kubeadm reset`. Installs the pinned kubeadm/kubelet/kubectl
   versions and drives kubeadm's own documented per-node upgrade sequence (`kubeadm upgrade
 plan` / `apply`, cordon, drain, restart kubelet, uncordon). This is the path to run when
   bumping `kube_version` on the live cluster - never `deploy`/`provision`.
-- `nx run resource-k8s:reset` (`scripts/reset.ts` -> `playbooks/reset-k8s.yml`) - standalone
+- `yarn nx run resource-k8s:reset` (`scripts/reset.ts` -> `playbooks/reset-k8s.yml`) - standalone
   teardown of kubeadm/CNI/kubelet state without reprovisioning, for manual decommissioning.
 
 Kubernetes only supports upgrading one minor version at a time (kubeadm enforces this) - if
@@ -55,7 +55,7 @@ The CronJob `etcd-backup` (`infrastructure/base/etcd-backup/cronjob.yaml`) runs 
 
 # Add The Storage NIC With `vm-plan` And `vm-apply`, Never `provision`
 
-`nx run resource-k8s:provision` runs the deploy playbook, which resets kubeadm. The second NIC (storage network) is added to the live VM with Terraform only: `vm-plan` (read-only) then `vm-apply`, both refusing any plan that is more than that NIC. The cable-dependent checks wait for `STORAGE_LINKS_CABLED=confirmed`, which only the captain sets. See the README, Storage network.
+`yarn nx run resource-k8s:provision` runs the deploy playbook, which resets kubeadm. The second NIC (storage network) is added to the live VM with Terraform only: `vm-plan` (read-only) then `vm-apply`, both refusing any plan that is more than that NIC. The cable-dependent checks wait for `STORAGE_LINKS_CABLED=confirmed`, which only the captain sets. See the README, Storage network.
 
 ## Maintaining this file
 

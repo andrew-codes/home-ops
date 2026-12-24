@@ -1,7 +1,7 @@
 # Tailscale exit node
 
 The `tailscale` LXC on Proxmox (`tailscale/ip`) is the tailnet's exit node and subnet router. The phone uses it as its exit
-node, so its traffic and its DNS go phone -> tunnel -> this LXC. Provisioning is `nx run tailscale:provision` (Terraform for
+node, so its traffic and its DNS go phone -> tunnel -> this LXC. Provisioning is `yarn nx run tailscale:provision` (Terraform for
 the LXC, then Ansible for Tailscale and its sysctls). Provision only creates a new container: its hostname carries a fresh
 uuid on every run and the Terraform state (key `tailscale/terraform.tfstate` of the shared bucket) does not hold the existing container, so running it against the live exit node fails
 with `CT 20170 already exists on node pve-next`. It cannot modify the existing container. Use it for a new exit node, and change
@@ -24,7 +24,7 @@ The `nx` commands on this page read 1Password. If the terminal loads an `OP_SERV
 
 ### Updating Tailscale on the existing exit node
 
-`nx run tailscale:update` updates only the installed Tailscale package from the signed Noble stable repository. It does not
+`yarn nx run tailscale:update` updates only the installed Tailscale package from the signed Noble stable repository. It does not
 provision the container, run a system upgrade or join the tailnet again. It leaves a current or newer package in place and
 enables Tailscale's automatic updates on this device. Automatic updates can restart Tailscale without a planned window,
 briefly interrupting remote internet, DNS and subnet access.
@@ -117,11 +117,11 @@ the live LXC's `/etc/resolv.conf` lists both Pi-holes; see the section above for
    This reseals every secret in the list. It writes `infrastructure/production/secrets/tailscale-sealed.yaml` and adds it to
    that directory's `kustomization.yaml`. Commit the new file and the kustomization change.
 
-2. **Deploy to the LXC.** `nx run tailscale:deploy-observability` installs `prometheus-node-exporter` (with its textfile
+2. **Deploy to the LXC.** `yarn nx run tailscale:deploy-observability` installs `prometheus-node-exporter` (with its textfile
    directory), `prometheus-blackbox-exporter` and the metrics writer timer. It does not change tailscaled's configuration and
    is safe to run again. It stops before changing anything if the installed Tailscale client has no `tailscale metrics`
    (needs 1.78 or later).
-   `nx run tailscale:provision` runs it as its last step for a new LXC.
+   `yarn nx run tailscale:provision` runs it as its last step for a new LXC.
 3. **Restart vmagent** (delete its pod in the `default` namespace and let the Deployment recreate it) after the secret exists.
    vmagent reads `EXITNODE_IP` from its environment at startup, and the secret reference is optional, so a pod started
    before the secret existed has no address and skips the exit node targets.
@@ -144,11 +144,11 @@ tailscaled green, and the `Peer path` panel should list the tailnet's peers.
 
 ### Tests
 
-`nx test tailscale` runs the unit tests of the metrics script (`tests/test_textfile_metrics.py`, `python3 -m unittest`), the
+`yarn nx test tailscale` runs the unit tests of the metrics script (`tests/test_textfile_metrics.py`, `python3 -m unittest`), the
 tests that keep the auth key unseen (`tests/test_join.py` runs the join with a stand-in `tailscale`, needs `ansible-playbook`;
 `scripts/__tests__/deploy.test.ts`), the package update guard (`tests/test_update_versions.py`, needs `ansible-playbook` and
 `dpkg`), and the alert rule tests (`scripts/test-rules.sh`, needs Docker). The guard test skips when its tools are unavailable.
-`nx lint tailscale` syntax-checks the deployment, observability and update playbooks.
+`yarn nx lint tailscale` syntax-checks the deployment, observability and update playbooks.
 
 ### Limits
 

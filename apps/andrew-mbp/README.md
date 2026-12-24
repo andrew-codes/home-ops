@@ -53,7 +53,7 @@ If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the vault in
 NAS_HOST=<nas-ip-or-hostname> \
 NAS_USERNAME=<nas-user> \
 NAS_PASSWORD="$(op read 'op://…')" \
-  nx run andrew-mbp:deploy
+  yarn nx run andrew-mbp:deploy
 ```
 
 That runs `src/setup.sh` straight out of the working tree against this machine.
@@ -105,7 +105,7 @@ Backs up to the Time Machine share `tm-mbp-14` on TrueNAS over SMB, automaticall
 
 All three required variables are validated **before any change is made**. If any is unset, `setup.sh` names every missing one in a single message and exits non-zero. It never prompts and never guesses a default, because a wrong Time Machine destination fails silently rather than loudly.
 
-The same environment-variable contract applies whether `setup.sh` is run directly or through `nx run andrew-mbp:deploy`, which inherits the environment. The repo's 1Password-backed configuration API has a `nas/ip` entry but no NAS username or password, so wiring the deploy through it would mean inventing secrets that do not exist yet; if those are added later, `scripts/deploy.ts` is the place to read them and export them into the environment.
+The same environment-variable contract applies whether `setup.sh` is run directly or through `yarn nx run andrew-mbp:deploy`, which inherits the environment. The repo's 1Password-backed configuration API has a `nas/ip` entry but no NAS username or password, so wiring the deploy through it would mean inventing secrets that do not exist yet; if those are added later, `scripts/deploy.ts` is the place to read them and export them into the environment.
 
 **Protocol and share name.** The NAS is TrueNAS (the old Synology share `backup` is gone), so `NAS_HOST` must be the TrueNAS name or address (`truenas/ip` in 1Password). The destination is the SMB share `tm-mbp-14` (purpose Time Machine share, dataset `tank/backups/time-machine/mbp-14`), which is this Mac's. `NAS_SHARE` overrides it. A machine that still has the Synology destination is reconfigured on the next run, because the host and the share no longer match.
 
@@ -150,7 +150,7 @@ Every key written here was read off a live macOS 26.5.2 system (`defaults read /
 
 The configuration has **never been applied on a machine** - see [AGENTS.md](AGENTS.md). The real `tmutil` calls were deliberately not executed.
 
-What _is_ covered is committed and repeatable, in [`tests/time-machine-step.test.sh`](tests/time-machine-step.test.sh) (`nx run andrew-mbp:test`): the `NAS_*` validation failing closed before anything changes, the idempotency check reconfiguring on a changed host, user or share rather than keeping a stale destination, reconfiguring when the NAS password has rotated even though the destination URL is unchanged, the destination list being replaced rather than appended to (`-a` is asserted absent, so reintroducing it fails the tests), the Full Disk Access remedy being named at the point of failure when `tmutil` cannot set the destination, the password never appearing under `bash -x`, and the expect script's prompt handling, guards and exit-code propagation - including both the timeout and the pre-prompt-exit paths surfacing whatever `tmutil` printed instead of swallowing it - all against stubs and a fake `tmutil`. It skips on anything but Apple Silicon macOS, so CI reports a skip rather than a false pass.
+What _is_ covered is committed and repeatable, in [`tests/time-machine-step.test.sh`](tests/time-machine-step.test.sh) (`yarn nx run andrew-mbp:test`): the `NAS_*` validation failing closed before anything changes, the idempotency check reconfiguring on a changed host, user or share rather than keeping a stale destination, reconfiguring when the NAS password has rotated even though the destination URL is unchanged, the destination list being replaced rather than appended to (`-a` is asserted absent, so reintroducing it fails the tests), the Full Disk Access remedy being named at the point of failure when `tmutil` cannot set the destination, the password never appearing under `bash -x`, and the expect script's prompt handling, guards and exit-code propagation - including both the timeout and the pre-prompt-exit paths surfacing whatever `tmutil` printed instead of swallowing it - all against stubs and a fake `tmutil`. It skips on anything but Apple Silicon macOS, so CI reports a skip rather than a false pass.
 
 ### Re-running and `devtools-rebuild`
 
@@ -175,7 +175,7 @@ git pull
 NAS_HOST=<nas-ip> NAS_USERNAME=<nas-user> NAS_PASSWORD='<password>' ./src/setup.sh
 ```
 
-or, equivalently, `nx run andrew-mbp:deploy` from the repo root. Re-running is the whole update mechanism: every step is idempotent and skips work already done, so pulling a change that adds one cask installs that cask and leaves everything else alone.
+or, equivalently, `yarn nx run andrew-mbp:deploy` from the repo root. Re-running is the whole update mechanism: every step is idempotent and skips work already done, so pulling a change that adds one cask installs that cask and leaves everything else alone.
 
 ## Adding a new application
 

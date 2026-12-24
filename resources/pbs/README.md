@@ -38,7 +38,7 @@ Everything is applied by one playbook, [`scripts/deploy.yml`](scripts/deploy.yml
 If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 ```bash
-OP_VAULT=<vault-name> nx run pbs:deploy
+OP_VAULT=<vault-name> yarn nx run pbs:deploy
 ```
 
 [`scripts/deploy.ts`](scripts/deploy.ts) reads `pbs/ip`, `pbs/username`, `pbs/password`, `pbs/backup-username`, `pbs/backup-password` and `k8s/ip` through the repo's [1Password-backed configuration API](../../packages/configuration-1password) and runs `ansible-playbook` with them through `runPlaybook` ([`packages/ansible`](../../packages/ansible)). The passwords, and Andrew's key below, go to `ansible-playbook` in its environment, never on its command line or in a file; the other values go as extra vars. The backup user's password goes to the host in a pipelined task, and the NUT monitor password in `upsmon.conf`, which the `secret_file` module ([`packages/ansible/library`](../../packages/ansible/library)) writes, also pipelined. Ansible writes no temporary copy of either on the deploying computer, which a killed deploy would leave behind.
@@ -82,7 +82,7 @@ NUT is opt-in and off by default. The UPS server will be the TrueNAS host, but i
 > after TrueNAS runs a NUT server, with the UPS name and the monitor account below
 > verified against it.
 
-To enable it, run `PBS_ENABLE_NUT=1 OP_VAULT=<vault-name> nx run pbs:deploy`. [`scripts/deploy.ts`](scripts/deploy.ts) then reads `truenas/ip`, `nut/monitor-username` and `nut/monitor-password`, and the play:
+To enable it, run `PBS_ENABLE_NUT=1 OP_VAULT=<vault-name> yarn nx run pbs:deploy`. [`scripts/deploy.ts`](scripts/deploy.ts) then reads `truenas/ip`, `nut/monitor-username` and `nut/monitor-password`, and the play:
 
 - installs `nut-client` (client only, no local `upsd`) and sets `/etc/nut/nut.conf` to `MODE=netclient`;
 - writes `/etc/nut/upsmon.conf` with a `MONITOR` line for UPS `ups` on the TrueNAS host (`secondary` mode, `shutdown -h +0` on `FSD` or low battery). It holds a password, so the `secret_file` module writes it, pipelined and with `no_log: true`;

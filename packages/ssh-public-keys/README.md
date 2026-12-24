@@ -50,9 +50,9 @@ The 1Password app folds the line breaks of these fields. A field made by `op` (e
 
 2. Read it back with `op read "op://<vault>/<item>/<field>"` and check that each key is on its own line.
 3. Deploy the targets that read the field. A running guest only gets the new key from a deploy that writes `authorized_keys`: cloud-init and Terraform seed a guest when it is created and the TrueNAS container play seeds a stopped container, so none of them backfills a running guest.
-   - Proxmox: `nx run pve:deploy`.
-   - firstmate VM: `nx run firstmate-vm:deploy`, then `nx run firstmate-vm:verify`.
-   - Windows dev VM: `nx run windows-dev:enable-ssh`, which appends the missing keys to `administrators_authorized_keys` on a healthy guest (existing keys and the file's ACL stay) without reinstalling it, and fails when a key cannot be written.
-   - Gaming PC: `nx deploy gaming-pc`.
-   - Kubernetes node and the LXC containers (Pi-hole 1, Tailscale): cloud-init and Terraform seed keys at creation only, so add the line to `authorized_keys` on the running guest by hand. Do not run `nx run resource-k8s:provision` or `nx run resource-k8s:deploy` (both reset kubeadm) or the LXC Terraform provisioning (`nx run pihole:provision`, `nx run tailscale:provision`; it can replace a container) to add a key.
+   - Proxmox: `yarn nx run pve:deploy`.
+   - firstmate VM: `yarn nx run firstmate-vm:deploy`, then `yarn nx run firstmate-vm:verify`.
+   - Windows dev VM: `yarn nx run windows-dev:enable-ssh`, which appends the missing keys to `administrators_authorized_keys` on a healthy guest (existing keys and the file's ACL stay) without reinstalling it, and fails when a key cannot be written.
+   - Gaming PC: `yarn nx deploy gaming-pc`.
+   - Kubernetes node and the LXC containers (Pi-hole 1, Tailscale): cloud-init and Terraform seed keys at creation only, so add the line to `authorized_keys` on the running guest by hand. Do not run `yarn nx run resource-k8s:provision` or `yarn nx run resource-k8s:deploy` (both reset kubeadm) or the LXC Terraform provisioning (`yarn nx run pihole:provision`, `yarn nx run tailscale:provision`; it can replace a container) to add a key.
    - Pi-hole 2 on TrueNAS: the play rewrites root's `authorized_keys` only while the container is stopped; a running container keeps its keys.

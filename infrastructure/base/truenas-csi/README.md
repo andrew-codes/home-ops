@@ -37,7 +37,7 @@ The Flux Kustomizations `snapshot-controller` and `truenas-csi` in [`clusters/pr
 
 ## TrueNAS side (captain-run)
 
-The playbook in [`apps/truenas`](../../../apps/truenas/README.md#kubernetes-volumes) does steps 1 and 6 and the NFS parts below (`OP_VAULT=<vault> nx run truenas:deploy`, captain-run). Do the rest once in the TrueNAS UI or shell. Agent sessions never run them, in line with [`apps/truenas/AGENTS.md`](../../../apps/truenas/AGENTS.md). Never paste the API key into chat, a log or a file.
+The playbook in [`apps/truenas`](../../../apps/truenas/README.md#kubernetes-volumes) does steps 1 and 6 and the NFS parts below (`OP_VAULT=<vault> yarn nx run truenas:deploy`, captain-run). Do the rest once in the TrueNAS UI or shell. Agent sessions never run them, in line with [`apps/truenas/AGENTS.md`](../../../apps/truenas/AGENTS.md). Never paste the API key into chat, a log or a file.
 
 The `nx` commands on this page read 1Password. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
@@ -67,8 +67,8 @@ Apply and check it with the Ansible in [`resources/k8s`](../../../resources/k8s/
 If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 ```sh
-OP_VAULT=<vault> nx run resource-k8s:iscsi          # install, load, set the initiator name and both timeouts, enable iscsid
-OP_VAULT=<vault> nx run resource-k8s:iscsi/verify   # read-only, PASS or FAIL per item
+OP_VAULT=<vault> yarn nx run resource-k8s:iscsi          # install, load, set the initiator name and both timeouts, enable iscsid
+OP_VAULT=<vault> yarn nx run resource-k8s:iscsi/verify   # read-only, PASS or FAIL per item
 ```
 
 The run is idempotent and does not reboot the VM. The IQN is the variable `iscsi_initiator_name` in [`vars/iscsi.yml`](../../../resources/k8s/src/deployment/vars/iscsi.yml). It must stay equal to `iscsi.initiators` in [`helm-release.yaml`](helm-release.yaml); a unit test in `resources/k8s` fails when they differ. The list below is the reference for what the playbook does:
@@ -112,7 +112,7 @@ Either way ext4 can abort its journal and stop writing, and the volume must be u
 - **Why the command limit matters.** On every new session TrueNAS answers the first command to a disk with "power on, reset, or bus device reset occurred". That is normal and the kernel sends the command again, but only while the command is younger than its limit. The clock keeps running while the session is down. With the default of 30 the limit is 3 minutes. A write in flight at the drop then fails at the reconnect, even when the session limit has not passed. On 2026-12-15 this broke at least two of the five volumes that needed a repair. Their sessions had waited 42 minutes of the hour, and the kernel logged `timing out command, waited 180s` at the reconnect. A cache flush gets double the limit, so a quiet volume can survive 6 minutes.
 - **Where the session limit applies.** The node plugin creates a session with `iscsiadm -m node --op new` and a login. A new node record copies its `node.*` values from `iscsid.conf` at that moment, so volumes attached after the change get the new timeout. A node record that exists already keeps its old value, and a running session keeps what it logged in with. The playbook therefore also runs `iscsiadm -m node -o update` on the existing records and writes the value to `/sys/class/iscsi_session/session*/recovery_tmo` of live sessions.
 - **Where the command limit applies.** open-iscsi has no setting for it. The udev rule `/etc/udev/rules.d/99-iscsi-command-timeout.rules` sets it on each iSCSI disk as it appears, before the volume is mounted. The playbook writes it to the disks that are attached already. The VM's own disks keep the default of 30.
-- **Applying them interrupts nothing.** Both writes take effect at once, log nothing out and do not restart `iscsid`, so a mounted volume sees no pause. `nx run resource-k8s:iscsi/verify` checks the saved settings, every live session and every attached disk.
+- **Applying them interrupts nothing.** Both writes take effect at once, log nothing out and do not restart `iscsid`, so a mounted volume sees no pause. `yarn nx run resource-k8s:iscsi/verify` checks the saved settings, every live session and every attached disk.
 - **Why one hour.** It covers an update reboot with margin and a long outage, and it is still finite. A value close to infinity (an NFS `hard` mount waits forever) gives no signal at all when TrueNAS is gone for good, and it blocks node shutdown, drain and `umount` for that long.
 - **Why 630.** Six times the value must stay above the session limit plus the seconds it takes to notice the drop and log in again. A unit test in `resources/k8s` checks it, so change the two together.
 - **What 630 costs.** TrueNAS can keep the connection alive and still not answer a command. The kernel aborts such a command only after two or three timer periods, because it pings TrueNAS first and starts the timer again. That is 21 to 31 minutes, and it was 60 to 90 seconds with the default. The kernel can then send the command up to five more times, so an app can hang for two hours or more. With the default it was about 6 to 9 minutes. These figures come from the kernel source and are not tested.
@@ -179,7 +179,7 @@ Parameters are immutable once a class exists. `home-assistant-config` does not u
 
 Do this, in order, before the first volume of this class:
 
-1. TrueNAS side: run the TrueNAS playbook (`OP_VAULT=<vault> nx run truenas:deploy`, see [`apps/truenas`](../../../apps/truenas/README.md)). It enables the NFS service with NFSv4, creates the parent dataset `fast/nfs` and the replica target, and the replication task `fast/nfs` to `tank/replicas/fast-nfs`. It needs nothing from this change.
+1. TrueNAS side: run the TrueNAS playbook (`OP_VAULT=<vault> yarn nx run truenas:deploy`, see [`apps/truenas`](../../../apps/truenas/README.md)). It enables the NFS service with NFSv4, creates the parent dataset `fast/nfs` and the replica target, and the replication task `fast/nfs` to `tank/replicas/fast-nfs`. It needs nothing from this change.
 2. Check that the node reaches TrueNAS on TCP 2049 (the router between them is not managed by the play).
 3. Flux adds the class from `main`. Wait for the `truenas-csi` Kustomization to be Ready.
 4. Run the canary, with the TrueNAS check:
@@ -238,7 +238,7 @@ The controller and node pods crash-loop while TrueNAS is unreachable, and they r
 
 Run this with a canary PVC before the cluster carries production volumes, or in a maintenance window the captain has approved. It is not a routine check, because it cuts every iSCSI volume of the node off from TrueNAS for 7 minutes. NFS and the other clients of TrueNAS keep working. Captain-run only.
 
-`nx run resource-k8s:iscsi/verify` must pass first. Do not run the test on a node that fails it. The test would break the volumes that the timeouts protect.
+`yarn nx run resource-k8s:iscsi/verify` must pass first. Do not run the test on a node that fails it. The test would break the volumes that the timeouts protect.
 
 The test proves both [limits](#a-truenas-reboot-is-not-a-pause):
 
@@ -359,7 +359,7 @@ fi
 echo "PASS: the volumes rode out the outage"
 ```
 
-Afterwards delete the namespace and remove the canary zvol and its target on TrueNAS by hand, as in step 6 above (`Retain` keeps it). If the test fails, the session or the disk did not get its value: run `nx run resource-k8s:iscsi/verify`, which names the one that is wrong.
+Afterwards delete the namespace and remove the canary zvol and its target on TrueNAS by hand, as in step 6 above (`Retain` keeps it). If the test fails, the session or the disk did not get its value: run `yarn nx run resource-k8s:iscsi/verify`, which names the one that is wrong.
 
 ## Moving iSCSI to the storage network
 
@@ -369,7 +369,7 @@ iSCSI moves from the flat network to its own: VLAN 20, `192.168.20.0/29`, the NA
 
 **The NAS main port keeps a fixed address before any second cable goes in.** See [Before the second cable](#before-the-second-cable). This is not optional: it is the rule the 2026-12-15 outage broke.
 
-**The node must be ready for a dropped connection.** Run `nx run resource-k8s:iscsi/verify` before step 1, and do not start while it fails. Without the [command limit](#a-truenas-reboot-is-not-a-pause) it checks, a drop of more than 3 minutes can break volumes.
+**The node must be ready for a dropped connection.** Run `yarn nx run resource-k8s:iscsi/verify` before step 1, and do not start while it fails. Without the [command limit](#a-truenas-reboot-is-not-a-pause) it checks, a drop of more than 3 minutes can break volumes.
 
 **The portal flip is a separate pull request.** It sets `truenas.iscsiPortal` in [`helm-release.yaml`](helm-release.yaml) to the storage address, which the portal must listen on first. Without that, creating a volume fails, and a volume attached after its pod restarts gets an address the node cannot log in to. Merging it restarts the driver pods, because the chart checksums the config that holds `iscsiPortal`. From the merge on, any workload pod that is recreated attaches through the storage address, so it can attach before step 7's canary has run. The flip is opened at step 6, when the cabling is confirmed and the portal is proven to listen on both addresses.
 
@@ -379,15 +379,15 @@ The `nx` commands in the table read 1Password. If the terminal loads an `OP_SERV
 
 | Step | Needs the cable | What                                                                                       | How                                                                                                                                                                                                                                                                                 |
 | ---- | --------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | No              | VLAN 20 network in UniFi                                                                   | `UNIFI_STORAGE=apply nx run unifi:storage-apply` (no port assignment yet)                                                                                                                                                                                                           |
-| 2    | No              | Bridge on pve-next, NIC on the VM, address on the VM                                       | `nx run pve:deploy-storage`, `nx run resource-k8s:vm-apply`, `nx run resource-k8s:storage-network`                                                                                                                                                                                  |
-| 3    | No              | Address on the NAS NIC                                                                     | `TRUENAS_STORAGE_NETWORK=apply nx run truenas:deploy`                                                                                                                                                                                                                               |
-| 4    | No              | Plug the cables in. Confirm the links                                                      | `nx run truenas:storage-verify`, `nx run pve:verify-storage`, `STORAGE_LINKS_CABLED=confirmed nx run unifi:storage-verify`                                                                                                                                                          |
-| 5    | Yes             | Assign the ports to VLAN 20 in UniFi, then let the portal and targets serve both addresses | `STORAGE_LINKS_CABLED=confirmed UNIFI_STORAGE=apply nx run unifi:storage-apply`, then `TRUENAS_ISCSI_PATH=both TRUENAS_ISCSI_EXPOSURE=apply STORAGE_LINKS_CABLED=confirmed nx run truenas:deploy`, then `STORAGE_LINKS_CABLED=confirmed nx run resource-k8s:storage-network/verify` |
+| 1    | No              | VLAN 20 network in UniFi                                                                   | `UNIFI_STORAGE=apply yarn nx run unifi:storage-apply` (no port assignment yet)                                                                                                                                                                                                           |
+| 2    | No              | Bridge on pve-next, NIC on the VM, address on the VM                                       | `yarn nx run pve:deploy-storage`, `yarn nx run resource-k8s:vm-apply`, `yarn nx run resource-k8s:storage-network`                                                                                                                                                                                  |
+| 3    | No              | Address on the NAS NIC                                                                     | `TRUENAS_STORAGE_NETWORK=apply yarn nx run truenas:deploy`                                                                                                                                                                                                                               |
+| 4    | No              | Plug the cables in. Confirm the links                                                      | `yarn nx run truenas:storage-verify`, `yarn nx run pve:verify-storage`, `STORAGE_LINKS_CABLED=confirmed yarn nx run unifi:storage-verify`                                                                                                                                                          |
+| 5    | Yes             | Assign the ports to VLAN 20 in UniFi, then let the portal and targets serve both addresses | `STORAGE_LINKS_CABLED=confirmed UNIFI_STORAGE=apply yarn nx run unifi:storage-apply`, then `TRUENAS_ISCSI_PATH=both TRUENAS_ISCSI_EXPOSURE=apply STORAGE_LINKS_CABLED=confirmed yarn nx run truenas:deploy`, then `STORAGE_LINKS_CABLED=confirmed yarn nx run resource-k8s:storage-network/verify` |
 | 6    | Yes             | Open and merge the flip pull request. Its merge restarts the driver pods, which read the new portal; a workload pod recreated after it attaches through the storage address before step 7  | `portal-cutover.sh preflight` after Flux has applied it                                                                                                                                                                                                                             |
 | 7    | Yes             | Run the canary (the merge already restarted the controller; restart it only if the merge did not roll it)                                                     | `portal-cutover.sh restart-controller`, `portal-cutover.sh canary`                                                                                                                                                                                                                  |
 | 8    | Yes             | Recycle each unit, in waves                                                            | `portal-cutover.sh recycle <unit>`, then `portal-cutover.sh verify`                                                                                                                                                                                                                 |
-| 9    | Yes             | Remove the old address from the portal and the targets                                     | `TRUENAS_ISCSI_PATH=storage TRUENAS_ISCSI_EXPOSURE=apply STORAGE_LINKS_CABLED=confirmed nx run truenas:deploy`, then `TRUENAS_ISCSI_PATH=storage STORAGE_LINKS_CABLED=confirmed nx run truenas:storage-verify` and `nx run resource-k8s:iscsi/verify` with the same two variables   |
+| 9    | Yes             | Remove the old address from the portal and the targets                                     | `TRUENAS_ISCSI_PATH=storage TRUENAS_ISCSI_EXPOSURE=apply STORAGE_LINKS_CABLED=confirmed yarn nx run truenas:deploy`, then `TRUENAS_ISCSI_PATH=storage STORAGE_LINKS_CABLED=confirmed yarn nx run truenas:storage-verify` and `yarn nx run resource-k8s:iscsi/verify` with the same two variables   |
 | 10   | Yes             | Firewall rule that lets only `k8s-main` reach 3260 on the old address, or none             | Not managed here. Out of scope of this change                                                                                                                                                                                                                                       |
 
 [`migration/portal-cutover.sh`](migration/portal-cutover.sh) is captain-run and follows the conventions of the volume migration scripts (`PASS` or `FAIL` per check, `--dry-run`, `--yes`, restartable). Agent sessions never run it.

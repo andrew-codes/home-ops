@@ -1,21 +1,21 @@
-This project configures `pve-next`, the physical Proxmox VE 9.3 hypervisor - the machine every VM and container in the home lab runs on once it replaces the old host - and, with `PVE_NODE` set (`nx run pve:deploy`, `deploy-observability`, `deploy-metrics`), any other Proxmox VE 9.x node, and checks that the two can form a cluster (`cluster-check`; the join is a later step). Read [README.md](README.md) before changing anything here.
+This project configures `pve-next`, the physical Proxmox VE 9.3 hypervisor - the machine every VM and container in the home lab runs on once it replaces the old host - and, with `PVE_NODE` set (`yarn nx run pve:deploy`, `deploy-observability`, `deploy-metrics`), any other Proxmox VE 9.x node, and checks that the two can form a cluster (`cluster-check`; the join is a later step). Read [README.md](README.md) before changing anything here.
 
-# Never Run `nx run pve:deploy` From An Agent Session
+# Never Run `yarn nx run pve:deploy` From An Agent Session
 
 The same holds with `PVE_NODE` set: a node's deploy rewrites that node's network, SSH daemon and root key file.
 
-This is not a lab machine with a snapshot to roll back to - it is the host underneath everything else. `nx run pve:deploy` rewrites `/etc/network/interfaces`, `/etc/hosts` and `/etc/resolv.conf` and reloads networking with `ifreload`, which can cut SSH access to `pve-next` (and therefore to every VM/LXC behind it) if the bridge name is wrong. It also edits the kernel command line (GRUB or systemd-boot) and initramfs for IOMMU/vfio, which only take effect after a reboot - a reboot this playbook never performs itself. `nx run pve:deploy-gpu` edits those same boot files and is just as off limits; `nx run pve:verify-gpu` only reads, but it still logs in to the host. The same goes for `deploy-storage` (it brings up `vmbr1`) and `deploy-storage-guard` (it installs a root timer that removes and rescans the storage port's PCIe device on the host everything runs on), and `probe-storage` and `verify-storage` read but log in too. The spare port of the storage bridge is never guessed: `PVE_STORAGE_NIC` has no default.
+This is not a lab machine with a snapshot to roll back to - it is the host underneath everything else. `yarn nx run pve:deploy` rewrites `/etc/network/interfaces`, `/etc/hosts` and `/etc/resolv.conf` and reloads networking with `ifreload`, which can cut SSH access to `pve-next` (and therefore to every VM/LXC behind it) if the bridge name is wrong. It also edits the kernel command line (GRUB or systemd-boot) and initramfs for IOMMU/vfio, which only take effect after a reboot - a reboot this playbook never performs itself. `yarn nx run pve:deploy-gpu` edits those same boot files and is just as off limits; `yarn nx run pve:verify-gpu` only reads, but it still logs in to the host. The same goes for `deploy-storage` (it brings up `vmbr1`) and `deploy-storage-guard` (it installs a root timer that removes and rescans the storage port's PCIe device on the host everything runs on), and `probe-storage` and `verify-storage` read but log in too. The spare port of the storage bridge is never guessed: `PVE_STORAGE_NIC` has no default.
 
 Only run this deliberately, with physical console or IPMI/iDRAC access available as a fallback (see the README's rollback procedure). Validate with non-mutating commands only:
 
 ```bash
-nx run pve:lint                                # ansible-playbook --syntax-check, no host contact
+yarn nx run pve:lint  # ansible-playbook --syntax-check, no host contact
 ansible-playbook --syntax-check src/deploy/index.yml
 ```
 
 `pve` is excluded from `yarn deploy/all` in the root `package.json` for the same reason `andrew-mbp`, `dorri-mbp` and `gaming-pc` are - this is a one-at-a-time, manually supervised deploy, not a fleet target.
 
-# Never Run `nx run pve:cluster-check` From An Agent Session
+# Never Run `yarn nx run pve:cluster-check` From An Agent Session
 
 `cluster-check` only reads, but it logs in to both nodes, the router and 1Password, so the captain supervises it, with `PVE_NODE` naming the new node's 1Password item and `unifi:node-address-apply` before it. The cluster is not formed by this project yet: the join and the PBS third vote are a later step, so add no join, create, qdevice or PBS-grant code to the check. Every connection of the check is pinned to a host key the captain saved in 1Password (`ssh-host-key` of `pve-next`, the new node and `pbs`), and the router read to the certificate fingerprint saved as `unifi/tls-fingerprint`; never read a key or a fingerprint from the network to trust it. HA stays off: add no `ha-manager` resource. The README's [Checking the cluster](README.md#checking-the-cluster) has the order and every refusal.
 
@@ -29,7 +29,7 @@ The GPU and the datacenter objects (`nas-iso`, `pbs-nas`, `daily-pbs`, the failu
 
 # IOMMU Grouping Is Reported, Not Guaranteed
 
-Whether the RTX 5080 and its audio function land in an IOMMU group of their own (required to pass the card to a VM) is a motherboard/PCIe-topology property this playbook cannot control. `tasks/gpu-passthrough.yml` reports the groups it finds and stops before changing anything when the card shares one with a non-bridge device; checking isolation after the required reboot is `nx run pve:verify-gpu`, and applying the ACS-override workaround if needed is a documented manual step - do not "fix" this by writing IOMMU group assumptions into the playbook. It also never adds `iommu=pt` or a `hostpci` line.
+Whether the RTX 5080 and its audio function land in an IOMMU group of their own (required to pass the card to a VM) is a motherboard/PCIe-topology property this playbook cannot control. `tasks/gpu-passthrough.yml` reports the groups it finds and stops before changing anything when the card shares one with a non-bridge device; checking isolation after the required reboot is `yarn nx run pve:verify-gpu`, and applying the ACS-override workaround if needed is a documented manual step - do not "fix" this by writing IOMMU group assumptions into the playbook. It also never adds `iommu=pt` or a `hostpci` line.
 
 # Maintaining this file
 

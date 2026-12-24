@@ -119,7 +119,7 @@ OP_VAULT=home-ops yarn nx g @ha/secrets:seal production
 
 ## Build & publish image
 
-Same pattern as the other apps — `nx run-many --target=publish` (or the
+Same pattern as the other apps — `yarn nx run-many --target=publish` (or the
 `Publish all` / `Manual Publish` workflows) builds and pushes
 `ghcr.io/andrew-codes/voice-agent:latest`. The `publish` target `dependsOn`
 `compile`, so the bundle is produced first.

@@ -1,7 +1,7 @@
 # k8s-ci
 
 The CI cluster: one VM on the second Proxmox node, running a single k3s server. It runs CI jobs and
-nothing else, so you can rebuild it at any time. `nx run resource-k8s-ci:<target>` manages it.
+nothing else, so you can rebuild it at any time. `yarn nx run resource-k8s-ci:<target>` manages it.
 
 ## The machine
 
@@ -81,16 +81,16 @@ Run these from the MacBook Pro. The VM accepts SSH and the Kubernetes API from i
    `provision` stops before any write if the node is not in the cluster. A VM or a template made
    before the join blocks the join.
 2. Before the first `provision`, make sure that the nightly PBS job leaves VM `30200` out. The
-   operator runs `OP_VAULT=home-ops nx run pve:deploy`. Then read the job back on pve-next:
+   operator runs `OP_VAULT=home-ops yarn nx run pve:deploy`. Then read the job back on pve-next:
    `sudo pvesh get /cluster/backup/daily-pbs --output-format json` must show `"exclude":"30200"`.
 3. Before the first `provision`, the operator applies the CI network (`unifi:ci-apply`), and
    `unifi:ci-verify` passes. Follow the [CI network run order](../../apps/unifi/README.md#ci-network).
    Without the network, the VM cannot install its guest agent, and `provision` times out after it made
    the VM.
-4. `OP_VAULT=home-ops nx run resource-k8s-ci:provision --diskStorage=<storage>`. On the node,
+4. `OP_VAULT=home-ops yarn nx run resource-k8s-ci:provision --diskStorage=<storage>`. On the node,
    `pvesm status` lists the storages. There is no default.
-5. `OP_VAULT=home-ops nx run resource-k8s-ci:deploy`
-6. `OP_VAULT=home-ops nx run resource-k8s-ci:verify`
+5. `OP_VAULT=home-ops yarn nx run resource-k8s-ci:deploy`
+6. `OP_VAULT=home-ops yarn nx run resource-k8s-ci:verify`
 
 `provision` reads the fields `pve-node-2/hostname`, `pve-node-2/host`, `pve-next/host`,
 `pve-next/password`, `proxmox/ssh-key/public` and `dev/ssh-key/public`.
@@ -112,7 +112,7 @@ back, run `destroy`, then `provision` and `deploy`.
 The nightly PBS job in [`apps/pve`](../../apps/pve/README.md#6-backup-job-tasksbackup-jobyml) leaves
 this VM out. The job on the Proxmox host changes at the next `deploy` of pve-next.
 
-`nx run resource-k8s-ci:destroy` removes the VM and its kubeconfig. It stops if the Terraform state
+`yarn nx run resource-k8s-ci:destroy` removes the VM and its kubeconfig. It stops if the Terraform state
 (key `k8s-ci/terraform.tfstate`) tracks anything else, or if its destroy plan reaches any other guest. The template stays for the next `provision`.
 
 The disk is the only copy of the cluster's data. After a rebuild, seal every sealed secret of this

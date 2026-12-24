@@ -3,7 +3,7 @@
 See [README.md](README.md) for prerequisites, the target list, and the
 transport-sensitive tasks to be careful with when editing `scripts/deploy.yml`.
 
-`nx deploy gaming-pc` and `nx pre-deploy gaming-pc` both act on the real machine
+`yarn nx deploy gaming-pc` and `yarn nx pre-deploy gaming-pc` both act on the real machine
 the captain uses. Never run either, and never run `ansible-playbook` against it
 without `--check`.
 
