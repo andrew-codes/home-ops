@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
 import {
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -26,7 +25,10 @@ const script = path.join(
   "files",
   "sudo-policy-without.sh",
 )
-const hasVisudo = existsSync("/usr/sbin/visudo")
+// The script reads macOS's visudo, which names each file of the policy it parses. Other visudo
+// programs differ: Ubuntu 26.04's visudo-rs names only the main file and refuses an include outside
+// /etc. So the suite runs on a Mac only.
+const onMac = process.platform === "darwin"
 
 // macOS 27's /etc/sudoers, its comments shortened; the drop-in folder is the test's own.
 const macosSudoers = (dropIns: string) =>
@@ -176,7 +178,7 @@ const judge = ({
   }
 }
 
-const suite = hasVisudo ? describe : describe.skip
+const suite = onMac ? describe : describe.skip
 suite("the sudo policy without the deploy's file", () => {
   it("passes macOS's own policy with nix-darwin's file, and leaves the policy as it was", () => {
     const result = judge({})

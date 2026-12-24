@@ -150,18 +150,32 @@ const textOf = (file: string): string =>
     "",
   )
 
+const isGone = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return true
+    throw error
+  }
+}
+
 // The stand-in installer sleeps in the hanging case; it must not outlive its test, because the
-// update task refuses to start beside a softwareupdate it did not start.
+// update task refuses to start beside a softwareupdate it did not start. A killed process counts as
+// ended only once it is reaped: on Linux pgrep still finds an unreaped one under its name.
 const stopInstaller = (directory: string) => {
   for (const pidFile of ["installer.pid", "other.pid"].map((name) =>
     path.join(directory, name),
   )) {
     if (!existsSync(pidFile)) continue
+    const pid = Number(readFileSync(pidFile, "utf8").trim())
     try {
-      process.kill(Number(readFileSync(pidFile, "utf8").trim()), "SIGKILL")
-    } catch {
-      // already gone
+      process.kill(pid, "SIGKILL")
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") continue
+      throw error
     }
+    waitUntil(() => isGone(pid), `the end of the stand-in process ${pid}`)
   }
 }
 
@@ -317,12 +331,32 @@ const updateOnce = (
       mode === "resume-beside-another-installer" ||
       mode === "another-installer-before-start"
     ) {
-      const other = spawn(
-        path.join(directory, "other", "softwareupdate"),
-        ["60"],
-        { detached: true, stdio: "ignore" },
+      // Started from a shell that exits at once, so the system reaps it once it is killed. This
+      // test's own process would not reap it while the next test's deploy runs, because the tests
+      // run synchronously.
+      const started = spawnSync(
+        "sh",
+        [
+          "-c",
+          '"$1" 60 </dev/null >/dev/null 2>&1 & echo $!',
+          "other",
+          path.join(directory, "other", "softwareupdate"),
+        ],
+        { encoding: "utf8" },
       )
-      writeFileSync(path.join(directory, "other.pid"), `${other.pid}\n`)
+      const other = Number(started.stdout.trim())
+      if (started.status !== 0 || !(other > 0))
+        throw new Error(`the other installer did not start: ${started.stderr}`)
+      writeFileSync(path.join(directory, "other.pid"), `${other}\n`)
+      waitUntil(
+        () =>
+          spawnSync("ps", ["-p", String(other), "-o", "comm="], {
+            encoding: "utf8",
+          })
+            .stdout.trim()
+            .endsWith("softwareupdate"),
+        "the other installer's start under softwareupdate's name",
+      )
     }
     // An earlier run stopped while its installer ran: the listing still shows the update and the
     // state names this boot and the wrapper, with no exit status. That installer, under
