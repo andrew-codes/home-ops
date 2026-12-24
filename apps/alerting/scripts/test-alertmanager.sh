@@ -54,6 +54,17 @@ route() {
 }
 route "jira-incidents,home-assistant" severity=critical alertname=KubeletDown
 route "jira-incidents,home-assistant" severity=warning incident=true alertname=TargetDown
+trivy_rules="$root/../../deployments/production/alerting/trivy-vmrules.yaml"
+for alert in CriticalImageFinding CriticalConfigurationFinding CriticalClusterConfigurationFinding CriticalRoleFinding CriticalClusterRoleFinding TrivyReportsMissing; do
+  labels="$(yq -r '.spec.groups[].rules[] | select(.alert == "'"$alert"'") | (["alertname=" + .alert] + (.labels | to_entries | map(.key + "=" + .value)))[]' <"$trivy_rules")"
+  [[ -n "$labels" ]] || fail "no Trivy rule $alert"
+  mapfile -t rule_labels <<<"$labels"
+  route "jira-incidents,home-assistant" "${rule_labels[@]}"
+  matched="$(amtool config routes test --tree --config.file=/work/alertmanager.yml "${rule_labels[@]}")"
+  grep -qF '{category="security"}  receiver: home-assistant' <<<"$matched" || fail "$alert does not reach the daily security route: $matched"
+done
+security_repeat="$(yq -r '.route.routes[] | select(.matchers[]? == "category = \"security\"") | .repeat_interval' <"$work/alertmanager.yml")"
+[[ "$security_repeat" == "24h" ]] || fail "security repeat interval was: $security_repeat"
 # Both critical and incident: still one work item, not two.
 route "jira-incidents,home-assistant" severity=critical incident=true alertname=Both
 route "home-assistant" severity=warning alertname=KubePodCrashLooping

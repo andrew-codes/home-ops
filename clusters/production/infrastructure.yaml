@@ -354,3 +354,21 @@ spec:
   path: ./infrastructure/production/etcd-backup
   prune: true
   wait: true
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: trivy-operator
+  namespace: default
+spec:
+  interval: 1h
+  retryInterval: 1m
+  timeout: 10m
+  dependsOn:
+    - name: sealed-secrets
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./infrastructure/production/trivy-operator
+  prune: true
+  wait: true

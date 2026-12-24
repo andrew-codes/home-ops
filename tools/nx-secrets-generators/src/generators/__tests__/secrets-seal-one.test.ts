@@ -89,7 +89,11 @@ echo >>"$STAND_IN/stdin"`
   // that must survive.
   const repository = () => {
     const tree = createTreeWithEmptyWorkspace()
-    for (const directory of ["secrets", ...Object.values(directoryOf)]) {
+    for (const directory of [
+      "secrets",
+      "trivy-operator",
+      ...Object.values(directoryOf),
+    ]) {
       tree.write(
         `${infrastructure}/${directory}/kustomization.yaml`,
         "resources:\n  - already-here.yaml\n",
@@ -215,6 +219,13 @@ printf 'kind: SealedSecret\\n'`,
         [
           `${directory}/kustomization.yaml`,
           `${directory}/${secret}-sealed.yaml`,
+          // The registry credential is also sealed for the Trivy namespace.
+          ...(secret === "regcred"
+            ? [
+                `${infrastructure}/trivy-operator/kustomization.yaml`,
+                `${infrastructure}/trivy-operator/regcred-sealed.yaml`,
+              ]
+            : []),
         ].sort(),
       )
       expect(tree.read(`${directory}/kustomization.yaml`)?.toString()).toEqual(

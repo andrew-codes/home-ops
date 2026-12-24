@@ -259,7 +259,8 @@ export async function secretsSealGenerator(
   options: SecretsGeneratorSchema,
 ) {
   env.ENV = options.env
-  const { secret: onlySecret } = options
+  const onlySecret =
+    options.target === "trivy-regcred" ? "regcred" : options.secret
 
   let secrets: Record<string, Record<string, string>> = {}
   for (const name of namesToSeal(onlySecret)) {
@@ -280,74 +281,86 @@ export async function secretsSealGenerator(
   const infrastructureDir = `./infrastructure/${options.env}`
   const secretsDir = path.join(infrastructureDir, DEFAULT_DIRECTORY)
   for (const [k8sName, kv] of Object.entries(secrets)) {
-    const { namespace, directory } = targetOf(k8sName)
-    try {
-      if (isEmpty(Object.keys(kv))) {
-        console.debug(`No values found for ${k8sName}`)
-        continue
-      }
+    const trivyTarget = {
+      namespace: "trivy-system",
+      directory: "trivy-operator",
+    }
+    const targets =
+      options.target === "trivy-regcred"
+        ? [trivyTarget]
+        : k8sName === "regcred" && options.env === "production"
+          ? [targetOf(k8sName), trivyTarget]
+          : [targetOf(k8sName)]
+    for (const { namespace, directory } of targets) {
+      try {
+        if (isEmpty(Object.keys(kv))) {
+          console.debug(`No values found for ${k8sName}`)
+          continue
+        }
 
-      let manifest: object
-      if (k8sName === "regcred") {
-        manifest = secretManifest(
-          k8sName,
-          namespace,
-          { ".dockerconfigjson": dockerConfig(kv) },
-          "kubernetes.io/dockerconfigjson",
-        )
-      } else {
-        const secretValues =
-          k8sName === "velero"
-            ? withVeleroCloudCredentials(kv, onlySecret === undefined)
-            : kv
-        manifest = secretManifest(
-          k8sName,
-          namespace,
-          Object.fromEntries(
-            Object.entries(secretValues).map(([k, v]) => [
-              k,
-              v.replace(/\\n/g, "\n"),
-            ]),
-          ),
-        )
-      }
+        let manifest: object
+        if (k8sName === "regcred") {
+          manifest = secretManifest(
+            k8sName,
+            namespace,
+            { ".dockerconfigjson": dockerConfig(kv) },
+            "kubernetes.io/dockerconfigjson",
+          )
+        } else {
+          const secretValues =
+            k8sName === "velero"
+              ? withVeleroCloudCredentials(kv, onlySecret === undefined)
+              : kv
+          manifest = secretManifest(
+            k8sName,
+            namespace,
+            Object.fromEntries(
+              Object.entries(secretValues).map(([k, v]) => [
+                k,
+                v.replace(/\\n/g, "\n"),
+              ]),
+            ),
+          )
+        }
 
-      const sealedPath = path.join(
-        infrastructureDir,
-        directory,
-        `${k8sName}-sealed.yaml`,
-      )
-      const sealedSecret = seal(
-        k8sName,
-        sealedPath,
-        manifest,
-        path.join(
-          __dirname,
-          `../../../../resources/sealed-secrets/keys/${options.env}.pub`,
-        ),
-      )
-
-      tree.write(sealedPath, sealedSecret)
-      // A full run rewrites the shared directory's list below. A run of one
-      // Secret must keep the other entries, so it only adds its own.
-      if (directory !== DEFAULT_DIRECTORY || onlySecret !== undefined) {
-        addKustomizationResource(
-          tree,
-          path.join(infrastructureDir, directory, "kustomization.yaml"),
+        const sealedPath = path.join(
+          infrastructureDir,
+          directory,
           `${k8sName}-sealed.yaml`,
         )
+        const sealedSecret = seal(
+          k8sName,
+          sealedPath,
+          manifest,
+          path.join(
+            __dirname,
+            `../../../../resources/sealed-secrets/keys/${options.env}.pub`,
+          ),
+        )
+
+        tree.write(sealedPath, sealedSecret)
+        // A full run rewrites the shared directory's list below. A run of one
+        // Secret must keep the other entries, so it only adds its own.
+        if (directory !== DEFAULT_DIRECTORY || onlySecret !== undefined) {
+          addKustomizationResource(
+            tree,
+            path.join(infrastructureDir, directory, "kustomization.yaml"),
+            `${k8sName}-sealed.yaml`,
+          )
+        }
+      } catch (error) {
+        // A run of one Secret has nothing else to carry on with, and exiting 0
+        // would read as sealed.
+        if (
+          k8sName === "regcred" ||
+          onlySecret !== undefined ||
+          error instanceof SecretValueError ||
+          error instanceof SealError
+        ) {
+          throw error
+        }
+        console.error(`Error creating secret for ${k8sName}:`, error)
       }
-    } catch (error) {
-      // A run of one Secret has nothing else to carry on with, and exiting 0
-      // would read as sealed.
-      if (
-        onlySecret !== undefined ||
-        error instanceof SecretValueError ||
-        error instanceof SealError
-      ) {
-        throw error
-      }
-      console.error(`Error creating secret for ${k8sName}:`, error)
     }
   }
 

@@ -70,6 +70,10 @@ const writeIssuersKustomization = (tree: Tree, env: string) => {
     "resources:\n  - cluster-issuers.yaml\n",
   )
   writeTruenasCsiKustomization(tree, env)
+  tree.write(
+    `infrastructure/${env}/trivy-operator/kustomization.yaml`,
+    "resources:\n  - ../../base/trivy-operator\n",
+  )
 }
 
 const hasBinary = (name: string) => spawnSync("which", [name]).status === 0

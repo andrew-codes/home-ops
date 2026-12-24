@@ -10,11 +10,12 @@
         "default",
         "{workspaceRoot}/deployments/base/alerting/**/*",
         "{workspaceRoot}/deployments/production/alerting/**/*",
-        "{workspaceRoot}/deployments/base/metrics/helm-release.yaml"
+        "{workspaceRoot}/deployments/base/metrics/helm-release.yaml",
+        "{workspaceRoot}/deployments/base/grafana/dashboards/trivy-operator.json"
       ],
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
-        "command": "jest && scripts/test-alertmanager.sh && scripts/test-rules.sh && scripts/test-self-scrape.sh && scripts/test-log-rules.sh",
+        "command": "jest && scripts/test-alertmanager.sh && scripts/test-rules.sh && scripts/test-trivy-rules.sh && scripts/test-self-scrape.sh && scripts/test-log-rules.sh",
         "cwd": "apps/alerting"
       }
     },

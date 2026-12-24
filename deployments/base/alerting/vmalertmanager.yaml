@@ -76,6 +76,11 @@ spec:
           matchers:
             - alertname = "PVEStoragePortRepaired"
           group_by: ["..."]
+        - receiver: home-assistant
+          matchers:
+            - category = "security"
+          group_by: ["alertname"]
+          repeat_interval: 24h
         # Everything else, and every incident alert again: the push. This route
         # must stay last, a matching child route replaces the default receiver, and
         # a route below this one would never be reached (the storage link push above
