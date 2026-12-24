@@ -452,6 +452,20 @@ class ExecModeTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertFalse(made_non_blocking.is_set(), "the task's shared stdin was made non-blocking during the audit")
 
+    def test_the_command_gets_a_blocking_stdin_of_its_own_audited_or_not(self):
+        # Hosted cold run: the shared stdin was non-blocking, as a Node start in another task
+        # leaves it, and ansible-playbook in tailscale's update test exited at once.
+        read, write = os.pipe()
+        os.close(write)
+        os.set_blocking(read, False)
+        try:
+            for audit in (True, False):
+                result = self.run_task(
+                    "python3 -c 'import os, sys; sys.exit(0 if os.get_blocking(0) else 9)'", audit=audit, stdin=read)
+                self.assertEqual(0, result.returncode, f"audit={audit}: {result.stderr}")
+        finally:
+            os.close(read)
+
     def test_the_docker_clis_query_of_a_plugins_metadata_starts_no_container(self):
         # Hosted cold run: docker info, which the firstmate-vm tests run, starts the runner's
         # compose plugin with this one argument, and the audit failed every part for it.
