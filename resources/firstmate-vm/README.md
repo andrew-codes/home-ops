@@ -759,6 +759,8 @@ test container exited with `inotify_init: too many open files`.
 
 - **Every running container takes one as root**, whatever is in it. Docker's `containerd-shim` holds it outside the
   container. The guest's own services take about 22 and one k3s about 28, so 128 is full at about 75 other containers.
+- **k3s exits when almost none are left.** k3s v1.33.5 with 16 free stayed Ready and only logged `too many open files`.
+  k3s v1.37.4 with 4 free kept exiting. A container that runs systemd takes about 12 before k3s starts in it.
 - **A test run that is killed leaves its containers running.** 85 of them had piled up in three days.
 
 `deploy` sets the limit with the same tasks as [`resources/k8s`](../k8s/README.md#kernel-limits). To raise it on the
