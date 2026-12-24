@@ -231,7 +231,7 @@ Prove the whole path with a canary after a change to the driver, the node or Tru
 4. Expand the PVC online, then take a `VolumeSnapshot` and restore a clone from it.
 5. Restart the pod, and check that the volume comes back. Do not restart the node here: it is the only node, and that stops every service.
 6. Delete the PVC. The zvol must stay, because of `Retain`: check it on TrueNAS.
-7. Set the reclaim policy of both canary PVs, the claim and the restored clone, to `Delete`, then delete both PVCs. The driver removes their zvols and targets itself, which also tests the delete path that `Retain` never reaches. Check on TrueNAS that the canary zvols are gone.
+7. Set the reclaim policy of the claim's PV, which is already released by step 6, and of the restored clone's PV, to `Delete`. Then delete the restored clone's PVC. The driver removes both zvols and their targets itself, which also tests the delete path that `Retain` never reaches. Check on TrueNAS that the canary zvols are gone.
 
 The controller and node pods crash-loop while TrueNAS is unreachable, and they recover on their own when it answers.
 
