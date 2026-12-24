@@ -478,8 +478,11 @@ Nobody has tested the unlock over RDP.
 
 While the keyring is locked, programs that want a secret from the Secret Service wait on an unlock prompt on
 the desktop. `kubectl` and `gcx` fail fast instead, through the helper and the launcher (see
-[Cluster access and Grafana](#cluster-access-and-grafana)). Infinitary and the crew otherwise keep working:
-the GitHub sign-in and the Claude login are files, not keyring items.
+[Cluster access and Grafana](#cluster-access-and-grafana)). Infinitary and the crew otherwise keep working. The
+Claude login is still a file, not a keyring item. Up to 0.8.19 the GitHub sign-in was a file too. 0.8.20 tries to
+move it into Secrets when it starts and tries again later. If Secrets cannot store it, the file stays and keeps
+working. Once the move has happened (its log says "github.com sign-in moved out of its file"), the GitHub sign-in
+needs the keyring open as well, since on Linux Secrets keeps its key in the keyring.
 
 Infinitary 0.8.18 shows no Unlock button for the keyring after a restart, so do not look for one in
 **Settings > Secrets**. If Secrets then says **Recovery needed**, close Infinitary's window with ⌘W and click
@@ -964,9 +967,16 @@ start-at-boot` over SSH finding the user manager (it needs `XDG_RUNTIME_DIR`, wh
   case was checked in an Ubuntu 24.04 container against a stand-in `loginctl`, not against a real xrdp login. The
   inherited shared address case was checked in tests only, not against an address pam_systemd set.
 - **A nightly update that installs a release on the VM itself.** The first run there, on Dec 16, 2026, found no
-  newer stable release and reported success; the keyring stayed unlocked and xrdp kept running. Not seen on the
-  VM: a release being installed, the restart after it, and the keyring and xrdp across that. Those ran only in
-  Ubuntu 24.04 containers with the real packages, a scripted AI model, a throwaway keyring and a stand-in service.
+  newer stable release and reported success; the keyring stayed unlocked and xrdp kept running. The 11 PM run on
+  Dec 20, 2026 installed a release on the VM: Infinitary went from 0.8.19 to 0.8.20, the run finished in 46 seconds,
+  and `infinitary_update_success` was 1. Infinitary stopped for the update and started again about 10 seconds
+  later. The keyring daemon kept running, and the run did not restart xrdp. The Default keyring was read as
+  unlocked on Dec 24, 2026. Nobody read it at 11 PM: that it was unlocked then is inferred from the app moving its
+  GitHub sign-in into Secrets six seconds after the restart, which needs that keyring open. xrdp's log has no
+  session between the Dec 17 boot and Dec 24, so no RDP session was open during the update. A restart of xrdp on
+  Dec 24 came from a package install, not from the job. Not seen on the VM: an RDP session open during an update.
+  Before Dec 20, the install, the restart and the keyring and xrdp across them ran only in Ubuntu 24.04 containers,
+  with a scripted AI model, a throwaway keyring and a stand-in service.
 - **The Collector on the VM.** Its tasks, config and verify checks run only against stand-in commands, and the
   Collector itself with the rendered config runs only in Docker (`tests/test_otel_collector.py`). Not seen: `deploy`
   installing the package on the VM, `verify` passing for it, and a real Infinitary batch arriving in the shared
