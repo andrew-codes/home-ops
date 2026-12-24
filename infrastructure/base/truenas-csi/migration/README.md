@@ -37,11 +37,10 @@ One PR per unit. Merge and run them in this order, each one only after the previ
 | 8   | `golinks-data`                     | `golinks-data` 60Gi                                                   | yes                                |
 | 9   | `victoria-logs-data`               | `victoria-logs-data` 50Gi                                             |                                    |
 | 10  | `victoria-metrics-data`            | `victoria-metrics-data` 200Gi                                         |                                    |
-| 11  | `home-assistant-app-daemon-config` | `home-assistant-app-daemon-config` 10Gi                               | yes                                |
-| 12  | `mqtt-data`                        | `mqtt-data` 5Gi                                                       | yes                                |
-| 13  | `zwave`                            | `zwave` 5Gi                                                           | yes                                |
-| 14  | `home-assistant-config`            | `home-assistant-config` 150Gi, a static NFS PV on TrueNAS (see below) | no (ZFS snapshots and replication) |
-| 15  | `home-assistant-postgres`          | `data-home-assistant-postgres-0` 20Gi (local PV)                      | no (`pg_dump`)                     |
+| 11  | `mqtt-data`                        | `mqtt-data` 5Gi                                                       | yes                                |
+| 12  | `zwave`                            | `zwave` 5Gi                                                           | yes                                |
+| 13  | `home-assistant-config`            | `home-assistant-config` 150Gi, a static NFS PV on TrueNAS (see below) | no (ZFS snapshots and replication) |
+| 14  | `home-assistant-postgres`          | `data-home-assistant-postgres-0` 20Gi (local PV)                      | no (`pg_dump`)                     |
 
 `control4-licenses-data` has no row: its volume was made on `truenas-iscsi`, after the move. It is in the `MADE_ON_ISCSI` list of [`volumes.sh`](volumes.sh), so `portal-cutover.sh` recycles it and `migrate-volume.sh` refuses it. When you add another app with a `truenas-iscsi` volume, give it a unit there and add it to that list. Otherwise `recycle all` leaves its volume on the old portal, and `verify` fails.
 
