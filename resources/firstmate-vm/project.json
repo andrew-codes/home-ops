@@ -32,6 +32,13 @@
         "cwd": "{projectRoot}"
       }
     },
+    "tailscale-update": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/tailscale-update.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
     "verify": {
       "executor": "@ha/nx-executors:invoke",
       "options": {
@@ -46,6 +53,7 @@
           "ansible-playbook --syntax-check --inventory localhost, src/provision/pve-prepare.yml",
           "ansible-playbook --syntax-check --inventory localhost, src/provision/provision.yml",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/deploy.yml",
+          "ansible-playbook --syntax-check --inventory localhost, src/deployment/tailscale-update.yml",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/verify.yml",
           "terraform -chdir=src/provision fmt -check"
         ],

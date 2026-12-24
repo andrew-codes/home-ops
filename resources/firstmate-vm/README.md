@@ -14,7 +14,7 @@ personal-profile devtools.
 
 These steps built the VM, which is running now. Only a rebuild needs all of them. To change a setting of the
 VM itself, see [Resizing, rebuilding, removing](#resizing-rebuilding-removing). To change what is set up inside
-it, run `deploy` again and then `verify`.
+it, plan a safe window before running `deploy` and then `verify`. The deploy can restart Tailscale.
 
 `provision` stops before it changes anything if the VM does not fit in the host's memory next to k8s-main
 and windows-dev. Both were made smaller on 2026-12-14, so it fit. windows-dev's configuration is 48 GiB again
@@ -26,7 +26,7 @@ see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 1. Create the 1Password fields below (`keyring-password` included: `provision` needs it), the Tailscale auth key field (see [Tailscale](#tailscale)) and the two TrueNAS fields the first `deploy` needs (see [Home Assistant config share](#home-assistant-config-share)).
 2. `OP_VAULT=home-ops nx run firstmate-vm:plan` shows what Terraform would create and changes nothing.
 3. `OP_VAULT=home-ops nx run firstmate-vm:provision` creates the VM.
-4. `OP_VAULT=home-ops nx run firstmate-vm:deploy` sets up the guest. Run it again at any time.
+4. `OP_VAULT=home-ops nx run firstmate-vm:deploy` sets up the guest. Drain active work and plan a safe window before running it again.
 5. `OP_VAULT=home-ops nx run firstmate-vm:verify` prints PASS or FAIL per check.
 
 | Target                            | What it does                                                                                                                                                          | Changes something |
@@ -47,14 +47,14 @@ It follows [`resources/k8s`](../k8s/README.md) and [`resources/windows-dev`](../
 Ansible prepares the host, Terraform (Telmate `proxmox` provider, same pinned version, state in the shared Backblaze bucket)
 defines the VM, Ansible sets up the guest.
 
-| Step | Tool      | File                                               | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ---- | --------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Defines the one VM: q35, OVMF, `host` CPU, balloon, virtio disk and NIC, guest agent, cloud-init, `prevent_destroy`, and the `args` line that names the keyring password file. Plans only: `provision` stops here, with the host and the VM unchanged, when the plan would delete the VM, [change a cloud-init value](#resizing-rebuilding-removing) or move the EFI disk of a running VM.                                                                                                                                                                                                                                               |
-| 2    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml) | Stops when the VM exists and the shared Terraform state does not hold it. Checks the guest id, the Ubuntu template, the memory budget and the thin pool, enables snippets, writes the cloud-init user-data snippet and the [keyring password file](#the-keyring-opens-by-itself). Reads every other guest and changes none.                                                                                                                                                                                                                                                                                                              |
-| 3    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Applies the plan of step 1.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| 4    | Ansible   | [`provision.yml`](src/provision/provision.yml)     | Checks that the VM's settings name the keyring password file, then waits for the guest agent and port 22.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Step | Tool      | File                                               | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ---- | --------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Defines the one VM: q35, OVMF, `host` CPU, balloon, virtio disk and NIC, guest agent, cloud-init, `prevent_destroy`, and the `args` line that names the keyring password file. Plans only: `provision` stops here, with the host and the VM unchanged, when the plan would delete the VM, [change a cloud-init value](#resizing-rebuilding-removing) or move the EFI disk of a running VM.                                                                                                                                                                                                                                                                                                                     |
+| 2    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml) | Stops when the VM exists and the shared Terraform state does not hold it. Checks the guest id, the Ubuntu template, the memory budget and the thin pool, enables snippets, writes the cloud-init user-data snippet and the [keyring password file](#the-keyring-opens-by-itself). Reads every other guest and changes none.                                                                                                                                                                                                                                                                                                                                                                                    |
+| 3    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Applies the plan of step 1.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| 4    | Ansible   | [`provision.yml`](src/provision/provision.yml)     | Checks that the VM's settings name the keyring password file, then waits for the guest agent and port 22.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | 5    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, the [Home Assistant config share](#home-assistant-config-share), XFCE, LightDM, xrdp on loopback, [console and RDP together](#using-rdp-and-the-console-together), the [keyring and keyboard](#keyring-and-keyboard-over-rdp) fixes, Infinitary, the [boot login and Infinitary at boot](#after-a-restart), the [keyring unlock](#the-keyring-opens-by-itself), its [nightly update](#nightly-update), the [Collector for Infinitary's spend](#infinitary-spend-in-grafana), the [devtools](#devtools) step, then what the repository's tests need: a default [Yarn](#yarn-and-the-full-test-run) and [PowerShell](#powershell). |
-| 6    | Ansible   | [`verify.yml`](src/deployment/verify.yml)          | PASS or FAIL for each item. It fails the run when any item fails.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| 6    | Ansible   | [`verify.yml`](src/deployment/verify.yml)          | PASS or FAIL for each item. It fails the run when any item fails.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 ## The VM
 
@@ -215,7 +215,7 @@ SMB share (the live `/config` of Home Assistant, not the stale copy on the Synol
 
 ## Tailscale
 
-`deploy` installs Tailscale from its own apt repository for Ubuntu 24.04 and joins the tailnet with the
+`deploy` installs or upgrades Tailscale from its own apt repository for Ubuntu 24.04 and joins the tailnet with the
 hostname `firstmate` ([`tasks/tailscale.yml`](src/deployment/tasks/tailscale.yml)).
 
 - **Repository and key** are the ones tailscale.com's Ubuntu 24.04 instructions use:
@@ -224,8 +224,8 @@ hostname `firstmate` ([`tasks/tailscale.yml`](src/deployment/tasks/tailscale.yml
   [`vars/main.yml`](src/deployment/vars/main.yml), like the Infinitary package, so a rotated key stops
   the deploy instead of being trusted unseen. To move the pin, change the checksum after checking the key
   against Tailscale's docs.
-- **Only the join is configured.** No Tailscale SSH (SSH keeps its own key-only rules), no subnet routes,
-  no exit node, and DNS and every other setting keep Tailscale's defaults. The daemon is enabled at boot.
+- **Automatic updates are enabled.** Tailscale can install stable updates and restart without a maintenance window.
+  No Tailscale SSH, subnet routes or exit node are enabled. The daemon is enabled at boot.
 - **The auth key** comes from 1Password through the configuration API, like the password. Add the field
   `tailscale-auth-key` to the `firstmate-vm` item (`op://home-ops/firstmate-vm/tailscale-auth-key`; the
   existing `tailscale/auth-key` is for the exit-node LXC and windows-dev and is not reused, so the two can
@@ -240,11 +240,37 @@ hostname `firstmate` ([`tasks/tailscale.yml`](src/deployment/tasks/tailscale.yml
   its standard input. It is not in Terraform or the cloud-init snippet. If you stop the run during the join,
   the guest can still finish joining.
 - **Idempotent.** When `tailscale status` says the node is `Running`, the join is skipped and the key is
-  not needed or read by the play, so a second deploy changes nothing and a revoked or expired key does no
-  harm. The field can be deleted after the first join. If the node is not connected and the field is
-  empty, the deploy stops with a message saying so.
+  not needed or read by the play. A revoked or expired key does no harm. A later deploy can still
+  upgrade the package or enable automatic updates. The field can be deleted after the first join. A fresh
+  node without an auth key cannot join. If the daemon status is unsettled or a node key already exists while
+  login is needed, the deploy stops rather than rejoining.
 - `verify` checks that Tailscale is installed, `tailscaled` is active, and the node is `Running` with the
   tailnet name `firstmate` (a name collision would make it `firstmate-1`, which fails the check).
+
+### Updating Tailscale without a full deploy
+
+The captain runs `OP_VAULT=home-ops nx run firstmate-vm:tailscale-update` from Andrew’s MacBook Pro.
+It refreshes the signed Noble repository, upgrades only Tailscale, starts the daemon if needed and enables
+automatic updates. It never joins a tailnet or reads an auth key. A current package is not reinstalled.
+The update can interrupt tailnet connections. Drain crews and obtain approval before the first live rollout.
+
+Before the window, the crew proves the non-tailnet path read-only; the captain only chooses the window, consents
+and signs in where asked. From Andrew’s MacBook Pro, read the LAN address in `firstmate-vm/ip`, the
+`firstmate-vm/username` value and the operator SSH identity, and set `VM_LAN_IP` and `VM_USER`. A private
+address alone proves nothing, because a tailnet subnet route can carry it. Check the real path:
+
+1. `route -n get "$VM_LAN_IP"` must name a physical interface (such as `en0`), not a Tailscale `utun`
+   interface. If the route is missing or uses a tunnel, stop and fix access first.
+2. `ssh -G "$VM_USER@$VM_LAN_IP"` must show `hostname` equal to `VM_LAN_IP` and no `proxyjump` or
+   `proxycommand` line that leads through the tailnet.
+3. `ssh "$VM_USER@$VM_LAN_IP" 'hostname; systemctl is-active tailscaled'` must print the VM's hostname and `active`.
+
+Do not run the deploy as a connectivity test. If any step fails, use the Proxmox console as the fallback and
+resolve access before the rollout. After an approved update, read `tailscale version`, `dpkg-query -W tailscale`,
+`tailscale status` and `systemctl is-active tailscaled`, then check the first mate, a worker and a remote session.
+
+The package write refuses to downgrade (`dpkg --refuse-downgrade`), so a newer version installed by Tailscale's own
+automatic update, even one that lands during a run, is kept.
 
 ### Using RDP and the console together
 
@@ -890,6 +916,7 @@ the token from the Default keyring.
   The gateway and the nameserver come from 1Password fields that other projects share, so a change made for one of them
   stops `provision` here too. The error also names a search domain or a second address somebody set on the VM by hand,
   which this project never sets: `qm set 30100 --delete searchdomain` and a **Reboot** take it away.
+
 - **EFI disk on another storage:** the provider moves the EFI disk back to `local-lvm` only while the VM is stopped.
   On a running VM it would leave the run's settings changes, such as memory, undone while the apply succeeds, so
   `provision` stops first with an error that names both storages, and sends nothing. Move it back by hand while the

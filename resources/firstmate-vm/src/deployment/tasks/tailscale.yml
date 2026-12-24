@@ -1,56 +1,45 @@
 # Tailscale from its own apt repository (the Ubuntu 24.04 "noble" instructions on
 # tailscale.com), joined to the captain's tailnet as `tailscale_hostname`. Nothing
-# else is switched on: no Tailscale SSH, no subnet routes, no exit node. xrdp stays
+# else is switched on by the join: no Tailscale SSH, subnet routes or exit node. xrdp stays
 # on the loopback address, so RDP reaches the VM through an SSH tunnel to its
 # tailnet address (see the README).
 #
 # The auth key arrives in the environment variable TAILSCALE_AUTH_KEY, which
-# scripts/deploy.ts sets, and is only needed while the node is not yet connected. A node
-# that already runs is left alone, so a second deploy neither re-authenticates nor needs
-# the key.
-- name: Fetch the Tailscale signing key
-  ansible.builtin.get_url:
-    url: "{{ tailscale_key_url }}"
-    dest: "{{ tailscale_keyring_path }}"
-    checksum: "sha256:{{ tailscale_key_sha256 }}"
-    owner: root
-    group: root
-    mode: "0644"
-
-- name: Add the Tailscale apt repository
-  ansible.builtin.copy:
-    content: "deb [signed-by={{ tailscale_keyring_path }}] {{ tailscale_repo_url }} noble main\n"
-    dest: /etc/apt/sources.list.d/tailscale.list
-    owner: root
-    group: root
-    mode: "0644"
-  register: tailscale_repo
-
-- name: Install Tailscale
-  ansible.builtin.apt:
-    name: tailscale
-    state: present
-    update_cache: "{{ tailscale_repo.changed }}"
-
-- name: Enable and start tailscaled
-  ansible.builtin.systemd:
-    name: tailscaled
-    enabled: true
-    state: started
+# scripts/deploy.ts sets, and is only needed for a fresh join. An existing node key
+# or an unsettled daemon status must not cause a new enrollment.
+- name: Install or upgrade the Tailscale package
+  ansible.builtin.import_tasks: tailscale-package.yml
 
 - name: Ask the daemon whether the node is connected
-  ansible.builtin.command: tailscale status --json
-  register: tailscale_status
-  changed_when: false
-  failed_when: false
-  check_mode: false
-  no_log: true
+  block:
+    - name: Wait for a settled Tailscale status
+      ansible.builtin.command: tailscale status --json
+      register: tailscale_status
+      changed_when: false
+      until: >-
+        tailscale_status.rc == 0 and tailscale_status.stdout | length > 0 and
+        (tailscale_status.stdout | from_json).BackendState in ['Running', 'NeedsLogin']
+      retries: "{{ tailscale_status_retries | default(30) }}"
+      delay: "{{ tailscale_status_delay | default(2) }}"
+      check_mode: false
+      no_log: true
+  rescue:
+    - name: Report that Tailscale did not become ready
+      ansible.builtin.fail:
+        msg: Tailscale did not report a settled status; check the daemon before trying again.
+
+- name: Protect an existing node key
+  ansible.builtin.assert:
+    that:
+      - >-
+        (tailscale_status.stdout | from_json).BackendState != 'NeedsLogin' or
+        not ((tailscale_status.stdout | from_json).HaveNodeKey | default(false) | bool)
+    fail_msg: Tailscale has an existing node key but needs login; check its enrollment before trying again.
+    quiet: true
 
 - name: Work out whether the node needs joining
   ansible.builtin.set_fact:
-    tailscale_join: >-
-      {{ tailscale_status.rc != 0 or
-         ((tailscale_status.stdout | from_json).BackendState | default('')) != 'Running' }}
+    tailscale_join: "{{ (tailscale_status.stdout | from_json).BackendState == 'NeedsLogin' }}"
   no_log: true
 
 - name: Join the tailnet

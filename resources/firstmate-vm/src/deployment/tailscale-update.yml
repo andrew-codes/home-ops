@@ -1,0 +1,12 @@
+---
+- name: Update only Tailscale on the firstmate guest
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - vars/main.yml
+  tasks:
+    - name: Install or upgrade the Tailscale package
+      ansible.builtin.import_tasks: tasks/tailscale-package.yml
+    - name: Configure automatic Tailscale updates
+      ansible.builtin.import_tasks: tasks/tailscale-auto-update.yml

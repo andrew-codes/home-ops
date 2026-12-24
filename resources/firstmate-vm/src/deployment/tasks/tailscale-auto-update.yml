@@ -1,0 +1,10 @@
+---
+- name: Read Tailscale update preferences
+  ansible.builtin.command: tailscale debug prefs
+  register: tailscale_preferences
+  changed_when: false
+  no_log: true
+
+- name: Enable automatic Tailscale updates
+  ansible.builtin.command: tailscale set --auto-update
+  when: not ((tailscale_preferences.stdout | from_json).AutoUpdate.Apply | default(false) | bool)
