@@ -1,9 +1,13 @@
 import type { Check } from "../ports"
-import { orderProblem, samePolicy, type RunnerObserved } from "../runner/plan"
+import {
+  conflictingAllows,
+  orderProblem,
+  samePolicy,
+  type RunnerObserved,
+} from "../runner/plan"
 import type { CiSources, NodeRef } from "./config"
 import { checkNodePort } from "./nodePort"
 import {
-  conflictingAllows,
   holdsOnly,
   isOurNetwork,
   networkDrift,

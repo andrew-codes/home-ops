@@ -11,7 +11,6 @@ import {
   deleteFirewallZone,
   deleteNetwork,
   listFirewallPolicies,
-  listFirewallZones,
   listNetworks,
   updateFirewallPolicy,
   updateNetwork,
@@ -19,6 +18,7 @@ import {
 
 import { StopError, observeRunner as observe } from "../runner/apply"
 import {
+  conflictingAllows,
   diffPolicies,
   orderProblem,
   samePolicy,
@@ -30,7 +30,6 @@ import { holdsOnly, isOurNetwork } from "./ownership"
 import {
   buildPlan,
   clientsOnNetwork,
-  conflictingAllows,
   desiredNetwork,
   isOwned,
   networkDrift,

@@ -43,8 +43,8 @@ import {
   managedProfileFields,
   orderProblem,
   policyProblem,
+  prefixed,
   samePolicy,
-  WEB_POLICY,
   zoneByKey,
 } from "./plan"
 import { RUNNER } from "./settings"
@@ -190,9 +190,7 @@ const ensurePolicies = async (
     sources,
   })
   const web = wanted.find(isWeb)
-  const ours = (await listFirewallPolicies(session)).filter((policy) =>
-    policy.name.startsWith(RUNNER.policyPrefix),
-  )
+  const ours = prefixed(await listFirewallPolicies(session))
   // The list the update ids come from is the list that is checked.
   const problem =
     policyProblem(ours, runners, zones) ?? orderProblem(ours, wanted)
@@ -251,8 +249,9 @@ const ensurePolicies = async (
   } catch {
     return stopWith(lines, UNKNOWN_OUTCOME)
   }
+  const ourStored = prefixed(stored)
   const missingDeny = wanted.filter((policy) => {
-    const found = find(stored, policy.name)
+    const found = find(ourStored, policy.name)
     return !isWeb(policy) && (found === undefined || !samePolicy(found, policy))
   })
   if (missingDeny.length > 0) {
@@ -307,19 +306,13 @@ const ensurePolicies = async (
   // The order and the absence of other allows are read from what the
   // controller stored, before anything is enabled and not only before it is
   // written: a rule that was moved or added since would put the allow first.
-  const ourStored = stored.filter((policy) =>
-    policy.name.startsWith(RUNNER.policyPrefix),
-  )
+  const extra = conflictingAllows(stored, runners._id, wanted)
   const unsafe =
     duplicateNames(ourStored).length > 0
       ? "a policy of ours is listed twice"
       : (orderProblem(ourStored, wanted) ??
-        (conflictingAllows(
-          stored,
-          runners._id,
-          new Set(wanted.map((policy) => policy.name)),
-        ).length > 0
-          ? "another policy allows traffic into or out of the runner zone"
+        (extra.length > 0
+          ? `another policy allows traffic into or out of the runner zone: ${extra.map((p) => p.name).join(", ")}`
           : undefined))
   if (unsafe) {
     return stopWith(lines, `STOP: ${unsafe}. Run nx run unifi:runner-plan.`)
@@ -683,10 +676,8 @@ const removeRunner = async (
       )
       return lines
     }
-    const policies = final.filter((entry) =>
-      entry.name.startsWith(RUNNER.policyPrefix),
-    )
-    for (const policy of policies) {
+    // Not the router's return rules: each goes with the allow it was made for.
+    for (const policy of prefixed(final)) {
       await deleteFirewallPolicy(session, policy._id)
       lines.push(`done: deleted policy "${policy.name}"`)
     }

@@ -8,6 +8,8 @@ import {
   switchState,
 } from "../../storage/test-support/fixtures"
 import { refuseAsRouter } from "../../test-support/refusal"
+import type { ReturnRules } from "../../test-support/routerRules"
+import { routerRules } from "../../test-support/routerRules"
 
 const LEGACY = "/proxy/network/api/s/default"
 const V2 = "/proxy/network/v2/api/site/default"
@@ -17,6 +19,8 @@ type Row = Record<string, any>
 /** The new node as its 1Password item would name it, and where it is plugged in. */
 const NODE = { address: "10.9.0.40", hostname: "node-b" }
 const NODE_PORT = 6
+/** Where the Mac is plugged in, on the same switch. */
+const MAC_PORT = 7
 
 /** A policy the way the controller shows its own, with every field apply writes. */
 const builtIn: Row = {
@@ -54,6 +58,8 @@ interface Write {
 }
 
 interface Options {
+  /** How the router marks the return rules it lists. */
+  returnRules?: ReturnRules
   /** Throws on the Nth write, before it takes effect. */
   failWrite?: number
   /** Stores each written policy as this returns it: a controller that drops or changes fields. */
@@ -70,7 +76,8 @@ interface Options {
 
 /**
  * An in-memory controller with the legacy endpoints and the v2 firewall ones,
- * one switch with the new node on it, and the zones a home setup has.
+ * one switch with the new node on it, and the zones a home setup has. It lists
+ * the router's own rules beside the stored ones, which `state.policies` holds.
  */
 const initialState = () => ({
   networks: [
@@ -138,7 +145,10 @@ const fakeController = (options: Options = {}) => {
   const stored = (policy: Row): Row => options.store?.(policy) ?? policy
 
   const deviceState = () => {
-    const base = switchState([{ idx: NODE_PORT, up: true, speed: 2500 }])
+    const base = switchState([
+      { idx: NODE_PORT, up: true, speed: 2500 },
+      { idx: MAC_PORT, up: true, speed: 1000 },
+    ])
     return {
       ...base,
       ...state.device,
@@ -207,7 +217,10 @@ const fakeController = (options: Options = {}) => {
           ) {
             throw new Error("injected failure reading the policies")
           }
-          return structuredClone(state.policies)
+          return structuredClone([
+            ...state.policies,
+            ...routerRules(state.zones, state.policies, options.returnRules),
+          ])
       }
       throw new Error(`GET ${path}`)
     },
@@ -230,6 +243,10 @@ const fakeController = (options: Options = {}) => {
     put: async (path: string, body: Row) =>
       write({ method: "PUT", path, body }, () => {
         const target = path.split("/").pop()
+        if (path === `${LEGACY}/rest/device/${state.device._id}`) {
+          Object.assign(state.device, body)
+          return {}
+        }
         const row = collection(path)
           .rows()
           .find((entry) => entry._id === target)
@@ -268,4 +285,4 @@ const fakeController = (options: Options = {}) => {
 }
 
 export type { Options, Row, State, Write }
-export { NODE, NODE_PORT, fakeController }
+export { MAC_PORT, NODE, NODE_PORT, fakeController }
