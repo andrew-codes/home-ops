@@ -1174,8 +1174,10 @@ class TaskPanelsTests(GrafanaPanelReads, unittest.TestCase):
         # 420 days back is before the origin, 399 days back; the end totals are all of the record.
         everything_tasks = 2 * 400 - 3 + len(self.COD_REASONS) * 400 + self.BURST + 22 + 7
         everything_prs = 400 - 2 + 400 - 1 + self.BURST + 12 + 3
-        self.assertEqual(self.stat("Tasks completed", 420), everything_tasks)
-        self.assertEqual(self.stat("Pull requests merged", 420), everything_prs)
+        for days in (420, 730):
+            with self.subTest(days=days):
+                self.assertEqual(self.stat("Tasks completed", days), everything_tasks)
+                self.assertEqual(self.stat("Pull requests merged", days), everything_prs)
 
     def test_a_chart_over_a_range_that_starts_before_the_origin_begins_with_a_bar_from_a_known_zero(self):
         # The origin is in the morning 399 days back; the first snapshot is at that day's END hour and the day's midnight has none.
