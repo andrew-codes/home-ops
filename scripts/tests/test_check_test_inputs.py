@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -165,7 +166,7 @@ class ExecModeTests(unittest.TestCase):
     own = "package.json"
     other = "../../apps/pve/project.json"
 
-    def run_task(self, command, audit=True, args=(), token=None, target=("string-utils", "test")):
+    def run_task(self, command, audit=True, args=(), token=None, target=("string-utils", "test"), stdin=None):
         env = {**os.environ, "NX_NO_CLOUD": "true"}
         env.update(zip(["NX_TASK_TARGET_PROJECT", "NX_TASK_TARGET_TARGET", "NX_TASK_TARGET_CONFIGURATION"], target))
         env.pop("NX_CLOUD_ACCESS_TOKEN", None)
@@ -176,7 +177,7 @@ class ExecModeTests(unittest.TestCase):
             env["AUDIT_TEST_INPUTS"] = "1"
         return subprocess.run(
             [sys.executable, str(check.ROOT / "scripts/bin/check-test-inputs.py"), "--exec", command, *args],
-            cwd=self.cwd, env=env, text=True, capture_output=True,
+            cwd=self.cwd, env=env, text=True, capture_output=True, stdin=stdin,
         )
 
     def test_a_pass_that_reads_only_declared_files_succeeds(self):
@@ -279,6 +280,31 @@ class ExecModeTests(unittest.TestCase):
         result = self.run_task(f"cat {self.own}", target=("string-utils", "clean"))
         self.assertEqual(1, result.returncode, result.stderr)
         self.assertIn(f"string-utils:clean: its inputs do not hold the link key ({check.LINK_KEY})", result.stderr)
+
+    def test_the_stdin_every_task_shares_stays_blocking_while_the_audit_runs(self):
+        # Hosted cold run: Nx hands every task the step's stdin, one empty pipe. The audit's own
+        # Nx call marked it non-blocking while it ran, and in gaming-pc's tests beside it
+        # ansible-playbook exited at once, as it requires blocking IO on stdin.
+        read, write = os.pipe()
+        os.close(write)
+        made_non_blocking = threading.Event()
+        done = threading.Event()
+
+        def watch():
+            while not done.is_set():
+                if not os.get_blocking(read):
+                    made_non_blocking.set()
+
+        watcher = threading.Thread(target=watch)
+        watcher.start()
+        try:
+            result = self.run_task(f"cat {self.own}", stdin=read)
+        finally:
+            done.set()
+            watcher.join()
+            os.close(read)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertFalse(made_non_blocking.is_set(), "the task's shared stdin was made non-blocking during the audit")
 
     def test_the_docker_clis_query_of_a_plugins_metadata_starts_no_container(self):
         # Hosted cold run: docker info, which the firstmate-vm tests run, starts the runner's

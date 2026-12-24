@@ -493,11 +493,13 @@ def target_inputs(target):
     env = {**os.environ, "NX_DAEMON": "false", "NX_NO_CLOUD": "true"}
     project, name, *config = target.split(":")
     # Nx can exit before a pipe has taken all it wrote, which cuts the JSON at 8 KiB on Linux; a
-    # file takes all of it.
+    # file takes all of it. Its stdin is /dev/null: Nx hands every task one shared stdin, Node marks
+    # a pipe it is given non-blocking while it runs, and ansible-playbook in a task beside this one
+    # exits at once when its stdin is non-blocking.
     with tempfile.TemporaryFile("w+") as out:
         done = subprocess.run(
             ["yarn", "nx", "show", "target", "inputs", f"{project}:{name}", *(["-c", config[0]] if config else []), "--json"],
-            text=True, stdout=out, stderr=subprocess.PIPE, cwd=ROOT, env=env,
+            text=True, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.PIPE, cwd=ROOT, env=env,
         )
         out.seek(0)
         text = out.read()
