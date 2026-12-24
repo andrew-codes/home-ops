@@ -309,11 +309,14 @@ class TailscaleStepTests(unittest.TestCase):
         for after in (node("NeedsLogin"), node("Running", node_id="another-node")):
             with self.subTest(after=after):
                 self.install()
-                result = self.run_play([node("Running"), after], STUB_INSTALLED_VERSION="1.104.6")
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("lost or replaced its signed-in node identity", result.output)
-                self.assertEqual(self.calls(), [])
-                shutil.rmtree(self.root / "Tailscale")
+                # Cleaned up even when an assertion fails, so the next subtest finds no Tailscale folder left over.
+                try:
+                    result = self.run_play([node("Running"), after], STUB_INSTALLED_VERSION="1.104.6")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("lost or replaced its signed-in node identity", result.output)
+                    self.assertEqual(self.calls(), [])
+                finally:
+                    shutil.rmtree(self.root / "Tailscale")
 
     def test_a_stopped_guest_is_brought_up_without_a_key(self):
         self.install()
