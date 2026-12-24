@@ -34,14 +34,22 @@ def inventory(path, test_private_public=False):
     try:
         ranges = [ipaddress.ip_network(value, strict=True) for value in data["home_ranges"]]
         routers = {str(ipaddress.ip_address(value)) for value in data["router_addresses"]}
-        forwards = {port(value) for value in data["forward_ports"]}
+        forwards = set()
+        for item in data["forwards"]:
+            protocol = item["protocol"]
+            if protocol not in {"tcp", "udp"}:
+                raise ValueError("A forward protocol is invalid")
+            forwards.add((str(ipaddress.ip_address(item["address"])), protocol, port(item["port"])))
         targets = []
         for item in data["targets"]:
             address = ipaddress.ip_address(item["address"])
             kind = item["kind"]
             if kind not in {"home", "router", "forward"}:
                 raise ValueError("An inventory target kind is invalid")
-            targets.append((kind, str(address), port(item["port"])))
+            protocol = item.get("protocol", "tcp")
+            if protocol != "tcp":
+                raise ValueError("This probe uses TCP only")
+            targets.append((kind, str(address), port(item["port"]), protocol))
         public = data["public"]
         public_ip = ipaddress.ip_address(public["address"])
         public_port = port(public["port"])
@@ -51,18 +59,18 @@ def inventory(path, test_private_public=False):
         raise ValueError("The target inventory is incomplete")
     if not test_private_public and not public_ip.is_global:
         raise ValueError("The public check needs a public address")
-    homes = [ipaddress.ip_address(address) for kind, address, _ in targets if kind == "home"]
-    router_targets = {address for kind, address, _ in targets if kind == "router"}
-    forward_targets = {(address, number) for kind, address, number in targets if kind == "forward"}
+    if any(protocol != "tcp" for _, protocol, _ in forwards):
+        raise ValueError("UDP forwards require independent evidence")
+    homes = [ipaddress.ip_address(address) for kind, address, _, _ in targets if kind == "home"]
+    router_targets = {address for kind, address, _, _ in targets if kind == "router"}
+    forward_targets = {(address, protocol, number) for kind, address, number, protocol in targets if kind == "forward"}
     if any(not any(address in network for address in homes) for network in ranges):
         raise ValueError("A home range has no target")
     if any(not any(address in network for network in ranges) for address in homes):
         raise ValueError("A home target is outside the home ranges")
     if router_targets != routers:
         raise ValueError("Every router address needs a router target")
-    if {number for _, number in forward_targets} != forwards or any(
-        address not in routers for address, _ in forward_targets
-    ):
+    if forward_targets != forwards or any(address not in routers for address, _, _ in forward_targets):
         raise ValueError("Forward targets do not match the router inventory")
     # Bind every observation to the complete inventory without printing its addresses.
     fingerprint = hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -122,7 +130,7 @@ def main():
                 raise ValueError("A result file is required")
             github = ("github.com", 443) if args.test_github_port is None else ("127.0.0.1", port(args.test_github_port))
             public_ok = connect(*github, args.timeout) == "open"
-            results = [connect(address, number, args.timeout) for _, address, number in targets]
+            results = [connect(address, number, args.timeout) for _, address, number, _ in targets]
             save(args.out, {"phase": "pod", "session": "pod", "inventory": fingerprint, "targets": results, "github": public_ok})
             for index, result in enumerate(results, 1):
                 print(f"Target {index}: {'refused from a runner pod' if result == 'refused' else 'unproven'}")
@@ -132,7 +140,7 @@ def main():
         if args.mode == "control-before":
             if not args.out:
                 raise ValueError("A result file is required")
-            results = [connect(address, number, args.timeout) for _, address, number in targets]
+            results = [connect(address, number, args.timeout) for _, address, number, _ in targets]
             save(args.out, {"phase": "before", "session": uuid.uuid4().hex, "inventory": fingerprint, "targets": results, "observed_at": time.time()})
             print("Control before: " + ("all targets reachable" if all(x == "open" for x in results) else "unproven"))
             return 0 if all(x == "open" for x in results) else 1
@@ -144,7 +152,7 @@ def main():
         if args.mode == "host":
             if not args.out or any(value != "open" for value in before["targets"]):
                 raise ValueError("Every target needs a reachable control before the host check")
-            results = [connect(address, number, args.timeout) for _, address, number in targets]
+            results = [connect(address, number, args.timeout) for _, address, number, _ in targets]
             public_result = connect(*public, args.timeout)
             save(args.out, {"phase": "host", "session": before["session"], "inventory": fingerprint, "targets": results, "public": public_result})
             print("Host observations captured; a control-after check is required")
@@ -161,7 +169,7 @@ def main():
         if args.mode == "control-after":
             if not args.out:
                 raise ValueError("A result file is required")
-            results = [connect(address, number, args.timeout) for _, address, number in targets]
+            results = [connect(address, number, args.timeout) for _, address, number, _ in targets]
             save(args.out, {"phase": "after", "session": before["session"], "inventory": fingerprint, "host_result": host_digest, "targets": results, "observed_at": time.time()})
             print("Control after: " + ("all targets reachable" if all(x == "open" for x in results) else "unproven"))
             return 0 if all(x == "open" for x in results) else 1
@@ -187,7 +195,13 @@ def main():
             ok = ok and passed
         print("Public address: reachable" if host.get("public") == "open" else "Public address: unproven")
         return 0 if ok else 1
-    except (OSError, ValueError, TypeError):
+    except ValueError as error:
+        if str(error) == "UDP forwards require independent evidence":
+            print("UDP forwards: unproven; the probe uses TCP only", file=sys.stderr)
+        else:
+            print("Probe input or evidence is missing, invalid or unproven", file=sys.stderr)
+        return 1
+    except (OSError, TypeError):
         print("Probe input or evidence is missing, invalid or unproven", file=sys.stderr)
         return 1
 

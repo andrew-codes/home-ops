@@ -101,6 +101,10 @@ case "$1" in
         if [ -e "$VAULT_DIR/change-tracked" ]; then
           printf '\n# concurrent edit\n' >> infrastructure/production/tailscale-operator/kustomization.yaml
         fi
+        if [ -e "$VAULT_DIR/stage-tracked" ]; then
+          printf '\n# concurrently staged edit\n' >> infrastructure/production/tailscale-operator/kustomization.yaml
+          git add infrastructure/production/tailscale-operator/kustomization.yaml
+        fi
         if [ -e "$VAULT_DIR/ignore-edit" ]; then cat >/dev/null; echo "edited"; exit 0; fi
         cat >"$VAULT_DIR/item.json.tmp" && mv "$VAULT_DIR/item.json.tmp" "$VAULT_DIR/item.json"
         echo "edited"
@@ -131,6 +135,10 @@ owner_line() { git -C "$WORK/repo" show "$1:$SEALED" | grep -E '^    owner-passw
 lease_line() { git -C "$WORK/repo" show "$1:$SEALED" | grep -E '^    lease-private-key: '; }
 other_lines() {
   git -C "$WORK/repo" show "$1:$SEALED" | grep -v -E '^    (owner-password|lease-private-key): '
+}
+unrelated_edit_staged() {
+  [ "$(git -C "$WORK/repo" diff --cached --name-only -- infrastructure/production/tailscale-operator/kustomization.yaml)" = "infrastructure/production/tailscale-operator/kustomization.yaml" ] \
+    && git -C "$WORK/repo" show :infrastructure/production/tailscale-operator/kustomization.yaml | grep -q '# concurrently staged edit'
 }
 only_sealed_and_deployment_changed() {
   [ "$(git -C "$WORK/repo" show --name-only --format= HEAD | sort | tr '\n' ' ')" = "$(printf '%s\n' "$DEPLOYMENT" "$SEALED" | sort | tr '\n' ' ')" ]
@@ -251,6 +259,26 @@ check "HEAD off the branch tip is refused" test "$notip_status" -ne 0
 check "a refused run writes nothing to the vault after an off-tip HEAD" test "$(item_hash)" = "$before"
 git -C "$WORK/repo" reset -q --hard "origin/$BRANCH"
 
+# An unregistered seal cannot deploy, so the vault must remain unchanged.
+index="infrastructure/production/secrets/kustomization.yaml"
+tip_registered="$(git -C "$WORK/repo" rev-parse HEAD)"
+sed '/^  - control4-licenses-sealed\.yaml$/d' "$WORK/repo/$index" >"$WORK/unregistered-index.yaml"
+cp "$WORK/unregistered-index.yaml" "$WORK/repo/$index"
+git -C "$WORK/repo" add "$index"
+git -C "$WORK/repo" commit -q -m 'test: remove seal registration'
+git clone -q --bare "$WORK/repo" "$WORK/unregistered.git"
+git -C "$WORK/repo" remote set-url origin "$WORK/unregistered.git"
+cp "$VAULT_DIR/item.json" "$WORK/vault-before-unregistered.json"
+(cd "$WORK/repo" && "${RUN[@]}") >"$WORK/unregistered.out" 2>&1
+unregistered_status=$?
+check "an unregistered seal is refused" test "$unregistered_status" -ne 0
+check "an unregistered seal leaves the vault unchanged" test "$(item_hash)" = "$before"
+check "an unregistered seal leaves the kustomization unchanged" cmp "$WORK/unregistered-index.yaml" "$WORK/repo/$index"
+cp "$WORK/vault-before-unregistered.json" "$VAULT_DIR/item.json"
+git -C "$WORK/repo" reset -q --hard "$tip_registered"
+git -C "$WORK/repo" remote set-url origin "$WORK/origin.git"
+git -C "$WORK/repo" fetch -q origin
+
 # 2b. A generator that does not run is refused before the vault write, and so is
 #     a vault that does not keep the new value.
 mkdir -p "$WORK/badbin"
@@ -296,10 +324,10 @@ check "a failed rotation preserves a concurrently edited tracked file" \
 git -C "$WORK/repo" restore -- infrastructure/production/tailscale-operator/kustomization.yaml
 
 # 5. The rotation itself.
-touch "$VAULT_DIR/create-unrelated"
+touch "$VAULT_DIR/create-unrelated" "$VAULT_DIR/stage-tracked"
 (cd "$WORK/repo" && "${RUN[@]}") >"$WORK/run.out" 2>&1
 run_status=$?
-rm -f "$VAULT_DIR/create-unrelated"
+rm -f "$VAULT_DIR/create-unrelated" "$VAULT_DIR/stage-tracked"
 check "a successful rotation preserves a concurrently created infrastructure file" test -f "$WORK/repo/infrastructure/extra/unrelated.yaml"
 rm -rf "$WORK/repo/infrastructure/extra"
 check "the rotation exits 0" test "$run_status" -eq 0
@@ -319,6 +347,7 @@ check "the rotation reads no 1Password item but control4-licenses" reads_only_co
 # 6. One commit, touching only the Control4 sealed file and the deployment,
 #    pushed to the branch.
 check "the commit changes only the Control4 sealed file and the deployment" only_sealed_and_deployment_changed
+check "a concurrently staged edit remains staged" unrelated_edit_staged
 check "the commit's subject is a conventional one" conventional_subject
 check "the push moved the remote branch to the commit" pushed_to_branch
 check "the sealed file holds no plaintext of the new password" \

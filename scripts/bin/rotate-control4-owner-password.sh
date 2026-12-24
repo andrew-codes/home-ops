@@ -7,7 +7,7 @@
 #     ROTATE_BRANCH=inf/example scripts/bin/rotate-control4-owner-password.sh
 #
 # What it does, in order:
-#   1. Checks the tree, the branch tip, the 1Password sign-in and kubeseal.
+#   1. Checks the tree, branch tip, seal registration, 1Password sign-in and kubeseal.
 #   2. Writes a new random password into the owner-password field of the
 #      control4-licenses item. The item goes to op on stdin, through a jq filter
 #      that reads the new value from stdin too, so no value is in op's arguments
@@ -77,6 +77,13 @@ command -v kubeseal >/dev/null || fail "kubeseal is not installed."
 command -v yarn >/dev/null || fail "yarn is not installed."
 yarn nx g @ha/secrets:seal --help >/dev/null 2>&1 \
   || fail "the seal generator does not run. Run yarn install, then run the command again."
+(cd tools/nx-secrets-generators && yarn node -e '
+  const fs = require("node:fs");
+  const { parse } = require("yaml");
+  const resources = parse(fs.readFileSync(process.argv[1], "utf8"))?.resources;
+  if (!Array.isArray(resources) || !resources.includes("control4-licenses-sealed.yaml")) process.exit(1);
+' "$REPO/infrastructure/production/secrets/kustomization.yaml") >/dev/null 2>&1 \
+  || fail "the Control4 seal is not registered in the production secrets kustomization."
 
 # The vault must be read with the desktop app's sign-in, not the service account
 # token, which cannot see this vault.
@@ -135,7 +142,7 @@ changed="$(git diff --name-only | sort)"
 # Step 5: one commit, pushed as a fast-forward of the branch tip. Flux applies
 # it, and the changed digest restarts the pod.
 git add -- "$SEALED" "$DEPLOYMENT"
-git commit --quiet -m "chore(control4-licenses): seal a new owner page password" \
+git commit --quiet --only -m "chore(control4-licenses): seal a new owner page password" -- "$SEALED" "$DEPLOYMENT" \
   || fail "could not commit the sealed file."
 committed=1
 git push --quiet origin "HEAD:refs/heads/$BRANCH" \

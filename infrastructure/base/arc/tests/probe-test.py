@@ -1,19 +1,26 @@
 #!/usr/bin/env python3
 """Exercise both probe layers with real TCP sockets and an isolated firewall."""
 
+import contextlib
 import glob
 import hashlib
+import importlib.util
+import io
 import itertools
 import json
 import os
 import pathlib
 import socketserver
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
 
 PROBE = pathlib.Path(__file__).resolve().parents[1] / "probe.py"
+SPEC = importlib.util.spec_from_file_location("runner_probe", PROBE)
+PROBE_MODULE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(PROBE_MODULE)
 LOADER = glob.glob("/opt/probe-nft/lib/ld-musl-*.so.1")[0]
 NFT = [LOADER, "--library-path", "/opt/probe-nft/lib:/opt/probe-nft/usr-lib", "/opt/probe-nft/nft"]
 
@@ -26,7 +33,7 @@ class Handler(socketserver.BaseRequestHandler):
 class ProbeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.servers = [socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) for _ in range(4)]
+        cls.servers = [socketserver.ThreadingTCPServer(("0.0.0.0", 0), Handler) for _ in range(4)]
         cls.threads = [threading.Thread(target=server.serve_forever, daemon=True) for server in cls.servers]
         for thread in cls.threads:
             thread.start()
@@ -48,7 +55,7 @@ class ProbeTest(unittest.TestCase):
         self.inventory.write_text(json.dumps({
             "home_ranges": ["127.0.0.0/8"],
             "router_addresses": ["127.0.0.1"],
-            "forward_ports": [ports[2]],
+            "forwards": [{"address": "127.0.0.1", "protocol": "tcp", "port": ports[2]}],
             "targets": [
                 {"kind": "home", "address": "127.0.0.1", "port": ports[0]},
                 {"kind": "router", "address": "127.0.0.1", "port": ports[1]},
@@ -68,7 +75,21 @@ class ProbeTest(unittest.TestCase):
              "--inventory", str(self.inventory), "--test-private-public", "--timeout", "0.5", *map(str, args)],
             capture_output=True, text=True, timeout=20, check=False,
         )
-        self.assertNotIn("127.0.0.1", result.stdout + result.stderr)
+        for address in ("127.0.0.1", "127.0.0.2"):
+            self.assertNotIn(address, result.stdout + result.stderr)
+        return result
+
+    def verify(self, *args):
+        original = sys.argv
+        output = io.StringIO()
+        try:
+            sys.argv = [str(PROBE), "verify", "--inventory", str(self.inventory), "--test-private-public", *map(str, args)]
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                result = PROBE_MODULE.main()
+        finally:
+            sys.argv = original
+        for address in ("127.0.0.1", "127.0.0.2"):
+            self.assertNotIn(address, output.getvalue())
         return result
 
     def block_targets(self):
@@ -109,13 +130,13 @@ class ProbeTest(unittest.TestCase):
             trial_before.write_text(json.dumps(first_record))
             trial_host.write_text(host_text)
             trial_after.write_text(json.dumps(last_record))
-            result = self.probe("verify", "--before", trial_before, "--host-result", trial_host, "--after", trial_after, "--pod-result", trial_pod)
-            self.assertEqual(result.returncode == 0, (first, observed, last, public) in passing, (first, observed, last, public))
+            result = self.verify("--before", trial_before, "--host-result", trial_host, "--after", trial_after, "--pod-result", trial_pod)
+            self.assertEqual(result == 0, (first, observed, last, public) in passing, (first, observed, last, public))
 
         for github, target in itertools.product((True, False), statuses):
             trial_pod.write_text(json.dumps(dict(pod_data, github=github, targets=[target, *pod_data["targets"][1:]])))
-            result = self.probe("verify", "--before", before, "--host-result", host, "--after", after, "--pod-result", trial_pod)
-            self.assertEqual(result.returncode == 0, (github, target) == (True, "refused"), (github, target))
+            result = self.verify("--before", before, "--host-result", host, "--after", after, "--pod-result", trial_pod)
+            self.assertEqual(result == 0, (github, target) == (True, "refused"), (github, target))
 
         stale = json.loads(after.read_text())
         stale["observed_at"] = json.loads(before.read_text())["observed_at"] + 901
@@ -171,6 +192,21 @@ class ProbeTest(unittest.TestCase):
         data["targets"][0]["port"] = self.ports[3]
         self.inventory.write_text(json.dumps(data))
         self.assertNotEqual(self.probe("host", "--before", before, "--out", host).returncode, 0)
+
+        data["targets"][0]["port"] = self.ports[0]
+        data["router_addresses"].append("127.0.0.2")
+        data["targets"].append({"kind": "router", "address": "127.0.0.2", "port": self.ports[1]})
+        data["forwards"].append({"address": "127.0.0.2", "protocol": "tcp", "port": self.ports[2]})
+        self.inventory.write_text(json.dumps(data))
+        self.assertNotEqual(self.probe("control-before", "--out", self.root / "missing-forward.json").returncode, 0)
+        data["targets"].append({"kind": "forward", "address": "127.0.0.2", "port": self.ports[2]})
+        self.inventory.write_text(json.dumps(data))
+        self.assertEqual(self.probe("control-before", "--out", self.root / "both-forwards.json").returncode, 0)
+        data["forwards"].append({"address": "127.0.0.1", "protocol": "udp", "port": self.ports[2]})
+        self.inventory.write_text(json.dumps(data))
+        udp = self.probe("control-before", "--out", self.root / "udp.json")
+        self.assertNotEqual(udp.returncode, 0)
+        self.assertIn("UDP forwards: unproven", udp.stderr)
 
 
 if __name__ == "__main__":
