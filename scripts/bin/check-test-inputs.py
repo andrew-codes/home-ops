@@ -40,6 +40,11 @@ look through a link the test removed before then is outside what the audit sees.
 The command never gets the Nx Cloud token: only Nx reads and writes the cache, and the output of
 a test is what the cache stores.
 
+The command's stdin is /dev/null, audited or not. Nx hands every task in a run one stdin pipe, a
+Node process marks a pipe it is given non-blocking while it runs, and ansible-playbook exits at
+once when its stdin is non-blocking, so a test beside a Node start in another task failed. Node
+leaves /dev/null blocking.
+
 The task knows its target from the NX_TASK_TARGET_* variables Nx sets. The audit runs when
 AUDIT_TEST_INPUTS=1, which CI sets on every step that may use the cache. The variable and this
 file are Nx inputs of every cacheable test (testShared in nx.json), so a result an audited run
@@ -463,6 +468,7 @@ def traced(command, spec, env, cwd=None, capture=False):
             cwd=cwd or ROOT,
             env=env,
             text=True,
+            stdin=subprocess.DEVNULL,
             **({"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT} if capture else {}),
         )
         reads, started = read_accesses(log.name, cwd or ROOT, set(spec["commands"]))
@@ -586,7 +592,7 @@ def exec_command(command, args=()):
     plain = ["sh", "-c", command]
     env = {k: v for k, v in os.environ.items() if not k.startswith(CLOUD_PREFIX)}
     if not audit_wanted():
-        return subprocess.run(plain, env=env).returncode
+        return subprocess.run(plain, env=env, stdin=subprocess.DEVNULL).returncode
     if shutil.which("strace") is None:
         print("FAIL  strace is not installed, and a run that may be cached must be audited", file=sys.stderr)
         return 1
