@@ -179,9 +179,7 @@ printf 'kind: SealedSecret\\n'`
           `${directory}/${manifest}-sealed.yaml`,
         ].sort(),
       )
-      expect(
-        tree.read(`${directory}/kustomization.yaml`)?.toString(),
-      ).toEqual(
+      expect(tree.read(`${directory}/kustomization.yaml`)?.toString()).toEqual(
         `resources:\n  - already-here.yaml\n  - ${manifest}-sealed.yaml\n`,
       )
       // The values did reach kubeseal, and nothing else.
@@ -246,9 +244,9 @@ printf 'kind: SealedSecret\\n'`
     const tree = repository()
     const before = contents(tree)
 
-    await expect(
-      secretsSealGenerator(tree, { env, manifest }),
-    ).rejects.toThrow(`No registered secret belongs to a manifest named`)
+    await expect(secretsSealGenerator(tree, { env, manifest })).rejects.toThrow(
+      `No registered secret belongs to a manifest named`,
+    )
     expect(mockReferences).toEqual([])
     expect(changes(tree, before)).toEqual([])
   })
@@ -295,11 +293,10 @@ exec "${real}" "$@"`,
         tree.read(`${infrastructure}/velero/velero-sealed.yaml`),
       )
       const unseal = (input: string) =>
-        spawnSync(
-          real,
-          ["--recovery-unseal", "--recovery-private-key", key],
-          { input, encoding: "utf8" },
-        )
+        spawnSync(real, ["--recovery-unseal", "--recovery-private-key", key], {
+          input,
+          encoding: "utf8",
+        })
 
       expect(unseal(sealed).status).toBe(0)
       for (const moved of [
