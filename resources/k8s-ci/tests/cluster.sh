@@ -16,17 +16,26 @@ cleanup() {
 trap cleanup EXIT
 
 docker build -q -t k8s-ci-test-guest - <tests/Dockerfile >/dev/null
-# k3s cannot stack its overlay snapshots on the container's own overlay, hence the volumes.
-docker run -d --name "$name" --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp \
-  -v /lib/modules:/lib/modules:ro \
-  -v "$name-rancher:/var/lib/rancher" -v "$name-kubelet:/var/lib/kubelet" \
-  k8s-ci-test-guest >/dev/null
-ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name")"
 kubeconfig="$work/kube/config"
 ssh-keygen -q -t ed25519 -N '' -C test -f "$work/key"
-docker exec -i "$name" sh -c 'mkdir -m 700 -p /root/.ssh && cat >/root/.ssh/authorized_keys' <"$work/key.pub"
-# Host variables, not extra variables: those would also reach the tasks delegated to localhost.
-echo "$name ansible_host=$ip ansible_ssh_private_key_file=$work/key ansible_python_interpreter=/usr/bin/python3" >"$work/inventory"
+
+# An empty machine, in place of the one before it.
+machine() {
+  docker rm -f "$name" >/dev/null 2>&1 || true
+  docker volume rm "$name-rancher" "$name-kubelet" >/dev/null 2>&1 || true
+  rm -rf "$work/kube"
+  # k3s cannot stack its overlay snapshots on the container's own overlay, hence the volumes.
+  docker run -d --name "$name" --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp \
+    -v /lib/modules:/lib/modules:ro \
+    -v "$name-rancher:/var/lib/rancher" -v "$name-kubelet:/var/lib/kubelet" \
+    k8s-ci-test-guest >/dev/null
+  ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name")"
+  docker exec -i "$name" sh -c 'mkdir -m 700 -p /root/.ssh && cat >/root/.ssh/authorized_keys' <"$work/key.pub"
+  # Host variables, not extra variables: those would also reach the tasks delegated to localhost.
+  echo "$name ansible_host=$ip ansible_ssh_private_key_file=$work/key ansible_python_interpreter=/usr/bin/python3" >"$work/inventory"
+  # Returns when boot is complete, so sshd listens. A container reports "degraded".
+  docker exec "$name" systemctl is-system-running --wait >/dev/null || true
+}
 
 play() {
   local playbook="$1"
@@ -37,6 +46,8 @@ play() {
     "$@" 2>&1 | tee "$work/last.log"
 }
 fail() {
+  # Many plays run silently, so the reason for a failure is only in here.
+  tail -n 40 "$work/last.log" >&2 || true
   echo "FAIL - $*" >&2
   exit 1
 }
@@ -44,8 +55,7 @@ pass() { echo "PASS - $*"; }
 
 # What provision.yml records from the guest agent.
 trust() { echo "$ip $(cut -d' ' -f1,2 <<<"$1")" >"$work/known_hosts"; }
-# Returns when boot is complete, so sshd listens. A container reports "degraded".
-docker exec "$name" systemctl is-system-running --wait >/dev/null || true
+machine
 : >"$work/known_hosts"
 for known in "no key" "another key" "a key of another type"; do
   for playbook in provision/pve-prepare.yml provision/provision.yml deployment/deploy.yml deployment/verify.yml; do
@@ -61,11 +71,9 @@ for known in "no key" "another key" "a key of another type"; do
   esac
 done
 pass "every playbook refuses a host whose ED25519 key is not the trusted one"
-trust "$(docker exec "$name" cat /etc/ssh/ssh_host_ed25519_key.pub)"
+trust_machine() { trust "$(docker exec "$name" cat /etc/ssh/ssh_host_ed25519_key.pub)"; }
+trust_machine
 
-# clusters/ci comes with the runner manifests; until the artifact holds it, verify
-# applies a small path that every published artifact has.
-stand_in=(--extra-vars "flux_path=./infrastructure/base/sealed-secrets")
 previous=(--extra-vars "k3s_version=v1.36.8+k3s1 k3s_sha256=6f549a6b19f92a3626de9490ac63ae5286504e42de05aca58de85a7d95ac0ae8")
 
 if play deploy.yml --extra-vars "k3s_sha256=$(printf '0%.0s' {1..64})" >/dev/null; then
@@ -74,17 +82,21 @@ fi
 docker exec "$name" test ! -e /usr/local/bin/k3s || fail "a binary with a wrong checksum was installed"
 pass "a wrong checksum installs nothing"
 
-play deploy.yml "${previous[@]}"
-[ "$(kubectl --kubeconfig "$kubeconfig" get kustomization default -n default -o jsonpath='{.spec.path}')" = "./clusters/ci" ] ||
-  fail "Flux was not pointed at ./clusters/ci"
-pass "the previous minor version deploys on a fresh machine and Flux reads ./clusters/ci"
-play deploy.yml "${previous[@]}" "${stand_in[@]}"
+# The first bring-up: an empty machine, the shipped pins and path, nothing overridden.
+machine
+trust_machine
+play deploy.yml
 grep -q "client-key-data" "$work/last.log" && fail "the kubeconfig was printed"
 [ "$(stat -c %a "$kubeconfig")" = 600 ] || fail "the kubeconfig is not mode 600"
-play verify.yml "${previous[@]}" "${stand_in[@]}"
-pass "verify passes"
+[ "$(kubectl --kubeconfig "$kubeconfig" get kustomization default -n default -o jsonpath='{.spec.path}')" = "./clusters/ci" ] ||
+  fail "Flux was not pointed at ./clusters/ci"
+play verify.yml
+pass "the pinned version deploys on an empty machine, and verify passes on ./clusters/ci"
 
-play deploy.yml "${previous[@]}" "${stand_in[@]}"
+machine
+trust_machine
+play deploy.yml "${previous[@]}"
+play deploy.yml "${previous[@]}"
 grep -Eq 'changed=0 .*failed=0' "$work/last.log" || fail "a second deploy changed something"
 pass "a second deploy changes nothing"
 
@@ -92,14 +104,14 @@ pass "a second deploy changes nothing"
 docker exec "$name" sh -c 'echo "# drift" >>/etc/rancher/k3s/config.yaml'
 started() { docker exec "$name" systemctl show k3s -p ActiveEnterTimestampMonotonic --value; }
 before="$(started)"
-play deploy.yml "${previous[@]}" "${stand_in[@]}"
+play deploy.yml "${previous[@]}"
 [ "$(started)" != "$before" ] || fail "k3s was not restarted after its settings were repaired"
 pass "a repaired settings file restarts k3s"
 
 # Also checks that a corrupt local kubeconfig fails verify without being printed.
 cp "$kubeconfig" "$work/good"
 sed -i 's/client-key-data: .*/client-key-data: bm90IGEga2V5/' "$kubeconfig"
-if play verify.yml "${previous[@]}" "${stand_in[@]}"; then
+if play verify.yml "${previous[@]}"; then
   fail "verify passed with a broken kubeconfig"
 fi
 grep -q "FAIL - the kubeconfig for env ci reads the cluster" "$work/last.log" || fail "verify did not name the kubeconfig"
@@ -107,14 +119,14 @@ grep -q "bm90IGEga2V5" "$work/last.log" && fail "the kubeconfig was printed"
 cp "$work/good" "$kubeconfig"
 pass "verify fails on a broken kubeconfig"
 
-play deploy.yml "${stand_in[@]}"
+play deploy.yml
 [ "$(kubectl --kubeconfig "$kubeconfig" get node k8s-ci -o jsonpath='{.status.nodeInfo.kubeletVersion}')" = "v1.37.4+k3s1" ] ||
   fail "the node did not move to the pinned version"
-play verify.yml "${stand_in[@]}"
+play verify.yml
 pass "a changed pin and another deploy upgrades one minor version"
 
 for refused in v1.39.0+k3s1 v1.36.8+k3s1; do
-  if play deploy.yml "${stand_in[@]}" --extra-vars "k3s_version=$refused" >/dev/null; then
+  if play deploy.yml --extra-vars "k3s_version=$refused" >/dev/null; then
     fail "$refused was accepted"
   fi
   grep -q "Nothing was changed" "$work/last.log" || fail "$refused failed for another reason"
@@ -124,7 +136,7 @@ done
 pass "a skipped minor version and a downgrade are refused before anything changes"
 
 docker exec "$name" systemctl stop prometheus-node-exporter
-if play verify.yml "${stand_in[@]}"; then
+if play verify.yml; then
   fail "verify passed with node metrics stopped"
 fi
 grep -q "FAIL - node metrics answer" "$work/last.log" || fail "verify did not name the failed check"

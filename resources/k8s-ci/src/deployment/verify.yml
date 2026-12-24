@@ -48,6 +48,7 @@
           run: found="$({{ kubectl }} get gitrepositories -A -o name)" && test -z "$found"
         - name: "{{ flux_path }} is applied"
           run: >-
+            {{ kubectl }} wait kustomization/default -n default --for=condition=Ready --timeout=60s &&
             test "$({{ kubectl }} get kustomization default -n default -o
             jsonpath='{.spec.path} {.status.conditions[?(@.type=="Ready")].status}')"
             = "{{ flux_path }} True"
