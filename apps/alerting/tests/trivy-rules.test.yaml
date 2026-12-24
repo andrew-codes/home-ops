@@ -6,6 +6,66 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
+  # Intent: HOO-847 paused reviewed findings per image and CVE until a date (captain's alerts answer: pause).
+  # The series are real label sets from the live metric; the fixed versions are the metric's own.
+  - name: a listed control-plane CVE is quiet before its date
+    interval: 1m
+    input_series:
+      - series: 'trivy_vulnerability_id{image_registry="registry.k8s.io",image_repository="kube-apiserver",image_tag="v1.32.13",severity="Critical",fixed_version="1.79.3",vuln_id="CVE-2026-33186"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: CriticalImageFinding
+        exp_alerts: []
+  - name: a listed Home Assistant CVE is quiet before its date
+    interval: 1m
+    input_series:
+      - series: 'trivy_vulnerability_id{image_registry="index.docker.io",image_repository="homeassistant/home-assistant",image_tag="2026.12",severity="Critical",fixed_version="8.1.4-r0",vuln_id="CVE-2026-135736"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: CriticalImageFinding
+        exp_alerts: []
+  - name: a new CVE on a listed image fires before its date
+    interval: 1m
+    input_series:
+      - series: 'trivy_vulnerability_id{image_registry="index.docker.io",image_repository="homeassistant/home-assistant",image_tag="2026.12.3",severity="Critical",fixed_version="3.6.8-r0",vuln_id="CVE-2026-115490"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: CriticalImageFinding
+        exp_alerts:
+          - exp_labels:
+              image_registry: index.docker.io
+              image_repository: homeassistant/home-assistant
+              image_tag: 2026.12.3
+              category: security
+              severity: warning
+              incident: "true"
+            exp_annotations:
+              summary: "Critical security findings in index.docker.io/homeassistant/home-assistant:2026.12.3"
+              description: "Trivy found at least one fixable critical CVE, critical image secret or High private key. Check the dashboard for current findings. Treat an exposed secret as compromised. A fixed image may not yet be available."
+              dashboard_url: https://grafana.smith-simms.family/d/trivy-operator/trivy-operator
+  - name: a listed CVE on another image fires before its date
+    interval: 1m
+    input_series:
+      - series: 'trivy_vulnerability_id{image_registry="registry.k8s.io",image_repository="sig-storage/csi-attacher",image_tag="v4.11.0",severity="Critical",fixed_version="1.79.3",vuln_id="CVE-2026-33186"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: CriticalImageFinding
+        exp_alerts:
+          - exp_labels:
+              image_registry: registry.k8s.io
+              image_repository: sig-storage/csi-attacher
+              image_tag: v4.11.0
+              category: security
+              severity: warning
+              incident: "true"
+            exp_annotations:
+              summary: "Critical security findings in registry.k8s.io/sig-storage/csi-attacher:v4.11.0"
+              description: "Trivy found at least one fixable critical CVE, critical image secret or High private key. Check the dashboard for current findings. Treat an exposed secret as compromised. A fixed image may not yet be available."
+              dashboard_url: https://grafana.smith-simms.family/d/trivy-operator/trivy-operator
   - name: a fixable critical image finding fires and remains active across a report refresh
     interval: 1m
     input_series:

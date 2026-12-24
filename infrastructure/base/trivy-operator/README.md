@@ -45,7 +45,18 @@ OP_VAULT=home-ops yarn nx generate @ha/secrets:seal production --target=trivy-re
 
 The targeted generator reads the existing registry item and updates only the Trivy namespace's sealed credential and kustomization. A full production seal regenerates both namespace-scoped copies, including during sealing-key recovery. Never commit unsealed credentials.
 
-The chart's `.trivyignore.yaml` is the accepted-risk list for vulnerabilities. Add an entry only after review, with its reason and expiry; remove it when the risk no longer applies. Unfixed vulnerabilities remain visible in the dashboard and reports, but do not trigger the fixable-CVE alert.
+The chart's `.trivyignore.yaml` is the accepted-risk list, set in `helm-release.yaml` under `trivy.ignoreFile`. Add an entry only after review, with its reason and expiry; remove it when the risk no longer applies. Unfixed vulnerabilities remain visible in the dashboard and reports, but do not trigger the fixable-CVE alert.
+
+Two accepted findings are in that list:
+
+- **Example key in the PostgreSQL image** (`secrets`, id `private-key`, path `/etc/ssl/private/ssl-cert-snakeoil.key`). Debian generates this key at image build, so every public copy of the image has the same key, and PostgreSQL runs with ssl off. The path must start with `/`.
+
+Reviewed vulnerabilities that are still fixable are paused in the alert, not in this file. `CriticalImageFinding` in [`deployments/production/alerting/trivy-vmrules.yaml`](../../../deployments/production/alerting/trivy-vmrules.yaml) skips a CVE only for the image it was reviewed on, and each group ends by itself on its date (local midnight):
+
+- **Until 2027-01-31:** Home Assistant, Z-Wave JS UI and the NFS subdir provisioner.
+- **Until 2027-03-31:** kube-apiserver, kube-controller-manager, kube-scheduler, kube-proxy, etcd, CoreDNS, both Flannel images, Flux kustomize-controller and the PostgreSQL image.
+
+The alert lists the exact CVEs of each image from the live metric. A new CVE on a paused image, or a listed CVE on another image, still alerts, and the findings come back when the date passes. Three Home Assistant CVEs (CVE-2026-115490, CVE-2026-116375 and CVE-2026-123158) and one kustomize-controller CVE (CVE-2026-123158) are not listed: they are fixable criticals that the newer database reports on those images, so they alert once the operator has them. Add a CVE to a group only after review, and set the group's date to the time the fix is due.
 
 ## Checking the deployment
 

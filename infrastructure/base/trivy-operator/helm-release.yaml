@@ -42,6 +42,11 @@ spec:
       ignoreFileName: .trivyignore.yaml
       ignoreFile:
         vulnerabilities: []
+        secrets:
+          - id: private-key
+            paths:
+              - /etc/ssl/private/ssl-cert-snakeoil.key
+            statement: "Debian generates this snakeoil key at image build, so every public copy of the PostgreSQL image has the same key. PostgreSQL runs with ssl off, so the key is never used."
     service:
       headless: false
     serviceMonitor:
