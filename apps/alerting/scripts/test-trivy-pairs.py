@@ -113,7 +113,7 @@ if before:
                 "interval": "1m",
                 "input_series": [
                     {"series": series(registry, repository, tag, fixed, cve), "values": "1x15"},
-                    {"series": series(*owner[:4], owner[4]), "values": "1x15"},
+                    {"series": series(owner[0], owner[1], owner[2], owner[4], owner[3]), "values": "1x15"},
                 ],
                 "alert_rule_test": [{
                     "eval_time": "6m",
