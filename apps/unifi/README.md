@@ -284,7 +284,7 @@ UNIFI_NODE_ADDRESS=apply OP_VAULT=home-ops nx run unifi:node-address-apply
 It reads the addresses from the `pve-next` item (`host`) and from `PVE_NODE`'s item (default `pve-node-2`: `hostname`, `host`)
 and nothing about them is written in this repository. For each node it finds the one client the controller knows by the node's
 name (the controller's name or the host name the node sent to DHCP), so the node must have been on the network once. It refuses,
-and writes nothing, when no client or several have that name, when the address is outside every network of the controller,
+and writes nothing, when an address is not a canonical dotted IPv4 address (a zero-padded octet such as `192.0.2.06` is refused) or both nodes have the same one, when no client or several have that name, when the address is outside every network of the controller,
 or when another client holds it or is using it now. It writes `use_fixedip`, `fixed_ip` and `network_id` of that client only,
 on Network 11.x only, then reads the reservations back. Run it before `nx run pve:cluster-check`, which reads the same
 reservations (read-only) and compares each MAC with the node's bridge.

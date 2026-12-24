@@ -7,6 +7,18 @@ import {
   withUnifiSession,
 } from "@ha/unifi-client"
 
+/** The router's TLS fingerprint the run trusts: the saved one, or the one in UNIFI_TLS_FINGERPRINT when it names the same. */
+const readRouterPin = async (
+  configurationApi: ConfigurationApi<Configuration>,
+  env: NodeJS.ProcessEnv,
+): Promise<string> =>
+  trustedFingerprint(
+    await (configurationApi.get as (name: string) => Promise<string>)(
+      "unifi/tls-fingerprint",
+    ),
+    env.UNIFI_TLS_FINGERPRINT,
+  )
+
 /**
  * The router's DHCP reservation of each address, read-only, with the captain's UniFi login:
  * for each address that a client holds with use_fixedip, the MAC of every such client. The cluster check
@@ -16,12 +28,9 @@ const readReservations = async (
   configurationApi: ConfigurationApi<Configuration>,
   addresses: string[],
   env: NodeJS.ProcessEnv,
+  pin: string,
 ): Promise<Record<string, { macs: string[] }>> => {
   const get = configurationApi.get as (name: string) => Promise<string>
-  const pin = trustedFingerprint(
-    await get("unifi/tls-fingerprint"),
-    env.UNIFI_TLS_FINGERPRINT,
-  )
   const transport = createHttpsTransport({
     host: (await get("unifi/ip")).trim(),
     port: env.UNIFI_PORT ? Number(env.UNIFI_PORT) : 443,
@@ -51,4 +60,4 @@ const readReservations = async (
   return byAddress
 }
 
-export { readReservations }
+export { readReservations, readRouterPin }

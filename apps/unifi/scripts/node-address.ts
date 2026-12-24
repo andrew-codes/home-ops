@@ -6,6 +6,7 @@ import {
   withUnifiSession,
 } from "@ha/unifi-client"
 
+import { addressProblems } from "../src/node-address/plan"
 import { run as runNodeAddress } from "../src/node-address/run"
 
 const requireValue = async (
@@ -59,8 +60,11 @@ const run = async (
   if (nodes[0].hostname.toLowerCase() === nodes[1].hostname.toLowerCase()) {
     throw new Error(`The hostname field of ${item} names pve-next.`)
   }
-  if (nodes[0].address === nodes[1].address) {
-    throw new Error(`The host field of ${item} is the address of pve-next.`)
+  const problems = addressProblems(nodes)
+  if (problems.length > 0) {
+    throw new Error(
+      `Refused before the router was contacted: ${problems.join("; ")}.`,
+    )
   }
 
   const fingerprintPin = trustedFingerprint(

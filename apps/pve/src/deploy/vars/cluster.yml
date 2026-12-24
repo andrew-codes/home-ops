@@ -9,6 +9,8 @@ cluster_name: home
 # and API ports, and corosync's knet links (UDP 5405 to 5412).
 cluster_tcp_ports: [22, 8006]
 cluster_udp_ports: "5405-5412"
+# How long the receiver listens, in seconds. The listener's async window in tasks/cluster-reach.yml (30) must outlast it.
+cluster_udp_listen_seconds: 15
 
 # Where each node is reached by the other: the address in its 1Password item.
 cluster_first_address: "{{ cluster_first_host }}"
@@ -40,4 +42,3 @@ cluster_facts_argv: >-
       '--bridge', cluster_bridge, '--thin-pool', cluster_thin_pool]
      + (cluster_cert_files | map('regex_replace', '^', '--cert=') | list)
      + (cluster_facts_args | default([])) }}
-

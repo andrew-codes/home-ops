@@ -162,6 +162,7 @@
             'reach': hostvars[cluster_first_host].cluster_reach,
             'directions': [cluster_first_host ~ ' to ' ~ cluster_new_host, cluster_new_host ~ ' to ' ~ cluster_first_host],
             'tcp_ports': cluster_tcp_ports,
+            'udp_expected': cluster_udp_ports | pve_udp_expected,
             'single_member': cluster_single_member,
             'witness': hostvars[cluster_first_host].cluster_witness | default(none),
             'peer_certs': {cluster_first_address: (hostvars[cluster_first_host].cluster_peer_cert.stdout | default('{}') | from_json).peer_ok | default(false), cluster_new_address: (hostvars[cluster_new_host].cluster_peer_cert.stdout | default('{}') | from_json).peer_ok | default(false)},

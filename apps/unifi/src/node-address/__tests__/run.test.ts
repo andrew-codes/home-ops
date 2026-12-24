@@ -268,6 +268,49 @@ describe("node-address run", () => {
     },
   )
 
+  // HOO-612 finding reservation-canonical-address: one address spelled two ways is still one address, and a
+  // zero-padded spelling is not an address the controller would hold.
+  test.each([
+    ["zero-padded", "192.0.2.006"],
+    ["zero-padded in the second octet", "192.000.2.6"],
+    ["with a fifth number", "192.0.2.6.0"],
+  ])(
+    "refuses a %s address for either node and writes nothing",
+    async (_name, address) => {
+      for (const bad of [0, 1]) {
+        const fake = controller([{ ...pveNext }, { ...nodeB }])
+        const lines: string[] = []
+        const ok = await run({
+          session: fake.session,
+          nodes: nodes.map((node, index) =>
+            index === bad ? { ...node, address } : node,
+          ),
+          env: { UNIFI_NODE_ADDRESS: "apply" },
+          out: (line) => lines.push(line),
+        })
+
+        expect(ok).toBe(false)
+        expect(fake.writes).toEqual([])
+        expect(lines.join("\n")).toMatch(/canonical dotted IPv4 address/)
+      }
+    },
+  )
+
+  test("refuses two nodes at one address and writes nothing", async () => {
+    const fake = controller([{ ...pveNext }, { ...nodeB }])
+    const lines: string[] = []
+    const ok = await run({
+      session: fake.session,
+      nodes: [nodes[0], { ...nodes[1], address: "192.0.2.5" }],
+      env: { UNIFI_NODE_ADDRESS: "apply" },
+      out: (line) => lines.push(line),
+    })
+
+    expect(ok).toBe(false)
+    expect(fake.writes).toEqual([])
+    expect(lines).toContain("FAIL - the nodes have two different addresses")
+  })
+
   test("refuses to write on a Network version it was not written for", async () => {
     await expect(
       runWith(

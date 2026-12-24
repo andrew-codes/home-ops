@@ -10,7 +10,7 @@ import type { PveNode } from "./node"
 import { defaultNode, resolveNode } from "./node"
 import type { OperatorLogin } from "./operator-identity"
 import { withOperatorIdentity } from "./operator-identity"
-import { readReservations } from "./reservations"
+import { readReservations, readRouterPin } from "./reservations"
 
 type ClusterOptions = { mode?: string }
 
@@ -75,10 +75,13 @@ const run = async (
       `The host field of ${item} is the address of pve-next. Each node needs its own address.`,
     )
   }
-  logger.info(`Checking the cluster of pve-next and ${item}`)
-  const rootPassword = await first.rootPassword()
+  // Every pin is checked before the first session is opened: a pin that is blank or does not
+  // match the one in the environment must stop the run before any login sends a credential.
+  const routerPin = await readRouterPin(configurationApi, process.env)
   const firstHostKey = hostKeyOf("pve-next", await first.sshHostKey())
   const secondHostKey = hostKeyOf(item, await second.sshHostKey())
+  logger.info(`Checking the cluster of pve-next and ${item}`)
+  const rootPassword = await first.rootPassword()
   await withOperatorIdentity(
     operatorKeys,
     first.host,
@@ -105,6 +108,7 @@ const run = async (
       configurationApi,
       [first.host, second.host],
       process.env,
+      routerPin,
     )
     await withOperatorIdentity(
       operatorKeys,

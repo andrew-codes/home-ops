@@ -4,6 +4,8 @@ They are plain functions of the facts files/pve-cluster-facts.py prints, so
 `python3 -m unittest discover -s tests` checks every refusal without a Proxmox host.
 """
 
+import base64
+import hashlib
 import re
 
 CLOCK_TOLERANCE_SECONDS = 5
@@ -67,7 +69,10 @@ def pve_cluster_problems(first, new, settings):
             )
     if resume:
         if not first["corosync"]["present"]:
-            problems.append("The new node already has a corosync.conf but pve-next is in no cluster, so it is in a cluster or was in one. This check changes nothing: separate the node from that cluster at its console, then run the check again.")
+            problems.append(
+                "The new node already has a corosync.conf that lists %s, but pve-next is in no cluster, so the node is in a cluster of its own or was in one. The check stops here and changes nothing."
+                % _listing(_members(new))
+            )
         if new["corosync"]["cluster_name"] != name or _members(new) != {first_identity, new_identity}:
             problems.append("The new node's cluster is not the two-node cluster \"%s\" of pve-next and this node." % name)
 
@@ -85,6 +90,18 @@ def pve_cluster_problems(first, new, settings):
             settings.get("single_member", []),
         )
     )
+
+    probed = set(settings.get("udp_expected", []))
+    for label, facts in (("pve-next", first), ("The new node", new)):
+        if facts["corosync"]["present"]:
+            ports = facts["corosync"].get("link_ports")
+            if not ports:
+                problems.append("The corosync.conf of %s names no link, so the UDP ports its cluster traffic uses cannot be told." % label)
+            elif not {int(port) for port in ports.values()} <= probed:
+                problems.append(
+                    "%s's corosync uses UDP %s, which the check does not probe (it probes %s). It cannot show that those ports get through."
+                    % (label, _ranges({int(port) for port in ports.values()} - probed), _ranges(probed))
+                )
 
     for label, facts, host in (("pve-next", first, settings["first_host"]), ("The new node", new, settings["new_host"])):
         problems.extend(_address_problems(label, facts["bridge"], host, settings.get("reservations", {})))
@@ -205,30 +222,53 @@ def pve_reach_unproven(reach, single_member=()):
     return lines
 
 
-def pve_pinned_handshake(results):
-    """True when every node completed the key exchange under the pinned key.
+def _fingerprint(key):
+    """The SHA256 fingerprint ssh prints for a public key line, from its base64 blob."""
+    blob = base64.b64decode(str(key).split()[1])
+    return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
 
-    With authentication switched off, ssh ends in "Permission denied" after it verified the server's
-    signature against the pinned key, and in "Host key verification failed" when the key differs. Any
-    other ending (timeout, refusal, no ssh) proves nothing about the endpoint.
+
+def pve_pinned_handshake(results, pinned, hosts):
+    """True when every node in `hosts` completed the key exchange with the endpoint under the pinned key.
+
+    `results` are the per-node results of `ssh -v` with authentication switched off. A node counts
+    only when its own log shows, in this order, the server's host key with the pinned key's
+    fingerprint, OpenSSH's statement that this key is known and matches, and then the server's
+    refusal to authenticate. A refusal alone proves nothing: a denied TCP connect or a closed
+    connection ends the same way before any key exchange. Each node in `hosts` needs exactly one result.
     """
-    if not results:
+    try:
+        wanted = _fingerprint(pinned)
+    except (IndexError, ValueError):
         return False
+    by_host = {}
     for result in results:
+        by_host.setdefault(result.get("item"), []).append(result)
+    if not hosts or len(set(hosts)) != len(hosts) or set(by_host) != set(hosts) or any(len(found) != 1 for found in by_host.values()):
+        return False
+    for (result,) in by_host.values():
         text = str(result.get("stderr", ""))
-        if "Host key verification failed" in text:
+        shown = text.find("Server host key: ")
+        known = text.find("is known and matches the ", shown) if shown != -1 else -1
+        denied = text.find("Permission denied", known) if known != -1 else -1
+        if "Host key verification failed" in text or denied == -1 or result.get("rc") not in (0, 255):
             return False
-        if not (result.get("rc") == 0 or (result.get("rc") == 255 and "Permission denied" in text)):
+        if not text[shown:].startswith("Server host key: %s %s" % (str(pinned).split()[0], wanted)):
             return False
     return True
 
 
-WILDCARDS = {"*", "0.0.0.0", "[::]", "::"}
+# ss prints `*` for a socket on every address of both families and 0.0.0.0 for every IPv4 address.
+# `[::]` is left out: ss does not show whether such a socket also takes IPv4, so it is not shown to cover the address.
+WILDCARDS = {"*", "0.0.0.0"}
+IPV4 = re.compile(r"^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$")
 
 
 def pve_udp_held_by_corosync(text, ports, address):
-    """The ports among `ports` that `ss -H -lunp` shows bound by corosync on `address` (or on every address)."""
+    """The ports among `ports` that `ss -H -lunp` shows bound by corosync on the IPv4 `address` (or on every IPv4 address)."""
     held = set()
+    if not IPV4.match(str(address)):
+        return []
     for line in (text or "").splitlines():
         match = re.match(r"^\S+\s+\d+\s+\d+\s+(\S+):(\d+)\s.*users:\(\(\"corosync\"", line.strip())
         if match and int(match.group(2)) in {int(port) for port in ports} and (match.group(1) == address or match.group(1) in WILDCARDS):
@@ -236,22 +276,21 @@ def pve_udp_held_by_corosync(text, ports, address):
     return sorted(held)
 
 
-KNET_BASE_PORT = 5405
-
-
-def pve_link_ports(text, peer, local):
+def pve_link_ports(text, peer, local, mapping):
     """The UDP ports of the connected knet links from `local` to `peer` in `corosync-cfgtool -n` output.
 
     A link line reads `LINK: 0 udp (local->peer) enabled connected mtu: 1397` and names no port.
-    The port is corosync's default placement, 5405 + the link number. A cluster that sets its own
-    mcastport has its sockets elsewhere, so none of them matches here and the busy port is refused
-    instead of being excused on a guess. A link that is not connected names no port.
+    `mapping` is the receiver's own link number to port table read from its corosync.conf; a link
+    the table does not name, or no table, gives no port, so the busy port is refused instead of
+    being excused on a guess. A link that is not connected names no port.
     """
+    mapping = {str(link): int(port) for link, port in (mapping or {}).items()}
     ports = []
     for line in (text or "").splitlines():
         match = re.search(r"\bLINK:\s*(\d+)\s+udp\s+\(%s->%s\)" % (re.escape(local), re.escape(peer)), line)
         if match and re.search(r"\bconnected\b", line) and "disconnected" not in line:
-            ports.append(KNET_BASE_PORT + int(match.group(1)))
+            if match.group(1) in mapping:
+                ports.append(mapping[match.group(1)])
     return sorted(set(ports))
 
 

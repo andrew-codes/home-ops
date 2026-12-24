@@ -79,15 +79,16 @@ class PbsHandshakeTests(unittest.TestCase):
             )
         )
         variables = {
-            "cluster_first_host": "localhost",
-            "cluster_new_host": "localhost",
+            "cluster_first_host": "node-a",
+            "cluster_new_host": "node-b",
             "cluster_qdevice_host": "127.0.0.1",
             "cluster_pbs_host_key": pinned,
             "cluster_pbs_ssh_port": port or self.port,
         }
+        (self.root / "inventory.ini").write_text("localhost ansible_connection=local\nnode-a ansible_connection=local\nnode-b ansible_connection=local\n")
         (self.root / "vars.json").write_text(json.dumps(variables))
         subprocess.run(
-            [ANSIBLE_PLAYBOOK, "--inventory", "localhost,", "--connection", "local", "--extra-vars", f"@{self.root / 'vars.json'}", str(self.root / "play.yml")],
+            [ANSIBLE_PLAYBOOK, "--inventory", str(self.root / "inventory.ini"), "--extra-vars", f"@{self.root / 'vars.json'}", str(self.root / "play.yml")],
             env=dict(os.environ, ANSIBLE_HOME=str(self.root / "home"), ANSIBLE_LOCAL_TEMP=str(self.root / "tmp"),
                      ANSIBLE_FILTER_PLUGINS=str(FILTERS), ANSIBLE_NOCOLOR="1", ANSIBLE_HOST_PATTERN_MISMATCH="ignore"),
             capture_output=True, text=True, check=True,
@@ -103,6 +104,11 @@ class PbsHandshakeTests(unittest.TestCase):
         result = self.run_step(self.keys["other"])
         self.assertFalse(result["agree"])
         self.assertTrue(all("Host key verification failed" in text for text in result["stderr"]), result)
+
+    def test_a_port_that_refuses_the_connection_is_not_a_verified_endpoint(self):
+        result = self.run_step(self.keys["pbs"], port=free_port())
+        self.assertFalse(result["agree"])
+        self.assertTrue(all("Connection refused" in text for text in result["stderr"]), result)
 
     def test_a_listener_that_only_accepts_connections_proves_nothing(self):
         listener = socket.create_server(("127.0.0.1", 0))

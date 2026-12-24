@@ -42,10 +42,18 @@ def corosync_conf(paths):
     for block in re.findall(r"node\s*\{(.*?)\}", text, re.S):
         field = lambda key: (re.search(r"^\s*%s:\s*(\S+)" % key, block, re.M) or [None, None])[1]
         nodes.append({"name": field("name"), "address": field("ring0_addr"), "votes": int(field("quorum_votes") or 1)})
+    # corosync's own placement: an interface block's mcastport, else 5405 plus its link number.
+    link_ports = {}
+    for block in re.findall(r"interface\s*\{(.*?)\}", text, re.S):
+        link = re.search(r"^\s*linknumber:\s*(\d+)", block, re.M)
+        port = re.search(r"^\s*mcastport:\s*(\d+)", block, re.M)
+        number = int(link.group(1)) if link else 0
+        link_ports[str(number)] = int(port.group(1)) if port else 5405 + number
     return {
         "present": True,
         "cluster_name": name.group(1) if name else None,
         "config_version": int(version.group(1)) if version else None,
+        "link_ports": link_ports,
         "nodes": nodes,
     }
 

@@ -22,11 +22,15 @@ type Plan = {
   clients: Record<string, { id: string; mac: string }>
 }
 
+/**
+ * The number of a canonical dotted IPv4 address. A zero-padded octet ("192.0.2.05") is refused: the
+ * controller and the addresses compared as text would spell one address two ways.
+ */
 const ipv4 = (text: string): number | undefined => {
   const parts = text.split(".")
   if (parts.length !== 4) return undefined
   const octets = parts.map((part) =>
-    /^\d{1,3}$/.test(part) ? Number(part) : NaN,
+    /^(0|[1-9]\d{0,2})$/.test(part) ? Number(part) : NaN,
   )
   if (octets.some((octet) => !(octet >= 0 && octet <= 255))) return undefined
   return octets.reduce((total, octet) => total * 256 + octet, 0)
@@ -60,6 +64,26 @@ const reservedInNetwork = (network: UnifiNetwork, address: string): boolean => {
   return wanted === first || wanted === first + size - 1 || wanted === base
 }
 
+/** What is wrong with the two addresses before anything is read or written; empty when they are usable. */
+const addressProblems = (nodes: NodeAddress[]): string[] => {
+  const problems = nodes
+    .filter((node) => ipv4(node.address) === undefined)
+    .map(
+      (node) =>
+        `the address of ${node.hostname} is a canonical dotted IPv4 address (four numbers from 0 to 255, no leading zeros)`,
+    )
+  const numbers = nodes.map((node) => ipv4(node.address))
+  if (
+    numbers.some(
+      (number, index) =>
+        number !== undefined && numbers.indexOf(number) !== index,
+    )
+  ) {
+    problems.push("the nodes have two different addresses")
+  }
+  return problems
+}
+
 const sameMac = (a: string, b: string): boolean =>
   a.toLowerCase() === b.toLowerCase()
 
@@ -80,6 +104,11 @@ const buildPlan = (
   nodes: NodeAddress[],
 ): Plan => {
   const plan: Plan = { checks: [], steps: [], clients: {} }
+  const problems = addressProblems(nodes)
+  if (problems.length > 0) {
+    plan.checks.push(...problems.map((name) => ({ ok: false, name })))
+    return plan
+  }
   for (const node of nodes) {
     const label = `${node.hostname}`
     const matches = known.filter((client) => named(client, node.hostname))
@@ -221,4 +250,4 @@ const verifyReservations = (
   })
 
 export type { NodeAddress, Plan, Step }
-export { buildPlan, failed, networkOf, verifyReservations }
+export { addressProblems, buildPlan, failed, networkOf, verifyReservations }

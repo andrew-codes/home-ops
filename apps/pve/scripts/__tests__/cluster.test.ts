@@ -155,6 +155,33 @@ describe("cluster", () => {
     expect(run).not.toHaveBeenCalled()
   })
 
+  // HOO-612 finding operator-pin-order: the router's pin is one of the pins checked before any session opens.
+  it.each([
+    [
+      "a blank saved router fingerprint",
+      { "unifi/tls-fingerprint": " \n" },
+      {},
+      "unifi/tls-fingerprint",
+    ],
+    [
+      "an environment fingerprint that is not the saved one",
+      {},
+      { UNIFI_TLS_FINGERPRINT: "bb".repeat(32) },
+      "differs from the fingerprint saved",
+    ],
+  ])(
+    "refuses %s before any login or router session",
+    async (_why, saved, env, failure) => {
+      Object.assign(process.env, env)
+      await expect(
+        cluster(configuration(saved), undefined, { mode: "check" }),
+      ).rejects.toThrow(failure)
+      expect(withSshPublicKeyIdentities).not.toHaveBeenCalled()
+      expect(withUnifiSession).not.toHaveBeenCalled()
+      expect(run).not.toHaveBeenCalled()
+    },
+  )
+
   it("plays cluster.yml on pve-next and the new node with the name home and the PBS VM", async () => {
     await cluster(configuration(), undefined, { mode: "check" })
 
