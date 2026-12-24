@@ -14,7 +14,7 @@ personal-profile devtools.
 
 These steps built the VM, which is running now. Only a rebuild needs all of them. To change a setting of the
 VM itself, see [Resizing, rebuilding, removing](#resizing-rebuilding-removing). To change what is set up inside
-it, run `deploy` again and then `verify`.
+it, plan a safe window before running `deploy` and then `verify`. The deploy can restart Tailscale.
 
 `provision` stops before it changes anything if the VM does not fit in the host's memory next to k8s-main
 and windows-dev. Both were made smaller on 2026-12-14, so it fit. windows-dev's configuration is 48 GiB again
@@ -26,7 +26,7 @@ see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 1. Create the 1Password fields below (`keyring-password` included: `provision` needs it), the Tailscale auth key field (see [Tailscale](#tailscale)) and the two TrueNAS fields the first `deploy` needs (see [Home Assistant config share](#home-assistant-config-share)).
 2. `OP_VAULT=home-ops nx run firstmate-vm:plan` shows what Terraform would create and changes nothing.
 3. `OP_VAULT=home-ops nx run firstmate-vm:provision` creates the VM.
-4. `OP_VAULT=home-ops nx run firstmate-vm:deploy` sets up the guest. Run it again at any time.
+4. `OP_VAULT=home-ops nx run firstmate-vm:deploy` sets up the guest. Drain active work and plan a safe window before running it again.
 5. `OP_VAULT=home-ops nx run firstmate-vm:verify` prints PASS or FAIL per check.
 
 | Target                            | What it does                                                                                                                                                          | Changes something |

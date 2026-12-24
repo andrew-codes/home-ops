@@ -81,7 +81,7 @@ class TailscaleJoinTests(unittest.TestCase):
             record.touch()
             result = subprocess.run(
                 [ANSIBLE, "-vvv", "--inventory", "localhost,",
-                 "--start-at-task", "Ask the daemon whether the node is connected",
+                 "--start-at-task", "Wait for a settled Tailscale status",
                  "--extra-vars", json.dumps({
                      "ansible_connection": "local", "ansible_python_interpreter": sys.executable}),
                  str(root / "play.yml")],

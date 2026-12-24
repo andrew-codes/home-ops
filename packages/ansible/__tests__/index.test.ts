@@ -110,6 +110,35 @@ case "$ENDING" in SIG*) exec sleep 60 ;; *) exit "$ENDING" ;; esac
       .then(() => process.exit(0), () => process.exit(1))
   `
 
+  test("passes a playbook path with spaces and an apostrophe as one argument", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "run playbook-"))
+    const bin = join(directory, "bin")
+    const record = join(directory, "args.txt")
+    const playbook = join(directory, "operator's playbook.yml")
+    mkdirSync(bin)
+    writeFileSync(
+      join(bin, "ansible-playbook"),
+      '#!/bin/sh\nprintf "%s\\n" "$@" > "$RECORD"\n',
+      { mode: 0o755 },
+    )
+    const previousPath = process.env.PATH
+    const previousRecord = process.env.RECORD
+    process.env.PATH = `${bin}:${previousPath}`
+    process.env.RECORD = record
+    try {
+      await runPlaybook(playbook, ["localhost"])
+      expect(readFileSync(record, "utf8").trimEnd().split("\n").at(-1)).toBe(
+        playbook,
+      )
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH
+      else process.env.PATH = previousPath
+      if (previousRecord === undefined) delete process.env.RECORD
+      else process.env.RECORD = previousRecord
+      rmSync(directory, { recursive: true, force: true })
+    }
+  }, 30_000)
+
   test("sets no secrets variable when there are no secrets", async () => {
     const directory = mkdtempSync(join(tmpdir(), "run-playbook-"))
     const bin = join(directory, "bin")

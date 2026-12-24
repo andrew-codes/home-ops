@@ -31,10 +31,97 @@
       - update
   changed_when: false
 
-- name: Install Tailscale
-  ansible.builtin.apt:
-    name: tailscale
-    state: latest
+- name: Find versions in the signed Tailscale repository
+  ansible.builtin.command:
+    argv:
+      - apt-cache
+      - -o
+      - Dir::Etc::sourcelist=/etc/apt/sources.list.d/tailscale.list
+      - -o
+      - Dir::Etc::sourceparts=-
+      - madison
+      - tailscale
+  register: tailscale_available
+  changed_when: false
+
+- name: Require a stable Tailscale package
+  ansible.builtin.assert:
+    that:
+      - tailscale_available.stdout_lines | length > 0
+    fail_msg: The signed Tailscale repository has no package for this architecture.
+    quiet: true
+
+- name: Read the installed Tailscale version
+  ansible.builtin.command:
+    argv:
+      - dpkg-query
+      - -W
+      - '-f=${db:Status-Status} ${Version}'
+      - tailscale
+  register: tailscale_installed
+  changed_when: false
+  failed_when: tailscale_installed.rc not in [0, 1]
+
+- name: Compare the installed and stable versions
+  ansible.builtin.command:
+    argv:
+      - dpkg
+      - --compare-versions
+      - "{{ tailscale_installed.stdout.split(' ')[1] }}"
+      - ge
+      - "{{ tailscale_available.stdout_lines[0].split('|')[1] | trim }}"
+  register: tailscale_current
+  changed_when: false
+  failed_when: tailscale_current.rc not in [0, 1]
+  when: tailscale_installed.rc == 0 and tailscale_installed.stdout.startswith('installed ')
+
+- name: Install the signed stable Tailscale package when needed
+  when: tailscale_current is skipped or tailscale_current.rc == 1
+  block:
+    - name: Create a temporary package directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: tailscale-package-
+      register: tailscale_package_dir
+      changed_when: false
+
+    - name: Download Tailscale from its signed repository
+      ansible.builtin.command:
+        argv:
+          - apt-get
+          - -o
+          - Dir::Etc::sourcelist=/etc/apt/sources.list.d/tailscale.list
+          - -o
+          - Dir::Etc::sourceparts=-
+          - download
+          - "tailscale={{ tailscale_available.stdout_lines[0].split('|')[1] | trim }}"
+        chdir: "{{ tailscale_package_dir.path }}"
+      changed_when: false
+
+    - name: Find the downloaded package
+      ansible.builtin.find:
+        paths: "{{ tailscale_package_dir.path }}"
+        patterns: 'tailscale_*.deb'
+      register: tailscale_package_file
+
+    - name: Require one downloaded package
+      ansible.builtin.assert:
+        that:
+          - tailscale_package_file.matched == 1
+        quiet: true
+
+    - name: Install Tailscale
+      ansible.builtin.apt:
+        deb: "{{ tailscale_package_file.files[0].path }}"
+      environment:
+        NEEDRESTART_MODE: l
+  always:
+    - name: Remove the temporary package directory
+      ansible.builtin.file:
+        path: "{{ tailscale_package_dir.path }}"
+        state: absent
+      when: tailscale_package_dir.path is defined
+      changed_when: false
 
 - name: Enable and start tailscaled
   ansible.builtin.systemd:

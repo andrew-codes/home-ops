@@ -11,27 +11,30 @@
   ansible.builtin.import_tasks: tailscale-package.yml
 
 - name: Ask the daemon whether the node is connected
-  ansible.builtin.command: tailscale status --json
-  register: tailscale_status
-  changed_when: false
-  failed_when: false
-  until: >-
-    tailscale_status.rc == 0 and tailscale_status.stdout | length > 0 and
-    (tailscale_status.stdout | from_json).BackendState in ['Running', 'NeedsLogin']
-  retries: "{{ tailscale_status_retries | default(30) }}"
-  delay: "{{ tailscale_status_delay | default(2) }}"
-  check_mode: false
-  no_log: true
+  block:
+    - name: Wait for a settled Tailscale status
+      ansible.builtin.command: tailscale status --json
+      register: tailscale_status
+      changed_when: false
+      until: >-
+        tailscale_status.rc == 0 and tailscale_status.stdout | length > 0 and
+        (tailscale_status.stdout | from_json).BackendState in ['Running', 'NeedsLogin']
+      retries: "{{ tailscale_status_retries | default(30) }}"
+      delay: "{{ tailscale_status_delay | default(2) }}"
+      check_mode: false
+      no_log: true
+  rescue:
+    - name: Report that Tailscale did not become ready
+      ansible.builtin.fail:
+        msg: Tailscale did not report a settled status; check the daemon before trying again.
 
-- name: Require a settled Tailscale status
+- name: Protect an existing node key
   ansible.builtin.assert:
     that:
-      - tailscale_status.rc == 0
-      - (tailscale_status.stdout | from_json).BackendState in ['Running', 'NeedsLogin']
       - >-
         (tailscale_status.stdout | from_json).BackendState != 'NeedsLogin' or
         not ((tailscale_status.stdout | from_json).HaveNodeKey | default(false) | bool)
-    fail_msg: Tailscale is not ready for a fresh join; check its status and existing enrollment.
+    fail_msg: Tailscale has an existing node key but needs login; check its enrollment before trying again.
     quiet: true
 
 - name: Work out whether the node needs joining
