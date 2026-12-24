@@ -675,11 +675,11 @@ The rule every panel applies at a point in time, floored to the grid (`$__from` 
   50 points it would draw weeks and a bar would skip the rest of each. Grafana puts the steps at midnight UTC for an
   absolute range and at midnight in the browser's offset for a relative one. The first bar is cut at the range's start and
   the last at its end (both edges use the stat's rule, also when the end falls exactly on a midnight), so over a range with
-  no pause the bars add up to the stat above them. Grafana draws a bar at most 200 pixels wide whatever `barWidthFactor` says, so on a range shorter than the plot's width in pixels divided by 200 days (2 days on a 400-pixel plot, 5 on a 1000-pixel one) the bars are narrower than a day and a first bar clipped by the range's start can lie outside the drawn area; its closes are still in the legend total and the stat. A bar has a value, 0 when nothing closed, wherever both ends are known, and a day that deleted a task can read
+  no pause the buckets the query returns, and the legend total, add up to the stat above them. Grafana draws a bar at most 200 pixels wide whatever `barWidthFactor` says, so on a range shorter than the plot's width in pixels divided by 200 days (2 days on a 400-pixel plot, 5 on a 1000-pixel one) the bars are narrower than a day and a first bar clipped by the range's start can lie outside the drawn area, so the bars a person can see may add up to less than the stat; its closes are still in the legend total and the stat. A bar has a value, 0 when nothing closed, wherever both ends are known, and a day that deleted a task can read
   negative.
 - **When snapshots are missing**, a pause leaves the totals inside it unknown. A stat whose start or end falls in a pause
   is **Unavailable** and the bars on either side of a missing midnight are left out. The stat over a range that
-  contains a pause still includes what closed during it, because it is a difference of two known totals, so the bars add
+  contains a pause still includes what closed during it, because it is a difference of two known totals, so the buckets add
   up to it only where the range holds no pause.
 - **Before the record and after pruning**: a range that starts at or before the origin counts from zero. A range that
   starts after the origin where the store no longer holds a snapshot (an outage, or samples pruned after the store's two
@@ -702,8 +702,8 @@ wrong selector, `increase()`, counting samples, a borrowed older snapshot at a h
 instead of by the marker) were run once against the final queries and the tests each broke are kept with the change's
 evidence, not as permanent tests tied to the queries' wording. Reading a range end that falls exactly on a midnight as an interior midnight fails the live-midnight test, which pins the
 query's now() to a minute after a midnight whose snapshot has not been written (a complete 23:55 snapshot and nothing at
-midnight) and checks both charts and the stat. The panels have not been
-drawn in a real browser, and no pre-merge read of the live store counts as proof: the live confirmation is made after
+midnight) and checks both charts and the stat. Both rows were drawn in a
+headless browser in a non-UTC zone as earlier evidence at an earlier head, and no pre-merge read of the live store counts as proof: the live confirmation is made after
 merge from the computer the project's rules name.
 
 **Known limits.** The newest snapshot up to 15 minutes old stands in for a range end within 15 minutes of now, so closes
