@@ -14,6 +14,8 @@ const keys = (value: object | undefined): string =>
 const describeFirewall = (
   observed: RunnerObserved,
   versionKnown: boolean,
+  /** Another network's preflight, in place of the Mac's. */
+  evidence = shapeEvidence(observed),
 ): string[] => {
   const lines: string[] = ["", "Firewall zones (name, key, networks):"]
   for (const zone of observed.zones) {
@@ -58,7 +60,7 @@ const describeFirewall = (
   lines.push(
     `Port profile fields (of "${profile?.name ?? "none"}"): ${keys(profile)}`,
   )
-  const { missing, notes } = shapeEvidence(observed)
+  const { missing, notes } = evidence
   lines.push(
     "",
     versionKnown

@@ -1,9 +1,12 @@
+import { ciZoneOf } from "../ci/ownership"
+import { wantedFor } from "../ci/plan"
 import type { RunnerPort, SshSource } from "./config"
 import { normalizeMac } from "./config"
 import type { Check } from "../ports"
 import { currentProfileId } from "../storage/plan"
 import type { RunnerObserved } from "./plan"
 import {
+  blockedZones,
   conflictingAllows,
   desiredPolicies,
   duplicateNames,
@@ -84,7 +87,7 @@ const verifyRunner = (
       gatewayZone: gateway._id,
       externalZone: external._id,
       internalZone: internal._id,
-      otherZones: observed.zones.filter((entry) => entry._id !== zone._id),
+      otherZones: blockedZones(observed.zones, observed.networks),
       sources,
     })
     const found = wanted.map((policy) =>
@@ -125,6 +128,31 @@ const verifyRunner = (
     checks.push({
       name: "the runner zone and the Internal, Gateway and External zones exist",
       ok: false,
+    })
+  }
+
+  // The CI network's zone gets no block from here, so its own blocks between
+  // the two have to be there.
+  const ciZone = ciZoneOf(observed.zones, observed.networks)
+  if (ciZone && zone) {
+    const facing = (
+      wantedFor(observed.zones, { macbook: [], k8sMain: [] }) ?? []
+    ).filter(
+      (policy) =>
+        policy.action === "BLOCK" &&
+        (policy.source?.zone_id === zone._id ||
+          policy.destination?.zone_id === zone._id),
+    )
+    checks.push({
+      name: `the CI network blocks "${RUNNER.zoneName}" both ways (run nx run unifi:ci-apply if not)`,
+      ok:
+        facing.length === 2 &&
+        facing.every((policy) => {
+          const stored = observed.policies.find(
+            (entry) => entry.name === policy.name,
+          )
+          return stored !== undefined && samePolicy(stored, policy)
+        }),
     })
   }
 

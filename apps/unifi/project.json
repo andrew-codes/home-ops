@@ -68,6 +68,38 @@
         "mode": "verify"
       }
     },
+    "ci-probe": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/ci.ts",
+        "cwd": "{projectRoot}",
+        "mode": "probe"
+      }
+    },
+    "ci-plan": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/ci.ts",
+        "cwd": "{projectRoot}",
+        "mode": "plan"
+      }
+    },
+    "ci-apply": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/ci.ts",
+        "cwd": "{projectRoot}",
+        "mode": "apply"
+      }
+    },
+    "ci-verify": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/ci.ts",
+        "cwd": "{projectRoot}",
+        "mode": "verify"
+      }
+    },
     "test": {
       "executor": "nx:run-commands",
       "outputs": ["{projectRoot}/.test-runs/unit"],
