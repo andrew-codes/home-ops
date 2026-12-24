@@ -84,6 +84,24 @@ describe("the runner and CI networks together", () => {
     expect(await ci(controller)).toBe(true)
   })
 
+  test("blocks a zone named CI that does not hold the CI network", async () => {
+    const controller = fakeController()
+    controller.state.zones.push({ _id: "z-other", name: "CI", network_ids: [] })
+
+    await runner(controller, "apply")
+
+    expect(
+      controller.state.policies
+        .filter((policy) => policy.name.startsWith("Runner network - "))
+        .map((policy) => policy.name),
+    ).toEqual(
+      expect.arrayContaining([
+        "Runner network - block to CI",
+        "Runner network - block from CI",
+      ]),
+    )
+  })
+
   test("runner verify fails until the CI network blocks the two from each other", async () => {
     const controller = fakeController()
     await ci(controller)

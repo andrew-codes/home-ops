@@ -114,8 +114,8 @@ The policies, in the order the firewall evaluates them:
 2. DNS (TCP and UDP 53) to the gateway's own address only (`192.168.40.1`). Nothing else in the Gateway zone is reachable.
 3. Block every private range (`10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `169.254/16`) towards the External zone, before the one allow, so a name that resolves to a private address is not reachable.
 4. HTTPS (TCP 443) to the names in `ALLOWED_DOMAINS` (`src/runner/settings.ts`): GitHub, its container registry, the package sources and two Apple names (`apple.com`, `cdn-apple.com`) meant for macOS updates. Whether those two names are enough for updates is not proven until the update row under [After the apply](#after-the-apply-what-is-observed-and-by-whom) has passed. By name, not by address.
-5. Block to every other zone (Internal, External, Gateway, VPN and any later one, bar the [CI zone](#ci-network), which the CI network's own policies block both ways), one policy each, for IPv4 and IPv6 alike, so the LAN, the NAS, Home Assistant, the Kubernetes API and the Proxmox API are out. A zone added later gets its block the next time the plan runs.
-6. Block every new connection (states `NEW` and `INVALID`) from every other zone into the runner network, one policy each, after the SSH allows of rule 1. Replies to what the Mac started are not new connections and pass. So SSH from the three listed sources is the only way in, and the verify below checks that no other allow exists.
+5. Block to every other zone (Internal, External, Gateway, VPN and any later one, bar the zone that holds the [CI network](#ci-network), which the CI network's own policies block both ways), one policy each, for IPv4 and IPv6 alike, so the LAN, the NAS, Home Assistant, the Kubernetes API and the Proxmox API are out. A zone added later gets its block the next time the plan runs.
+6. Block every new connection (states `NEW` and `INVALID`) from every other zone into the runner network, with the same exception for the CI network's zone, one policy each, after the SSH allows of rule 1. Replies to what the Mac started are not new connections and pass. So SSH from the three listed sources is the only way in, and the verify below checks that no other allow exists.
 
 The addresses of the cluster node, firstmate and the captain's computers come from 1Password and the environment, not from this repository.
 
@@ -152,7 +152,7 @@ The Mac's port is changed only after a fresh read of the controller shows the is
 
 - the Network application is a known version (`11.x`);
 - the controller has what the plan describes, each of our policies is listed once, they are in the planned order (their `index` rises), every other zone's new connections into `Runners` are blocked, and no other policy allows traffic into or out of the `Runners` zone;
-- once a `CI` zone exists, the CI network's two block policies for `Runners` are enabled and as planned;
+- once the CI network's zone exists, its two block policies for `Runners` are enabled and as planned (a zone only named `CI` is blocked like any other);
 - the port is listed in `src/runner/ports.json` and is not an uplink, the zone holds only the runner network and DHCP is on;
 - the Mac, asked over SSH as `RUNNER_MAC_SSH` (allowed from the captain's computers by rule 1), has its default route out of an address on the runner network and through the runner gateway, `RUNNER_MAC_SSH` is that address, its DHCP lease came from the runner gateway, and the gateway answers a DNS query for `github.com` when asked directly. Every probe below then needs the Mac's route to its target to leave through that same interface, and is bound to that address (`curl --interface`, `nc -s`, IPv4, no proxy); if the path cannot be established, that is a FAIL;
 - from the Mac, `curl` gets a 2xx or 3xx answer over HTTPS from `github.com` and `pypi.org`;
@@ -220,21 +220,31 @@ Run these from the MacBook Pro whose address is in `CI_MACBOOK_IPS`. Reserve tha
 ```bash
 export OP_VAULT='<vault>'
 export CI_MACBOOK_IPS="$(ipconfig getifaddr "$(route -n get default | awk '/interface:/{print $2}')")"
+nx run unifi:ci-probe                  # first run: shows the router's fingerprint, sends no login
+export UNIFI_TLS_FINGERPRINT='<fingerprint>'
 nx run unifi:ci-probe                  # read-only: the field names, whether the VLAN is free, the node's port
 nx run unifi:ci-plan                   # read-only: what would change
 UNIFI_CI=apply nx run unifi:ci-apply
 nx run unifi:ci-verify                 # read-only PASS/FAIL
 ```
 
-Without `UNIFI_CI=apply`, `ci-apply` prints the plan and says `HELD`. Credentials, `UNIFI_PORT` and `UNIFI_TLS_FINGERPRINT` are as for storage.
+Without `UNIFI_CI=apply`, `ci-apply` prints the plan and says `HELD`. Credentials and `UNIFI_PORT` are as for storage.
+
+### The fingerprint is required
+
+No `ci-*` command logs in until `UNIFI_TLS_FINGERPRINT` is set and the router's certificate matches it. Without it, `ci-probe` only shows the fingerprint and the other commands stop. Check the value before setting it: open the router's console in a browser and compare the certificate's SHA-256 fingerprint. A replaced certificate stops every command until you check the new one and set it.
 
 ### The node's switch port
 
-`ci-probe`, `ci-plan`, `ci-apply` and `ci-verify` find the port behind `pve-node-2` in the controller's client list (by `pve-node-2/host` or `pve-node-2/hostname`) and fail when its profile would drop the tagged VLAN. When the controller does not list the node, the check says so and fails. Set `CI_NODE_PORT='<switch mac>/<port>'` to name the port instead. Only that one port is read: uplinks between switches are not checked.
+`ci-probe`, `ci-plan`, `ci-apply` and `ci-verify` find the port behind `pve-node-2` in the controller's client list (by `pve-node-2/host` or `pve-node-2/hostname`) and judge it from what the switch reports, its profile and its own settings. Set `CI_NODE_PORT='<switch mac>/<port>'` to name the port instead. Only that one port is read: uplinks between switches are not checked.
+
+- `PASS`: a setting says the port carries the tagged VLAN.
+- `FAIL` with a reason such as a disabled or access-only port: it would drop the VLAN. `ci-probe` and `ci-plan` exit non-zero and `ci-apply` writes nothing.
+- `FAIL` with `cannot be told` or `not checked` (node not listed, switch not adopted, nothing reported): `ci-apply` still builds the network, but the run and `ci-verify` do not pass until the port can be read.
 
 ### How apply writes
 
-Every allow is written disabled. When each rule, the order and the absence of other allows read back as planned, the allows are enabled one at a time, each read back. Any failure disables all of them and says whether each one reads back disabled. A change to anything but an allow is refused while a device is on the CI network, so stop the VM first; repairing an allow is not. A VLAN or subnet another network uses, a network or zone named `CI` that is not ours, and a policy under our prefix that is not exactly ours all stop the run.
+A new network is created switched off. Every allow is written disabled and checked to be stored that way. When the network, its zone, each rule, the order and the absence of other allows read back as planned, the network is switched on and the allows are enabled one at a time, each read back. Any failure disables all of them and says whether each one reads back disabled. Apply reads the controller again before it writes and judges that read, not the printed plan. A change to anything but an allow is refused while a device is on the CI network, so stop the VM first; repairing an allow is not. A VLAN or subnet another network uses, a network or zone named `CI` that is not ours, and a policy under our prefix that is not exactly ours all stop the run.
 
 ### Rollback
 
@@ -242,11 +252,11 @@ Every allow is written disabled. When each rule, the order and the absence of ot
 UNIFI_CI=remove nx run unifi:ci-apply
 ```
 
-Stop the VM first: it refuses while a device is on the network. It deletes the allows, then the blocks, the network and the zone. It keeps what it cannot tell is ours, and keeps the zone while someone else's policy refers to it.
+Stop the VM first: it refuses while a device is on the network. It needs the fingerprint too. It deletes the allows, then the blocks, the network and the zone. It keeps what it cannot tell is ours, and keeps the zone while someone else's policy refers to it. If the zone is not deleted after the network was, the run says `INCOMPLETE` and keeps saying so: delete the empty `CI` zone in the UniFi console.
 
 ### What is not proven
 
-Not proven against a live UDM: the address match and comma separated port list on the allows, the field names of a gateway network without DHCP, and that the controller's own return rules leave the blocks in the planned order. The tests use an in-memory controller. `ci-verify` reads what the controller stores, so that the router refuses CI is only shown by a probe from a runner pod once the cluster is up.
+Not proven against a live UDM: the address match and comma separated port list on the allows, the field names of a gateway network without DHCP, that a switched off network can join a zone, which port settings the switch reports, and that the controller's own return rules leave the blocks in the planned order. The tests use an in-memory controller. `ci-verify` reads what the controller stores, so that the router refuses CI is only shown by a probe from a runner pod once the cluster is up.
 
 ## Where this fits
 

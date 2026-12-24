@@ -3,33 +3,48 @@
 // router's default; allow CI to the internet on any port; allow SSH and the
 // Kubernetes API in from the MacBook Pro only, and the metric ports in from
 // k8s-main only.
-import type { FirewallPolicyBody, FirewallZone } from "@ha/unifi-client"
+import type { FirewallPolicyBody } from "@ha/unifi-client"
 
-import { PRIVATE_RANGES } from "../../runner/settings"
-import { wantedFor } from "../plan"
+import { run } from "../run"
+import { NODE, fakeController } from "../test-support/controller"
 
-const zone = (id: string, name: string, key?: string): FirewallZone => ({
-  _id: id,
-  name,
-  ...(key ? { zone_key: key } : {}),
-})
+/** Zones beside the in-memory controller's own, one of them unheard of. */
+const MORE_ZONES = [
+  { _id: "z-hot", name: "Hotspot", zone_key: "hotspot", network_ids: [] },
+  { _id: "z-run", name: "Runners", network_ids: [] },
+  { _id: "z-cam", name: "Cameras", network_ids: [] },
+]
 
-const ZONES = [
-  zone("internal", "Internal", "internal"),
-  zone("external", "External", "external"),
-  zone("gateway", "Gateway", "gateway"),
-  zone("vpn", "Vpn", "vpn"),
-  zone("hotspot", "Hotspot", "hotspot"),
-  zone("dmz", "Dmz", "dmz"),
-  zone("runners", "Runners"),
-  zone("added-later", "Cameras"),
-  zone("ci", "CI"),
+const ZONE_NAMES = [
+  "Internal",
+  "External",
+  "Gateway",
+  "Vpn",
+  "Dmz",
+  ...MORE_ZONES.map((zone) => zone.name),
 ]
 
 const MACBOOK = "10.9.0.20"
 const K8S = "10.9.0.10"
 const OTHER = "10.9.0.99"
-const PUBLIC = "203.0.113.7"
+const PUBLIC = ["203.0.113.7", "8.8.8.8"]
+/**
+ * Both ends of each private range, storage and a home device. Typed here, not
+ * taken from the ranges the policies are built from.
+ */
+const HOME = [
+  "10.0.0.1",
+  "10.255.255.254",
+  "172.16.0.1",
+  "172.31.255.254",
+  "192.168.0.1",
+  "192.168.20.1",
+  "192.168.40.101",
+  "192.168.255.254",
+  "100.64.0.1",
+  "100.127.255.254",
+  "169.254.1.1",
+]
 
 interface Connection {
   from: { zone: string; ip: string }
@@ -85,13 +100,19 @@ const decide = (
   policies.find((policy) => matches(policy, connection))?.action
 
 /** The captain's words, not the policies: what may open a new connection. */
-const mayOpen = (c: Connection): boolean => {
-  const isPrivate = [...PRIVATE_RANGES].some((range) => inRange(c.to.ip, range))
-  if (c.from.zone === "ci") {
-    return c.to.zone === "external" && c.family === "IPV4" && !isPrivate
+const mayOpen = (
+  c: Connection,
+  zones: { ci: string; internal: string; external: string },
+): boolean => {
+  if (c.from.zone === zones.ci) {
+    return (
+      c.to.zone === zones.external &&
+      c.family === "IPV4" &&
+      PUBLIC.includes(c.to.ip)
+    )
   }
   if (
-    c.from.zone !== "internal" ||
+    c.from.zone !== zones.internal ||
     c.family !== "IPV4" ||
     c.protocol !== "tcp"
   ) {
@@ -104,19 +125,8 @@ const mayOpen = (c: Connection): boolean => {
 }
 
 /** Every new connection into or out of CI over these addresses and ports. */
-const connections = (): Connection[] => {
-  const others = ZONES.filter((entry) => entry._id !== "ci").map((z) => z._id)
-  // A public address, one in each private range, storage's and a home device's.
-  const destinations = [
-    PUBLIC,
-    "8.8.8.8",
-    "10.9.0.30",
-    "172.16.4.4",
-    "192.168.20.1",
-    "192.168.40.101",
-    "100.100.1.1",
-    "169.254.1.1",
-  ]
+const connections = (others: string[], ci: string): Connection[] => {
+  const destinations = [...PUBLIC, ...HOME]
   const ports = [22, 53, 80, 443, 3493, 6443, 8006, 8123, 9100, 30080]
   const kinds = (["tcp", "udp", "icmp"] as const).flatMap((protocol) =>
     (["IPV4", "IPV6"] as const).flatMap((family) =>
@@ -132,75 +142,93 @@ const connections = (): Connection[] => {
       ports.flatMap((port) => [
         ...destinations.map((ip) => ({
           ...kind,
-          from: { zone: "ci", ip: "192.168.50.10" },
+          from: { zone: ci, ip: "192.168.50.10" },
           to: { zone: other, ip, port },
         })),
         ...[MACBOOK, K8S, OTHER].map((ip) => ({
           ...kind,
           from: { zone: other, ip },
-          to: { zone: "ci", ip: "192.168.50.10", port },
+          to: { zone: ci, ip: "192.168.50.10", port },
         })),
       ]),
     ),
   )
 }
 
-const wanted = () =>
-  wantedFor(ZONES, {
-    macbook: [MACBOOK],
-    k8sMain: [K8S],
-  }) as FirewallPolicyBody[]
+/**
+ * What the controller holds after an apply, in the order it evaluates it.
+ */
+const applied = async () => {
+  const controller = fakeController()
+  controller.state.zones.push(...structuredClone(MORE_ZONES))
+  await run("apply", {
+    session: controller.session,
+    sources: { macbook: [MACBOOK], k8sMain: [K8S] },
+    node: NODE,
+    env: { UNIFI_CI: "apply" },
+    out: () => undefined,
+  })
+  const policies = [...controller.state.policies].sort(
+    (a, b) => a.index - b.index,
+  ) as unknown as FirewallPolicyBody[]
+  const zoneId = (name: string): string =>
+    controller.state.zones.find((zone) => zone.name === name)?._id ?? ""
+  return { policies, zoneId }
+}
 
 describe("who may open a connection into or out of CI", () => {
-  test("every new connection is decided by a named policy, and only the asked ones are allowed", () => {
-    const policies = wanted()
-    const all = connections()
+  test("every new connection is decided by a stored policy, and only the asked ones are allowed", async () => {
+    const { policies, zoneId } = await applied()
+    const ids = {
+      ci: zoneId("CI"),
+      internal: zoneId("Internal"),
+      external: zoneId("External"),
+    }
+    const all = connections(ZONE_NAMES.map(zoneId), ids.ci)
 
-    const wrong = all.filter((connection) => {
-      const action = decide(policies, connection)
-      return action !== (mayOpen(connection) ? "ALLOW" : "BLOCK")
-    })
+    const wrong = all.filter(
+      (connection) =>
+        decide(policies, connection) !==
+        (mayOpen(connection, ids) ? "ALLOW" : "BLOCK"),
+    )
 
     expect(all.length).toBeGreaterThan(10000)
     expect(wrong.slice(0, 5)).toEqual([])
   })
 
-  test("replies to the MacBook Pro and k8s-main are not blocked on the way back", () => {
+  test("replies to the MacBook Pro and k8s-main are not blocked on the way back", async () => {
+    const { policies, zoneId } = await applied()
     const reply = {
-      from: { zone: "ci", ip: "192.168.50.10" },
-      to: { zone: "internal", ip: MACBOOK, port: 50000 },
+      from: { zone: zoneId("CI"), ip: "192.168.50.10" },
+      to: { zone: zoneId("Internal"), ip: MACBOOK, port: 50000 },
       protocol: "tcp" as const,
       family: "IPV4" as const,
       state: "ESTABLISHED" as unknown as "NEW",
     }
 
-    expect(decide(wanted(), reply)).toBeUndefined()
+    expect(decide(policies, reply)).toBeUndefined()
   })
 
-  test.each([
-    "Internal",
-    "External",
-    "Gateway",
-    "Vpn",
-    "Hotspot",
-    "Dmz",
-    "Runners",
-    "Cameras",
-  ])("blocks CI and %s from each other by name", (name) => {
-    const policies = wanted()
+  test.each(ZONE_NAMES)(
+    "blocks CI and %s from each other by name",
+    async (name) => {
+      const { policies } = await applied()
 
-    for (const suffix of [`block to ${name}`, `block from ${name}`]) {
-      expect(
-        policies.find((policy) => policy.name === `CI network - ${suffix}`)
-          ?.action,
-      ).toBe("BLOCK")
-    }
-  })
+      for (const suffix of [`block to ${name}`, `block from ${name}`]) {
+        expect(
+          (policies as unknown as Array<{ name: string; action: string }>).find(
+            (policy) => policy.name === `CI network - ${suffix}`,
+          )?.action,
+        ).toBe("BLOCK")
+      }
+    },
+  )
 
-  test("blocks the storage network by name", () => {
-    const policy = wanted().find(
-      (entry) => entry.name === "CI network - block storage",
-    )
+  test("blocks the storage network by name", async () => {
+    const { policies } = await applied()
+    const policy = (
+      policies as unknown as Array<FirewallPolicyBody & { name: string }>
+    ).find((entry) => entry.name === "CI network - block storage")
 
     expect(policy?.action).toBe("BLOCK")
     expect(policy?.destination?.ips).toEqual(["192.168.20.0/29"])

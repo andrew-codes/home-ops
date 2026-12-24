@@ -18,6 +18,7 @@ import {
 } from "../runner/plan"
 import { KNOWN_MAJOR_VERSIONS, PRIVATE_RANGES } from "../runner/settings"
 import type { CiSources } from "./config"
+import { holdsOnly, isOurNetwork } from "./ownership"
 import {
   CI,
   CI_METRIC_PORTS,
@@ -65,11 +66,6 @@ const MANAGED_NETWORK_KEYS = [
   "ipv6_interface_type",
 ] as const
 
-const isOurNetwork = (network: UnifiNetwork): boolean =>
-  network.purpose === desiredNetwork.purpose &&
-  Number(network.vlan) === CI.vlan &&
-  network.ip_subnet === CI.gatewaySubnet
-
 const networkDrift = (network: UnifiNetwork): Partial<UnifiNetwork> =>
   Object.fromEntries(
     MANAGED_NETWORK_KEYS.filter(
@@ -83,18 +79,39 @@ const ownNetwork = (observed: RunnerObserved): UnifiNetwork | undefined =>
 const ownZone = (zones: FirewallZone[]): FirewallZone | undefined =>
   zones.find((entry) => entry.name === CI.zoneName)
 
-const holdsOnly = (zone: FirewallZone, network: UnifiNetwork): boolean =>
-  (zone.network_ids ?? []).length === 1 && zone.network_ids?.[0] === network._id
-
-/** Other networks that already use the VLAN or any of the subnet. */
-const vlanClashes = (observed: RunnerObserved): UnifiNetwork[] =>
-  observed.networks.filter(
+/**
+ * Other networks that already use the VLAN or any of the subnet. Only the one
+ * network this makes is let off: a name alone does not make one ours.
+ */
+const vlanClashes = (observed: RunnerObserved): UnifiNetwork[] => {
+  const named = observed.networks.filter(
+    (network) => network.name === CI.networkName,
+  )
+  const [managed] = named.length === 1 ? named.filter(isOurNetwork) : []
+  return observed.networks.filter(
     (network) =>
-      network.name !== CI.networkName &&
+      network !== managed &&
       (Number(network.vlan) === CI.vlan ||
         (network.ip_subnet !== undefined &&
           overlaps(network.ip_subnet, CI.gatewaySubnet))),
   )
+}
+
+/**
+ * The preflight for what CI writes: the runner's, bar the DHCP pool and port
+ * profile fields, which nothing here sets.
+ */
+const ciShapeEvidence = (
+  observed: RunnerObserved,
+): { missing: string[]; notes: string[] } => ({
+  missing: shapeEvidence(observed, {
+    network: Object.keys(desiredNetwork),
+    profile: [],
+  }).missing,
+  notes: [
+    "Only confirmed by reading each rule back after it is written: the address match and port list on the allows. Every allow is written disabled and enabled after every rule reads back.",
+  ],
+})
 
 /** The clients on the CI network: in practice the CI VM. */
 const clientsOnNetwork = (observed: RunnerObserved) => {
@@ -294,7 +311,7 @@ const buildPlan = (
     name: `the Network application version is one this was written for (${KNOWN_MAJOR_VERSIONS.join(", ")}x)`,
     ok: versionKnown,
   })
-  const { missing } = shapeEvidence(observed)
+  const { missing } = ciShapeEvidence(observed)
   checks.push({
     name: `the controller shows the fields this preflight lists on existing objects${missing.length ? ` (not seen: ${missing.join(", ")})` : ""}`,
     ok: missing.length === 0,
@@ -332,8 +349,12 @@ const buildPlan = (
 
   const zone = ownZone(observed.zones)
   if (zone) {
+    const empty =
+      (zone.network_ids ?? []).length === 0
+        ? " (it holds no network: if a rollback left it, delete it in the UniFi console and apply again)"
+        : ""
     checks.push({
-      name: `existing zone "${CI.zoneName}" is ours: it holds the CI network and nothing else`,
+      name: `existing zone "${CI.zoneName}" is ours: it holds the CI network and nothing else${empty}`,
       ok: network !== undefined && holdsOnly(zone, network),
     })
   } else {
@@ -380,6 +401,7 @@ const buildPlan = (
 export type { CiPlan, PolicyContext, Step }
 export {
   buildPlan,
+  ciShapeEvidence,
   clientsOnNetwork,
   conflictingAllows,
   desiredNetwork,

@@ -1,4 +1,5 @@
-import { ownZone, wantedFor } from "../ci/plan"
+import { ciZoneOf } from "../ci/ownership"
+import { wantedFor } from "../ci/plan"
 import type { RunnerPort, SshSource } from "./config"
 import { normalizeMac } from "./config"
 import type { Check } from "../ports"
@@ -86,7 +87,7 @@ const verifyRunner = (
       gatewayZone: gateway._id,
       externalZone: external._id,
       internalZone: internal._id,
-      otherZones: blockedZones(observed.zones),
+      otherZones: blockedZones(observed.zones, observed.networks),
       sources,
     })
     const found = wanted.map((policy) =>
@@ -132,7 +133,7 @@ const verifyRunner = (
 
   // The CI network's zone gets no block from here, so its own blocks between
   // the two have to be there.
-  const ciZone = ownZone(observed.zones)
+  const ciZone = ciZoneOf(observed.zones, observed.networks)
   if (ciZone && zone) {
     const facing = (
       wantedFor(observed.zones, { macbook: [], k8sMain: [] }) ?? []

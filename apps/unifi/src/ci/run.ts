@@ -9,7 +9,8 @@ import { describeController } from "../storage/probe"
 import { applyPlan, removeCi } from "./apply"
 import type { CiSources, NodeRef } from "./config"
 import { checkNodePort } from "./nodePort"
-import { buildPlan, vlanClashes } from "./plan"
+import { isOurNetwork } from "./ownership"
+import { buildPlan, ciShapeEvidence, vlanClashes } from "./plan"
 import { APPLY_ENV, CI } from "./settings"
 import { verifyCi } from "./verify"
 
@@ -73,18 +74,26 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
     describeController(info, observed, {
       switchMac: env.UNIFI_PROBE_SWITCH_MAC,
     }).forEach(out)
-    describeFirewall(observed, knownVersion(info), [
-      "Only confirmed by reading each rule back after it is written: the address match and port list on the allows. Every allow is written disabled and enabled after every rule reads back.",
-    ]).forEach(out)
+    describeFirewall(
+      observed,
+      knownVersion(info),
+      ciShapeEvidence(observed),
+    ).forEach(out)
     const clash = vlanClashes(observed)
+    const configured = observed.networks.some(
+      (network) => network.name === CI.networkName && isOurNetwork(network),
+    )
     out("")
     out(
-      clash.length === 0
-        ? `CI network: VLAN ${CI.vlan} and ${CI.gatewaySubnet} are free.`
-        : `CI network: VLAN ${CI.vlan} or ${CI.gatewaySubnet} is TAKEN by ${clash.map((n) => n.name).join(", ")}.`,
+      clash.length > 0
+        ? `CI network: VLAN ${CI.vlan} or ${CI.gatewaySubnet} is TAKEN by ${clash.map((n) => n.name).join(", ")}.`
+        : configured
+          ? `CI network: VLAN ${CI.vlan} and ${CI.gatewaySubnet} are already configured as network "${CI.networkName}".`
+          : `CI network: VLAN ${CI.vlan} and ${CI.gatewaySubnet} are free.`,
     )
-    printChecks(checkNodePort(observed, node), out)
-    return true
+    const port = checkNodePort(observed, node)
+    printChecks(port, out)
+    return !port.some((check) => check.blocks)
   }
 
   if (mode === "verify") {
@@ -122,9 +131,14 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
   }
   plan.steps.forEach((step) => out(`would: ${step.summary}`))
   plan.policyChanges.forEach((change) => out(`  would: ${change}`))
-  printChecks(checkNodePort(observed, node), out)
+  const port = checkNodePort(observed, node)
+  printChecks(port, out)
 
-  const planOk = plan.checks.every((check) => check.ok)
+  // A port that cannot be judged does not hold the run: the node may not be
+  // listed yet. One known to drop the VLAN does.
+  const planOk =
+    plan.checks.every((check) => check.ok) &&
+    !port.some((check) => check.blocks)
   if (mode === "plan" || action !== "apply") {
     if (mode === "apply") {
       out(
@@ -139,15 +153,19 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
     out("REFUSED: a check failed, so nothing was changed.")
     return false
   }
-  if (!(await stoppable(out, () => applyPlan(session, plan, sources)))) {
+  let written = observed
+  const applied = await stoppable(out, async () => {
+    const result = await applyPlan(session, sources, node)
+    written = result.observed
+    return result.lines
+  })
+  if (!applied) {
     return false
   }
 
-  // What was just written is judged on a fresh read, the node's port included:
-  // the CI network now exists, so a port that excludes it can be seen.
-  const failures = verifyCi(await observe(session), sources, node).filter(
-    (check) => !check.ok,
-  )
+  // Judged on what apply last read back, the node's port included: the CI
+  // network now exists, so a port that excludes it can be seen.
+  const failures = verifyCi(written, sources, node).filter((check) => !check.ok)
   if (failures.length > 0) {
     printChecks(failures, out)
     out("The run did not pass. Fix what failed, then run ci-verify.")

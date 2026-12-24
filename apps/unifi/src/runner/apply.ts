@@ -183,7 +183,7 @@ const ensurePolicies = async (
     gatewayZone: gateway._id,
     externalZone: external._id,
     internalZone: internal._id,
-    otherZones: blockedZones(zones),
+    otherZones: blockedZones(zones, await listNetworks(session)),
     sources,
   })
   const web = wanted.find(isWeb)

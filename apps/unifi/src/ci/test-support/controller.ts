@@ -59,6 +59,10 @@ interface Options {
   store?: (policy: Row) => Row
   /** Fails policy reads once this many writes were made. */
   failReadAfter?: number
+  /** Fails the Nth read of the policies, once. */
+  failRead?: number
+  /** Runs before every read, so a test can change what the next one sees. */
+  beforeRead?: (state: State, path: string) => void
   /** Runs after every write that took effect. */
   afterWrite?: (state: State, write: Write) => void
 }
@@ -118,6 +122,8 @@ const initialState = () => ({
       network: "Default",
     },
   ] as Row[],
+  /** What the switch itself reports for the node's port, beside its profile. */
+  reported: {} as Row,
   writes: [] as Write[],
   nextId: 1,
   nextIndex: 10000,
@@ -132,7 +138,14 @@ const fakeController = (options: Options = {}) => {
 
   const deviceState = () => {
     const base = switchState([{ idx: NODE_PORT, up: true, speed: 2500 }])
-    return { ...base, ...state.device, port_table: base.port_table }
+    return {
+      ...base,
+      ...state.device,
+      port_table: base.port_table?.map((port) => ({
+        ...port,
+        ...state.reported,
+      })),
+    }
   }
 
   const write = (entry: Write, apply: () => unknown) => {
@@ -163,8 +176,16 @@ const fakeController = (options: Options = {}) => {
     throw new Error(`no such collection: ${path}`)
   }
 
+  let policyReads = 0
   const session = {
     get: async (path: string) => {
+      options.beforeRead?.(state, path)
+      if (path === `${V2}/firewall-policies`) {
+        policyReads += 1
+        if (options.failRead === policyReads) {
+          throw new Error("injected failure reading the policies once")
+        }
+      }
       switch (path) {
         case `${LEGACY}/stat/sysinfo`:
           return { data: [{ version: "11.1.61" }] }

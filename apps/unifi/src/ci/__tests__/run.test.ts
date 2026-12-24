@@ -194,6 +194,35 @@ describe("apply", () => {
 
       expect({ at, ok: outcome.ok }).toEqual({ at, ok: false })
       expect({ at, violations }).toEqual({ at, violations: [] })
+      expect({ at, open: enabledAllows(controller.state) }).toEqual({
+        at,
+        open: [],
+      })
+    }
+  })
+
+  test("switches the allows off after any one failed policy read", async () => {
+    let total = 0
+    await apply(
+      fakeController({
+        beforeRead: (_state, path) => {
+          total += path.endsWith("/firewall-policies") ? 1 : 0
+        },
+      }),
+    )
+
+    // The first two are the reads the plan and apply start from.
+    for (let at = 3; at <= total; at++) {
+      const controller = fakeController({ failRead: at })
+
+      const outcome = await apply(controller).catch(() => ({ ok: false }))
+
+      // One lost read is either got over, and the run finishes confirmed, or
+      // it stops with every allow off.
+      expect({ at, open: enabledAllows(controller.state).length }).toEqual({
+        at,
+        open: outcome.ok ? ALLOWS.length : 0,
+      })
     }
   })
 
@@ -251,8 +280,105 @@ describe("apply", () => {
     const { ok, text } = await apply(controller)
 
     expect(ok).toBe(false)
-    expect(text).toContain("did not read back as written")
+    expect(text).toContain("was not stored switched off")
     expect(enabledAllows(controller.state)).toEqual([])
+    expect(ours(controller.state).filter((p) => p.action === "BLOCK")).toEqual(
+      [],
+    )
+    expect(
+      controller.state.networks.find((n) => n.name === "CI")?.enabled,
+    ).toBe(false)
+  })
+
+  test("switches the network on only after every rule is stored, and before any allow", async () => {
+    const controller = fakeController()
+
+    await apply(controller)
+
+    const writes = controller.state.writes
+    const networkOn = writes.findIndex(
+      (w) => w.path.includes("/rest/networkconf") && w.body?.enabled === true,
+    )
+    const lastCreate = writes.reduce(
+      (last, w, at) =>
+        w.method === "POST" && w.path.includes("firewall-policies") ? at : last,
+      -1,
+    )
+    const firstAllowOn = writes.findIndex(
+      (w) => w.body?.action === "ALLOW" && w.body.enabled === true,
+    )
+    expect(writes[0]?.body).toMatchObject({ name: "CI", enabled: false })
+    expect(networkOn).toBeGreaterThan(lastCreate)
+    expect(firstAllowOn).toBeGreaterThan(networkOn)
+  })
+
+  test.each<[string, (state: State) => void]>([
+    [
+      "the network stored with DHCP on",
+      (state) => {
+        const network = state.networks.find((n) => n.name === "CI")
+        Object.assign(network as Row, { dhcpd_enabled: true })
+      },
+    ],
+    [
+      "a second network in the zone",
+      (state) => {
+        state.zones.find((z) => z.name === "CI")?.network_ids.push("net-iot")
+      },
+    ],
+  ])("enables nothing with %s", async (_what, change) => {
+    const controller = fakeController({
+      afterWrite: (state, write) => {
+        if (write.method === "POST" && write.path.endsWith("/firewall/zone")) {
+          change(state)
+        }
+      },
+    })
+
+    const { ok } = await apply(controller)
+
+    expect(ok).toBe(false)
+    expect(enabledAllows(controller.state)).toEqual([])
+    expect(
+      controller.state.networks.find((n) => n.name === "CI")?.enabled,
+    ).toBe(false)
+  })
+
+  test("finishes on a second run after a failed first one", async () => {
+    const options: Options = { failWrite: 5 }
+    const controller = fakeController(options)
+    await apply(controller)
+    delete options.failWrite
+
+    const { ok } = await apply(controller)
+
+    expect(ok).toBe(true)
+    expect(
+      controller.state.networks.find((n) => n.name === "CI")?.enabled,
+    ).toBe(true)
+    expect(enabledAllows(controller.state)).toHaveLength(ALLOWS.length)
+  })
+
+  test("writes nothing when the VLAN is taken between the plan and the apply", async () => {
+    let reads = 0
+    const controller = fakeController({
+      beforeRead: (state, path) => {
+        if (path.endsWith("/rest/networkconf") && ++reads === 2) {
+          state.networks.push({
+            _id: "net-cam",
+            name: "Cameras",
+            purpose: "vlan-only",
+            vlan: 50,
+          })
+        }
+      },
+    })
+
+    const { ok, text } = await apply(controller)
+
+    expect(ok).toBe(false)
+    expect(text).toContain("changed since the plan")
+    expect(controller.state.writes).toEqual([])
   })
 
   test("does not take an allow with no enabled field for switched off", async () => {
@@ -267,6 +393,32 @@ describe("apply", () => {
 
     expect(ok).toBe(false)
     expect(text).toContain("THESE MAY STILL BE ENABLED")
+    expect(
+      controller.state.writes.filter(
+        (w) => w.body?.action === "ALLOW" && w.body.enabled === true,
+      ),
+    ).toEqual([])
+  })
+
+  test("enables nothing when a staged allow loses its enabled field", async () => {
+    let done = false
+    const controller = fakeController({
+      beforeRead: (state, path) => {
+        const stored = ours(state)
+        if (
+          !done &&
+          path.endsWith("/firewall-policies") &&
+          stored.length === ALLOWS.length + BLOCKS.length
+        ) {
+          done = true
+          delete policy(state, "internet").enabled
+        }
+      },
+    })
+
+    const { ok } = await apply(controller)
+
+    expect(ok).toBe(false)
     expect(
       controller.state.writes.filter(
         (w) => w.body?.action === "ALLOW" && w.body.enabled === true,
@@ -382,6 +534,56 @@ describe("apply", () => {
     expect(policy(controller.state, "block from Cameras").enabled).toBe(true)
   })
 
+  // The run reads the zones to plan, again before writing, and again before
+  // the policies.
+  test.each([
+    ["before the first write", 2],
+    ["before the policies", 3],
+  ])(
+    "refuses a block that only appears %s, with the CI VM on the network",
+    async (_when, at) => {
+      let reads = 0
+      let arrive = false
+      const controller = fakeController({
+        beforeRead: (state, path) => {
+          if (arrive && path.endsWith("/firewall/zone") && ++reads === at) {
+            state.zones.push({
+              _id: "z-cam",
+              name: "Cameras",
+              network_ids: [],
+            })
+          }
+        },
+      })
+      await apply(controller)
+      policy(controller.state, "metrics from k8s-main").destination.port =
+        "9100"
+      controller.state.clients.push({ mac: "02:00:00:00:00:50", network: "CI" })
+      const writes = controller.state.writes.length
+      arrive = true
+
+      const { ok, text } = await apply(controller)
+
+      expect(ok).toBe(false)
+      expect(text).toContain("Shut the CI VM down")
+      expect(controller.state.writes).toHaveLength(writes)
+    },
+  )
+
+  test("leaves a drifted network alone while the CI VM is on it", async () => {
+    const controller = fakeController()
+    await apply(controller)
+    const network = controller.state.networks.find((n) => n.name === "CI")
+    Object.assign(network as Row, { dhcpd_enabled: true })
+    controller.state.clients.push({ mac: "02:00:00:00:00:50", network: "CI" })
+    const writes = controller.state.writes.length
+
+    const { ok } = await apply(controller)
+
+    expect(ok).toBe(false)
+    expect(controller.state.writes).toHaveLength(writes)
+  })
+
   test("repairs an allow while the CI VM is on the network", async () => {
     const controller = fakeController()
     await apply(controller)
@@ -398,6 +600,22 @@ describe("apply", () => {
       policy(controller.state, "metrics from k8s-main").destination.port,
     ).toBe("9100,30080")
     expect(enabledAllows(controller.state)).toHaveLength(ALLOWS.length)
+  })
+
+  test("plans on a controller that shows no DHCP pool or port isolation", async () => {
+    const controller = fakeController()
+    for (const network of controller.state.networks) {
+      delete network.dhcpd_start
+      delete network.dhcpd_stop
+      delete network.dhcpd_leasetime
+    }
+    for (const profile of controller.state.profiles) {
+      delete profile.isolation
+    }
+
+    const { ok } = await go(controller, "plan")
+
+    expect(ok).toBe(true)
   })
 
   test("leaves a policy under its prefix that it did not make, and stops", async () => {
@@ -433,6 +651,24 @@ describe("the new node's switch port", () => {
     expect(text).toContain("VLAN 50 and 192.168.50.1/24 are free")
   })
 
+  test("calls VLAN 50 taken by another network named CI, and configured once it is ours", async () => {
+    const theirs = fakeController()
+    theirs.state.networks.push({
+      _id: "net-other",
+      name: "CI",
+      purpose: "vlan-only",
+      vlan: 50,
+    })
+    const ours = fakeController()
+    await apply(ours)
+
+    const taken = await go(theirs, "probe")
+    const configured = await go(ours, "probe")
+
+    expect(taken.text).toContain("is TAKEN by CI")
+    expect(configured.text).toContain("already configured")
+  })
+
   test.each<[string, Row]>([
     [
       "blocks every tagged VLAN",
@@ -440,16 +676,68 @@ describe("the new node's switch port", () => {
     ],
     ["is disabled", { forward: "disabled" }],
     ["is access only", { forward: "native" }],
-  ])("fails when the port %s, and apply says so", async (_what, profile) => {
+  ])(
+    "fails when the port %s, and nothing is written",
+    async (_what, profile) => {
+      const controller = fakeController()
+      onProfile(controller, profile)
+
+      const probe = await go(controller, "probe")
+      const plan = await go(controller, "plan")
+      const applied = await apply(controller)
+
+      expect(probe.text).toMatch(/FAIL - the new node's switch port/)
+      expect([probe.ok, plan.ok, applied.ok]).toEqual([false, false, false])
+      expect(controller.state.writes).toEqual([])
+    },
+  )
+
+  test.each<[string, (controller: Controller) => void]>([
+    [
+      "the switch is not adopted",
+      (controller) => {
+        controller.state.device = {
+          ...controller.state.device,
+          adopted: false,
+        }
+      },
+    ],
+    [
+      "nothing says what the port carries",
+      (controller) => {
+        for (const profile of controller.state.profiles) {
+          delete profile.forward
+          delete profile.tagged_vlan_mgmt
+        }
+        controller.state.profiles.push({
+          _id: "prof-shape",
+          name: "Shape",
+          forward: "all",
+          native_networkconf_id: "net-iot",
+          tagged_vlan_mgmt: "auto",
+        })
+      },
+    ],
+  ])("applies but does not pass when %s", async (_what, change) => {
     const controller = fakeController()
-    onProfile(controller, profile)
+    change(controller)
 
     const probe = await go(controller, "probe")
     const applied = await apply(controller)
 
-    expect(probe.text).toMatch(/FAIL - the new node's switch port/)
+    expect(probe.ok).toBe(true)
+    expect(probe.text).toContain("cannot be told")
     expect(applied.ok).toBe(false)
-    expect(applied.text).toMatch(/FAIL - the new node's switch port/)
+    expect(enabledAllows(controller.state)).toHaveLength(ALLOWS.length)
+  })
+
+  test("judges what the switch reports for the port over its profile", async () => {
+    const controller = fakeController()
+    controller.state.reported = { tagged_vlan_mgmt: "block_all" }
+
+    const { text } = await go(controller, "probe")
+
+    expect(text).toMatch(/FAIL - .*it blocks every tagged VLAN/)
   })
 
   test("fails when the CI network is excluded from its tagged VLANs", async () => {
@@ -564,6 +852,27 @@ describe("remove", () => {
 
     expect(text).toContain("KEPT")
     expect(controller.state.writes).toHaveLength(writes)
+  })
+
+  test("does not call a rollback done while its zone is left behind", async () => {
+    const options: Options = {}
+    const controller = fakeController(options)
+    await apply(controller)
+    // Every policy, then the network, then the zone.
+    options.failWrite =
+      controller.state.writes.length + ALLOWS.length + BLOCKS.length + 2
+
+    const first = await go(controller, "apply", REMOVE)
+    const again = await go(controller, "apply", REMOVE)
+    const reapply = await apply(controller)
+
+    expect(controller.state.zones.map((z) => z.name)).toContain("CI")
+    expect([first.ok, again.ok, reapply.ok]).toEqual([false, false, false])
+    for (const { text } of [first, again]) {
+      expect(text).toContain("INCOMPLETE")
+      expect(text).toContain("delete it in the UniFi console")
+    }
+    expect(reapply.text).toContain("delete it in the UniFi console")
   })
 
   test("refuses while the CI VM is on the network", async () => {

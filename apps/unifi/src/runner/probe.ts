@@ -14,8 +14,8 @@ const keys = (value: object | undefined): string =>
 const describeFirewall = (
   observed: RunnerObserved,
   versionKnown: boolean,
-  /** In place of the Mac's runner network's notes, for another network. */
-  ownNotes?: string[],
+  /** Another network's preflight, in place of the Mac's. */
+  evidence = shapeEvidence(observed),
 ): string[] => {
   const lines: string[] = ["", "Firewall zones (name, key, networks):"]
   for (const zone of observed.zones) {
@@ -60,7 +60,7 @@ const describeFirewall = (
   lines.push(
     `Port profile fields (of "${profile?.name ?? "none"}"): ${keys(profile)}`,
   )
-  const { missing, notes } = shapeEvidence(observed)
+  const { missing, notes } = evidence
   lines.push(
     "",
     versionKnown
@@ -69,7 +69,7 @@ const describeFirewall = (
     missing.length === 0
       ? "Compatibility: every field the preflight lists is seen on an existing object. The notes name what is only confirmed by reading back after a write."
       : `Compatibility: NOT seen on any existing object: ${missing.join(", ")}. The plan and apply will refuse.`,
-    ...(ownNotes ?? notes).map((note) => `Note: ${note}`),
+    ...notes.map((note) => `Note: ${note}`),
   )
   return lines
 }

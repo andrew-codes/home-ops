@@ -18,24 +18,34 @@ import {
 } from "@ha/unifi-client"
 
 import { StopError, observeRunner as observe } from "../runner/apply"
-import { diffPolicies, orderProblem, samePolicy } from "../runner/plan"
-import type { CiSources } from "./config"
-import type { CiPlan } from "./plan"
 import {
+  diffPolicies,
+  orderProblem,
+  samePolicy,
+  type RunnerObserved,
+} from "../runner/plan"
+import type { CiSources, NodeRef } from "./config"
+import { checkNodePort } from "./nodePort"
+import { holdsOnly, isOurNetwork } from "./ownership"
+import {
+  buildPlan,
   clientsOnNetwork,
   conflictingAllows,
   desiredNetwork,
-  holdsOnly,
-  isOurNetwork,
+  networkDrift,
   ownNetwork,
   ownZone,
   policyProblem,
   prefixed,
+  vlanClashes,
   wantedFor,
 } from "./plan"
 import { CI } from "./settings"
 
-const ATTACHED = `REFUSED: a device is on the CI network, and this run would change more than what is allowed in or out. Shut the CI VM down, wait until the controller no longer lists it, and apply again. Nothing was written.`
+const ATTACHED = `REFUSED: a device is on the CI network, and this run would change more than what is allowed in or out. Shut the CI VM down, wait until the controller no longer lists it, and apply again.`
+
+const LEFT_ZONE =
+  "If it is the zone this made, delete it in the UniFi console; apply can then make it again."
 
 const isAllow = (policy: FirewallPolicyBody): boolean =>
   policy.action === "ALLOW"
@@ -53,36 +63,61 @@ const storedAs = (
   samePolicy(found, wanted)
 
 /**
+ * The allows of ours as last seen, so they can still be switched off when the
+ * list cannot be read.
+ */
+type Known = Map<string, FirewallPolicy>
+
+const remember = (
+  known: Known,
+  policies: FirewallPolicy[],
+): FirewallPolicy[] => {
+  const allows = prefixed(policies).filter(isAllow)
+  allows.forEach((policy) => known.set(policy._id, policy))
+  return allows
+}
+
+/** The allows the controller does not show as off. */
+const openAllows = async (
+  session: UnifiSession,
+  known: Known,
+): Promise<FirewallPolicy[]> =>
+  remember(known, await listFirewallPolicies(session)).filter(
+    (policy) => policy.enabled !== false,
+  )
+
+/**
  * Switches every allow of ours off and reads them back. Returns what the
  * controller still does not show as off, so a stop can say so.
  */
-const disableAllows = async (session: UnifiSession): Promise<string[]> => {
-  const open = async () =>
-    prefixed(await listFirewallPolicies(session)).filter(
-      (policy) => isAllow(policy) && policy.enabled !== false,
-    )
-  for (const policy of await open()) {
+const disableAllows = async (
+  session: UnifiSession,
+  known: Known,
+): Promise<string[]> => {
+  const open = await openAllows(session, known).catch(() => [...known.values()])
+  for (const policy of open) {
     await updateFirewallPolicy(session, policy._id, {
       ...policy,
       enabled: false,
     }).catch(() => undefined)
   }
-  return (await open()).map((policy) => policy.name)
+  return (await openAllows(session, known)).map((policy) => policy.name)
 }
 
 /** Stops the run with every allow off, or with the ones that may still be on. */
 const stopClosed = async (
   session: UnifiSession,
+  known: Known,
   lines: string[],
   reason: string,
 ): Promise<never> => {
-  const state = await disableAllows(session).then(
+  const state = await disableAllows(session, known).then(
     (open) =>
       open.length === 0
         ? "Every CI allow reads back disabled."
         : `THESE MAY STILL BE ENABLED, check them in the UniFi console: ${open.join(", ")}.`,
     () =>
-      "Whether any CI allow is enabled could not be read; check the UniFi console.",
+      `Whether any CI allow is enabled could not be read. Check these in the UniFi console: ${[...known.values()].map((policy) => policy.name).join(", ") || "every CI policy"}.`,
   )
   throw new StopError(
     [
@@ -92,25 +127,70 @@ const stopClosed = async (
   )
 }
 
+/** What in a read of the controller stands against an allow being on. */
+const unsafe = (
+  observed: RunnerObserved,
+  wanted: FirewallPolicyBody[],
+  enabled: Set<string>,
+  networkOn: boolean,
+): string | undefined => {
+  const network = ownNetwork(observed)
+  if (
+    !network ||
+    !isOurNetwork(network) ||
+    Object.keys(networkDrift(network)).some((key) => key !== "enabled") ||
+    (networkOn && network.enabled !== true)
+  ) {
+    return `network "${CI.networkName}" did not read back as written.`
+  }
+  if (vlanClashes(observed).length > 0) {
+    return `another network uses VLAN ${CI.vlan} or ${CI.gatewaySubnet}.`
+  }
+  const zone = ownZone(observed.zones)
+  if (!zone || !holdsOnly(zone, network)) {
+    return `zone "${CI.zoneName}" does not read back as holding the CI network and nothing else.`
+  }
+  const wrong = wanted.filter(
+    (policy) =>
+      !storedAs(
+        observed.policies.find((entry) => entry.name === policy.name),
+        enabled.has(policy.name) ? policy : staged(policy),
+      ),
+  )
+  if (wrong.length > 0) {
+    return `${wrong.map((policy) => `"${policy.name}"`).join(", ")} did not read back as written.`
+  }
+  const unclear =
+    policyProblem(observed.policies, wanted) ??
+    orderProblem(prefixed(observed.policies), wanted)
+  if (unclear) {
+    return `${unclear}.`
+  }
+  const extra = conflictingAllows(observed.policies, zone._id, wanted)
+  return extra.length > 0
+    ? `another policy allows traffic into or out of the CI zone: ${extra.map((p) => p.name).join(", ")}.`
+    : undefined
+}
+
 /**
- * Writes the policies with every allow disabled, reads all of them back, and
- * only then enables the allows one at a time, reading each back. Any failure
- * leaves the allows off.
+ * Writes the policies with every allow disabled and checks each stays so, reads
+ * everything back, switches the network on, and only then enables the allows
+ * one at a time, reading back after each. Any failure leaves the allows off.
+ * Returns the last read, which is the one the result was confirmed on.
  */
 const ensurePolicies = async (
   session: UnifiSession,
   sources: CiSources,
   lines: string[],
-): Promise<void> => {
-  const zones = await listFirewallZones(session)
-  const zone = ownZone(zones)
-  const wanted = wantedFor(zones, sources)
-  if (!zone || !wanted) {
+): Promise<RunnerObserved> => {
+  const before = await observe(session)
+  const wanted = wantedFor(before.zones, sources)
+  if (!ownZone(before.zones) || !wanted) {
     throw new Error(
       "The CI, Internal, Gateway and External zones are needed before the policies.",
     )
   }
-  const ours = prefixed(await listFirewallPolicies(session))
+  const ours = prefixed(before.policies)
   const problem =
     policyProblem(ours, wanted) ?? orderProblem(ours, wanted) ?? undefined
   if (problem) {
@@ -118,64 +198,62 @@ const ensurePolicies = async (
       `REFUSED: ${problem}. No policy was written. Fix or remove it in the UniFi console, or take the policies out with UNIFI_CI=remove, and apply again.`,
     )
   }
+  // Judged on what is about to be written, not on the plan made before it.
+  if (
+    diffPolicies(ours, wanted).some((change) => !isAllow(change.policy)) &&
+    clientsOnNetwork(before).length > 0
+  ) {
+    throw new StopError(`${ATTACHED} No policy was written.`)
+  }
+
+  const known: Known = new Map()
+  remember(known, ours)
+  const enabled = new Set<string>()
+  const confirm = async (networkOn: boolean): Promise<RunnerObserved> => {
+    const observed = await observe(session)
+    remember(known, observed.policies)
+    const reason = unsafe(observed, wanted, enabled, networkOn)
+    if (reason) {
+      throw new Error(reason)
+    }
+    return observed
+  }
 
   try {
-    const open = await disableAllows(session)
+    const open = await disableAllows(session, known)
     if (open.length > 0) {
-      throw new Error(`could not disable ${open.join(", ")}`)
+      throw new Error(`could not disable ${open.join(", ")}.`)
     }
     const current = prefixed(await listFirewallPolicies(session))
     for (const change of diffPolicies(current, wanted.map(staged))) {
       if (change.kind === "create") {
-        await createFirewallPolicy(session, change.policy)
+        const created = await createFirewallPolicy(session, change.policy)
+        remember(known, [created])
       } else {
         await updateFirewallPolicy(session, change.id, change.policy)
       }
       lines.push(`done: ${change.kind} policy "${change.policy.name}"`)
+      // Before the next write: the blocks that would hold an allow in may
+      // not be there yet.
+      if (isAllow(change.policy)) {
+        const on = await openAllows(session, known)
+        if (on.length > 0) {
+          throw new Error(
+            `${on.map((policy) => `"${policy.name}"`).join(", ")} was not stored switched off.`,
+          )
+        }
+      }
     }
-  } catch (error) {
-    return stopClosed(
-      session,
-      lines,
-      `writing the policies failed: ${(error as Error).message}.`,
-    )
-  }
 
-  /** What stands between this list and an allow being safe to enable. */
-  const unsafe = (
-    stored: FirewallPolicy[],
-    enabled: Set<string>,
-  ): string | undefined => {
-    const wrong = wanted.filter(
-      (policy) =>
-        !storedAs(
-          stored.find((entry) => entry.name === policy.name),
-          enabled.has(policy.name) ? policy : staged(policy),
-        ),
-    )
-    if (wrong.length > 0) {
-      return `${wrong.map((policy) => `"${policy.name}"`).join(", ")} did not read back as written.`
-    }
-    const unclear =
-      policyProblem(stored, wanted) ?? orderProblem(prefixed(stored), wanted)
-    if (unclear) {
-      return `${unclear}.`
-    }
-    const extra = conflictingAllows(stored, zone._id, wanted)
-    return extra.length > 0
-      ? `another policy allows traffic into or out of the CI zone: ${extra.map((p) => p.name).join(", ")}.`
-      : undefined
-  }
-
-  const enabled = new Set<string>()
-  try {
-    let stored = await listFirewallPolicies(session)
-    let reason = unsafe(stored, enabled)
-    if (reason) {
-      return await stopClosed(session, lines, reason)
+    let observed = await confirm(false)
+    const network = ownNetwork(observed)
+    if (network && network.enabled !== true) {
+      await updateNetwork(session, network._id, { enabled: true })
+      lines.push(`done: enabled network "${CI.networkName}"`)
+      observed = await confirm(true)
     }
     for (const policy of wanted.filter(isAllow)) {
-      const found = stored.find(
+      const found = observed.policies.find(
         (entry) => entry.name === policy.name,
       ) as FirewallPolicy
       await updateFirewallPolicy(session, found._id, {
@@ -183,46 +261,58 @@ const ensurePolicies = async (
         enabled: true,
       })
       enabled.add(policy.name)
-      stored = await listFirewallPolicies(session)
-      reason = unsafe(stored, enabled)
-      if (reason) {
-        return await stopClosed(session, lines, reason)
-      }
+      observed = await confirm(true)
       lines.push(`done: enabled policy "${policy.name}"`)
     }
+    return observed
   } catch (error) {
-    if (error instanceof StopError) {
-      throw error
-    }
-    return stopClosed(
-      session,
-      lines,
-      `the result could not be confirmed: ${(error as Error).message}.`,
-    )
+    return stopClosed(session, known, lines, (error as Error).message)
   }
 }
 
-/** Creates the network and its zone, then the policies. Touches no switch port. */
+/**
+ * Creates the network, switched off, and its zone, then the policies, which
+ * switch it on. Touches no switch port. What is written is decided from a read
+ * made here, since the plan the caller printed may be stale.
+ */
 const applyPlan = async (
   session: UnifiSession,
-  plan: CiPlan,
   sources: CiSources,
-): Promise<string[]> => {
+  node: NodeRef,
+): Promise<{ lines: string[]; observed: RunnerObserved }> => {
   const lines: string[] = []
   const observed = await observe(session)
+  const plan = buildPlan(observed, sources, true)
+  const failed = [
+    ...plan.checks.filter((check) => !check.ok),
+    ...checkNodePort(observed, node).filter((check) => check.blocks),
+  ]
+  if (failed.length > 0) {
+    throw new StopError(
+      `REFUSED: the controller changed since the plan, so nothing was written. Failed: ${failed.map((check) => check.name).join("; ")}`,
+    )
+  }
   if (plan.changesIsolation && clientsOnNetwork(observed).length > 0) {
-    throw new StopError(ATTACHED)
+    throw new StopError(`${ATTACHED} Nothing was written.`)
   }
   let networkId = ownNetwork(observed)?._id
 
   for (const step of plan.steps) {
     switch (step.kind) {
       case "create-network":
-        networkId = (await createNetwork(session, desiredNetwork))._id
+        networkId = (
+          await createNetwork(session, { ...desiredNetwork, enabled: false })
+        )._id
         break
-      case "update-network":
-        await updateNetwork(session, step.id, step.patch)
+      case "update-network": {
+        // Switching it on waits for the policies.
+        const { enabled: _later, ...patch } = step.patch
+        if (Object.keys(patch).length === 0) {
+          continue
+        }
+        await updateNetwork(session, step.id, patch)
         break
+      }
       case "create-zone":
         if (!networkId) {
           throw new Error(
@@ -235,12 +325,17 @@ const applyPlan = async (
         })
         break
       case "ensure-policies":
-        await ensurePolicies(session, sources, lines)
         continue
     }
     lines.push(`done: ${step.summary}`)
   }
-  return lines
+  return {
+    lines,
+    observed:
+      plan.steps.length > 0
+        ? await ensurePolicies(session, sources, lines)
+        : observed,
+  }
 }
 
 /**
@@ -267,6 +362,13 @@ const removeCi = async (session: UnifiSession): Promise<string[]> => {
   const zoneOurs =
     zone !== undefined && network !== undefined && holdsOnly(zone, network)
   if (zone && !zoneOurs) {
+    // Deleting an empty zone on its name alone could take someone else's, so
+    // it is left, and the run does not pass as a finished rollback.
+    if (!found && (zone.network_ids ?? []).length === 0) {
+      throw new StopError(
+        `INCOMPLETE: zone "${CI.zoneName}" is still there and holds no network, as a rollback that stopped part way leaves it. ${LEFT_ZONE} Nothing was changed.`,
+      )
+    }
     lines.push(`KEPT: zone "${CI.zoneName}" is not the one this made`)
   }
 
@@ -310,7 +412,16 @@ const removeCi = async (session: UnifiSession): Promise<string[]> => {
     if (stillThere) {
       lines.push(`KEPT: zone "${CI.zoneName}" still holds the CI network`)
     } else {
-      await deleteFirewallZone(session, zone._id)
+      try {
+        await deleteFirewallZone(session, zone._id)
+      } catch (error) {
+        throw new StopError(
+          [
+            ...lines,
+            `INCOMPLETE: zone "${CI.zoneName}" was not deleted: ${(error as Error).message}. ${LEFT_ZONE}`,
+          ].join("\n"),
+        )
+      }
       lines.push(`done: deleted zone "${CI.zoneName}"`)
     }
   }

@@ -12,7 +12,7 @@ import type { Observed } from "../storage/plan"
 import { currentProfileId } from "../storage/plan"
 import type { RunnerPort, SshSource } from "./config"
 import { normalizeMac } from "./config"
-import { CI } from "../ci/settings"
+import { ciZoneOf } from "../ci/ownership"
 import {
   ALLOWED_DOMAINS,
   KNOWN_MAJOR_VERSIONS,
@@ -134,14 +134,20 @@ const overlaps = (a: string, b: string): boolean => {
 }
 
 /**
- * The zones the runner network blocks. The CI network is left out: its own
- * policies block both directions between the two, so adding it changes no rule
- * here, and `verifyRunner` checks that those blocks are in place.
+ * The zones the runner network blocks. The zone holding the CI network is left
+ * out: the CI network's policies block both directions between the two, so
+ * adding it changes no rule here, and `verifyRunner` checks that those blocks
+ * are in place. Any other zone, one named for CI included, is blocked.
  */
-const blockedZones = (zones: FirewallZone[]): FirewallZone[] =>
-  zones.filter(
-    (zone) => zone.name !== RUNNER.zoneName && zone.name !== CI.zoneName,
+const blockedZones = (
+  zones: FirewallZone[],
+  networks: UnifiNetwork[],
+): FirewallZone[] => {
+  const ci = ciZoneOf(zones, networks)
+  return zones.filter(
+    (zone) => zone.name !== RUNNER.zoneName && zone._id !== ci?._id,
   )
+}
 
 const zoneByKey = (
   zones: FirewallZone[],
@@ -505,20 +511,29 @@ const READ_BACK_FIELDS = [
  */
 const shapeEvidence = (
   observed: RunnerObserved,
+  /** What another network writes of these two, in place of the Mac's. */
+  written: { network: string[]; profile: string[] } = {
+    network: NETWORK_PATHS,
+    profile: PROFILE_PATHS,
+  },
 ): { missing: string[]; notes: string[] } => {
   const missing = [
     ...POLICY_PATHS.filter(
       (path) => !observed.policies.some((p) => get(p, path) !== undefined),
     ).map((path) => `policy.${path}`),
-    ...NETWORK_PATHS.filter(
-      (path) => !observed.networks.some((n) => get(n, path) !== undefined),
-    ).map((path) => `network.${path}`),
+    ...written.network
+      .filter(
+        (path) => !observed.networks.some((n) => get(n, path) !== undefined),
+      )
+      .map((path) => `network.${path}`),
     ...ZONE_PATHS.filter(
       (path) => !observed.zones.some((z) => get(z, path) !== undefined),
     ).map((path) => `zone.${path}`),
-    ...PROFILE_PATHS.filter(
-      (path) => !observed.profiles.some((p) => get(p, path) !== undefined),
-    ).map((path) => `profile.${path}`),
+    ...written.profile
+      .filter(
+        (path) => !observed.profiles.some((p) => get(p, path) !== undefined),
+      )
+      .map((path) => `profile.${path}`),
   ]
   const notes: string[] = [
     `Only confirmed by reading each rule back after it is written: ${READ_BACK_FIELDS.join("; ")}. The domain rule is written disabled and enabled after the read-back; the SSH allows are written enabled and read back before the Mac's port is touched. The policy order and the absence of other allows are read from one list before the policy batch and again from the stored list before the HTTPS rule is enabled; the port's link and assignment are read again right before the port write.`,
@@ -785,7 +800,7 @@ const buildPlan = (
       gatewayZone: gateway._id,
       externalZone: external._id,
       internalZone: internal._id,
-      otherZones: blockedZones(observed.zones),
+      otherZones: blockedZones(observed.zones, observed.networks),
       sources: options.sources,
     })
     const stray = foreignPolicies(prefixed, zone, observed.zones)
