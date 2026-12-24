@@ -215,17 +215,19 @@ A zone added later gets its two blocks the next time `ci-apply` runs, and `ci-ve
 
 ### Run order
 
-Run these from the MacBook Pro whose address is in `CI_MACBOOK_IPS`. Reserve that address on the router first: the SSH and API allows match it exactly. The command below reads it from the default network interface.
+Run these from the MacBook Pro whose address is in `CI_MACBOOK_IPS`. Reserve that address on the router first: the SSH and API allows match it exactly. The command below reads it from the interface named in `CI_IF`, the one on the router's network. Do not use the default route: with Tailscale up it is a tunnel with no address. Run the lines one at a time, in the home-ops checkout, and stop at the first one that fails.
 
 ```bash
+yarn install --immutable               # once per checkout: the unplugged packages are not on disk until this runs
 export OP_VAULT='<vault>'
-export CI_MACBOOK_IPS="$(ipconfig getifaddr "$(route -n get default | awk '/interface:/{print $2}')")"
-nx run unifi:ci-probe                  # first run: shows the router's fingerprint, sends no login
+export CI_IF=en0                       # the Mac's interface on the router's network: en0 is Wi-Fi; networksetup -listallhardwareports lists the others
+CI_MACBOOK_IPS="$(ipconfig getifaddr "$CI_IF")" && export CI_MACBOOK_IPS && echo "$CI_MACBOOK_IPS"
+yarn nx run unifi:ci-probe             # first run: shows the router's fingerprint, sends no login
 export UNIFI_TLS_FINGERPRINT='<fingerprint>'
-nx run unifi:ci-probe                  # read-only: the field names, whether the VLAN is free, the node's port
-nx run unifi:ci-plan                   # read-only: what would change
-UNIFI_CI=apply nx run unifi:ci-apply
-nx run unifi:ci-verify                 # read-only PASS/FAIL
+yarn nx run unifi:ci-probe             # read-only: the field names, whether the VLAN is free, the node's port
+yarn nx run unifi:ci-plan              # read-only: what would change
+UNIFI_CI=apply yarn nx run unifi:ci-apply
+yarn nx run unifi:ci-verify            # read-only PASS/FAIL
 ```
 
 Without `UNIFI_CI=apply`, `ci-apply` prints the plan and says `HELD`. Credentials and `UNIFI_PORT` are as for storage.
@@ -259,7 +261,7 @@ A failure while the policies are written, including a zone added meanwhile, trie
 ### Rollback
 
 ```bash
-UNIFI_CI=remove nx run unifi:ci-apply
+UNIFI_CI=remove yarn nx run unifi:ci-apply
 ```
 
 Stop the VM first: it refuses while a device is on the network. It needs the fingerprint too. It switches the network off and reads that back before deleting anything, then deletes the allows, the blocks, the network and the zone. A network it cannot confirm off keeps every policy. It keeps what it cannot tell is ours, and keeps the zone while someone else's policy refers to it. If the zone is not deleted after the network was, the run says `INCOMPLETE` and keeps saying so. If that empty `CI` zone is the one apply made, delete it in the UniFi console. The run says the same of an empty `CI` zone someone else made, so leave one you did not expect.
