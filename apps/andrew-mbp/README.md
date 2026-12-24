@@ -43,7 +43,7 @@ Installed from the Mac App Store, declared in [`src/mas-apps.nix`](src/mas-apps.
 
 **Lens is not listed here.** devtools already installs the `lens` cask in its own `homebrew.casks`; devtools owns it, and declaring it again would be a duplicate.
 
-**Tailscale keeps its existing app channel.** The deploy updates the App Store app through the store. A Homebrew-managed app uses the `tailscale-app` cask instead. The separate `tailscale` formula is the CLI, not the tunnel, and the deploy upgrades it only when installed and outdated. A newer app is never downgraded. An existing app outside Homebrew is left in place. Upgrades can interrupt the active tunnel; check the running app and daemon after the deploy.
+**Tailscale keeps its existing app channel.** The deploy updates the App Store app through the store. A Homebrew-managed app uses the `tailscale-app` cask instead. The separate `tailscale` formula is the CLI, not the tunnel, and the deploy upgrades it only when installed and outdated. A newer app is never downgraded. An existing non-store app outside Homebrew is left in place and reported as not checked. Upgrades can interrupt the active tunnel; check the running app and daemon after the deploy.
 
 ## Deploying
 

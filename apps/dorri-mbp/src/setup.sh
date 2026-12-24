@@ -209,7 +209,8 @@ fi
 sudo "$DARWIN_REBUILD" switch --flake "path:$SCRIPT_DIR#dorri-mbp"
 
 echo "==> Tailscale"
-"$SCRIPT_DIR/../../../scripts/macos/tailscale-update.sh"
+tailscale_result=0
+"$SCRIPT_DIR/../../../scripts/macos/tailscale-update.sh" || tailscale_result=$?
 
 echo "==> Step 3: second administrator account"
 # "Administrator" here means membership in the macOS `admin` group, which is
@@ -474,10 +475,15 @@ sudo defaults write /Library/Preferences/com.apple.TimeMachine \
 echo "    exclusions (none added by this script; macOS enforces its own):"
 tmutil isexcluded / /Users /System 2>/dev/null | sed 's/^/      /' || true
 
-echo "==> Done."
+echo "==> Setup steps complete."
 echo ""
 echo "Remaining manual steps are listed in this app's README.md - the short"
 echo "version is: launch Raycast once per account and confirm cmd+space opens"
 echo "it, and grant each app the permissions it asks for on first launch. If"
 echo "the Time Machine step failed, grant your terminal Full Disk Access"
 echo "(System Settings > Privacy & Security > Full Disk Access) and re-run."
+
+if [ "${tailscale_result:-0}" -ne 0 ]; then
+  echo "Tailscale update was not completed; review the messages above." >&2
+  exit "$tailscale_result"
+fi

@@ -17,55 +17,81 @@ newer() {
   ' "$1" "$2"
 }
 
+result=0
 if [ -e "$app/Contents/_MASReceipt/receipt" ]; then
   echo 'Tailscale uses the App Store; the Homebrew cask will not replace it.'
-  if [ "${1:-}" != "" ]; then
+  if [ -z "${1:-}" ]; then
+    echo 'The App Store update was not checked: mas is unavailable.' >&2
+    result=1
+  else
     mas_bin="$1"
-    outdated="$("$mas_bin" outdated)"
-    if printf '%s\n' "$outdated" | grep -q '^1475387142 '; then
-      echo 'Updating Tailscale through the App Store.'
+    installed="$(defaults read "$app/Contents/Info" CFBundleShortVersionString)"
+    store_info="$("$mas_bin" lookup --json 1475387142)"
+    candidate="$(printf '%s' "$store_info" | /usr/bin/ruby -rjson -e 'j = JSON.parse(STDIN.read); abort "Unexpected App Store result" unless j.fetch("adamID") == 1475387142; puts j.fetch("version")')"
+    store_newer="$(newer "$candidate" "$installed")"
+    if [ "$store_newer" = yes ]; then
+      echo "Updating Tailscale through the App Store from $installed to $candidate."
       "$mas_bin" upgrade 1475387142
+      installed_after="$(defaults read "$app/Contents/Info" CFBundleShortVersionString)"
+      still_older="$(newer "$candidate" "$installed_after")"
+      if [ "$still_older" = yes ]; then
+        echo 'The App Store update was not confirmed; check the App Store and re-run.' >&2
+        result=1
+      fi
+    else
+      echo "Tailscale app $installed is at least as new as App Store $candidate."
     fi
   fi
 elif "$brew_bin" list --cask tailscale-app >/dev/null 2>&1; then
   if [ ! -d "$app" ]; then
     echo 'Tailscale cask is registered but its app is missing; refusing to replace it.' >&2
-    exit 1
-  fi
-  installed="$(defaults read "$app/Contents/Info" CFBundleShortVersionString)"
-  info="$("$brew_bin" info --cask --json=v2 tailscale-app)"
-  candidate="$(printf '%s' "$info" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read).fetch("casks").fetch(0).fetch("version")')"
-  receipt="$(printf '%s' "$info" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read).fetch("casks").fetch(0).fetch("installed")')"
-  app_older="$(newer "$candidate" "$installed")"
-  receipt_older="$(newer "$candidate" "$receipt")"
-  if [ "$app_older" = yes ] && [ "$receipt_older" = yes ]; then
-    echo "Upgrading the Tailscale app from $installed to $candidate."
-    "$brew_bin" upgrade --cask --greedy --skip-cask-deps tailscale-app
-  elif [ "$app_older" = yes ]; then
-    echo "Tailscale app $installed is older than Homebrew $candidate, but its cask receipt is $receipt; not replacing it." >&2
-    exit 1
+    result=1
   else
-    echo "Tailscale app $installed is at least as new as Homebrew $candidate."
+    installed="$(defaults read "$app/Contents/Info" CFBundleShortVersionString)"
+    info="$("$brew_bin" info --cask --json=v2 tailscale-app)"
+    candidate="$(printf '%s' "$info" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read).fetch("casks").fetch(0).fetch("version")')"
+    receipt="$(printf '%s' "$info" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read).fetch("casks").fetch(0).fetch("installed")')"
+    app_older="$(newer "$candidate" "$installed")"
+    receipt_older="$(newer "$candidate" "$receipt")"
+    if [ "$app_older" = yes ] && [ "$receipt_older" = yes ]; then
+      echo "Upgrading the Tailscale app from $installed to $candidate."
+      "$brew_bin" upgrade --cask --greedy --skip-cask-deps tailscale-app
+    elif [ "$app_older" = yes ]; then
+      echo "Tailscale app $installed is older than Homebrew $candidate, but its cask receipt is $receipt; not replacing it." >&2
+      result=1
+    else
+      echo "Tailscale app $installed is at least as new as Homebrew $candidate."
+    fi
   fi
 elif [ -e "$app" ]; then
-  echo 'Tailscale is not managed by Homebrew; leaving its existing app in place.'
+  echo 'Tailscale is not managed by Homebrew; its update was not checked. Leaving the existing app in place.' >&2
+  result=1
 else
   echo 'Installing the Tailscale app from Homebrew.'
   "$brew_bin" install --cask --skip-cask-deps tailscale-app
 fi
 
-if "$brew_bin" list --formula tailscale >/dev/null 2>&1; then
-  if [ -n "$("$brew_bin" outdated --formula --quiet tailscale)" ]; then
-    dependencies="$("$brew_bin" info --formula --json=v2 tailscale | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read).fetch("formulae").fetch(0).fetch("dependencies").length')"
-    if [ "$dependencies" != 0 ]; then
-      echo 'The Tailscale CLI now has dependencies; refusing to upgrade unrelated packages.' >&2
-      exit 1
-    fi
-    echo 'Upgrading the separate Tailscale CLI formula.'
-    "$brew_bin" upgrade --formula tailscale
+formula_info="$("$brew_bin" info --formula --json=v2 tailscale)"
+formula_state="$(printf '%s' "$formula_info" | /usr/bin/ruby -rjson -e '
+  f = JSON.parse(STDIN.read).fetch("formulae").fetch(0)
+  installed = f.fetch("installed")
+  outdated = f.fetch("outdated")
+  abort "Invalid formula state" unless [true, false].include?(outdated) && installed.is_a?(Array)
+  puts installed.empty? ? "absent" : (outdated ? "outdated" : "current")
+  puts f.fetch("dependencies").length
+')"
+formula_status="$(printf '%s\n' "$formula_state" | sed -n '1p')"
+formula_dependencies="$(printf '%s\n' "$formula_state" | sed -n '2p')"
+if [ "$formula_status" = outdated ]; then
+  if [ "$formula_dependencies" != 0 ]; then
+    echo 'The Tailscale CLI now has dependencies; refusing to upgrade unrelated packages.' >&2
+    result=1
   else
-    echo 'The separate Tailscale CLI formula is current.'
+    echo 'Upgrading the separate Tailscale CLI formula from a bottle.'
+    "$brew_bin" upgrade --formula --force-bottle tailscale
   fi
+elif [ "$formula_status" = current ]; then
+  echo 'The separate Tailscale CLI formula is current.'
 fi
 
 if [ -x "$app/Contents/MacOS/Tailscale" ]; then
@@ -77,3 +103,5 @@ if [ -x "$app/Contents/MacOS/Tailscale" ]; then
     echo 'Unable to read the running Tailscale daemon.' >&2
   fi
 fi
+
+exit "$result"

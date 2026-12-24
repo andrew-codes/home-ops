@@ -208,7 +208,8 @@ sudo "$DARWIN_REBUILD" switch \
   --override-input devtools "path:$DEVTOOLS_DIR"
 
 echo "==> Tailscale"
-"$SCRIPT_DIR/../../../scripts/macos/tailscale-update.sh" "$MAS_BIN"
+tailscale_result=0
+"$SCRIPT_DIR/../../../scripts/macos/tailscale-update.sh" "$MAS_BIN" || tailscale_result=$?
 
 echo "==> Step 4: default browser"
 # LaunchServices handler defaults are per-user and live in the user's launchd
@@ -385,4 +386,9 @@ sudo defaults write /Library/Preferences/com.apple.TimeMachine \
 echo "    exclusions (none added by this script; macOS enforces its own):"
 tmutil isexcluded / /Users /System 2>/dev/null | sed 's/^/      /' || true
 
-echo "==> Done."
+echo "==> Setup steps complete."
+
+if [ "${tailscale_result:-0}" -ne 0 ]; then
+  echo "Tailscale update was not completed; review the messages above." >&2
+  exit "$tailscale_result"
+fi

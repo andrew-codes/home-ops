@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# The approved MacBook plan preserves channels and limits updates to Tailscale.
+
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -9,60 +11,119 @@ export WORK="$work" PATH="$work/bin:$PATH"
 sed -e "s|^app=/Applications/Tailscale.app$|app=\"$work/Tailscale.app\"|" \
     -e "s|^brew_bin=/opt/homebrew/bin/brew$|brew_bin=\"$work/bin/brew\"|" \
     "$root/scripts/macos/tailscale-update.sh" > "$work/update.sh"
+# Refuse to run the fixture if either real-machine path was not isolated.
+grep -Fx "app=\"$work/Tailscale.app\"" "$work/update.sh" >/dev/null
+grep -Fx "brew_bin=\"$work/bin/brew\"" "$work/update.sh" >/dev/null
 cat > "$work/bin/brew" <<'BREW'
 #!/usr/bin/env bash
 case "$*" in
   'update --quiet') : ;;
-  'info --formula --json=v2 tailscale') printf '{"formulae":[{"name":"tailscale","dependencies":[]}]}\n' ;;
+  'info --formula --json=v2 tailscale')
+    [ "${CLI_ERROR:-no}" = no ] || exit 7
+    case "$CLI" in absent) installed='[]'; outdated=false ;; current) installed='[{"version":"1.106.7"}]'; outdated=false ;; outdated) installed='[{"version":"1.104.7"}]'; outdated=true ;; esac
+    printf '{"formulae":[{"name":"tailscale","installed":%s,"outdated":%s,"dependencies":[]}]}\n' "$installed" "$outdated" ;;
   'list --cask tailscale-app') [ "$CASK" = yes ] ;;
-  'list --formula tailscale') [ "$CLI" = yes ] ;;
   'info --cask --json=v2 tailscale-app') printf '{"casks":[{"token":"tailscale-app","version":"%s","installed":"%s"}]}\n' "$CANDIDATE" "$RECEIPT" ;;
-  'outdated --formula --quiet tailscale') [ "$CLI_OLD" = no ] || echo tailscale ;;
-  'upgrade --cask --greedy --skip-cask-deps tailscale-app'|'install --cask --skip-cask-deps tailscale-app'|'upgrade --formula tailscale') echo "$*" >> "$WORK/actions" ;;
+  'upgrade --cask --greedy --skip-cask-deps tailscale-app'|'install --cask --skip-cask-deps tailscale-app'|'upgrade --formula --force-bottle tailscale') echo "$*" >> "$WORK/actions" ;;
   *) echo "Unexpected brew command: $*" >&2; exit 1 ;;
 esac
 BREW
 cat > "$work/bin/defaults" <<'DEFAULTS'
 #!/usr/bin/env bash
 [ "$*" = "read $WORK/Tailscale.app/Contents/Info CFBundleShortVersionString" ]
-printf '%s\n' "$APP_VERSION"
+cat "$WORK/app-version"
 DEFAULTS
 cat > "$work/bin/mas" <<'MAS'
 #!/usr/bin/env bash
 case "$*" in
-  outdated) printf '%s\n' '1475387142 Tailscale (1.106.4 -> 1.106.6)' ;;
-  'upgrade 1475387142') echo 'mas upgrade 1475387142' >> "$WORK/actions" ;;
+  'lookup --json 1475387142') [ "${MAS_ERROR:-no}" = no ] || exit 7; printf '{"adamID":1475387142,"version":"%s"}\n' "$STORE_VERSION" ;;
+  'upgrade 1475387142') echo 'mas upgrade 1475387142' >> "$WORK/actions"; if [ "${MAS_NO_UPDATE:-no}" = no ]; then printf '%s\n' "$STORE_VERSION" > "$WORK/app-version"; fi ;;
   *) exit 1 ;;
 esac
 MAS
 chmod +x "$work/bin/"*
-export CASK=yes CLI=no CLI_OLD=no CANDIDATE=1.106.7
+export CASK=yes CLI=absent CANDIDATE=1.106.7 STORE_VERSION=1.106.6
 versions=(1.104.7 1.106.7 1.108.0)
 mkdir -p "$work/Tailscale.app/Contents"
 for i in 0 1 2; do
   for j in 0 1 2; do
-    export APP_VERSION="${versions[$i]}" RECEIPT="${versions[$j]}"
+    printf '%s\n' "${versions[$i]}" > "$work/app-version"
+    export RECEIPT="${versions[$j]}"
     : > "$work/actions"
     status=0
     bash "$work/update.sh" > /dev/null 2>&1 || status=$?
     if [ "$i" -eq 0 ] && [ "$j" -eq 0 ]; then
-      [ "$status" -eq 0 ] && [ "$(cat "$work/actions")" = 'upgrade --cask --greedy --skip-cask-deps tailscale-app' ]
+      [ "$status" -eq 0 ]
+      [ "$(cat "$work/actions")" = 'upgrade --cask --greedy --skip-cask-deps tailscale-app' ]
     elif [ "$i" -eq 0 ]; then
-      [ "$status" -ne 0 ] && [ ! -s "$work/actions" ]
+      [ "$status" -ne 0 ]
+      [ ! -s "$work/actions" ]
     else
-      [ "$status" -eq 0 ] && [ ! -s "$work/actions" ]
+      [ "$status" -eq 0 ]
+      [ ! -s "$work/actions" ]
     fi
   done
 done
-export APP_VERSION=1.106.4 RECEIPT=1.104.7 CLI=yes CLI_OLD=yes
+printf '%s\n' 1.104.7 > "$work/app-version"
+export RECEIPT=1.106.7 CLI=outdated
+: > "$work/actions"
+if bash "$work/update.sh" > /dev/null 2>&1; then exit 1; fi
+[ "$(cat "$work/actions")" = 'upgrade --formula --force-bottle tailscale' ]
+export CLI=absent
+# Exercise an upgrade followed by a current-version deployment.
+printf '%s\n' 1.104.7 > "$work/app-version"
+export RECEIPT=1.104.7
+: > "$work/actions"
+bash "$work/update.sh" > /dev/null
+printf '%s\n' 1.106.7 > "$work/app-version"
+export RECEIPT=1.106.7
+bash "$work/update.sh" > /dev/null
+[ "$(cat "$work/actions")" = 'upgrade --cask --greedy --skip-cask-deps tailscale-app' ]
+printf '%s\n' 1.106.4 > "$work/app-version"
+export RECEIPT=1.104.7 CLI=outdated
 mkdir -p "$work/Tailscale.app/Contents/_MASReceipt"
 touch "$work/Tailscale.app/Contents/_MASReceipt/receipt"
 : > "$work/actions"
 bash "$work/update.sh" "$work/bin/mas" > /dev/null
-[ "$(cat "$work/actions")" = "$(printf 'mas upgrade 1475387142\nupgrade --formula tailscale')" ]
+[ "$(cat "$work/actions")" = "$(printf 'mas upgrade 1475387142\nupgrade --formula --force-bottle tailscale')" ]
+[ "$(cat "$work/app-version")" = 1.106.6 ]
+export CLI=current
+: > "$work/actions"
+bash "$work/update.sh" "$work/bin/mas" > /dev/null
+[ ! -s "$work/actions" ]
+printf '%s\n' 1.106.4 > "$work/app-version"
+export MAS_NO_UPDATE=yes
+if bash "$work/update.sh" "$work/bin/mas" > /dev/null 2>&1; then exit 1; fi
+unset MAS_NO_UPDATE
+export MAS_ERROR=yes
+if bash "$work/update.sh" "$work/bin/mas" > /dev/null 2>&1; then exit 1; fi
+unset MAS_ERROR
+if bash "$work/update.sh" > /dev/null 2>&1; then exit 1; fi
+rm -rf "$work/Tailscale.app/Contents/_MASReceipt"
+export CASK=no CLI=absent
+: > "$work/actions"
+if bash "$work/update.sh" > /dev/null 2>&1; then exit 1; fi
+[ ! -s "$work/actions" ]
 rm -rf "$work/Tailscale.app"
-export CASK=no CLI=no
+export CASK=no CLI=absent
 : > "$work/actions"
 bash "$work/update.sh" > /dev/null
 [ "$(cat "$work/actions")" = 'install --cask --skip-cask-deps tailscale-app' ]
-echo 'Tailscale channel checks passed (nine app and receipt version combinations, store and fresh install).'
+export CLI_ERROR=yes
+if bash "$work/update.sh" > /dev/null 2>&1; then exit 1; fi
+# A Tailscale failure must not prevent either deployment's later setup steps.
+mkdir -p "$work/apps/mac/src" "$work/scripts/macos"
+printf '#!/usr/bin/env bash\nexit 9\n' > "$work/scripts/macos/tailscale-update.sh"
+chmod +x "$work/scripts/macos/tailscale-update.sh"
+for machine in andrew-mbp dorri-mbp; do
+  source_file="$root/apps/$machine/src/setup.sh"
+  awk '/^echo "==> Tailscale"/{f=1} /^echo "==> Step [34]:/{if (f) exit} f' "$source_file" > "$work/step.sh"
+  printf "echo later-setup-ran > \"\$WORK/later\"\n" >> "$work/step.sh"
+  awk '/^if \[ "\$\{tailscale_result:-0\}" -ne 0 \]; then/{f=1} f' "$source_file" >> "$work/step.sh"
+  rm -f "$work/later"
+  result=0
+  SCRIPT_DIR="$work/apps/mac/src" MAS_BIN="$work/bin/mas" bash "$work/step.sh" > /dev/null 2>&1 || result=$?
+  [ "$result" -eq 9 ]
+  [ "$(cat "$work/later")" = later-setup-ran ]
+done
+echo 'Tailscale channel checks passed (nine version combinations, Store update and rerun, and error paths).'

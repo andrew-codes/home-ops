@@ -47,16 +47,16 @@ Every token was verified against the live Homebrew cask index rather than guesse
 
 **Office is installed per app, and OneNote is excluded.** The `microsoft-office` cask is a single bundle installer that also lays down OneNote and Teams, with no supported way to exclude them. The four individual casks are the only way to get exactly Outlook, Excel, Word and PowerPoint, so that is what is used. Note Outlook **is** wanted on this machine, unlike on `andrew-mbp`.
 
-**Tailscale keeps its existing app channel.** The deploy installs `tailscale-app` when no app exists and upgrades a Homebrew-managed app only when its installed app and cask receipt are older. It leaves an existing app outside Homebrew in place. The separate `tailscale` formula is the CLI, not the tunnel, and the deploy upgrades it only when installed and outdated. A newer app is never downgraded. Upgrades can interrupt the active tunnel; check the running app and daemon after the deploy.
+**Tailscale keeps its existing app channel.** The deploy installs `tailscale-app` when no app exists and upgrades a Homebrew-managed app only when its installed app and cask receipt are older. It leaves an existing app outside Homebrew in place and reports that its update was not checked. The separate `tailscale` formula is the CLI, not the tunnel, and the deploy upgrades it only when installed and outdated. A newer app is never downgraded. Upgrades can interrupt the active tunnel; check the running app and daemon after the deploy.
 
-**Nothing comes from the Mac App Store.** Every application on the list ships as a cask, so this app has none of the `mas` machinery `andrew-mbp` needs.
+**App Store updates are not configured here.** The declared applications use casks. If Tailscale already comes from the App Store, the deploy leaves it in place and reports that it was not checked.
 
 ### Both accounts get every application
 
 This machine has two accounts, and all thirteen applications are available to both. That is a property of how they install, not an extra step:
 
 - casks with an `app` artifact (1Password, ChatGPT, Dia, Loom, Raycast, Zed, Zoom) land in `/Applications`
-- casks with a `pkg` artifact (Outlook, Excel, Word, PowerPoint, Tailscale) run a system installer with a system-wide receipt
+- casks with a `pkg` artifact (Outlook, Excel, Word and PowerPoint) run a system installer with a system-wide receipt; a Homebrew-managed Tailscale app does too
 - Logi Options+ runs a vendor installer that writes `/Applications` and `/Library`
 
 None of them is a per-user install. What **is** per-user is each app's own first-run state - sign-in, login items, and the permission prompts macOS raises the first time an app asks for accessibility, screen recording or a system extension. Each account has to do that for itself; see [manual steps](#one-time-manual-steps-macos-forces).
