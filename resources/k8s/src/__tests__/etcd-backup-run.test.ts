@@ -32,6 +32,9 @@ const image: string =
   ).image
 
 let dir: string
+// /work is a Docker volume, not a folder of the host: restic's reads of a file
+// on a host folder fail with an I/O error under Docker Desktop on macOS.
+let work: string
 const sub = (name: string) => {
   const p = path.join(dir, name)
   mkdirSync(p, { recursive: true })
@@ -56,7 +59,7 @@ const inContainer = (command: string, env: Record<string, string> = {}) => {
       "-v",
       `${sub("repo")}:/repo`,
       "-v",
-      `${sub("work")}:/work`,
+      `${work}:/work`,
       "-v",
       `${sub("host")}:/host-kubernetes:ro`,
       "-v",
@@ -89,10 +92,25 @@ const runScript = (env: Record<string, string> = {}) =>
 beforeEach(() => {
   dir = mkdtempSync(path.join(os.tmpdir(), "etcd-backup-"))
   chmodSync(dir, 0o755)
+  work = `etcd-backup-work-${path.basename(dir)}`.toLowerCase()
   sub("host/pki/etcd")
-  sub("work")
   sub("shim")
-  writeFileSync(path.join(dir, "work/etcd-snapshot.db"), "etcd snapshot bytes")
+  const seeded = spawnSync(
+    "docker",
+    [
+      "run",
+      "--rm",
+      "-v",
+      `${work}:/work`,
+      "--entrypoint",
+      "/bin/sh",
+      image,
+      "-c",
+      "chmod 777 /work && printf 'etcd snapshot bytes' > /work/etcd-snapshot.db",
+    ],
+    { encoding: "utf8", timeout: 240_000 },
+  )
+  expect(seeded.status).toBe(0)
   writeFileSync(path.join(dir, "host/pki/ca.key"), "ca key bytes")
   // The shim appends one byte to what `restic dump` returns for the file named
   // in CORRUPT_DUMP, exits any `restic dump` with DUMP_EXIT after writing the right bytes, and fails `restic snapshots` when FAIL_LIST is set.
@@ -112,7 +130,10 @@ beforeEach(() => {
   chmodSync(path.join(dir, "shim/restic"), 0o755)
 })
 
-afterEach(() => rmSync(dir, { recursive: true, force: true }))
+afterEach(() => {
+  spawnSync("docker", ["volume", "rm", "--force", work])
+  rmSync(dir, { recursive: true, force: true })
+})
 
 describe("the etcd-backup upload script", () => {
   jest.setTimeout(300_000)
@@ -127,9 +148,9 @@ describe("the etcd-backup upload script", () => {
       "restic restore latest --tag etcd --target /work/out --verify",
     )
     expect(restore.status).toBe(0)
-    expect(
-      readFileSync(path.join(dir, "work/out/etcd-snapshot.db"), "utf8"),
-    ).toBe("etcd snapshot bytes")
+    expect(inContainer("cat /work/out/etcd-snapshot.db").stdout).toBe(
+      "etcd snapshot bytes",
+    )
     const member = inContainer("tar -xzOf /work/out/pki.tar.gz pki/ca.key")
     expect(member.stdout).toBe("ca key bytes")
   })

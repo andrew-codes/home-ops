@@ -662,11 +662,26 @@ describe("the iscsi-lock-cleaner DaemonSet", () => {
   const run = (lock: string, now: number | null) => {
     const bin = scratch()
     const slept = path.join(bin, "slept")
+    // The script is written for busybox: `stat -c %Z` and `date -u -d @N`. macOS
+    // has the BSD tools, which take -f %c and -r N for the same two things, so on
+    // macOS these two calls are translated and everything else goes through.
+    const bsd = os.platform() === "darwin"
     fs.writeFileSync(
       path.join(bin, "date"),
-      `#!/bin/sh\nif [ "$1" = "+%s" ]; then echo ${now}; exit 0; fi\nPATH=${process.env.PATH} exec date "$@"\n`,
+      `#!/bin/sh\nif [ "$1" = "+%s" ]; then echo ${now}; exit 0; fi\n${
+        bsd
+          ? 'if [ "$1" = -u ] && [ "$2" = -d ]; then at=$3; shift 3; set -- -u -r "${at#@}" "$@"; fi\n'
+          : ""
+      }PATH="${process.env.PATH}" exec date "$@"\n`,
       { mode: 0o755 },
     )
+    if (bsd) {
+      fs.writeFileSync(
+        path.join(bin, "stat"),
+        `#!/bin/sh\nif [ "$1" = -c ] && [ "$2" = %Z ]; then shift 2; set -- -f %c "$@"; fi\nPATH="${process.env.PATH}" exec stat "$@"\n`,
+        { mode: 0o755 },
+      )
+    }
     fs.writeFileSync(
       path.join(bin, "sleep"),
       `#!/bin/sh\necho "$@" > ${slept}\nkill $PPID\n`,
