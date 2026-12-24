@@ -113,6 +113,9 @@
     - name: Install Tailscale
       ansible.builtin.apt:
         deb: "{{ tailscale_package_file.files[0].path }}"
+        # dpkg skips (rc 0) an older package, so an automatic update that lands
+        # after the version checks above is never rolled back by this write.
+        dpkg_options: force-confdef,force-confold,refuse-downgrade
       environment:
         NEEDRESTART_MODE: l
   always:
