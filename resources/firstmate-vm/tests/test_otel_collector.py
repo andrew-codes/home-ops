@@ -1339,10 +1339,16 @@ class TwoFamilyFixture(GrafanaPanelReads):
     FAMILIES = TaskPanelGapTests.FAMILIES
 
     @classmethod
-    def build(cls, steady, appearing=None, extra_times=(), extra=(), unmarked=()):
-        """`steady` is the family whose series exist at every snapshot (10 a day for S); `appearing` the family whose series first exist at END (1 for P), or None for both steady."""
+    def build(cls, steady, appearing=None, extra_times=(), extra=(), unmarked=(), live=None):
+        """`live` is a function of the newest snapshot's time returning (extra_times, extra); the newest snapshot is stamped after Grafana is up, so its age does not depend on how long Docker took to start.
+
+        `steady` is the family whose series exist at every snapshot (10 a day for S); `appearing` the family whose series first exist at END (1 for P), or None for both steady."""
         cls.stack = Stack(collector=False, cluster_store=True)
         cls.addClassCleanup(cls.stack.close)
+        if live:
+            cls.stack.start_grafana()
+            cls.NEWEST = (int(time.time()) - 360) // 300 * 300
+            extra_times, extra = live(cls.NEWEST)
         midnights = [cls.M - n * DAY for n in range(3, -1, -1)]
         times = sorted([*midnights, cls.END, *extra_times])
         counts = {MARKER: 0}
@@ -1354,7 +1360,8 @@ class TwoFamilyFixture(GrafanaPanelReads):
             written = write_snapshots(cls.stack, {name: label}, series, times, cls.ORIGIN, extra=[e for e in extra if e[0] == name], unmarked=unmarked)
             counts[name] = written[name]
         counts[MARKER] = 2 * (len(times) - len(unmarked)) * len(cls.FAMILIES)
-        cls.stack.start_grafana()
+        if not live:
+            cls.stack.start_grafana()
         wait_for_samples(cls.stack, counts)
 
 
@@ -1393,15 +1400,9 @@ class EmptyPullRequestsFamilyTests(EmptyTasksFamilyTests):
 
 
 class LiveTailFixture(TwoFamilyFixture):
-    """The newest marker trails now by 1 to 11 minutes (PERS-9), so a range that ends now may read the newest complete snapshot up to 15 minutes old."""
+    """The newest marker trails now by 1 to 11 minutes (PERS-9); the fixture stamps it 6 to 11 minutes old once Grafana is up, so a range that ends now may read the newest complete snapshot up to 15 minutes old."""
 
     NEWEST = None
-
-    @classmethod
-    def newest(cls):
-        # Set when the class starts, not when the file is read: a test run can wait in a queue and the newest snapshot must be 10 minutes old when it is read.
-        cls.NEWEST = (int(time.time()) - 600) // 300 * 300
-        return cls.NEWEST
 
 
 @unittest.skipUnless(docker_usable(), "docker is needed")
@@ -1410,7 +1411,7 @@ class LiveTailTests(LiveTailFixture, unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.build(steady=None, extra_times=[cls.newest()])
+        cls.build(steady=None, live=lambda newest: ([newest], []))
 
     def test_a_range_ending_now_reads_the_newest_complete_snapshot_and_one_that_ended_earlier_does_not_borrow_it(self):
         for name, (_, title, chart) in self.FAMILIES.items():
@@ -1428,7 +1429,7 @@ class LiveTailIncompleteTests(LiveTailFixture, unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.build(steady=None, extra_times=[cls.newest()], extra=[(name, {"project": "S", label: "merged"}, 999, cls.NEWEST + 300) for name, (label, _, _) in TaskPanelGapTests.FAMILIES.items()])
+        cls.build(steady=None, live=lambda newest: ([newest], [(name, {"project": "S", label: "merged"}, 999, newest + 300) for name, (label, _, _) in TaskPanelGapTests.FAMILIES.items()]))
 
     def test_a_range_ending_now_is_unavailable_while_the_newest_snapshot_has_no_marker(self):
         for name, (_, title, chart) in self.FAMILIES.items():

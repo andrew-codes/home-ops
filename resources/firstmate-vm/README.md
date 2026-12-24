@@ -698,9 +698,12 @@ series at all before its first count (both families in turn), a start before the
 known zero, an origin older than the oldest snapshot (as after pruning), and a range ending now with a complete or an
 unfinished newest snapshot. They provision the dashboard into Grafana and send each saved target through its query API,
 filling `$__from` and `$__to` as the browser does. The negative controls (the saved queries with one defence taken out, a
-wrong selector, `increase()`, counting samples, a borrowed older snapshot at a historical edge, the midnight end read as
-interior, a start decided by series instead of by the marker) were run once against the final queries and the tests each
-broke are kept with the change's evidence, not as permanent tests tied to the queries' wording. The panels have not been
+wrong selector, `increase()`, counting samples, a borrowed older snapshot at a historical edge, a start decided by series
+instead of by the marker) were run once against the final queries and the tests each broke are kept with the change's
+evidence, not as permanent tests tied to the queries' wording. One break did not fail any test: reading a range end that
+falls exactly on a midnight as an interior midnight. A historical range ending on a midnight is checked, but gives the same
+answer under both rules; the two differ only for a live end within 15 minutes after a midnight, which a test cannot set up
+without a fixed query clock, so that case has no passing break. The panels have not been
 drawn in a real browser, and no pre-merge read of the live store counts as proof: the live confirmation is made after
 merge from the computer the project's rules name.
 
