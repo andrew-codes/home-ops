@@ -760,14 +760,14 @@ class GrafanaPanelReads:
         (panel,) = [p for p in dashboard["panels"] if p["title"] == title]
         return panel
 
-    def frames(self, title, start=None, end=None, expr=None):
+    def frames(self, title, start=None, end=None, expr=None, max_points=None):
         """The saved target sent as Grafana sends it for a range, as {legend: [(unix second, value)]}.
         The browser fills $__from and $__to (milliseconds) into the query text; the query API does not, so this does."""
         panel = self.panel(title)
         (target,) = panel["targets"]
         start, end = start or self.END - 7 * DAY, end or self.END
         instant = bool(target.get("instant"))
-        max_points = panel.get("maxDataPoints", 1000)
+        max_points = max_points or panel.get("maxDataPoints", 1000)
         query = {
             "refId": target["refId"], "datasource": self.resolved(target["datasource"]), "expr": (expr or target["expr"]).replace("$__from", str(start * 1000)).replace("$__to", str(end * 1000)),
             "instant": instant, "range": bool(target.get("range", not instant)),
@@ -957,7 +957,7 @@ class TaskPanelsTests(GrafanaPanelReads, unittest.TestCase):
     BURST = 4
     TASKS_NOT_COUNTED = [("HOO", "superseded", 5), ("HOO", "cancelled", 7)]
     COD_REASONS = ["answered", "released", "finished", "landed", "settled"]
-    # The exporter sent nothing for these days (a pause longer than the panels' 25-hour look-back); the totals resume where they would have been.
+    # The exporter sent nothing for these days (a pause longer than the panels' one-day look-back); the totals resume where they would have been.
     PAUSE = range(51, 60)
 
     @staticmethod
@@ -1061,30 +1061,40 @@ class TaskPanelsTests(GrafanaPanelReads, unittest.TestCase):
     def bars(self, title, span, expr=None):
         return self.frames(title, start=self.END - span * DAY, expr=expr)
 
-    def test_the_per_day_charts_have_every_day_and_add_up_to_their_stat_over_30_days_and_a_year(self):
+    def covered(self, at):
+        """Whether the fixture has a sample in the day up to `at`: the fixture's own sample times, not the dashboard's query."""
+        return any(at - DAY < self.END - n * DAY <= at for n in range(0, 401) if n not in self.PAUSE)
+
+    def expected_steps(self, span):
+        """The UTC-midnight steps of a range whose bar has a sample at both its ends. A bar is cut at the range's start and end."""
+        start, end = self.END - span * DAY, self.END
+        return [
+            step for step in range(start // DAY * DAY, end // DAY * DAY + 1, DAY)
+            if self.covered(max(step, start)) and self.covered(min(step + DAY, end))
+        ]
+
+    def test_the_per_day_charts_have_every_supported_day_and_the_30_day_bars_add_up_to_their_stat(self):
         for title, stat in (("Tasks completed per day", "Tasks completed"), ("Pull requests merged per day", "Pull requests merged")):
-            for span in (30,):
+            for span in (30, 365):
                 with self.subTest(panel=title, days=span):
                     found = self.bars(title, span)
-                    start, end = self.END - span * DAY, self.END
-                    self.assertEqual(set(found), {"HOO", "COD", "LATE", "NOON"})
+                    self.assertTrue({"HOO", "COD", "LATE", "NOON"} <= set(found) if span == 30 else {"HOO", "COD"} <= set(found), set(found))
                     for project in ("HOO", "COD"):
-                        times = [t for t, _ in found[project]]
-                        # Grafana's steps are the UTC midnights from the one at or before the start to the one at or before the end.
-                        self.assertEqual(times, list(range(start // DAY * DAY, end // DAY * DAY + 1, DAY)), project)
-                    self.assertEqual(sum(v for points in found.values() for _, v in points), self.stat(stat, span))
+                        self.assertEqual([t for t, _ in found[project]], self.expected_steps(span), project)
+                    if span == 30:
+                        self.assertEqual(sum(v for points in found.values() for _, v in points), self.stat(stat, span))
 
     def test_a_year_of_bars_leaves_the_pause_as_a_gap_and_never_shows_it_as_one_days_change(self):
-        # The pause is 9 days with no sample. Bars whose start or end has no total within 25 hours are left out, so no bar holds the pause's accumulated change; a bar at the pause's edge can read 0.
-        for title, whole_day in (("Tasks completed per day", {"COD": {0.0, 5.0}, "HOO": {0.0, 2.0, -1.0}}), ("Pull requests merged per day", {"HOO": {0.0, 1.0, -1.0}, "COD": {0.0, 1.0}})):
+        # The pause is 9 days with no sample; the steps whose start or end has no sample in the day before are missing, and every bar kept is one whole day.
+        for title, whole_day in (("Tasks completed per day", {"COD": {5.0}, "HOO": {2.0, -1.0}}), ("Pull requests merged per day", {"HOO": {1.0, -1.0}, "COD": {0.0, 1.0}})):
             with self.subTest(panel=title):
                 found = self.bars(title, 365)
                 for project, allowed in whole_day.items():
                     interior = found[project][1:-1]
                     self.assertTrue(set(v for _, v in interior) <= allowed, (project, sorted(set(v for _, v in interior))))
-                    self.assertLessEqual(len(found[project]), 366)
-                    # At least the 9 days with no sample are missing.
-                    self.assertLessEqual(len(found[project]), 366 - len(self.PAUSE) + 3, project)
+                    # Nine consecutive days with no sample leave ten bars without a sample in the day before both ends.
+                    every_step = set(range((self.END - 365 * DAY) // DAY * DAY, self.END // DAY * DAY + 1, DAY))
+                    self.assertEqual(len(every_step - {t for t, _ in found[project]}), len(self.PAUSE) + 1)
 
     def test_a_stat_whose_start_or_end_falls_in_the_pause_is_unavailable_not_zero(self):
         in_pause = self.END - 55 * DAY
@@ -1126,38 +1136,163 @@ class TaskPanelsTests(GrafanaPanelReads, unittest.TestCase):
                 self.assertEqual(sorted(set(whole_days(merged, "HOO"))), [-1.0, 1.0])
                 self.assertEqual(sorted(set(whole_days(merged, "COD"))), [0.0, 1.0])
 
-    def test_the_tail_after_the_last_midnight_is_drawn_and_the_old_midnight_to_midnight_queries_miss_it(self):
-        for title, selector in (
-            ("Tasks completed per day", 'infinitary_tasks_closed_total{reason=~"answered|finished|merged|landed|released|settled"}'),
-            ("Pull requests merged per day", 'infinitary_changes_merged_total{kind="merged"}'),
-        ):
+    def saved(self, title):
+        return self.panel(title)["targets"][0]["expr"]
+
+    @staticmethod
+    def selector(expr):
+        return re.match(r"WITH \(sel = (.*?), hi =", expr).group(1)
+
+    def test_the_tail_after_the_last_midnight_is_drawn_and_a_midnight_to_midnight_query_misses_it(self):
+        # What the first version drew: delta over each day's step, which stops at the last midnight.
+        for title, stat in (("Tasks completed per day", "Tasks completed"), ("Pull requests merged per day", "Pull requests merged")):
             with self.subTest(panel=title):
-                good = sum(v for points in self.bars(title, 30).values() for _, v in points)
+                selector = self.selector(self.saved(title))
                 broken = sum(v for points in self.bars(title, 30, expr=f"sum by (project) (delta({selector}[1d]))").values() for _, v in points)
-                self.assertNotEqual(broken, good)
+                self.assertNotEqual(broken, self.stat(stat, 30))
 
     def test_each_stat_fails_when_it_reads_the_totals_as_counters_or_with_delta_and_misses_a_first_count(self):
         # increase() reads the drop after a deleted task as a counter reset; delta() over the range starts from a series' first sample, so LATE's 20 is lost.
-        for title, selector in (
-            ("Tasks completed", 'infinitary_tasks_closed_total{reason=~"answered|finished|merged|landed|released|settled"}'),
-            ("Pull requests merged", 'infinitary_changes_merged_total{kind="merged"}'),
-        ):
+        for title, expected in (("Tasks completed", self.tasks_expected), ("Pull requests merged", self.prs_expected)):
+            selector = self.selector(self.saved(title))
             for function in ("increase", "delta"):
                 with self.subTest(panel=title, function=function):
                     broken = self.only_value(title, start=self.END - 30 * DAY, expr=f"sum({function}({selector}[30d]))")
-                    self.assertNotEqual(broken, self.stat(title, 30))
+                    self.assertNotEqual(broken, expected(30))
 
     def test_each_target_counts_only_its_own_reasons_and_kinds(self):
-        # Dropping a counted reason or admitting an uncounted one moves the total, so each wrong selector differs from the saved target.
+        # The saved target with one counted reason dropped, or an uncounted one admitted, no longer gives the fixture's worked-out count.
         wrong = {
-            "Tasks completed": [
-                'infinitary_tasks_closed_total{reason=~"answered|merged|released"}',
-                "infinitary_tasks_closed_total",
-            ],
-            "Pull requests merged": ["infinitary_changes_merged_total", 'infinitary_changes_merged_total{kind=~"merged|landed"}'],
+            "Tasks completed": [("answered|finished|merged", "answered|merged"), ('{reason=~"answered|finished|merged|landed|released|settled"}', "")],
+            "Pull requests merged": [('{kind="merged"}', ""), ('kind="merged"', 'kind=~"merged|landed"')],
         }
-        for title, selectors in wrong.items():
-            for selector in selectors:
-                with self.subTest(panel=title, selector=selector):
-                    expr = f"(sum(last_over_time({selector}[2d] @ ($__to/1000))) or vector(0)) - (sum(last_over_time({selector}[2d] @ ($__from/1000))) or vector(0))"
-                    self.assertNotEqual(self.only_value(title, start=self.END - 30 * DAY, expr=expr), self.stat(title, 30))
+        for title, mutations in wrong.items():
+            expected = self.tasks_expected(30) if title == "Tasks completed" else self.prs_expected(30)
+            for old, new in mutations:
+                with self.subTest(panel=title, mutation=new):
+                    saved = self.saved(title)
+                    self.assertIn(old, saved)
+                    self.assertNotEqual(self.only_value(title, start=self.END - 30 * DAY, expr=saved.replace(old, new)), expected)
+                    self.assertEqual(self.stat(title, 30), expected)
+
+
+@unittest.skipUnless(docker_usable(), "docker is needed")
+class TaskPanelGapTests(GrafanaPanelReads, unittest.TestCase):
+    """The Tasks and pull requests row where the exporter's totals have holes: what a stat or a bar shows when it cannot know.
+
+    Every total is written at a UTC midnight (the shape of the exporter's daily history), so a day's step lines up with its
+    samples and one missing day is exactly one missing sample. The ranges end 6 hours after the last midnight, M.
+    Each family has five projects: S steady, G (a total of 20 on the Monday before a Tuesday with no sample and 21 on the
+    Wednesday), E and N (E sent nothing for four days, and when it resumed N, new, had a 0 from the pause's last attempt,
+    just before the first midnight, that E has no sample near), and OLD (older history, in the store but ended long ago)."""
+
+    M = (int(time.time()) - 8 * 3600) // DAY * DAY
+    END = M + 6 * 3600
+    FAMILIES = {
+        "Tasks completed": ("infinitary_tasks_closed_total", "reason", "Tasks completed per day"),
+        "Pull requests merged": ("infinitary_changes_merged_total", "kind", "Pull requests merged per day"),
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        cls.stack = Stack(collector=False, cluster_store=True)
+        cls.addClassCleanup(cls.stack.close)
+        m, counts = cls.M, {}
+        for name, label, _ in cls.FAMILIES.values():
+            def at(n, extra=0):
+                return m - n * DAY + extra
+            series = {
+                "S": [(10 * (100 - n), at(n)) for n in range(100, -1, -1)],
+                "G": [(20 if n >= 41 else 21, at(n)) for n in range(100, -1, -1) if n != 40],
+                # E: sent every midnight, nothing from 59 to 56 days back, then 3 minutes after the midnight 55 days back.
+                "E": [(5 * (100 - n), at(n)) for n in range(100, 59, -1)] + [(5 * 45, at(55, 180))] + [(5 * (100 - n), at(n)) for n in range(54, -1, -1)],
+                # N: a 0 two minutes before that midnight, then its first count and a count at every midnight.
+                "N": [(0, at(55, -120)), (3, at(55, 180))] + [(3, at(n)) for n in range(54, -1, -1)],
+                "OLD": [(520 - n + 1, at(n)) for n in range(520, 479, -1)],
+            }
+            samples = [({"project": project, label: "merged"}, value, when) for project, points in series.items() for value, when in points]
+            cls.stack.import_samples(samples, name)
+            counts[name] = len(samples)
+        cls.stack.start_grafana()
+        cls.stack.wait_for(
+            lambda: all(cls.stack.query(f"sum(count_over_time({name}[800d]))", cls.END) == {(): float(count)} for name, count in counts.items()),
+            "every sample of both totals to be readable",
+            seconds=120,
+        )
+
+    def saved(self, title):
+        return self.panel(title)["targets"][0]["expr"]
+
+    def stat(self, title, start, end=None):
+        return self.frames(title, start=start, end=end)
+
+    def test_a_stat_over_a_day_with_no_sample_counts_the_change_a_bar_cannot_place(self):
+        # From 50 days back: S 10 a day, E 5 a day, G one more (20 to 21, with no sample between), N its 3 at the start.
+        # The two blank days (below) take their 10 and 5 with them, and G's one is in neither of them.
+        for title, (_, _, chart) in self.FAMILIES.items():
+            with self.subTest(panel=title):
+                start = self.END - 50 * DAY
+                self.assertEqual(next(iter(self.last(title, start=start).values())), 10 * 50 + 5 * 50 + 1)
+                bars = self.frames(chart, start=start)
+                self.assertEqual(sum(v for points in bars.values() for _, v in points), 10 * 48 + 5 * 48)
+
+    def test_the_two_days_around_a_day_with_no_sample_are_blank_in_every_chart(self):
+        # Monday's bar ends on Tuesday's midnight, where the Monday sample is a day old; Tuesday's bar starts there.
+        for title, (_, _, chart) in self.FAMILIES.items():
+            with self.subTest(panel=title):
+                found = self.frames(chart, start=self.END - 50 * DAY)
+                steps = set(range((self.END - 50 * DAY) // DAY * DAY, self.M + DAY, DAY))
+                self.assertEqual(steps - {t for t, _ in found["S"]}, {self.M - 41 * DAY, self.M - 40 * DAY})
+
+    def test_a_lone_new_series_at_a_range_end_does_not_make_the_totals_look_complete(self):
+        # At the midnight 55 days back only N has a sample in the day before, but E has them just after: the start cannot be known. The mirror is the range end.
+        for title in self.FAMILIES:
+            with self.subTest(panel=title):
+                self.assertEqual(self.frames(title, start=self.M - 55 * DAY), {})
+                self.assertEqual(self.frames(title, start=self.M - 70 * DAY, end=self.M - 55 * DAY), {})
+                # The next midnight has E's sample, so a range from there reads.
+                self.assertEqual(next(iter(self.last(title, start=self.M - 54 * DAY).values())), 10 * 54 + 5 * 54 + 1)
+
+    def test_a_start_inside_an_outage_older_than_a_lookup_window_is_unavailable_but_one_before_the_record_counts_from_zero(self):
+        for title in self.FAMILIES:
+            with self.subTest(panel=title):
+                self.assertEqual(self.frames(title, start=self.END - 450 * DAY), {})
+                # Before OLD's first total, 520 days back: everything fresh at the end (OLD stopped 480 days back).
+                self.assertEqual(next(iter(self.last(title, start=self.END - 560 * DAY).values())), 1000 + 21 + 500 + 3)
+
+    def test_a_chart_over_the_whole_two_years_the_store_keeps_still_has_a_bar_for_each_day(self):
+        for title, (_, _, chart) in self.FAMILIES.items():
+            with self.subTest(panel=title):
+                # 41 totals, so 41 bars: one for the day before the first total (from 0), none after the last.
+                times = [t for t, _ in self.frames(chart, start=self.END - 730 * DAY)["OLD"]]
+                self.assertEqual(len(times), 41)
+                self.assertEqual(set(b - a for a, b in zip(times, times[1:])), {DAY})
+                # A panel that allowed 50 points would have Grafana draw weeks, which the day-long bars would then skip.
+                widened = [t for t, _ in self.frames(chart, start=self.END - 730 * DAY, max_points=50)["OLD"]]
+                self.assertNotEqual(set(b - a for a, b in zip(widened, widened[1:])), {DAY})
+
+    def test_each_defence_fails_when_taken_out_of_the_saved_target(self):
+        # Each mutation is the saved expression with one thing undone; the case it guards then reads a number or a bar it must not.
+        for title, (_, _, chart) in self.FAMILIES.items():
+            stat, bars = self.saved(title), self.saved(chart)
+            with self.subTest(panel=title, defence="a window wider than the retention"):
+                broken = stat.replace("sel[800d]", "sel[400d]")
+                self.assertNotEqual(broken, stat)
+                self.assertEqual(self.frames(title, start=self.END - 450 * DAY), {})
+                self.assertTrue(self.frames(title, start=self.END - 450 * DAY, expr=broken))
+            with self.subTest(panel=title, defence="the later samples of a series"):
+                broken = stat.split(" and on() absent(")[0]
+                self.assertNotEqual(broken, stat)
+                self.assertTrue(self.frames(title, start=self.M - 55 * DAY, expr=broken))
+            with self.subTest(panel=chart, defence="a day's freshness"):
+                broken = bars.replace("[1d]", "[25h]")
+                self.assertNotEqual(broken, bars)
+                found = self.frames(chart, start=self.END - 50 * DAY, expr=broken)
+                self.assertIn(self.M - 40 * DAY, {t for t, _ in found["S"]})
+            with self.subTest(panel=chart, defence="the later samples of a series"):
+                broken = bars.split(" and on() absent(")[0]
+                self.assertNotEqual(broken, bars)
+                # The bar for the day before the midnight 55 days back ends where only N has a sample.
+                lone = self.M - 56 * DAY
+                self.assertIn(lone, {t for t, _ in self.frames(chart, start=self.M - 58 * DAY, end=self.M - 52 * DAY, expr=broken)["S"]})
+                self.assertNotIn(lone, {t for t, _ in self.frames(chart, start=self.M - 58 * DAY, end=self.M - 52 * DAY)["S"]})

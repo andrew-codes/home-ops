@@ -2,7 +2,7 @@
   "annotations": {
     "list": []
   },
-  "description": "Infinitary's estimated spend and tokens, from two independent paths. The provider, model, token and failed-point panels come from Infinitary's Usage reporting connection through the OpenTelemetry Collector on firstmate-vm (resources/firstmate-vm, tasks/otel-collector.yml); each batch is delta data sent once, so those panels sum the points in their window (sum_over_time), never rate or increase, and their data starts when Usage reporting is saved. The Projects and Control4 drivers row comes from the home cost exporter, which writes infinitary_attributed_cost_usd and a heartbeat straight to the same store; its panels count one value per minute and label set, and read through the victoriametrics-cost data source, which skips the store's query cache. The Tasks and pull requests row comes from the same exporter's running totals infinitary_tasks_closed_total and infinitary_changes_merged_total; its panels subtract the total at the start of their window from the total at its end, never sum_over_time or increase(), and count a series with no earlier total from zero.",
+  "description": "Infinitary's estimated spend and tokens, from two independent paths. The provider, model, token and failed-point panels come from Infinitary's Usage reporting connection through the OpenTelemetry Collector on firstmate-vm (resources/firstmate-vm, tasks/otel-collector.yml); each batch is delta data sent once, so those panels sum the points in their window (sum_over_time), never rate or increase, and their data starts when Usage reporting is saved. The Projects and Control4 drivers row comes from the home cost exporter, which writes infinitary_attributed_cost_usd and a heartbeat straight to the same store; its panels count one value per minute and label set, and read through the victoriametrics-cost data source, which skips the store's query cache. The Tasks and pull requests row comes from the same exporter's running totals infinitary_tasks_closed_total and infinitary_changes_merged_total; its panels subtract the total at the start of their window from the total at its end, never sum_over_time or increase(), and count a series with no earlier total from zero, and show a gap or Unavailable where a total is missing.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -1227,7 +1227,7 @@
       "type": "stat",
       "title": "Tasks completed",
       "id": 25,
-      "description": "Tasks Infinitary closed with the reason answered, finished, merged, landed, released or settled, over the dashboard's range. Superseded and the dropped reasons are not counted. The series are running totals the home exporter sends every five minutes (a day's end for the older history), so the panel subtracts the total at the range's start from the total at its end. A series with no total before the range counts from zero, a deleted task lowers the count, and a resend changes nothing. increase() would read a drop as a counter reset, and sum_over_time would add the totals up. Where the exporter paused for more than a day, a total is missing rather than guessed: a stat whose start or end falls in such a gap shows Unavailable, and a bar whose start or end does, is left out (the chart shows a gap, never the whole pause as one day). A range that starts before the record does count from zero.",
+      "description": "Tasks Infinitary closed with the reason answered, finished, merged, landed, released or settled, over the dashboard's range. Superseded and the dropped reasons are not counted. The series are running totals the home exporter sends every five minutes (a day's end for the older history), so the panel subtracts the total at the range's start from the total at its end. A series with no total before the range counts from zero, a deleted task lowers the count, and a resend changes nothing. increase() would read a drop as a counter reset, and sum_over_time would add the totals up. A total counts only when its newest sample is less than a day old and no series that began earlier is missing at that moment while sending again within the next day; otherwise the panel shows Unavailable, because the data cannot say what was added. A range that starts before the oldest sample the store holds counts from zero, and one that starts in an outage after older samples shows Unavailable.",
       "gridPos": {
         "h": 4,
         "w": 12,
@@ -1245,7 +1245,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "WITH (sel = infinitary_tasks_closed_total{reason=~\"answered|finished|merged|landed|released|settled\"}, hi = last_over_time(sel[25h] @ ($__to/1000)), lo = last_over_time(sel[25h] @ ($__from/1000)), first = min(tfirst_over_time(sel[400d] @ ($__to/1000)))) ((sum(hi) or vector(0)) - (sum(lo) or vector(0))) and on() (count(hi) > 0) and on() ((count(lo) > 0) or (vector(($__from/1000)) < first))",
+          "expr": "WITH (sel = infinitary_tasks_closed_total{reason=~\"answered|finished|merged|landed|released|settled\"}, hi = last_over_time(sel[1d] @ ($__to/1000)), lo = last_over_time(sel[1d] @ ($__from/1000)), fs = tfirst_over_time(sel[800d] @ ($__to/1000)), first = min(fs), gap(next, now, x) = (next unless on(project, reason) now) and on(project, reason) (fs <= x)) ((sum(hi) or vector(0)) - (sum(lo) or vector(0))) and on() (count(hi) > 0) and on() ((count(lo) > 0) or (vector(($__from/1000)) < first)) and on() absent(gap(last_over_time(sel[1d] @ (($__to/1000) + 86400)), hi, ($__to/1000))) and on() absent(gap(last_over_time(sel[1d] @ (($__from/1000) + 86400)), lo, ($__from/1000)))",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -1293,7 +1293,7 @@
       "type": "stat",
       "title": "Pull requests merged",
       "id": 26,
-      "description": "Pull requests Infinitary merged (kind merged) over the dashboard's range. The series are running totals the home exporter sends every five minutes (a day's end for the older history), so the panel subtracts the total at the range's start from the total at its end. A series with no total before the range counts from zero, a deleted task lowers the count, and a resend changes nothing. increase() would read a drop as a counter reset, and sum_over_time would add the totals up. Where the exporter paused for more than a day, a total is missing rather than guessed: a stat whose start or end falls in such a gap shows Unavailable, and a bar whose start or end does, is left out (the chart shows a gap, never the whole pause as one day). A range that starts before the record does count from zero.",
+      "description": "Pull requests Infinitary merged (kind merged) over the dashboard's range. The series are running totals the home exporter sends every five minutes (a day's end for the older history), so the panel subtracts the total at the range's start from the total at its end. A series with no total before the range counts from zero, a deleted task lowers the count, and a resend changes nothing. increase() would read a drop as a counter reset, and sum_over_time would add the totals up. A total counts only when its newest sample is less than a day old and no series that began earlier is missing at that moment while sending again within the next day; otherwise the panel shows Unavailable, because the data cannot say what was added. A range that starts before the oldest sample the store holds counts from zero, and one that starts in an outage after older samples shows Unavailable.",
       "gridPos": {
         "h": 4,
         "w": 12,
@@ -1311,7 +1311,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "WITH (sel = infinitary_changes_merged_total{kind=\"merged\"}, hi = last_over_time(sel[25h] @ ($__to/1000)), lo = last_over_time(sel[25h] @ ($__from/1000)), first = min(tfirst_over_time(sel[400d] @ ($__to/1000)))) ((sum(hi) or vector(0)) - (sum(lo) or vector(0))) and on() (count(hi) > 0) and on() ((count(lo) > 0) or (vector(($__from/1000)) < first))",
+          "expr": "WITH (sel = infinitary_changes_merged_total{kind=\"merged\"}, hi = last_over_time(sel[1d] @ ($__to/1000)), lo = last_over_time(sel[1d] @ ($__from/1000)), fs = tfirst_over_time(sel[800d] @ ($__to/1000)), first = min(fs), gap(next, now, x) = (next unless on(project, kind) now) and on(project, kind) (fs <= x)) ((sum(hi) or vector(0)) - (sum(lo) or vector(0))) and on() (count(hi) > 0) and on() ((count(lo) > 0) or (vector(($__from/1000)) < first)) and on() absent(gap(last_over_time(sel[1d] @ (($__to/1000) + 86400)), hi, ($__to/1000))) and on() absent(gap(last_over_time(sel[1d] @ (($__from/1000) + 86400)), lo, ($__from/1000)))",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -1359,7 +1359,7 @@
       "type": "timeseries",
       "title": "Tasks completed per day",
       "id": 27,
-      "description": "Tasks closed as answered, finished, merged, landed, released or settled in each day, stacked by project. A bar is one step of the chart, a day unless the range is long enough that Grafana widens the step, and spans the whole step after its time. Grafana puts the steps at midnight UTC for absolute ranges and at midnight in the browser's offset for relative ranges. The first bar is cut at the range's start and the last at its end, so the bars add up to the Tasks completed stat; a day with none reads 0. Each bar is the total at its end minus the total at its start, so a deleted task lowers it and a series new that day counts from zero. A bar is built from the browser-filled start and end of the range. Where the exporter paused for more than a day, a total is missing rather than guessed: a stat whose start or end falls in such a gap shows Unavailable, and a bar whose start or end does, is left out (the chart shows a gap, never the whole pause as one day). A range that starts before the record does count from zero.",
+      "description": "Tasks closed as answered, finished, merged, landed, released or settled in each day, stacked by project. A bar is one day, from its time to the next midnight; the panel allows enough points for a day's step across the two years the store keeps. Grafana puts the steps at midnight UTC for absolute ranges and at midnight in the browser's offset for relative ranges. The first bar is cut at the range's start and the last at its end, so, over a range without a gap, the bars add up to the Tasks completed stat; a day with none reads 0. Each bar is the total at its end minus the total at its start, so a deleted task lowers it and a series new that day counts from zero. A bar is built from the browser-filled start and end of the range. A bar is left out when its start or end has no such total, so a pause shows as a gap and never as one day's change; the stat over the same range still includes what closed during the gap, so the bars add up to it only where the range holds none. A range that starts before the oldest sample the store holds counts from zero, and one that starts in an outage after older samples is left out.",
       "gridPos": {
         "h": 9,
         "w": 12,
@@ -1377,7 +1377,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "WITH (sel = infinitary_tasks_closed_total{reason=~\"answered|finished|merged|landed|released|settled\"}, hi = (last_over_time(sel[25h] offset -1d) and on() (vector(time() + 86400) <= ($__to/1000))) or (last_over_time(sel[25h] @ ($__to/1000)) and on() (vector(time() + 86400) > ($__to/1000))), lo = (last_over_time(sel[25h]) and on() (vector(time()) >= ($__from/1000))) or (last_over_time(sel[25h] @ ($__from/1000)) and on() (vector(time()) < ($__from/1000))), top = sum by (project) (hi), bottom = sum by (project) (lo), first = min(tfirst_over_time(sel[400d] @ ($__to/1000)))) ((top or (bottom * 0)) - (bottom or (top * 0))) and on() (count(hi) > 0) and on() ((count(lo) > 0) or (clamp_min(vector(time()), ($__from/1000)) < first))",
+          "expr": "WITH (sel = infinitary_tasks_closed_total{reason=~\"answered|finished|merged|landed|released|settled\"}, hi = (last_over_time(sel[1d] offset -1d) and on() (vector(time() + 86400) <= ($__to/1000))) or (last_over_time(sel[1d] @ ($__to/1000)) and on() (vector(time() + 86400) > ($__to/1000))), lo = (last_over_time(sel[1d]) and on() (vector(time()) >= ($__from/1000))) or (last_over_time(sel[1d] @ ($__from/1000)) and on() (vector(time()) < ($__from/1000))), nextHi = (last_over_time(sel[1d] offset -2d) and on() (vector(time() + 86400) <= ($__to/1000))) or (last_over_time(sel[1d] @ (($__to/1000) + 86400)) and on() (vector(time() + 86400) > ($__to/1000))), nextLo = (last_over_time(sel[1d] offset -1d) and on() (vector(time()) >= ($__from/1000))) or (last_over_time(sel[1d] @ (($__from/1000) + 86400)) and on() (vector(time()) < ($__from/1000))), fs = tfirst_over_time(sel[800d] @ ($__to/1000)), first = min(fs), gap(next, now, x) = (next unless on(project, reason) now) and on(project, reason) (fs <= scalar(x)), top = sum by (project) (hi), bottom = sum by (project) (lo)) ((top or (bottom * 0)) - (bottom or (top * 0))) and on() (count(hi) > 0) and on() ((count(lo) > 0) or (clamp_min(vector(time()), ($__from/1000)) < first)) and on() absent(gap(nextHi, hi, clamp_max(vector(time() + 86400), ($__to/1000)))) and on() absent(gap(nextLo, lo, clamp_min(vector(time()), ($__from/1000))))",
           "legendFormat": "{{project}}",
           "refId": "A",
           "instant": false,
@@ -1424,13 +1424,13 @@
           "sort": "desc"
         }
       },
-      "maxDataPoints": 400
+      "maxDataPoints": 1000
     },
     {
       "type": "timeseries",
       "title": "Pull requests merged per day",
       "id": 28,
-      "description": "Pull requests merged (kind merged) in each day, stacked by project. A bar is one step of the chart, a day unless the range is long enough that Grafana widens the step, and spans the whole step after its time. Grafana puts the steps at midnight UTC for absolute ranges and at midnight in the browser's offset for relative ranges. The first bar is cut at the range's start and the last at its end, so the bars add up to the Pull requests merged stat; a day with none reads 0. Each bar is the total at its end minus the total at its start, so a deleted task lowers it and a series new that day counts from zero. A bar is built from the browser-filled start and end of the range. Where the exporter paused for more than a day, a total is missing rather than guessed: a stat whose start or end falls in such a gap shows Unavailable, and a bar whose start or end does, is left out (the chart shows a gap, never the whole pause as one day). A range that starts before the record does count from zero.",
+      "description": "Pull requests merged (kind merged) in each day, stacked by project. A bar is one day, from its time to the next midnight; the panel allows enough points for a day's step across the two years the store keeps. Grafana puts the steps at midnight UTC for absolute ranges and at midnight in the browser's offset for relative ranges. The first bar is cut at the range's start and the last at its end, so, over a range without a gap, the bars add up to the Pull requests merged stat; a day with none reads 0. Each bar is the total at its end minus the total at its start, so a deleted task lowers it and a series new that day counts from zero. A bar is built from the browser-filled start and end of the range. A bar is left out when its start or end has no such total, so a pause shows as a gap and never as one day's change; the stat over the same range still includes what closed during the gap, so the bars add up to it only where the range holds none. A range that starts before the oldest sample the store holds counts from zero, and one that starts in an outage after older samples is left out.",
       "gridPos": {
         "h": 9,
         "w": 12,
@@ -1448,7 +1448,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "WITH (sel = infinitary_changes_merged_total{kind=\"merged\"}, hi = (last_over_time(sel[25h] offset -1d) and on() (vector(time() + 86400) <= ($__to/1000))) or (last_over_time(sel[25h] @ ($__to/1000)) and on() (vector(time() + 86400) > ($__to/1000))), lo = (last_over_time(sel[25h]) and on() (vector(time()) >= ($__from/1000))) or (last_over_time(sel[25h] @ ($__from/1000)) and on() (vector(time()) < ($__from/1000))), top = sum by (project) (hi), bottom = sum by (project) (lo), first = min(tfirst_over_time(sel[400d] @ ($__to/1000)))) ((top or (bottom * 0)) - (bottom or (top * 0))) and on() (count(hi) > 0) and on() ((count(lo) > 0) or (clamp_min(vector(time()), ($__from/1000)) < first))",
+          "expr": "WITH (sel = infinitary_changes_merged_total{kind=\"merged\"}, hi = (last_over_time(sel[1d] offset -1d) and on() (vector(time() + 86400) <= ($__to/1000))) or (last_over_time(sel[1d] @ ($__to/1000)) and on() (vector(time() + 86400) > ($__to/1000))), lo = (last_over_time(sel[1d]) and on() (vector(time()) >= ($__from/1000))) or (last_over_time(sel[1d] @ ($__from/1000)) and on() (vector(time()) < ($__from/1000))), nextHi = (last_over_time(sel[1d] offset -2d) and on() (vector(time() + 86400) <= ($__to/1000))) or (last_over_time(sel[1d] @ (($__to/1000) + 86400)) and on() (vector(time() + 86400) > ($__to/1000))), nextLo = (last_over_time(sel[1d] offset -1d) and on() (vector(time()) >= ($__from/1000))) or (last_over_time(sel[1d] @ (($__from/1000) + 86400)) and on() (vector(time()) < ($__from/1000))), fs = tfirst_over_time(sel[800d] @ ($__to/1000)), first = min(fs), gap(next, now, x) = (next unless on(project, kind) now) and on(project, kind) (fs <= scalar(x)), top = sum by (project) (hi), bottom = sum by (project) (lo)) ((top or (bottom * 0)) - (bottom or (top * 0))) and on() (count(hi) > 0) and on() ((count(lo) > 0) or (clamp_min(vector(time()), ($__from/1000)) < first)) and on() absent(gap(nextHi, hi, clamp_max(vector(time() + 86400), ($__to/1000)))) and on() absent(gap(nextLo, lo, clamp_min(vector(time()), ($__from/1000))))",
           "legendFormat": "{{project}}",
           "refId": "A",
           "instant": false,
@@ -1495,7 +1495,7 @@
           "sort": "desc"
         }
       },
-      "maxDataPoints": 400
+      "maxDataPoints": 1000
     }
   ],
   "refresh": "5m",

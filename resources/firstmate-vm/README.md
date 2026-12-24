@@ -656,37 +656,46 @@ series' first sample in the window.
 - **Tasks completed** counts the reasons `answered`, `finished`, `merged`, `landed`, `released` and `settled`, and leaves
   out `superseded` and the dropped reasons. **Pull requests merged** counts `kind="merged"`. Both stats cover exactly the
   dashboard's range, from the `$__from` and `$__to` the browser puts into the query. A total is the latest sample in
-  the 25 hours up to that moment, which holds the daily history and the five-minute samples.
-- **Tasks completed per day** and **Pull requests merged per day** are bars stacked by project. A bar is one step of the
-  chart and spans the whole step after its time. The step is a day (the panel's interval) unless the range is long enough
-  that Grafana widens it to fit the panel's `maxDataPoints`, and then a bar spans that many days. Grafana puts the steps
+  the day up to that moment, which holds the daily history and the five-minute samples.
+- **Tasks completed per day** and **Pull requests merged per day** are bars stacked by project. A bar is one day from its
+  time to the next midnight. The panel allows 1000 points, so Grafana keeps a one-day step for any range the store holds
+  (it keeps two years); with 50 points it would draw weeks and a bar would skip the rest of each. Grafana puts the steps
   at midnight UTC for an absolute range and at midnight in the browser's offset for a relative one. The first bar is cut
-  at the range's start and the last at its end, so the bars add up to the stat above them. Every step with totals has a
-  bar, 0 when nothing closed, and a day that deleted a task can read negative. A project with no total at one end of a
-  bar counts from 0 there.
-- **When the exporter pauses**, a total is missing rather than guessed. A stat whose start or end has no total within 25
-  hours shows **Unavailable**, and a bar whose start or end has none is left out, so the chart shows a gap and never the
-  whole pause as one day. A bar at the edge of a pause can read 0. A range that starts before the record (before the
-  family's first sample in the 400 days up to the range's end) counts from zero, and a range that ends before the record
-  shows **Unavailable**. Where totals resume after a pause, the stat includes everything closed meanwhile, because it
-  is a difference of totals; only the per-day split is lost.
+  at the range's start and the last at its end, so over a range with no gap the bars add up to the stat above them. A
+  step with totals has a bar, 0 when nothing closed, and a day that deleted a task can read negative. A project with no
+  total at one end of a bar counts from 0 there.
+- **When totals are missing**, the panels do not guess. An end of a range or bar is known only when every series that
+  began earlier has a sample in the day before it. A series that has none there but sends again in the next day (the
+  exporter was paused, then resumed, perhaps with a new project's 0 sent first) makes the end unknown: the stat shows
+  **Unavailable** and the bar is left out, for every project. A bar whose start or end is more than a day after the
+  sample before it is left out too, so a two-day gap blanks the two days around it and never shows one day's change.
+  The stat over such a range still includes what closed during the gap, because it is a difference of totals, so the
+  bars add up to it only where the range holds no gap.
+- **Before the record**: a range that starts before the oldest sample the store holds (looked up over 800 days, wider
+  than the two years it keeps) counts from zero. A range that starts after older samples but where no total is known
+  (an outage) shows **Unavailable**, so a lookup window that merely starts later than the record cannot pass for its
+  start.
 - All four use the **victoriametrics** data source the picker selects, with the store's query cache. Each query names its
   selector and boundary totals once with a `WITH` block. No subquery is involved, so a year costs one point a day.
 
-The TaskPanelsTests in `tests/test_otel_collector.py` write totals in that shape into a VictoriaMetrics run with the
-cluster's point and memory limits: a resend, a dip in each family, every counted reason and kind next to the uncounted
-ones, two projects that start inside the range (one with no 0 before its first count, one with), and a nine-day pause.
-They provision the dashboard into Grafana and send each saved target through its query API at 30 days and a year,
-filling `$__from` and `$__to` as the browser does. They check every day is present, the bars add up to the stat, the
-pause is a gap and an Unavailable stat, and that each wrong form of a query (`increase()`, `delta()`, a missing reason or
-kind, midnight-to-midnight windows, no unavailable conditions) gives another number. A real browser against the same
-Grafana drew the bars, with the first partial bar visible and the legend totals equal to the stat.
+The TaskPanelsTests and TaskPanelGapTests in `tests/test_otel_collector.py` write totals in that shape into a
+VictoriaMetrics run with the cluster's point and memory limits: a resend, a dip in each family, every counted reason and
+kind next to the uncounted ones, projects that start inside the range (one with no 0 before its first count, one with),
+a nine-day pause, a day with no sample at a midnight, a series that resumes while a new one sent a 0 just before, and
+older samples that end long before the rest. They provision the dashboard into Grafana and send each saved target
+through its query API, filling `$__from` and `$__to` as the browser does. They check each day present and each unknown
+end blank at 30 days, a year and the store's two years, and that bars add up to the stat where the range has no gap. The
+negative controls are the saved queries with one defence taken out (the one-day window, the later-sample check, the
+800-day lookup), plus a wrong selector, `increase()`, `delta()` and midnight-to-midnight windows, and each gives another
+answer. A real browser against the same Grafana drew the bars, with the first partial bar visible and the legend totals
+equal to the stat.
 
-To check the early history against the record, run the stat's expression in `gcx` for a range that covers the first
-backfilled days and compare it with the record's own count for the same days from Infinitary's published views (closed
-tasks by reason, and merge events, for those days). The two must match. A read-only comparison on the live store found the stat equal to `delta()` (1258 tasks and 267 merged
-changes), which shows no early count was lost to a missing baseline; it did not compare against the record, so that check
-is still the one to run before relying on the early days.
+The record's own totals have not been compared with these panels' queries for the first backfilled days, so those early
+counts are unconfirmed. After a change to these queries, run each panel's saved expression in `gcx` for a fixed range
+that covers the first backfilled days, and compare each stat with the record's own count for the same days from
+Infinitary's published views (closed tasks by reason, and merge events, for those days, allowing for deletions).
+The two must match; an earlier read-only run that found a stat equal to `delta()` showed only that the store agrees
+with itself, not that it matches the record.
 
 ## devtools
 
