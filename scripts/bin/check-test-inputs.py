@@ -72,7 +72,7 @@ ALLOWED_TOOLS = {
     "uname", "id", "whoami", "hostname", "stat", "tar", "gzip", "gunzip", "which", "yarn", "corepack", "npx", "nx",
     "kill", "timeout", "nohup", "seq", "sha256sum", "md5sum", "base64", "install", "ps", "getent", "locale",
     # The runner image's own system tools and C toolchain; ImageVersion in testTools stands for them.
-    "df", "file", "findmnt", "ip", "ss", "nproc", "lsattr", "passwd", "run-parts", "dpkg-query", "loginctl",
+    "df", "file", "findmnt", "ip", "ss", "nproc", "lsattr", "passwd", "run-parts", "dpkg", "dpkg-query", "loginctl",
     "systemctl", "systemd-escape", "sudo", "visudo", "gcc", "ld", "collect2", "objdump", "dbus-launch", "dbus-send",
     "unzip", "sftp", "capsh", "dmidecode", "ethtool", "getopt", "lsb_release", "lsblk", "lspci", "sg_inq", "udevadm",
     "ping", "sysctl", "apt-get", "mount", "umount", "chroot", "cksum", "shasum", "systemd-analyze", "locale-check",
