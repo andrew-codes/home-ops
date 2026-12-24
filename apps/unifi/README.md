@@ -232,7 +232,15 @@ Without `UNIFI_CI=apply`, `ci-apply` prints the plan and says `HELD`. Credential
 
 ### The fingerprint is required
 
-No `ci-*` command logs in until `UNIFI_TLS_FINGERPRINT` is set and the router's certificate matches it. Without it, `ci-probe` only shows the fingerprint and the other commands stop. Check the value before setting it: open the router's console in a browser and compare the certificate's SHA-256 fingerprint. A replaced certificate stops every command until you check the new one and set it.
+No `ci-*` command logs in until `UNIFI_TLS_FINGERPRINT` is set and the router's certificate matches it. Without it, `ci-probe` only shows the fingerprint and the other commands stop.
+
+Take the value from a source you already trust, not from the probe or a browser warning page: both see whatever answers on the router's address. Read it on the router, over SSH with a host key you trusted before (SSH is enabled under Control Plane, Console):
+
+```bash
+ssh root@<router> openssl x509 -noout -fingerprint -sha256 -in /data/unifi-core/config/unifi-core.crt
+```
+
+The path has not been checked against the live UDM. The value must equal what `ci-probe` shows. A replaced certificate stops every command until you read the new value the same way and set it.
 
 ### The node's switch port
 
@@ -244,7 +252,9 @@ No `ci-*` command logs in until `UNIFI_TLS_FINGERPRINT` is set and the router's 
 
 ### How apply writes
 
-A new network is created switched off. Every allow is written disabled and checked to be stored that way. When the network, its zone, each rule, the order and the absence of other allows read back as planned, the network is switched on and the allows are enabled one at a time, each read back. Any failure disables all of them and says whether each one reads back disabled. Apply reads the controller again before it writes and judges that read, not the printed plan. A change to anything but an allow is refused while a device is on the CI network, so stop the VM first; repairing an allow is not. A VLAN or subnet another network uses, a network or zone named `CI` that is not ours, and a policy under our prefix that is not exactly ours all stop the run.
+A new network is created switched off, and a run that writes a missing or changed block, or finds the network off, needs no device on it and switches it off first. Every allow is written disabled and checked to be stored that way. When the network, its zone, each rule, the order and the absence of other allows read back as planned, the network is switched on and the allows are enabled one at a time, each read back. Apply reads the controller again before it writes and judges that read, not the printed plan. Repairing only an allow leaves the network on, with the VM attached. A VLAN or subnet another network uses, a network or zone named `CI` that is not ours, and a policy under our prefix that is not exactly ours all stop the run.
+
+A failure while the policies are written, including a zone added meanwhile, tries to switch every allow off, and the network too if this run had switched it off. The `STOP` line says what read back off, what may still be on and what could not be read; check anything not confirmed in the UniFi console. A node port that cannot be read undoes nothing: the network stays on with its rules, and the run does not pass.
 
 ### Rollback
 
@@ -252,7 +262,7 @@ A new network is created switched off. Every allow is written disabled and check
 UNIFI_CI=remove nx run unifi:ci-apply
 ```
 
-Stop the VM first: it refuses while a device is on the network. It needs the fingerprint too. It deletes the allows, then the blocks, the network and the zone. It keeps what it cannot tell is ours, and keeps the zone while someone else's policy refers to it. If the zone is not deleted after the network was, the run says `INCOMPLETE` and keeps saying so: delete the empty `CI` zone in the UniFi console.
+Stop the VM first: it refuses while a device is on the network. It needs the fingerprint too. It switches the network off and reads that back before deleting anything, then deletes the allows, the blocks, the network and the zone. A network it cannot confirm off keeps every policy. It keeps what it cannot tell is ours, and keeps the zone while someone else's policy refers to it. If the zone is not deleted after the network was, the run says `INCOMPLETE` and keeps saying so: delete the empty `CI` zone in the UniFi console.
 
 ### What is not proven
 

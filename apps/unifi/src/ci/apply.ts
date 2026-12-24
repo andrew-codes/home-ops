@@ -104,14 +104,33 @@ const disableAllows = async (
   return (await openAllows(session, known)).map((policy) => policy.name)
 }
 
+/** Throws unless the controller then says the network is off. */
+const switchOff = async (session: UnifiSession, id: string): Promise<void> => {
+  await updateNetwork(session, id, { enabled: false })
+  const stored = (await listNetworks(session)).find((entry) => entry._id === id)
+  if (stored?.enabled !== false) {
+    throw new Error(
+      `network "${CI.networkName}" did not read back switched off.`,
+    )
+  }
+}
+
+/** The zones and names the policies are made of. */
+const shape = (policies: FirewallPolicyBody[]): string =>
+  JSON.stringify(
+    policies.map((p) => [p.name, p.source?.zone_id, p.destination?.zone_id]),
+  )
+
 /** Stops the run with every allow off, or with the ones that may still be on. */
 const stopClosed = async (
   session: UnifiSession,
   known: Known,
   lines: string[],
   reason: string,
+  /** The network this run switched off to write its rules. */
+  offNetwork?: string,
 ): Promise<never> => {
-  const state = await disableAllows(session, known).then(
+  const allows = await disableAllows(session, known).then(
     (open) =>
       open.length === 0
         ? "Every CI allow reads back disabled."
@@ -119,10 +138,18 @@ const stopClosed = async (
     () =>
       `Whether any CI allow is enabled could not be read. Check these in the UniFi console: ${[...known.values()].map((policy) => policy.name).join(", ") || "every CI policy"}.`,
   )
+  const network =
+    offNetwork === undefined
+      ? ""
+      : await switchOff(session, offNetwork).then(
+          () => ` Network "${CI.networkName}" reads back switched off.`,
+          () =>
+            ` Network "${CI.networkName}" MAY STILL BE ON with rules missing; check it in the UniFi console.`,
+        )
   throw new StopError(
     [
       ...lines,
-      `STOP: ${reason} ${state} Run nx run unifi:ci-plan to see where it stands.`,
+      `STOP: ${reason} ${allows}${network} Run nx run unifi:ci-plan to see where it stands.`,
     ].join("\n"),
   )
 }
@@ -130,16 +157,17 @@ const stopClosed = async (
 /** What in a read of the controller stands against an allow being on. */
 const unsafe = (
   observed: RunnerObserved,
+  sources: CiSources,
   wanted: FirewallPolicyBody[],
   enabled: Set<string>,
-  networkOn: boolean,
+  networkOn: boolean | undefined,
 ): string | undefined => {
   const network = ownNetwork(observed)
   if (
     !network ||
     !isOurNetwork(network) ||
     Object.keys(networkDrift(network)).some((key) => key !== "enabled") ||
-    (networkOn && network.enabled !== true)
+    (networkOn !== undefined && network.enabled !== networkOn)
   ) {
     return `network "${CI.networkName}" did not read back as written.`
   }
@@ -149,6 +177,10 @@ const unsafe = (
   const zone = ownZone(observed.zones)
   if (!zone || !holdsOnly(zone, network)) {
     return `zone "${CI.zoneName}" does not read back as holding the CI network and nothing else.`
+  }
+  // A zone added since the write has neither of its blocks.
+  if (shape(wantedFor(observed.zones, sources) ?? []) !== shape(wanted)) {
+    return "the firewall zones changed while the policies were being written."
   }
   const wrong = wanted.filter(
     (policy) =>
@@ -199,20 +231,26 @@ const ensurePolicies = async (
     )
   }
   // Judged on what is about to be written, not on the plan made before it.
-  if (
-    diffPolicies(ours, wanted).some((change) => !isAllow(change.policy)) &&
-    clientsOnNetwork(before).length > 0
-  ) {
+  const network = ownNetwork(before)
+  if (!network) {
+    throw new Error("The CI network is needed before the policies.")
+  }
+  const isolating =
+    network.enabled !== true ||
+    diffPolicies(ours, wanted).some((change) => !isAllow(change.policy))
+  if (isolating && clientsOnNetwork(before).length > 0) {
     throw new StopError(`${ATTACHED} No policy was written.`)
   }
 
   const known: Known = new Map()
   remember(known, ours)
   const enabled = new Set<string>()
-  const confirm = async (networkOn: boolean): Promise<RunnerObserved> => {
+  const confirm = async (
+    networkOn: boolean | undefined,
+  ): Promise<RunnerObserved> => {
     const observed = await observe(session)
     remember(known, observed.policies)
-    const reason = unsafe(observed, wanted, enabled, networkOn)
+    const reason = unsafe(observed, sources, wanted, enabled, networkOn)
     if (reason) {
       throw new Error(reason)
     }
@@ -220,6 +258,11 @@ const ensurePolicies = async (
   }
 
   try {
+    // A block is only missing while the network is off, so an allow the
+    // controller stores enabled has nothing to reach.
+    if (isolating) {
+      await switchOff(session, network._id)
+    }
     const open = await disableAllows(session, known)
     if (open.length > 0) {
       throw new Error(`could not disable ${open.join(", ")}.`)
@@ -245,9 +288,8 @@ const ensurePolicies = async (
       }
     }
 
-    let observed = await confirm(false)
-    const network = ownNetwork(observed)
-    if (network && network.enabled !== true) {
+    let observed = await confirm(isolating ? false : undefined)
+    if (isolating) {
       await updateNetwork(session, network._id, { enabled: true })
       lines.push(`done: enabled network "${CI.networkName}"`)
       observed = await confirm(true)
@@ -266,7 +308,13 @@ const ensurePolicies = async (
     }
     return observed
   } catch (error) {
-    return stopClosed(session, known, lines, (error as Error).message)
+    return stopClosed(
+      session,
+      known,
+      lines,
+      (error as Error).message,
+      isolating ? network._id : undefined,
+    )
   }
 }
 
@@ -393,6 +441,17 @@ const removeCi = async (session: UnifiSession): Promise<string[]> => {
       return lines
     }
     const policies = prefixed(observed.policies)
+    // Off before the first block goes, so no part of the way out routes CI.
+    if (network) {
+      try {
+        await switchOff(session, network._id)
+      } catch (error) {
+        throw new StopError(
+          `INCOMPLETE: network "${CI.networkName}" could not be confirmed off: ${(error as Error).message} No policy was deleted. Switch it off in the UniFi console or run this again.`,
+        )
+      }
+      lines.push(`done: switched off network "${CI.networkName}"`)
+    }
     for (const policy of [
       ...policies.filter(isAllow),
       ...policies.filter((entry) => !isAllow(entry)),

@@ -126,22 +126,25 @@ const checkNodePort = (
     )
     const profileId = override?.portconf_id ?? port?.portconf_id
     const profile = observed.profiles.find((entry) => entry._id === profileId)
+    // What the switch reports for the port stands over its profile, and what
+    // is set on the port over both.
+    const judge = (base: UnifiPortProfile | undefined): Problem | undefined =>
+      taggedProblem(
+        { ...base, ...port, ...override } as Partial<UnifiPortProfile>,
+        ciNetwork,
+      )
+    const unlisted = (): Problem => {
+      // A setting on the port that drops the VLAN holds whatever the profile.
+      const own = judge(undefined)
+      return own?.proven ? own : unknown("its port profile is not listed")
+    }
     const problem = !port
       ? unknown("the port is not on that switch")
       : device?.adopted !== true
         ? unknown("the switch is not adopted")
         : profileId !== undefined && !profile
-          ? unknown("its port profile is not listed")
-          : // What the switch reports for the port stands over its profile,
-            // and what is set on the port over both.
-            taggedProblem(
-              {
-                ...profile,
-                ...port,
-                ...override,
-              } as Partial<UnifiPortProfile>,
-              ciNetwork,
-            )
+          ? unlisted()
+          : judge(profile)
     return {
       name: `the new node's switch port (${at.switchMac} port ${at.port}, profile "${profile?.name ?? "none"}") passes tagged VLAN ${CI.vlan}${problem ? ` (${problem.reason})` : ""}`,
       ok: problem === undefined,

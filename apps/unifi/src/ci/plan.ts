@@ -10,6 +10,7 @@ import {
   anyEnd,
   diffPolicies,
   orderProblem,
+  POLICY_PATHS,
   overlaps,
   policyBase,
   shapeEvidence,
@@ -98,13 +99,24 @@ const vlanClashes = (observed: RunnerObserved): UnifiNetwork[] => {
 }
 
 /**
- * The preflight for what CI writes: the runner's, bar the DHCP pool and port
- * profile fields, which nothing here sets.
+ * An address match or port filter is only on a policy that has one, and each of
+ * ours is read back before anything is enabled.
+ */
+const READ_BACK_ONLY = [
+  "destination.ips",
+  "destination.port",
+  "destination.port_matching_type",
+]
+
+/**
+ * The preflight for what CI writes: the runner's, bar those, and the DHCP pool
+ * and port profile fields, which nothing here sets.
  */
 const ciShapeEvidence = (
   observed: RunnerObserved,
 ): { missing: string[]; notes: string[] } => ({
   missing: shapeEvidence(observed, {
+    policy: POLICY_PATHS.filter((path) => !READ_BACK_ONLY.includes(path)),
     network: Object.keys(desiredNetwork),
     profile: [],
   }).missing,

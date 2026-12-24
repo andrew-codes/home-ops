@@ -512,15 +512,18 @@ const READ_BACK_FIELDS = [
 const shapeEvidence = (
   observed: RunnerObserved,
   /** What another network writes of these two, in place of the Mac's. */
-  written: { network: string[]; profile: string[] } = {
+  written: { policy: string[]; network: string[]; profile: string[] } = {
+    policy: POLICY_PATHS,
     network: NETWORK_PATHS,
     profile: PROFILE_PATHS,
   },
 ): { missing: string[]; notes: string[] } => {
   const missing = [
-    ...POLICY_PATHS.filter(
-      (path) => !observed.policies.some((p) => get(p, path) !== undefined),
-    ).map((path) => `policy.${path}`),
+    ...written.policy
+      .filter(
+        (path) => !observed.policies.some((p) => get(p, path) !== undefined),
+      )
+      .map((path) => `policy.${path}`),
     ...written.network
       .filter(
         (path) => !observed.networks.some((n) => get(n, path) !== undefined),
@@ -922,6 +925,7 @@ export type {
   Step,
 }
 export {
+  POLICY_PATHS,
   anyEnd,
   blockedZones,
   buildPlan,

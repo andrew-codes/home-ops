@@ -290,6 +290,100 @@ describe("apply", () => {
     ).toBe(false)
   })
 
+  test("writes no policy while a controller keeps the new network on", async () => {
+    const controller = fakeController({
+      afterWrite: (state) => {
+        const network = state.networks.find((n) => n.name === "CI")
+        if (network) {
+          network.enabled = true
+        }
+      },
+    })
+
+    const { ok } = await apply(controller)
+
+    expect(ok).toBe(false)
+    expect(ours(controller.state)).toEqual([])
+  })
+
+  test("switches a live network off before it writes a missing block", async () => {
+    const controller = fakeController()
+    await apply(controller)
+    controller.state.policies = controller.state.policies.filter(
+      (p) => p.name !== `${PREFIX}block to Vpn`,
+    )
+    const writes = controller.state.writes.length
+
+    const { ok } = await apply(controller)
+
+    expect(ok).toBe(true)
+    expect(controller.state.writes[writes]).toMatchObject({
+      body: { enabled: false },
+    })
+    expect(controller.state.writes[writes]?.path).toContain("/rest/networkconf")
+  })
+
+  test("leaves the network off when a zone appears while it writes", async () => {
+    let added = false
+    const controller = fakeController({
+      afterWrite: (state) => {
+        if (!added && ours(state).length > 0) {
+          added = true
+          state.zones.push({ _id: "z-cam", name: "Cameras", network_ids: [] })
+        }
+      },
+    })
+
+    const { ok, text } = await apply(controller)
+
+    expect(ok).toBe(false)
+    expect(text).toContain("zones changed")
+    expect(enabledAllows(controller.state)).toEqual([])
+    expect(
+      controller.state.networks.find((n) => n.name === "CI")?.enabled,
+    ).toBe(false)
+  })
+
+  test("switches the network back off when a zone appears once it is on", async () => {
+    let added = false
+    const controller = fakeController({
+      afterWrite: (state) => {
+        if (
+          !added &&
+          state.networks.some((n) => n.name === "CI" && n.enabled === true)
+        ) {
+          added = true
+          state.zones.push({ _id: "z-cam", name: "Cameras", network_ids: [] })
+        }
+      },
+    })
+
+    const { ok } = await apply(controller)
+
+    expect(ok).toBe(false)
+    expect(
+      controller.state.networks.find((n) => n.name === "CI")?.enabled,
+    ).toBe(false)
+  })
+
+  test("stops when the network comes back on while the rules are written", async () => {
+    let switched = false
+    const controller = fakeController({
+      afterWrite: (state) => {
+        const network = state.networks.find((n) => n.name === "CI")
+        if (!switched && network && ours(state).length > 0) {
+          switched = true
+          network.enabled = true
+        }
+      },
+    })
+
+    const { ok } = await apply(controller)
+
+    expect(ok).toBe(false)
+    expect(enabledAllows(controller.state)).toEqual([])
+  })
+
   test("switches the network on only after every rule is stored, and before any allow", async () => {
     const controller = fakeController()
 
@@ -450,7 +544,10 @@ describe("apply", () => {
 
     expect(ok).toBe(false)
     expect(text).toContain("THESE MAY STILL BE ENABLED")
-    expect(text).toContain(`${PREFIX}internet`)
+    // The stop's own words: the plan printed above them names every policy.
+    expect(text.split("STOP:")[1]).toContain(
+      `${PREFIX}ssh from the MacBook Pro`,
+    )
   })
 
   test("enables nothing while another policy allows traffic out of CI", async () => {
@@ -602,8 +699,13 @@ describe("apply", () => {
     expect(enabledAllows(controller.state)).toHaveLength(ALLOWS.length)
   })
 
-  test("plans on a controller that shows no DHCP pool or port isolation", async () => {
+  test("plans on a controller that shows no DHCP pool, port isolation or policy filter", async () => {
     const controller = fakeController()
+    for (const stored of controller.state.policies) {
+      delete stored.destination.ips
+      delete stored.destination.port
+      delete stored.destination.port_matching_type
+    }
     for (const network of controller.state.networks) {
       delete network.dhcpd_start
       delete network.dhcpd_stop
@@ -731,6 +833,25 @@ describe("the new node's switch port", () => {
     expect(enabledAllows(controller.state)).toHaveLength(ALLOWS.length)
   })
 
+  test("holds a port that blocks tagged VLANs though its profile is not listed", async () => {
+    const controller = fakeController()
+    controller.state.device = {
+      ...controller.state.device,
+      port_overrides: [
+        {
+          port_idx: NODE_PORT,
+          portconf_id: "prof-gone",
+          tagged_vlan_mgmt: "block_all",
+        },
+      ],
+    }
+
+    const applied = await apply(controller)
+
+    expect(applied.ok).toBe(false)
+    expect(controller.state.writes).toEqual([])
+  })
+
   test("judges what the switch reports for the port over its profile", async () => {
     const controller = fakeController()
     controller.state.reported = { tagged_vlan_mgmt: "block_all" }
@@ -854,13 +975,42 @@ describe("remove", () => {
     expect(controller.state.writes).toHaveLength(writes)
   })
 
+  test("switches the network off before it deletes a block", async () => {
+    const options: Options = {}
+    const controller = fakeController(options)
+    await apply(controller)
+    const writes = controller.state.writes.length
+    // The network off, every policy, then the delete of the network fails.
+    options.failWrite = writes + ALLOWS.length + BLOCKS.length + 2
+
+    await go(controller, "apply", REMOVE).catch(() => undefined)
+
+    expect(ours(controller.state)).toEqual([])
+    expect(
+      controller.state.networks.find((n) => n.name === "CI")?.enabled,
+    ).toBe(false)
+  })
+
+  test("deletes nothing when the network cannot be switched off", async () => {
+    const options: Options = {}
+    const controller = fakeController(options)
+    await apply(controller)
+    options.failWrite = controller.state.writes.length + 1
+
+    const { ok, text } = await go(controller, "apply", REMOVE)
+
+    expect(ok).toBe(false)
+    expect(text).toContain("No policy was deleted")
+    expect(ours(controller.state)).toHaveLength(ALLOWS.length + BLOCKS.length)
+  })
+
   test("does not call a rollback done while its zone is left behind", async () => {
     const options: Options = {}
     const controller = fakeController(options)
     await apply(controller)
-    // Every policy, then the network, then the zone.
+    // The network off, every policy, the network, then the zone.
     options.failWrite =
-      controller.state.writes.length + ALLOWS.length + BLOCKS.length + 2
+      controller.state.writes.length + ALLOWS.length + BLOCKS.length + 3
 
     const first = await go(controller, "apply", REMOVE)
     const again = await go(controller, "apply", REMOVE)
