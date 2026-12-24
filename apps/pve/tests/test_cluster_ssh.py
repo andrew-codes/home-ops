@@ -37,7 +37,7 @@ def add_host_task():
         [
             ANSIBLE, "localhost", "--inventory", "localhost,", "--connection", "local",
             "--module-name", "debug", "--args", 'msg={{ lookup("file", playbook) | from_yaml | to_json }}',
-            "--extra-vars", f"playbook={CLUSTER_YML}",
+            "--extra-vars", json.dumps({"playbook": str(CLUSTER_YML)}),
         ],
         capture_output=True, text=True, check=True,
     ).stdout

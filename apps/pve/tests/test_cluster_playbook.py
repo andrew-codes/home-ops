@@ -289,6 +289,7 @@ class ClusterPlaybookTests(unittest.TestCase):
             # The production path: each node's connection comes from add_host, as scripts/cluster.ts hands it over.
             "cluster_ssh": {"first": {"cluster_ssh_marker": "first"}, "new": {"cluster_ssh_marker": "new"}},
             "cluster_own_storages_file": str(self.root / "own-storages.json"),
+            "cluster_local_lvm_before_file": str(self.root / "local-lvm-before.json"),
             "cluster_authorized_keys_file": str(self.keys_file),
             "cluster_backup_key_file": str(self.root / "new-backup.enc"),
             "cluster_corosync_file": str(self.corosync_file),
@@ -391,6 +392,7 @@ class ClusterPlaybookTests(unittest.TestCase):
         self.assertEqual(first_run.returncode, 0, first_run.stdout + first_run.stderr)
         for role in ("first", "new"):
             self.nodes[role]["corosync"].write_text(COROSYNC_QDEVICE)
+        self.corosync_file.write_text(COROSYNC_QDEVICE)
         self.nodes["first"]["answers"]["pvecm status"] = {"stdout": STATUS_QDEVICE}
         self.nodes["new"]["answers"]["pvecm status"] = {"stdout": STATUS_QDEVICE}
         self.nodes["first"]["answers"]["corosync-qdevice-tool"] = {"stdout": qnetd("192.0.2.50")}
@@ -869,6 +871,7 @@ def _fix(test, stage):
             node["pvecm status"] = {"stdout": STATUS_QDEVICE}
         for role in ("first", "new"):
             test.nodes[role]["corosync"].write_text(COROSYNC_QDEVICE)
+        test.corosync_file.write_text(COROSYNC_QDEVICE)
 
 
 def _order_test(stage):
