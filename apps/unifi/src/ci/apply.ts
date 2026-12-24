@@ -74,19 +74,26 @@ type Known = {
   allows: Map<string, FirewallPolicy>
 }
 
-/** Keeps and returns the allows in a read that this may write to. */
-const remember = (known: Known, policies: FirewallPolicy[]): FirewallPolicy[] =>
-  prefixed(policies).filter((policy) => {
-    const ours =
+/**
+ * Takes a full read of the policies and returns the allows this may write to,
+ * which replace the cached ones: a rule renamed since must not be written back.
+ */
+const remember = (
+  known: Known,
+  policies: FirewallPolicy[],
+): FirewallPolicy[] => {
+  const named = prefixed(policies)
+  const mine = named.filter(
+    (policy) =>
       isAllow(policy) &&
-      (known.written.has(policy._id) || isOwned(policy, known.wanted))
-    if (ours) {
-      known.allows.set(policy._id, policy)
-    } else {
-      known.allows.delete(policy._id)
-    }
-    return ours
-  })
+      (known.written.has(policy._id) ||
+        // Of two rows under one name, neither can be told to be ours.
+        (isOwned(policy, known.wanted) &&
+          named.filter((other) => other.name === policy.name).length === 1)),
+  )
+  known.allows = new Map(mine.map((policy) => [policy._id, policy]))
+  return mine
+}
 
 /** The allows the controller does not show as off. */
 const openAllows = async (
@@ -152,7 +159,7 @@ const stopClosed = async (
   const allows = await disableAllows(session, known).then(
     (open) =>
       open.length === 0
-        ? "Every CI allow reads back disabled."
+        ? "Every allow this setup owns reads back disabled."
         : `THESE MAY STILL BE ENABLED, check them in the UniFi console: ${open.join(", ")}.`,
     () =>
       `Whether any CI allow is enabled could not be read. Check these in the UniFi console: ${[...known.allows.values()].map((policy) => policy.name).join(", ") || "every CI policy"}.`,
@@ -263,7 +270,7 @@ const ensurePolicies = async (
   }
 
   const known: Known = { wanted, written: new Set(), allows: new Map() }
-  remember(known, ours)
+  remember(known, before.policies)
   const enabled = new Set<string>()
   const confirm = async (
     networkOn: boolean | undefined,
@@ -287,7 +294,9 @@ const ensurePolicies = async (
     if (open.length > 0) {
       throw new Error(`could not disable ${open.join(", ")}.`)
     }
-    const current = prefixed(await listFirewallPolicies(session))
+    const listed = await listFirewallPolicies(session)
+    remember(known, listed)
+    const current = prefixed(listed)
     // The diff matches by name, and a rule may have appeared since the check.
     const foreign = policyProblem(current, wanted)
     if (foreign) {
@@ -303,7 +312,9 @@ const ensurePolicies = async (
       if (change.kind === "create") {
         const created = await createFirewallPolicy(session, change.policy)
         known.written.add(created._id)
-        remember(known, [created])
+        if (isAllow(created)) {
+          known.allows.set(created._id, created)
+        }
       } else {
         known.written.add(change.id)
         await updateFirewallPolicy(session, change.id, change.policy)

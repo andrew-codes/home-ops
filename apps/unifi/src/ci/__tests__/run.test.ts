@@ -530,7 +530,7 @@ describe("apply", () => {
     const { ok, text } = await apply(controller)
 
     expect(ok).toBe(false)
-    expect(text).toContain("Every CI allow reads back disabled.")
+    expect(text).toContain("Every allow this setup owns reads back disabled.")
     expect(enabledAllows(controller.state)).toEqual([])
   })
 
@@ -764,43 +764,105 @@ describe("apply", () => {
     )
   })
 
-  test("does not write back an allow someone retargeted when the list is lost", async () => {
-    let writes: number | undefined
-    let reads = 0
-    let retargetedAt = 0
+  // The second argument is the policy read the change first shows in: the one
+  // after the allows are switched off, or the one the rules are written from.
+  test.each<[string, number, (rule: Row) => void]>([
+    [
+      "retargeted",
+      1,
+      (rule) => {
+        rule.destination.zone_id = "z-ext"
+      },
+    ],
+    [
+      "renamed out of the prefix",
+      1,
+      (rule) => {
+        rule.name = "Camera feed"
+      },
+    ],
+    [
+      "renamed just before the rules are written",
+      2,
+      (rule) => {
+        rule.name = "Camera feed"
+      },
+    ],
+  ])(
+    "does not write back an allow someone %s when the list is lost",
+    async (_case, at, change) => {
+      let writes: number | undefined
+      let reads = 0
+      let changedAt = 0
+      let id: string | undefined
+      const controller = fakeController({
+        beforeRead: (state, path) => {
+          if (
+            writes === undefined ||
+            state.writes.length === writes ||
+            !path.endsWith("/firewall-policies")
+          ) {
+            return
+          }
+          reads += 1
+          if (reads === at) {
+            changedAt = state.writes.length
+            const rule = policy(state, "ssh from the MacBook Pro")
+            id = rule._id as string
+            change(rule)
+          }
+          // The changed rule was seen, then the list stops answering.
+          if (reads >= 3) {
+            throw new Error("injected failure reading the policies")
+          }
+        },
+      })
+      await apply(controller)
+      policy(controller.state, "metrics from k8s-main").destination.port =
+        "9100"
+      writes = controller.state.writes.length
+
+      const { ok } = await apply(controller)
+
+      expect(ok).toBe(false)
+      expect(
+        controller.state.writes
+          .slice(changedAt)
+          .filter((w) => w.path.endsWith(`/${id}`)),
+      ).toEqual([])
+    },
+  )
+
+  test("leaves both rows alone when a second copy of an allow appears", async () => {
+    let arrive = false
     const controller = fakeController({
-      beforeRead: (state, path) => {
+      afterWrite: (state, write) => {
         if (
-          writes === undefined ||
-          state.writes.length === writes ||
-          !path.endsWith("/firewall-policies")
+          arrive &&
+          write.method === "PUT" &&
+          write.path.includes("/rest/networkconf")
         ) {
-          return
-        }
-        reads += 1
-        if (reads === 1) {
-          retargetedAt = state.writes.length
-          policy(state, "ssh from the MacBook Pro").destination.zone_id =
-            "z-ext"
-        }
-        // The retargeted rule was seen, then the list stops answering.
-        if (reads >= 3) {
-          throw new Error("injected failure reading the policies")
+          arrive = false
+          const rule = policy(state, "ssh from the MacBook Pro")
+          state.policies.push({ ...structuredClone(rule), _id: "copy" })
         }
       },
     })
     await apply(controller)
-    policy(controller.state, "metrics from k8s-main").destination.port = "9100"
-    writes = controller.state.writes.length
+    // A missing block, so that apply switches the network off before writing.
+    controller.state.policies = controller.state.policies.filter(
+      (p) => p.name !== `${PREFIX}block to Vpn`,
+    )
+    arrive = true
 
     const { ok } = await apply(controller)
 
     expect(ok).toBe(false)
     expect(
-      controller.state.writes
-        .slice(retargetedAt)
-        .filter((w) => w.body?.name === `${PREFIX}ssh from the MacBook Pro`),
-    ).toEqual([])
+      controller.state.policies
+        .filter((p) => p.name === `${PREFIX}ssh from the MacBook Pro`)
+        .map((p) => p.enabled),
+    ).toEqual([true, true])
   })
 
   test("applies when the controller lists the same zones in another order", async () => {
