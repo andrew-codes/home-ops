@@ -2,8 +2,8 @@
 #
 # Deliberately small. This is somebody's laptop, not a development machine:
 # there is no shell configuration, no dotfiles and no home-manager here. The
-# applications live in applications.nix; everything that has to happen per-user
-# or needs a credential lives in setup.sh, which explains why in each case.
+# declared applications live in applications.nix. setup.sh handles Tailscale
+# and the steps that need a user session or credential.
 { primaryUser, ... }:
 
 {
@@ -12,9 +12,8 @@
   # managers for one daemon is a broken switch on the first rebuild.
   nix.enable = false;
 
-  # Every application on this machine is a Homebrew cask with a proprietary
-  # licence (Office, Zoom, 1Password, ...), and nixpkgs' cask metadata is
-  # still evaluated by nix-darwin.
+  # nixpkgs evaluates metadata for proprietary Homebrew casks such as
+  # Office, Zoom and 1Password during nix-darwin evaluation.
   nixpkgs.config.allowUnfree = true;
   nixpkgs.hostPlatform = "aarch64-darwin";
 
@@ -86,8 +85,7 @@
     # Casks that ship an app already present in /Applications (Office is
     # routinely preinstalled on a new Mac) otherwise abort the switch.
     onActivation.extraFlags = [ "--force" ];
-    # No `masApps`. Nothing on this machine's list comes from the App Store -
-    # every application is a cask - so the Mac App Store machinery the sibling
-    # app needs has no reason to exist here.
+    # No `masApps`. The declared applications use casks. Tailscale is handled
+    # separately and an existing App Store copy is left untouched.
   };
 }

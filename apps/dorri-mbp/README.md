@@ -17,7 +17,7 @@ What the two Macs **do** share is the [Time Machine arrangement](#time-machine-b
 | Concern                                      | Where                                                                                                          |
 | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | Nix, nix-darwin, Homebrew                    | [`src/setup.sh`](src/setup.sh), [`src/configuration.nix`](src/configuration.nix)                               |
-| Applications                                 | [`src/applications.nix`](src/applications.nix)                                                                 |
+| Applications                                 | [`src/applications.nix`](src/applications.nix), shared Tailscale updater                                       |
 | Spotlight indexing off                       | [`src/configuration.nix`](src/configuration.nix)                                                               |
 | Second administrator account                 | [`src/setup.sh`](src/setup.sh), [`src/create-admin-user.tcl`](src/create-admin-user.tcl)                       |
 | Raycast on cmd+space, Spotlight's hotkey off | [`src/setup.sh`](src/setup.sh)                                                                                 |
@@ -25,7 +25,7 @@ What the two Macs **do** share is the [Time Machine arrangement](#time-machine-b
 
 ### Applications
 
-Installed as Homebrew casks, declared in [`src/applications.nix`](src/applications.nix):
+Installed as Homebrew casks, declared in [`src/applications.nix`](src/applications.nix), except Tailscale, which the deploy handles separately:
 
 | App                  | Cask                    |
 | -------------------- | ----------------------- |
@@ -47,16 +47,16 @@ Every token was verified against the live Homebrew cask index rather than guesse
 
 **Office is installed per app, and OneNote is excluded.** The `microsoft-office` cask is a single bundle installer that also lays down OneNote and Teams, with no supported way to exclude them. The four individual casks are the only way to get exactly Outlook, Excel, Word and PowerPoint, so that is what is used. Note Outlook **is** wanted on this machine, unlike on `andrew-mbp`.
 
-**Tailscale is `tailscale-app`, not `tailscale`.** Homebrew's `tailscale` is now the CLI-only formula; the GUI app is `tailscale-app`.
+**Tailscale keeps its existing app channel.** The deploy installs `tailscale-app` when no app exists and upgrades a Homebrew-managed app only when its installed app and cask receipt are older. It leaves an existing app outside Homebrew in place and reports that its update was not checked. The separate `tailscale` formula is the CLI, not the tunnel, and the deploy upgrades it only when installed and outdated. A newer app is never downgraded. Upgrades can interrupt the active tunnel; check the running app and daemon after the deploy.
 
-**Nothing comes from the Mac App Store.** Every application on the list ships as a cask, so this app has none of the `mas` machinery `andrew-mbp` needs.
+**App Store updates are not configured here.** The declared applications use casks. If Tailscale already comes from the App Store, the deploy leaves it in place and reports that it was not checked.
 
 ### Both accounts get every application
 
 This machine has two accounts, and all thirteen applications are available to both. That is a property of how they install, not an extra step:
 
 - casks with an `app` artifact (1Password, ChatGPT, Dia, Loom, Raycast, Zed, Zoom) land in `/Applications`
-- casks with a `pkg` artifact (Outlook, Excel, Word, PowerPoint, Tailscale) run a system installer with a system-wide receipt
+- casks with a `pkg` artifact (Outlook, Excel, Word and PowerPoint) run a system installer with a system-wide receipt; a Homebrew-managed Tailscale app does too
 - Logi Options+ runs a vendor installer that writes `/Applications` and `/Library`
 
 None of them is a per-user install. What **is** per-user is each app's own first-run state - sign-in, login items, and the permission prompts macOS raises the first time an app asks for accessibility, screen recording or a system extension. Each account has to do that for itself; see [manual steps](#one-time-manual-steps-macos-forces).
@@ -120,7 +120,7 @@ Beyond the `git` used to clone this repo, nothing needs to be preinstalled - not
 
 1. **Validation.** Platform, all five `ADMIN_*` and `NAS_*` variables, the username's shape, and `primary-user.txt`. All of it before anything is touched.
 2. **Nix.** Installs [Determinate Nix](https://determinate.systems/) if it is not already there - the same Nix the sibling machine runs. Skipped on a machine that has it.
-3. **The dorri-mbp configuration.** Builds this flake's own `darwin-rebuild` if nix-darwin is not installed yet, then `darwin-rebuild switch`. That installs Homebrew (via `nix-homebrew`), every application in `applications.nix`, and turns Spotlight indexing off.
+3. **The dorri-mbp configuration.** Builds this flake's own `darwin-rebuild` if nix-darwin is not installed yet, then `darwin-rebuild switch`. That installs Homebrew (via `nix-homebrew`), every application in `applications.nix`, and turns Spotlight indexing off. The deploy then checks Tailscale and updates a Homebrew-managed app. It reports when an existing app uses another channel.
 4. **The second administrator account.** Creates it if it does not exist, and puts it in the `admin` group.
 5. **Keyboard shortcuts.** Releases cmd+space from Spotlight and gives it to Raycast, for both accounts.
 6. **Time Machine.** Points Time Machine at the NAS and enables hourly backups on battery as well as AC.
@@ -265,7 +265,7 @@ tmutil isexcluded /path/to/check
 
 ### Why this step is duplicated from `andrew-mbp` rather than shared
 
-The step and its `expect` script are near-copies of the sibling's, on the same reasoning already recorded in [`scripts/deploy.ts`](scripts/deploy.ts). `setup.sh`'s contract is that **every file it reads sits next to it**, which is what lets `./src/setup.sh` run straight out of a fresh clone with no build, packaging or path-resolution step. Sharing would mean either breaking that contract for both machines or standing up a workspace package that the `@ha/nx-executors:invoke` executor then has to resolve through - more indirection than the duplication costs. The two copies also differ where it matters: `nix_tool` here resolves `expect` from this app's own pinned flake, not from devtools'. Change one and change the other; each app's tests cover its own copy.
+The Time Machine steps and their `expect` scripts remain separate. This app resolves `expect` from its own pinned flake, not from devtools. Change one and change the other; each app's tests cover its own copy.
 
 ## One-time manual steps macOS forces
 
@@ -291,7 +291,7 @@ ADMIN_USERNAME=andrewsmith ADMIN_PASSWORD='…' \
   NAS_HOST=<nas-ip> NAS_USERNAME=<nas-user> NAS_PASSWORD='…' ./src/setup.sh
 ```
 
-`setup.sh` reads only files sitting next to it, so it runs directly from the clone with no build, packaging or Nx install needed. Nx is only how the deploy is invoked from an already-set-up machine.
+`setup.sh` runs directly from the clone, including the shared Tailscale updater, with no build, packaging or Nx install needed. Nx is only how the deploy is invoked from an already-set-up machine.
 
 ## Updating an already-configured machine
 

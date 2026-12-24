@@ -25,7 +25,6 @@ Installed as Homebrew casks, declared in [`src/applications.nix`](src/applicatio
 | OneDrive             | `onedrive`              |
 | Snagit               | `snagit`                |
 | Steam                | `steam`                 |
-| Tailscale            | `tailscale-app`         |
 | Zed                  | `zed`                   |
 | Zoom                 | `zoom`                  |
 
@@ -44,7 +43,7 @@ Installed from the Mac App Store, declared in [`src/mas-apps.nix`](src/mas-apps.
 
 **Lens is not listed here.** devtools already installs the `lens` cask in its own `homebrew.casks`; devtools owns it, and declaring it again would be a duplicate.
 
-**Tailscale is `tailscale-app`, not `tailscale`.** Homebrew's `tailscale` is now the CLI-only formula; the GUI app is `tailscale-app`.
+**Tailscale keeps its existing app channel.** The deploy updates the App Store app through the store. A Homebrew-managed app uses the `tailscale-app` cask instead. The separate `tailscale` formula is the CLI, not the tunnel, and the deploy upgrades it only when installed and outdated. A newer app is never downgraded. An existing non-store app outside Homebrew is left in place and reported as not checked. Upgrades can interrupt the active tunnel; check the running app and daemon after the deploy.
 
 ## Deploying
 
@@ -67,7 +66,7 @@ Beyond the `git` used to clone this repo, nothing needs to be preinstalled - not
 
 1. **devtools.** Clones `andrew-codes/devtools` (`main` branch) to `~/developer/repos/devtools`, or fast-forwards it if it is already there, then runs devtools' own `setup.sh` exactly as devtools' README documents. That is what installs [Determinate Nix](https://determinate.systems/) on a machine with no Nix, symlinks the checkout to `~/.dotfiles`, trusts Homebrew taps, acquires devtools' own App Store apps, and runs the first `darwin-rebuild switch`. Homebrew itself is installed by `nix-homebrew` during that switch.
 2. **Mac App Store apps.** Runs `mas get` for each entry in `mas-apps.nix`, then waits for the download to land.
-3. **The andrew-mbp configuration.** `darwin-rebuild switch` onto `andrew-mbp`, which is devtools' configuration plus `applications.nix` - a superset, so nothing devtools installed is removed.
+3. **The andrew-mbp configuration.** `darwin-rebuild switch` onto `andrew-mbp`, then update Tailscale on its existing channel.
 4. **Default browser.** Sets Dia as the `http`/`https` handler.
 5. **Time Machine.** Points Time Machine at the NAS and enables hourly backups on battery as well as AC.
 
@@ -167,7 +166,7 @@ cd home-ops/apps/andrew-mbp
 NAS_HOST=<nas-ip> NAS_USERNAME=<nas-user> NAS_PASSWORD='<password>' ./src/setup.sh
 ```
 
-`setup.sh` reads only files sitting next to it, so it runs directly from the clone with no build, packaging or Nx install needed. Nx is only how the deploy is invoked from an already-set-up machine.
+`setup.sh` runs directly from the clone, including the shared Tailscale updater, with no build, packaging or Nx install needed. Nx is only how the deploy is invoked from an already-set-up machine.
 
 ## Updating an already-configured machine
 

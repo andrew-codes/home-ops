@@ -4,9 +4,9 @@ import path from "path"
 /**
  * Applies the configuration to this machine by running src/setup.sh.
  *
- * setup.sh reads only files that sit next to it, so running it straight out of
- * the working tree is the whole deployment - `git pull` then re-run is the
- * update path, with no build or packaging step in between.
+ * setup.sh runs from the working tree and uses the shared Tailscale updater
+ * in scripts/macos. `git pull` then re-run is the update path, with no build
+ * or packaging step in between.
  *
  * Uses spawnSync with inherited stdio rather than the shelljs helper other
  * deploys use: setup.sh is interactive. It prompts for sudo, and devtools'

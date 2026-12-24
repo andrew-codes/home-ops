@@ -4,8 +4,8 @@
 #
 # Safe to re-run: every step is idempotent and skips work that is already done.
 # Updating the machine is `git pull` followed by re-running this script; there
-# is no build or packaging step in between. Every file it reads sits next to
-# it in this directory.
+# is no build or packaging step in between. The Tailscale updater lives in
+# scripts/macos in the same checkout.
 
 set -euo pipefail
 
@@ -207,6 +207,10 @@ sudo "$DARWIN_REBUILD" switch \
   --flake "path:$SCRIPT_DIR#andrew-mbp" \
   --override-input devtools "path:$DEVTOOLS_DIR"
 
+echo "==> Tailscale"
+tailscale_result=0
+"$SCRIPT_DIR/../../../scripts/macos/tailscale-update.sh" "$MAS_BIN" || tailscale_result=$?
+
 echo "==> Step 4: default browser"
 # LaunchServices handler defaults are per-user and live in the user's launchd
 # session, so this cannot be an activation script -- nix-darwin activation runs
@@ -382,4 +386,9 @@ sudo defaults write /Library/Preferences/com.apple.TimeMachine \
 echo "    exclusions (none added by this script; macOS enforces its own):"
 tmutil isexcluded / /Users /System 2>/dev/null | sed 's/^/      /' || true
 
-echo "==> Done."
+echo "==> Setup steps complete."
+
+if [ "${tailscale_result:-0}" -ne 0 ]; then
+  echo "Tailscale update was not completed; review the messages above." >&2
+  exit "$tailscale_result"
+fi

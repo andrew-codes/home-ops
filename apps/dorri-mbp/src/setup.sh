@@ -4,8 +4,8 @@
 #
 # Safe to re-run: every step is idempotent and skips work that is already done.
 # Updating the machine is `git pull` followed by re-running this script; there
-# is no build or packaging step in between. Every file it reads sits next to
-# it in this directory.
+# is no build or packaging step in between. The Tailscale updater lives in
+# scripts/macos in the same checkout.
 
 set -euo pipefail
 
@@ -208,6 +208,10 @@ else
 fi
 sudo "$DARWIN_REBUILD" switch --flake "path:$SCRIPT_DIR#dorri-mbp"
 
+echo "==> Tailscale"
+tailscale_result=0
+"$SCRIPT_DIR/../../../scripts/macos/tailscale-update.sh" || tailscale_result=$?
+
 echo "==> Step 3: second administrator account"
 # "Administrator" here means membership in the macOS `admin` group, which is
 # what grants sudo. The root account is deliberately left disabled.
@@ -320,16 +324,8 @@ done
   || echo "    WARNING: could not reload the shortcut table; log out and back in."
 
 echo "==> Step 5: Time Machine backups to the NAS"
-# Deliberately a near-copy of the sibling apps/andrew-mbp's step 5 rather than a
-# shared module, on the same reasoning already recorded in scripts/deploy.ts.
-# setup.sh's contract is that every file it reads sits next to it, which is what
-# lets `./src/setup.sh` run out of a fresh clone with no build or packaging
-# step; sharing would mean either breaking that for both machines or standing up
-# a workspace package the deploy executor then has to resolve through. The two
-# copies also differ where it matters - nix_tool resolves `expect` from this
-# app's own pinned flake, not from devtools' - so they are not the same code
-# with the same inputs. Keep them in step by hand; each app's tests cover its
-# own copy.
+# The two Time Machine steps resolve expect from different pinned flakes.
+# Keep them in step; each app's tests cover its own copy.
 #
 # Machine-wide, not per-account: the destination and its keychain entry live in
 # /Library, so this one configuration backs up both accounts' data.
@@ -479,10 +475,15 @@ sudo defaults write /Library/Preferences/com.apple.TimeMachine \
 echo "    exclusions (none added by this script; macOS enforces its own):"
 tmutil isexcluded / /Users /System 2>/dev/null | sed 's/^/      /' || true
 
-echo "==> Done."
+echo "==> Setup steps complete."
 echo ""
 echo "Remaining manual steps are listed in this app's README.md - the short"
 echo "version is: launch Raycast once per account and confirm cmd+space opens"
 echo "it, and grant each app the permissions it asks for on first launch. If"
 echo "the Time Machine step failed, grant your terminal Full Disk Access"
 echo "(System Settings > Privacy & Security > Full Disk Access) and re-run."
+
+if [ "${tailscale_result:-0}" -ne 0 ]; then
+  echo "Tailscale update was not completed; review the messages above." >&2
+  exit "$tailscale_result"
+fi
