@@ -62,8 +62,9 @@ const readKeys = async (
 /**
  * The deploy's connection to a Mac at `ip` and `port` as `username`. The Mac's host key is
  * taken from `earlierKnownHostsFile` or remembered the first time in `knownHostsFile`, and every
- * connection is held to it (host-trust.ts). Each operator key is tried on its own connection and the first that logs in is
- * used, so the key list the play then writes always holds the one that got in.
+ * connection is held to it (host-trust.ts). Each operator key is tried on its own connection and
+ * the first that logs in is used, so the key list the play then writes always holds the one that
+ * got in.
  */
 const connectHost = async <T>(
   {
