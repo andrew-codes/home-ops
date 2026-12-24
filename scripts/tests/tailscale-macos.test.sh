@@ -3,6 +3,17 @@ set -euo pipefail
 
 # The approved MacBook plan preserves channels and limits updates to Tailscale.
 
+# The updater calls macOS's own Ruby by this path, so no other Ruby can stand in for it.
+if [ ! -x /usr/bin/ruby ]; then
+  # GitHub's runners set CI. A skip there would hide in a passing check, and nothing else tests the updater.
+  if [ -n "${CI:-}" ]; then
+    echo "FAIL  tailscale-macos tests: /usr/bin/ruby is not installed" >&2
+    exit 1
+  fi
+  echo "SKIP  tailscale-macos tests: /usr/bin/ruby is not installed"
+  exit 0
+fi
+
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
