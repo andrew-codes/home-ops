@@ -697,8 +697,11 @@ The rule every panel applies at a point in time, floored to the grid (`$__from` 
 - Anything else is unknown, never 0. The stat then shows **Unavailable** and the bar is left out.
 
 - **Tasks completed** counts the reasons `answered`, `finished`, `merged`, `landed`, `released` and `settled`, and leaves
-  out `superseded` and the dropped reasons. **Pull requests merged** counts `kind="merged"`. Both stats cover the
-  dashboard's range, from the `$__from` and `$__to` the browser puts into the query.
+  out `superseded` and the dropped reasons. **Pull requests merged** counts `kind="merged"`: tasks whose change
+  Infinitary merged, one per task. It can differ a little from a GitHub count of merged pull requests: a task merged
+  without a pull request (a local-only project or a direct commit) counts, a task that merged several pull requests
+  counts once, and a pull request merged outside Infinitary does not count. Both stats cover the dashboard's range, from
+  the `$__from` and `$__to` the browser puts into the query.
 - **Tasks completed per day** and **Pull requests merged per day** are bars stacked by project. A bar is one day from its
   time to the next midnight, from the total at the midnight that ends it minus the total at the midnight that starts it.
   The panel allows 1000 points, so Grafana keeps a one-day step for any range the store holds (it keeps two years); with
