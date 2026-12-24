@@ -261,14 +261,23 @@ class ExecModeTests(unittest.TestCase):
         result = self.run_with_docker('docker run --rm -it -v "$(pwd):/src:ro" -w /src alpine python3 -m unittest -v')
         self.assertEqual(0, result.returncode, result.stderr)
 
-    def test_a_tracked_link_under_a_mounted_folder_is_not_a_file_it_reads(self):
+    def test_a_tracked_link_under_a_mounted_folder_is_keyed_by_its_text_not_judged_as_a_file(self):
         # Hosted cold run: firstmate-vm's tests mount src/deployment, whose tracked link library
         # points to packages/ansible/library, outside the mount, and the audit failed them for it.
+        # Nx's file list leaves the link out; the link key holds its text.
         result = self.run_with_docker(
             'docker run --rm -v "$(git rev-parse --show-toplevel)/resources/firstmate-vm/src/deployment:/deployment:ro" alpine true',
             target=("firstmate-vm", "test/ci-part", "part-1"),
         )
         self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_a_target_whose_inputs_leave_out_the_link_key_fails_the_task(self):
+        # Review finding: without the key, a test that mounts, looks at or reads through a link
+        # could replay a pass stored before the link was pointed at other files. string-utils'
+        # clean target has the project's files as inputs and none of testShared.
+        result = self.run_task(f"cat {self.own}", target=("string-utils", "clean"))
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn(f"string-utils:clean: its inputs do not hold the link key ({check.LINK_KEY})", result.stderr)
 
     def test_the_docker_clis_query_of_a_plugins_metadata_starts_no_container(self):
         # Hosted cold run: docker info, which the firstmate-vm tests run, starts the runner's
@@ -446,6 +455,21 @@ class CacheOrderTests(unittest.TestCase):
                 audit.write_text(audit.read_text() + "\n# A change to the audit, as an edit would make.\n")
                 events += [("new audit", self.run_nx(cache_dir, audited=True, root=copy)[0]) for _ in range(2)]
         self.assertEqual([("old audit", "miss"), ("new audit", "miss"), ("new audit", "hit")], events)
+
+    def test_a_link_pointed_at_other_files_misses_every_pass_stored_before(self):
+        # Review finding: Nx's file list leaves out firstmate-vm's tracked link src/deployment/library,
+        # which its tests mount into containers, so only the link key can see it pointed at the
+        # mount's own files folder, whose files Nx already hashes and which stay as they are. The
+        # key is in every cacheable test's inputs, so string-utils' pass misses too.
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TRACE_LOG_DIR")) as folder:
+            copy = self.scratch_checkout(folder)
+            link = copy / "resources/firstmate-vm/src/deployment/library"
+            with tempfile.TemporaryDirectory(dir=os.environ.get("TRACE_LOG_DIR")) as cache_dir:
+                events = [("before", self.run_nx(cache_dir, audited=True, root=copy)[0])]
+                link.unlink()
+                link.symlink_to("files")
+                events += [("pointed elsewhere", self.run_nx(cache_dir, audited=True, root=copy)[0]) for _ in range(2)]
+        self.assertEqual([("before", "miss"), ("pointed elsewhere", "miss"), ("pointed elsewhere", "hit")], events)
 
 
 if __name__ == "__main__":

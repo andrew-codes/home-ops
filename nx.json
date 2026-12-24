@@ -11,7 +11,8 @@
       "{workspaceRoot}/yarn.lock",
       "{workspaceRoot}/package.json",
       "{workspaceRoot}/scripts/bin/check-test-inputs.py",
-      { "env": "AUDIT_TEST_INPUTS" }
+      { "env": "AUDIT_TEST_INPUTS" },
+      { "runtime": "python3 scripts/bin/check-test-inputs.py --links" }
     ],
     "testConfig": [
       "{workspaceRoot}/tsconfig*.json",

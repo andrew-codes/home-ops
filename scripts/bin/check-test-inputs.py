@@ -16,7 +16,8 @@ runs no command and needs no audit, because the pass it replays was audited when
         (docker run or create, -v, --volume or --mount), outside the target's resolved inputs. The
         container's processes belong to the Docker daemon, not to the traced command, so what they
         read never reaches the trace: every tracked file under a mounted path counts as read, except
-        a tracked link, which holds no content and reaches only what the image and mounts hold. A
+        a tracked link, whose text the link key holds and which reaches only what the image and the
+        mounts hold, each mount judged on its own. A
         container start fails when the audit cannot know every host folder it binds: an option the
         audit does not know or arguments the trace cut short, past which its mounts cannot be told
         apart from its image and command; a mount whose host folder it cannot tell; mounts taken
@@ -24,6 +25,10 @@ runs no command and needs no audit, because the pass it replays was audited when
         with driver options, docker compose, stack and service, which can bind host folders the
         trace never shows. The compose plugin started only to give the Docker CLI its metadata, as
         docker info does, starts nothing.
+  links the target's resolved inputs must hold the link key, LINK_KEY: a runtime input that prints
+        each tracked link and the text it holds now. Nx's file list leaves out a link to a folder,
+        so without the key a test that reads through a link, looks at one or mounts one into a
+        container would replay a pass stored before the link was pointed at other files.
   trace the command must start in the trace, or there is nothing to judge.
 
 A file reached through a linked folder counts as the file it reaches, in or out of the
@@ -120,6 +125,9 @@ SHORT_FLAG_OPTIONS = set("diPqt")
 # Docker's rule for the name of a volume; a -v source that is neither a path nor a name is an error.
 VOLUME_NAME = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]+$")
 CLOUD_PREFIX = "NX_CLOUD_"
+# The runtime input in testShared that keys every tracked link's text; Nx runs it from the
+# repository's top folder.
+LINK_KEY = "python3 scripts/bin/check-test-inputs.py --links"
 
 
 def sh(args, **kwargs):
@@ -375,6 +383,11 @@ def tracked_files():
     return {f for f in out.split("\0") if f}
 
 
+def tracked_links():
+    """Each tracked path that is a link now, with the text it holds, one line each, as LINK_KEY prints them."""
+    return [f"{f} -> {os.readlink(ROOT / f)}" for f in sorted(tracked_files()) if (ROOT / f).is_symlink()]
+
+
 def traced(command, spec, env, cwd=None, capture=False):
     """Runs command under strace; returns the process, the target's reads and the commands that started."""
     # TRACE_LOG_DIR holds the raw traces, which run to gigabytes. It is not TMPDIR: the tests make
@@ -404,7 +417,7 @@ def undeclared_files(reads, inputs, tracked):
             continue
         # A folder on the way may be a link, into the repository or out of it, resolved as it stands
         # now that the run has ended; the last part of the path is judged below, because a look at
-        # a link itself does not read what it points to.
+        # a link itself does not read what it points to, and its text is in the link key.
         path = os.path.join(real_folder(os.path.dirname(path)), os.path.basename(path))
         if not path.startswith(root):
             continue
@@ -432,8 +445,9 @@ def undeclared_mounts(reads, inputs, tracked):
             continue
         rel = os.path.relpath(real, ROOT)
         under = (lambda f: True) if rel == "." else (lambda f: f == rel or f.startswith(rel + "/"))
-        # In the container a link reaches only what the image and the mounts hold, and each mount
-        # is judged here on its own; a link out of its mount dangles there.
+        # A link's text is in the link key, which the target must hold. In the container a link
+        # reaches only what the image and the mounts hold, and each mount is judged here on its
+        # own; a link out of its mount dangles there.
         missing = sorted(
             f for f in tracked
             if under(f) and f not in inputs and not f.startswith(DEPENDENCY_STORES) and not (ROOT / f).is_symlink()
@@ -490,9 +504,10 @@ def target_inputs(target):
 
 
 def resolved_inputs(target):
-    """The files and runtime tool inputs Nx resolved for the target."""
+    """The files and runtime tool inputs Nx resolved for the target, and whether it holds the link key."""
     found = target_inputs(target)
-    return set(found["files"]), {shlex.split(r)[0] for r in found.get("runtime", [])}
+    runtime = found.get("runtime", [])
+    return set(found["files"]), {shlex.split(r)[0] for r in runtime if r != LINK_KEY}, LINK_KEY in runtime
 
 
 def audit_wanted():
@@ -510,13 +525,15 @@ def exec_command(command, args=()):
         print("FAIL  strace is not installed, and a run that may be cached must be audited", file=sys.stderr)
         return 1
     target = audit_target()
-    inputs, tools = resolved_inputs(target)
+    inputs, tools, links_keyed = resolved_inputs(target)
     proc, reads, started = traced(plain, {"commands": [command]}, env, cwd=os.getcwd())
     if proc.returncode != 0:
         return proc.returncode
     problems = []
     if command not in started or not reads:
         problems.append(f"FAIL  {target}: the command left no trace, so its reads are not known")
+    if not links_keyed:
+        problems.append(f"FAIL  {target}: its inputs do not hold the link key ({LINK_KEY}), so a link pointed at other files would replay its pass")
     tracked = tracked_files()
     problems += [f"FAIL  {target}: reads {f}, which its inputs do not declare" for f in undeclared_files(reads, inputs, tracked)]
     problems += [
@@ -532,8 +549,11 @@ def exec_command(command, args=()):
 
 
 def main(argv):
+    if argv == ["--links"]:
+        print("\n".join(tracked_links()))
+        return 0
     if len(argv) < 2 or argv[0] != "--exec":
-        raise SystemExit("usage: check-test-inputs.py --exec '<command>' [arguments...]")
+        raise SystemExit("usage: check-test-inputs.py --exec '<command>' [arguments...] | --links")
     return exec_command(argv[1], argv[2:])
 
 
