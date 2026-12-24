@@ -664,17 +664,18 @@ series' first sample in the window.
   at the range's start and the last at its end, so over a range with no gap the bars add up to the stat above them. A
   step with totals has a bar, 0 when nothing closed, and a day that deleted a task can read negative. A project with no
   total at one end of a bar counts from 0 there.
-- **When totals are missing**, the panels do not guess. An end of a range or bar is known only when every series that
+- **When totals are missing**, the panels avoid guessing in the shapes the tests cover (see Known limits). An end of a range or bar is known only when every series that
   began earlier has a sample in the day before it. A series that has none there but sends again in the next day (the
   exporter was paused, then resumed, perhaps with a new project's 0 sent first) makes the end unknown: the stat shows
   **Unavailable** and the bar is left out, for every project. A bar whose start or end is more than a day after the
-  sample before it is left out too, so a two-day gap blanks the two days around it and never shows one day's change.
+  sample before it is left out too, so a two-day gap with midnight-aligned samples blanks the two days around it.
   The stat over such a range still includes what closed during the gap, because it is a difference of totals, so the
   bars add up to it only where the range holds no gap.
 - **Before the record**: a range that starts before the oldest sample the store holds (looked up over 800 days, wider
   than the two years it keeps) counts from zero. A range that starts after older samples but where no total is known
-  (an outage) shows **Unavailable**, so a lookup window that merely starts later than the record cannot pass for its
-  start.
+  (an outage) shows **Unavailable** while those older samples are inside the lookup, so a lookup window that merely
+  starts later than the record cannot pass for its start there. The oldest total the store keeps after it prunes is a
+  known limit.
 - All four use the **victoriametrics** data source the picker selects, with the store's query cache. Each query names its
   selector and boundary totals once with a `WITH` block. No subquery is involved, so a year costs one point a day.
 
