@@ -81,6 +81,37 @@ class ReadAccessesTests(TraceFolder):
     def test_what_the_outer_process_reads_is_not_the_tasks(self):
         self.assertNotIn(f"{self.dir}/outer-only.txt", self.paths("cat in-cwd.txt"))
 
+    def test_a_folder_changed_before_its_threads_start_is_theirs_too(self):
+        # Review finding, the case firstmate-vm's ci_parts.py runs: the process changes folder
+        # first, and its threads, which share the folder, then start the tests.
+        pathlib.Path(self.dir, "threads.py").write_text(
+            "import os, subprocess, threading\n"
+            "os.chdir('sub')\n"
+            "thread = threading.Thread(target=subprocess.run, args=[['./tool']])\n"
+            "thread.start()\n"
+            "thread.join()\n"
+        )
+        reads = trace(self.dir, "python3 threads.py")
+        self.assertIn((f"{self.dir}/sub/tool", "exec"), reads)
+        self.assertEqual([], [c for c, kind in reads if kind == "unknown"])
+
+    def test_a_trace_that_gives_one_id_to_two_processes_is_refused(self):
+        # Review finding: the audit keeps one parent and one folder for each id, so a reused id
+        # would join two processes. The shell starts the second cat after the first has ended, as
+        # an id is only reused then; the trace is the real one with the second cat's id made the
+        # first's.
+        command = "cat in-cwd.txt; cat sibling.txt"
+        lines = trace_log(self.dir, command).read_text().splitlines(keepends=True)
+        first, second = (
+            next(line.split()[0] for line in lines if re.match(rf'^\d+\s+execve\("[^"]*/cat", \["cat", "{name}"\]', line))
+            for name in ("in-cwd.txt", "sibling.txt")
+        )
+        reused = [re.sub(rf"= {second}\b", f"= {first}", re.sub(rf"^{second}\b", first, line)) for line in lines]
+        log = pathlib.Path(self.dir, "reused.log")
+        log.write_text("".join(reused))
+        reads = check.read_accesses(log, self.dir, {command})[0]
+        self.assertIn((f"the trace gives process id {first} to more than one process", "unknown"), reads)
+
 
 def clone_return_orders(lines):
     """The trace's lines in each order strace can print a clone's return in among the child's calls.
@@ -110,35 +141,69 @@ def clone_return_orders(lines):
 
 
 class CloneOrderBoundedTests(TraceFolder):
-    """Bug fix: in a run of ReadAccessesTests, strace printed a vfork child's exec before its shell's
-    clone returned, and the audit resolved the child's ./tool against the folder the shell had left.
+    """Bug fix: strace may print a child's calls, such as a vfork child's exec, before its parent's
+    clone returns.
 
     Rule: whatever order strace prints a parent's clone return in among its child's calls, the audit
-    resolves the child's relative paths against the folder it started in and its own chdir calls.
-    Bound: one real trace of each command below, with every clone's return moved to every place
-    among its child's calls."""
+    resolves the child's exec of ./tool against the folder the child started in and its own chdir
+    and fchdir calls, or refuses the exec when the trace does not name that folder. Bound: one real
+    trace of each command below; for each clone in it, one at a time, its return at every place
+    among its child's calls, the rest of the trace as recorded. It does not reach threads that share
+    a folder or an id given to two processes."""
+
+    # A command goes on after ./tool so that the shell does not exec it in place.
+    COMMANDS = (
+        # The shell changes folder and then starts ./tool.
+        "cd sub && ./tool && cat ../sibling.txt",
+        # The subshell changes folder itself and execs ./tool.
+        "(cd sub && exec ./tool); cat sibling.txt",
+        # Python changes folder with fchdir and execs ./tool.
+        "python3 fchdir.py; cat sibling.txt",
+    )
+
+    def setUp(self):
+        super().setUp()
+        pathlib.Path(self.dir, "fchdir.py").write_text(
+            "import os\nos.fchdir(os.open('sub', os.O_RDONLY))\nos.execv('./tool', ['./tool'])\n"
+        )
+
+    def orders(self, command, lines):
+        """Each reordered trace's reads; checks the return of the clone that started ./tool was
+        tried before the child's first call and after its exec."""
+        tool = {line.split()[0] for line in lines if re.match(r'^\d+\s+execve\("\./tool"', line)}
+        tried = set()
+        for child, k, order in clone_return_orders(lines):
+            log = pathlib.Path(self.dir, "reordered.log")
+            log.write_text("".join(order))
+            yield (child, k), check.read_accesses(log, self.dir, {command})[0]
+            if child in tool:
+                tried.add(k)
+        self.assertEqual(1, len(tool), command)
+        calls = [call for pid, call in check.join_split_lines(lines) if pid in tool]
+        after_exec = next(i for i, call in enumerate(calls) if call.startswith('execve("./tool"')) + 1
+        self.assertLessEqual({0, after_exec}, tried, command)
 
     def test_a_child_resolves_paths_in_its_own_folder_wherever_its_parents_clone_returns(self):
-        # The shell changes folder and then starts ./tool; the subshell changes folder itself and
-        # execs it. A command goes on after ./tool so that the shell does not exec it in place.
-        for command in ("cd sub && ./tool && cat ../sibling.txt", "(cd sub && exec ./tool); cat sibling.txt"):
+        for command in self.COMMANDS:
             lines = trace_log(self.dir, command).read_text().splitlines(keepends=True)
-            tool = {line.split()[0] for line in lines if re.match(r'^\d+\s+execve\("\./tool"', line)}
-            tried = set()
-            for child, k, order in clone_return_orders(lines):
-                log = pathlib.Path(self.dir, "reordered.log")
-                log.write_text("".join(order))
-                paths = {p for p, kind in check.read_accesses(log, self.dir, {command})[0] if kind == "exec"}
-                self.assertIn(f"{self.dir}/sub/tool", paths, (command, child, k))
-                self.assertNotIn(f"{self.dir}/tool", paths, (command, child, k))
-                if child in tool:
-                    tried.add(k)
-            # The return of the clone that started ./tool was tried before the child's first call
-            # and after its exec.
-            self.assertEqual(1, len(tool), command)
-            calls = [call for pid, call in check.join_split_lines(lines) if pid in tool]
-            after_exec = next(i for i, call in enumerate(calls) if call.startswith('execve("./tool"')) + 1
-            self.assertLessEqual({0, after_exec}, tried, command)
+            for at, reads in self.orders(command, lines):
+                paths = {p for p, kind in reads if kind == "exec"}
+                self.assertIn(f"{self.dir}/sub/tool", paths, (command, at))
+                self.assertNotIn(f"{self.dir}/tool", paths, (command, at))
+
+    def test_an_exec_after_an_fchdir_strace_did_not_name_is_refused_wherever_its_parents_clone_returns(self):
+        # Review finding: strace -y names the folder of the descriptor fchdir gets; the trace is the
+        # real one with that name taken out, as it reads when strace cannot tell it.
+        command = self.COMMANDS[2]
+        lines = [re.sub(r"^(\d+\s+fchdir\(\d+)<[^>]*>", r"\1", line)
+                 for line in trace_log(self.dir, command).read_text().splitlines(keepends=True)]
+        self.assertEqual(1, sum(bool(re.match(r"^\d+\s+fchdir\(\d+\)", line)) for line in lines))
+        for at, reads in self.orders(command, lines):
+            refused = [c for c, kind in reads if kind == "unknown"]
+            self.assertEqual(1, len(refused), (at, refused))
+            self.assertRegex(refused[0], r"^process \d+ calls execve on \./tool in a folder the audit cannot tell, "
+                                          r"after an fchdir to a folder strace did not name$")
+            self.assertFalse({p for p, kind in reads if kind == "exec" and p.endswith("/tool")}, at)
 
 
 class UndeclaredFilesTests(unittest.TestCase):
@@ -301,6 +366,18 @@ class ExecModeTests(unittest.TestCase):
         # library lookup runs /sbin/ldconfig -p, a tool of the image that ImageVersion stands for.
         result = self.run_task("python3 -c 'import ctypes.util; ctypes.util.find_library(\"c\")'")
         self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_a_relative_exec_after_a_thread_changed_the_folder_it_shares_fails_the_task(self):
+        # Review finding: threads share one folder, and the audit keeps a folder for each process on
+        # its own, so once one thread changes it the others' folder is not known.
+        result = self.run_task(
+            "python3 -c 'import os, subprocess, threading; thread = threading.Thread(target=os.chdir, args=[\"/usr/bin\"]); "
+            "thread.start(); thread.join(); subprocess.run([\"./true\"])'"
+        )
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertRegex(result.stderr, r"FAIL  string-utils:test: process \d+ calls execve on \./true in a folder the audit "
+                                        r"cannot tell, after process \d+ changed the folder it shares with it, so the audit "
+                                        r"cannot tell what it reads")
 
     def run_with_docker(self, command, name="docker", target=("string-utils", "test")):
         """Runs the task with a program by that name ahead on PATH that starts nothing.

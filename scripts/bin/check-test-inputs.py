@@ -258,18 +258,30 @@ def container_mounts(argv, cwd):
 
 def task_pids(calls, commands):
     """Returns inside(pid, index), whether that call belongs to the target's own commands, the
-    commands that started, and each child's (parent pid, index of the call that started it).
+    commands that started, each child's (parent pid, index of the call that started it), the
+    children started sharing their parent's folder, and the ids the trace gives more than one
+    process.
 
     Nx runs each command as `sh -c <command>`; the rest of the log is Nx and Yarn reading the
     workspace, which is not what the test depends on. A shell may exec its last command in place,
     so a process counts only from the exec of its command on, and a child only when it was started
     after that exec."""
     parent = {}
+    shares_folder = set()
+    reused = set()
     started = {}
     seen = set()
+    root = None
     for index, (pid, name, args, result, _) in enumerate(calls):
+        root = root or pid
         if name in ("clone", "clone3", "fork", "vfork") and int(result) > 0:
+            # Every process but the first is started by a call traced here, so an id that two
+            # calls return, or that the first process has, names more than one process.
+            if result in parent or result == root:
+                reused.add(result)
             parent[result] = (pid, index)
+            if re.search(r"\bCLONE_FS\b", args):
+                shares_folder.add(result)
         elif name in ("execve", "execveat"):
             m = re.search(r'\["(?:[^"\\]|\\.)*", "-c", "((?:[^"\\]|\\.)*)"\]', args)
             if m and unescape(m.group(1)) in commands:
@@ -285,7 +297,7 @@ def task_pids(calls, commands):
             pid, index = parent.get(pid, (None, None))
         return False
 
-    return inside, seen, parent
+    return inside, seen, parent, shares_folder, reused
 
 
 def read_accesses(log, start_dir, commands):
@@ -294,9 +306,10 @@ def read_accesses(log, start_dir, commands):
     A trace runs to gigabytes, so it is read twice and never held: the first pass finds the
     target's processes, the second keeps each distinct read once.
 
-    The paths are (path, kind) with kind 'read', 'write', 'exec', 'link', 'stat', 'mount' or
-    'opaque'. A 'mount' is a host path a container started by docker binds; an 'opaque' describes a
-    docker command whose host binds the audit cannot know.
+    The paths are (path, kind) with kind 'read', 'write', 'exec', 'link', 'stat', 'mount', 'opaque'
+    or 'unknown'. A 'mount' is a host path a container started by docker binds; an 'opaque' describes
+    a docker command whose host binds the audit cannot know; an 'unknown' says why the audit cannot
+    tell which process made a call or which folder a path in it is resolved against.
 
     A 'write' is an open that may change the file, whether or not it also reads it. It names what
     the test wrote, so a program the test writes and starts counts as its own stub, not a tool. A
@@ -306,45 +319,70 @@ def read_accesses(log, start_dir, commands):
     A 'link' is a look at a symbolic link itself, and a 'stat' is a look at a file's existence or size;
     neither reads the content of what a link points to."""
     with open(log) as lines:
-        inside, started, parents = task_pids(parse_calls(lines), commands)
+        inside, started, parents, shares_folder, reused = task_pids(parse_calls(lines), commands)
     with open(log) as lines:
-        reads = dict.fromkeys(accesses(parse_calls(lines), start_dir, inside, parents))
+        reads = dict.fromkeys(accesses(parse_calls(lines), start_dir, inside, parents, shares_folder))
+    for pid in sorted(reused, key=int):
+        reads[(f"the trace gives process id {pid} to more than one process", "unknown")] = None
     return list(reads), started
 
 
-def accesses(calls, start_dir, inside, parents):
+def accesses(calls, start_dir, inside, parents, shares_folder):
     """Each (path, kind) the target's processes looked at, in trace order.
 
-    parents maps a child to (parent pid, index of the call that started it), from the whole trace.
-    A pid names one process for the whole trace, as task_pids takes it to."""
+    parents maps a child to (parent pid, index of the call that started it), and shares_folder holds
+    the children started with CLONE_FS, both from the whole trace. Each process's folder is kept on
+    its own, or None where the audit cannot tell it, with lost[pid] saying why."""
     cwds = {}
+    lost = {}
+    # The processes seen so far that share one folder, under the first of them.
+    sharing = {}
+
+    def group(pid):
+        seen = set()
+        while pid in shares_folder and pid not in seen:
+            seen.add(pid)
+            pid = parents[pid][0]
+        return pid
 
     def cwd_of(pid):
         # strace may print a child's calls, such as a vfork child's exec, before its parent's clone
         # returns the child's pid. Until that return the parent is inside the clone, past every
-        # chdir it made before, so a child first seen takes the parent's directory now, and the
-        # return later leaves alone a directory the child has since changed.
+        # chdir it made before, so a child first seen takes the parent's folder now, and the
+        # return later leaves alone a folder the child has since changed.
         chain = []
         while pid not in cwds and pid in parents and pid not in chain:
             chain.append(pid)
             pid = parents[pid][0]
-        cwd = cwds.setdefault(pid, str(start_dir))
+        if pid not in cwds:
+            cwds[pid], lost[pid] = str(start_dir), None
+            sharing.setdefault(group(pid), set()).add(pid)
         for child in chain:
-            cwds[child] = cwd
-        return cwd
+            cwds[child], lost[child] = cwds[pid], lost[pid]
+            sharing.setdefault(group(child), set()).add(child)
+        return cwds[chain[0] if chain else pid]
+
+    def set_folder(pid, folder, cause=None):
+        cwds[pid], lost[pid] = folder, cause
+        # A change by one process of a folder it shares leaves the others' folder unknown, not
+        # stale: the audit does not follow which threads still share it.
+        for other in sharing.get(group(pid), set()) - {pid}:
+            cwds[other], lost[other] = None, f"process {pid} changed the folder it shares with it"
 
     for index, (pid, name, args, result, opened) in enumerate(calls):
         cwd = cwd_of(pid)
         if name in ("clone", "clone3", "fork", "vfork"):
-            cwds.setdefault(result, cwd)
+            cwd_of(result)
         elif name == "chdir":
             arg = PLAIN_ARG.match(args)
-            if arg:
-                cwds[pid] = os.path.normpath(os.path.join(cwd, unescape(arg.group(1))))
+            path = unescape(arg.group(1)) if arg else None
+            if path is not None and (cwd is not None or path.startswith("/")):
+                set_folder(pid, os.path.normpath(os.path.join(cwd or "/", path)))
+            else:
+                set_folder(pid, None, lost[pid] if arg else "a chdir to a folder the trace does not hold")
         elif name == "fchdir":
             fd = re.match(r"^\d+<([^>]*)>", args)
-            if fd:
-                cwds[pid] = fd.group(1)
+            set_folder(pid, fd.group(1) if fd else None, None if fd else "an fchdir to a folder strace did not name")
         elif name in AT_PATH_CALLS | PLAIN_PATH_CALLS and inside(pid, index):
             if name in AT_PATH_CALLS:
                 arg = FIRST_ARG.match(args)
@@ -355,7 +393,10 @@ def accesses(calls, start_dir, inside, parents):
                 arg = PLAIN_ARG.match(args)
                 if not arg:
                     continue
-                base, path = cwd, unescape(arg.group(1))
+                base, path = cwd or "/", unescape(arg.group(1))
+                if cwd is None and not path.startswith("/"):
+                    yield f"process {pid} calls {name} on {path} in a folder the audit cannot tell, after {lost[pid]}", "unknown"
+                    continue
             if name in ("openat", "open"):
                 kind = "write" if any(f in args for f in WRITE_FLAGS) else "read"
                 given = os.path.normpath(os.path.join(base, path))
@@ -378,7 +419,9 @@ def accesses(calls, start_dir, inside, parents):
                         yield "docker-compose, which starts containers from a definition the audit does not read", "opaque"
                 elif os.path.basename(path) == "docker":
                     argv = ARGV.match(args[arg.end():])
-                    if argv:
+                    if cwd is None:
+                        yield f"process {pid} starts docker in a folder the audit cannot tell, after {lost[pid]}", "unknown"
+                    elif argv:
                         argv = [unescape(a) for a in STRING.findall(argv.group(1))]
                         mounted, why = container_mounts(argv, cwd)
                         yield from ((p, "mount") for p in mounted)
@@ -435,7 +478,7 @@ def undeclared_files(reads, inputs, tracked):
     root = str(ROOT) + os.sep
     gaps = set()
     for path, kind in reads:
-        if kind in ("mount", "opaque"):
+        if kind in ("mount", "opaque", "unknown"):
             continue
         # A folder on the way may be a link, into the repository or out of it, resolved as it stands
         # now that the run has ended; the last part of the path is judged below, because a look at
@@ -566,6 +609,7 @@ def exec_command(command, args=()):
     ]
     problems += [f"FAIL  {target}: starts {c}, so the mounts of its container are not known"
                  for c, kind in reads if kind == "opaque"]
+    problems += [f"FAIL  {target}: {c}, so the audit cannot tell what it reads" for c, kind in reads if kind == "unknown"]
     problems += [f"FAIL  {target}: starts {t}, which its resolved inputs give no version" for t in undeclared_tools(reads, tools)]
     print("\n".join(problems), file=sys.stderr)
     return 1 if problems else 0
