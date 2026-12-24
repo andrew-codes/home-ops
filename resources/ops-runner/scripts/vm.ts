@@ -9,8 +9,8 @@ const runnerEnabled: boolean = false
 /** The Proxmox node, which only its administrator can log in to. */
 const nodeName = "pve-next"
 const vmName = "ops-runner"
-/** Beside firstmate (30100) and windows-dev (30000). */
-const vmId = "30200"
+/** VM ids are unique in the cluster: 30200 and 30201 are the CI machine and its template. */
+const vmId = "30300"
 const diskStorage = "local-lvm"
 const apiUsername = "root@pam"
 const cores = 2
