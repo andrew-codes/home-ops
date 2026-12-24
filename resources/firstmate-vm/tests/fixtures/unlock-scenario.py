@@ -50,8 +50,15 @@ def secrets(path, method, *arguments):
     return done.stdout.decode()
 
 
+def default_ring():
+    return secrets("/org/freedesktop/secrets", "org.freedesktop.Secret.Service.ReadAlias", "default").split("'")[1]
+
+
 def locked():
-    ring = secrets("/org/freedesktop/secrets", "org.freedesktop.Secret.Service.ReadAlias", "default").split("'")[1]
+    ring = default_ring()
+    if ring == "/":
+        # The daemon's own wrong first answer, which unlock-keyring explains.
+        ring = default_ring()
     return "true" in secrets(ring, "org.freedesktop.DBus.Properties.Get",
                              "org.freedesktop.Secret.Collection", "Locked")
 
@@ -78,6 +85,9 @@ def lock_by_restarting():
 
 assert as_tester(["dbus-daemon", "--session", f"--address={ENV['DBUS_SESSION_BUS_ADDRESS']}", "--fork"]).returncode == 0
 report = {}
+
+# --- an account that has no keyring at all
+report["no_keyring"] = result(as_tester([PROGRAM]))
 
 # --- the program over every kind of password a field can hold, one line each
 random.seed(SEED)
@@ -267,4 +277,12 @@ for name in ("firstmate-keyring.service", "com.getinfinitary.infinitary.run.serv
 subprocess.run(["chown", "-R", "tester:tester", "/home/tester/.config"], check=True)
 plan = as_tester(["/usr/lib/systemd/systemd", "--user", "--test", "--unit=default.target"])
 report["systemd"] = result(plan)
+
+# --- a keyring service whose first answer to every connection misses the default keyring
+lock_by_restarting()
+stand_in = subprocess.Popen(["setpriv", "--reuid=tester", "--regid=tester", "--init-groups",
+                             "/usr/bin/python3", "/late-keyring.py"], env=ENV, stdout=subprocess.PIPE)
+assert stand_in.stdout.readline() == b"ready\n"
+report["late_service"] = result(as_tester([PROGRAM]))
+stand_in.kill()
 print(json.dumps(report))
