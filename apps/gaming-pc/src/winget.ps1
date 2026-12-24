@@ -135,10 +135,34 @@ function Test-WingetSuccess {
     return $false
 }
 
+function Get-TailscaleVersionOutput {
+    $executable = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
+    if (-not (Test-Path -LiteralPath $executable)) { return '' }
+    $PSNativeCommandUseErrorActionPreference = $false
+    $output = & $executable version 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { return '' }
+    return $output
+}
+
+function Test-TailscaleAtLeastAvailableVersion {
+    param([Parameter(Mandatory = $true)][string]$Id)
+    $installedOutput = Get-TailscaleVersionOutput
+    if ($installedOutput -notmatch '(?m)^\s*(\d+\.\d+\.\d+(?:\.\d+)?)\s*$') { return $false }
+    try { $installed = [version]$Matches[1] } catch { return $false }
+
+    $available = Invoke-Winget @('show', '--id', $Id, '--exact', '--source', 'winget', '--versions', '--accept-source-agreements', '--disable-interactivity')
+    if ($available.ExitCode -ne 0) { return $false }
+    $versionMatches = [regex]::Matches($available.Output, '(?m)^\s*(\d+\.\d+\.\d+(?:\.\d+)?)\s*$')
+    if ($versionMatches.Count -eq 0) { return $false }
+    try { $versions = @($versionMatches | ForEach-Object { [version]$_.Groups[1].Value }) } catch { return $false }
+    $latest = $versions | Sort-Object -Descending | Select-Object -First 1
+    return $installed -ge $latest
+}
+
 function Install-WingetPackage {
     <#
     .SYNOPSIS
-        Installs a package if it is not already present.
+        Installs a missing package, or upgrades Tailscale when requested.
     .OUTPUTS
         'Present' when nothing was done, 'Installed' on a successful install.
         Throws on failure so the caller decides whether that is fatal.
@@ -158,16 +182,20 @@ function Install-WingetPackage {
 
         # Picks one installer of a manifest that publishes several, e.g. inno
         # over a portable zip. Empty lets winget choose.
-        [string]$InstallerType = ''
+        [string]$InstallerType = '',
+
+        [switch]$UpgradeTailscale
     )
 
-    if (Test-WingetPackageInstalled -Id $Id) {
+    $installed = Test-WingetPackageInstalled -Id $Id
+    if ($installed -and -not $UpgradeTailscale) {
         Write-Log "  $Name ($Id): already installed"
         return 'Present'
     }
 
+    $verb = if ($installed) { 'upgrade' } else { 'install' }
     $arguments = @(
-        'install', '--id', $Id, '--exact',
+        $verb, '--id', $Id, '--exact',
         '--source', $Source,
         '--silent',
         '--accept-package-agreements',
@@ -183,8 +211,34 @@ function Install-WingetPackage {
         $arguments += @('--installer-type', $InstallerType)
     }
 
-    Write-Log "  $Name ($Id): installing from $Source..."
+    if ($verb -eq 'install') { Write-Log "  $Name ($Id): installing from $Source..." }
     $result = Invoke-Winget $arguments
+
+    if ($UpgradeTailscale) {
+        if (-not (Test-WingetSuccess -ExitCode $result.ExitCode)) {
+            throw "winget $verb of $Name ($Id) failed with exit code $($result.ExitCode).`n$($result.Output)"
+        }
+        $noChange = $result.ExitCode -in @($script:WingetNoApplicableUpdate, $script:WingetPackageAlreadyInstalled)
+        if (-not $noChange) {
+            # Installer messages are localized; retain them without guessing their language.
+            $notice = "Tailscale winget $verb completed. Review its installer output for restart instructions: $($result.Output)"
+            if ($script:WingetRebootRequiredCodes -contains $result.ExitCode) {
+                $notice += ' A reboot is required to finish.'
+            }
+            $script:Warnings.Add($notice)
+        }
+        $current = $false
+        try { $current = Test-TailscaleAtLeastAvailableVersion -Id $Id } catch { $current = $false }
+        if (-not $current) {
+            throw "winget $verb of $Name ($Id) did not establish a current installed version.`n$($result.Output)"
+        }
+        if ($noChange) {
+            Write-Log "  $Name ($Id): already current or newer"
+            return 'Present'
+        }
+        Write-Log "  $Name ($Id): $verb completed"
+        return 'Installed'
+    }
 
     if (-not (Test-WingetSuccess -ExitCode $result.ExitCode)) {
         # Name the source and the scope that were asked for: the likeliest

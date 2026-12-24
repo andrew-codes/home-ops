@@ -1,8 +1,8 @@
 # Declarative software state for the gaming PC (HO-239).
 #
 # Everything the captain's machine must have installed - and the things it
-# must not - live in the manifests below. Re-running is a no-op: every entry
-# tests for presence first and only acts when reality disagrees.
+# must not - live in the manifests below. Entries test for presence first;
+# Tailscale also receives upgrades when a newer version is available.
 #
 # Run in two phases because elevation is a property of the process, not of a
 # command:
@@ -50,8 +50,8 @@ $MachinePackages = @(
     @{ Name = 'smartmontools'; Id = 'smartmontools.smartmontools' }
     # Fan control. Its manifest publishes an Inno installer (elevated, per
     # machine) and a portable zip, so the Inno one is asked for by type: the
-    # zip would land in a per-user folder. Like the rest, it is installed once
-    # and not upgraded by the deploy. fancontrol.ps1 configures it and the
+    # zip would land in a per-user folder. Unlike Tailscale, it is installed
+    # once and not upgraded by the deploy. fancontrol.ps1 configures it and the
     # PawnIO driver it ships is what monitoring.ps1's OhmGraphite reads CPU
     # temperature through.
     @{ Name = 'FanControl'; Id = 'Rem0o.FanControl'; InstallerType = 'inno' }
@@ -725,7 +725,7 @@ function Invoke-MachinePhase {
     Write-Log 'Installing machine-scope packages via winget...'
     foreach ($package in $MachinePackages) {
         Invoke-Step -Name $package.Name -Action {
-            Install-WingetPackage -Id $package.Id -Name $package.Name -Scope machine -InstallerType $package.InstallerType
+            Install-WingetPackage -Id $package.Id -Name $package.Name -Scope machine -InstallerType $package.InstallerType -UpgradeTailscale:($package.Id -eq 'Tailscale.Tailscale')
         }.GetNewClosure()
     }
 
