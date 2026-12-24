@@ -66,4 +66,5 @@ class UpdateVersionTests(unittest.TestCase):
         ])
         for call in calls:
             self.assertIn("--only-upgrade", call)
+            self.assertIn("--no-install-recommends", call)
             self.assertIn("Dpkg::Options::=--force-confold", call)

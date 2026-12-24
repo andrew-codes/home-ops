@@ -12,6 +12,7 @@
       - -o
       - Dpkg::Options::=--force-confold
       - --assume-yes
+      - --no-install-recommends
       - --only-upgrade
       - install
       - "tailscale={{ stable_versions.stdout_lines[0].split('|')[1] | trim }}"

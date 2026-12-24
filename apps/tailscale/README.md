@@ -146,8 +146,9 @@ tailscaled green, and the `Peer path` panel should list the tailnet's peers.
 
 `nx test tailscale` runs the unit tests of the metrics script (`tests/test_textfile_metrics.py`, `python3 -m unittest`), the
 tests that keep the auth key unseen (`tests/test_join.py` runs the join with a stand-in `tailscale`, needs `ansible-playbook`;
-`scripts/__tests__/deploy.test.ts`) and the alert rule tests (`scripts/test-rules.sh`, needs Docker). `nx lint tailscale`
-syntax-checks the deployment and observability playbooks.
+`scripts/__tests__/deploy.test.ts`), the package update guard (`tests/test_update_versions.py`, needs `ansible-playbook` and
+`dpkg`), and the alert rule tests (`scripts/test-rules.sh`, needs Docker). The guard test skips when its tools are unavailable.
+`nx lint tailscale` syntax-checks the deployment, observability and update playbooks.
 
 ### Limits
 
