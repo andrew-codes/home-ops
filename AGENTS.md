@@ -56,6 +56,8 @@ Everywhere else keep the 1Password read-only path below.
 
 On every computer, give a throwaway cluster (kind, k3d, minikube) its own kubeconfig and pass it to every command until the cluster is deleted: `kind create cluster --kubeconfig <temp file>`, `kubectl --kubeconfig <temp file>` and `kind delete cluster --kubeconfig <temp file>`, or export `KUBECONFIG=<temp file>` in a subshell that runs them all. Without one, kind makes its context current in `~/.kube/config`, and `kind delete cluster` leaves that file with no current context.
 
+Test a script that calls kubectl with `KUBECONFIG` set to an empty file, the stand-in called by its full path, and no network access (for example `unshare -rn` on Linux), so a stand-in that is missed fails with no cluster contact: without the network block, kubectl falls back to its default local server. A script written for the captain's terminal is never run by the crew outside that setup.
+
 The rest of this section is for every computer except firstmate-vm.
 
 You have read-only Kubernetes access: no Secrets, no writes, no exec.
