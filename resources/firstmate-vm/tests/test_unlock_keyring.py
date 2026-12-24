@@ -117,7 +117,10 @@ class UnlockKeyringTests(unittest.TestCase):
 
     def test_no_command_line_sent_with_the_phone_key_is_run(self):
         # Property test, seed 20261216: command lines built from shell metacharacters and programs.
-        self.assertEqual(self.report["commands"], {"cases": 150, "wrong": []})
+        commands = self.report["commands"]
+        self.assertEqual(commands["cases"], 150)
+        # Passed as the message, because unittest shortens the values it compares.
+        self.assertEqual(len(commands["wrong"]), 0, "\n" + json.dumps(commands["wrong"], indent=2))
         self.assertTrue(self.report["locked_after_requests"])
 
     def test_the_boot_service_opens_the_keyring_with_what_the_host_passes(self):
