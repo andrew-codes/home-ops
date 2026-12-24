@@ -43,24 +43,25 @@ def result(done, start=None):
     return answer
 
 
-def secrets(path, method, *arguments):
-    done = as_tester(["gdbus", "call", "--session", "--dest", "org.freedesktop.secrets", "--object-path", path,
-                      "--method", method, *arguments])
-    assert done.returncode == 0, done.stderr
-    return done.stdout.decode()
-
-
-def default_ring():
-    return secrets("/org/freedesktop/secrets", "org.freedesktop.Secret.Service.ReadAlias", "default").split("'")[1]
+# gnome-keyring can serve a connection's first call before it has recorded the caller
+# (https://gitlab.gnome.org/GNOME/gnome-keyring/-/issues/206). It then answers ReadAlias wrongly, and
+# reading Locked ends the daemon. So both reads share one connection, whose first answer is not used.
+READ_LOCKED = """
+from gi.repository import Gio, GLib
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+def call(path, interface, method, *words):
+    return bus.call_sync("org.freedesktop.secrets", path, interface, method,
+                         GLib.Variant("(" + "s" * len(words) + ")", words), None, 0, 20000, None).unpack()[0]
+for _ in range(2):
+    ring = call("/org/freedesktop/secrets", "org.freedesktop.Secret.Service", "ReadAlias", "default")
+print(call(ring, "org.freedesktop.DBus.Properties", "Get", "org.freedesktop.Secret.Collection", "Locked"))
+"""
 
 
 def locked():
-    ring = default_ring()
-    if ring == "/":
-        # The daemon's own wrong first answer, which unlock-keyring explains.
-        ring = default_ring()
-    return "true" in secrets(ring, "org.freedesktop.DBus.Properties.Get",
-                             "org.freedesktop.Secret.Collection", "Locked")
+    done = as_tester(["/usr/bin/python3", "-c", READ_LOCKED])
+    assert done.returncode == 0, done.stderr
+    return {b"True\n": True, b"False\n": False}[done.stdout]
 
 
 def lock_state():
