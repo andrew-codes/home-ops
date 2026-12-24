@@ -1,5 +1,5 @@
 ---
-# Shared by Home Assistant and AppDaemon (and the one-off migrate Job), so it is
+# Shared by Home Assistant (and the one-off migrate Job), so it is
 # ReadWriteMany NFS. It lives on TrueNAS, on the fixed dataset
 # fast/nfs/home-assistant-config, so that the same files can also be shared over
 # SMB. The apps/truenas play creates the dataset and both shares. A static PV
@@ -40,6 +40,8 @@ spec:
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
+# No workload mounts this claim since AppDaemon was removed. It stays, with its
+# offsite label, so its data and backups survive until someone decides to delete it.
 metadata:
   name: home-assistant-app-daemon-config
   labels:

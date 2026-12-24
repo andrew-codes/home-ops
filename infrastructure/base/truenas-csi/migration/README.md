@@ -2,7 +2,7 @@
 
 Scripts the captain runs, one volume at a time, to move every PVC from the Synology NFS class to `truenas-iscsi`. Agent sessions never run them: they change the cluster. The `nfs-provisioner` and the `nfs` class stay as the fallback, and nothing here deletes an old PV, a Synology directory or a zvol.
 
-`home-assistant-config` stays on NFS. It is the only PVC mounted by more than one workload (Home Assistant, AppDaemon and the hand-run migrate Job). `piper-data-pvc` and `whisper-data-pvc` in `deployments/production/alexa` are not deployed (the `alexa` Kustomization is off), so they are not moved. Move them in the change that turns `alexa` on.
+`home-assistant-config` stays on NFS. It is the only PVC mounted by more than one workload (Home Assistant and the hand-run migrate Job). `piper-data-pvc` and `whisper-data-pvc` in `deployments/production/alexa` are not deployed (the `alexa` Kustomization is off), so they are not moved. Move them in the change that turns `alexa` on.
 
 ## The scripts
 
@@ -76,7 +76,7 @@ What the phases do:
 4. **swap**: deletes the old PVC (the PV and its data stay) and creates the new PVC on `truenas-iscsi`. The name stays the same.
 5. **copy**: a Job runs `rsync -aHAX --numeric-ids --exclude=/lost+found /src/ /dst/` as root. The old export is mounted read-only. There is no `--delete`, so a second run only adds.
 6. **verify**: a second Job mounts both sides read-only and compares file, directory and link counts, total bytes, the `uid:gid` histogram, the root directory owner and mode, and checksums. Small, critical volumes (`full`) checksum every file. The big ones sample 500 random files and the 20 largest with a fixed seed. It prints `PASS:` or `FAIL:` per check and the workload stays down until all pass.
-7. **cutover**: checks that `origin/main` has the new PVC, resumes Flux (and, once Flux has handled the reconcile request, prints the Flux message and fails when a Kustomization still reports Ready=False, instead of waiting; a Ready=False from before the request is ignored), starts the workload from the saved replica count (a workload that was at 0, like AppDaemon today, stays at 0) and waits for it.
+7. **cutover**: checks that `origin/main` has the new PVC, resumes Flux (and, once Flux has handled the reconcile request, prints the Flux message and fails when a Kustomization still reports Ready=False, instead of waiting; a Ready=False from before the request is ignored), starts the workload from the saved replica count (a workload that was at 0 stays at 0) and waits for it.
 8. **backup-check**: for Velero-scope units, `velero backup create --from-schedule velero-offsite`, then a Completed backup and a Completed DataUpload per PVC.
 
 ### Merging first stalls a HelmRelease until cutover
@@ -89,9 +89,9 @@ Merge the PR of `grafana` before the script runs and Flux upgrades the release a
 
 ### Home Assistant config (static NFS volume on TrueNAS)
 
-`home-assistant-config` is the one volume that stays NFS, because Home Assistant, AppDaemon and the one-off migrate Job share it. It moves from the Synology to the fixed dataset `fast/nfs/home-assistant-config` on TrueNAS, which the [apps/truenas play](../../../../apps/truenas/README.md) creates and shares (NFS for the node, SMB for the captain, with its own daily snapshot task and the `fast/nfs` replication). The cluster side is a static PV (`home-assistant-config-truenas`, Retain, `storageClassName: ""`) and the same-named PVC bound to it by `volumeName`, both in `deployments/base/home-assistant/volumes.yaml`. It is not in the Velero scope: its backup is the ZFS snapshots and their replication.
+`home-assistant-config` is the one volume that stays NFS, because Home Assistant and the one-off migrate Job share it. It moves from the Synology to the fixed dataset `fast/nfs/home-assistant-config` on TrueNAS, which the [apps/truenas play](../../../../apps/truenas/README.md) creates and shares (NFS for the node, SMB for the captain, with its own daily snapshot task and the `fast/nfs` replication). The cluster side is a static PV (`home-assistant-config-truenas`, Retain, `storageClassName: ""`) and the same-named PVC bound to it by `volumeName`, both in `deployments/base/home-assistant/volumes.yaml`. It is not in the Velero scope: its backup is the ZFS snapshots and their replication.
 
-Run the TrueNAS play first (tag `home-assistant-config`). The volume holds about 73 GiB of config and history, so the PV and PVC ask for 150Gi, which clears the preflight's 25% headroom check, and the dataset quota is 150 GiB; the play raises the quota of an existing dataset to that and never lowers it. The unit works as the others, with these differences: `swap` applies the PV before the PVC and then mounts the export with a short pod, so a missing dataset or share fails there and not as a stuck copy; `copy` runs `rsync -aH` without ACLs and xattrs, because the dataset uses NFSv4 ACLs; `preflight` checks the dataset and both shares over `TRUENAS_SSH` when it is set. Home Assistant and AppDaemon both stop for the copy. Do it before the database, in the same maintenance window if you like.
+Run the TrueNAS play first (tag `home-assistant-config`). The volume holds about 73 GiB of config and history, so the PV and PVC ask for 150Gi, which clears the preflight's 25% headroom check, and the dataset quota is 150 GiB; the play raises the quota of an existing dataset to that and never lowers it. The unit works as the others, with these differences: `swap` applies the PV before the PVC and then mounts the export with a short pod, so a missing dataset or share fails there and not as a stuck copy; `copy` runs `rsync -aH` without ACLs and xattrs, because the dataset uses NFSv4 ACLs; `preflight` checks the dataset and both shares over `TRUENAS_SSH` when it is set. Home Assistant stops for the copy. Do it before the database, in the same maintenance window if you like.
 
 ### Home Assistant database
 

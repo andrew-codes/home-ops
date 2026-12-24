@@ -2567,18 +2567,6 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@ha/home-assistant-app-daemon@workspace:apps/home-assistant-app-daemon":
-  version: 0.0.0-use.local
-  resolution: "@ha/home-assistant-app-daemon@workspace:apps/home-assistant-app-daemon"
-  dependencies:
-    "@ha/configuration-api": "workspace:^0.0.1"
-    "@ha/configuration-workspace": "workspace:^0.0.1"
-    "@ha/docker": "workspace:^0.0.1"
-    "@ha/nx-executors": "workspace:^0.1.0"
-    nx: "npm:^24.1.1"
-  languageName: unknown
-  linkType: soft
-
 "@ha/http-heartbeat@workspace:packages/http-heartbeat":
   version: 0.0.0-use.local
   resolution: "@ha/http-heartbeat@workspace:packages/http-heartbeat"
