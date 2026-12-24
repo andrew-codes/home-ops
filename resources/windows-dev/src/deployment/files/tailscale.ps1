@@ -55,13 +55,13 @@ function Get-TailscaleMsiVersion {
     $installer = New-Object -ComObject WindowsInstaller.Installer
     $database = $installer.OpenDatabase($File, 0)
     $view = $database.OpenView('SELECT `Value` FROM `Property` WHERE `Property` = ''ProductVersion''')
-    $view.Execute()
+    $null = $view.Execute()
     $record = $view.Fetch()
     if (-not $record) { throw 'The Tailscale installer has no ProductVersion.' }
     return $record.StringData(1)
   } finally {
     try {
-      if ($view) { $view.Close() }
+      if ($view) { $null = $view.Close() }
     } finally {
       foreach ($item in $record, $view, $database, $installer) {
         if ($item -and [Runtime.InteropServices.Marshal]::IsComObject($item)) {
