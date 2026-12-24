@@ -1,8 +1,8 @@
 # Declarative software state for the gaming PC (HO-239).
 #
 # Everything the captain's machine must have installed - and the things it
-# must not - live in the manifests below. Re-running is a no-op: every entry
-# tests for presence first and only acts when reality disagrees.
+# must not - live in the manifests below. Entries test for presence first;
+# Tailscale also receives upgrades when a newer version is available.
 #
 # Run in two phases because elevation is a property of the process, not of a
 # command:
@@ -725,7 +725,12 @@ function Invoke-MachinePhase {
     Write-Log 'Installing machine-scope packages via winget...'
     foreach ($package in $MachinePackages) {
         Invoke-Step -Name $package.Name -Action {
-            Install-WingetPackage -Id $package.Id -Name $package.Name -Scope machine -InstallerType $package.InstallerType
+            if ($package.Id -eq 'Tailscale.Tailscale') {
+                Install-OrUpdateTailscale
+            }
+            else {
+                Install-WingetPackage -Id $package.Id -Name $package.Name -Scope machine -InstallerType $package.InstallerType
+            }
         }.GetNewClosure()
     }
 

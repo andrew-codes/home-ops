@@ -189,8 +189,9 @@ process: machine-scope installers need it, and MSIX packages from the Store and
 the per-user MoonDeck Buddy installer must not have it or they land in the wrong
 hive.
 
-winget is preferred over Chocolatey throughout. Every entry checks for presence
-before acting, so a second deploy installs nothing.
+winget is preferred over Chocolatey throughout. Most entries install only when
+missing. Tailscale also checks for an available upgrade on each machine-phase
+run. A current installation is left in place; other packages remain install-only.
 
 | Software                                                         | Source                            | Package                        |
 | ---------------------------------------------------------------- | --------------------------------- | ------------------------------ |

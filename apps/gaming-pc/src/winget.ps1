@@ -212,6 +212,28 @@ function Install-WingetPackage {
     return 'Installed'
 }
 
+function Install-OrUpdateTailscale {
+    $id = 'Tailscale.Tailscale'
+    if (-not (Test-WingetPackageInstalled -Id $id)) {
+        return Install-WingetPackage -Id $id -Name 'Tailscale' -Scope machine
+    }
+
+    $result = Invoke-Winget @(
+        'upgrade', '--id', $id, '--exact', '--source', 'winget',
+        '--scope', 'machine', '--silent', '--accept-package-agreements',
+        '--accept-source-agreements', '--disable-interactivity'
+    )
+    if ($result.ExitCode -eq $script:WingetNoApplicableUpdate) {
+        Write-Log '  Tailscale: already current'
+        return 'Present'
+    }
+    if ($result.ExitCode -ne 0 -and $script:WingetRebootRequiredCodes -notcontains $result.ExitCode) {
+        throw "winget upgrade of Tailscale ($id) failed with exit code $($result.ExitCode).`n$($result.Output)"
+    }
+    Write-Log '  Tailscale: upgraded'
+    return 'Installed'
+}
+
 function Uninstall-WingetPackage {
     <#
     .SYNOPSIS
