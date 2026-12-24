@@ -254,7 +254,7 @@ class PlaybookTaskTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("vmbr1: up with nic2", result.stdout)
 
-    def test_storage_bridge_names_the_physical_port_that_blocks_it_and_says_guests_do_not_count(self):
+    def test_storage_bridge_refuses_with_the_physical_port_rule_when_nic1_is_still_in_vmbr1(self):
         variables = self.storage_host(["nic1"])
 
         result = self.run_tasks("storage-bridge.yml", {**variables, "pve_storage_apply": True})

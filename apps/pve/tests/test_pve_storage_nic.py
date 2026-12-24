@@ -432,19 +432,22 @@ class StorageTaskTests(unittest.TestCase):
     # stanza of a host that already has one for nic1. ifupdown2 imports every file under
     # interfaces.d and joins the bridge-ports of each vmbr1 stanza, so no file but `storage`
     # may be left there, or the move reattaches nic1.
-    def test_the_move_leaves_one_storage_stanza_in_the_imported_directory_even_when_the_syntax_check_fails(self):
+    PREVIOUS_STANZA = (
+        "iface nic1 inet manual\nauto vmbr1\niface vmbr1 inet manual\n"
+        "    bridge-ports nic1\n    bridge-stp off\n    bridge-fd 0\n"
+    )
+
+    def move_over_a_previous_stanza(self, syntax_ok):
         self.storage_file = self.fake.interfaces_d / "storage"
-        previous = (
-            "iface nic1 inet manual\nauto vmbr1\niface vmbr1 inet manual\n"
-            "    bridge-ports nic1\n    bridge-stp off\n    bridge-fd 0\n"
-        )
+        self.storage_file.write_text(self.PREVIOUS_STANZA)
+        self.fake.storage_case([], ["tap120144i1"])
+        self.answers["ifreload --all --syntax-check"] = {"rc": 0 if syntax_ok else 1}
+        self.run_tasks("storage-bridge.yml", {"pve_storage_nic": "nic2", "pve_storage_apply": True})
+
+    def test_the_move_leaves_one_storage_stanza_in_the_imported_directory_even_when_the_syntax_check_fails(self):
         for syntax_ok in (True, False):
             with self.subTest(syntax_ok=syntax_ok):
-                self.storage_file.write_text(previous)
-                self.fake.storage_case([], ["tap120144i1"])
-                self.answers["ifreload --all --syntax-check"] = {"rc": 0 if syntax_ok else 1}
-
-                self.run_tasks("storage-bridge.yml", {"pve_storage_nic": "nic2", "pve_storage_apply": True})
+                self.move_over_a_previous_stanza(syntax_ok)
 
                 self.assertEqual([f.name for f in self.fake.interfaces_d.iterdir()], ["storage"])
                 joined = module.bridge_ports_configured(
@@ -454,10 +457,61 @@ class StorageTaskTests(unittest.TestCase):
                     {port for port, bridges in joined.items() if "vmbr1" in bridges},
                     {"nic2"} if syntax_ok else {"nic1"},
                 )
-                if IFUPDOWN2_SOURCE:
-                    self.assertEqual(
-                        ifupdown2_vmbr1_ports(str(self.fake.interfaces)), ["nic2"] if syntax_ok else ["nic1"]
-                    )
+
+    @unittest.skipUnless(IFUPDOWN2_SOURCE, "set IFUPDOWN2_SOURCE to a checkout of ifupdown2 to read it with the real parser")
+    def test_ifupdown2_itself_reads_one_vmbr1_stanza_after_the_move(self):
+        for syntax_ok in (True, False):
+            with self.subTest(syntax_ok=syntax_ok):
+                self.move_over_a_previous_stanza(syntax_ok)
+
+                self.assertEqual(
+                    ifupdown2_vmbr1_ports(str(self.fake.interfaces)), ["nic2"] if syntax_ok else ["nic1"]
+                )
+
+    # Intent: HOO-679 part storage-move-tooling (review findings). The play removes only what
+    # it created, and a failed `ifup` that already attached the port is undone.
+    def test_a_directory_at_the_storage_path_is_refused_and_left_alone(self):
+        self.storage_file.mkdir()
+        (self.storage_file / "keep").write_text("not ours\n")
+        self.fake.storage_case([], ["tap120144i1"])
+
+        result = self.run_tasks("storage-bridge.yml", {"pve_storage_nic": "nic2", "pve_storage_apply": True})
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("is not a regular file", result.stdout)
+        self.assertEqual((self.storage_file / "keep").read_text(), "not ours\n")
+        self.assertEqual(self.writes(), [])
+
+    def test_a_failed_syntax_check_removes_the_file_this_run_created(self):
+        self.fake.storage_case([], [])
+        self.answers["ifreload --all --syntax-check"] = {"rc": 1}
+
+        result = self.run_tasks("storage-bridge.yml", {"pve_storage_nic": "nic2", "pve_storage_apply": True})
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.storage_file.exists())
+        self.assertNotIn(["ip", "link", "set", "nic2", "nomaster"], self.calls())
+
+    def test_a_failed_ifup_takes_the_new_port_back_out_of_the_bridge_and_restores_the_file(self):
+        self.storage_file.write_text("# the previous storage file\n")
+        self.fake.storage_case([], ["tap120144i1"])
+        self.answers["ifup vmbr1"] = {"rc": 1}
+
+        result = self.run_tasks("storage-bridge.yml", {"pve_storage_nic": "nic2", "pve_storage_apply": True})
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(["ip", "link", "set", "nic2", "nomaster"], self.calls())
+        self.assertEqual(self.storage_file.read_text(), "# the previous storage file\n")
+
+    def test_a_failed_ifup_leaves_a_port_that_was_already_in_the_bridge_where_it_was(self):
+        self.fake.storage_case(["nic2"], [])
+        self.answers["ifup vmbr1"] = {"rc": 1}
+
+        result = self.run_tasks("storage-bridge.yml", {"pve_storage_nic": "nic2", "pve_storage_apply": True})
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn(["ip", "link", "set", "nic2", "nomaster"], self.calls())
+        self.assertFalse(self.storage_file.exists())
 
     # Rule (HOO-679): deploy-storage writes vmbr1 only when it holds no physical port but the
     # named one, verify-storage passes only when the named port is its one physical port, and

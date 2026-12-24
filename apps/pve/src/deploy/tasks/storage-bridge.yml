@@ -50,17 +50,34 @@
       `nx run pve:probe-storage` and check PVE_STORAGE_NIC.
     quiet: true
 
+# A missing file is normal (first run); anything else at the path that is not a readable
+# regular file is refused here, before the play writes or, on a failure, removes anything.
+- name: Look at the storage interfaces file
+  ansible.builtin.stat:
+    path: "{{ pve_storage_interfaces_file }}"
+    follow: false
+  register: storage_file_stat
+  check_mode: false
+
+- name: Refuse a storage path that holds something other than a regular file
+  ansible.builtin.assert:
+    that: not storage_file_stat.stat.exists or storage_file_stat.stat.isreg
+    fail_msg: >-
+      {{ pve_storage_interfaces_file }} exists but is not a regular file (a directory or a link, for
+      example). Nothing changed. Look at it and move it away by hand.
+    quiet: true
+
 - name: Read the storage interfaces file
   ansible.builtin.slurp:
     src: "{{ pve_storage_interfaces_file }}"
   register: storage_file_current
-  failed_when: false
+  when: storage_file_stat.stat.exists
   check_mode: false
 
 - name: Work out what differs
   ansible.builtin.set_fact:
     storage_file_wanted: "{{ lookup('ansible.builtin.template', 'storage-bridge.j2') }}"
-    storage_file_current_text: "{{ (storage_file_current.content | b64decode) if storage_file_current.content is defined else '' }}"
+    storage_file_current_text: "{{ (storage_file_current.content | b64decode) if storage_file_stat.stat.exists else '' }}"
     storage_bridge_up: "{{ (storage_bridge_found | length == 1) and (storage_bridge_found[0].physical_ports == [pve_storage_nic]) }}"
 
 - name: Say what would change
@@ -89,6 +106,7 @@
     - name: Bring up only the storage bridge
       ansible.builtin.command: "ifup {{ pve_storage_bridge }}"
       changed_when: true
+      register: storage_ifup
   rescue:
     # The previous text is restored from memory, never from a backup file: any file left in
     # interfaces.d is imported by `source /etc/network/interfaces.d/*`, and ifupdown2 joins the
@@ -99,16 +117,31 @@
         content: "{{ storage_file_current_text }}"
         dest: "{{ pve_storage_interfaces_file }}"
         mode: "0644"
-      when: storage_file_current.content is defined
+      when: storage_file_stat.stat.exists
 
-    - name: Remove the storage file that was not there before
+    # Only a file this play created is removed; the path was a regular file or absent before.
+    - name: Remove the storage file this play created
       ansible.builtin.file:
         path: "{{ pve_storage_interfaces_file }}"
         state: absent
-      when: storage_file_current.content is not defined
+      when:
+        - not storage_file_stat.stat.exists
+        - storage_file_written is defined
+        - storage_file_written is changed
+
+    # A failed `ifup` can already have attached the port; the file is gone, so nothing would
+    # detach it. A port that was in the bridge before this run stays where it was.
+    - name: Take the port back out of the bridge if ifup had attached it
+      ansible.builtin.command: "ip link set {{ pve_storage_nic }} nomaster"
+      changed_when: true
+      failed_when: false
+      when:
+        - storage_ifup is defined
+        - storage_nic_found[0].master is none
 
     - name: Stop, because the storage bridge could not be brought up
       ansible.builtin.fail:
         msg: >-
-          The storage bridge failed the syntax check or `ifup {{ pve_storage_bridge }}`, and the
-          previous storage file was put back. The management bridge was not touched.
+          The storage bridge failed the syntax check or `ifup {{ pve_storage_bridge }}`, the
+          previous storage file was put back and a port the failed `ifup` attached was taken out
+          of the bridge. The management bridge was not touched.

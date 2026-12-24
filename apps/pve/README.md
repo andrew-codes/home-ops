@@ -844,14 +844,14 @@ The storage port guard (section 13) is built for the I226-V chip of nic1 and ref
 1. While nic1 is still healthy, retire the guard: steps 1 to 3 of the [guard rollback](#storage-port-guard-rollback). A guard that is still running would put nic1 back into `vmbr1` after step 3.
 2. Read the new port with `probe-storage` and make sure it is free (no bridge, no address). Pin its name first if it has a changing one.
 3. Take the old port out of the bridge, at the console or over the management bridge: `ip link set <old> nomaster`.
-4. Write the bridge with the new port: `PVE_STORAGE_NIC=<new> PVE_STORAGE_BRIDGE=apply OP_VAULT=home-ops nx run pve:deploy-storage`. It refuses while another physical port is in `vmbr1`, and a failed syntax check or `ifup` puts the previous file back.
+4. Write the bridge with the new port: `PVE_STORAGE_NIC=<new> PVE_STORAGE_BRIDGE=apply OP_VAULT=home-ops nx run pve:deploy-storage`. It refuses while another physical port is in `vmbr1`, and a failed syntax check or `ifup` puts the previous file back (a file this run created is removed, a directory or link at that path is refused and never touched) and, after a failed `ifup`, takes the new port back out of the bridge with `ip link set <new> nomaster`.
 5. Move the cable from the old port to the new one (same switch port).
 6. Check: `STORAGE_LINKS_CABLED=confirmed PVE_STORAGE_NIC=<new> OP_VAULT=home-ops nx run pve:verify-storage`. It passes only when `<new>` is the one physical port of `vmbr1`.
 
 Way back, by how far the move got:
 
 - **Before step 3** (nothing moved): reinstall the guard with `PVE_STORAGE_NIC=<old> OP_VAULT=home-ops nx run pve:deploy-storage-guard`. Leave a new card out if it was the cause.
-- **Step 4 failed** (the cable is still in the old port): put the old port back with `ip link set <old> master vmbr1` and `ip link set <old> up`, check with `verify-storage` for `<old>`, then reinstall the guard as above.
+- **Step 4 failed** (the cable is still in the old port; the play has already taken the new port out of `vmbr1`, and `ip -br link show <new>` shows `NO-CARRIER` or no master): put the old port back with `ip link set <old> master vmbr1` and `ip link set <old> up`, check with `verify-storage` for `<old>`, then reinstall the guard as above.
 - **After step 5:** move the cable back to the old port, `ip link set <new> nomaster`, run `deploy-storage` with `PVE_STORAGE_NIC=<old>`, check with `verify-storage` for `<old>`, then reinstall the guard as above.
 
 #### Storage bridge rollback
