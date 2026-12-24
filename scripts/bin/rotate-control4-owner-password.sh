@@ -54,10 +54,8 @@ fail() {
 cleanup() {
   local status=$?
   if [ "$status" -ne 0 ] && [ "$written" -eq 1 ] && [ "$committed" -eq 0 ]; then
-    # The tree was clean at the start, so whatever differs from HEAD under these
-    # paths is the generator's or this script's doing. Put it back, so the next
-    # run starts from the same state.
-    (cd "$REPO" && git checkout HEAD -- infrastructure "$DEPLOYMENT" && git clean -fdq -- infrastructure) >/dev/null 2>&1 || true
+    # Do not discard unrelated changes made after the initial clean-tree check.
+    (cd "$REPO" && git restore --source=HEAD --staged --worktree -- "$SEALED" "$DEPLOYMENT") >/dev/null 2>&1 || true
     echo "The vault holds the new password and the sealed file does not. Run the command again to seal a new one." >&2
   fi
   rm -rf "$WORK"
@@ -111,8 +109,7 @@ yarn nx g @ha/secrets:seal production --secret=control4-licenses || fail "the se
 cp "$SEALED" "$WORK/generated.yaml"
 
 # Step 4: back to the committed files, then only the new owner-password line.
-git checkout HEAD -- infrastructure
-git clean -fdq -- infrastructure
+git restore --source=HEAD --staged --worktree -- "$SEALED"
 [ "$(grep -c '^    owner-password: ' "$WORK/generated.yaml")" = 1 ] \
   || fail "the generated sealed file does not have one owner-password line."
 awk 'FNR == NR { if ($0 ~ /^    owner-password: /) line = $0; next }

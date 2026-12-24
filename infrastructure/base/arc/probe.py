@@ -71,10 +71,13 @@ def main():
             if not refused(address, port, protocol, 3):
                 print(f"not refused: {address} {protocol}/{port}", file=sys.stderr)
                 failures += 1
-    if failures:
-        return 1
-    print("Home range endpoints, router addresses and forwarded ports refused")
-    return 0
+    if not failures:
+        print(
+            "Refusals alone cannot distinguish a router deny from a closed port "
+            "or a pod-local rule; router proof is required before cutover.",
+            file=sys.stderr,
+        )
+    return 1
 
 
 if __name__ == "__main__":

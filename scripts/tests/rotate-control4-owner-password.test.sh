@@ -94,6 +94,13 @@ case "$1" in
     case "$2" in
       get) cat "$VAULT_DIR/item.json" ;;
       edit)
+        if [ -e "$VAULT_DIR/create-unrelated" ]; then
+          mkdir -p infrastructure/extra
+          printf 'created after the clean-tree check\n' > infrastructure/extra/unrelated.yaml
+        fi
+        if [ -e "$VAULT_DIR/change-tracked" ]; then
+          printf '\n# concurrent edit\n' >> infrastructure/production/tailscale-operator/kustomization.yaml
+        fi
         if [ -e "$VAULT_DIR/ignore-edit" ]; then cat >/dev/null; echo "edited"; exit 0; fi
         cat >"$VAULT_DIR/item.json.tmp" && mv "$VAULT_DIR/item.json.tmp" "$VAULT_DIR/item.json"
         echo "edited"
@@ -268,17 +275,33 @@ printf '#!/bin/sh\n[ ! -e "%s/fail-commit" ]\n' "$WORK" >"$hooks/pre-commit"
 chmod +x "$hooks/pre-commit"
 git -C "$WORK/repo" config core.hooksPath "$hooks"
 tip_before="$(git -C "$WORK/repo" rev-parse HEAD)"
-touch "$WORK/fail-commit"
+touch "$WORK/fail-commit" "$VAULT_DIR/create-unrelated"
 (cd "$WORK/repo" && "${RUN[@]}") >"$WORK/commit-fail.out" 2>&1
 commit_fail_status=$?
-rm -f "$WORK/fail-commit"
+rm -f "$WORK/fail-commit" "$VAULT_DIR/create-unrelated"
+check "a failed rotation preserves a concurrently created infrastructure file" test -f "$WORK/repo/infrastructure/extra/unrelated.yaml"
+rm -rf "$WORK/repo/infrastructure/extra"
 check "a failed commit is refused" test "$commit_fail_status" -ne 0
 check "a failed commit makes no commit" test "$(git -C "$WORK/repo" rev-parse HEAD)" = "$tip_before"
 check "a failed commit leaves the tree as it was" test -z "$(git -C "$WORK/repo" status --porcelain)"
 
-# 4. The rotation itself.
+# 4. A tracked edit made after the initial check is preserved on failure.
+touch "$VAULT_DIR/change-tracked"
+(cd "$WORK/repo" && "${RUN[@]}") >"$WORK/tracked-race.out" 2>&1
+tracked_race_status=$?
+rm -f "$VAULT_DIR/change-tracked"
+check "a concurrent tracked edit stops the rotation" test "$tracked_race_status" -ne 0
+check "a failed rotation preserves a concurrently edited tracked file" \
+  grep -q '# concurrent edit' "$WORK/repo/infrastructure/production/tailscale-operator/kustomization.yaml"
+git -C "$WORK/repo" restore -- infrastructure/production/tailscale-operator/kustomization.yaml
+
+# 5. The rotation itself.
+touch "$VAULT_DIR/create-unrelated"
 (cd "$WORK/repo" && "${RUN[@]}") >"$WORK/run.out" 2>&1
 run_status=$?
+rm -f "$VAULT_DIR/create-unrelated"
+check "a successful rotation preserves a concurrently created infrastructure file" test -f "$WORK/repo/infrastructure/extra/unrelated.yaml"
+rm -rf "$WORK/repo/infrastructure/extra"
 check "the rotation exits 0" test "$run_status" -eq 0
 [ "$run_status" -eq 0 ] || tail -20 "$WORK/run.out" | sed 's/^/      /'
 
@@ -293,7 +316,7 @@ check "the old password is in no script output" absent_in "$OLD_PASSWORD" "$WORK
 check "the service account token is unset for every op call" token_cleared
 check "the rotation reads no 1Password item but control4-licenses" reads_only_control4_licenses
 
-# 5. One commit, touching only the Control4 sealed file and the deployment,
+# 6. One commit, touching only the Control4 sealed file and the deployment,
 #    pushed to the branch.
 check "the commit changes only the Control4 sealed file and the deployment" only_sealed_and_deployment_changed
 check "the commit's subject is a conventional one" conventional_subject
@@ -301,7 +324,7 @@ check "the push moved the remote branch to the commit" pushed_to_branch
 check "the sealed file holds no plaintext of the new password" \
   absent_in "$NEW_PASSWORD" "$WORK/repo/$SEALED"
 
-# 6. The sealed owner password decrypts to the vault's new value, and only the
+# 7. The sealed owner password decrypts to the vault's new value, and only the
 #    owner-password ciphertext changed.
 check "the sealed owner password decrypts to the new vault value" sealed_owner_is_new
 check "the owner-password ciphertext changed" changed_owner

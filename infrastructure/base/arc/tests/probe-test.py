@@ -45,9 +45,10 @@ class ProbeTest(unittest.TestCase):
             capture_output=True, text=True, timeout=20, check=False,
         )
 
-    def test_refused_ports_pass_and_open_forward_fails(self):
+    def test_closed_ports_are_not_router_proof_and_open_forward_fails(self):
         closed = self.run_probe("--forward", "none")
-        self.assertEqual(closed.returncode, 0, closed.stderr)
+        self.assertNotEqual(closed.returncode, 0)
+        self.assertIn("Refusals alone cannot distinguish a router deny", closed.stderr)
         self.assertIn(f"Reachable: http://127.0.0.1:{self.server.server_port}/", closed.stdout)
         opened = self.run_probe("--forward", f"tcp/{self.server.server_port}")
         self.assertNotEqual(opened.returncode, 0)
