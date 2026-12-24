@@ -157,4 +157,16 @@ for machine in andrew-mbp dorri-mbp; do
   [ "$result" -eq 9 ]
   [ "$(cat "$work/later")" = later-setup-ran ]
 done
+# A daemon that never answers must not hang the deploy (hosted macOS run showed the status call blocking).
+mkdir -p "$work/Tailscale.app/Contents/MacOS"
+printf "#!/usr/bin/env bash\nexec sleep 30\n" > "$work/Tailscale.app/Contents/MacOS/Tailscale"
+chmod +x "$work/Tailscale.app/Contents/MacOS/Tailscale"
+rm -rf "$work/Tailscale.app/Contents/_MASReceipt"
+unset BREW_ERROR CLI_ERROR CASK_ERROR STORE_ERROR STORE_EMPTY MAS_NO_UPDATE
+export CLI=current CASK=yes RECEIPT=1.106.7
+printf '%s\n' 1.106.7 > "$work/app-version"
+SECONDS=0
+TAILSCALE_STATUS_TIMEOUT=1 bash "$work/update.sh" > "$work/hang-out" 2>&1 || { cat "$work/hang-out"; exit 1; }
+[ "$SECONDS" -lt 15 ]
+grep -Fq 'Unable to read the running Tailscale daemon.' "$work/hang-out"
 echo 'Tailscale channel checks passed (nine version combinations, Store update and rerun, and error paths).'

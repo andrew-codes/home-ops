@@ -113,7 +113,8 @@ fi
 if [ -x "$app/Contents/MacOS/Tailscale" ]; then
   app_version="$(defaults read "$app/Contents/Info" CFBundleShortVersionString)"
   echo "Installed Tailscale app: $app_version"
-  if status="$("$app/Contents/MacOS/Tailscale" status --json 2>/dev/null)"; then
+  # The status call waits forever when no daemon answers, and a hung deploy is worse than a missing reading.
+  if status="$(/usr/bin/perl -e 'alarm shift; exec @ARGV' "${TAILSCALE_STATUS_TIMEOUT:-20}" "$app/Contents/MacOS/Tailscale" status --json 2>/dev/null)"; then
     printf '%s' "$status" | /usr/bin/ruby -rjson -e 's = JSON.parse(STDIN.read); puts "Running daemon: #{s.fetch("Version")}, state: #{s.fetch("BackendState")}"'
   else
     echo 'Unable to read the running Tailscale daemon.' >&2
