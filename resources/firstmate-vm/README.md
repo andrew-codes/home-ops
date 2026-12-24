@@ -478,8 +478,10 @@ Nobody has tested the unlock over RDP.
 
 While the keyring is locked, programs that want a secret from the Secret Service wait on an unlock prompt on
 the desktop. `kubectl` and `gcx` fail fast instead, through the helper and the launcher (see
-[Cluster access and Grafana](#cluster-access-and-grafana)). Infinitary and the crew otherwise keep working:
-the GitHub sign-in and the Claude login are files, not keyring items.
+[Cluster access and Grafana](#cluster-access-and-grafana)). Infinitary and the crew otherwise keep working. The
+Claude login is still a file, not a keyring item. Up to 0.8.19 the GitHub sign-in was a file too. 0.8.20 moves it
+into Secrets when it first starts (its log says "github.com sign-in moved out of its file"), and on Linux Secrets
+keeps its key in the keyring, so from 0.8.20 on the GitHub sign-in needs the keyring open as well.
 
 Infinitary 0.8.18 shows no Unlock button for the keyring after a restart, so do not look for one in
 **Settings > Secrets**. If Secrets then says **Recovery needed**, close Infinitary's window with ⌘W and click
