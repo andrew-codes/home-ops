@@ -4,7 +4,7 @@
 # there is no shell configuration, no dotfiles and no home-manager here. The
 # declared applications live in applications.nix. setup.sh handles Tailscale
 # and the steps that need a user session or credential.
-{ primaryUser, pkgs, ... }:
+{ primaryUser, ... }:
 
 {
   # Determinate Nix owns the daemon, its launchd job and /etc/nix/nix.conf.
@@ -16,10 +16,6 @@
   # Office, Zoom and 1Password during nix-darwin evaluation.
   nixpkgs.config.allowUnfree = true;
   nixpkgs.hostPlatform = "aarch64-darwin";
-
-  # jq reads the JSON answers of the Tailscale updater (scripts/macos/tailscale-update.sh). macOS may
-  # not ship one, and the updater stops without it, so it is declared here.
-  environment.systemPackages = [ pkgs.jq ];
 
   # nix-darwin no longer infers the user that `darwin-rebuild` was run as;
   # anything user-scoped, `homebrew` included, is applied to this account.

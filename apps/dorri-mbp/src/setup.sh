@@ -210,7 +210,11 @@ sudo "$DARWIN_REBUILD" switch --flake "path:$SCRIPT_DIR#dorri-mbp"
 
 echo "==> Tailscale"
 tailscale_result=0
-"$SCRIPT_DIR/../../../scripts/macos/tailscale-update.sh" || tailscale_result=$?
+# The updater reads its JSON with jq and stops without it. A first run's shell has no nix-darwin
+# profile on its PATH, so the jq from this flake's locked nixpkgs is put there for the updater only.
+# If that build fails the PATH is left alone, and the updater reports jq as missing.
+jq_bin_dir="$(nix_tool jq)/bin" || jq_bin_dir=""
+PATH="${jq_bin_dir:+$jq_bin_dir:}$PATH" "$SCRIPT_DIR/../../../scripts/macos/tailscale-update.sh" || tailscale_result=$?
 
 echo "==> Step 3: second administrator account"
 # "Administrator" here means membership in the macOS `admin` group, which is
