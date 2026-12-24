@@ -53,7 +53,12 @@ type Host = {
   quota?: number | null
 }
 
-const QUOTA = 161061273600
+// The quota the deployment sets for the dataset, read from its vars.
+const QUOTA = Number(
+  /^ {2}fast\/nfs\/home-assistant-config:\n(?: {4}.*\n)*? {4}quota: (\d+)$/m.exec(
+    fs.readFileSync(path.join(deploy, "vars", "cloudsync.yml"), "utf8"),
+  )?.[1],
+)
 
 const ace = (
   tag: string,
@@ -363,6 +368,11 @@ const runPlay = (host: Host = {}, prior?: Result): Result => {
     - ansible.builtin.import_tasks: ${path.join(deploy, "tasks", "home-assistant-config.yml")}
 `,
   )
+  // The script runs from a folder whose name has a space, as one does under
+  // Application Support: the task must quote the path it hands to Ansible.
+  const spacedScript = path.join(dir, "acl scripts", path.basename(SCRIPT))
+  fs.mkdirSync(path.dirname(spacedScript), { recursive: true })
+  fs.copyFileSync(SCRIPT, spacedScript)
   const result = spawnSync(
     "ansible-playbook",
     [
@@ -375,7 +385,7 @@ const runPlay = (host: Host = {}, prior?: Result): Result => {
         truenas_hac_find_become: "false",
         truenas_firstmate_user: host.firstmateUser ?? "",
         truenas_hac_walk_path: tree,
-        truenas_hac_acl_script: SCRIPT,
+        truenas_hac_acl_script: spacedScript,
       }),
       ...(host.batches ? ["-e", `truenas_hac_batches=${host.batches}`] : []),
     ],
@@ -424,7 +434,7 @@ describe("home-assistant-config tasks", () => {
     expect(updates).toHaveLength(1)
     expect(updates[0]).toContain("fast/nfs/home-assistant-config")
     expect(body(updates[0])).toEqual({ quota: QUOTA })
-    expect(result.output).toContain("raised from 10737418240 to 161061273600")
+    expect(result.output).toContain(`raised from 10737418240 to ${QUOTA}`)
   })
 
   it.each([

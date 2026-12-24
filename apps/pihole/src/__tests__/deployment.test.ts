@@ -72,11 +72,12 @@ const runPlay = (options: Options): Result => {
 
   // Ansible's git module splits its git path at spaces, so a git that lives in a
   // folder with one (Infinitary's own, under Application Support) fails. Put a git
-  // on `bin`, which is first on the PATH, that hands over to the real one.
-  const realGit = spawnSync("sh", ["-c", "command -v git"], {
-    encoding: "utf8",
-  }).stdout.trim()
-  write(path.join(bin, "git"), `exec '${realGit}' "$@"\n`)
+  // on `bin`, which is first on the PATH, that hands over to the real one. The real
+  // path travels in the environment, so no quoting of it is needed.
+  const found = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" })
+  const realGit = found.stdout.trim()
+  if (found.status !== 0 || !realGit) throw new Error("git is not installed")
+  write(path.join(bin, "git"), `exec "$PIHOLE_TEST_REAL_GIT" "$@"\n`)
 
   // The Pi-hole commands, in `commands`. A host that has Pi-hole has them on
   // its PATH (in `bin`); the installer stand-in copies them there.
@@ -286,6 +287,7 @@ time.sleep(60)
       env: {
         ...process.env,
         PATH: `${bin}:${process.env.PATH}`,
+        PIHOLE_TEST_REAL_GIT: realGit,
         ANSIBLE_NOCOLOR: "1",
         ANSIBLE_HOME: path.join(dir, "ansible-home"),
         ANSIBLE_LOCAL_TEMP: path.join(dir, "tmp"),

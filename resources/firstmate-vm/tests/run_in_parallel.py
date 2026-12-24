@@ -128,15 +128,17 @@ class Unit:
         return not self.passed() or bool(self.output.strip())
 
 
-def kill_group(group, signum):
+def kill_group(group, signum, finished=False):
     try:
         os.killpg(group, signum)
     except ProcessLookupError:
         pass
     except PermissionError:
         # macOS refuses a signal to a group that holds only its finished, unreaped leader, where
-        # Linux accepts it. Nothing is left in the group to signal.
-        pass
+        # Linux accepts it. Nothing is left in the group to signal. Any other refusal means a live
+        # worker was left unsignalled, and is raised.
+        if not (finished and sys.platform == "darwin"):
+            raise
 
 
 class Runner:
@@ -168,7 +170,7 @@ class Runner:
             os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
             with self.lock:
                 # Whatever the unit left running in its group ends with it.
-                kill_group(process.pid, signal.SIGKILL)
+                kill_group(process.pid, signal.SIGKILL, finished=True)
                 process.wait()
                 self.running.discard(process)
                 self.ended.notify_all()

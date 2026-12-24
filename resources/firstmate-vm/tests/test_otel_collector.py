@@ -620,7 +620,8 @@ class AtMostOnceTests(unittest.TestCase):
         self.assertEqual(sum(float(v) for _, v in series["values"]), 5.0)
 
 
-GUEST_IMAGE = "firstmate-vm-tests-ansible:ubuntu-24.04"
+# The tag names the platform: the pinned package is amd64, and an arm64 image under the old tag would be reused.
+GUEST_IMAGE = "firstmate-vm-tests-ansible:ubuntu-24.04-amd64"
 
 
 @unittest.skipUnless(docker_usable(), "docker is needed")
@@ -633,7 +634,7 @@ class PackageInstallInGuestTests(unittest.TestCase):
 
     def test_the_pinned_package_installs_over_the_config_and_a_newer_one_that_rejects_it_is_stopped(self):
         # The pinned package is amd64, which dpkg refuses in an arm64 guest, the default on Apple silicon.
-        if docker("image", "inspect", "--platform", "linux/amd64", GUEST_IMAGE, check=False).returncode != 0:
+        if docker("image", "inspect", GUEST_IMAGE, check=False).returncode != 0:
             docker(
                 "build", "--platform", "linux/amd64", "--tag", GUEST_IMAGE, "-",
                 timeout=900,
