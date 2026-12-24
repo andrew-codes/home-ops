@@ -23,6 +23,24 @@
       ports of pve-next, then pass the spare one as PVE_STORAGE_NIC. Nothing changed.
     quiet: true
 
+# A missing file is normal (first run); anything else at the path that is not a regular file is
+# refused here, before anything opens it (the facts script reads the interfaces files, and opening
+# a FIFO blocks) and before the play writes or, on a failure, removes anything.
+- name: Look at the storage interfaces file
+  ansible.builtin.stat:
+    path: "{{ pve_storage_interfaces_file }}"
+    follow: false
+  register: storage_file_stat
+  check_mode: false
+
+- name: Refuse a storage path that holds something other than a regular file
+  ansible.builtin.assert:
+    that: not storage_file_stat.stat.exists or storage_file_stat.stat.isreg
+    fail_msg: >-
+      {{ pve_storage_interfaces_file }} exists but is not a regular file (a directory or a link, for
+      example). Nothing changed. Look at it and move it away by hand.
+    quiet: true
+
 - name: Read the physical ports, the bridges and the default route
   ansible.builtin.import_tasks: storage-facts.yml
 
@@ -48,23 +66,6 @@
       or it holds an address ({{ (storage_nic_found | first | default({})).addresses | default([]) | join(', ') }}),
       or {{ pve_storage_bridge }} already has another physical port (guest ports do not count). Nothing changed. Run
       `nx run pve:probe-storage` and check PVE_STORAGE_NIC.
-    quiet: true
-
-# A missing file is normal (first run); anything else at the path that is not a readable
-# regular file is refused here, before the play writes or, on a failure, removes anything.
-- name: Look at the storage interfaces file
-  ansible.builtin.stat:
-    path: "{{ pve_storage_interfaces_file }}"
-    follow: false
-  register: storage_file_stat
-  check_mode: false
-
-- name: Refuse a storage path that holds something other than a regular file
-  ansible.builtin.assert:
-    that: not storage_file_stat.stat.exists or storage_file_stat.stat.isreg
-    fail_msg: >-
-      {{ pve_storage_interfaces_file }} exists but is not a regular file (a directory or a link, for
-      example). Nothing changed. Look at it and move it away by hand.
     quiet: true
 
 - name: Read the storage interfaces file
@@ -139,9 +140,25 @@
         - storage_ifup is defined
         - storage_nic_found[0].master is none
 
+    - name: Read whether the port is still in a bridge
+      ansible.builtin.stat:
+        path: "{{ pve_sys_net }}/{{ pve_storage_nic }}/master"
+        follow: false
+      register: storage_master_after
+      when:
+        - storage_ifup is defined
+        - storage_nic_found[0].master is none
+
     - name: Stop, because the storage bridge could not be brought up
       ansible.builtin.fail:
         msg: >-
-          The storage bridge failed the syntax check or `ifup {{ pve_storage_bridge }}`, the
-          previous storage file was put back and a port the failed `ifup` attached was taken out
-          of the bridge. The management bridge was not touched.
+          The storage bridge failed the syntax check or `ifup {{ pve_storage_bridge }}`, and the
+          previous storage file was put back.
+          {% if storage_master_after.stat is defined and storage_master_after.stat.exists %}
+          {{ pve_storage_nic }} IS STILL A PORT OF {{ pve_storage_bridge }}: the failed `ifup`
+          attached it and taking it out did not work. Run `ip link set {{ pve_storage_nic }} nomaster`
+          at the console and read `ls /sys/class/net/{{ pve_storage_bridge }}/brif`.
+          {% elif storage_master_after.stat is defined %}
+          {{ pve_storage_nic }} is in no bridge now (checked).
+          {% endif %}
+          The management bridge was not touched.

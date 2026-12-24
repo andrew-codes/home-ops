@@ -59,6 +59,9 @@ def bridge_ports_configured(interfaces_files):
     """Which bridge each interfaces file lists a port under: {port: [bridge, ...]}."""
     configured = {}
     for path in interfaces_files:
+        # Opening a FIFO or a device named like an interfaces file would block; only files are read.
+        if not os.path.isfile(path):
+            continue
         try:
             with open(path) as handle:
                 lines = handle.read().splitlines()

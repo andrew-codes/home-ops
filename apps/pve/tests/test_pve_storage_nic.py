@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 APP = pathlib.Path(__file__).resolve().parent.parent
@@ -36,20 +37,26 @@ IFUPDOWN2_SOURCE = os.environ.get("IFUPDOWN2_SOURCE")
 def ifupdown2_vmbr1_ports(interfaces_file):
     """The bridge-ports ifupdown2's own parser reads for vmbr1, joined over every imported stanza."""
     import types
+    from unittest import mock
 
-    # Its logger imports systemd, which a test machine may not have; the parser never uses it.
-    for name in ("systemd", "systemd.journal"):
-        sys.modules.setdefault(name, types.ModuleType(name))
-    sys.modules["systemd.journal"].JournalHandler = object
-    sys.path.insert(0, IFUPDOWN2_SOURCE)
-    try:
-        from ifupdown2.ifupdown.networkinterfaces import networkInterfaces
-    finally:
-        sys.path.remove(IFUPDOWN2_SOURCE)
-    found = []
-    parser = networkInterfaces(interfaces_file)
-    parser.subscribe("iface_found", found.append)
-    parser.load()
+    # Its logger imports systemd, which a test machine may not have, and the parser never uses it.
+    # The stand-in and every module imported under it are dropped again when the block ends, so
+    # no other test sees them.
+    with mock.patch.dict(sys.modules):
+        journal = types.ModuleType("systemd.journal")
+        journal.JournalHandler = object
+        sys.modules["systemd"] = types.ModuleType("systemd")
+        sys.modules["systemd.journal"] = journal
+        sys.path.insert(0, IFUPDOWN2_SOURCE)
+        try:
+            from ifupdown2.ifupdown.networkinterfaces import networkInterfaces
+
+            found = []
+            parser = networkInterfaces(interfaces_file)
+            parser.subscribe("iface_found", found.append)
+            parser.load()
+        finally:
+            sys.path.remove(IFUPDOWN2_SOURCE)
     return sorted(
         {port for obj in found if obj.name == "vmbr1" for port in (obj.get_attr_value_first("bridge-ports") or "").split()}
     )
@@ -224,6 +231,16 @@ class HelperTests(unittest.TestCase):
 
         self.assertEqual(spare["configured_in"], ["vmbr9"])
 
+    def test_a_fifo_named_like_an_interfaces_file_is_skipped_not_opened(self):
+        fifo = pathlib.Path(self.dir.name) / "fifo"
+        os.mkfifo(fifo)
+        result = []
+        worker = threading.Thread(target=lambda: result.append(module.bridge_ports_configured([str(fifo)])), daemon=True)
+        worker.start()
+        worker.join(10)
+
+        self.assertEqual(result, [{}])
+
     def test_the_carrier_is_unknown_when_the_kernel_will_not_say(self):
         (self.fake.net / SPARE / "carrier").unlink()
 
@@ -274,7 +291,7 @@ class StorageTaskTests(unittest.TestCase):
     def writes(self):
         return [c for c in self.calls() if c[0] in ("ifup", "ifreload") and c[1:] != ["--all", "--syntax-check"]]
 
-    def run_tasks(self, task_file, variables=None):
+    def run_tasks(self, task_file, variables=None, timeout=None):
         playbook = self.root / "play.yml"
         playbook.write_text(
             "- hosts: localhost\n"
@@ -305,6 +322,7 @@ class StorageTaskTests(unittest.TestCase):
             capture_output=True,
             text=True,
             cwd=str(self.root),
+            timeout=timeout,
         )
 
     # storage-bridge.yml
@@ -502,6 +520,64 @@ class StorageTaskTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(["ip", "link", "set", "nic2", "nomaster"], self.calls())
         self.assertEqual(self.storage_file.read_text(), "# the previous storage file\n")
+
+    def stub(self, name, body):
+        """Replaces a stand-in command by one that logs its call, then runs `body` (Python)."""
+        path = self.root / "bin" / name
+        path.write_text(STUB.replace("sys.stdout.write(answer", body + "\nsys.stdout.write(answer", 1))
+        path.chmod(0o755)
+
+    def attaching_ifup(self):
+        """`ifup vmbr1` as the kernel does it: nic2 joins vmbr1, then the command fails."""
+        self.stub(
+            "ifup",
+            f"os.symlink({str(self.fake.net / 'vmbr1')!r}, {str(self.fake.net / 'nic2' / 'master')!r})\n"
+            "answer = {'rc': 1}",
+        )
+
+    def test_a_failed_ifup_says_the_port_was_taken_out_only_when_it_checked_that_it_was(self):
+        self.fake.storage_case([], ["tap120144i1"])
+        self.attaching_ifup()
+        self.stub("ip", f"os.unlink({str(self.fake.net / 'nic2' / 'master')!r})")
+
+        result = self.run_tasks("storage-bridge.yml", {"pve_storage_nic": "nic2", "pve_storage_apply": True})
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(["ip", "link", "set", "nic2", "nomaster"], self.calls())
+        self.assertIn("nic2 is in no bridge now (checked)", " ".join(result.stdout.split()))
+        self.assertNotIn("STILL A PORT", result.stdout)
+
+    def test_a_failed_ifup_whose_detachment_does_not_work_says_the_port_is_still_in_the_bridge(self):
+        self.fake.storage_case([], ["tap120144i1"])
+        self.attaching_ifup()
+        self.stub("ip", "sys.exit(2)")
+
+        result = self.run_tasks("storage-bridge.yml", {"pve_storage_nic": "nic2", "pve_storage_apply": True})
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("nic2 IS STILL A PORT OF vmbr1", " ".join(result.stdout.split()))
+        self.assertNotIn("is in no bridge now", result.stdout)
+
+    # Intent: HOO-679 review finding. The path check runs before anything opens the file: a FIFO
+    # at the storage path blocks any open, and the facts script reads the interfaces files.
+    def test_a_fifo_at_the_storage_path_is_refused_before_anything_opens_it(self):
+        os.mkfifo(self.storage_file)
+        self.fake.storage_case([], [])
+
+        result = self.run_tasks(
+            "storage-bridge.yml",
+            {
+                "pve_storage_nic": "nic2",
+                "pve_storage_apply": True,
+                "pve_interfaces_files": [str(self.fake.interfaces), str(self.storage_file)],
+            },
+            timeout=90,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("is not a regular file", result.stdout)
+        self.assertEqual(self.writes(), [])
+
 
     def test_a_failed_ifup_leaves_a_port_that_was_already_in_the_bridge_where_it_was(self):
         self.fake.storage_case(["nic2"], [])

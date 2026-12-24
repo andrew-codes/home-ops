@@ -851,7 +851,7 @@ The storage port guard (section 13) is built for the I226-V chip of nic1 and ref
 Way back, by how far the move got:
 
 - **Before step 3** (nothing moved): reinstall the guard with `PVE_STORAGE_NIC=<old> OP_VAULT=home-ops nx run pve:deploy-storage-guard`. Leave a new card out if it was the cause.
-- **Step 4 failed** (the cable is still in the old port; the play has already taken the new port out of `vmbr1`, and `ip -br link show <new>` shows `NO-CARRIER` or no master): put the old port back with `ip link set <old> master vmbr1` and `ip link set <old> up`, check with `verify-storage` for `<old>`, then reinstall the guard as above.
+- **Step 4 failed** (the cable is still in the old port): the play takes the new port out of `vmbr1` itself and says so only after reading it back; when it says `<new>` IS STILL A PORT OF `vmbr1`, run `ip link set <new> nomaster` yourself. Whatever it said, read the bridge before going on: `ls /sys/class/net/vmbr1/brif` must not list `<new>` (a port with no carrier can still be in the bridge, so `NO-CARRIER` proves nothing). Then put the old port back with `ip link set <old> master vmbr1` and `ip link set <old> up`, check with `verify-storage` for `<old>`, then reinstall the guard as above.
 - **After step 5:** move the cable back to the old port, `ip link set <new> nomaster`, run `deploy-storage` with `PVE_STORAGE_NIC=<old>`, check with `verify-storage` for `<old>`, then reinstall the guard as above.
 
 #### Storage bridge rollback
