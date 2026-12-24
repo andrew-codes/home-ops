@@ -37,7 +37,7 @@ spec:
         # Public front door: serves the landing page and shared nav, and routes
         # everything else to the app Services.
         - name: caddy
-          image: caddy:2.11.6-alpine
+          image: caddy:2.11.9-alpine
           imagePullPolicy: IfNotPresent
           args:
             - caddy
