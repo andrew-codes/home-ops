@@ -62,6 +62,9 @@ STUB = f"""#!{sys.executable}
 import json, os, sys
 root = os.environ["STUB_ROOT"]
 argv = sys.argv[1:]
+if argv[:1] == ["version"]:
+    print(os.environ.get("STUB_INSTALLED_VERSION", "1.106.6"))
+    sys.exit(0)
 if argv[:1] == ["status"]:
     if os.environ.get("STUB_STATUS_ERROR"):
         sys.stderr.write(os.environ["STUB_STATUS_ERROR"] + "\\n")
@@ -106,6 +109,21 @@ function Invoke-WebRequest { param($Uri, $OutFile, [switch]$UseBasicParsing)
   Set-Content -Path $OutFile -Value 'msi' }
 function Get-AuthenticodeSignature { param($FilePath)
   [pscustomobject]@{ Status = $env:STUB_SIGNATURE; SignerCertificate = [pscustomobject]@{ Subject = $env:STUB_SIGNER } } }
+function New-Object { param($ComObject)
+  if ($ComObject -ne 'WindowsInstaller.Installer') { throw "Unexpected COM object $ComObject" }
+  $record = [pscustomobject]@{}
+  $record | Add-Member ScriptMethod StringData { param($index) $env:STUB_MSI_VERSION }
+  $view = [pscustomobject]@{ Record = $record }
+  # The real View methods return output too; a caller that does not discard it gets an array, as on a real MSI.
+  $view | Add-Member ScriptMethod Execute { 'execute-output' }
+  $view | Add-Member ScriptMethod Fetch { $this.Record }
+  $view | Add-Member ScriptMethod Close { 'close-output' }
+  $database = [pscustomobject]@{ View = $view }
+  $database | Add-Member ScriptMethod OpenView { param($query) $this.View }
+  $installer = [pscustomobject]@{ Database = $database }
+  $installer | Add-Member ScriptMethod OpenDatabase { param($file, $mode) $this.Database }
+  return $installer
+}
 function Start-Process { param($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru)
   Add-Content (Join-Path $env:STUB_ROOT 'installs') "$FilePath $($ArgumentList -join ' ')"
   if ($env:STUB_MSIEXEC_RC -eq '0') {
@@ -134,8 +152,8 @@ sys.exit(255)
 """
 
 
-def node(state, name="windows-dev", expiry=None, has_key=False):
-    self_node = {"DNSName": f"{name}.example.ts.net."}
+def node(state, name="windows-dev", expiry=None, has_key=False, node_id="node-id-1"):
+    self_node = {"DNSName": f"{name}.example.ts.net.", "ID": node_id}
     if expiry:
         self_node["KeyExpiry"] = expiry
     return {"BackendState": state, "HaveNodeKey": has_key, "Self": self_node}
@@ -173,6 +191,7 @@ class TailscaleStepTests(unittest.TestCase):
             STUB_SIGNATURE="Valid",
             STUB_SIGNER=SIGNER,
             STUB_MSIEXEC_RC="0",
+            STUB_MSI_VERSION="1.106.6",
         )
 
     def install(self):
@@ -272,11 +291,33 @@ class TailscaleStepTests(unittest.TestCase):
             (self.root / f"rule-windows-dev-tailnet-{protocol}").write_text("{}")
         result = self.run_play([node("Running")], key=None)
         self.assert_passed(result)
-        self.assertEqual(self.lines("downloads") + self.lines("installs"), [])
+        self.assertEqual(self.lines("downloads"), ["https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi"])
+        self.assertEqual(self.lines("installs"), [])
         self.assertEqual(
             [c["argv"] for c in self.calls()],
             [["set", "--unattended", "--accept-routes=false", "--hostname=windows-dev"]])
         self.assertIn("changed=0", result.stdout)
+
+    def test_upgrade_preserves_a_joined_node_without_using_the_auth_key(self):
+        self.install()
+        result = self.run_play([node("Running"), node("Running"), node("Running")], STUB_INSTALLED_VERSION="1.104.6")
+        self.assert_passed(result)
+        self.assertEqual(len(self.lines("installs")), 1)
+        self.assertEqual([c["argv"][0] for c in self.calls()], ["set"])
+        self.assertIn("changed=1", result.stdout)
+
+    def test_upgrade_does_not_rejoin_a_lost_or_replaced_node(self):
+        for after in (node("NeedsLogin"), node("Running", node_id="another-node")):
+            with self.subTest(after=after):
+                self.install()
+                # Cleaned up even when an assertion fails, so the next subtest finds no Tailscale folder left over.
+                try:
+                    result = self.run_play([node("Running"), after], STUB_INSTALLED_VERSION="1.104.6")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("lost or replaced its signed-in node identity", result.output)
+                    self.assertEqual(self.calls(), [])
+                finally:
+                    shutil.rmtree(self.root / "Tailscale")
 
     def test_a_stopped_guest_is_brought_up_without_a_key(self):
         self.install()
@@ -340,6 +381,13 @@ class TailscaleStepTests(unittest.TestCase):
         result = self.run_play([node("NeedsLogin")], STUB_MSIEXEC_RC="1603")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("msiexec exit code 1603", result.output)
+
+    def test_firewall_is_limited_even_when_installer_requires_restart(self):
+        result = self.run_play([node("NeedsLogin")], STUB_MSIEXEC_RC="3010")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requires a restart", result.output)
+        self.assertEqual(len(self.rules()), 2)
+        self.assertEqual(self.calls(), [])
 
     def test_a_name_already_taken_on_the_tailnet_fails_the_deploy(self):
         self.install()
