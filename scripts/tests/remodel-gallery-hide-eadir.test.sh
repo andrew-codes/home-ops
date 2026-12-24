@@ -2,8 +2,10 @@
 #
 # Runs the remodel-gallery Caddyfile in Docker against a scratch captures folder
 # and checks that the Synology @eaDir metadata folders are never listed or served,
-# while ordinary albums and images still are. Nothing outside a temp directory is
-# touched; the real captures volume is never involved.
+# while ordinary albums and images still are. A copy from a Synology share can bring
+# these folders along, and the gallery is public, so they must never leave it.
+# Nothing outside a temp directory is touched; the real captures volume is never
+# involved.
 #
 #   scripts/tests/remodel-gallery-hide-eadir.test.sh
 #
@@ -13,7 +15,7 @@ set -uo pipefail
 
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GALLERY="$TESTS_DIR/../../deployments/production/remodel-gallery"
-IMAGE="${CADDY_IMAGE:-caddy:2.11.6-alpine}"
+IMAGE="${CADDY_IMAGE:-caddy:2.11.9-alpine}"
 WORK="$(mktemp -d)"
 NAME="gallery-eadir-test-$$"
 cleanup() { docker rm -f "$NAME" >/dev/null 2>&1; rm -rf "$WORK"; }

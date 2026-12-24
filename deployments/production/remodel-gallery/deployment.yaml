@@ -45,7 +45,7 @@ spec:
       containers:
         # Public entrypoint: serves the page and originals, and routes previews to imgproxy.
         - name: caddy
-          image: caddy:2.11.6-alpine
+          image: caddy:2.11.9-alpine
           imagePullPolicy: IfNotPresent
           args:
             - caddy

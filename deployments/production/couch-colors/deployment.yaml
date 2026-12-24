@@ -46,7 +46,7 @@ spec:
       containers:
         # Serves the page volume and routes /api/* and /results to the collector.
         - name: caddy
-          image: caddy:2.11.6-alpine
+          image: caddy:2.11.9-alpine
           imagePullPolicy: IfNotPresent
           args:
             - caddy
@@ -100,7 +100,7 @@ spec:
               memory: 256Mi
         # Collects votes into a JSON-lines file on its own writable volume.
         - name: vote-collector
-          image: python:3.13.16-alpine
+          image: python:3.13.18-alpine
           imagePullPolicy: IfNotPresent
           command:
             - python3
