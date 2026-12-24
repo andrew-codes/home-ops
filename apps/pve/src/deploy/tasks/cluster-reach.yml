@@ -17,6 +17,8 @@
           - "{{ cluster_udp_ports }}"
           - --token
           - "{{ cluster_probe_token }}"
+          - --bind
+          - "{{ cluster_new_reach if direction.to == cluster_new_host else cluster_first_reach }}"
           - --seconds
           - "15"
       delegate_to: "{{ direction.to }}"
@@ -76,12 +78,15 @@
       changed_when: false
 
     # A port that is already bound cannot be probed. It is excused only when corosync is the
-    # process that holds it and corosync shows its link to this very sender connected on that port.
+    # process that holds it on the receiver's own address and corosync shows its link from that address to this very
+    # sender connected on the port the link number gives.
     - name: Ask which process holds the busy UDP ports
       ansible.builtin.command: ss -H -lunp
       delegate_to: "{{ direction.to }}"
       environment: "{{ hostvars[direction.to].cluster_environment | default({}) }}"
       register: cluster_udp_holder
+      # A receiver lost here must not skip the cleanup below, as for the listener's start.
+      ignore_unreachable: true
       changed_when: false
       failed_when: false
       check_mode: false
@@ -92,6 +97,8 @@
       delegate_to: "{{ direction.to }}"
       environment: "{{ hostvars[direction.to].cluster_environment | default({}) }}"
       register: cluster_link
+      # A receiver lost here must not skip the cleanup below, as for the listener's start.
+      ignore_unreachable: true
       changed_when: false
       failed_when: false
       check_mode: false
@@ -108,7 +115,7 @@
           {{ (cluster_reach | default({})) | combine({
             direction.from ~ ' to ' ~ direction.to: {
               'tcp': tcp,
-              'udp': {'expected': cluster_udp_ports | pve_udp_expected, 'received': heard.received, 'busy': heard.busy, 'errors': heard.errors | default([]), 'held_by_corosync': (cluster_udp_holder.stdout | pve_udp_held_by_corosync(heard.busy)) if cluster_udp_holder is not skipped and cluster_udp_holder.rc == 0 else [], 'linked_ports': (cluster_link.stdout | pve_link_ports(cluster_new_address if direction.from == cluster_new_host else cluster_first_address)) if cluster_link is not skipped and cluster_link.rc == 0 else []},
+              'udp': {'expected': cluster_udp_ports | pve_udp_expected, 'received': heard.received, 'busy': heard.busy, 'errors': heard.errors | default([]), 'held_by_corosync': (cluster_udp_holder.stdout | pve_udp_held_by_corosync(heard.busy, cluster_new_address if direction.to == cluster_new_host else cluster_first_address)) if cluster_udp_holder is not skipped and cluster_udp_holder.rc | default(1) == 0 else [], 'linked_ports': (cluster_link.stdout | pve_link_ports(cluster_new_address if direction.from == cluster_new_host else cluster_first_address, cluster_new_address if direction.to == cluster_new_host else cluster_first_address)) if cluster_link is not skipped and cluster_link.rc | default(1) == 0 else []},
             }
           }) }}
 
@@ -159,11 +166,13 @@
         or cluster_udp_cleaned is failed
         or cluster_udp_cleaned is unreachable
 
-    # Last in the always, after the cleanup: a sender that could not be reached proved nothing
+    # Last in the always, after the cleanup: a sender or receiver that could not be reached proved nothing
     # about the ports, and Ansible stops the block at it without a message of its own.
-    - name: Fail when the sender could not be reached
+    - name: Fail when the sender or the receiver could not be reached
       ansible.builtin.fail:
-        msg: "{{ direction.from }} could not be reached while its ports to {{ direction.to }} were probed, so nothing was proven about them. Its listener's job file on {{ direction.to }} was cleaned up."
+        msg: "{{ direction.to if (cluster_udp_holder.unreachable | default(false) or cluster_link.unreachable | default(false)) else direction.from }} could not be reached while the ports from {{ direction.from }} to {{ direction.to }} were probed, so nothing was proven about them. The listener's job file on {{ direction.to }} was cleaned up."
       when: >-
         cluster_udp_sent.unreachable | default(false)
+        or cluster_udp_holder.unreachable | default(false)
+        or cluster_link.unreachable | default(false)
         or (cluster_tcp_results.results | default([]) | selectattr('unreachable', 'defined') | list | length > 0)

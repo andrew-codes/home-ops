@@ -706,6 +706,9 @@ const withSshPublicKeyIdentities = async <T>(
         `UserKnownHostsFile=${knownHosts}`,
         "-o",
         "GlobalKnownHostsFile=/dev/null",
+        // A configured KnownHostsCommand adds trusted keys on top of the pin file.
+        "-o",
+        "KnownHostsCommand=none",
         "-o",
         "VerifyHostKeyDNS=no",
       ]

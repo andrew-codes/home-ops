@@ -23,15 +23,14 @@ def _members(facts):
 
 
 def pve_cluster_problems(first, new, settings):
-    """Every reason the join must not start, as a list of sentences; empty when it may.
+    """Every reason the two nodes cannot form the cluster, as a list of sentences; empty when they can.
 
     `first` and `new` are the facts of pve-next and of the new node. `settings` holds the cluster
     `name`, the two 1Password addresses `first_host` and `new_host`, the UniFi `reservations`
-    (a dict from address to {"mac": ...} for every address the router reserves), the `reach`
-    results, whether pve-next's root password `api_login` worked, and the two switches
-    `restrict_local_lvm`. A new node that already has a corosync.conf is a join that ran before: it
-    is accepted only as a member of exactly this two-node cluster, and then only what follows the
-    join is repeated.
+    (a dict from address to {"macs": [...]} for every address the router reserves), the `reach`
+    results, whether pve-next's root password `api_login` worked, `restrict_local_lvm` and the
+    `witness` result. A new node that already has a corosync.conf is accepted only as a member of
+    exactly this two-node cluster.
     """
     problems = []
     name = settings["name"]
@@ -68,7 +67,7 @@ def pve_cluster_problems(first, new, settings):
             )
     if resume:
         if not first["corosync"]["present"]:
-            problems.append("The new node already has a corosync.conf but pve-next is in no cluster, so it is in a cluster or was in one. Remove that cluster configuration first (see the README's rollback).")
+            problems.append("The new node already has a corosync.conf but pve-next is in no cluster, so it is in a cluster or was in one. This check changes nothing: separate the node from that cluster at its console, then run the check again.")
         if new["corosync"]["cluster_name"] != name or _members(new) != {first_identity, new_identity}:
             problems.append("The new node's cluster is not the two-node cluster \"%s\" of pve-next and this node." % name)
 
@@ -81,7 +80,6 @@ def pve_cluster_problems(first, new, settings):
     problems.extend(
         pve_reach_problems(
             settings.get("reach", {}),
-            settings.get("corosync_hosts", []),
             settings.get("directions", []),
             settings.get("tcp_ports", []),
             settings.get("single_member", []),
@@ -93,12 +91,12 @@ def pve_cluster_problems(first, new, settings):
 
     if not new["thin_pool"] and not settings.get("restrict_local_lvm"):
         problems.append(
-            "The new node has no LVM-thin pool pve/data, so the cluster's local-lvm storage would be broken on it. Restrict local-lvm to pve-next first (PVE_CLUSTER_RESTRICT_LOCAL_LVM=confirmed does it before the join), and add the node's own storage after the join (the join step does both)."
+            "The new node has no LVM-thin pool pve/data, so the cluster's local-lvm storage would be broken on it. Set PVE_CLUSTER_RESTRICT_LOCAL_LVM=confirmed to accept that local-lvm will be restricted to pve-next when the cluster is formed."
         )
 
     witness = settings.get("witness")
     if witness is not None and not witness["keys_agree"]:
-        problems.append("A node does not reach the PBS VM, or sees another SSH host key at its address than the one verified for it (pbs/ssh-host-key), so that node is not talking to the PBS VM.")
+        problems.append("A node could not complete an SSH key exchange with the PBS VM under the host key verified for it (pbs/ssh-host-key): it is unreachable or answers with another key, so it is not talking to the PBS VM.")
 
     expected = settings.get("expected_names")
     if expected is not None:
@@ -134,10 +132,9 @@ def _listing(identities):
 def _address_problems(label, bridge, host, reservations):
     problems = []
     if bridge["method"] == "static":
-        if bridge["address"] != host:
-            problems.append(
-                "%s has the static address %s, which is not the address in its 1Password item." % (label, bridge["address"])
-            )
+        problems.append(
+            "%s has the static address %s. The cluster needs the node on DHCP with a router reservation of the address in its 1Password item: deploy the node first." % (label, bridge["address"])
+        )
     elif bridge["method"] == "dhcp":
         if bridge["address"] != host:
             problems.append("%s has the address %s from DHCP, not the address in its 1Password item." % (label, bridge["address"]))
@@ -155,7 +152,7 @@ def _address_problems(label, bridge, host, reservations):
     return problems
 
 
-def pve_reach_problems(reach, corosync_hosts=(), directions=(), tcp_ports=(), single_member=()):
+def pve_reach_problems(reach, directions=(), tcp_ports=(), single_member=()):
     """The ports that did not get through, or were not probed. `reach` maps "a to b" to {"tcp": {port: bool}, "udp": {...}}.
 
     Every named direction and TCP port must have been probed. A UDP port the receiver had already
@@ -190,7 +187,7 @@ def pve_reach_problems(reach, corosync_hosts=(), directions=(), tcp_ports=(), si
     return problems
 
 
-def pve_reach_unproven(reach, corosync_hosts=(), single_member=()):
+def pve_reach_unproven(reach, single_member=()):
     """The busy UDP ports that were excused without a probe packet, each with what excused it."""
     lines = []
     for direction, result in sorted(reach.items()):
@@ -200,7 +197,7 @@ def pve_reach_unproven(reach, corosync_hosts=(), single_member=()):
         receiver = direction.split(" to ")[-1]
         held = [port for port in udp["busy"] if port not in udp["received"] and port in udp.get("held_by_corosync", [])]
         if receiver in single_member and held:
-            lines.append("UDP %s into %s is held by corosync of a cluster of one node, so no link to prove it exists yet; the join proves it." % (_ranges(held), receiver))
+            lines.append("UDP %s into %s is held by corosync of a cluster of one node, so no link to prove it exists yet and it was not probed." % (_ranges(held), receiver))
             continue
         linked = [port for port in held if port in udp.get("linked_ports", [])]
         if linked:
@@ -208,41 +205,51 @@ def pve_reach_unproven(reach, corosync_hosts=(), single_member=()):
     return lines
 
 
-def pve_host_keys_match(scans, pinned):
-    """True when every scan of a host's keys holds exactly the pinned key (type and blob)."""
-    wanted = str(pinned).split()[:2]
-    if len(wanted) != 2 or not scans:
+def pve_pinned_handshake(results):
+    """True when every node completed the key exchange under the pinned key.
+
+    With authentication switched off, ssh ends in "Permission denied" after it verified the server's
+    signature against the pinned key, and in "Host key verification failed" when the key differs. Any
+    other ending (timeout, refusal, no ssh) proves nothing about the endpoint.
+    """
+    if not results:
         return False
-    for scan in scans:
-        keys = [line.split()[1:3] for line in str(scan).splitlines() if line.strip() and not line.startswith("#")]
-        if keys != [wanted]:
+    for result in results:
+        text = str(result.get("stderr", ""))
+        if "Host key verification failed" in text:
+            return False
+        if not (result.get("rc") == 0 or (result.get("rc") == 255 and "Permission denied" in text)):
             return False
     return True
 
 
-def pve_udp_held_by_corosync(text, ports):
-    """The ports among `ports` that `ss -H -lunp` shows bound by the corosync process."""
+WILDCARDS = {"*", "0.0.0.0", "[::]", "::"}
+
+
+def pve_udp_held_by_corosync(text, ports, address):
+    """The ports among `ports` that `ss -H -lunp` shows bound by corosync on `address` (or on every address)."""
     held = set()
     for line in (text or "").splitlines():
-        match = re.match(r"^\S+\s+\d+\s+\d+\s+\S*:(\d+)\s.*users:\(\(\"corosync\"", line.strip())
-        if match and int(match.group(1)) in {int(port) for port in ports}:
-            held.add(int(match.group(1)))
+        match = re.match(r"^\S+\s+\d+\s+\d+\s+(\S+):(\d+)\s.*users:\(\(\"corosync\"", line.strip())
+        if match and int(match.group(2)) in {int(port) for port in ports} and (match.group(1) == address or match.group(1) in WILDCARDS):
+            held.add(int(match.group(2)))
     return sorted(held)
 
 
 KNET_BASE_PORT = 5405
 
 
-def pve_link_ports(text, peer):
-    """The UDP ports of the connected knet links to `peer` in `corosync-cfgtool -n` output.
+def pve_link_ports(text, peer, local):
+    """The UDP ports of the connected knet links from `local` to `peer` in `corosync-cfgtool -n` output.
 
-    A link line reads `LINK: 0 udp (local->peer) enabled connected mtu: 1397` and names no port:
-    corosync's default places link N on 5405 + N, which is also the range the check probes. A
-    link that is not connected names no port.
+    A link line reads `LINK: 0 udp (local->peer) enabled connected mtu: 1397` and names no port.
+    The port is corosync's default placement, 5405 + the link number. A cluster that sets its own
+    mcastport has its sockets elsewhere, so none of them matches here and the busy port is refused
+    instead of being excused on a guess. A link that is not connected names no port.
     """
     ports = []
     for line in (text or "").splitlines():
-        match = re.search(r"\bLINK:\s*(\d+)\s+udp\s+\(\S+->%s\)" % re.escape(peer), line)
+        match = re.search(r"\bLINK:\s*(\d+)\s+udp\s+\(%s->%s\)" % (re.escape(local), re.escape(peer)), line)
         if match and re.search(r"\bconnected\b", line) and "disconnected" not in line:
             ports.append(KNET_BASE_PORT + int(match.group(1)))
     return sorted(set(ports))
@@ -279,6 +286,6 @@ class FilterModule:
             "pve_reach_unproven": pve_reach_unproven,
             "pve_link_ports": pve_link_ports,
             "pve_udp_held_by_corosync": pve_udp_held_by_corosync,
-            "pve_host_keys_match": pve_host_keys_match,
+            "pve_pinned_handshake": pve_pinned_handshake,
             "pve_version_lines": pve_version_lines,
         }

@@ -1,6 +1,6 @@
 ---
 # Settings of cluster.yml that are not secrets. scripts/cluster.ts passes the addresses
-# and secrets from 1Password and the per-run choices (the cluster name, the third vote).
+# and secrets from 1Password and the per-run choices (the cluster name).
 
 # The cluster's name cannot be changed after pvecm create.
 cluster_name: home
@@ -41,6 +41,3 @@ cluster_facts_argv: >-
      + (cluster_cert_files | map('regex_replace', '^', '--cert=') | list)
      + (cluster_facts_args | default([])) }}
 
-# The PBS VM's address (pbs/ip) and verified host key (pbs/ssh-host-key), which the check compares
-# with what each node sees. scripts/cluster.ts passes them.
-cluster_qdevice_reach: "{{ cluster_qdevice_host | default('') }}"

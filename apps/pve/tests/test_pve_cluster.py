@@ -2,9 +2,8 @@
 
 Intent (the captain's words, HOO-529 part form-cluster): the cluster check refuses unless both nodes
 run 9.x, the new node has no guests and no corosync.conf, pve-next is standalone or already in the
-cluster, the names differ, the clocks agree, the ports reach, each address matches its reservation or
-its static setting, the new node has LVM-thin pve/data and pve-next's root password logs in to its
-API; the two-votes option gives pve-next quorum_votes 2 with config_version raised.
+cluster, the names differ, the clocks agree, the ports reach, each address is the DHCP address its reservation holds, the new node has LVM-thin pve/data and pve-next's root password logs in to its
+API, and the PBS VM shows both nodes the key saved for it.
 The facts are what files/pve-cluster-facts.py prints on a node, with the stand-in qm, pct and
 pveversion that command needs; the corosync.conf is the file Proxmox VE 9 writes for two nodes.
 """
@@ -91,7 +90,6 @@ def settings(**override):
         "new_host": "192.0.2.6",
         "reservations": {"192.0.2.5": {"macs": ["aa:bb:cc:00:00:01"]}, "192.0.2.6": {"macs": ["aa:bb:cc:00:00:02"]}},
         "reach": {},
-        "corosync_hosts": [],
         "directions": [],
         "tcp_ports": [],
         "witness": None,
@@ -213,8 +211,8 @@ class ClusterProblemTests(unittest.TestCase):
             ["UDP 5405 does not reach from b to a."],
         )
         self.assertEqual(
-            CLUSTER.pve_reach_unproven({"b to a": {"udp": busy, "tcp": {}}}, [], ["a"]),
-            ["UDP 5405 into a is held by corosync of a cluster of one node, so no link to prove it exists yet; the join proves it."],
+            CLUSTER.pve_reach_unproven({"b to a": {"udp": busy, "tcp": {}}}, ["a"]),
+            ["UDP 5405 into a is held by corosync of a cluster of one node, so no link to prove it exists yet and it was not probed."],
         )
 
     def test_a_listener_that_could_not_bind_for_another_reason_than_use_is_a_problem(self):
@@ -228,21 +226,27 @@ class ClusterProblemTests(unittest.TestCase):
         problems = self.problems(reach={"a to b": both}, directions=["a to b", "b to a"], tcp_ports=[22, 8006])
         self.assertEqual(problems, ["The ports from b to a were not probed.", "TCP 8006 from a to b was not probed."])
 
-    def test_link_state_of_corosync_cfgtool_names_the_ports_of_connected_links_to_the_sender(self):
+    def test_link_state_of_corosync_cfgtool_names_the_ports_of_connected_links_from_the_receiver_to_the_sender(self):
         two = (
             "nodeid: 2 reachable\n   LINK: 0 udp (192.0.2.5->192.0.2.6) enabled connected mtu: 1397\n"
             "   LINK: 1 udp (192.0.2.5->192.0.2.6) enabled disconnected mtu: 1397\n"
             "nodeid: 3 reachable\n   LINK: 0 udp (192.0.2.5->192.0.2.7) enabled disconnected mtu: 1397\n"
         )
-        self.assertEqual(CLUSTER.pve_link_ports(two, "192.0.2.6"), [5405])
-        self.assertEqual(CLUSTER.pve_link_ports(two, "192.0.2.7"), [])
-        self.assertEqual(CLUSTER.pve_link_ports(two, "192.0.2.8"), [])
-        self.assertEqual(CLUSTER.pve_link_ports("nodeid: 2 reachable\n", "192.0.2.6"), [])
+        self.assertEqual(CLUSTER.pve_link_ports(two, "192.0.2.6", "192.0.2.5"), [5405])
+        self.assertEqual(CLUSTER.pve_link_ports(two, "192.0.2.7", "192.0.2.5"), [])
+        self.assertEqual(CLUSTER.pve_link_ports(two, "192.0.2.8", "192.0.2.5"), [])
+        # A link that leaves from another local address is not the receiver's link.
+        self.assertEqual(CLUSTER.pve_link_ports(two, "192.0.2.6", "192.0.2.99"), [])
+        self.assertEqual(CLUSTER.pve_link_ports("nodeid: 2 reachable\n", "192.0.2.6", "192.0.2.5"), [])
+
+    def test_a_busy_port_is_corosyncs_only_on_the_receivers_address(self):
         sockets = (
             'UNCONN 0 0 192.0.2.5:5405 0.0.0.0:* users:(("corosync",pid=811,fd=21))\n'
             'UNCONN 0 0 0.0.0.0:5406 0.0.0.0:* users:(("nc",pid=912,fd=3))\n'
+            'UNCONN 0 0 198.51.100.9:5407 0.0.0.0:* users:(("corosync",pid=811,fd=22))\n'
+            'UNCONN 0 0 0.0.0.0:5408 0.0.0.0:* users:(("corosync",pid=811,fd=23))\n'
         )
-        self.assertEqual(CLUSTER.pve_udp_held_by_corosync(sockets, [5405, 5406, 5407]), [5405])
+        self.assertEqual(CLUSTER.pve_udp_held_by_corosync(sockets, [5405, 5406, 5407, 5408], "192.0.2.5"), [5405, 5408])
 
     # Review finding resume-topology: the same short name at another address is another cluster.
     def test_a_node_already_joined_needs_exactly_the_two_named_nodes_at_their_addresses(self):
@@ -279,6 +283,16 @@ class ClusterProblemTests(unittest.TestCase):
         (problem,) = self.problems(witness={"keys_agree": False})
         self.assertIn("pbs/ssh-host-key", problem)
 
+    # HOO-612 finding pbs-preflight-authentication: only a completed, signature-checked exchange counts.
+    def test_only_a_key_exchange_that_ended_in_denied_authentication_verifies_the_pbs_vm(self):
+        denied = {"rc": 255, "stderr": "root@192.0.2.50: Permission denied (publickey,password).\n"}
+        wrong_key = {"rc": 255, "stderr": "Host key verification failed.\n"}
+        timeout = {"rc": 255, "stderr": "ssh: connect to host 192.0.2.50 port 22: Connection timed out\n"}
+        self.assertTrue(CLUSTER.pve_pinned_handshake([denied, denied]))
+        self.assertFalse(CLUSTER.pve_pinned_handshake([denied, wrong_key]))
+        self.assertFalse(CLUSTER.pve_pinned_handshake([timeout, denied]))
+        self.assertFalse(CLUSTER.pve_pinned_handshake([]))
+
     # Review finding reservation-proof.
     def test_two_reservations_of_one_address_or_an_unreadable_mac_refuse_the_node(self):
         (problem,) = self.problems(reservations={"192.0.2.5": {"macs": ["aa:bb:cc:00:00:01"]}, "192.0.2.6": {"macs": ["aa:bb:cc:00:00:02", "aa:bb:cc:00:00:03"]}})
@@ -297,11 +311,11 @@ class ClusterProblemTests(unittest.TestCase):
     def test_a_busy_udp_port_judged_by_the_link_state_is_reported_as_not_probed(self):
         reach = {"a to b": {"udp": {"expected": [5405, 5406], "received": [5406], "busy": [5405], "held_by_corosync": [5405], "linked_ports": [5405]}, "tcp": {}}}
         self.assertEqual(
-            CLUSTER.pve_reach_unproven(reach, ["b"]),
+            CLUSTER.pve_reach_unproven(reach),
             ["UDP 5405 into b is held by corosync and was not probed; corosync shows the link on that port connected."],
         )
         reach["a to b"]["udp"]["linked_ports"] = []
-        self.assertEqual(CLUSTER.pve_reach_unproven(reach, ["b"]), [])
+        self.assertEqual(CLUSTER.pve_reach_unproven(reach), [])
 
 
 
@@ -325,18 +339,18 @@ class ClusterProblemTests(unittest.TestCase):
         (problem,) = self.problems(new=moved)
         self.assertIn("192.0.2.77 from DHCP", problem)
 
-    def test_a_static_address_needs_no_reservation_but_must_match(self):
+    # HOO-529 chose DHCP with a router reservation for each node; HOO-612 finding dhcp-both-reservations.
+    def test_a_static_address_is_refused_even_when_it_matches_and_a_reservation_exists(self):
         static = facts("node-b", "192.0.2.6", bridge={"method": "static", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"})
-        self.assertEqual(self.problems(new=static, reservations={"192.0.2.5": {"macs": ["aa:bb:cc:00:00:01"]}}), [])
-        wrong = facts("node-b", "192.0.2.6", bridge={"method": "static", "address": "192.0.2.60", "mac": "aa:bb:cc:00:00:02"})
-        (problem,) = self.problems(new=wrong)
-        self.assertIn("static address 192.0.2.60", problem)
+        (problem,) = self.problems(new=static, reservations={"192.0.2.5": {"macs": ["aa:bb:cc:00:00:01"]}, "192.0.2.6": {"macs": ["aa:bb:cc:00:00:02"]}})
+        self.assertIn("has the static address 192.0.2.6", problem)
+        self.assertIn("DHCP with a router reservation", problem)
 
     def test_a_node_without_lvm_thin_data_is_refused_unless_local_lvm_is_restricted(self):
         flat = facts("node-b", "192.0.2.6", thin_pool=False, bridge={"method": "dhcp", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"})
         (problem,) = self.problems(new=flat)
         self.assertIn("no LVM-thin pool pve/data", problem)
-        self.assertIn("Restrict local-lvm to pve-next", problem)
+        self.assertIn("PVE_CLUSTER_RESTRICT_LOCAL_LVM=confirmed", problem)
         self.assertEqual(self.problems(new=flat, restrict_local_lvm=True), [])
 
     def test_a_root_password_that_does_not_log_in_is_refused(self):

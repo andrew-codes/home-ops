@@ -38,8 +38,8 @@
       when: cluster_ssh is defined
       run_once: true
 
-    # The helpers run as `python3 -c <their text>`, so nothing is copied to a node: a check
-    # leaves no file on either of them.
+    # The helpers run as `python3 -c <their text>`, so no helper script is copied to a node.
+    # The UDP listener's async job file is the one file a check leaves, until it is cleaned up (cluster-reach.yml).
     - name: Read the node
       ansible.builtin.command:
         argv: "{{ cluster_facts_argv }}"
@@ -97,7 +97,7 @@
         label: "{{ direction.from }} to {{ direction.to }}"
       run_once: true
 
-    - name: Test the PBS VM that holds the third vote
+    - name: Verify the PBS VM's identity from both nodes
       ansible.builtin.include_tasks: tasks/cluster-witness.yml
       run_once: true
 
@@ -113,7 +113,6 @@
     cluster_first_facts: "{{ hostvars[cluster_first_host].cluster_facts }}"
     cluster_new_facts: "{{ hostvars[cluster_new_host].cluster_facts }}"
     cluster_single_member: "{{ ([cluster_first_host] if cluster_first_facts.corosync.present and cluster_first_facts.corosync.nodes | length == 1 else []) + ([cluster_new_host] if cluster_new_facts.corosync.present and cluster_new_facts.corosync.nodes | length == 1 else []) }}"
-    cluster_corosync_hosts: "{{ ([cluster_first_host] if cluster_first_facts.corosync.present else []) + ([cluster_new_host] if cluster_new_facts.corosync.present else []) }}"
 
   tasks:
     # The login goes over one connection whose certificate is checked first against the one
@@ -161,7 +160,6 @@
             'new_host': cluster_new_address,
             'reservations': cluster_reservations | default({}),
             'reach': hostvars[cluster_first_host].cluster_reach,
-            'corosync_hosts': cluster_corosync_hosts,
             'directions': [cluster_first_host ~ ' to ' ~ cluster_new_host, cluster_new_host ~ ' to ' ~ cluster_first_host],
             'tcp_ports': cluster_tcp_ports,
             'single_member': cluster_single_member,
@@ -192,4 +190,4 @@
         msg: >-
           Every check passed: the nodes can form the cluster {{ cluster_name }}.
           {{ 'pve-next is already a member.' if cluster_first_facts.corosync.present else 'pve-next is standalone.' }}
-          {{ hostvars[cluster_first_host].cluster_reach | pve_reach_unproven(cluster_corosync_hosts, cluster_single_member) | join(' ') }}
+          {{ hostvars[cluster_first_host].cluster_reach | pve_reach_unproven(cluster_single_member) | join(' ') }}

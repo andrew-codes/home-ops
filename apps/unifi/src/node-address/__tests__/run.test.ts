@@ -235,6 +235,39 @@ describe("node-address run", () => {
     )
   })
 
+  // HOO-612 finding reservation-network-host-address: the node must be handed a usable host address.
+  test.each([
+    ["the gateway", "192.0.2.1"],
+    ["the network address", "192.0.2.0"],
+    ["the broadcast address", "192.0.2.255"],
+  ])(
+    "refuses %s for either node and writes nothing",
+    async (_name, address) => {
+      for (const bad of [0, 1]) {
+        const fake = controller([{ ...pveNext }, { ...nodeB }])
+        const lines: string[] = []
+        const ok = await run({
+          session: fake.session,
+          nodes: nodes.map((node, index) =>
+            index === bad ? { ...node, address } : node,
+          ),
+          env: { UNIFI_NODE_ADDRESS: "apply" },
+          out: (line) => lines.push(line),
+        })
+
+        expect(ok).toBe(false)
+        expect(fake.writes).toEqual([])
+        expect(
+          lines.some((line) =>
+            line.includes(
+              "is a host address of its network, not the gateway, network or broadcast address",
+            ),
+          ),
+        ).toBe(true)
+      }
+    },
+  )
+
   test("refuses to write on a Network version it was not written for", async () => {
     await expect(
       runWith(

@@ -156,7 +156,7 @@ class ClusterSshTests(unittest.TestCase):
     def test_a_destination_whose_key_is_not_the_pinned_one_is_refused(self):
         result = self.run_play(pin_new_to="first")
         self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertRegex(result.stdout + result.stderr, r"(?i)host key verification failed|UNREACHABLE")
+        self.assertIn("Host key verification failed", result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

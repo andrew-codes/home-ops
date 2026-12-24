@@ -1,6 +1,9 @@
 ---
-# The PBS VM that will hold the third vote is the machine the operator verified: both nodes
-# reach it over SSH and each sees exactly the host key saved for it (cluster_pbs_host_key).
+# The PBS VM that will hold the third vote is the machine the operator verified: each node completes
+# an SSH key exchange with it and OpenSSH checks the server's signature against the host key saved for
+# it (cluster_pbs_host_key). ssh-keyscan would only copy the key text the endpoint advertises, which
+# any machine can do. No credential is offered: authentication is switched off, so a verified endpoint
+# ends in "Permission denied" and a wrong one in "Host key verification failed".
 # The vote itself, corosync-qnetd on that VM, is set up in the later join step, so its port is
 # not tested here. Changes nothing.
 - name: Require the address and the verified host key of the PBS VM
@@ -12,8 +15,40 @@
     quiet: true
   run_once: true
 
-- name: Read the host key of the PBS VM as each node sees it
-  ansible.builtin.command: "ssh-keyscan -T 5 -t {{ cluster_pbs_host_key.split(' ') | first }} {{ cluster_qdevice_host }}"
+- name: Key exchange with the PBS VM from each node under the verified host key, with no credential offered
+  ansible.builtin.command:
+    argv:
+      - "{{ cluster_witness_ssh | default('ssh') }}"
+      - -F
+      - /dev/null
+      - -p
+      - "{{ cluster_pbs_ssh_port | default(22) }}"
+      - -o
+      - BatchMode=yes
+      - -o
+      - ConnectTimeout=5
+      - -o
+      - StrictHostKeyChecking=yes
+      - -o
+      - UserKnownHostsFile=/dev/null
+      - -o
+      - GlobalKnownHostsFile=/dev/null
+      - -o
+      - VerifyHostKeyDNS=no
+      - -o
+      - "HostKeyAlgorithms={{ cluster_pbs_host_key.split(' ') | first }}"
+      - -o
+      - "KnownHostsCommand=/bin/echo %H {{ cluster_pbs_host_key.split(' ')[0] }} {{ cluster_pbs_host_key.split(' ')[1] }}"
+      - -o
+      - PreferredAuthentications=none
+      - -o
+      - PubkeyAuthentication=no
+      - -o
+      - IdentityAgent=none
+      - -o
+      - LogLevel=ERROR
+      - "root@{{ cluster_qdevice_host }}"
+      - "true"
   delegate_to: "{{ item }}"
   environment: "{{ hostvars[item].cluster_environment | default({}) }}"
   loop:
@@ -28,5 +63,5 @@
 - name: Keep what it showed
   ansible.builtin.set_fact:
     cluster_witness:
-      keys_agree: "{{ cluster_witness_keys.results | map(attribute='stdout') | list | pve_host_keys_match(cluster_pbs_host_key) and (cluster_witness_keys.results | map(attribute='rc') | select('equalto', 0) | list | length == 2) }}"
+      keys_agree: "{{ cluster_witness_keys.results | pve_pinned_handshake }}"
   run_once: true

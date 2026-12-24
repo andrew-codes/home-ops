@@ -49,6 +49,17 @@ const networkOf = (
   })
 }
 
+/** True for the network's own address, its broadcast address and the controller's gateway address. */
+const reservedInNetwork = (network: UnifiNetwork, address: string): boolean => {
+  const [gateway, prefixText] = (network.ip_subnet ?? "").split("/")
+  const base = ipv4(gateway ?? "")
+  const wanted = ipv4(address)
+  if (base === undefined || wanted === undefined) return true
+  const size = 2 ** (32 - Number(prefixText))
+  const first = Math.floor(base / size) * size
+  return wanted === first || wanted === first + size - 1 || wanted === base
+}
+
 const sameMac = (a: string, b: string): boolean =>
   a.toLowerCase() === b.toLowerCase()
 
@@ -116,6 +127,13 @@ const buildPlan = (
       plan.checks.push({
         ok: false,
         name: `the address of ${label} is inside one of the controller's networks`,
+      })
+      continue
+    }
+    if (reservedInNetwork(network, node.address)) {
+      plan.checks.push({
+        ok: false,
+        name: `the address of ${label} is a host address of its network, not the gateway, network or broadcast address`,
       })
       continue
     }

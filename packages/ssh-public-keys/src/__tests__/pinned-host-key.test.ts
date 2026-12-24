@@ -94,6 +94,15 @@ const freePort = (): Promise<number> =>
           "",
         ].join("\n"),
       )
+      // A configured source that vouches for the key the node really has; the pin must still win.
+      const vouch = join(dir, "vouch")
+      writeFileSync(vouch, `#!/bin/sh\necho "node ${hostKey}"\n`, {
+        mode: 0o755,
+      })
+      writeFileSync(
+        config,
+        `${readFileSync(config, "utf8")}Host *\n  KnownHostsCommand ${vouch}\n`,
+      )
       const socket = join(dir, "agent.sock")
       const agent = spawn("ssh-agent", ["-D", "-a", socket], {
         stdio: "ignore",
@@ -155,7 +164,8 @@ const freePort = (): Promise<number> =>
       expect(right.identity.ansibleVars.ansible_host_key_checking).toBe("true")
       expect(right.output).toBe("reached")
 
-      // The same node under another key: not logged in, and the deploy's options refuse it.
+      // The same node under another key: not logged in, and the deploy's options refuse it, even
+      // though a configured KnownHostsCommand vouches for the key the node really has.
       const changed = await attempt(otherHostKey)
       expect(changed.identity.found).toBe(false)
       expect(changed.output).toBe("")
