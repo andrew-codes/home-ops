@@ -293,7 +293,15 @@ echo "$*" >>"$STUB_LOG"
 args="$*"
 case "$args" in
   *"get sc"*provisioner*) echo csi.truenas.io ;;
-  *"get volumeattachment"*) printf '%s' "${STUB_VA:-}" ;;
+  *"get kustomization"*"spec.suspend"*) echo "${STUB_SUSPEND:-true}" ;;
+  *"get volumeattachment"*)
+    [ "${STUB_FAIL_VA:-}" = 1 ] && exit 1
+    # STUB_VA_READS: how many reads still show the attachment; a later read shows none, as after a detach.
+    n=$(( $(cat "$STUB_VA_COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$STUB_VA_COUNT"
+    [ "$n" -le "${STUB_VA_READS:-999999}" ] && printf '%s' "${STUB_VA:-}" ;;
+  *"get pods"*"--field-selector"*)
+    [ "${STUB_FAIL_PODS:-}" = 1 ] && exit 1
+    printf '%s' "${STUB_PODS:-}" ;;
   *"get pvc"*volumeName*) echo "pv-${args##*get pvc }" | awk '{print $1}' ;;
   *"get helmrelease"*iscsiPortal*) echo "${STUB_HR_PORTAL:-192.168.20.1:3260}" ;;
   *".spec.replicas"*) echo "${STUB_REPLICAS:-1}" ;;
@@ -304,7 +312,7 @@ esac
 exit 0
 STUB
 chmod +x "$WORK/portal-kubectl"
-export STUB_LOG="$WORK/portal.log"
+export STUB_LOG="$WORK/portal.log" STUB_VA_COUNT="$WORK/va-count"
 pc() { KUBECTL="$WORK/portal-kubectl" MIGRATE_STATE_DIR="$WORK/pstate" "$MIG/portal-cutover.sh" "$@"; }
 NEW='192.168.20.1:3260'
 OLD='10.5.90.74:3260'
@@ -347,7 +355,10 @@ echo "deployment/remodel-gallery 7" >"$RF"
 STORAGE_LINKS_CABLED=confirmed STUB_REPLICAS=0 STUB_VA="$(va x "$OLD")" timeout 15 env KUBECTL="$WORK/portal-kubectl" MIGRATE_STATE_DIR="$WORK/pstate" "$MIG/portal-cutover.sh" recycle remodel-gallery-captures --yes >/dev/null 2>&1 </dev/null || true
 t "a rerun on a workload already at 0 keeps the saved replica count" eq "$(cat "$RF")" "deployment/remodel-gallery 7"
 rm -f "$WORK/pstate/portal-cutover/canary.ok"
-t "recycle changes nothing in a dry run" bash -c "! grep -E '^(scale|patch|delete|annotate) ' '$STUB_LOG'"
+# A fresh log, so that only this dry run is checked; the namespaced writes start with -n NS, so match the verb after the flags.
+: >"$STUB_LOG"
+STORAGE_LINKS_CABLED=confirmed STUB_VA="$(va x "$OLD")" pc recycle remodel-gallery-captures --dry-run --yes >"$WORK/pc-dry.out" 2>&1
+t "recycle changes nothing in a dry run" bash -c "grep -q '^PASS: recycled ' '$WORK/pc-dry.out' && ! grep -E '(^| )(scale|patch|delete|annotate) ' '$STUB_LOG'"
 
 STORAGE_LINKS_CABLED=confirmed pc recycle home-assistant-config --dry-run --yes >"$WORK/pc5.out" 2>&1
 t "the NFS config volume is not recycled" bash -c "grep -q 'is not an iSCSI unit' '$WORK/pc5.out' || grep -q 'unknown unit' '$WORK/pc5.out'"
@@ -397,6 +408,26 @@ sed -n 's/^INFO: unit \([^ ]*\)$/\1/p' "$WORK/pc13.out" | while read -r u; do
 done | sort >"$WORK/recycled"
 t "recycle all goes to its end" grep -q '^PASS: recycled ' "$WORK/pc13.out"
 t "recycle all reaches every truenas-iscsi volume in git, each one once" diff "$WORK/in-git" "$WORK/recycled"
+
+# A claim that no pod mounts and that is detached has nothing to move, so recycle skips it and goes on. A claim that a
+# pod mounts, or that is still attached, is recycled as before.
+STORAGE_LINKS_CABLED=confirmed pc recycle home-assistant-app-daemon-config --dry-run --yes >"$WORK/pc14.out" 2>&1
+t "recycle skips a claim that no pod mounts and that is detached, and says so" bash -c "grep -q '^SKIP: unit home-assistant-app-daemon-config' '$WORK/pc14.out' && ! grep -q 'is on ' '$WORK/pc14.out' && grep -q '^PASS: recycled home-assistant-app-daemon-config' '$WORK/pc14.out'"
+STUB_PODS="home-assistant-app-daemon-x|home-assistant-app-daemon-config," STORAGE_LINKS_CABLED=confirmed pc recycle home-assistant-app-daemon-config --dry-run --yes >"$WORK/pc15.out" 2>&1
+t "recycle does not skip a claim that a pod mounts as detached and unused" bash -c "! grep -q 'has no pod and its volumes are detached' '$WORK/pc15.out' && grep -q '^PASS: recycled ' '$WORK/pc15.out'"
+STORAGE_LINKS_CABLED=confirmed STUB_VA="$(va home-assistant-app-daemon-config "$OLD")" pc recycle home-assistant-app-daemon-config --dry-run --yes >"$WORK/pc16.out" 2>&1
+t "recycle does not skip a claim that is still attached as detached and unused, before it detaches it" bash -c "! grep -q 'has no pod and its volumes are detached' '$WORK/pc16.out' && grep -q '^PASS: recycled ' '$WORK/pc16.out'"
+
+# A failed read is not an empty answer: a claim whose pod or attachment list cannot be read is not skipped, and the unit
+# is not changed.
+t "a failed pod read stops the unit instead of skipping its claim" bash -c "STORAGE_LINKS_CABLED=confirmed STUB_FAIL_PODS=1 KUBECTL='$WORK/portal-kubectl' MIGRATE_STATE_DIR='$WORK/pstate' '$MIG/portal-cutover.sh' recycle home-assistant-app-daemon-config --dry-run --yes >'$WORK/pc17.out' 2>&1; [ \$? = 1 ] && grep -q 'could not read the state of home-assistant-app-daemon-config' '$WORK/pc17.out' && ! grep -q '^SKIP: unit' '$WORK/pc17.out'"
+t "a failed attachment read stops the unit instead of skipping its claim" bash -c "STORAGE_LINKS_CABLED=confirmed STUB_FAIL_VA=1 KUBECTL='$WORK/portal-kubectl' MIGRATE_STATE_DIR='$WORK/pstate' '$MIG/portal-cutover.sh' recycle home-assistant-app-daemon-config --dry-run --yes >'$WORK/pc18.out' 2>&1; [ \$? = 1 ] && grep -q 'could not read the state of home-assistant-app-daemon-config' '$WORK/pc18.out' && ! grep -q '^SKIP: unit' '$WORK/pc18.out'"
+
+# A workloadless claim with a stale attachment (one that shows for the first read and then is gone, as after the detach) is
+# detached and finishes at once. It does not wait five minutes for a reattach that no workload will make, which would time
+# out here.
+STALE="$(va home-assistant-app-daemon-config "$OLD")"
+t "a workloadless claim with a stale attachment finishes after the detach, without waiting to reattach" bash -c "rm -f '$WORK/va-count'; mkdir -p '$WORK/pstale/portal-cutover'; echo ok >'$WORK/pstale/portal-cutover/canary.ok'; STORAGE_LINKS_CABLED=confirmed STUB_VA='$STALE' STUB_VA_READS=1 KUBECTL='$WORK/portal-kubectl' MIGRATE_STATE_DIR='$WORK/pstale' timeout 60 '$MIG/portal-cutover.sh' recycle home-assistant-app-daemon-config --yes >'$WORK/pc19.out' 2>&1 </dev/null; [ \$? = 0 ] && grep -q '^SKIP: unit home-assistant-app-daemon-config has no workload' '$WORK/pc19.out'"
 
 # A volume that was made on iSCSI has nothing to move from. A phase that starts anyway stops the app, so this is
 # not a dry run: the stub logs what the script would do to the cluster.

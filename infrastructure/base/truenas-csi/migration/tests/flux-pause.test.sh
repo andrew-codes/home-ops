@@ -8,7 +8,7 @@
 # Runs the real scripts against a kubectl that keeps the state of every unit in files and lets Flux finish a
 # full round after every single call. That is the fastest Flux. The slowest is a round that was already running
 # when the pause began, and ends with the last pod of the app: it has cases of its own below.
-# Touches no cluster. Needs bash and awk. Prints PASS or FAIL per case, exits 1 on any FAIL.
+# Touches no cluster. Needs bash, awk and perl. Prints PASS or FAIL per case, exits 1 on any FAIL.
 set -uo pipefail
 TESTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MIG="$(cd "$TESTS/.." && pwd)"
@@ -283,7 +283,7 @@ new_cluster() { # every app up with 1 replica, every volume on the old class and
   echo ok >"$WORK/state/portal-cutover/canary.ok"
   cp "$WORK/rows" "$SIM/rows"
   echo on >"$SIM/flux/kustomization_default"
-  local ks hr op w pvcs p
+  local ks hr op w pvcs p u
   while read -r ks hr op w pvcs; do
     echo on >"$SIM/flux/kustomization_$ks"
     [ "$hr" = - ] || echo on >"$SIM/flux/helmrelease_$hr"
@@ -295,6 +295,19 @@ new_cluster() { # every app up with 1 replica, every volume on the old class and
       echo old:3260 >"$SIM/attached/$p"
     done
   done <"$WORK/rows"
+  # A unit with no workload keeps its bound claims. They are detached, as the attach-detach controller leaves
+  # a volume no pod uses, so recycle must skip them and not wait for a reattach.
+  # In a subshell: load_volume sets V_PVCS for every unit, and the cases read it for the unit they test.
+  (
+    for u in "${VOLUME_ORDER[@]}" "${MADE_ON_ISCSI[@]}"; do
+      load_volume "$u"
+      for p in $V_PVCS; do
+        [ -f "$SIM/class/$p" ] && continue
+        echo "nfs " >"$SIM/class/$p"
+        echo "pv-$p" >"$SIM/volume/$p"
+      done
+    done
+  )
 }
 
 # run SCRIPT ARGS... in a process group of its own, as a terminal does, so an interrupt stays inside it.
@@ -302,8 +315,11 @@ new_cluster() { # every app up with 1 replica, every volume on the old class and
 run() {
   local script="$1" rc
   shift
+# A background job, or one started by nohup, begins with SIGINT or SIGHUP ignored, and bash cannot trap a signal
+  # ignored at entry. perl resets them to the default before the script starts, however the test was launched.
   local cmd=(env "PATH=$WORK/bin:$PATH" "KUBECTL=$WORK/bin/kubectl" "MIGRATE_STATE_DIR=$WORK/state" STORAGE_LINKS_CABLED=confirmed
-    STORAGE_PORTAL=new:3260 OLD_PORTAL=old:3260 "$MIG/$script" "$@" --yes)
+    STORAGE_PORTAL=new:3260 OLD_PORTAL=old:3260
+    perl -e '$SIG{INT} = $SIG{HUP} = $SIG{TERM} = "DEFAULT"; exec @ARGV or die "exec: $!"' -- "$MIG/$script" "$@" --yes)
   set -m
   if [ "${READER:-}" = tee ]; then
     "${cmd[@]}" 2>&1 </dev/null | tee "$WORK/out" >/dev/null &

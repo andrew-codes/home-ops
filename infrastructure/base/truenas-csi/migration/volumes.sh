@@ -130,8 +130,7 @@ load_volume() {
       V_PVCS="home-assistant-app-daemon-config"
       V_MANIFEST="deployments/base/home-assistant/volumes.yaml"
       V_KUSTOMIZATION="home-assistant"
-      V_SCALE="deployment/home-assistant-app-daemon"
-      V_RECREATE="deployment/home-assistant-app-daemon"
+      V_SCALE=""
       V_VERIFY="full"
       V_VELERO="yes"
       ;;
@@ -164,7 +163,7 @@ load_volume() {
       V_NEW_ACCESS="ReadWriteMany"
       V_PLAIN_ATTRS=1
       V_KUSTOMIZATION="home-assistant"
-      V_SCALE="deployment/home-assistant deployment/home-assistant-app-daemon"
+      V_SCALE="deployment/home-assistant"
       V_VERIFY="full"
       ;;
     home-assistant-postgres)
