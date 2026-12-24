@@ -18,10 +18,11 @@ const available =
 
 /**
  * The lab's connections as the deploy makes them. `connect` is the deploy's own connection
- * (host.ts, with the lab's port in place of 22): remember the key, the probe and the shared
- * connection, then a fresh reconnect with the deploy's options (what Ansible runs once the shared
- * connection is gone) and a play over them. `later` is a fresh connection with only the deploy's
- * host key options, as a later one after the first.
+ * (host.ts, with the lab's port in place of 22 and the lab's `earlier_known_hosts` in place of the
+ * operator's ~/.ssh/known_hosts): remember the key, the probe and the shared connection, then a
+ * fresh reconnect with the deploy's options (what Ansible runs once the shared connection is gone)
+ * and a play over them. `later` is a fresh connection with only the deploy's host key options, as
+ * a later one after the first.
  */
 const connections = ({ dir, port, me, wrapper }: SshLab) => {
   const destination = `${me}@127.0.0.1`
@@ -61,7 +62,14 @@ const connections = ({ dir, port, me, wrapper }: SshLab) => {
   const keys = [readFileSync(path.join(dir, "operator.pub"), "utf8").trim()]
   const connect = (knownHostsFile: string) =>
     connectHost(
-      { ip: "127.0.0.1", port, username: me, keys, knownHostsFile },
+      {
+        ip: "127.0.0.1",
+        port,
+        username: me,
+        keys,
+        knownHostsFile,
+        earlierKnownHostsFile: path.join(dir, "earlier_known_hosts"),
+      },
       async (host) => {
         const again = await reconnect(host.hostVars.ansible_ssh_common_args)
         await runPlaybook(play, host.ip, host.hostVars, host.secretVars)
@@ -158,13 +166,62 @@ jest.setTimeout(120_000)
         }
         expect(records(file)).toEqual([`127.0.0.1 ${publicKey("hostA")}`])
 
-        // Only the first sight learns a key: a later connection meets a file that lost its record and
-        // refuses the host instead of learning it again.
+        // Only the first sight learns a key: a later deploy, and a reconnect, meet a file that lost
+        // its record and refuse the host instead of learning it again.
         writeFileSync(file, "")
+        await startDaemon("hostA")
+        await expect(connect(file)).rejects.toThrow(
+          /holds no host key for 127\.0\.0\.1, so the deploy stops before any connection/,
+        )
         const unknown = await later(file)
         expect(unknown.status).not.toBe(0)
         expect(unknown.stderr).toContain("Host key verification failed")
         expect(records(file)).toEqual([])
+      },
+    ),
+)
+
+// Intent: the review finding that the per-address file must not discard the key earlier deploys
+// kept in the operator's known hosts: a deploy that meets no file of its own holds the Mac to that
+// key from its first connection, so an impostor at the address gets no login.
+;(available ? test : test.skip)(
+  "the key earlier deploys kept for the Mac moves into its own file before any login",
+  () =>
+    withLab(
+      "mac-runner-adopt-",
+      async ({
+        dir,
+        keygen,
+        publicKey,
+        port,
+        startDaemon,
+        connect,
+        records,
+      }) => {
+        keygen("hostA")
+        keygen("hostB")
+        keygen("other")
+        // The operator's known hosts as earlier deploys left it: other hosts beside the Mac's record.
+        writeFileSync(
+          path.join(dir, "earlier_known_hosts"),
+          [
+            `192.0.2.20 ${publicKey("other")}`,
+            `[127.0.0.1]:${port} ${publicKey("hostA")}`,
+            `@cert-authority * ${publicKey("other")}`,
+            "",
+          ].join("\n"),
+        )
+        const file = path.join(dir, "trust", "mac-runner-127.0.0.1.known_hosts")
+
+        await startDaemon("hostB")
+        await expect(connect(file)).rejects.toThrow(
+          /rejects every key in the operator list/,
+        )
+        expect(records(file)).toEqual([`127.0.0.1 ${publicKey("hostA")}`])
+
+        await startDaemon("hostA")
+        expect(await connect(file)).toEqual({ reconnected: true, log: "" })
+        expect(records(file)).toEqual([`127.0.0.1 ${publicKey("hostA")}`])
       },
     ),
 )

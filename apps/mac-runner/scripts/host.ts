@@ -6,7 +6,12 @@ import {
 } from "@ha/ssh-public-keys"
 import { readFile } from "node:fs/promises"
 import { requireValue } from "./config"
-import { knownHostsFileFor, rememberHostKey, trustArgs } from "./host-trust"
+import {
+  earlierKnownHostsFile,
+  knownHostsFileFor,
+  rememberHostKey,
+  trustArgs,
+} from "./host-trust"
 import { canLogin } from "./ssh-probe"
 
 type Host = {
@@ -56,8 +61,8 @@ const readKeys = async (
 
 /**
  * The deploy's connection to a Mac at `ip` and `port` as `username`. The Mac's host key is
- * remembered in `knownHostsFile` the first time and every connection is held to it
- * (host-trust.ts). Each operator key is tried on its own connection and the first that logs in is
+ * taken from `earlierKnownHostsFile` or remembered the first time in `knownHostsFile`, and every
+ * connection is held to it (host-trust.ts). Each operator key is tried on its own connection and the first that logs in is
  * used, so the key list the play then writes always holds the one that got in.
  */
 const connectHost = async <T>(
@@ -67,17 +72,25 @@ const connectHost = async <T>(
     username,
     keys,
     knownHostsFile,
+    earlierKnownHostsFile,
   }: {
     ip: string
     port: number
     username: string
     keys: ReadonlyArray<string>
     knownHostsFile: string
+    earlierKnownHostsFile: string
   },
   use: (host: Host) => Promise<T>,
 ): Promise<T> => {
   const destination = `${username}@${ip}`
-  await rememberHostKey(destination, ip, port, knownHostsFile)
+  await rememberHostKey(
+    destination,
+    ip,
+    port,
+    knownHostsFile,
+    earlierKnownHostsFile,
+  )
   const hostKeyArgs = trustArgs(ip, port, knownHostsFile)
 
   return withSshPublicKeyIdentities(
@@ -89,7 +102,7 @@ const connectHost = async <T>(
       )
       if (!identity.found) {
         throw new Error(
-          `SSH to ${destination} rejects every key in the operator list, the Mac does not answer, or its host key is not the one ${knownHostsFile} holds. Check that Remote Login is on and that one of the keys is in the account's authorized_keys; after a wipe, remove that file (README, "After a wipe").`,
+          `SSH to ${destination} rejects every key in the operator list, the Mac does not answer, or its host key is not the one ${knownHostsFile} holds. Check that Remote Login is on and that one of the keys is in the account's authorized_keys; after a wipe, remove that file and the Mac's record in ${earlierKnownHostsFile} (README, "By-hand first steps, and after a wipe").`,
         )
       }
       return use({
@@ -138,7 +151,14 @@ const withHost = async <T>(
     options?.sshPublicKeysFile as string | undefined,
   )
   return connectHost(
-    { ip, port: 22, username, keys, knownHostsFile: knownHostsFileFor(ip) },
+    {
+      ip,
+      port: 22,
+      username,
+      keys,
+      knownHostsFile: knownHostsFileFor(ip),
+      earlierKnownHostsFile: earlierKnownHostsFile(),
+    },
     use,
   )
 }
