@@ -2,8 +2,8 @@
 #
 # Runs the remodel-gallery Caddyfile in Docker against a scratch captures folder
 # and checks that the Synology @eaDir metadata folders are never listed or served,
-# while ordinary albums and images still are. The Synology writes those folders into
-# the captures it holds, and the gallery is public, so they must never leave it.
+# while ordinary albums and images still are. A copy from a Synology share can bring
+# these folders along, and the gallery is public, so they must never leave it.
 # Nothing outside a temp directory is touched; the real captures volume is never
 # involved.
 #
