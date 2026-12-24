@@ -13,7 +13,7 @@
       },
       "x-prompt": "What environment do you want to scaffold secrets for?"
     },
-    "manifest": {
+    "secret": {
       "type": "string",
       "description": "Seal only the Kubernetes Secret of this name, reading only its registered 1Password fields. Without it, every registered secret is sealed."
     }

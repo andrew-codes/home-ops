@@ -90,7 +90,7 @@ export const cleanStrictValue = (field: string, value: string) => {
 
 // Velero rejects an s3-url that net/url cannot parse or that has no http(s)
 // scheme, such as a bare `s3.us-west-000.backblazeb2.com`. The URL is not a
-// secret, so the full run's message shows it. A run of one named manifest is
+// secret, so the full run's message shows it. A run of one named Secret is
 // read by people who may not see any vault value, so it asks for no value.
 export const validateS3Url = (value: string, showValue = true) => {
   let parsed: URL | undefined
@@ -202,19 +202,19 @@ const seal = (
   return result.stdout
 }
 
-// A manifest is the Kubernetes Secret a registered name belongs to: its first
-// path segment. Naming one is how a run reads none of the other secrets, so an
+// A registered name belongs to the Kubernetes Secret named by its first path
+// segment. Naming one is how a run reads none of the other secrets, so an
 // unknown name is refused before anything is read.
-const namesToSeal = (manifest: string | undefined) => {
+const namesToSeal = (secret: string | undefined) => {
   const registered = sealedOnePasswordConfiguration.getNames()
-  if (manifest === undefined) {
+  if (secret === undefined) {
     return registered
   }
-  const names = registered.filter((name) => name.split("/")[0] === manifest)
+  const names = registered.filter((name) => name.split("/")[0] === secret)
   if (names.length === 0) {
     const known = [...new Set(registered.map((name) => name.split("/")[0]))]
     throw new Error(
-      `No registered secret belongs to a manifest named "${manifest}". Registered manifests: ${known.join(", ")}.`,
+      `No registered field belongs to a Secret named "${secret}". Registered Secrets: ${known.join(", ")}.`,
     )
   }
   return names
@@ -259,10 +259,10 @@ export async function secretsSealGenerator(
   options: SecretsGeneratorSchema,
 ) {
   env.ENV = options.env
-  const { manifest: onlyManifest } = options
+  const { secret: onlySecret } = options
 
   let secrets: Record<string, Record<string, string>> = {}
-  for (const name of namesToSeal(onlyManifest)) {
+  for (const name of namesToSeal(onlySecret)) {
     const k8sSecretName = name.split("/").shift()
     const k8sKeyName = name.split("/").pop()
     if (!k8sSecretName || !k8sKeyName) {
@@ -298,7 +298,7 @@ export async function secretsSealGenerator(
       } else {
         const secretValues =
           k8sName === "velero"
-            ? withVeleroCloudCredentials(kv, onlyManifest === undefined)
+            ? withVeleroCloudCredentials(kv, onlySecret === undefined)
             : kv
         manifest = secretManifest(
           k8sName,
@@ -329,8 +329,8 @@ export async function secretsSealGenerator(
 
       tree.write(sealedPath, sealedSecret)
       // A full run rewrites the shared directory's list below. A run of one
-      // manifest must keep the other entries, so it only adds its own.
-      if (directory !== DEFAULT_DIRECTORY || onlyManifest !== undefined) {
+      // Secret must keep the other entries, so it only adds its own.
+      if (directory !== DEFAULT_DIRECTORY || onlySecret !== undefined) {
         addKustomizationResource(
           tree,
           path.join(infrastructureDir, directory, "kustomization.yaml"),
@@ -338,10 +338,10 @@ export async function secretsSealGenerator(
         )
       }
     } catch (error) {
-      // A run of one manifest has nothing else to carry on with, and exiting 0
+      // A run of one Secret has nothing else to carry on with, and exiting 0
       // would read as sealed.
       if (
-        onlyManifest !== undefined ||
+        onlySecret !== undefined ||
         error instanceof SecretValueError ||
         error instanceof SealError
       ) {
@@ -351,7 +351,7 @@ export async function secretsSealGenerator(
     }
   }
 
-  if (onlyManifest !== undefined) {
+  if (onlySecret !== undefined) {
     return
   }
 

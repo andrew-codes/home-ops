@@ -1,7 +1,4 @@
-import {
-  sealedOnePasswordConfiguration,
-  toOnePasswordReference,
-} from "@ha/configuration-1password"
+import { sealedOnePasswordConfiguration } from "@ha/configuration-1password"
 import { Tree } from "@nx/devkit"
 import { createTreeWithEmptyWorkspace } from "@nx/devkit/testing"
 import { spawnSync } from "node:child_process"
@@ -17,7 +14,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { secretsSealGenerator } from "../secrets-seal"
 
-// Intent: a run that names one manifest reads only that manifest's registered
+// Intent: a run that names one Secret reads only that Secret's registered
 // 1Password fields, hands their values to kubeseal on standard input only, and
 // writes only that sealed file and its resources entry, so that someone who may
 // not see the vault can be given the run.
@@ -25,7 +22,7 @@ import { secretsSealGenerator } from "../secrets-seal"
 const env = "production"
 const infrastructure = `infrastructure/${env}`
 
-// The directory each manifest is sealed into, as the repository lays them out.
+// The directory each Secret is sealed into, as the repository lays them out.
 const directoryOf: Record<string, string> = {
   "tailscale-operator-oauth": "tailscale-operator",
   truenas: "truenas-csi",
@@ -34,12 +31,11 @@ const directoryOf: Record<string, string> = {
   "velero-repo-credentials": "velero",
 }
 
-const registered = sealedOnePasswordConfiguration.getNames()
-const manifests = [...new Set(registered.map((name) => name.split("/")[0]))]
-const referencesOf = (manifest: string) =>
-  registered
-    .filter((name) => name.split("/")[0] === manifest)
-    .map((name) => toOnePasswordReference(name, "home-ops"))
+const secrets = [
+  ...new Set(
+    sealedOnePasswordConfiguration.getNames().map((name) => name.split("/")[0]),
+  ),
+]
 
 // What the stand-in vault returns for a reference. Each holds "disposable", so
 // any copy of any value, plain or base64, can be searched for.
@@ -70,7 +66,7 @@ jest.mock("@ha/configuration-1password", () => {
 
 const hasKubeseal = spawnSync("which", ["kubeseal"]).status === 0
 
-describe("secrets-seal generator naming one manifest", () => {
+describe("secrets-seal generator naming one Secret", () => {
   let bin: string
   let oldEnv: NodeJS.ProcessEnv
   let output: string[]
@@ -85,9 +81,9 @@ describe("secrets-seal generator naming one manifest", () => {
     chmodSync(path.join(bin, name), 0o755)
   }
 
-  const kubesealSucceeds = `printf '%s\\n' "$*" >>"$STAND_IN/args"
-cat >>"$STAND_IN/stdin"
-printf 'kind: SealedSecret\\n'`
+  // The line end lets each run's input be read back on its own.
+  const keepInput = `cat >>"$STAND_IN/stdin"
+echo >>"$STAND_IN/stdin"`
 
   // A tree with every directory's kustomization.yaml, each listing one resource
   // that must survive.
@@ -113,13 +109,18 @@ printf 'kind: SealedSecret\\n'`
     new Map(tree.listChanges().map((c) => [c.path, String(c.content)]))
 
   beforeEach(() => {
-    bin = mkdtempSync(path.join(tmpdir(), "seal-manifest-"))
+    bin = mkdtempSync(path.join(tmpdir(), "seal-one-"))
     oldEnv = { ...process.env }
     process.env.STAND_IN = bin
     process.env.PATH = `${bin}:${process.env.PATH}`
     mockReferences.length = 0
     mockValues.clear()
-    standIn("kubeseal", kubesealSucceeds)
+    standIn(
+      "kubeseal",
+      `printf '%s\\n' "$*" >>"$STAND_IN/args"
+${keepInput}
+printf 'kind: SealedSecret\\n'`,
+    )
     output = []
     for (const method of ["log", "info", "warn", "error", "debug"] as const) {
       spies.push(
@@ -136,21 +137,46 @@ printf 'kind: SealedSecret\\n'`
     rmSync(bin, { recursive: true, force: true })
   })
 
-  const expectNoValue = (text: string, manifest: string) => {
-    for (const reference of referencesOf(manifest)) {
-      const value = valueOf(reference)
-      expect(text).not.toContain(value)
-      expect(text).not.toContain(Buffer.from(value).toString("base64"))
+  type SecretInput = {
+    metadata: { name: string }
+    data: Record<string, string>
+  }
+
+  // What reached kubeseal on standard input, one Secret for each run.
+  const sealedInputs = (): SecretInput[] =>
+    log("stdin")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line))
+
+  const decode = (text: string) => Buffer.from(text, "base64").toString()
+
+  // The data as plain text, with a registry config's own base64 login opened.
+  const plainData = ({ data }: SecretInput) =>
+    Object.values(data)
+      .map(decode)
+      .flatMap((text) => [
+        text,
+        ...[...text.matchAll(/"auth":"([^"]+)"/g)].map((m) => decode(m[1])),
+      ])
+      .join("\n")
+
+  // Neither a value nor any encoded form of it that kubeseal was handed.
+  const expectNoValue = (text: string) => {
+    const inputs = sealedInputs()
+    expect(inputs).not.toEqual([])
+    for (const encoded of inputs.flatMap((input) =>
+      Object.values(input.data),
+    )) {
+      expect(text).not.toContain(encoded)
+      expect(text).not.toContain(decode(encoded))
     }
     expect(text).not.toContain("disposable")
     expect(text).not.toContain(Buffer.from("disposable").toString("base64"))
   }
 
-  test("reads the fields of the named manifest, typed from the vault's layout.", async () => {
-    await secretsSealGenerator(repository(), {
-      env,
-      manifest: "grafana-admin",
-    })
+  test("reads the fields of the named Secret, typed from the vault's layout.", async () => {
+    await secretsSealGenerator(repository(), { env, secret: "grafana-admin" })
 
     expect(mockReferences).toEqual([
       "op://home-ops/grafana-admin/admin-password",
@@ -158,60 +184,76 @@ printf 'kind: SealedSecret\\n'`
     ])
   })
 
-  test.each(manifests)(
+  test.each(secrets)(
     "reads and writes only what belongs to %s.",
-    async (manifest) => {
+    async (secret) => {
+      // A Secret's fields are on the vault item of its name, so what a run of
+      // it must read is that item's share of what a full run reads.
+      await secretsSealGenerator(repository(), { env })
+      const itemFields = mockReferences.filter((reference) =>
+        reference.startsWith(`op://home-ops/${secret}/`),
+      )
+      expect(itemFields).not.toEqual([])
+      mockReferences.length = 0
+      rmSync(path.join(bin, "stdin"))
+      rmSync(path.join(bin, "args"))
+      output.length = 0
+
       const tree = repository()
       const before = contents(tree)
-      const directory = `${infrastructure}/${directoryOf[manifest] ?? "secrets"}`
+      const directory = `${infrastructure}/${directoryOf[secret] ?? "secrets"}`
 
-      await secretsSealGenerator(tree, { env, manifest })
+      await secretsSealGenerator(tree, { env, secret })
       // A second run must not list the sealed file twice.
-      await secretsSealGenerator(tree, { env, manifest })
+      await secretsSealGenerator(tree, { env, secret })
 
-      expect(mockReferences).toEqual([
-        ...referencesOf(manifest),
-        ...referencesOf(manifest),
-      ])
+      expect(mockReferences).toEqual([...itemFields, ...itemFields])
       expect(changes(tree, before)).toEqual(
         [
           `${directory}/kustomization.yaml`,
-          `${directory}/${manifest}-sealed.yaml`,
+          `${directory}/${secret}-sealed.yaml`,
         ].sort(),
       )
       expect(tree.read(`${directory}/kustomization.yaml`)?.toString()).toEqual(
-        `resources:\n  - already-here.yaml\n  - ${manifest}-sealed.yaml\n`,
+        `resources:\n  - already-here.yaml\n  - ${secret}-sealed.yaml\n`,
       )
-      // The values did reach kubeseal, and nothing else.
-      expect(log("stdin")).toContain(`"name":"${manifest}"`)
+      for (const input of sealedInputs()) {
+        expect(input.metadata.name).toBe(secret)
+        for (const reference of itemFields) {
+          expect(plainData(input)).toContain(valueOf(reference))
+        }
+      }
       expectNoValue(
         [
           log("args"),
           ...output,
           ...tree.listChanges().map((c) => String(c.content)),
         ].join("\n"),
-        manifest,
       )
     },
   )
 
-  test.each(manifests)(
+  test.each(secrets)(
     "writes nothing and repeats no value when kubeseal fails for %s.",
-    async (manifest) => {
-      standIn("kubeseal", `echo "$*" >>"$STAND_IN/args"\ncat >&2\nexit 1`)
+    async (secret) => {
+      // Echoes its input back, as kubeseal reporting a bad input can.
+      standIn(
+        "kubeseal",
+        `echo "$*" >>"$STAND_IN/args"
+${keepInput}
+cat "$STAND_IN/stdin" >&2
+exit 1`,
+      )
       const tree = repository()
       const before = contents(tree)
 
-      const error = await secretsSealGenerator(tree, { env, manifest }).catch(
+      const error = await secretsSealGenerator(tree, { env, secret }).catch(
         (e: Error) => e,
       )
 
-      expect(String(error)).toContain(`kubeseal could not seal ${manifest}`)
+      expect(String(error)).toContain(`kubeseal could not seal ${secret}`)
       expect(changes(tree, before)).toEqual([])
-      expectNoValue(
-        [log("args"), String(error), ...output].join("\n"),
-        manifest,
-      )
+      expectNoValue([log("args"), String(error), ...output].join("\n"))
     },
   )
 
@@ -219,7 +261,7 @@ printf 'kind: SealedSecret\\n'`
     mockValues.set("op://home-ops/velero/s3-url", "disposable.example.com")
 
     await expect(
-      secretsSealGenerator(repository(), { env, manifest: "velero" }),
+      secretsSealGenerator(repository(), { env, secret: "velero" }),
     ).rejects.toThrow(/velero\/s3-url must be a URL(?!.*disposable)/)
   })
 
@@ -227,7 +269,7 @@ printf 'kind: SealedSecret\\n'`
     await expect(
       secretsSealGenerator(createTreeWithEmptyWorkspace(), {
         env,
-        manifest: "unpoller",
+        secret: "unpoller",
       }),
     ).rejects.toThrow("infrastructure/production/secrets/kustomization.yaml")
   })
@@ -240,12 +282,12 @@ printf 'kind: SealedSecret\\n'`
     "Unpoller",
     "constructor",
     "k8s",
-  ])("refuses the unregistered name %j before reading.", async (manifest) => {
+  ])("refuses the unregistered name %j before reading.", async (secret) => {
     const tree = repository()
     const before = contents(tree)
 
-    await expect(secretsSealGenerator(tree, { env, manifest })).rejects.toThrow(
-      `No registered secret belongs to a manifest named`,
+    await expect(secretsSealGenerator(tree, { env, secret })).rejects.toThrow(
+      `No registered field belongs to a Secret named`,
     )
     expect(mockReferences).toEqual([])
     expect(changes(tree, before)).toEqual([])
@@ -288,7 +330,7 @@ done
 exec "${real}" "$@"`,
       )
       const tree = repository()
-      await secretsSealGenerator(tree, { env, manifest: "velero" })
+      await secretsSealGenerator(tree, { env, secret: "velero" })
       const sealed = String(
         tree.read(`${infrastructure}/velero/velero-sealed.yaml`),
       )
