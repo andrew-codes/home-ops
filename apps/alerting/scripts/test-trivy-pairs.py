@@ -12,6 +12,9 @@ if mode not in ("before", "after"):
     raise SystemExit("usage: test-trivy-pairs.py before|after")
 before = mode == "before"
 
+# The four newer findings (CVE-2026-115490, CVE-2026-116375 and CVE-2026-123158 on Home Assistant, CVE-2026-123158
+# on kustomize-controller) come from the December 24 scans (Home Assistant 2026.12.2, 2026.12.3 and dev; kustomize v1.9.5),
+# not from the live metric. They use the tag the other pairs of their image use, so each image keeps one tag here.
 PAIRS = [
     ("ghcr.io", "flannel-io/flannel", "v0.26.4", "CVE-2025-68121", "1.24.13, 1.25.7, 1.26.0-rc.3"),
     ("ghcr.io", "flannel-io/flannel", "v0.26.4", "CVE-2026-111497", "1.2.1-r0"),
@@ -21,8 +24,12 @@ PAIRS = [
     ("ghcr.io", "flannel-io/flannel-cni-plugin", "v1.6.2-flannel1", "CVE-2026-31789", "3.5.6-r0"),
     ("ghcr.io", "fluxcd/kustomize-controller", "v1.9.5", "CVE-2026-111497", "1.2.1-r0"),
     ("ghcr.io", "fluxcd/kustomize-controller", "v1.9.5", "CVE-2026-60002", "10.2_p1-r2"),
+    ("ghcr.io", "fluxcd/kustomize-controller", "v1.9.5", "CVE-2026-123158", "10.2_p1-r1"),
     ("index.docker.io", "homeassistant/home-assistant", "2026.12", "CVE-2026-135736", "8.1.4-r0"),
     ("index.docker.io", "homeassistant/home-assistant", "2026.12", "CVE-2026-58016", "2.88.4-r1"),
+    ("index.docker.io", "homeassistant/home-assistant", "2026.12", "CVE-2026-115490", "3.6.8-r0"),
+    ("index.docker.io", "homeassistant/home-assistant", "2026.12", "CVE-2026-116375", "3.6.8-r0"),
+    ("index.docker.io", "homeassistant/home-assistant", "2026.12", "CVE-2026-123158", "10.3_p1-r2"),
     ("index.docker.io", "library/postgres", "18.3", "CVE-2025-68121", "1.24.13, 1.25.7, 1.26.0-rc.3"),
     ("index.docker.io", "library/postgres", "18.3", "CVE-2026-13221", "5.40.1-6+deb13u1"),
     ("index.docker.io", "library/postgres", "18.3", "CVE-2026-33845", "3.8.9-3+deb13u4"),

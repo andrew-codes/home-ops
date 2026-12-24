@@ -30,9 +30,11 @@ tests:
     interval: 1m
     input_series:
       # The listed CVE on the same image must be present, or the pause is not active in this test.
+      # CVE-2026-33186 is listed for kube-apiserver, not for Home Assistant, so on Home Assistant it is new.
+      # Its fixed version is a label fixture only; the scans show no unlisted critical fixable Home Assistant CVE.
       - series: 'trivy_vulnerability_id{image_registry="index.docker.io",image_repository="homeassistant/home-assistant",image_tag="2026.12.3",severity="Critical",fixed_version="8.1.4-r0",vuln_id="CVE-2026-135736"}'
         values: '1x15'
-      - series: 'trivy_vulnerability_id{image_registry="index.docker.io",image_repository="homeassistant/home-assistant",image_tag="2026.12.3",severity="Critical",fixed_version="3.6.8-r0",vuln_id="CVE-2026-115490"}'
+      - series: 'trivy_vulnerability_id{image_registry="index.docker.io",image_repository="homeassistant/home-assistant",image_tag="2026.12.3",severity="Critical",fixed_version="1.79.3",vuln_id="CVE-2026-33186"}'
         values: '1x15'
     alert_rule_test:
       - eval_time: 6m

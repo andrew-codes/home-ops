@@ -54,15 +54,13 @@ Reviewed vulnerabilities that are still fixable are paused in the alert, not in 
 - **Until 2027-01-31:** Home Assistant, Z-Wave JS UI and the NFS subdir provisioner.
 - **Until 2027-03-31:** kube-apiserver, kube-controller-manager, kube-scheduler, kube-proxy, etcd, CoreDNS, both Flannel images, Flux kustomize-controller and the PostgreSQL image.
 
-The alert lists the exact CVEs of each image from the live metric. A new CVE on a paused image, or a listed CVE on another image, still alerts, and the findings come back when the date passes. Add a CVE to a group only after review, and set the group's date to the time the fix is due.
+The alert lists the exact CVEs of each image from the live metric, and the four newer findings above from the December 24 scans. A new CVE on a paused image, or a listed CVE on another image, still alerts, and the findings come back when the date passes. Add a CVE to a group only after review, and set the group's date to the time the fix is due.
 
-Four newer findings are not paused. They come from scans of the next image versions, reviewed on 24 December 2026:
+Four newer findings are paused too, until their images' dates. They come from scans of the next image versions, reviewed on 24 December 2026:
 
-- **Home Assistant, CVE-2026-115490 and CVE-2026-116375** (package `mbedtls3`, 3.6.7-r0, fixed in 3.6.8-r0). Every Home Assistant image scanned (2026.12.2, 2026.12.3 and dev) still carries them. Whether Home Assistant uses this library was not checked.
-- **Home Assistant, CVE-2026-123158** (package `openssh`, 10.3_p1-r1, fixed in 10.3_p1-r2). Same images, same status; reachability was not checked.
-- **kustomize-controller, CVE-2026-123158** (package `openssh`, 10.2_p1-r0 in v1.9.5, fixed in 10.2_p1-r1). The cluster runs v1.9.5. v1.10.3 carries openssh 10.3_p1-r2 with no finding, so the Flux upgrade clears it.
-
-Whether these four join a pause is the captain's decision. Until then they alert once the operator's database reports them.
+- **Home Assistant, CVE-2026-115490 and CVE-2026-116375** (package `mbedtls3`, 3.6.7-r0, fixed in 3.6.8-r0), paused until 31 January 2027. Every Home Assistant image scanned (2026.12.2, 2026.12.3 and dev) still carries them. Whether Home Assistant uses this library was not checked.
+- **Home Assistant, CVE-2026-123158** (package `openssh`, 10.3_p1-r1, fixed in 10.3_p1-r2), paused until 31 January 2027. Same images, same status; reachability was not checked.
+- **kustomize-controller, CVE-2026-123158** (package `openssh`, 10.2_p1-r0 in v1.9.5, fixed in 10.2_p1-r1), paused until 31 March 2027. The cluster runs v1.9.5. v1.10.3 carries openssh 10.3_p1-r2 with no finding, so the Flux upgrade clears it.
 
 ## Checking the deployment
 
