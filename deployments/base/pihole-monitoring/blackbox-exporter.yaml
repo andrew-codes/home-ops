@@ -82,7 +82,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: blackbox-exporter
-          image: prom/blackbox-exporter:v0.28.0
+          image: prom/blackbox-exporter:v0.30.0
           args:
             - --config.file=/etc/blackbox/blackbox.yml
             # The ConfigMap keeps its name, so a change reaches the file but not
