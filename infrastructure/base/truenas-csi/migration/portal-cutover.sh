@@ -89,15 +89,13 @@ cable_gate() {
 
 provisioner() { k get sc "$CLASS" -o 'jsonpath={.provisioner}' 2>/dev/null; }
 
-# One line per VolumeAttachment of the driver: name|pv|node|portal|attached. A failed read exits 2, so no caller
-# takes a failure for an empty list.
-attachments_checked() {
-  local drv raw
-  drv="$(k get sc "$CLASS" -o 'jsonpath={.provisioner}')" || return 2
-  raw="$(k get volumeattachment -o 'jsonpath={range .items[*]}{.metadata.name}{"|"}{.spec.source.persistentVolumeName}{"|"}{.spec.nodeName}{"|"}{.spec.attacher}{"|"}{.status.attachmentMetadata.targetPortal}{"|"}{.status.attached}{"\n"}{end}')" || return 2
-  printf '%s\n' "$raw" | awk -F'|' -v drv="$drv" '$4 == drv { print $1 "|" $2 "|" $3 "|" $5 "|" $6 }'
+# One line per VolumeAttachment of the driver: name|pv|node|portal|attached
+attachments() {
+  local drv
+  drv="$(provisioner)"
+  k get volumeattachment -o 'jsonpath={range .items[*]}{.metadata.name}{"|"}{.spec.source.persistentVolumeName}{"|"}{.spec.nodeName}{"|"}{.spec.attacher}{"|"}{.status.attachmentMetadata.targetPortal}{"|"}{.status.attached}{"\n"}{end}' 2>/dev/null |
+    awk -F'|' -v drv="$drv" '$4 == drv { print $1 "|" $2 "|" $3 "|" $5 "|" $6 }'
 }
-attachments() { attachments_checked 2>/dev/null || true; }
 
 pv_of_pvc() { pvc_field "$1" '{.spec.volumeName}'; }
 

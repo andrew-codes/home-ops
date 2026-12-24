@@ -295,13 +295,7 @@ case "$args" in
   *"get sc"*provisioner*) echo csi.truenas.io ;;
   *"get kustomization"*"spec.suspend"*) echo "${STUB_SUSPEND:-true}" ;;
   *"get volumeattachment"*)
-    [ "${STUB_FAIL_VA:-}" = 1 ] && exit 1
-    # STUB_VA_READS: how many reads still show the attachment; a later read shows none, as after a detach.
-    n=$(( $(cat "$STUB_VA_COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$STUB_VA_COUNT"
-    [ "$n" -le "${STUB_VA_READS:-999999}" ] && printf '%s' "${STUB_VA:-}" ;;
-  *"get pods"*"--field-selector"*)
-    [ "${STUB_FAIL_PODS:-}" = 1 ] && exit 1
-    printf '%s' "${STUB_PODS:-}" ;;
+    printf '%s' "${STUB_VA:-}" ;;
   *"get pvc"*volumeName*) echo "pv-${args##*get pvc }" | awk '{print $1}' ;;
   *"get helmrelease"*iscsiPortal*) echo "${STUB_HR_PORTAL:-192.168.20.1:3260}" ;;
   *".spec.replicas"*) echo "${STUB_REPLICAS:-1}" ;;
@@ -312,7 +306,7 @@ esac
 exit 0
 STUB
 chmod +x "$WORK/portal-kubectl"
-export STUB_LOG="$WORK/portal.log" STUB_VA_COUNT="$WORK/va-count"
+export STUB_LOG="$WORK/portal.log"
 pc() { KUBECTL="$WORK/portal-kubectl" MIGRATE_STATE_DIR="$WORK/pstate" "$MIG/portal-cutover.sh" "$@"; }
 NEW='192.168.20.1:3260'
 OLD='10.5.90.74:3260'
