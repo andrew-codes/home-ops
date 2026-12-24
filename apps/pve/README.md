@@ -845,7 +845,7 @@ The storage port guard (section 13) is built for the I226-V chip of nic1 and ref
 2. Read the new port with `probe-storage` and make sure it is free (no bridge, no address). Pin its name first if it has a changing one.
 3. Take the old port out of the bridge, at the console or over the management bridge: `ip link set <old> nomaster`.
 4. Write the bridge with the new port: `PVE_STORAGE_NIC=<new> PVE_STORAGE_BRIDGE=apply OP_VAULT=home-ops nx run pve:deploy-storage`. It refuses while another physical port is in `vmbr1`, and a failed syntax check or `ifup` puts the previous file back (a file this run created is removed, a directory or link at that path is refused and never touched) and, after a failed `ifup`, takes the new port back out of the bridge with `ip link set <new> nomaster`.
-5. Move the cable from the old port to the new one (same switch port).
+5. Read the live bridge membership before the cable moves: `ls /sys/class/net/vmbr1/brif` must list `<new>` as the only physical port (a name with a `/sys/class/net/<name>/device` entry) and must still list k8s-main's tap (`tap120144i1`). If the old port is still listed, or the tap is missing, stop and use the way back below. Then move the cable from the old port to the new one (same switch port).
 6. Check: `STORAGE_LINKS_CABLED=confirmed PVE_STORAGE_NIC=<new> OP_VAULT=home-ops nx run pve:verify-storage`. It passes only when `<new>` is the one physical port of `vmbr1`.
 
 Way back, by how far the move got:
