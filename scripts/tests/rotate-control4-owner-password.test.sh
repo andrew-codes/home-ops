@@ -204,6 +204,8 @@ rm -rf "$WORK/repo/.yarn"
 cp -al "$REPO_ROOT/.yarn" "$WORK/repo/.yarn" 2>/dev/null \
   || { rm -rf "$WORK/repo/.yarn"; cp -a "$REPO_ROOT/.yarn" "$WORK/repo/.yarn"; }
 cp "$REPO_ROOT/scripts/bin/rotate-control4-owner-password.sh" "$WORK/repo/scripts/bin/"
+cp "$REPO_ROOT/tools/nx-secrets-generators/src/generators/"{secrets-seal.ts,kustomization-resource.js,kustomization-resource.d.ts} \
+  "$WORK/repo/tools/nx-secrets-generators/src/generators/"
 # The install is this machine's, not the repository's: its platform's packages
 # are untracked here, so the scratch clone commits them to start clean. The
 # deployment is copied from the working copy, which has the annotation this
@@ -213,7 +215,10 @@ cp "$REPO_ROOT/$DEPLOYMENT" "$WORK/repo/$DEPLOYMENT"
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$WORK/recovery.key" \
   -out "$WORK/repo/$PUBLIC_KEY" -subj /CN=rotate-test -days 1 >/dev/null 2>&1
 git -C "$WORK/repo" checkout -q -B "$BRANCH"
-git -C "$WORK/repo" add -A .yarn .pnp.cjs .pnp.loader.mjs scripts/bin "$DEPLOYMENT" "$PUBLIC_KEY"
+git -C "$WORK/repo" add -A .yarn .pnp.cjs .pnp.loader.mjs scripts/bin "$DEPLOYMENT" "$PUBLIC_KEY" \
+  tools/nx-secrets-generators/src/generators/secrets-seal.ts \
+  tools/nx-secrets-generators/src/generators/kustomization-resource.js \
+  tools/nx-secrets-generators/src/generators/kustomization-resource.d.ts
 git -C "$WORK/repo" commit -q -m "test: install and scripts under test"
 git clone -q --bare "$WORK/repo" "$WORK/origin.git"
 git -C "$WORK/repo" remote set-url origin "$WORK/origin.git"
@@ -274,6 +279,24 @@ unregistered_status=$?
 check "an unregistered seal is refused" test "$unregistered_status" -ne 0
 check "an unregistered seal leaves the vault unchanged" test "$(item_hash)" = "$before"
 check "an unregistered seal leaves the kustomization unchanged" cmp "$WORK/unregistered-index.yaml" "$WORK/repo/$index"
+cp "$WORK/vault-before-unregistered.json" "$VAULT_DIR/item.json"
+git -C "$WORK/repo" reset -q --hard "$tip_registered"
+git -C "$WORK/repo" remote set-url origin "$WORK/origin.git"
+git -C "$WORK/repo" fetch -q origin
+
+# A registered seal in a list the generator rejects must also leave the vault alone.
+awk 'NR == 1 { printf "resources: ["; next } { sub(/^  - /, ""); printf "%s%s", sep, $0; sep = ", " } END { print "]" }' \
+  "$WORK/repo/$index" >"$WORK/flow-index.yaml"
+cp "$WORK/flow-index.yaml" "$WORK/repo/$index"
+git -C "$WORK/repo" add "$index"
+git -C "$WORK/repo" commit -q -m 'test: use flow-style seal registration'
+git clone -q --bare "$WORK/repo" "$WORK/flow.git"
+git -C "$WORK/repo" remote set-url origin "$WORK/flow.git"
+(cd "$WORK/repo" && "${RUN[@]}") >"$WORK/flow.out" 2>&1
+flow_status=$?
+check "a flow-style registration is refused" test "$flow_status" -ne 0
+check "a flow-style registration leaves the vault unchanged" test "$(item_hash)" = "$before"
+check "a flow-style registration leaves the kustomization unchanged" cmp "$WORK/flow-index.yaml" "$WORK/repo/$index"
 cp "$WORK/vault-before-unregistered.json" "$VAULT_DIR/item.json"
 git -C "$WORK/repo" reset -q --hard "$tip_registered"
 git -C "$WORK/repo" remote set-url origin "$WORK/origin.git"

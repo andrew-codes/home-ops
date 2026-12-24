@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process"
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto"
 import path from "node:path"
 import { env } from "node:process"
+import { withKustomizationResource } from "./kustomization-resource"
 import { SecretsGeneratorSchema } from "./schema"
 
 // kubeseal (strict scope) refuses a secret without a namespace.
@@ -325,29 +326,21 @@ const targetOf = (k8sName: string) => {
 }
 
 // Adds a resource to the resources list of an existing kustomization.yaml, and
-// leaves the file as is when the resource is already listed.
+// leaves the file as is when the resource is already listed. The owner password
+// rotation checks its list with the same rule before it writes to 1Password.
 const addKustomizationResource = (
   tree: Tree,
   kustomizationPath: string,
   resource: string,
 ) => {
-  const current = tree.read(kustomizationPath)?.toString()
-  if (current === undefined) {
-    throw new Error(
-      `${kustomizationPath} does not exist, so ${resource} cannot be added to it.`,
-    )
+  const updated = withKustomizationResource(
+    kustomizationPath,
+    tree.read(kustomizationPath)?.toString(),
+    resource,
+  )
+  if (updated !== undefined) {
+    tree.write(kustomizationPath, updated)
   }
-  const entry = `  - ${resource}`
-  if (current.split("\n").some((line) => line.trim() === entry.trim())) {
-    return
-  }
-  const resourcesBlock = /^resources:[ \t]*\n(?:[ \t]+- .*(?:\n|$))*/m
-  const match = resourcesBlock.exec(current)
-  if (!match) {
-    throw new Error(`${kustomizationPath} has no resources list.`)
-  }
-  const block = match[0].endsWith("\n") ? match[0] : `${match[0]}\n`
-  tree.write(kustomizationPath, current.replace(match[0], `${block}${entry}\n`))
 }
 
 export async function secretsSealGenerator(

@@ -79,11 +79,11 @@ yarn nx g @ha/secrets:seal --help >/dev/null 2>&1 \
   || fail "the seal generator does not run. Run yarn install, then run the command again."
 (cd tools/nx-secrets-generators && yarn node -e '
   const fs = require("node:fs");
-  const { parse } = require("yaml");
-  const resources = parse(fs.readFileSync(process.argv[1], "utf8"))?.resources;
-  if (!Array.isArray(resources) || !resources.includes("control4-licenses-sealed.yaml")) process.exit(1);
+  const { withKustomizationResource } = require("./src/generators/kustomization-resource");
+  const index = process.argv[1];
+  if (withKustomizationResource(index, fs.readFileSync(index, "utf8"), "control4-licenses-sealed.yaml") !== undefined) process.exit(1);
 ' "$REPO/infrastructure/production/secrets/kustomization.yaml") >/dev/null 2>&1 \
-  || fail "the Control4 seal is not registered in the production secrets kustomization."
+  || fail "the Control4 seal is not registered in a supported production secrets kustomization."
 
 # The vault must be read with the desktop app's sign-in, not the service account
 # token, which cannot see this vault.
