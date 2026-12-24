@@ -2,6 +2,8 @@
 """Exercise both probe layers with real TCP sockets and an isolated firewall."""
 
 import glob
+import hashlib
+import itertools
 import json
 import os
 import pathlib
@@ -93,6 +95,28 @@ class ProbeTest(unittest.TestCase):
         self.assertEqual(checked.returncode, 0, checked.stderr)
         self.assertIn("blocked from the CI host", checked.stdout)
         self.assertIn("Public address: reachable", checked.stdout)
+
+        before_data, host_data, after_data, pod_data = (json.loads(path.read_text()) for path in (before, host, after, pod_file))
+        trial_before, trial_host, trial_after, trial_pod = (self.root / name for name in ("trial-before.json", "trial-host.json", "trial-after.json", "trial-pod.json"))
+        statuses = ("open", "refused", "timeout", "unproven")
+        passing = {("open", "refused", "open", "open"), ("open", "timeout", "open", "open")}
+        trial_pod.write_text(json.dumps(pod_data))
+        for first, observed, last, public in itertools.product(statuses, repeat=4):
+            first_record = dict(before_data, targets=[first, *before_data["targets"][1:]])
+            host_record = dict(host_data, targets=[observed, *host_data["targets"][1:]], public=public)
+            host_text = json.dumps(host_record)
+            last_record = dict(after_data, targets=[last, *after_data["targets"][1:]], host_result=hashlib.sha256(host_text.encode()).hexdigest())
+            trial_before.write_text(json.dumps(first_record))
+            trial_host.write_text(host_text)
+            trial_after.write_text(json.dumps(last_record))
+            result = self.probe("verify", "--before", trial_before, "--host-result", trial_host, "--after", trial_after, "--pod-result", trial_pod)
+            self.assertEqual(result.returncode == 0, (first, observed, last, public) in passing, (first, observed, last, public))
+
+        for github, target in itertools.product((True, False), statuses):
+            trial_pod.write_text(json.dumps(dict(pod_data, github=github, targets=[target, *pod_data["targets"][1:]])))
+            result = self.probe("verify", "--before", before, "--host-result", host, "--after", after, "--pod-result", trial_pod)
+            self.assertEqual(result.returncode == 0, (github, target) == (True, "refused"), (github, target))
+
         stale = json.loads(after.read_text())
         stale["observed_at"] = json.loads(before.read_text())["observed_at"] + 901
         after.write_text(json.dumps(stale))
