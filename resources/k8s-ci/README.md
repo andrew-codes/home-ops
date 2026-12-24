@@ -29,18 +29,58 @@ win.
 check of [`resources/firstmate-vm`](../firstmate-vm/README.md) counts every VM in the Proxmox
 cluster until that check changes. This VM can make it stop even though it runs on another node.
 
+## Trust the machines
+
+`provision`, `deploy`, `verify` and `destroy` check who they talk to. They act as root and send the
+Proxmox root password, so they stop at an unknown SSH host key or certificate. Set this up once on
+the MacBook Pro.
+
+**SSH host keys of the two Proxmox nodes.** The logins use `~/.ssh/known_hosts`. `pve:deploy` adds
+keys there without a check, so compare each one:
+
+1. In the node's shell in the Proxmox web UI, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
+2. On the MacBook Pro, run `ssh-keygen -l -F <host>`, with `<host>` as the `pve-node-2/host` field
+   has it. The ED25519 fingerprint must match.
+3. If no key is listed, run `ssh andrew@<host>` and compare the fingerprint before you accept it.
+4. Do the same for pve-next with the `pve-next/host` field.
+
+`provision` records the key of the VM itself. It reads the key through the node's guest agent.
+
+**The Proxmox certificate.** Terraform calls the API of pve-next and checks its certificate against
+the macOS keychain. Copy the cluster's CA over the checked SSH login, then trust it for TLS:
+
+```sh
+ssh -o StrictHostKeyChecking=yes andrew@<pve-next host> sudo cat /etc/pve/pve-root-ca.pem >pve-root-ca.pem
+security add-trusted-cert -r trustRoot -p ssl -k ~/Library/Keychains/login.keychain-db pve-root-ca.pem
+```
+
+The `pve-next/host` value must be a name or an address that the certificate lists. On pve-next,
+`openssl x509 -in /etc/pve/local/pve-ssl.pem -noout -ext subjectAltName` shows them.
+
+**When a key changes:**
+
+- A node is reinstalled: run `ssh-keygen -R <host>`, then compare and add the new key.
+- The VM is rebuilt: `provision` replaces its key.
+- You use another computer: repeat the steps above, then run `provision`. It records the VM's key
+  and leaves the VM as it is.
+- The cluster CA is replaced: delete the old certificate in Keychain Access, then add the new one.
+
 ## Run order
 
-Run these from the MacBook Pro. The VM accepts SSH and the Kubernetes API from it only.
+Run these from the MacBook Pro. The VM accepts SSH and the Kubernetes API from it only. Do
+[Trust the machines](#trust-the-machines) before step 3.
 
 1. Set up the new node, then join it to the Proxmox cluster ([adding another node](../../apps/pve/README.md#adding-another-node),
    [forming the cluster](../../apps/pve/README.md#forming-the-cluster)).
    `provision` stops before any write if the node is not in the cluster. A VM or a template made
    before the join blocks the join.
-2. `OP_VAULT=home-ops nx run resource-k8s-ci:provision --diskStorage=<storage>`. On the node,
+2. Before the first `provision`, make sure that the nightly PBS job leaves VM `30200` out. The
+   operator runs `OP_VAULT=home-ops nx run pve:deploy`. Then read the job back on pve-next:
+   `sudo pvesh get /cluster/backup/daily-pbs --output-format json` must show `"exclude":"30200"`.
+3. `OP_VAULT=home-ops nx run resource-k8s-ci:provision --diskStorage=<storage>`. On the node,
    `pvesm status` lists the storages. There is no default.
-3. `OP_VAULT=home-ops nx run resource-k8s-ci:deploy`
-4. `OP_VAULT=home-ops nx run resource-k8s-ci:verify`
+4. `OP_VAULT=home-ops nx run resource-k8s-ci:deploy`
+5. `OP_VAULT=home-ops nx run resource-k8s-ci:verify`
 
 `provision` reads the fields `pve-node-2/hostname`, `pve-node-2/host`, `pve-next/host`,
 `pve-next/password`, `proxmox/ssh-key/public` and `dev/ssh-key/public`.
@@ -63,7 +103,7 @@ The nightly PBS job in [`apps/pve`](../../apps/pve/README.md#6-backup-job-tasksb
 this VM out. The job on the Proxmox host changes at the next `deploy` of pve-next.
 
 `nx run resource-k8s-ci:destroy` removes the VM and its kubeconfig. It stops if the Terraform state
-(key `k8s-ci/terraform.tfstate`) tracks anything else. The template stays for the next `provision`.
+(key `k8s-ci/terraform.tfstate`) tracks anything else, or if its destroy plan reaches any other guest. The template stays for the next `provision`.
 
 The disk is the only copy of the cluster's data. After a rebuild, seal every sealed secret of this
 cluster again, because the sealing key is new.
@@ -72,10 +112,10 @@ cluster again, because the sealing key is new.
 
 ## Tests
 
-| Target         | What it does                                                                                             |
-| -------------- | -------------------------------------------------------------------------------------------------------- |
-| `lint`         | Ansible syntax checks, `terraform fmt`, `terraform validate` and a plan with a mocked provider           |
-| `test`         | The scripts, the node preparation play against stand-in Proxmox commands, and the two gates case by case |
-| `test/cluster` | `deploy` and `verify` against k3s in a privileged container, with a throwaway kubeconfig. Needs Docker.  |
+| Target         | What it does                                                                                      |
+| -------------- | ------------------------------------------------------------------------------------------------- |
+| `lint`         | Ansible syntax checks, Terraform format, validation, a mocked plan and the certificate refusal    |
+| `test`         | The scripts, the two node plays against stand-in Proxmox commands, and the two gates case by case |
+| `test/cluster` | `deploy` and `verify` over SSH against k3s in a privileged container. Needs Docker.               |
 
 No test reaches a Proxmox node.

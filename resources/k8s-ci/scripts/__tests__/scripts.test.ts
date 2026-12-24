@@ -15,7 +15,6 @@ jest.mock("@ha/terraform", () => ({
   plan: jest.fn(),
   applyPlan: jest.fn(),
   statePull: jest.fn(),
-  destroy: jest.fn(),
 }))
 jest.mock("@ha/logger", () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
@@ -132,7 +131,8 @@ describe("provision", () => {
     })
   })
 
-  it("runs no Terraform when the node is refused, such as before the cluster join", async () => {
+  // The state is read from its backend before this; nothing there or on Proxmox is written.
+  it("plans and applies nothing when the node is refused, such as before the cluster join", async () => {
     jest.mocked(runPlaybook).mockRejectedValue(new Error("Nothing was changed"))
 
     await expect(run()).rejects.toThrow("Nothing was changed")
@@ -148,6 +148,19 @@ describe("provision", () => {
     await expect(run()).rejects.toThrow("would delete or replace")
 
     expect(terraform.applyPlan).not.toHaveBeenCalled()
+  })
+
+  // apps/pve logs in with the field as saved, spaces included.
+  it("hands Terraform the saved Proxmox password unchanged", async () => {
+    await provision(
+      configurationApi({ "pve-next/password": " spaced password " }),
+      undefined,
+      { diskStorage: "tank-vm" },
+    )
+
+    expect(jest.mocked(terraform.plan).mock.calls[0][0]).toMatchObject({
+      pmPassword: " spaced password ",
+    })
   })
 
   it("stops before anything without a disk storage", async () => {
@@ -173,22 +186,57 @@ describe("provision", () => {
 describe("destroy", () => {
   beforeEach(() => {
     fs.writeFileSync(kubeconfigPath, "kubeconfig")
+    jest.mocked(terraform.statePull).mockResolvedValue(state(ciVm))
   })
 
-  it("destroys the CI VM and removes its kubeconfig", async () => {
-    jest.mocked(terraform.statePull).mockResolvedValue(state(ciVm))
+  // What `terraform plan -destroy` reports: `before` is the guest as refreshed.
+  const removal = (
+    address: string,
+    before: { vmid: number; name: string },
+  ) => ({
+    address,
+    change: { actions: ["delete"], before },
+  })
+  const destroyPlan = (...changes: ReturnType<typeof removal>[]) => {
+    const plan = { file: "destroy-plan", resource_changes: changes }
+    jest.mocked(terraform.plan).mockResolvedValue(plan)
+    return plan
+  }
+  const own = removal("proxmox_vm_qemu.k8s_ci", ciVm)
+
+  it("applies the checked destroy plan and removes the kubeconfig", async () => {
+    const plan = destroyPlan(own)
 
     await destroy(configurationApi())
 
-    expect(jest.mocked(terraform.destroy).mock.calls).toHaveLength(1)
-    expect(jest.mocked(terraform.destroy).mock.calls[0][0]).toMatchObject({
-      vmId: "30200",
-      targetNode: "node-b",
+    expect(jest.mocked(terraform.plan).mock.calls[0][3]).toEqual({
+      destroy: true,
     })
+    expect(jest.mocked(terraform.applyPlan).mock.calls[0][0]).toBe(plan)
     expect(fs.existsSync(kubeconfigPath)).toBe(false)
   })
 
-  it("destroys nothing when the state tracks another guest", async () => {
+  it.each([
+    [
+      "another guest now holds the VM's id",
+      [removal("proxmox_vm_qemu.k8s_ci", { vmid: 30200, name: "other" })],
+    ],
+    [
+      "it would also delete another resource",
+      [own, removal("proxmox_vm_qemu.other", { vmid: 30100, name: "other" })],
+    ],
+  ])("destroys nothing when %s", async (_case, changes) => {
+    destroyPlan(...changes)
+
+    await expect(destroy(configurationApi())).rejects.toThrow(
+      "Nothing was destroyed",
+    )
+
+    expect(terraform.applyPlan).not.toHaveBeenCalled()
+    expect(fs.existsSync(kubeconfigPath)).toBe(true)
+  })
+
+  it("plans nothing when the state tracks another guest", async () => {
     jest
       .mocked(terraform.statePull)
       .mockResolvedValue(state(ciVm, { vmid: 30100, name: "firstmate" }))
@@ -197,14 +245,16 @@ describe("destroy", () => {
       "Nothing was changed",
     )
 
-    expect(terraform.destroy).not.toHaveBeenCalled()
+    expect(terraform.plan).not.toHaveBeenCalled()
     expect(fs.existsSync(kubeconfigPath)).toBe(true)
   })
 
-  it("runs no destroy when there is no VM", async () => {
+  it("plans nothing when there is no VM", async () => {
+    jest.mocked(terraform.statePull).mockResolvedValue(state())
+
     await destroy(configurationApi())
 
-    expect(terraform.destroy).not.toHaveBeenCalled()
+    expect(terraform.plan).not.toHaveBeenCalled()
   })
 })
 

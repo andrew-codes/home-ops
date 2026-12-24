@@ -18,7 +18,7 @@ project's `provision.tf` names its own key:
 | `apps/tailscale`         | `tailscale/terraform.tfstate`    |
 
 Every clone uses the same files. Deleting a clone, running the tests or running `clean/provision` cannot remove them.
-`apply`, `plan`, `applyPlan`, `destroy` and `statePull` read the bucket from the 1Password item `terraform-state` (vault from
+`apply`, `plan`, `applyPlan` and `statePull` read the bucket from the 1Password item `terraform-state` (vault from
 `OP_VAULT`), run `terraform init --upgrade` and give Terraform the key as `AWS_*`
 variables:
 

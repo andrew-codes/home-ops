@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Runs the real deploy and verify playbooks against k3s in a privileged Ubuntu 24.04
-# container, with a throwaway kubeconfig. It pulls the public Flux artifact, so it needs
-# the internet and Docker. No Proxmox node is reached.
+# Runs the real deploy and verify playbooks over SSH against k3s in a privileged Ubuntu
+# 24.04 container, with a throwaway key, known hosts file and kubeconfig. It pulls the
+# public Flux artifact, so it needs the internet and Docker. No Proxmox node is reached.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# As runPlaybook does for every project: the playbooks have to check host keys themselves.
+export ANSIBLE_HOST_KEY_CHECKING=False
 name="k8s-ci-test-$$"
 work="$(mktemp -d)"
 cleanup() {
@@ -21,17 +23,16 @@ docker run -d --name "$name" --privileged --cgroupns=private --tmpfs /run --tmpf
   k8s-ci-test-guest >/dev/null
 ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name")"
 kubeconfig="$work/kube/config"
-# Host variables, not extra variables: those would also send the tasks delegated to
-# localhost into the container.
-echo "$name ansible_connection=community.docker.docker ansible_python_interpreter=/usr/bin/python3" >"$work/inventory"
+ssh-keygen -q -t ed25519 -N '' -C test -f "$work/key"
+docker exec -i "$name" sh -c 'mkdir -m 700 -p /root/.ssh && cat >/root/.ssh/authorized_keys' <"$work/key.pub"
+# Host variables, not extra variables: those would also reach the tasks delegated to localhost.
+echo "$name ansible_host=$ip ansible_ssh_private_key_file=$work/key ansible_python_interpreter=/usr/bin/python3" >"$work/inventory"
 
-# clusters/ci comes with the runner manifests; until the artifact holds it, apply a
-# small path that every published artifact has.
 play() {
   local playbook="$1"
   shift
   ansible-playbook --inventory "$work/inventory" "src/deployment/$playbook" \
-    --extra-vars "node_ip=$ip kubeconfig_path=$kubeconfig flux_path=./infrastructure/base/sealed-secrets" \
+    --extra-vars "node_ip=$ip kubeconfig_path=$kubeconfig known_hosts_file=$work/known_hosts" \
     "$@" 2>&1 | tee "$work/last.log"
 }
 fail() {
@@ -40,6 +41,24 @@ fail() {
 }
 pass() { echo "PASS - $*"; }
 
+# clusters/ci comes with the runner manifests; until the artifact holds it, verify
+# applies a small path that every published artifact has.
+# What provision.yml records from the guest agent.
+trust() { echo "$ip $(cut -d' ' -f1,2 <<<"$1")" >"$work/known_hosts"; }
+# Returns when boot is complete, so sshd listens. A container reports "degraded".
+docker exec "$name" systemctl is-system-running --wait >/dev/null || true
+: >"$work/known_hosts"
+for known in "no key" "another key"; do
+  if play deploy.yml >/dev/null; then
+    fail "deploy logged in with $known trusted"
+  fi
+  grep -q "Host key verification failed" "$work/last.log" || fail "with $known trusted, deploy failed for another reason"
+  trust "$(cat "$work/key.pub")"
+done
+pass "deploy refuses a host whose key is not the trusted one"
+trust "$(docker exec "$name" cat /etc/ssh/ssh_host_ed25519_key.pub)"
+
+stand_in=(--extra-vars "flux_path=./infrastructure/base/sealed-secrets")
 previous=(--extra-vars "k3s_version=v1.36.8+k3s1 k3s_sha256=6f549a6b19f92a3626de9490ac63ae5286504e42de05aca58de85a7d95ac0ae8")
 
 if play deploy.yml --extra-vars "k3s_sha256=$(printf '0%.0s' {1..64})" >/dev/null; then
@@ -49,24 +68,46 @@ docker exec "$name" test ! -e /usr/local/bin/k3s || fail "a binary with a wrong 
 pass "a wrong checksum installs nothing"
 
 play deploy.yml "${previous[@]}"
-pass "the previous minor version deploys on a fresh machine"
+[ "$(kubectl --kubeconfig "$kubeconfig" get kustomization default -n default -o jsonpath='{.spec.path}')" = "./clusters/ci" ] ||
+  fail "Flux was not pointed at ./clusters/ci"
+pass "the previous minor version deploys on a fresh machine and Flux reads ./clusters/ci"
+play deploy.yml "${previous[@]}" "${stand_in[@]}"
 grep -q "client-key-data" "$work/last.log" && fail "the kubeconfig was printed"
 [ "$(stat -c %a "$kubeconfig")" = 600 ] || fail "the kubeconfig is not mode 600"
-play verify.yml "${previous[@]}"
+play verify.yml "${previous[@]}" "${stand_in[@]}"
 pass "verify passes"
 
-play deploy.yml "${previous[@]}"
+play deploy.yml "${previous[@]}" "${stand_in[@]}"
 grep -Eq 'changed=0 .*failed=0' "$work/last.log" || fail "a second deploy changed something"
 pass "a second deploy changes nothing"
 
-play deploy.yml
+# A repaired file restarts k3s even though the stamp still matches.
+docker exec "$name" sh -c 'echo "# drift" >>/etc/rancher/k3s/config.yaml'
+started() { docker exec "$name" systemctl show k3s -p ActiveEnterTimestampMonotonic --value; }
+before="$(started)"
+play deploy.yml "${previous[@]}" "${stand_in[@]}"
+[ "$(started)" != "$before" ] || fail "k3s was not restarted after its settings were repaired"
+pass "a repaired settings file restarts k3s"
+
+# Also checks that a corrupt local kubeconfig fails verify without being printed.
+cp "$kubeconfig" "$work/good"
+sed -i 's/client-key-data: .*/client-key-data: bm90IGEga2V5/' "$kubeconfig"
+if play verify.yml "${previous[@]}" "${stand_in[@]}"; then
+  fail "verify passed with a broken kubeconfig"
+fi
+grep -q "FAIL - the kubeconfig for env ci reads the cluster" "$work/last.log" || fail "verify did not name the kubeconfig"
+grep -q "bm90IGEga2V5" "$work/last.log" && fail "the kubeconfig was printed"
+cp "$work/good" "$kubeconfig"
+pass "verify fails on a broken kubeconfig"
+
+play deploy.yml "${stand_in[@]}"
 [ "$(kubectl --kubeconfig "$kubeconfig" get node k8s-ci -o jsonpath='{.status.nodeInfo.kubeletVersion}')" = "v1.37.4+k3s1" ] ||
   fail "the node did not move to the pinned version"
-play verify.yml
+play verify.yml "${stand_in[@]}"
 pass "a changed pin and another deploy upgrades one minor version"
 
 for refused in v1.39.0+k3s1 v1.36.8+k3s1; do
-  if play deploy.yml --extra-vars "k3s_version=$refused" >/dev/null; then
+  if play deploy.yml "${stand_in[@]}" --extra-vars "k3s_version=$refused" >/dev/null; then
     fail "$refused was accepted"
   fi
   grep -q "Nothing was changed" "$work/last.log" || fail "$refused failed for another reason"
@@ -76,7 +117,7 @@ done
 pass "a skipped minor version and a downgrade are refused before anything changes"
 
 docker exec "$name" systemctl stop prometheus-node-exporter
-if play verify.yml; then
+if play verify.yml "${stand_in[@]}"; then
   fail "verify passed with node metrics stopped"
 fi
 grep -q "FAIL - node metrics answer" "$work/last.log" || fail "verify did not name the failed check"

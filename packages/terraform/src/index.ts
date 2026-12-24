@@ -140,35 +140,22 @@ const apply = async (
   ).finally(() => rmSync(file, { force: true }))
 }
 
-/** Destroys everything the state tracks, so the caller checks what that is first. */
-const destroy = async (
-  vars?: Record<string, any> | undefined,
-  cwd?: string | undefined,
-  dataDir?: string | undefined,
-): Promise<void> => {
-  logger.info("Destroying with terraform")
-  await run(
-    `terraform init --upgrade && terraform destroy --auto-approve`,
-    vars,
-    cwd,
-    dataDir,
-  )
-}
-
 /**
  * Plans without applying: initialises, saves the plan and returns it as
  * `terraform show -json` prints it, with the file it is in, so the caller can refuse a plan
  * that destroys anything before it hands the plan to `applyPlan`. Nothing is changed.
+ * With `destroy` it plans the removal of everything the state tracks.
  */
 const plan = async (
   vars?: Record<string, any> | undefined,
   cwd?: string | undefined,
   dataDir?: string | undefined,
+  { destroy = false }: { destroy?: boolean } = {},
 ): Promise<SavedPlan> => {
   logger.info("Planning terraform")
   const file = newPlanFile()
   await run(
-    `terraform init --upgrade && terraform plan --out="${file}"`,
+    `terraform init --upgrade && terraform plan ${destroy ? "-destroy " : ""}--out="${file}"`,
     vars,
     cwd,
     dataDir,
@@ -218,5 +205,5 @@ type TerraformPlan = {
 /** A plan and the file it is saved in, which only `applyPlan` needs. */
 type SavedPlan = TerraformPlan & { file: string }
 
-export { apply, applyPlan, destroy, plan, statePull }
+export { apply, applyPlan, plan, statePull }
 export type { TerraformPlan }

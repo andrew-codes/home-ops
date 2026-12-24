@@ -17,7 +17,7 @@
     "compile": "nx run-many --target=compile --parallel --projects",
     "compile/all": "nx run-many --target=compile --parallel --all",
     "manual-deploy": "nx run manual-deployment:dispatch --skip-nx-cache --targetProjects",
-    "deploy/all": "nx run-many --target=deploy --parallel --all --exclude=andrew-mbp,backups,dorri-mbp,firstmate-vm,gaming-pc,pve,truenas,windows-dev",
+    "deploy/all": "nx run-many --target=deploy --parallel --all --exclude=andrew-mbp,backups,dorri-mbp,firstmate-vm,gaming-pc,pve,resource-k8s-ci,truenas,windows-dev",
     "initialize-secrets": "nx run-many --target=initialize-secrets --parallel --all",
     "provision": "nx run-many --target=provision --projects",
     "start": "nx run-many --target=serve --parallel --verbose --projects",

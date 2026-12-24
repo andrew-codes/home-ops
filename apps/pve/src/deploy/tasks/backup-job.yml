@@ -161,7 +161,7 @@
       - --notification-mode
       - notification-system
       - --comment
-      - "Guests to PBS, managed by apps/pve"
+      - "{{ backup_job_comment }}"
   when: backup_job_id not in (backup_jobs.stdout | from_json | map(attribute='id') | list)
 
 - name: Reconcile the daily backup job if it drifted
@@ -184,6 +184,8 @@
       - "1"
       - --notification-mode
       - notification-system
+      - --comment
+      - "{{ backup_job_comment }}"
   vars:
     backup_current_job: >-
       {{ backup_jobs.stdout | from_json | selectattr('id', 'equalto', backup_job_id) | list | first | default({}) }}
@@ -194,6 +196,7 @@
       or (backup_current_job.storage | default('')) != pbs_storage_id
       or not (backup_current_job.all | default(0) | bool)
       or (backup_current_job.exclude | default('') | string) != backup_exclude_vmids
+      or (backup_current_job.comment | default('')) != backup_job_comment
       or (backup_current_job.mode | default('')) != 'snapshot'
       or not (backup_current_job.enabled | default(1) | bool)
       or (backup_current_job['notification-mode'] | default('auto')) != 'notification-system'

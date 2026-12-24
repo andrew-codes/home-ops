@@ -1,0 +1,12 @@
+---
+# Every login of this project checks the host key, whatever the caller's
+# environment says (runPlaybook sets ANSIBLE_HOST_KEY_CHECKING=False): these runs
+# act as root and carry the cluster's admin key.
+ansible_host_key_checking: true
+# A shared connection that another run left open would be reused without a check.
+ansible_ssh_args: -C -o ControlPath=none
+# "yes", so an unknown host fails instead of asking.
+ansible_ssh_common_args: >-
+  -o StrictHostKeyChecking=yes -o "UserKnownHostsFile={{ known_hosts_file }}" {{ host_key_options | default('') }}
+# Overridable so the tests can use a file of their own.
+known_hosts_file: ~/.ssh/known_hosts

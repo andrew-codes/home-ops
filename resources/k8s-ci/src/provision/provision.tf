@@ -23,10 +23,12 @@ terraform {
 }
 
 provider "proxmox" {
-  pm_api_url      = var.pmApiUrl
-  pm_user         = var.pmUsername
-  pm_password     = var.pmPassword
-  pm_tls_insecure = true
+  pm_api_url  = var.pmApiUrl
+  pm_user     = var.pmUsername
+  pm_password = var.pmPassword
+  # The password goes over this connection. The machine that runs Terraform has to
+  # trust the Proxmox cluster's CA (README.md, "Trust the machines").
+  pm_tls_insecure = false
   pm_log_enable   = false
 }
 

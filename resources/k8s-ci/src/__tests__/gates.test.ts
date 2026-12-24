@@ -10,7 +10,8 @@ import path from "node:path"
 //   one quorate cluster, and the play runs on the CI node.
 //
 //   deploy never replaces k3s with an older version, another major version or a
-//   version more than one minor ahead of the one installed.
+//   version more than one minor ahead of the one installed, and replaces nothing
+//   when it cannot read the installed version.
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "k8s-ci-gates-"))
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }))
@@ -180,6 +181,15 @@ describe("the k3s version gate", () => {
       .slice(1)
       .map(Number)
 
+  // A stand-in for the installed binary: what its `--version` prints.
+  const binary = (name: string, script: string): string => {
+    const file = path.join(tmp, name)
+    fs.writeFileSync(file, `#!/bin/sh\n${script}\n`, { mode: 0o755 })
+    return file
+  }
+  const says = (version: string) =>
+    `echo 'k3s version ${version} (0123abcd)'\necho 'go version go1.25.5'`
+
   it("lets a pin through only when it follows the installed version", () => {
     const pairs = [undefined, ...versions].flatMap((installed) =>
       versions.map((pin) => ({ installed, pin })),
@@ -187,14 +197,12 @@ describe("the k3s version gate", () => {
 
     const results = accepted(
       path.join(__dirname, "../deployment/tasks/version-gate.yml"),
-      pairs.map(({ installed, pin }, index) => {
-        const state_dir = path.join(tmp, `installed-${index}`)
-        fs.mkdirSync(state_dir)
-        if (installed) {
-          fs.writeFileSync(path.join(state_dir, "k3s-version"), installed)
-        }
-        return { state_dir, k3s_version: pin }
-      }),
+      pairs.map(({ installed, pin }, index) => ({
+        k3s_binary: installed
+          ? binary(`k3s-${index}`, says(installed))
+          : path.join(tmp, "no-k3s"),
+        k3s_version: pin,
+      })),
     )
 
     const follows = pairs.map(({ installed, pin }) => {
@@ -209,4 +217,24 @@ describe("the k3s version gate", () => {
       pairs.filter((_pair, i) => follows[i]),
     )
   }, 180000)
+
+  it("lets no pin through when the installed version cannot be read", () => {
+    const unreadable = [
+      "exit 1",
+      "true",
+      "echo 'Segmentation fault'",
+      "echo 'k3s version dev (0123abcd)'",
+      `${says("v1.37.4+k3s1")}\nexit 2`,
+    ]
+
+    const results = accepted(
+      path.join(__dirname, "../deployment/tasks/version-gate.yml"),
+      unreadable.map((script, index) => ({
+        k3s_binary: binary(`broken-${index}`, script),
+        k3s_version: "v1.37.4+k3s1",
+      })),
+    )
+
+    expect(results).toEqual(unreadable.map(() => false))
+  }, 60000)
 })

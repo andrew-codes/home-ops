@@ -38,7 +38,9 @@ const loadSettings = async (
     nodeName,
     nodeHost: await requireConfig(configurationApi, "pve-node-2/host"),
     pveHost: await requireConfig(configurationApi, "pve-next/host"),
-    pmPassword: await requireConfig(configurationApi, "pve-next/password"),
+    pmPassword: await requireConfig(configurationApi, "pve-next/password", {
+      verbatim: true,
+    }),
     sshPublicKeys: parseSshPublicKeyFields([
       {
         field: "proxmox/ssh-key/public",

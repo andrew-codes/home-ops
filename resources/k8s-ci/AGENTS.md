@@ -1,8 +1,8 @@
 This project defines the CI cluster VM `k8s-ci`. Read [README.md](README.md) before changing anything here.
 
-# Never Run `provision`, `deploy`, `verify` Or `destroy` From An Agent Session
+# Building And Running Are Separate Work
 
-They change or reach live machines. The operator runs them from the MacBook Pro. Validate with `lint`, `test` and `test/cluster`, which reach no host.
+To change this project, validate with `lint`, `test` and `test/cluster`, which reach no host. `provision`, `deploy` and `verify` reach live machines: run them only when your work is to bring up or operate this cluster, only from the MacBook Pro, and follow the [README run order](README.md#run-order). `destroy` deletes the cluster's data, so get the operator's approval first. `pve:deploy` stays with the operator ([apps/pve](../../apps/pve/AGENTS.md)).
 
 # Shared Values
 

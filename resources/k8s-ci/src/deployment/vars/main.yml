@@ -3,6 +3,7 @@
 # `nx run resource-k8s-ci:deploy`; k3s moves one minor version at a time.
 k3s_version: v1.37.4+k3s1
 k3s_sha256: ad6b0a993104a25431e33689048daa021c446e0dbe084da22ab3efe4cea65107
+k3s_binary: /usr/local/bin/k3s
 flux_version: 2.9.5
 flux_sha256: b853df82adfd7736f580692f9f734473d571606307139f8fd20c2a80dd1ff473
 

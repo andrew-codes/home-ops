@@ -25,16 +25,9 @@
   ansible.builtin.get_url:
     url: https://github.com/k3s-io/k3s/releases/download/{{ k3s_version | urlencode }}/k3s
     checksum: sha256:{{ k3s_sha256 }}
-    dest: /usr/local/bin/k3s
+    dest: "{{ k3s_binary }}"
     mode: "0755"
-
-# Recorded now, not once the node is Ready: a k3s that started and never became
-# Ready may already have migrated the datastore, so the pin must not go back.
-- name: Record the installed version
-  ansible.builtin.copy:
-    content: "{{ k3s_version }}"
-    dest: "{{ state_dir }}/k3s-version"
-    mode: "0644"
+  register: k3s_download
 
 - name: Write the k3s settings
   ansible.builtin.template:
@@ -49,6 +42,13 @@
     dest: /etc/systemd/system/k3s.service
     mode: "0644"
   register: k3s_unit
+
+# Forgetting the stamp makes this run, or the next one if this one stops, restart.
+- name: Forget what k3s was started with when a file changed
+  ansible.builtin.file:
+    path: "{{ state_dir }}/k3s-started"
+    state: absent
+  when: k3s_download is changed or k3s_config is changed or k3s_unit is changed
 
 # The stamp is written only after k3s started with these, so a run that stopped
 # between writing and restarting still restarts on the next one.

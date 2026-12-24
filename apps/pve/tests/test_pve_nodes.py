@@ -42,6 +42,7 @@ PVE_NEXT_VARS = {
     "pbs_datastore": "main",
     "backup_job_id": "daily-pbs",
     "backup_job_schedule": "21:00",
+    "backup_job_comment": "Every guest but the CI machine to PBS, managed by apps/pve",
     "backup_exclude_vmids": "30200",
     "backup_notify_email": "notify@smith-simms.family",
     "backup_notify_target": "backup-failures-mail",

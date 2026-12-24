@@ -6,8 +6,11 @@
   remote_user: root
   vars_files:
     - vars/main.yml
+    - ../ssh.yml
   vars:
     node_name: k8s-ci
+    # provision recorded this key type, and an older entry of another type must not win.
+    host_key_options: -o HostKeyAlgorithms=ssh-ed25519
     kubectl: /usr/local/bin/k3s kubectl
 
   tasks:
@@ -63,12 +66,32 @@
       delegate_to: localhost
       become: false
 
+    # The checks above use the guest's own admin file, which says nothing about this one.
+    - name: Read the cluster with the kubeconfig for env ci
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - "{{ kubeconfig_path }}"
+          - --request-timeout=15s
+          - get
+          - node
+          - "{{ node_name }}"
+          - --output=name
+      register: kubeconfig_read
+      delegate_to: localhost
+      become: false
+      failed_when: false
+      changed_when: false
+      no_log: true
+
     - name: Report
       vars:
         results: >-
           {{ checks.results | map(attribute='rc') | map('int') | zip(checks.results | map(attribute='item.name'))
              | list + [[0 if kubeconfig.stat.exists and kubeconfig.stat.mode == '0600' else 1,
-             'the kubeconfig for env ci is here, readable only by its owner']] }}
+             'the kubeconfig for env ci is here, readable only by its owner'],
+             [kubeconfig_read.rc, 'the kubeconfig for env ci reads the cluster']] }}
       ansible.builtin.debug:
         msg: "{{ ('PASS' if item.0 == 0 else 'FAIL') ~ ' - ' ~ item.1 }}"
       loop: "{{ results }}"
