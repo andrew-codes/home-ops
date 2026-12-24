@@ -674,7 +674,7 @@ describe("the iscsi-lock-cleaner DaemonSet", () => {
         bsd
           ? 'if [ "$1" = -u ] && [ "$2" = -d ]; then at=$3; shift 3; set -- -u -r "${at#@}" "$@"; fi\n'
           : ""
-      }PATH="${process.env.PATH}" exec ${bsd ? "/usr/bin/date" : "date"} "$@"\n`,
+      }PATH="${process.env.PATH}" exec ${bsd ? "/bin/date" : "date"} "$@"\n`,
       { mode: 0o755 },
     )
     if (bsd) {
