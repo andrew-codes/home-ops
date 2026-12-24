@@ -1,11 +1,11 @@
 ---
-# The daily backup of every guest to the PBS storage, and the notification that
+# The daily backup of every guest, except backup_exclude_vmids, to the PBS storage, and the notification that
 # mails backup failures (and only failures) to backup_notify_email. Both are
 # cluster-wide objects, kept with pvesh, so the play can run again without
 # creating a second copy:
 #
-#   job      daily at backup_job_schedule, selection mode "all", mode snapshot,
-#            enabled, notification through the Proxmox notification system
+#   job      daily at backup_job_schedule, selection mode "all" less the excluded ids, mode
+#            snapshot, enabled, notification through the Proxmox notification system
 #   target   a "sendmail" endpoint that mails backup_notify_email
 #   matcher  type=vzdump AND severity error -> that target
 #
@@ -152,6 +152,8 @@
       - "{{ pbs_storage_id }}"
       - --all
       - "1"
+      - --exclude
+      - "{{ backup_exclude_vmids }}"
       - --mode
       - snapshot
       - --enabled
@@ -159,7 +161,7 @@
       - --notification-mode
       - notification-system
       - --comment
-      - "Every guest to PBS, managed by apps/pve"
+      - "{{ backup_job_comment }}"
   when: backup_job_id not in (backup_jobs.stdout | from_json | map(attribute='id') | list)
 
 - name: Reconcile the daily backup job if it drifted
@@ -174,12 +176,16 @@
       - "{{ pbs_storage_id }}"
       - --all
       - "1"
+      - --exclude
+      - "{{ backup_exclude_vmids }}"
       - --mode
       - snapshot
       - --enabled
       - "1"
       - --notification-mode
       - notification-system
+      - --comment
+      - "{{ backup_job_comment }}"
   vars:
     backup_current_job: >-
       {{ backup_jobs.stdout | from_json | selectattr('id', 'equalto', backup_job_id) | list | first | default({}) }}
@@ -189,6 +195,8 @@
       (backup_current_job.schedule | default('')) != backup_job_schedule
       or (backup_current_job.storage | default('')) != pbs_storage_id
       or not (backup_current_job.all | default(0) | bool)
+      or (backup_current_job.exclude | default('') | string) != backup_exclude_vmids
+      or (backup_current_job.comment | default('')) != backup_job_comment
       or (backup_current_job.mode | default('')) != 'snapshot'
       or not (backup_current_job.enabled | default(1) | bool)
       or (backup_current_job['notification-mode'] | default('auto')) != 'notification-system'

@@ -1,0 +1,50 @@
+---
+- name: Create the folder for the Flux CLI
+  ansible.builtin.file:
+    path: "{{ state_dir }}/flux-{{ flux_version }}"
+    state: directory
+    mode: "0755"
+
+- name: Download the pinned Flux CLI
+  ansible.builtin.get_url:
+    url: https://github.com/fluxcd/flux2/releases/download/v{{ flux_version }}/flux_{{ flux_version }}_linux_amd64.tar.gz
+    checksum: sha256:{{ flux_sha256 }}
+    dest: "{{ state_dir }}/flux-{{ flux_version }}.tar.gz"
+    mode: "0644"
+
+- name: Unpack the Flux CLI
+  ansible.builtin.unarchive:
+    src: "{{ state_dir }}/flux-{{ flux_version }}.tar.gz"
+    dest: "{{ state_dir }}/flux-{{ flux_version }}"
+    remote_src: true
+    creates: "{{ state_dir }}/flux-{{ flux_version }}/flux"
+
+- name: Read the installed Flux controllers
+  ansible.builtin.command: >-
+    /usr/local/bin/k3s kubectl get deployments -n default -l app.kubernetes.io/part-of=flux -o
+    jsonpath='{range .items[*]}{.metadata.name}={.metadata.labels.app\.kubernetes\.io/version} {end}'
+  register: flux_installed
+  changed_when: false
+
+# k3s enforces NetworkPolicies. Flux's own would apply to every pod in `default`,
+# which k8s-main's network does not enforce, so manifests would behave differently here.
+- name: Install the Flux controllers
+  ansible.builtin.command: >-
+    {{ state_dir }}/flux-{{ flux_version }}/flux install --namespace=default
+    --components=source-controller,kustomize-controller,helm-controller
+    --network-policy=false --kubeconfig=/etc/rancher/k3s/k3s.yaml
+  when: >-
+    flux_installed.stdout.split() | sort != ['helm-controller', 'kustomize-controller', 'source-controller']
+    | map('regex_replace', '$', '=v' ~ flux_version) | list
+
+- name: Point Flux at the public artifact
+  ansible.builtin.command:
+    argv: [/usr/local/bin/k3s, kubectl, apply, -f, "-"]
+    stdin: "{{ lookup('template', 'templates/flux-source.yaml.j2') }}"
+  register: flux_source
+  changed_when: flux_source.stdout is search('created|configured')
+
+- name: Wait for the artifact to be pulled
+  ansible.builtin.command: >-
+    /usr/local/bin/k3s kubectl wait ocirepository/default-oci -n default --for=condition=Ready --timeout=300s
+  changed_when: false

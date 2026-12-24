@@ -1,0 +1,24 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: default-oci
+  namespace: default
+spec:
+  interval: 1m
+  url: {{ flux_oci_url }}
+  ref:
+    tag: {{ flux_oci_tag }}
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: default
+  namespace: default
+spec:
+  interval: 10m0s
+  retryInterval: 1m
+  path: {{ flux_path }}
+  prune: true
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci

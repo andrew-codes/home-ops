@@ -1,0 +1,44 @@
+---
+# The installed binary decides what may come next: Kubernetes skips no minor version
+# and never goes back, and k3s's own build number (+k3sN) counts too. A k3s that was
+# installed may already have migrated the datastore, whether or not it became Ready.
+- name: Look for an installed k3s
+  ansible.builtin.stat:
+    path: "{{ k3s_binary }}"
+  register: k3s_installed
+
+- name: Read the installed version
+  ansible.builtin.command: "{{ k3s_binary }} --version"
+  register: installed
+  failed_when: false
+  changed_when: false
+  when: k3s_installed.stat.exists
+
+- name: Refuse a binary that does not say its version
+  vars:
+    said: "{{ installed.stdout | default('') }}"
+  ansible.builtin.assert:
+    that:
+      - installed.rc == 0
+      - said is match('k3s version v[0-9]+[.][0-9]+[.][0-9]+[+]k3s[0-9]+( |\n|$)')
+    fail_msg: >-
+      {{ k3s_binary }} is there and `--version` does not give its version, so the pin cannot be checked.
+      Nothing was changed.
+    quiet: true
+  when: k3s_installed.stat.exists
+
+- name: Refuse a downgrade or a skipped minor version
+  vars:
+    running: "{{ installed.stdout.split()[2] }}"
+    old: "{{ running | regex_replace('^v', '') | regex_replace('[+]k3s', '.') }}"
+    new: "{{ k3s_version | regex_replace('^v', '') | regex_replace('[+]k3s', '.') }}"
+  ansible.builtin.assert:
+    that:
+      - new is version(old, '>=')
+      - new.split('.')[0] == old.split('.')[0]
+      - (new.split('.')[1] | int) - (old.split('.')[1] | int) <= 1
+    fail_msg: >-
+      k3s {{ running }} is installed and the pin is {{ k3s_version }}. Upgrade one minor version at a time
+      and never downgrade. Nothing was changed.
+    quiet: true
+  when: k3s_installed.stat.exists

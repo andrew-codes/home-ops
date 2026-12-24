@@ -120,6 +120,15 @@ describe("terraform backend", () => {
     },
   )
 
+  // resources/k8s-ci checks a destroy plan and applies that same plan.
+  it("plans a removal when asked to destroy", async () => {
+    await load().plan(undefined, "/w", "/d", { destroy: true })
+
+    expect(exec.mock.calls[0][0]).toMatch(
+      /^terraform init --upgrade && terraform plan -destroy --out="/,
+    )
+  })
+
   it("reads the state through the backend and keeps init's output out of it", async () => {
     exec.mockImplementation((command: string) =>
       command.startsWith("terraform init")

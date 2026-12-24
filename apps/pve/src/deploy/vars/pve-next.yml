@@ -25,9 +25,13 @@ nas_iso_content: iso,vztmpl
 pbs_storage_id: pbs-nas
 pbs_datastore: main
 
-# Daily backup of every guest to the PBS storage.
+# Daily backup to the PBS storage of every guest but backup_exclude_vmids.
 backup_job_id: daily-pbs
 backup_job_schedule: "21:00"
+backup_job_comment: "Every guest but the CI machine to PBS, managed by apps/pve"
+# Guests the daily job leaves out, as a comma-separated list of VM ids. 30200 is the CI
+# machine (resources/k8s-ci/scripts/vm.ts): it is rebuilt from the repo, not restored.
+backup_exclude_vmids: "30200"
 backup_notify_email: notify@smith-simms.family
 backup_notify_target: backup-failures-mail
 backup_notify_matcher: backup-failures

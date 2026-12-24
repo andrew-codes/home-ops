@@ -1,0 +1,88 @@
+---
+- name: Install what the guest needs
+  ansible.builtin.apt:
+    name: [ca-certificates, prometheus-node-exporter]
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Serve node metrics on port 9100
+  ansible.builtin.systemd_service:
+    name: prometheus-node-exporter
+    enabled: true
+    state: started
+
+- name: Create the k3s and state folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - /etc/rancher/k3s
+    - "{{ state_dir }}"
+
+# get_url checks the download against the checksum before it replaces the binary.
+- name: Install the pinned k3s
+  ansible.builtin.get_url:
+    url: https://github.com/k3s-io/k3s/releases/download/{{ k3s_version | urlencode }}/k3s
+    checksum: sha256:{{ k3s_sha256 }}
+    dest: "{{ k3s_binary }}"
+    mode: "0755"
+  register: k3s_download
+
+- name: Write the k3s settings
+  ansible.builtin.template:
+    src: templates/config.yaml.j2
+    dest: /etc/rancher/k3s/config.yaml
+    mode: "0600"
+  register: k3s_config
+
+- name: Write the k3s unit
+  ansible.builtin.template:
+    src: templates/k3s.service.j2
+    dest: /etc/systemd/system/k3s.service
+    mode: "0644"
+  register: k3s_unit
+
+# Forgetting the stamp makes this run, or the next one if this one stops, restart.
+- name: Forget what k3s was started with when a file changed
+  ansible.builtin.file:
+    path: "{{ state_dir }}/k3s-started"
+    state: absent
+  when: k3s_download is changed or k3s_config is changed or k3s_unit is changed
+
+# The stamp is written only after k3s started with these, so a run that stopped
+# between writing and restarting still restarts on the next one.
+- name: Work out what k3s should be running
+  ansible.builtin.set_fact:
+    k3s_wanted: >-
+      {{ k3s_version }} {{ (lookup('template', 'templates/config.yaml.j2')
+      ~ lookup('template', 'templates/k3s.service.j2')) | hash('sha256') }}
+
+- name: Read what k3s was last started with
+  ansible.builtin.command: cat {{ state_dir }}/k3s-started
+  register: k3s_started
+  failed_when: false
+  changed_when: false
+
+- name: Start k3s with the pinned version and settings
+  ansible.builtin.systemd_service:
+    name: k3s
+    daemon_reload: true
+    enabled: true
+    state: "{{ 'restarted' if k3s_started.stdout != k3s_wanted else 'started' }}"
+
+- name: Wait for the node to be Ready on the pinned version
+  ansible.builtin.command: >-
+    /usr/local/bin/k3s kubectl get node {{ node_name }} -o
+    jsonpath='{.status.nodeInfo.kubeletVersion} {.status.conditions[?(@.type=="Ready")].status}'
+  register: node
+  until: node.stdout == k3s_version ~ ' True'
+  retries: 60
+  delay: 5
+  changed_when: false
+
+- name: Record what k3s was started with
+  ansible.builtin.copy:
+    content: "{{ k3s_wanted }}"
+    dest: "{{ state_dir }}/k3s-started"
+    mode: "0644"

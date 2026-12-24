@@ -144,16 +144,18 @@ const apply = async (
  * Plans without applying: initialises, saves the plan and returns it as
  * `terraform show -json` prints it, with the file it is in, so the caller can refuse a plan
  * that destroys anything before it hands the plan to `applyPlan`. Nothing is changed.
+ * With `destroy` it plans the removal of everything the state tracks.
  */
 const plan = async (
   vars?: Record<string, any> | undefined,
   cwd?: string | undefined,
   dataDir?: string | undefined,
+  { destroy = false }: { destroy?: boolean } = {},
 ): Promise<SavedPlan> => {
   logger.info("Planning terraform")
   const file = newPlanFile()
   await run(
-    `terraform init --upgrade && terraform plan --out="${file}"`,
+    `terraform init --upgrade && terraform plan ${destroy ? "-destroy " : ""}--out="${file}"`,
     vars,
     cwd,
     dataDir,

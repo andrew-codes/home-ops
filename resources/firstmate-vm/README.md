@@ -71,7 +71,7 @@ defines the VM, Ansible sets up the guest.
 | Display           | `virtio` VGA                                                     | A resizable Proxmox console.                                                                                                     |
 | Start             | at node boot, order 5                                            | After k8s-main (3).                                                                                                              |
 | Guard             | `prevent_destroy`                                                | A plan that would destroy the VM stops instead. Remove the line by hand, deliberately, to rebuild.                               |
-| Backup            | in the nightly PBS job                                           | The job covers `--all` guests (`apps/pve`), so nothing excludes it. A 500 GiB VM with churny caches makes a heavy nightly job.   |
+| Backup            | in the nightly PBS job                                           | The job covers every guest but the CI machine (`apps/pve`), so it includes this VM. A 500 GiB VM with churny caches makes a heavy nightly job.   |
 
 ## Memory budget
 

@@ -1,0 +1,103 @@
+---
+# PASS or FAIL for each part of the CI cluster. Changes nothing.
+- name: Verify the CI cluster
+  hosts: all
+  gather_facts: false
+  remote_user: root
+  vars_files:
+    - vars/main.yml
+    - ../ssh.yml
+  vars:
+    node_name: k8s-ci
+    kubectl: /usr/local/bin/k3s kubectl
+
+  tasks:
+    - name: Run the checks
+      ansible.builtin.shell:
+        cmd: "{{ item.run }}"
+        executable: /bin/bash
+      loop:
+        - name: k3s is running
+          run: systemctl is-active k3s
+        - name: the node is Ready on {{ k3s_version }}
+          run: >-
+            test "$({{ kubectl }} get node {{ node_name }} -o
+            jsonpath='{.status.nodeInfo.kubeletVersion} {.status.conditions[?(@.type=="Ready")].status}')"
+            = "{{ k3s_version }} True"
+        - name: the datastore is SQLite
+          run: test -f /var/lib/rancher/k3s/server/db/state.db && test ! -d /var/lib/rancher/k3s/server/db/etcd
+        - name: secrets are encrypted
+          run: /usr/local/bin/k3s secrets-encrypt status | grep -q 'Encryption Status. Enabled'
+        - name: traefik, servicelb, local-storage and the Helm controller are off
+          run: >-
+            set -o pipefail; found="$({{ kubectl }} get deployments,daemonsets -n kube-system -o name)" &&
+            crds="$({{ kubectl }} get crd -o name)" &&
+            ! grep -E 'traefik|svclb|local-path' <<<"$found" && ! grep -F 'helm.cattle.io' <<<"$crds"
+        - name: node metrics answer on port 9100
+          run: exec 3<>/dev/tcp/{{ node_ip }}/9100 && printf 'GET /metrics HTTP/1.0\r\n\r\n' >&3 && grep -q '^node_uname_info' <&3
+        - name: the Flux controllers are available
+          run: >-
+            {{ kubectl }} wait -n default --for=condition=Available --timeout=60s
+            deployment/source-controller deployment/kustomize-controller deployment/helm-controller
+        - name: the public artifact is pulled without a credential
+          run: >-
+            test "$({{ kubectl }} get ocirepository default-oci -n default -o
+            jsonpath='{.spec.url} {.spec.secretRef.name}|{.status.conditions[?(@.type=="Ready")].status}')"
+            = "{{ flux_oci_url }} |True"
+        - name: no Git source exists
+          run: found="$({{ kubectl }} get gitrepositories -A -o name)" && test -z "$found"
+        - name: "{{ flux_path }} is applied"
+          run: >-
+            {{ kubectl }} wait kustomization/default -n default --for=condition=Ready --timeout=60s &&
+            test "$({{ kubectl }} get kustomization default -n default -o
+            jsonpath='{.spec.path} {.status.conditions[?(@.type=="Ready")].status}')"
+            = "{{ flux_path }} True"
+      loop_control:
+        label: "{{ item.name }}"
+      register: checks
+      failed_when: false
+      changed_when: false
+
+    - name: Look for the kubeconfig for env ci
+      ansible.builtin.stat:
+        path: "{{ kubeconfig_path }}"
+      register: kubeconfig
+      delegate_to: localhost
+      become: false
+
+    # The checks above use the guest's own admin file, which says nothing about this one.
+    - name: Read the cluster with the kubeconfig for env ci
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - "{{ kubeconfig_path }}"
+          - --request-timeout=15s
+          - get
+          - node
+          - "{{ node_name }}"
+          - --output=name
+      register: kubeconfig_read
+      delegate_to: localhost
+      become: false
+      failed_when: false
+      changed_when: false
+      no_log: true
+
+    - name: Report
+      vars:
+        results: >-
+          {{ checks.results | map(attribute='rc') | map('int') | zip(checks.results | map(attribute='item.name'))
+             | list + [[0 if kubeconfig.stat.exists and kubeconfig.stat.mode == '0600' else 1,
+             'the kubeconfig for env ci is here, readable only by its owner'],
+             [kubeconfig_read.rc, 'the kubeconfig for env ci reads the cluster']] }}
+      ansible.builtin.debug:
+        msg: "{{ ('PASS' if item.0 == 0 else 'FAIL') ~ ' - ' ~ item.1 }}"
+      loop: "{{ results }}"
+      register: report
+
+    - name: Fail when a check failed
+      ansible.builtin.assert:
+        that: report.results | map(attribute='msg') | select('search', '^FAIL') | list | length == 0
+        fail_msg: A check above failed.
+        quiet: true

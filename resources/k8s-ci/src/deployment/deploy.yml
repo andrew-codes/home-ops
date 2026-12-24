@@ -1,0 +1,31 @@
+---
+- name: Deploy the CI cluster
+  hosts: all
+  gather_facts: true
+  remote_user: root
+  vars_files:
+    - vars/main.yml
+    - ../ssh.yml
+  vars:
+    node_name: k8s-ci
+
+  tasks:
+    - name: Require Ubuntu 24.04 on x86_64
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['distribution'] == 'Ubuntu'
+          - ansible_facts['distribution_version'] == '24.04'
+          - ansible_facts['architecture'] == 'x86_64'
+        quiet: true
+
+    - name: Check the pinned version may follow the installed one
+      ansible.builtin.import_tasks: tasks/version-gate.yml
+
+    - name: Install k3s and node metrics
+      ansible.builtin.import_tasks: tasks/k3s.yml
+
+    - name: Write the kubeconfig
+      ansible.builtin.import_tasks: tasks/kubeconfig.yml
+
+    - name: Install Flux
+      ansible.builtin.import_tasks: tasks/flux.yml
