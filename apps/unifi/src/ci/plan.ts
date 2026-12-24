@@ -261,6 +261,19 @@ const prefixed = (policies: FirewallPolicy[]): FirewallPolicy[] =>
       policy.predefined !== true && policy.name.startsWith(CI.policyPrefix),
   )
 
+/** The name alone does not say a policy is one this made. */
+const isOwned = (
+  policy: FirewallPolicy,
+  wanted: FirewallPolicyBody[],
+): boolean =>
+  wanted.some(
+    (entry) =>
+      entry.name === policy.name &&
+      entry.action === policy.action &&
+      entry.source?.zone_id === policy.source?.zone_id &&
+      entry.destination?.zone_id === policy.destination?.zone_id,
+  )
+
 /**
  * What is wrong with the policies under our prefix, if anything: one whose
  * action or zones are not the ones it is made with, or a name listed twice.
@@ -270,16 +283,7 @@ const policyProblem = (
   wanted: FirewallPolicyBody[],
 ): string | undefined => {
   const ours = prefixed(policies)
-  const unowned = ours.filter(
-    (policy) =>
-      !wanted.some(
-        (entry) =>
-          entry.name === policy.name &&
-          entry.action === policy.action &&
-          entry.source?.zone_id === policy.source?.zone_id &&
-          entry.destination?.zone_id === policy.destination?.zone_id,
-      ),
-  )
+  const unowned = ours.filter((policy) => !isOwned(policy, wanted))
   const names = ours.map((policy) => policy.name)
   const twice = names.filter((name, at) => names.indexOf(name) !== at)
   const bad = [...unowned.map((policy) => policy.name), ...twice]
@@ -416,6 +420,7 @@ export {
   ciShapeEvidence,
   clientsOnNetwork,
   conflictingAllows,
+  isOwned,
   desiredNetwork,
   desiredPolicies,
   holdsOnly,

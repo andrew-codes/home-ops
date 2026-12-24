@@ -62,9 +62,8 @@ const enabledAllows = (state: State): string[] =>
     .map((p) => p.name)
 
 /**
- * The rule of the staging: whenever an allow is on, every block is stored and
- * on, and every allow that is on holds the addresses and ports it was written
- * with.
+ * After each write that is not a delete, an enabled allow needs every named
+ * block stored and on. The read-back tests cover addresses and ports.
  */
 const watch = () => {
   const violations: string[] = []
@@ -725,6 +724,82 @@ describe("apply", () => {
       controller.state.writes
         .slice(writes)
         .filter((w) => w.body?.action === "BLOCK"),
+    ).toEqual([])
+  })
+
+  test.each([
+    ["under a name of its own", "camera feed"],
+    ["under the name of one of ours", "internet"],
+  ])("leaves a rule that appears %s as it is", async (_case, suffix) => {
+    const foreign = {
+      _id: "foreign",
+      name: `${PREFIX}${suffix}`,
+      action: "ALLOW",
+      enabled: true,
+      source: { zone_id: "z-int" },
+      destination: { zone_id: "z-ext" },
+    }
+    let added = false
+    const controller = fakeController({
+      afterWrite: (state, write) => {
+        // The switch-off comes after apply's preflight and before it writes a
+        // rule; creating the network comes before both.
+        if (
+          !added &&
+          write.method === "PUT" &&
+          write.path.includes("/rest/networkconf") &&
+          write.body?.enabled === false
+        ) {
+          added = true
+          state.policies.push(structuredClone(foreign) as unknown as Row)
+        }
+      },
+    })
+
+    const { ok } = await apply(controller)
+
+    expect(ok).toBe(false)
+    expect(controller.state.policies.find((p) => p._id === "foreign")).toEqual(
+      foreign,
+    )
+  })
+
+  test("does not write back an allow someone retargeted when the list is lost", async () => {
+    let writes: number | undefined
+    let reads = 0
+    let retargetedAt = 0
+    const controller = fakeController({
+      beforeRead: (state, path) => {
+        if (
+          writes === undefined ||
+          state.writes.length === writes ||
+          !path.endsWith("/firewall-policies")
+        ) {
+          return
+        }
+        reads += 1
+        if (reads === 1) {
+          retargetedAt = state.writes.length
+          policy(state, "ssh from the MacBook Pro").destination.zone_id =
+            "z-ext"
+        }
+        // The retargeted rule was seen, then the list stops answering.
+        if (reads >= 3) {
+          throw new Error("injected failure reading the policies")
+        }
+      },
+    })
+    await apply(controller)
+    policy(controller.state, "metrics from k8s-main").destination.port = "9100"
+    writes = controller.state.writes.length
+
+    const { ok } = await apply(controller)
+
+    expect(ok).toBe(false)
+    expect(
+      controller.state.writes
+        .slice(retargetedAt)
+        .filter((w) => w.body?.name === `${PREFIX}ssh from the MacBook Pro`),
     ).toEqual([])
   })
 

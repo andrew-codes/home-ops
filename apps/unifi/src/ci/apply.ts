@@ -32,6 +32,7 @@ import {
   clientsOnNetwork,
   conflictingAllows,
   desiredNetwork,
+  isOwned,
   networkDrift,
   ownNetwork,
   ownZone,
@@ -62,20 +63,30 @@ const storedAs = (
   found.enabled === wanted.enabled &&
   samePolicy(found, wanted)
 
-/**
- * The allows of ours as last seen, so they can still be switched off when the
- * list cannot be read.
- */
-type Known = Map<string, FirewallPolicy>
-
-const remember = (
-  known: Known,
-  policies: FirewallPolicy[],
-): FirewallPolicy[] => {
-  const allows = prefixed(policies).filter(isAllow)
-  allows.forEach((policy) => known.set(policy._id, policy))
-  return allows
+type Known = {
+  wanted: FirewallPolicyBody[]
+  /** Ids this run wrote, which are its own however they then read back. */
+  written: Set<string>
+  /**
+   * The allows of ours as last seen, so they can still be switched off when the
+   * list cannot be read.
+   */
+  allows: Map<string, FirewallPolicy>
 }
+
+/** Keeps and returns the allows in a read that this may write to. */
+const remember = (known: Known, policies: FirewallPolicy[]): FirewallPolicy[] =>
+  prefixed(policies).filter((policy) => {
+    const ours =
+      isAllow(policy) &&
+      (known.written.has(policy._id) || isOwned(policy, known.wanted))
+    if (ours) {
+      known.allows.set(policy._id, policy)
+    } else {
+      known.allows.delete(policy._id)
+    }
+    return ours
+  })
 
 /** The allows the controller does not show as off. */
 const openAllows = async (
@@ -94,7 +105,9 @@ const disableAllows = async (
   session: UnifiSession,
   known: Known,
 ): Promise<string[]> => {
-  const open = await openAllows(session, known).catch(() => [...known.values()])
+  const open = await openAllows(session, known).catch(() => [
+    ...known.allows.values(),
+  ])
   for (const policy of open) {
     await updateFirewallPolicy(session, policy._id, {
       ...policy,
@@ -142,7 +155,7 @@ const stopClosed = async (
         ? "Every CI allow reads back disabled."
         : `THESE MAY STILL BE ENABLED, check them in the UniFi console: ${open.join(", ")}.`,
     () =>
-      `Whether any CI allow is enabled could not be read. Check these in the UniFi console: ${[...known.values()].map((policy) => policy.name).join(", ") || "every CI policy"}.`,
+      `Whether any CI allow is enabled could not be read. Check these in the UniFi console: ${[...known.allows.values()].map((policy) => policy.name).join(", ") || "every CI policy"}.`,
   )
   const network =
     offNetwork === undefined
@@ -213,7 +226,8 @@ const unsafe = (
 /**
  * Writes the policies with every allow disabled and checks each stays so, reads
  * everything back, switches the network on, and only then enables the allows
- * one at a time, reading back after each. Any failure leaves the allows off.
+ * one at a time, reading back after each. A failure tries to switch every allow
+ * off, and the stop says which could not be confirmed off.
  * Returns the last read, which is the one the result was confirmed on.
  */
 const ensurePolicies = async (
@@ -248,7 +262,7 @@ const ensurePolicies = async (
     throw new StopError(`${ATTACHED} No policy was written.`)
   }
 
-  const known: Known = new Map()
+  const known: Known = { wanted, written: new Set(), allows: new Map() }
   remember(known, ours)
   const enabled = new Set<string>()
   const confirm = async (
@@ -274,6 +288,11 @@ const ensurePolicies = async (
       throw new Error(`could not disable ${open.join(", ")}.`)
     }
     const current = prefixed(await listFirewallPolicies(session))
+    // The diff matches by name, and a rule may have appeared since the check.
+    const foreign = policyProblem(current, wanted)
+    if (foreign) {
+      throw new Error(`${foreign}.`)
+    }
     const changes = diffPolicies(current, wanted.map(staged))
     // This read is later than the one that found only allows to repair, and a
     // block is written only with the network off and no device on it.
@@ -283,8 +302,10 @@ const ensurePolicies = async (
     for (const change of changes) {
       if (change.kind === "create") {
         const created = await createFirewallPolicy(session, change.policy)
+        known.written.add(created._id)
         remember(known, [created])
       } else {
+        known.written.add(change.id)
         await updateFirewallPolicy(session, change.id, change.policy)
       }
       lines.push(`done: ${change.kind} policy "${change.policy.name}"`)
@@ -310,6 +331,7 @@ const ensurePolicies = async (
       const found = observed.policies.find(
         (entry) => entry.name === policy.name,
       ) as FirewallPolicy
+      known.written.add(found._id)
       await updateFirewallPolicy(session, found._id, {
         ...found,
         enabled: true,
