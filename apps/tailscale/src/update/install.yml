@@ -1,0 +1,21 @@
+---
+- name: Upgrade only Tailscale when stable is newer
+  ansible.builtin.command:
+    argv:
+      - apt-get
+      - -o
+      - Dir::Etc::sourcelist=/etc/apt/sources.list.d/tailscale.list
+      - -o
+      - Dir::Etc::sourceparts=-
+      - -o
+      - Dpkg::Options::=--force-confdef
+      - -o
+      - Dpkg::Options::=--force-confold
+      - --assume-yes
+      - --no-install-recommends
+      - --only-upgrade
+      - install
+      - "tailscale={{ stable_versions.stdout_lines[0].split('|')[1] | trim }}"
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+  when: needs_update.rc == 0

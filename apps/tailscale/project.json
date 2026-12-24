@@ -18,6 +18,13 @@
         "cwd": "{projectRoot}"
       }
     },
+    "update": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/update.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
     "deploy-observability": {
       "executor": "@ha/nx-executors:invoke",
       "options": {
@@ -43,7 +50,8 @@
       "options": {
         "commands": [
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/index.yml",
-          "ansible-playbook --syntax-check --inventory localhost, src/observability/index.yml"
+          "ansible-playbook --syntax-check --inventory localhost, src/observability/index.yml",
+          "ansible-playbook --syntax-check --inventory localhost, src/update/index.yml"
         ],
         "parallel": false,
         "cwd": "{projectRoot}"

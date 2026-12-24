@@ -66,6 +66,11 @@ const secretVarsJson = (secretVars: Record<string, any>): string =>
     isUnsafeText(value) ? value.__ansible_unsafe : value,
   )
 
+const shellPath = (value: string): string =>
+  /^[A-Za-z0-9_./-]+$/.test(value)
+    ? value
+    : `'${value.replace(/'/g, `'\\''`)}'`
+
 const buildPlaybookCommand = (
   playbookPath: string,
   hosts: Array<string>,
@@ -75,7 +80,7 @@ const buildPlaybookCommand = (
 ): string =>
   `ansible-playbook --inventory "${hosts.join(
     ",",
-  )}," --extra-vars '${JSON.stringify({ ...defaultVars, ...vars, ...secretVarReferences(secretVarNames ?? []) })}' ${privateKeyPath ? `--private-key ${privateKeyPath}` : ""} ${playbookPath};`
+  )}," --extra-vars '${JSON.stringify({ ...defaultVars, ...vars, ...secretVarReferences(secretVarNames ?? []) })}' ${privateKeyPath ? `--private-key ${shellPath(privateKeyPath)}` : ""} ${shellPath(playbookPath)};`
 
 /**
  * Runs a playbook. `secretVars` (passwords, keys) never appear on the command
