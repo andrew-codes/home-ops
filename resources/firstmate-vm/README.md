@@ -654,9 +654,15 @@ samples with the same value at one grid point, so the queries never count sample
 
 The rule every panel applies at a point in time, floored to the grid (`$__from` and `$__to` are floored to 300 s):
 
-- With a marker there, the total is the sum of the series' latest samples, a series with none counting 0. The latest
-  marker up to 15 minutes before the point is used, because the newest marker trails now by 1 to 11 minutes; a series
-  with a sample newer than that marker (a snapshot still being written) makes the total unknown.
+- **Exact boundaries.** The total is the sum of the series' samples at exactly that grid point, a series with none counting
+  0, and only where a marker is at that point. A snapshot with no series of a family is that family at zero (the marker is
+  what says so). A series sample with no marker at its point is a snapshot still being written and is unknown. A range's
+  start, every interior bar midnight and the end of a historical range are exact: an older snapshot is never borrowed, so
+  a closure between two snapshots with nothing at the grid points between is not assigned to a range that starts or
+  ends there.
+- **Live tail.** Only when the end of a range is within 15 minutes of now (the newest marker trails now by 1 to 11
+  minutes) and has no marker of its own, the newest marker up to 15 minutes before the point is read, and only if no
+  series has a sample newer than it.
 - A point at or before the origin has a total of 0.
 - Anything else is unknown, never 0. The stat then shows **Unavailable** and the bar is left out.
 
@@ -668,8 +674,8 @@ The rule every panel applies at a point in time, floored to the grid (`$__from` 
   The panel allows 1000 points, so Grafana keeps a one-day step for any range the store holds (it keeps two years); with
   50 points it would draw weeks and a bar would skip the rest of each. Grafana puts the steps at midnight UTC for an
   absolute range and at midnight in the browser's offset for a relative one. The first bar is cut at the range's start and
-  the last at its end (both edges use the stat's rule), so over a range with no gap the bars add up to the stat above
-  them. A bar has a value, 0 when nothing closed, wherever both ends are known, and a day that deleted a task can read
+  the last at its end (both edges use the stat's rule, also when the end falls exactly on a midnight), so over a range with
+  no pause the bars add up to the stat above them. A bar has a value, 0 when nothing closed, wherever both ends are known, and a day that deleted a task can read
   negative.
 - **When snapshots are missing**, a pause leaves the totals inside it unknown. A stat whose start or end falls in a pause
   is **Unavailable** and the bars on either side of a missing midnight are left out. The stat over a range that
@@ -681,21 +687,25 @@ The rule every panel applies at a point in time, floored to the grid (`$__from` 
 - All four use the **victoriametrics** data source the picker selects, with the store's query cache. Each query names its
   selector and snapshot rule once with a `WITH` block. No subquery is involved, so a year costs one point a day.
 
-The TaskPanelsTests and TaskPanelGapTests in `tests/test_otel_collector.py` write snapshots in that shape into a
-VictoriaMetrics run with the cluster's point and memory limits, each sent twice as a catch-up leaves it: a dip in each
-family, every counted reason and kind next to the uncounted ones, projects that start inside the range (absent before it),
-a nine-day pause, a day with no snapshot at a midnight, a series deleted down to 0, an origin older than the oldest
-snapshot (as after pruning), and a snapshot still being written. They provision the dashboard into Grafana and send each
-saved target through its query API, filling `$__from` and `$__to` as the browser does. They check each day present and
-each unknown end blank at 30 days, a year and the store's two years, a range ending now, and that bars add up to the stat
-where the range has no gap. The negative controls (the saved queries with one defence taken out, a wrong selector,
-`increase()`, counting samples) were run once against the final queries and the tests each broke are kept with the
-change's evidence, not as permanent tests tied to the queries' wording. The final queries were also run read-only against
-the live store for several ranges: each stat equalled the sum of the series' own latest samples at the two ends, and a
-range's bars added up to its stat. They have not been drawn in a real browser.
+The tests in `tests/test_otel_collector.py` (TaskPanelsTests, TaskPanelGapTests, the two Empty...FamilyTests and the two
+LiveTail tests) write snapshots in that shape into a VictoriaMetrics run with the cluster's point and memory limits, each
+sent twice as a catch-up leaves it. They state two rules and check them with independent expected values: an unknown
+historical boundary never becomes a count, and the daily bars partition the stat wherever their ends are known. The
+boundary cases are a dip in each family, every counted reason and kind next to the uncounted ones, projects absent before
+they start, a nine-day pause, a day with no snapshot at a midnight, series with no marker (a snapshot still being
+written), two snapshots 15 minutes apart with nothing between, a range ending exactly on a midnight, a family with no
+series at all before its first count (both families in turn), a start before the origin that has its first bar from a
+known zero, an origin older than the oldest snapshot (as after pruning), and a range ending now with a complete or an
+unfinished newest snapshot. They provision the dashboard into Grafana and send each saved target through its query API,
+filling `$__from` and `$__to` as the browser does. The negative controls (the saved queries with one defence taken out, a
+wrong selector, `increase()`, counting samples, a borrowed older snapshot at a historical edge, the midnight end read as
+interior, a start decided by series instead of by the marker) were run once against the final queries and the tests each
+broke are kept with the change's evidence, not as permanent tests tied to the queries' wording. The panels have not been
+drawn in a real browser, and no pre-merge read of the live store counts as proof: the live confirmation is made after
+merge from the computer the project's rules name.
 
-**Known limits.** A snapshot within 15 minutes before a point stands in for it, so a pause shorter than that can place a
-few minutes' closes in a neighbouring bar. The exporter does not restore samples the store has pruned.
+**Known limits.** The newest snapshot up to 15 minutes old stands in for a range end within 15 minutes of now, so closes
+made in those minutes show once the next marker arrives. The exporter does not restore samples the store has pruned.
 
 The record's own totals have not been compared with these panels' queries for the first backfilled days, so those early
 counts are unconfirmed. After a change to these queries, run each panel's saved expression in `gcx` for a fixed range

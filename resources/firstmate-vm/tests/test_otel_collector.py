@@ -1134,6 +1134,13 @@ class TaskPanelsTests(GrafanaPanelReads, unittest.TestCase):
         self.assertEqual(self.stat("Tasks completed", 420), everything_tasks)
         self.assertEqual(self.stat("Pull requests merged", 420), everything_prs)
 
+    def test_a_chart_over_a_range_that_starts_before_the_origin_begins_with_a_bar_from_a_known_zero(self):
+        # The origin is in the morning 399 days back; the first snapshot is at that day's END hour and the day's midnight has none.
+        # The bar of that day starts from zero by the origin rule and ends at the next midnight's snapshot: HOO's 2 and COD's five reasons.
+        found = self.frames("Tasks completed per day", start=self.END - 420 * DAY)
+        self.assertEqual(found["HOO"][0], (self.M - 399 * DAY, 2.0))
+        self.assertEqual(found["COD"][0], (self.M - 399 * DAY, float(len(self.COD_REASONS))))
+
     def test_a_series_new_inside_the_range_has_its_first_count_in_its_bars(self):
         late = self.bars("Tasks completed per day", 30)["LATE"]
         noon = self.bars("Tasks completed per day", 30)["NOON"]
@@ -1169,7 +1176,7 @@ class TaskPanelGapTests(GrafanaPanelReads, unittest.TestCase):
     Snapshots (PERS-9) are at every UTC midnight 100 days back and at END, 6 hours after the last one, M. The origin is 300 days
     back, so the store holds nothing before the 100th midnight, as if older samples had been pruned. Each family has four projects:
     S steady, 10 a day, and 5 closed by END; G, 20 until the midnight 41 days back and 21 after, with no snapshot at the midnight
-    40 days back and the series of the midnight 70 days back with no marker (a snapshot that never finished); N, new 31 days back (absent before it); and V, deleted down to 0 from 20 days back. A snapshot of S alone
+    40 days back, the series of the midnight 70 days back with no marker (a snapshot that never finished), and two snapshots 15 minutes apart at noon 90 days back (S 2105, then 2106); N, new 31 days back (absent before it); and V, deleted down to 0 from 20 days back. A snapshot of S alone
     with no marker is half written, 50 minutes ago; a complete one is 60 minutes ago."""
 
     M = (int(time.time()) - 8 * 3600) // DAY * DAY
@@ -1177,6 +1184,7 @@ class TaskPanelGapTests(GrafanaPanelReads, unittest.TestCase):
     ORIGIN = M - 300 * DAY
     MISSING = 40
     UNMARKED = 70
+    MIDDAY = M - 90 * DAY + 12 * 3600
     FAMILIES = {
         "infinitary_tasks_closed_total": ("reason", "Tasks completed", "Tasks completed per day"),
         "infinitary_changes_merged_total": ("kind", "Pull requests merged", "Pull requests merged per day"),
@@ -1202,8 +1210,12 @@ class TaskPanelGapTests(GrafanaPanelReads, unittest.TestCase):
         at_end = {"S": 3005, "G": 21, "N": 3, "V": 0}
         at_fresh = dict(at_end, S=3010)
 
+        midday = {cls.MIDDAY: dict(at_end, S=2105, G=20, N=None, V=40), cls.MIDDAY + 900: dict(at_end, S=2106, G=20, N=None, V=40)}
+
         def total_of(project):
             def at(when):
+                if when in midday:
+                    return midday[when][project]
                 if when == cls.END:
                     return at_end[project]
                 if when == cls.FRESH:
@@ -1212,7 +1224,7 @@ class TaskPanelGapTests(GrafanaPanelReads, unittest.TestCase):
             return at
 
         series = {project: total_of(project) for project in by_midnight}
-        times = sorted([*mids, cls.END, cls.FRESH])
+        times = sorted([*mids, cls.END, cls.FRESH, *midday])
         counts = {MARKER: 0}
         for name, (label, _, _) in cls.FAMILIES.items():
             written = write_snapshots(cls.stack, {name: label}, series, times, cls.ORIGIN, unmarked={cls.midnight(cls.UNMARKED)}, extra=[(name, {"project": "S", label: "merged"}, 3011, cls.PARTIAL)])
@@ -1274,13 +1286,34 @@ class TaskPanelGapTests(GrafanaPanelReads, unittest.TestCase):
                 self.assertEqual(self.frames(title, start=self.M - 150 * DAY, end=self.END), {})
                 self.assertEqual(next(iter(self.last(title, start=self.M - 320 * DAY, end=self.END).values())), 3005 + 21 + 3 + 0)
 
-    def test_a_range_ending_now_reads_the_newest_snapshot_up_to_15_minutes_old_and_a_half_written_one_is_not_a_total(self):
+    def test_a_historical_range_edge_needs_a_snapshot_at_its_own_grid_point(self):
+        # A closure at 12:03 falls between the 12:00 snapshot and the one at 12:15; nothing at 12:05 or 12:10 can say when it happened.
         for name, (_, title, _) in self.FAMILIES.items():
             with self.subTest(panel=title):
-                # The newest marker is 5 minutes older than the range's end, and the grid point of the end has none.
-                self.assertEqual(next(iter(self.last(title, start=self.midnight(50), end=self.FRESH + 300).values())), 3010 - 2500 + 1 + 3 - 40)
-                # S sent 3011 ten minutes after that marker with no marker of its own: the totals at that point are not known.
+                self.assertEqual(next(iter(self.last(title, start=self.MIDDAY, end=self.MIDDAY + 900).values())), 1)
+                self.assertEqual(self.frames(title, start=self.MIDDAY + 600, end=self.MIDDAY + 900), {})
+                self.assertEqual(self.frames(title, start=self.MIDDAY + 300, end=self.MIDDAY + 900), {})
+                self.assertEqual(self.frames(title, start=self.MIDDAY, end=self.MIDDAY + 600), {})
+
+    def test_a_historical_edge_after_a_snapshot_with_no_marker_of_its_own_is_unavailable(self):
+        for name, (_, title, _) in self.FAMILIES.items():
+            with self.subTest(panel=title):
+                # FRESH has a complete snapshot; five minutes later has none; PARTIAL has S's series but no marker.
+                self.assertEqual(next(iter(self.last(title, start=self.midnight(50), end=self.FRESH + 100).values())), 3010 - 2500 + 1 + 3 - 40)
+                self.assertEqual(self.frames(title, start=self.midnight(50), end=self.FRESH + 300), {})
                 self.assertEqual(self.frames(title, start=self.midnight(50), end=self.PARTIAL), {})
+
+    def test_a_range_ending_exactly_on_a_midnight_keeps_the_bar_of_the_day_before_it(self):
+        for name, (_, title, chart) in self.FAMILIES.items():
+            with self.subTest(panel=title):
+                start, end = self.midnight(50), self.midnight(30)
+                found = self.frames(chart, start=start, end=end)
+                # The bar of the day before the end midnight is there; a step on the end itself is a bar of no length.
+                self.assertEqual(dict(found["S"])[self.midnight(31)], 10.0)
+                self.assertEqual(dict(found["S"]).get(self.midnight(30), 0.0), 0.0)
+                # S 10 a day for 20 days, G's one and N's 3 (V's drop is later); the two blank days (20) and G's one are in no bar.
+                self.assertEqual(next(iter(self.last(title, start=start, end=end).values())), 200 + 1 + 3)
+                self.assertEqual(sum(v for points in found.values() for _, v in points), 180 + 3)
 
     def test_a_chart_over_the_whole_two_years_the_store_keeps_still_has_a_bar_for_each_day(self):
         for name, (_, title, chart) in self.FAMILIES.items():
@@ -1292,3 +1325,113 @@ class TaskPanelGapTests(GrafanaPanelReads, unittest.TestCase):
                 # A panel that allowed 50 points would have Grafana draw weeks, which the day-long bars would then skip.
                 widened = [t for t, _ in self.frames(chart, start=self.END - 730 * DAY, end=self.END, max_points=50)["S"]]
                 self.assertNotEqual(set(b - a for a, b in zip(widened, widened[1:])), {DAY})
+
+
+class TwoFamilyFixture(GrafanaPanelReads):
+    """A small store for one question each: midnights M-3 days to M and END (6 hours after M), a few series, and what a subclass adds.
+
+    A snapshot of the exporter (PERS-9) has every series it has and a marker. A family with no series at a snapshot is a
+    complete empty one: the marker alone says it is zero."""
+
+    M = (int(time.time()) - 8 * 3600) // DAY * DAY
+    END = M + 6 * 3600
+    ORIGIN = M - 5 * DAY
+    FAMILIES = TaskPanelGapTests.FAMILIES
+
+    @classmethod
+    def build(cls, steady, appearing=None, extra_times=(), extra=(), unmarked=()):
+        """`steady` is the family whose series exist at every snapshot (10 a day for S); `appearing` the family whose series first exist at END (1 for P), or None for both steady."""
+        cls.stack = Stack(collector=False, cluster_store=True)
+        cls.addClassCleanup(cls.stack.close)
+        midnights = [cls.M - n * DAY for n in range(3, -1, -1)]
+        times = sorted([*midnights, cls.END, *extra_times])
+        counts = {MARKER: 0}
+        for name, (label, _, _) in cls.FAMILIES.items():
+            if name == appearing:
+                series = {"P": lambda when: 1 if when == cls.END else None}
+            else:
+                series = {"S": lambda when: 10 * 4 + 5 if when >= cls.END else 10 * (4 + (when - cls.M) // DAY)}
+            written = write_snapshots(cls.stack, {name: label}, series, times, cls.ORIGIN, extra=[e for e in extra if e[0] == name], unmarked=unmarked)
+            counts[name] = written[name]
+        counts[MARKER] = 2 * (len(times) - len(unmarked)) * len(cls.FAMILIES)
+        cls.stack.start_grafana()
+        wait_for_samples(cls.stack, counts)
+
+
+@unittest.skipUnless(docker_usable(), "docker is needed")
+class EmptyTasksFamilyTests(TwoFamilyFixture, unittest.TestCase):
+    """HOO-671 review: a snapshot with no series of a family is that family at zero, not an unknown start. Tasks closed first at END."""
+
+    ABSENT = "infinitary_tasks_closed_total"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.build(steady="infinitary_changes_merged_total", appearing=cls.ABSENT)
+
+    def test_the_first_count_of_a_family_with_no_series_before_it_is_in_the_stat_and_the_bar(self):
+        _, title, chart = self.FAMILIES[self.ABSENT]
+        self.assertEqual(self.only_value(title, start=self.M - 2 * DAY, end=self.END), 1)
+        found = self.frames(chart, start=self.M - 2 * DAY, end=self.END)
+        self.assertEqual(found, {"P": [(self.M, 1.0)]})
+
+    def test_the_other_family_is_not_changed_by_it(self):
+        (name,) = [n for n in self.FAMILIES if n != self.ABSENT]
+        _, title, chart = self.FAMILIES[name]
+        self.assertEqual(self.only_value(title, start=self.M - 2 * DAY, end=self.END), 2 * 10 + 5)
+        self.assertEqual([v for _, v in self.frames(chart, start=self.M - 2 * DAY, end=self.END)["S"]], [10.0, 10.0, 5.0])
+
+
+@unittest.skipUnless(docker_usable(), "docker is needed")
+class EmptyPullRequestsFamilyTests(EmptyTasksFamilyTests):
+    """The same, with pull requests merged first at END."""
+
+    ABSENT = "infinitary_changes_merged_total"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.build(steady="infinitary_tasks_closed_total", appearing=cls.ABSENT)
+
+
+class LiveTailFixture(TwoFamilyFixture):
+    """The newest marker trails now by 1 to 11 minutes (PERS-9), so a range that ends now may read the newest complete snapshot up to 15 minutes old."""
+
+    NEWEST = None
+
+    @classmethod
+    def newest(cls):
+        # Set when the class starts, not when the file is read: a test run can wait in a queue and the newest snapshot must be 10 minutes old when it is read.
+        cls.NEWEST = (int(time.time()) - 600) // 300 * 300
+        return cls.NEWEST
+
+
+@unittest.skipUnless(docker_usable(), "docker is needed")
+class LiveTailTests(LiveTailFixture, unittest.TestCase):
+    """The newest complete snapshot is about 10 minutes old."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.build(steady=None, extra_times=[cls.newest()])
+
+    def test_a_range_ending_now_reads_the_newest_complete_snapshot_and_one_that_ended_earlier_does_not_borrow_it(self):
+        for name, (_, title, chart) in self.FAMILIES.items():
+            with self.subTest(panel=title):
+                now = int(time.time())
+                # S has 10 a day to the last midnight and 5 more by END and at NEWEST: 45 there, 20 at the midnight 2 days back.
+                self.assertEqual(self.only_value(title, start=self.M - 2 * DAY, end=now), 25)
+                self.assertEqual(self.frames(title, start=self.M - 2 * DAY, end=self.NEWEST + 3600), {})
+                self.assertEqual(self.only_value(title, start=self.M - 2 * DAY, end=self.NEWEST + 100), 25)
+
+
+@unittest.skipUnless(docker_usable(), "docker is needed")
+class LiveTailIncompleteTests(LiveTailFixture, unittest.TestCase):
+    """A snapshot of S is being written 5 minutes ago: its series have arrived and its marker has not."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.build(steady=None, extra_times=[cls.newest()], extra=[(name, {"project": "S", label: "merged"}, 999, cls.NEWEST + 300) for name, (label, _, _) in TaskPanelGapTests.FAMILIES.items()])
+
+    def test_a_range_ending_now_is_unavailable_while_the_newest_snapshot_has_no_marker(self):
+        for name, (_, title, chart) in self.FAMILIES.items():
+            with self.subTest(panel=title):
+                self.assertEqual(self.frames(title, start=self.M - 2 * DAY, end=int(time.time())), {})
+
