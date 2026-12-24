@@ -9,6 +9,7 @@ import type { Check } from "../ports"
 import {
   anyEnd,
   diffPolicies,
+  listed,
   orderProblem,
   POLICY_PATHS,
   overlaps,
@@ -144,16 +145,6 @@ interface PolicyContext {
 }
 
 const policyName = (suffix: string): string => `${CI.policyPrefix}${suffix}`
-
-/**
- * A match on addresses or CIDR ranges listed in the policy itself. The router
- * refuses a specific match that does not say how it is given.
- */
-const listed = (ips: string[]) => ({
-  matching_target: "IP",
-  matching_target_type: "SPECIFIC",
-  ips,
-})
 
 /**
  * The firewall policies of the CI network, in the order they must be

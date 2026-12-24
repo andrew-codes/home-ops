@@ -7,6 +7,7 @@ import {
   switchConfig,
   switchState,
 } from "../../storage/test-support/fixtures"
+import { refuseAsRouter } from "../../test-support/refusal"
 import type { SshSource } from "../config"
 import type { Remote } from "../reach"
 import { isOurPolicy } from "../plan"
@@ -95,6 +96,7 @@ const iotNetwork: Row = {
 
 /**
  * An in-memory controller with the legacy endpoints and the v2 firewall ones.
+ * It refuses the policy writes the router refuses.
  * `dropDomains` makes it ignore the domain list, as a version without name
  * matching would. `failWrite` makes the Nth write fail, and `failListAfter`
  * makes policy reads fail after the Nth write. Every write is followed by a
@@ -284,6 +286,7 @@ const fakeController = (
         return row
       }
       if (path === `${V2}/firewall-policies`) {
+        refuseAsRouter("POST", path, body, state.zones)
         const row = stored({ ...body, _id: id("p"), index: state.nextIndex++ })
         if (body.destination?.matching_target === "WEB" && body.enabled) {
           state.violations.push("created enabled")
@@ -303,6 +306,7 @@ const fakeController = (
         Object.assign(state.zones.find((z) => z._id === target) ?? {}, body)
       } else if (path.includes("/firewall-policies/")) {
         const row = state.policies.find((p) => p._id === target) ?? {}
+        refuseAsRouter("PUT", path, { ...row, ...body }, state.zones)
         Object.assign(row, stored({ ...row, ...body }))
       } else if (path.includes("/rest/networkconf/")) {
         Object.assign(state.networks.find((n) => n._id === target) ?? {}, body)
@@ -842,6 +846,27 @@ describe("what apply writes", () => {
       expect(names.indexOf(block.name)).toBeGreaterThan(
         names.indexOf(`${PREFIX}ssh from the captain's computers`),
       )
+    }
+  })
+
+  test("leaves the replies to DNS and HTTPS to the router's own rules, and asks for a return rule only for SSH", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", APPLY)
+
+    const allows = ours(controller).filter((p) => p.action === "ALLOW")
+
+    expect(
+      allows.filter((p) => p.create_allow_respond).map((p) => p.name),
+    ).toEqual(NAMES.filter((name) => name.includes("ssh from")))
+    for (const { source, destination } of allows.filter(
+      (p) => !p.create_allow_respond,
+    )) {
+      const back = ours(controller).filter(
+        (p) =>
+          p.source.zone_id === destination.zone_id &&
+          p.destination.zone_id === source.zone_id,
+      )
+      expect(back.map((p) => p.connection_states)).toEqual([["NEW", "INVALID"]])
     }
   })
 
@@ -1875,6 +1900,24 @@ describe("round three repairs", () => {
     expect(text).not.toContain("whether general HTTPS")
     expect(controller.state.violations).toEqual([])
   })
+
+  test.each([
+    `{"code":"api.err.MissingFirewallDestinationMatchingTargetType","message":"Missing Firewall policy destination matching target type"}`,
+    "invalid matching_target_type SPECIFIC",
+  ])(
+    "a refusal of how the domain match is given does not propose general HTTPS: %s",
+    async (answer) => {
+      const controller = fakeController()
+      failWebCreate(controller, `UniFi POST failed (HTTP 400): ${answer}`)
+
+      const { ok, text } = await go(controller, "apply", CABLED)
+
+      expect(ok).toBe(false)
+      expect(text).toContain("the controller rejected the HTTPS rule")
+      expect(text).not.toContain("whether general HTTPS")
+      expect(controller.state.violations).toEqual([])
+    },
+  )
 
   test("a rule stored with another difference but its domain list is not the by-name question", async () => {
     const controller = fakeController()

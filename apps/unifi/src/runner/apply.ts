@@ -140,11 +140,14 @@ const runnerAttached = async (session: UnifiSession): Promise<boolean> => {
 
 /**
  * The controller's own words that name the domain match as unsupported, as
- * against any other refusal.
+ * against any other refusal. One that names `matching_target_type` is about how
+ * the match is given, not whether the controller can match by name.
  */
 const unsupportedDomains = (error: unknown): boolean =>
   /HTTP 4\d\d/.test((error as Error).message ?? "") &&
-  /matching_target|web_domains|domain/i.test((error as Error).message ?? "")
+  /matching_target(?!_type)|web_domains|domain/i.test(
+    (error as Error).message ?? "",
+  )
 
 /** A refusal by the controller itself, as against a write whose answer was lost. */
 const isRejection = (error: unknown): boolean =>
