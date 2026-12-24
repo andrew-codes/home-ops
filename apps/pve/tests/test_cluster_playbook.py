@@ -432,7 +432,7 @@ class ClusterPlaybookTests(unittest.TestCase):
     #                    listener's end is lost too while the receiver comes back for the cleanup;
     #   vanish           the receiver loses its job files before LOSE_AT (a reboot), and answers.
     # It logs each command that runs a module on the receiver, with the job files around it, as the events of
-    # tests/reach_order_spec.py; a job counts as finished when its file no longer says started.
+    # tests/reach_order_spec.py; a job counts as finished when its file no longer says started. The `.tmp` file the async wrapper renames over a job file is not a job: counting it made a rename look like a removal.
     LOSSY_PLUGIN = (
         "import json, os, pathlib\n"
         "from ansible.errors import AnsibleConnectionFailure\n"
@@ -440,6 +440,8 @@ class ClusterPlaybookTests(unittest.TestCase):
         "def jobs():\n"
         "    found = {}\n"
         "    for path in pathlib.Path(os.environ['LOSE_ASYNC']).glob('*'):\n"
+        "        if path.name.endswith('.tmp'):\n"
+        "            continue\n"
         "        try:\n"
         "            found[path.name] = 'started' not in json.loads(path.read_text())\n"
         "        except (ValueError, OSError):\n"
