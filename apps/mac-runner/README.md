@@ -69,12 +69,12 @@ So the deploy never turns Screen Sharing on. It reads the privacy database, whic
 
 ## Nx targets
 
-| Target   | What it does                                                                                        |
-| -------- | --------------------------------------------------------------------------------------------------- |
-| `deploy` | Runs the deploy play against the Mac.                                                               |
-| `verify` | Prints PASS or FAIL for each setting and tool.                                                      |
-| `lint`   | `ansible-playbook --syntax-check` of both plays.                                                    |
-| `test`   | Jest: the scripts, and `verify.yml` against recorded readings (skipped without `ansible-playbook`). |
+| Target   | What it does                                                                                                                                                                                                                                 |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `deploy` | Runs the deploy play against the Mac.                                                                                                                                                                                                        |
+| `verify` | Prints PASS or FAIL for each setting and tool.                                                                                                                                                                                               |
+| `lint`   | `ansible-playbook --syntax-check` of both plays.                                                                                                                                                                                             |
+| `test`   | Jest: the scripts, and `verify.yml` against recorded readings (skipped without `ansible-playbook`). Tests that need macOS's own programs, such as its `visudo`, run on a Mac only and are skipped elsewhere, such as on the Linux CI runner. |
 
 `deploy` is excluded from `yarn deploy/all`: it needs the Mac on and reachable, the admin password, and a person who started it on purpose. See [Deploy exclusions](../../README.md#deploy-exclusions).
 
