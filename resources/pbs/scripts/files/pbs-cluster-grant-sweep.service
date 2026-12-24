@@ -1,8 +1,0 @@
-# Managed by resources/pbs (scripts/deploy.yml). Edits are overwritten.
-[Unit]
-Description=Remove the cluster setup grant from root's authorized_keys once its deadline has passed
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/sbin/pbs-cluster-grant-sweep.sh /root/.ssh/authorized_keys /var/lib/pbs-cluster-grant/deadline home-ops-cluster-setup
-SyslogIdentifier=pbs-cluster-grant-sweep

@@ -14,13 +14,6 @@
     # NUT is opt-in: deploy.ts sets pbs_nut_enabled (and the server and account)
     # only when PBS_ENABLE_NUT=1. See README.md#nut-ups-monitoring.
     pbs_nut_enabled: false
-    # The cluster's third vote is opt-in too: deploy.ts sets pbs_qdevice_enabled, the two
-    # node addresses and the cluster root key only when PBS_QDEVICE=1. See README.md#cluster-qdevice.
-    pbs_qdevice_enabled: false
-    pbs_qdevice_port: 5403
-    # Marker that apps/pve/src/deploy/vars/cluster.yml revokes the grant by.
-    pbs_cluster_grant_marker: home-ops-cluster-setup
-    pbs_cluster_grant_hours: 4
     nut_server_port: 3493
     nut_ups_name: ups
     # Where VictoriaMetrics (InfluxDB write) and VictoriaLogs (syslog) are
@@ -380,7 +373,7 @@
       ansible.builtin.stat:
         path: /etc/nut/upsmon.conf
       register: pbs_upsmon_file
-      when: not (pbs_qdevice_enabled | bool) and not (pbs_nut_enabled | bool)
+      when: not (pbs_nut_enabled | bool)
 
     - name: Remove any active MONITOR line from upsmon.conf
       ansible.builtin.lineinfile:
@@ -390,7 +383,6 @@
       register: pbs_upsmon_monitor_removed
       no_log: true
       when:
-        - not (pbs_qdevice_enabled | bool)
         - not (pbs_nut_enabled | bool)
         - pbs_upsmon_file.stat.exists
 
@@ -400,7 +392,6 @@
         enabled: no
         state: stopped
       when:
-        - not (pbs_qdevice_enabled | bool)
         - not (pbs_nut_enabled | bool)
         - pbs_upsmon_monitor_removed is changed
 
@@ -670,105 +661,6 @@
         enabled: yes
         state: started
       tags: [gc-retry]
-
-    # The third vote of the Proxmox VE cluster of pve-next and its second node: a corosync
-    # QNet daemon that votes for whichever side it can still reach. It holds no cluster data.
-    # `pvecm qdevice setup`, run once on a node, logs in to this host as root with the key
-    # authorized here, copies the certificates and starts the vote. The vote itself does not
-    # need that login, so the key is for setup only: scripts/cluster.ts in apps/pve takes it away
-    # after every join run, whether it succeeded or not.
-    - name: Check that the Qdevice settings are set when the Qdevice is enabled
-      ansible.builtin.assert:
-        that:
-          - pbs_qdevice_nodes | default([]) | length == 2
-          - pbs_cluster_root_key is defined
-          - pbs_cluster_root_key | length > 0
-        fail_msg: pbs_qdevice_nodes (the two node addresses) and pbs_cluster_root_key must be set when pbs_qdevice_enabled is true.
-        quiet: true
-      when: pbs_qdevice_enabled | bool
-      tags: [qdevice]
-
-    - name: Install corosync-qnetd
-      ansible.builtin.apt:
-        name: corosync-qnetd
-        state: present
-      when: pbs_qdevice_enabled | bool
-      tags: [qdevice]
-
-    # The grant is for `pvecm qdevice setup` only: it is limited to the two nodes' addresses and carries
-    # a marker that apps/pve's cluster-revoke.yml removes it by. A sweep timer that lives in /etc and
-    # a deadline file are set up before the grant is written, so a deploy interrupted at any point,
-    # or a restart of this VM, cannot leave the grant standing: the sweep removes it once the
-    # deadline has passed or is missing.
-    - name: Install the sweep of the cluster setup grant
-      ansible.builtin.copy:
-        src: pbs-cluster-grant-sweep.sh
-        dest: /usr/local/sbin/pbs-cluster-grant-sweep.sh
-        owner: root
-        group: root
-        mode: "0755"
-      when: pbs_qdevice_enabled | bool
-      tags: [qdevice]
-
-    - name: Install the sweep's service and timer
-      ansible.builtin.copy:
-        src: "{{ item }}"
-        dest: "/etc/systemd/system/{{ item }}"
-        owner: root
-        group: root
-        mode: "0644"
-      loop:
-        - pbs-cluster-grant-sweep.service
-        - pbs-cluster-grant-sweep.timer
-      when: pbs_qdevice_enabled | bool
-      tags: [qdevice]
-
-    - name: Set the deadline of the grant
-      ansible.builtin.shell: |
-        set -e
-        mkdir -p -m 0700 /var/lib/pbs-cluster-grant
-        echo $(( $(date +%s) + {{ pbs_cluster_grant_hours | int * 3600 }} )) > /var/lib/pbs-cluster-grant/deadline
-      changed_when: true
-      when: pbs_qdevice_enabled | bool
-      tags: [qdevice]
-
-    - name: Start the sweep, which also runs after every restart
-      ansible.builtin.systemd:
-        name: pbs-cluster-grant-sweep.timer
-        state: started
-        enabled: true
-        daemon_reload: true
-      when: pbs_qdevice_enabled | bool
-      tags: [qdevice]
-
-    - name: Authorize the cluster root key for root, for the setup
-      ansible.posix.authorized_key:
-        user: root
-        key: "{{ pbs_cluster_root_key }}"
-        key_options: 'from="{{ pbs_qdevice_nodes | join(",") }}",no-port-forwarding,no-agent-forwarding,no-X11-forwarding'
-        comment: "{{ pbs_cluster_grant_marker }}"
-        state: present
-      when: pbs_qdevice_enabled | bool
-      tags: [qdevice]
-
-    - name: Open the QNet port to the two nodes in UFW
-      ufw:
-        rule: allow
-        port: "{{ pbs_qdevice_port }}"
-        proto: tcp
-        from_ip: "{{ item }}"
-        comment: corosync QNet from a Proxmox VE node
-      loop: "{{ pbs_qdevice_nodes | default([]) }}"
-      when: pbs_qdevice_enabled | bool
-      tags: [qdevice]
-
-    - name: Ensure the QNet daemon is enabled and running
-      ansible.builtin.systemd:
-        name: corosync-qnetd
-        enabled: yes
-        state: started
-      when: pbs_qdevice_enabled | bool
-      tags: [qdevice]
 
     - name: Allow SSH in UFW
       ufw:

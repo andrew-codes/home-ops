@@ -21,9 +21,9 @@ jest.mock("@ha/unifi-client", () => ({
   trustedFingerprint: jest.requireActual("@ha/unifi-client").trustedFingerprint,
 }))
 
-// Intent: HOO-529 part form-cluster. pve:cluster-check and pve:cluster-join read both nodes from
-// 1Password (pve-next and pve-node-2), keep the root password off the command line, read the router's
-// reservations and hand the play the cluster name (home) and the third vote the captain chose.
+// Intent: HOO-529 part form-cluster, first step (the checks). pve:cluster-check reads both nodes
+// from 1Password (pve-next and pve-node-2), keeps the root password off the command line, reads the
+// router's reservations and hands the play the cluster name (home) and the PBS VM it will check.
 // The values are made up: the real ones never enter the repository.
 const KEY =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto laptop"
@@ -115,7 +115,7 @@ describe("cluster", () => {
   // HOO-612 choice "Pin three verified keys": each login is pinned to its machine's key, and a
   // blank key stops the run before any login.
   it("pins each node's login to its own verified host key and gives the play the PBS key", async () => {
-    await cluster(configuration(), undefined, { mode: "join" })
+    await cluster(configuration(), undefined, { mode: "check" })
 
     const pinned = jest
       .mocked(withSshPublicKeyIdentities)
@@ -155,18 +155,16 @@ describe("cluster", () => {
     expect(run).not.toHaveBeenCalled()
   })
 
-  it("plays cluster.yml on pve-next and the new node with the mode, the name home and the PBS vote", async () => {
-    await cluster(configuration(), undefined, { mode: "join" })
+  it("plays cluster.yml on pve-next and the new node with the name home and the PBS VM", async () => {
+    await cluster(configuration(), undefined, { mode: "check" })
 
     const [playbook, hosts, vars] = run.mock.calls[0]
     expect(playbook).toMatch(/src\/deploy\/cluster\.yml$/)
     expect(hosts).toEqual(["192.0.2.5", "192.0.2.6"])
     expect(vars).toMatchObject({
-      cluster_mode: "join",
       cluster_name: "home",
       cluster_first_host: "192.0.2.5",
       cluster_new_host: "192.0.2.6",
-      cluster_third_vote: "qdevice",
       cluster_qdevice_host: "192.0.2.21",
       cluster_restrict_local_lvm: false,
     })
@@ -191,132 +189,12 @@ describe("cluster", () => {
     expect(vars.ansible_ssh_common_args).toBeUndefined()
   })
 
-  // Review finding key cleanup: the grant is taken away on the PBS VM itself, with its own login and
-  // its pinned host key, so a run that cannot reach a node still takes it away.
-  it("takes the setup grant away from the PBS VM after a join, also when the join fails", async () => {
-    await cluster(configuration(), undefined, { mode: "join" })
-    expect(run.mock.calls.map((call) => call[0].split("/").pop())).toEqual([
-      "cluster.yml",
-      "cluster-revoke.yml",
-    ])
-    const [, hosts, vars, , secrets] = run.mock.calls[1]
-    expect(hosts).toEqual(["192.0.2.21"])
-    expect(vars).toMatchObject({
-      ansible_user: "root",
-      ansible_host_key_checking: "true",
-    })
-    expect(String(vars.ansible_ssh_common_args)).toMatch(
-      /StrictHostKeyChecking=yes .*UserKnownHostsFile=\S+ -o GlobalKnownHostsFile=\/dev\/null/,
-    )
-    expect(secrets).toEqual({ ansible_password: "pbs login password" })
-
-    run.mockReset()
-    run.mockResolvedValue(undefined)
-    run.mockRejectedValueOnce(new Error("join failed"))
-    await expect(
-      cluster(configuration(), undefined, { mode: "join" }),
-    ).rejects.toThrow("join failed")
-    expect(run.mock.calls.map((call) => call[0].split("/").pop())).toEqual([
-      "cluster.yml",
-      "cluster-revoke.yml",
-    ])
-  })
-
-  it("takes the grant away when pve-next cannot be reached or a node's host key is blank, and refuses a blank PBS address or key first", async () => {
-    keyLogsIn = false
-    jest
-      .mocked(withUnifiSession)
-      .mockRejectedValueOnce(new Error("router unreachable"))
-    await expect(
-      cluster(configuration(), undefined, { mode: "join" }),
-    ).rejects.toThrow()
-    expect(run.mock.calls.map((call) => call[0].split("/").pop())).toEqual([
-      "cluster-revoke.yml",
-    ])
-
-    run.mockClear()
-    await expect(
-      cluster(configuration({ "pve-node-2/ssh-host-key": "" }), undefined, {
-        mode: "join",
-      }),
-    ).rejects.toThrow("pve-node-2 host key")
-    expect(run.mock.calls.map((call) => call[0].split("/").pop())).toEqual([
-      "cluster-revoke.yml",
-    ])
-
-    run.mockClear()
-    await expect(
-      cluster(configuration({ "pbs/ip": "  \n" }), undefined, {
-        mode: "join",
-      }),
-    ).rejects.toThrow("pbs/ip item in 1Password is empty")
-    await expect(
-      cluster(configuration({ "pbs/ssh-host-key": "" }), undefined, {
-        mode: "join",
-      }),
-    ).rejects.toThrow("pbs host key")
-    expect(run).not.toHaveBeenCalled()
-  })
-
-  it("fails the run when the grant cannot be taken away, and a signal waits for that one cleanup", async () => {
-    run.mockImplementation(async (playbook) => {
-      if (String(playbook).endsWith("cluster-revoke.yml")) {
-        throw new Error("PBS VM unreachable")
-      }
-    })
-    await expect(
-      cluster(configuration(), undefined, { mode: "join" }),
-    ).rejects.toThrow("PBS VM unreachable")
-    expect(
-      run.mock.calls.filter((call) => call[0].endsWith("cluster-revoke.yml")),
-    ).toHaveLength(1)
-
-    run.mockReset()
-    run.mockResolvedValue(undefined)
-    let finishRevoke: () => void = () => undefined
-    let revokeStarted: () => void = () => undefined
-    const started = new Promise<void>((resolve) => (revokeStarted = resolve))
-    const killed = jest.spyOn(process, "kill").mockImplementation(() => true)
-    run.mockImplementation(async (playbook) => {
-      if (String(playbook).endsWith("cluster.yml")) {
-        process.listeners("SIGTERM").forEach((listener) => listener("SIGTERM"))
-        process.listeners("SIGINT").forEach((listener) => listener("SIGINT"))
-      } else {
-        await new Promise<void>((resolve) => {
-          finishRevoke = resolve
-          revokeStarted()
-        })
-      }
-    })
-    const done = cluster(configuration(), undefined, { mode: "join" })
-    await started
-    expect(killed).not.toHaveBeenCalled()
-    finishRevoke()
-    await done
-    await new Promise((resolve) => setImmediate(resolve))
-    expect(
-      run.mock.calls.filter((call) => call[0].endsWith("cluster-revoke.yml")),
-    ).toHaveLength(1)
-    expect(killed).toHaveBeenCalledTimes(2)
-    killed.mockRestore()
-  })
-
   it("hands the play the name each node must answer to", async () => {
     await cluster(configuration(), undefined, { mode: "check" })
     expect(run.mock.calls[0][2]).toMatchObject({
       cluster_first_name: "pve-next",
       cluster_new_name: "node-b",
     })
-  })
-
-  it("never revokes after a check, or when pve-next holds two votes", async () => {
-    await cluster(configuration(), undefined, { mode: "check" })
-    process.env.PVE_CLUSTER_THIRD_VOTE = "two-votes"
-    await cluster(configuration(), undefined, { mode: "join" })
-    expect(run.mock.calls.map((call) => call[0].split("/").pop())).toEqual([
-      "cluster.yml",
-      "cluster.yml",
-    ])
   })
 
   it("passes the router's reservations by address, only the reserved ones of the two nodes", async () => {
@@ -328,7 +206,7 @@ describe("cluster", () => {
   })
 
   it("hands the root password to the play only as a secret variable, never as a variable", async () => {
-    await cluster(configuration(), undefined, { mode: "join" })
+    await cluster(configuration(), undefined, { mode: "check" })
 
     const [, , vars, , secretVars] = run.mock.calls[0]
     expect(secretVars).toMatchObject({
@@ -338,29 +216,24 @@ describe("cluster", () => {
     expect(JSON.stringify(vars)).not.toContain("node two root password")
   })
 
-  it("reads the PBS address for the check too and not for two votes", async () => {
+  it("gives the play the PBS address, and refuses a blank one before any login", async () => {
     await cluster(configuration(), undefined, { mode: "check" })
     expect(run.mock.calls[0][2]).toMatchObject({
       cluster_qdevice_host: "192.0.2.21",
     })
 
-    process.env.PVE_CLUSTER_THIRD_VOTE = "two-votes"
-    const twoVotes = configuration()
-    await cluster(twoVotes, undefined, { mode: "join" })
-
-    expect(
-      (twoVotes.get as jest.Mock).mock.calls.map(([name]) => name),
-    ).not.toContain("pbs/ip")
-    expect(run.mock.calls[1][2]).toMatchObject({
-      cluster_third_vote: "two-votes",
-    })
+    await expect(
+      cluster(configuration({ "pbs/ip": "  \n" }), undefined, {
+        mode: "check",
+      }),
+    ).rejects.toThrow("pbs/ip item in 1Password is empty")
   })
 
   it("passes the settings of the captain's environment", async () => {
     process.env.PVE_CLUSTER_NAME = "lab"
     process.env.PVE_CLUSTER_RESTRICT_LOCAL_LVM = "confirmed"
 
-    await cluster(configuration(), undefined, { mode: "join" })
+    await cluster(configuration(), undefined, { mode: "check" })
 
     expect(run.mock.calls[0][2]).toMatchObject({
       cluster_name: "lab",
@@ -369,18 +242,12 @@ describe("cluster", () => {
   })
 
   it.each([
-    ["an unknown mode", {}, { mode: "destroy" }, /Unknown mode/],
+    ["the join mode of the later step", {}, { mode: "join" }, /Unknown mode/],
     [
       "pve-next as the new node",
       { PVE_NODE: "pve-next" },
       { mode: "check" },
       /cannot be pve-next/,
-    ],
-    [
-      "an unknown third vote",
-      { PVE_CLUSTER_THIRD_VOTE: "none" },
-      { mode: "check" },
-      /PVE_CLUSTER_THIRD_VOTE/,
     ],
     [
       "a node item that names another",
@@ -413,10 +280,8 @@ describe("cluster", () => {
     keyLogsIn = false
 
     await expect(
-      cluster(configuration(), undefined, { mode: "join" }),
+      cluster(configuration(), undefined, { mode: "check" }),
     ).rejects.toThrow(/Deploy it first/)
-    expect(run.mock.calls.map((call) => call[0].split("/").pop())).toEqual([
-      "cluster-revoke.yml",
-    ])
+    expect(run).not.toHaveBeenCalled()
   })
 })

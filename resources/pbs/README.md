@@ -53,19 +53,18 @@ OP_VAULT=<vault-name> nx run pbs:deploy
 
 ### Configuration
 
-| Secret                                                      | 1Password location          | Needed when                     |
-| ----------------------------------------------------------- | --------------------------- | ------------------------------- |
-| `pbs/ip`                                                    | infra vault (`OP_VAULT`)    | always                          |
-| `pbs/username`                                              | infra vault (`OP_VAULT`)    | always                          |
-| `pbs/password`                                              | infra vault (`OP_VAULT`)    | always                          |
-| `pbs/backup-username`                                       | infra vault (`OP_VAULT`)    | always                          |
-| `pbs/backup-password`                                       | infra vault (`OP_VAULT`)    | always                          |
-| `k8s/ip`                                                    | infra vault (`OP_VAULT`)    | always (the observability node) |
-| `op://Private/andrew-mbp/public key`                        | `Private` vault, fixed item | always                          |
-| `truenas/ip`                                                | infra vault (`OP_VAULT`)    | only with `PBS_ENABLE_NUT=1`    |
-| `nut/monitor-username`                                      | infra vault (`OP_VAULT`)    | only with `PBS_ENABLE_NUT=1`    |
-| `nut/monitor-password`                                      | infra vault (`OP_VAULT`)    | only with `PBS_ENABLE_NUT=1`    |
-| `pve-next/host`, `pve-node-2/host`, `pve-next/ssh-host-key` | infra vault (`OP_VAULT`)    | only with `PBS_QDEVICE=1`       |
+| Secret                               | 1Password location          | Needed when                     |
+| ------------------------------------ | --------------------------- | ------------------------------- |
+| `pbs/ip`                             | infra vault (`OP_VAULT`)    | always                          |
+| `pbs/username`                       | infra vault (`OP_VAULT`)    | always                          |
+| `pbs/password`                       | infra vault (`OP_VAULT`)    | always                          |
+| `pbs/backup-username`                | infra vault (`OP_VAULT`)    | always                          |
+| `pbs/backup-password`                | infra vault (`OP_VAULT`)    | always                          |
+| `k8s/ip`                             | infra vault (`OP_VAULT`)    | always (the observability node) |
+| `op://Private/andrew-mbp/public key` | `Private` vault, fixed item | always                          |
+| `truenas/ip`                         | infra vault (`OP_VAULT`)    | only with `PBS_ENABLE_NUT=1`    |
+| `nut/monitor-username`               | infra vault (`OP_VAULT`)    | only with `PBS_ENABLE_NUT=1`    |
+| `nut/monitor-password`               | infra vault (`OP_VAULT`)    | only with `PBS_ENABLE_NUT=1`    |
 
 All of these exist today, so a default deploy needs no new 1Password field.
 
@@ -91,7 +90,7 @@ To enable it, run `PBS_ENABLE_NUT=1 OP_VAULT=<vault-name> nx run pbs:deploy`. [`
 
 The UPS name `ups` is an assumption until the TrueNAS side exists. Change `nut_ups_name` in [`scripts/deploy.yml`](scripts/deploy.yml) if the server names it differently.
 
-Without `PBS_ENABLE_NUT=1`, the play removes any active `MONITOR` line from an existing `/etc/nut/upsmon.conf` and stops and disables `nut-monitor`. A host that an earlier run pointed at an old UPS server is therefore left with no active monitor. A host that never had NUT has no file, and nothing happens. A run with `PBS_QDEVICE=1` is the exception: it leaves an existing monitor and `nut-monitor` as they are, so preparing the host for the cluster's third vote never turns UPS monitoring off.
+Without `PBS_ENABLE_NUT=1`, the play removes any active `MONITOR` line from an existing `/etc/nut/upsmon.conf` and stops and disables `nut-monitor`. A host that an earlier run pointed at an old UPS server is therefore left with no active monitor. A host that never had NUT has no file, and nothing happens.
 
 ## Observability
 
@@ -209,18 +208,6 @@ Other datastores on the host (for example an S3-backed offsite datastore with a 
 The name of the adopted datastore is `pbs_datastore_name` in [`scripts/deploy.yml`](scripts/deploy.yml).
 
 An older host can still carry an NFS mount at `/mnt/pbs` and a `proxmox-backup.service` drop-in (`RequiresMountsFor=/mnt/pbs`) from an earlier version of this app. The play no longer writes either and does not remove them. Remove them by hand if the host no longer uses that mount.
-
-## Cluster Qdevice
-
-The third vote of the Proxmox VE cluster of `pve-next` and its second node (see [apps/pve](../../apps/pve/README.md#forming-the-cluster)) is a corosync QNet daemon on this VM. It is opt-in:
-
-```bash
-PBS_QDEVICE=1 OP_VAULT=home-ops nx run pbs:deploy
-```
-
-This is the whole PBS deploy, so give it the settings the host already has: with UPS monitoring on, add `PBS_ENABLE_NUT=1` ([NUT UPS monitoring](#nut-ups-monitoring)). A run with `PBS_QDEVICE=1` leaves an existing UPS monitor alone even without it.
-
-It installs `corosync-qnetd`, opens TCP 5403 in `ufw` to the two nodes' addresses only (not the LAN), and authorizes the cluster root key for `root`, which `pvecm qdevice setup` uses once from `pve-next`. The key is for setup only. Its line in `/root/.ssh/authorized_keys` is limited to the two nodes' addresses (`from=`), carries the comment `home-ops-cluster-setup`, and a sweep (`pbs-cluster-grant-sweep.timer`, installed in `/etc/systemd/system`, started a minute after boot and every five minutes) removes it once the deadline in `/var/lib/pbs-cluster-grant/deadline` (four hours after the deploy) has passed or when that file is missing, unreadable or not a time. The deploy installs the sweep and writes the deadline before it writes the key, so a deploy stopped at any point, or a restart of this VM, leaves no key standing past the deadline. The deploy also logs in under the host key saved as `pbs/ssh-host-key` and refuses any other when it hands this host the password and the key. Every run of `nx run pve:cluster-join`, successful or not, takes it away again afterwards: it logs in to this host with the `pbs` login and the host key saved as `pbs/ssh-host-key`, removes the marked lines and the deadline file and reads the file back, so it works even when a node does not. Run the deploy right before the join, and if a run was killed before it could clean up, run the join again or remove the marked line at the console. The addresses come from the `pve-next` and `PVE_NODE` (default `pve-node-2`) items' `host` fields. The cluster root key is `/root/.ssh/id_rsa.pub` of `pve-next`, read with `ssh root@<pve-next address>` and the SSH agent of the computer that runs the deploy, under strict host key checking against the key saved as `pve-next/ssh-host-key`; the deploy stops unless that file holds exactly one key. Without `PBS_QDEVICE=1` the play does not touch any of this, and never removes it: take a live Qdevice out with `pvecm qdevice remove` on the cluster first. The daemon holds no cluster data: removing it costs only the vote.
 
 ## Manual steps - not run by this task
 
