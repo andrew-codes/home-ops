@@ -8,6 +8,8 @@
       - libatomic1
       - nftables
       - openssh-server
+      # The only account the firewall lets send time requests.
+      - systemd-timesyncd
       - unzip
       - xz-utils
     update_cache: true
@@ -177,3 +179,4 @@
     owner: root
     group: root
     mode: "0644"
+  notify: Restart the runner

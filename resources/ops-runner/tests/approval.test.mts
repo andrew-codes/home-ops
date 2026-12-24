@@ -2,7 +2,8 @@
 // approvals fetch nothing, one approval runs at most once, older peers are
 // refused, and only a checked sealed manifest comes back.
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
+import { once } from "node:events"
 import {
   copyFileSync,
   readdirSync,
@@ -17,6 +18,7 @@ import { PROTOCOL } from "../src/runner/protocol.mts"
 import {
   disposableRunner,
   keyPair,
+  SOURCE,
   TOKEN,
   VALUES,
   type DisposableRunner,
@@ -186,6 +188,49 @@ test("an approval after its five minutes reads nothing", () =>
     r.advanceClock(600_000)
     refused(await r.decide(job!), "replayed")
     assert.deepEqual(r.reads(), [])
+  }))
+
+test("a run still queued after its five minutes reads nothing", () =>
+  withRunner(async (r) => {
+    const first = (await r.submit()).job!
+    const second = (await r.submit()).job!
+    writeFileSync(r.at("hold"), "")
+    const running = r.decide(first)
+    await r.waitForReads(1)
+    const queued = r.decide(second)
+    while (r.history().filter((row) => row.event === "admitted").length < 2)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+
+    r.advanceClock(300_001)
+    rmSync(r.at("hold"))
+
+    refused(await queued, "expired")
+    // The held run stops before its next read.
+    assert.deepEqual(
+      [(await running).state, (await running).reason],
+      ["failed", "expired"],
+    )
+    assert.equal(r.reads().length, 1)
+  }))
+
+test("a request larger than the limit is answered before it ends", () =>
+  withRunner(async (r) => {
+    const gateway = spawn(process.execPath, [
+      path.join(SOURCE, "gateway.mts"),
+      r.at("runtime/runner.sock"),
+      "firstmate",
+    ])
+    let output = ""
+    gateway.stdout.on("data", (chunk) => (output += chunk))
+    gateway.stdin.on("error", () => {})
+
+    // Standard input stays open, as a sender that never stops would leave it.
+    gateway.stdin.write("x".repeat(9000))
+    const timer = setTimeout(() => gateway.kill(), 5000)
+    await once(gateway, "close")
+    clearTimeout(timer)
+
+    refused(JSON.parse(output || "{}"), "unsupported")
   }))
 
 test("a pinned file or policy that changed after the job was issued reads nothing", () =>
@@ -400,13 +445,22 @@ test("no reply, log line or state file holds the token or a value, even when the
       [failed.state, failed.reason, failed.result],
       ["failed", "resolver-failed", undefined],
     )
+    // Every file under a folder; the socket has no content to read.
+    const contents = (folder: string, skip: string[] = []) =>
+      readdirSync(folder, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => path.join(entry.parentPath, entry.name))
+        .filter((file) => !skip.some((part) => file.includes(part)))
+        .map((file) => readFileSync(file, "latin1"))
+    const checkout = path.join(SOURCE, "..", "..")
     const seen = [
       r.replies.join(""),
       r.log(),
       JSON.stringify(r.history()),
-      ...readdirSync(r.at("state")).map((name) =>
-        readFileSync(path.join(r.at("state"), name), "latin1"),
-      ),
+      ...contents(r.at("state")),
+      ...contents(r.at("runtime")),
+      // The test sources define the markers.
+      ...contents(checkout, [path.join(checkout, "tests") + path.sep]),
     ].join("\n")
     for (const secret of [TOKEN, ...Object.values(VALUES)]) {
       assert.ok(!seen.includes(secret), `${secret} appeared`)

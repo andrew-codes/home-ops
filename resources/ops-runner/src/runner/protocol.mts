@@ -19,6 +19,7 @@ export const DECISION_DOMAIN = "infinitary-runner-decision/1\n"
 export const GRANT_DOMAIN = "infinitary-runner-grant/1\n"
 
 export const CHALLENGE_LIFETIME_MS = 300_000
+export const REQUEST_LIMIT = 8 * 1024
 
 export type RefusalReason =
   | "unsupported"

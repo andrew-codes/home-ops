@@ -75,8 +75,14 @@ A change to the recipe ends every standing grant for it.
 - the service as `opsrunner`, under systemd, with the token handed to it as a credential
 - an `opsclient` account that each requester's key opens into one forced command, with no shell,
   terminal or forwarding
-- a firewall that allows SSH in from `ops-runner/ssh-sources` only, and lets the service reach
-  nothing but HTTPS to the 1Password domains
+- a firewall that allows SSH in from `ops-runner/ssh-sources` only, and lets the service open
+  connections to nothing but HTTPS at the 1Password domains
+
+The firewall also lets the time service send NTP, lets root and apt fetch updates, and lets the service
+look up names through the local resolver. A lookup leaves the machine, so it stays a way to send data.
+
+Proxmox's nightly backup leaves this VM's disk out. Rebuild the VM; never restore it or roll it back
+to a snapshot, because both bring back the token and revoked grants.
 
 Both run from Andrew's MacBook Pro only. The runner's VM and its Proxmox host must never be
 administered by an AI agent: no agent key, agent forwarding, shared mount or CI job.
@@ -85,13 +91,54 @@ administered by an AI agent: no agent key, agent forwarding, shared mount or CI 
 
 1. A released Infinitary app signs `runner-job-approval-v1` decisions, shown to work from a phone
    against a disposable runner.
-2. Production use is approved, and `runnerEnabled` is turned on in a reviewed change.
-3. The `ops-runner` fields in 1Password are filled in, then `nx run ops-runner:provision` and
-   `nx run ops-runner:deploy` run.
-4. On the runner, its administrator creates `/etc/ops-runner/op-token` (owner root, mode 0600) with
-   a read-only service account for the `home-ops` vault, sets `ops_runner_serving` and deploys again.
-5. On the runner, `ops-runner-admin approver-add`, and for a standing grant
-   `ops-runner-admin authority-set` and `grant-install`.
+2. In a reviewed change, turn on `runnerEnabled` and set `ops_runner_home_id` in
+   [`src/deployment/vars/main.yml`](src/deployment/vars/main.yml) to the id the approving app reports
+   for this home. It is `unpaired` until then. Production use needs its own approval.
+3. Fill in the `ops-runner` fields in 1Password, then run `nx run ops-runner:provision` and
+   `nx run ops-runner:deploy`.
+4. On the runner, its administrator creates `/etc/ops-runner/op-token` (owner root, mode 0600) with a
+   read-only service account for the `home-ops` vault. Then set `ops_runner_serving` and deploy again.
+5. Enroll the phone. The runner's service account must be able to read every file you give
+   `ops-runner-admin`:
+
+   ```sh
+   sudo install -m 644 phone.pub /etc/ops-runner/phone.pub
+   sudo ops-runner-admin approver-add phone 1 /etc/ops-runner/phone.pub
+   ```
+
+For a standing grant, also:
+
+1. On a computer no agent can reach, make the grant authority's key and keep its private half outside
+   the `home-ops` vault:
+
+   ```sh
+   openssl ecparam -name prime256v1 -genkey -noout -out authority.key
+   openssl ec -in authority.key -pubout -out authority.pub
+   ```
+
+2. In this folder, print the recipe digest the grant must hold:
+
+   ```sh
+   node -e 'import("./src/runner/policy.mts").then((m) => console.log(m.recipeDigest(require("./src/recipe.json"))))'
+   ```
+
+3. Write the grant as one line of canonical JSON, keys in this order, and sign it. `policyRevision`
+   is `ops_runner_policy_revision`, `runner` is `ops_runner_runner_id`, and `home` is
+   `ops_runner_home_id`:
+
+   ```sh
+   GRANT='{"expires":null,"grantId":"seal-mqtt","home":"<home id>","policyRevision":1,"project":"home-ops","recipeDigest":"<digest>","requesters":["andrew-mbp","firstmate"],"runner":"home-ops-runner"}'
+   SIGNATURE=$(printf 'infinitary-runner-grant/1\n%s' "$GRANT" | openssl dgst -sha256 -sign authority.key | openssl base64 -A)
+   printf '{"grant":%s,"signature":"%s"}\n' "$GRANT" "$SIGNATURE" > grant.json
+   ```
+
+4. Copy `authority.pub` and `grant.json` to the runner and install them:
+
+   ```sh
+   sudo install -m 644 authority.pub grant.json /etc/ops-runner/
+   sudo ops-runner-admin authority-set /etc/ops-runner/authority.pub
+   sudo ops-runner-admin grant-install /etc/ops-runner/grant.json
+   ```
 
 ## Administration
 
@@ -120,13 +167,19 @@ the runner refuses everything. Do not copy an old one back. To start again, remo
 
 ## Onboarding a computer
 
-Each computer gets its own key, made on that computer and never copied.
+Each computer gets its own key, made on that computer and never copied. The computer's own Ansible
+project makes the key and writes the SSH entry. None of them does it yet: that work belongs to
+enabling the runner.
 
-1. On the computer, as the account that will ask:
-   `ssh-keygen -t ed25519 -N "" -f ~/.ssh/ops-runner -C <id>@ops-runner`
-2. Put the public half into the 1Password field `ops-runner/<id>-key`.
-3. From Andrew's MacBook Pro, `nx run ops-runner:deploy`.
-4. On the computer, add to `~/.ssh/config`:
+| Computer             | `<id>`        | Ansible project          | Notes                                                                                                            |
+| -------------------- | ------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| Andrew's MacBook Pro | `andrew-mbp`  | `apps/andrew-mbp`        | Away from home it connects through the tailnet's subnet route, so `ssh-sources` must allow the router's address. |
+| firstmate            | `firstmate`   | `resources/firstmate-vm` | The key belongs to the account Infinitary runs as.                                                               |
+| windows-dev          | `windows-dev` | `resources/windows-dev`  | In PowerShell, pipe the request: `'{"op":"hello","protocol":"runner-job-approval-v1"}' \| ssh ops-runner`.       |
+| Mac mini             | `mac-mini`    | `apps/mac-runner`        | Only the agents' account, never the CI account, and only once the Mac mini has joined.                           |
+
+1. The computer's project makes `~/.ssh/ops-runner`, an ed25519 key with no passphrase and the
+   comment `<id>@ops-runner`, for the account that will ask. It adds to that account's `~/.ssh/config`:
 
    ```
    Host ops-runner
@@ -137,14 +190,9 @@ Each computer gets its own key, made on that computer and never copied.
      ForwardAgent no
    ```
 
-5. Run the `hello` request above. The answer names your `requester` id.
-
-| Computer             | `<id>`        | Notes                                                                                                                                                                                                                      |
-| -------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Andrew's MacBook Pro | `andrew-mbp`  | Away from home it connects through the tailnet's subnet route, so `ssh-sources` must allow the router's address.                                                                                                           |
-| firstmate            | `firstmate`   | Make the key as the account Infinitary runs as.                                                                                                                                                                            |
-| windows-dev          | `windows-dev` | In PowerShell: `ssh-keygen -t ed25519 -f $HOME\.ssh\ops-runner -C windows-dev@ops-runner` (press Enter for no passphrase), and pipe the request: `'{"op":"hello","protocol":"runner-job-approval-v1"}' \| ssh ops-runner`. |
-| Mac mini             | `mac-mini`    | Only the agents' account, never the CI account, and only once the Mac mini has joined.                                                                                                                                     |
+2. Put the public half into the 1Password field `ops-runner/<id>-key`.
+3. From Andrew's MacBook Pro, `nx run ops-runner:deploy`.
+4. On the computer, run the `hello` request above. The answer names its `requester` id.
 
 A key lets anything running as that account ask for jobs. It approves nothing by itself, but a
 standing grant that lists the computer lets it run the reviewed recipe without asking.
@@ -156,7 +204,7 @@ To remove a computer:
 1. `ops-runner-admin grant-revoke` every grant that lists it. This stops queued runs at once.
 2. Empty its `ops-runner/<id>-key` field and run `nx run ops-runner:deploy`. Raise
    `ops_runner_policy_revision` if you are keeping a grant for the other computers, and sign a new one.
-3. Delete `~/.ssh/ops-runner` and the `Host ops-runner` entry on the computer.
+3. Have the computer's Ansible project remove `~/.ssh/ops-runner` and the `Host ops-runner` entry.
 
 To remove a phone, `ops-runner-admin approver-revoke <device>`, and unpair it in Infinitary.
 

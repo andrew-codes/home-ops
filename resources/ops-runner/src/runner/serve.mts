@@ -2,13 +2,22 @@ import { chmodSync, rmSync } from "node:fs"
 import { createServer } from "node:net"
 import path from "node:path"
 import { readConfig } from "./policy.mts"
-import { REQUEST_LIMIT, Runner } from "./runner.mts"
+import { REQUEST_LIMIT } from "./protocol.mts"
+import { Runner } from "./runner.mts"
 
 // The service. It listens on a Unix socket only; who may connect is decided by
 // the socket's group, and the one program in that group is the SSH gateway.
 const configFile = process.argv[2]
 const socket = path.join(readConfig(configFile).runtime, "runner.sock")
 const runner = new Runner(configFile)
+
+// A deploy restarts the service, so a new revision is on record before any
+// request arrives.
+try {
+  runner.observePolicy()
+} catch {
+  // Every request reads the policy again and is refused the same way.
+}
 
 rmSync(socket, { force: true })
 createServer({ allowHalfOpen: true }, (connection) => {

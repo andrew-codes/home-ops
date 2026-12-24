@@ -19,6 +19,7 @@ import {
   JOB_DOMAIN,
   PROTOCOL,
   Refusal,
+  REQUEST_LIMIT,
   RESULT_SCHEMA,
   signMessage,
   verifyMessage,
@@ -29,8 +30,6 @@ import {
 } from "./protocol.mts"
 import { collect, seal, SealFailure, startRead } from "./seal.mts"
 import { Store } from "./store.mts"
-
-export const REQUEST_LIMIT = 8 * 1024
 
 type Reply = { [key: string]: Json }
 
@@ -154,6 +153,11 @@ export class Runner {
     throw new Refusal("policy-unavailable")
   }
 
+  // Records the policy revision in force, so a later, older one is refused.
+  observePolicy() {
+    this.locked(() => {})
+  }
+
   // Runs `work` under the store's lock with the policy as it is at that moment.
   private locked<T>(work: (store: Store, config: Config, now: number) => T): T {
     const config = this.config()
@@ -167,7 +171,14 @@ export class Runner {
       return store.transaction((now) => {
         if (!existsSync(config.clockSynced))
           throw new Refusal("policy-unavailable")
-        return work(store, this.config(), now)
+        const current = this.config()
+        // A deploy from an older checkout would otherwise bring back the grants
+        // that a later revision ended.
+        const seen = Number(store.get("policyRevision") ?? 0)
+        if (current.policyRevision < seen)
+          throw new Refusal("policy-unavailable")
+        store.set("policyRevision", String(current.policyRevision))
+        return work(store, current, now)
       })
     } catch (error) {
       if (error instanceof Refusal) throw error
@@ -235,6 +246,9 @@ export class Runner {
   ): Recipe {
     if (!config.requesters.includes(job.requester))
       throw new Refusal("access-denied")
+    // Runs queue one at a time, so an approval admitted in time can reach its
+    // reads after the challenge died.
+    if (now > job.expires) throw new Refusal("expired")
     const recipe = this.recipe(config)
     if (
       job.runner !== config.runner ||

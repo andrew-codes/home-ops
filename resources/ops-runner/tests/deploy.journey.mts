@@ -197,6 +197,16 @@ printf 'disposable-%s-MARKER' "\${4##*/}"
   const stopped = attemptInside("systemctl", "is-active", "ops-runner")
   assert.equal(stopped.stdout.trim(), "inactive")
 
+  step("The recipe's digest of the 1Password CLI matches the pinned download")
+  // The run installs a stand-in `op`, so only this compares the real program.
+  const [pinned] = inside(
+    "sh",
+    "-c",
+    "unzip -p /opt/ops-runner/download/op_linux_amd64_v*.zip op | sha256sum",
+  ).split(" ")
+  assert.equal(pinned, committedRecipe.opSha256)
+  console.log(`op in the download: ${pinned}`)
+
   step("With a disposable token, serving")
   run(
     "docker",
@@ -422,6 +432,20 @@ printf 'disposable-%s-MARKER' "\${4##*/}"
     assert.notEqual(refused.status, 0, `${user} reached ${url}`)
     console.log(`${user} to ${url}: no connection`)
   }
+  // A refused datagram fails at sendto; an allowed one needs no answer.
+  const datagram = (user: string) =>
+    attemptInside(
+      "runuser",
+      "-u",
+      user,
+      "--",
+      "python3",
+      "-c",
+      "import socket; socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b'x', ('1.1.1.1', 123))",
+    )
+  assert.equal(datagram("systemd-timesync").status, 0)
+  assert.notEqual(datagram("opsrunner").status, 0, "opsrunner sent on UDP 123")
+  console.log("UDP 123: the time service sends, the runner's service cannot")
   run("docker", [
     "exec",
     "--detach",

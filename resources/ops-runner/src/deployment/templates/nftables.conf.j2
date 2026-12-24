@@ -25,7 +25,8 @@ table inet ops_runner {
     type filter hook output priority 0; policy drop;
     oif lo accept
     ct state established,related accept
-    meta l4proto ipv6-icmp accept
+    # Any account may open a ping socket, and an echo request carries data.
+    meta l4proto ipv6-icmp icmpv6 type != echo-request accept
     # SSH replies. Connection tracking starts when these rules first load, so a
     # session already open, the deploy's own, is not yet "established".
 {% for source in ops_runner_ssh_sources %}
@@ -37,6 +38,6 @@ table inet ops_runner {
     meta skuid "opsrunner" ip6 daddr @onepassword6 tcp dport 443 accept
     # Package and program updates. apt downloads as its own _apt account.
     meta skuid { "root", "_apt" } tcp dport { 80, 443 } accept
-    udp dport 123 accept
+    meta skuid "systemd-timesync" udp dport 123 accept
   }
 }

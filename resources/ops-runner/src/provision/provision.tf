@@ -91,6 +91,9 @@ resource "proxmox_vm_qemu" "ops_runner" {
           size    = "${var.diskGiB}G"
           storage = var.diskStorage
           discard = true
+          # A backup holds the token and the policy store, and restoring one
+          # brings revoked grants back.
+          backup = false
         }
       }
     }

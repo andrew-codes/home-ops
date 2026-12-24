@@ -63,8 +63,6 @@ test("a grant that is revoked, expired, narrower or changed reads nothing", () =
     refused(await r.standing("mac-mini"), "scope-mismatch", "not allowed")
     refused(await r.standing("firstmate", "grant-2"), "access-denied")
 
-    r.writeConfig({ policyRevision: 2 })
-    refused(await r.standing(), "scope-mismatch", "policy changed")
     r.writeConfig({ requesters: ["andrew-mbp"] })
     refused(await r.standing(), "access-denied", "requester removed")
     r.writeConfig()
@@ -76,6 +74,10 @@ test("a grant that is revoked, expired, narrower or changed reads nothing", () =
     r.advanceClock(2000)
     refused(await r.standing("firstmate", "short"), "expired")
     r.advanceClock(0)
+
+    // Last of the changes: the runner refuses to go back to an earlier revision.
+    r.writeConfig({ policyRevision: 2 })
+    refused(await r.standing(), "scope-mismatch", "policy changed")
 
     r.admin("grant-revoke", "grant-1")
     refused(await r.standing(), "revoked")
@@ -177,3 +179,26 @@ test("a removed phone stops an approved job that is still queued", () =>
     refused(await queued, "revoked")
     assert.equal(r.reads().length, 1)
   }))
+
+test("an older policy revision than one already in force reads nothing", async () => {
+  const r = await disposableRunner()
+  try {
+    r.installGrant()
+    const { job } = await r.submit()
+    // The deploy of a later revision restarts the service and nothing more.
+    r.writeConfig({ policyRevision: 2 })
+    await r.stop()
+    await r.start()
+
+    r.writeConfig()
+
+    for (const reply of [await r.standing(), await r.decide(job!)])
+      assert.deepEqual(
+        [reply.state, reply.reason],
+        ["rejected", "policy-unavailable"],
+      )
+    assert.deepEqual(r.reads(), [])
+  } finally {
+    await r.close()
+  }
+})
