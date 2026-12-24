@@ -1487,13 +1487,19 @@ class LiveTailTests(LiveTailFixture, unittest.TestCase):
     def setUpClass(cls):
         cls.build(steady=None, live=lambda newest: ([newest], []))
 
-    def test_a_range_ending_now_reads_the_newest_complete_snapshot_and_one_that_ended_earlier_does_not_borrow_it(self):
+    def test_a_range_ending_now_or_later_reads_the_newest_complete_snapshot_and_one_that_ended_earlier_does_not_borrow_it(self):
         for name, (_, title, chart) in self.FAMILIES.items():
             with self.subTest(panel=title):
                 now = int(time.time())
                 # S has 10 a day to the last midnight and 5 more by END and at NEWEST: 45 there, 20 at the midnight 2 days back.
                 self.assertEqual(self.only_value(title, start=self.M - 2 * DAY, end=now), 25)
-                self.assertEqual(self.frames(title, start=self.M - 2 * DAY, end=self.NEWEST + 3600), {})
+                # Intent: Today, This week and the other quick ranges end after now; the end reads as now, so they have a number.
+                self.assertEqual(self.only_value(title, start=self.M - 2 * DAY, end=now + DAY), 25)
+                bars = self.frames(chart, start=self.M - 2 * DAY, end=now + DAY)
+                self.assertEqual(sum(v for points in bars.values() for _, v in points), 25)
+                self.assertEqual(self.only_value(title, start=self.M - 2 * DAY, end=self.NEWEST + 3600), 25)
+                # An end that is past and has no marker of its own (an hour before the newest one) is unknown and borrows nothing.
+                self.assertEqual(self.frames(title, start=self.M - 2 * DAY, end=self.NEWEST - 3600), {})
                 self.assertEqual(self.only_value(title, start=self.M - 2 * DAY, end=self.NEWEST + 100), 25)
 
 

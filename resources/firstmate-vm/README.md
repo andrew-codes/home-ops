@@ -663,6 +663,8 @@ The rule every panel applies at a point in time, floored to the grid (`$__from` 
 - **Live tail.** Only when the end of a range is within 15 minutes of now (the newest marker trails now by 1 to 11
   minutes) and has no marker of its own, the newest marker up to 15 minutes before the point is read, and only if no
   series has a sample newer than it.
+- A range that ends after now (Today, This week, This month and This year run to the end of the period) reads its end as
+  now, so the live tail applies and later days of the chart stay empty slots.
 - A point at or before the origin has a total of 0.
 - Anything else is unknown, never 0. The stat then shows **Unavailable** and the bar is left out.
 
@@ -702,8 +704,8 @@ wrong selector, `increase()`, counting samples, a borrowed older snapshot at a h
 instead of by the marker) were run once against the final queries and the tests each broke are kept with the change's
 evidence, not as permanent tests tied to the queries' wording. Reading a range end that falls exactly on a midnight as an interior midnight fails the live-midnight test, which pins the
 query's now() to a minute after a midnight whose snapshot has not been written (a complete 23:55 snapshot and nothing at
-midnight) and checks both charts and the stat. Both rows were drawn in a
-headless browser in a non-UTC zone as earlier evidence at an earlier head, and no pre-merge read of the live store counts as proof: the live confirmation is made after
+midnight) and checks both charts and the stat. Both charts and both stats were drawn in a
+headless browser in a non-UTC zone at the head that was reviewed (empty, one-day, midnight-ended and partial-day ranges), and no pre-merge read of the live store counts as proof: the live confirmation is made after
 merge from the computer the project's rules name.
 
 **Known limits.** The newest snapshot up to 15 minutes old stands in for a range end within 15 minutes of now, so closes
