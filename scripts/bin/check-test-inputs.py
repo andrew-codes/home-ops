@@ -257,8 +257,8 @@ def container_mounts(argv, cwd):
 
 
 def task_pids(calls, commands):
-    """Returns inside(pid, index), whether that call belongs to the target's own commands, and the
-    commands that started.
+    """Returns inside(pid, index), whether that call belongs to the target's own commands, the
+    commands that started, and each child's (parent pid, index of the call that started it).
 
     Nx runs each command as `sh -c <command>`; the rest of the log is Nx and Yarn reading the
     workspace, which is not what the test depends on. A shell may exec its last command in place,
@@ -285,7 +285,7 @@ def task_pids(calls, commands):
             pid, index = parent.get(pid, (None, None))
         return False
 
-    return inside, seen
+    return inside, seen, parent
 
 
 def read_accesses(log, start_dir, commands):
@@ -306,19 +306,37 @@ def read_accesses(log, start_dir, commands):
     A 'link' is a look at a symbolic link itself, and a 'stat' is a look at a file's existence or size;
     neither reads the content of what a link points to."""
     with open(log) as lines:
-        inside, started = task_pids(parse_calls(lines), commands)
+        inside, started, parents = task_pids(parse_calls(lines), commands)
     with open(log) as lines:
-        reads = dict.fromkeys(accesses(parse_calls(lines), start_dir, inside))
+        reads = dict.fromkeys(accesses(parse_calls(lines), start_dir, inside, parents))
     return list(reads), started
 
 
-def accesses(calls, start_dir, inside):
-    """Each (path, kind) the target's processes looked at, in trace order."""
+def accesses(calls, start_dir, inside, parents):
+    """Each (path, kind) the target's processes looked at, in trace order.
+
+    parents maps a child to (parent pid, index of the call that started it), from the whole trace.
+    A pid names one process for the whole trace, as task_pids takes it to."""
     cwds = {}
-    for index, (pid, name, args, result, opened) in enumerate(calls):
+
+    def cwd_of(pid):
+        # strace may print a child's calls, such as a vfork child's exec, before its parent's clone
+        # returns the child's pid. Until that return the parent is inside the clone, past every
+        # chdir it made before, so a child first seen takes the parent's directory now, and the
+        # return later leaves alone a directory the child has since changed.
+        chain = []
+        while pid not in cwds and pid in parents and pid not in chain:
+            chain.append(pid)
+            pid = parents[pid][0]
         cwd = cwds.setdefault(pid, str(start_dir))
+        for child in chain:
+            cwds[child] = cwd
+        return cwd
+
+    for index, (pid, name, args, result, opened) in enumerate(calls):
+        cwd = cwd_of(pid)
         if name in ("clone", "clone3", "fork", "vfork"):
-            cwds[result] = cwd
+            cwds.setdefault(result, cwd)
         elif name == "chdir":
             arg = PLAIN_ARG.match(args)
             if arg:
