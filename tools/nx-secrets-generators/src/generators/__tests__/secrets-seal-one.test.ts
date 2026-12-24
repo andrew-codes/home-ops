@@ -37,8 +37,8 @@ const secrets = [
   ),
 ]
 
-// What the stand-in vault returns for a reference. Each holds "disposable", so
-// any copy of any value, plain or base64, can be searched for.
+// What the stand-in vault returns for a reference. Each holds "disposable", so a
+// plain copy of any value can be searched for.
 const valueOf = (reference: string) =>
   reference === "op://home-ops/velero/s3-url"
     ? "https://disposable.example.com"
@@ -172,7 +172,10 @@ printf 'kind: SealedSecret\\n'`,
       expect(text).not.toContain(decode(encoded))
     }
     expect(text).not.toContain("disposable")
-    expect(text).not.toContain(Buffer.from("disposable").toString("base64"))
+    // Finds an encoding the generator builds itself, such as a registry login.
+    // Nine characters encode without padding, so the text also starts the
+    // base64 of anything longer that starts with them.
+    expect(text).not.toContain(Buffer.from("disposabl").toString("base64"))
   }
 
   test("reads the fields of the named Secret, typed from the vault's layout.", async () => {
