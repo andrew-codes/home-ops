@@ -4,8 +4,8 @@
 #
 # Safe to re-run: every step is idempotent and skips work that is already done.
 # Updating the machine is `git pull` followed by re-running this script; there
-# is no build or packaging step in between. Every file it reads sits next to
-# it in this directory.
+# is no build or packaging step in between. The Tailscale updater lives in
+# scripts/macos in the same checkout.
 
 set -euo pipefail
 
@@ -206,6 +206,9 @@ DARWIN_REBUILD="$(command -v darwin-rebuild || echo /run/current-system/sw/bin/d
 sudo "$DARWIN_REBUILD" switch \
   --flake "path:$SCRIPT_DIR#andrew-mbp" \
   --override-input devtools "path:$DEVTOOLS_DIR"
+
+echo "==> Tailscale"
+"$SCRIPT_DIR/../../../scripts/macos/tailscale-update.sh" "$MAS_BIN"
 
 echo "==> Step 4: default browser"
 # LaunchServices handler defaults are per-user and live in the user's launchd

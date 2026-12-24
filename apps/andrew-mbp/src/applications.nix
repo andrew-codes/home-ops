@@ -85,8 +85,6 @@ in
     "onedrive"
     "snagit"
     "steam"
-    # `tailscale` is now the CLI-only formula; `tailscale-app` is the GUI app.
-    "tailscale-app"
     # Dia browser, from The Browser Company. setup.sh makes it the default
     # http/https handler after activation -- that cannot happen here, because
     # LaunchServices defaults are per-user and activation does not run inside

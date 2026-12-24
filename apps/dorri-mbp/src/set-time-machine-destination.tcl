@@ -21,12 +21,7 @@
 # tmutil stores the password in the system keychain itself, which is what lets
 # backupd remount the share unattended after a reboot or a network drop.
 #
-# Deliberately a copy of the sibling apps/andrew-mbp's script of the same name
-# rather than a shared file. setup.sh's contract is that every file it reads
-# sits next to it, which is what lets `./src/setup.sh` run straight out of a
-# fresh clone with no build, packaging or path resolution step; reaching across
-# app directories would break that for both machines. Change one and change the
-# other - each app's tests assert this file's behaviour independently.
+# The sibling has its own copy and independent tests. Keep both in step.
 
 log_user 0
 set timeout 120

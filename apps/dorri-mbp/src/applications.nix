@@ -39,8 +39,6 @@ _:
     # Raycast. setup.sh binds it to cmd+space, which is why configuration.nix
     # turns Spotlight off.
     "raycast"
-    # `tailscale` is now the CLI-only formula; `tailscale-app` is the GUI app.
-    "tailscale-app"
     # Zed is wanted for the second account only. A cask installs into
     # /Applications, which is shared, so this puts it on the machine for both
     # accounts; see README.md for why there is no clean per-user alternative
