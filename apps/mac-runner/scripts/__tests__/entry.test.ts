@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -104,6 +105,48 @@ const startDeploy = (
       sightings.find((sighting) => sighting.pid === run.pid),
     ).toMatchObject({ held: "no" })
     expect(sightings.filter((sighting) => sighting.held !== "no")).toEqual([])
+  },
+  90_000,
+)
+
+// Intent: the same choice, and the review finding that the script must keep the password
+// unexported: a shell started with a variable of the script's own name already exported keeps it
+// exported after the script assigns the password to it, so every program below would inherit it.
+;(process.platform === "darwin" ? test : test.skip)(
+  "the entry keeps the password unexported when its own variable name came in exported",
+  () => {
+    const { run, sightings, canary, output } = startDeploy({
+      password: "exported-before-the-entry",
+    })
+    expect(run.status).toBe(1)
+    expect(output).not.toContain(canary)
+    expect(
+      sightings.find((sighting) => sighting.pid === run.pid),
+    ).toMatchObject({ held: "no" })
+    expect(sightings.filter((sighting) => sighting.held !== "no")).toEqual([])
+  },
+  90_000,
+)
+
+// Intent: the review finding that the app's Secrets starts a private copy of the script from
+// outside the checkout, in the checkout's folder: the copy still finds the deploy and reaches ssh.
+;(process.platform === "darwin" ? test : test.skip)(
+  "a copy of the entry outside the checkout runs the checkout's deploy",
+  () => {
+    const elsewhere = mkdtempSync(path.join(tmpdir(), "mac-runner-copy-"))
+    const copy = path.join(elsewhere, "deploy.sh")
+    copyFileSync(entry, copy)
+    try {
+      const { run, sightings, canary, output } = startDeploy({}, [copy])
+      expect(run.status).toBe(1)
+      expect(output).not.toContain(canary)
+      expect(
+        sightings.find((sighting) => sighting.pid === run.pid),
+      ).toMatchObject({ held: "no" })
+      expect(sightings.filter((sighting) => sighting.held !== "no")).toEqual([])
+    } finally {
+      rmSync(elsewhere, { recursive: true, force: true })
+    }
   },
   90_000,
 )
