@@ -1165,6 +1165,9 @@ class TaskPanelsTests(GrafanaPanelReads, unittest.TestCase):
                 placement = next(p["value"] for p in override["properties"] if p["id"] == "custom.axisPlacement")
                 self.assertEqual(placement, "hidden")
                 self.assertNotIn("stacking", self.panel(title)["fieldConfig"]["defaults"]["custom"])
+                # Intent: a 30-day or longer range thins the date labels; Grafana fills the skipped labels with the field's
+                # noValue text, so "No data" printed over the dates until the charts stopped setting it.
+                self.assertNotIn("noValue", self.panel(title)["fieldConfig"]["defaults"])
 
     def test_a_stat_whose_start_or_end_falls_in_the_pause_is_unavailable_not_zero(self):
         in_pause = self.END - 55 * DAY
