@@ -217,7 +217,7 @@ A zone added later gets its two blocks the next time `ci-apply` runs, and `ci-ve
 
 Run these from the MacBook Pro whose address is in `CI_MACBOOK_IPS`. Reserve that address on the router first: the SSH and API allows match it exactly. Run the lines one at a time, in the home-ops checkout, and stop at the first one that fails.
 
-Set `CI_MACBOOK_IPS` to the address you reserved on the router for this Mac. To find it, run `networksetup -listallhardwareports` to list the Mac's interfaces, then `ipconfig getifaddr <device>` for each device it lists (for example `en0`), and use the address on the router's network. Do not take it from the default route: with Tailscale up that is a tunnel with no address. A wrong address opens SSH and the Kubernetes API to that address instead, and `ci-verify` still passes, because it checks the rules as stored, not where they point.
+Set `CI_MACBOOK_IPS` to the address you reserved on the router for this Mac. To find it, run `networksetup -listallhardwareports` to list the Mac's interfaces, then `ipconfig getifaddr <device>` for each device it lists (for example `en0`), and use the address on the router's network. Do not take it from the default route: with Tailscale up that is a tunnel with no address. A wrong address opens SSH and the Kubernetes API to that address instead, and `ci-verify` still passes, because it checks the rules as stored, not where they point. If no device shows an address on the router's network, stop here: the `export` below sets an empty value without an error.
 
 ```bash
 yarn install --immutable               # after cloning, and again after a pull that changes dependencies
