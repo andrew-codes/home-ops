@@ -38,7 +38,6 @@ VOLUME_ORDER=(
   golinks-data
   victoria-logs-data
   victoria-metrics-data
-  home-assistant-app-daemon-config
   mqtt-data
   zwave
   home-assistant-config
@@ -125,14 +124,6 @@ load_volume() {
       V_KUSTOMIZATION="metrics"
       V_PAUSE="vmsingle.operator.victoriametrics.com/vmsingle"
       V_SCALE="deployment/vmsingle-vmsingle"
-      ;;
-    home-assistant-app-daemon-config)
-      V_PVCS="home-assistant-app-daemon-config"
-      V_MANIFEST="deployments/base/home-assistant/volumes.yaml"
-      V_KUSTOMIZATION="home-assistant"
-      V_SCALE=""
-      V_VERIFY="full"
-      V_VELERO="yes"
       ;;
     mqtt-data)
       V_PVCS="mqtt-data"
