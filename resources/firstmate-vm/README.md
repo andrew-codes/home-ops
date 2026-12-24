@@ -685,10 +685,16 @@ a nine-day pause, a day with no sample at a midnight, a series that resumes whil
 older samples that end long before the rest. They provision the dashboard into Grafana and send each saved target
 through its query API, filling `$__from` and `$__to` as the browser does. They check each day present and each unknown
 end blank at 30 days, a year and the store's two years, and that bars add up to the stat where the range has no gap. The
-negative controls are the saved queries with one defence taken out (the one-day window, the later-sample check, the
-800-day lookup), plus a wrong selector, `increase()`, `delta()` and midnight-to-midnight windows, and each gives another
-answer. A real browser against the same Grafana drew the bars, with the first partial bar visible and the legend totals
-equal to the stat.
+negative controls (the saved queries with one defence taken out, a wrong selector, `increase()`, `delta()`) were run
+once against the final queries and the tests each broke are kept with the change's evidence, not as permanent tests tied
+to the queries' wording. An earlier version of these queries was also drawn in a real browser, with the first partial
+bar visible and the legend totals equal to the stat; that was not repeated for the current queries.
+
+**Known limits.** The checks above catch a gap of a day or more only when the samples around it have the shape the
+tests use. A recovery that comes more than a day after a new series' isolated 0, a pause where the samples before and
+after sit less than a day from the step's midnight, and the oldest total the store still holds after it prunes a
+series' real start can each still read as one day's change or as a series' first count. They were found in review,
+have no fix here, and need either a store-side repair or more query logic than this row was meant to carry.
 
 The record's own totals have not been compared with these panels' queries for the first backfilled days, so those early
 counts are unconfirmed. After a change to these queries, run each panel's saved expression in `gcx` for a fixed range

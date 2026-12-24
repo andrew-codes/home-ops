@@ -1136,44 +1136,10 @@ class TaskPanelsTests(GrafanaPanelReads, unittest.TestCase):
                 self.assertEqual(sorted(set(whole_days(merged, "HOO"))), [-1.0, 1.0])
                 self.assertEqual(sorted(set(whole_days(merged, "COD"))), [0.0, 1.0])
 
-    def saved(self, title):
-        return self.panel(title)["targets"][0]["expr"]
-
-    @staticmethod
-    def selector(expr):
-        return re.match(r"WITH \(sel = (.*?), hi =", expr).group(1)
-
-    def test_the_tail_after_the_last_midnight_is_drawn_and_a_midnight_to_midnight_query_misses_it(self):
-        # What the first version drew: delta over each day's step, which stops at the last midnight.
-        for title, stat in (("Tasks completed per day", "Tasks completed"), ("Pull requests merged per day", "Pull requests merged")):
-            with self.subTest(panel=title):
-                selector = self.selector(self.saved(title))
-                broken = sum(v for points in self.bars(title, 30, expr=f"sum by (project) (delta({selector}[1d]))").values() for _, v in points)
-                self.assertNotEqual(broken, self.stat(stat, 30))
-
-    def test_each_stat_fails_when_it_reads_the_totals_as_counters_or_with_delta_and_misses_a_first_count(self):
-        # increase() reads the drop after a deleted task as a counter reset; delta() over the range starts from a series' first sample, so LATE's 20 is lost.
-        for title, expected in (("Tasks completed", self.tasks_expected), ("Pull requests merged", self.prs_expected)):
-            selector = self.selector(self.saved(title))
-            for function in ("increase", "delta"):
-                with self.subTest(panel=title, function=function):
-                    broken = self.only_value(title, start=self.END - 30 * DAY, expr=f"sum({function}({selector}[30d]))")
-                    self.assertNotEqual(broken, expected(30))
-
-    def test_each_target_counts_only_its_own_reasons_and_kinds(self):
-        # The saved target with one counted reason dropped, or an uncounted one admitted, no longer gives the fixture's worked-out count.
-        wrong = {
-            "Tasks completed": [("answered|finished|merged", "answered|merged"), ('{reason=~"answered|finished|merged|landed|released|settled"}', "")],
-            "Pull requests merged": [('{kind="merged"}', ""), ('kind="merged"', 'kind=~"merged|landed"')],
-        }
-        for title, mutations in wrong.items():
-            expected = self.tasks_expected(30) if title == "Tasks completed" else self.prs_expected(30)
-            for old, new in mutations:
-                with self.subTest(panel=title, mutation=new):
-                    saved = self.saved(title)
-                    self.assertIn(old, saved)
-                    self.assertNotEqual(self.only_value(title, start=self.END - 30 * DAY, expr=saved.replace(old, new)), expected)
-                    self.assertEqual(self.stat(title, 30), expected)
+    def test_the_last_bar_holds_what_closed_since_the_last_midnight(self):
+        # COD's last day is its five reasons at 1 each, plus the burst of 4 sent since midnight; a bar that stopped at the midnight would read 5 (tasks) or 1 (pull requests).
+        self.assertEqual(self.bars("Tasks completed per day", 30)["COD"][-1][1], len(self.COD_REASONS) + self.BURST)
+        self.assertEqual(self.bars("Pull requests merged per day", 30)["COD"][-1][1], 1 + self.BURST)
 
 
 @unittest.skipUnless(docker_usable(), "docker is needed")
@@ -1220,12 +1186,6 @@ class TaskPanelGapTests(GrafanaPanelReads, unittest.TestCase):
             seconds=120,
         )
 
-    def saved(self, title):
-        return self.panel(title)["targets"][0]["expr"]
-
-    def stat(self, title, start, end=None):
-        return self.frames(title, start=start, end=end)
-
     def test_a_stat_over_a_day_with_no_sample_counts_the_change_a_bar_cannot_place(self):
         # From 50 days back: S 10 a day, E 5 a day, G one more (20 to 21, with no sample between), N its 3 at the start.
         # The two blank days (below) take their 10 and 5 with them, and G's one is in neither of them.
@@ -1270,29 +1230,3 @@ class TaskPanelGapTests(GrafanaPanelReads, unittest.TestCase):
                 # A panel that allowed 50 points would have Grafana draw weeks, which the day-long bars would then skip.
                 widened = [t for t, _ in self.frames(chart, start=self.END - 730 * DAY, max_points=50)["OLD"]]
                 self.assertNotEqual(set(b - a for a, b in zip(widened, widened[1:])), {DAY})
-
-    def test_each_defence_fails_when_taken_out_of_the_saved_target(self):
-        # Each mutation is the saved expression with one thing undone; the case it guards then reads a number or a bar it must not.
-        for title, (_, _, chart) in self.FAMILIES.items():
-            stat, bars = self.saved(title), self.saved(chart)
-            with self.subTest(panel=title, defence="a window wider than the retention"):
-                broken = stat.replace("sel[800d]", "sel[400d]")
-                self.assertNotEqual(broken, stat)
-                self.assertEqual(self.frames(title, start=self.END - 450 * DAY), {})
-                self.assertTrue(self.frames(title, start=self.END - 450 * DAY, expr=broken))
-            with self.subTest(panel=title, defence="the later samples of a series"):
-                broken = stat.split(" and on() absent(")[0]
-                self.assertNotEqual(broken, stat)
-                self.assertTrue(self.frames(title, start=self.M - 55 * DAY, expr=broken))
-            with self.subTest(panel=chart, defence="a day's freshness"):
-                broken = bars.replace("[1d]", "[25h]")
-                self.assertNotEqual(broken, bars)
-                found = self.frames(chart, start=self.END - 50 * DAY, expr=broken)
-                self.assertIn(self.M - 40 * DAY, {t for t, _ in found["S"]})
-            with self.subTest(panel=chart, defence="the later samples of a series"):
-                broken = bars.split(" and on() absent(")[0]
-                self.assertNotEqual(broken, bars)
-                # The bar for the day before the midnight 55 days back ends where only N has a sample.
-                lone = self.M - 56 * DAY
-                self.assertIn(lone, {t for t, _ in self.frames(chart, start=self.M - 58 * DAY, end=self.M - 52 * DAY, expr=broken)["S"]})
-                self.assertNotIn(lone, {t for t, _ in self.frames(chart, start=self.M - 58 * DAY, end=self.M - 52 * DAY)["S"]})
