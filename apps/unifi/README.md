@@ -215,13 +215,14 @@ A zone added later gets its two blocks the next time `ci-apply` runs, and `ci-ve
 
 ### Run order
 
-Run these from the MacBook Pro whose address is in `CI_MACBOOK_IPS`. Reserve that address on the router first: the SSH and API allows match it exactly. The command below reads it from the interface named in `CI_IF`, the one on the router's network. Do not use the default route: with Tailscale up it is a tunnel with no address. Run the lines one at a time, in the home-ops checkout, and stop at the first one that fails.
+Run these from the MacBook Pro whose address is in `CI_MACBOOK_IPS`. Reserve that address on the router first: the SSH and API allows match it exactly. Run the lines one at a time, in the home-ops checkout, and stop at the first one that fails.
+
+Set `CI_MACBOOK_IPS` to the address you reserved on the router for this Mac. To find it, run `networksetup -listallhardwareports` to list the Mac's interfaces, then `ipconfig getifaddr <device>` for each device it lists (for example `en0`), and use the address on the router's network. Do not take it from the default route: with Tailscale up that is a tunnel with no address. A wrong address opens SSH and the Kubernetes API to that address instead, and `ci-verify` still passes, because it checks the rules as stored, not where they point.
 
 ```bash
-yarn install --immutable               # once per checkout: the unplugged packages are not on disk until this runs
+yarn install --immutable               # after cloning, and again after a pull that changes dependencies
 export OP_VAULT='<vault>'
-export CI_IF=en0                       # the Mac's interface on the router's network: en0 is Wi-Fi; networksetup -listallhardwareports lists the others
-CI_MACBOOK_IPS="$(ipconfig getifaddr "$CI_IF")" && export CI_MACBOOK_IPS && echo "$CI_MACBOOK_IPS"
+export CI_MACBOOK_IPS='<address on the router network>'
 yarn nx run unifi:ci-probe             # first run: shows the router's fingerprint, sends no login
 export UNIFI_TLS_FINGERPRINT='<fingerprint>'
 yarn nx run unifi:ci-probe             # read-only: the field names, whether the VLAN is free, the node's port
