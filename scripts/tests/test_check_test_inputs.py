@@ -11,6 +11,7 @@ import json
 import unittest.mock
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -24,8 +25,9 @@ check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
 
 
-def trace(workdir, command):
-    """Runs `sh -c <command>` under strace as Nx does, inside an outer shell that is not the task."""
+def trace_log(workdir, command):
+    """Runs `sh -c <command>` under strace as Nx does, inside an outer shell that is not the task;
+    returns the trace file."""
     log = pathlib.Path(workdir) / "strace.log"
     outer = f"cat {workdir}/outer-only.txt; sh -c '{command}'"
     subprocess.run(
@@ -34,10 +36,16 @@ def trace(workdir, command):
         check=True,
         capture_output=True,
     )
-    return check.read_accesses(log, workdir, {command})[0]
+    return log
 
 
-class ReadAccessesTests(unittest.TestCase):
+def trace(workdir, command):
+    return check.read_accesses(trace_log(workdir, command), workdir, {command})[0]
+
+
+class TraceFolder(unittest.TestCase):
+    """A folder with files to read, a subfolder and a program in it."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -52,6 +60,8 @@ class ReadAccessesTests(unittest.TestCase):
     def paths(self, command):
         return {p for p, kind in trace(self.dir, command) if kind != "write" and p.startswith(self.dir)}
 
+
+class ReadAccessesTests(TraceFolder):
     def test_a_relative_read_resolves_against_the_working_directory(self):
         self.assertIn(f"{self.dir}/in-cwd.txt", self.paths("cat in-cwd.txt"))
 
@@ -70,6 +80,65 @@ class ReadAccessesTests(unittest.TestCase):
 
     def test_what_the_outer_process_reads_is_not_the_tasks(self):
         self.assertNotIn(f"{self.dir}/outer-only.txt", self.paths("cat in-cwd.txt"))
+
+
+def clone_return_orders(lines):
+    """The trace's lines in each order strace can print a clone's return in among the child's calls.
+
+    For each clone, the return goes before the child's first call and after each of its calls, the
+    parent's calls after the clone staying after its return. The clone prints split, as strace
+    prints a call another process's line interrupts: its entry right after the parent's previous
+    call, which is before the child's first call. Yields (child pid, how many of its calls print
+    before the return, the lines)."""
+    calls = list(check.join_split_lines(lines))
+    for i, (parent, call) in enumerate(calls):
+        m = check.RESULT.match(call)
+        if not m or m.group(1) not in ("clone", "clone3", "fork", "vfork") or m.group(3) == "?" or int(m.group(3)) <= 0:
+            continue
+        child = m.group(3)
+        rest = calls[:i] + calls[i + 1:]
+        child_at = [j for j, (pid, _) in enumerate(rest) if pid == child]
+        entry = (parent, f"{call[:m.end(2)]} <unfinished ...>")
+        resumed = (parent, f"<... {m.group(1)} resumed>{call[m.end(2):]}")
+        before_clone = max([j for j, (pid, _) in enumerate(rest[:i]) if pid == parent], default=-1) + 1
+        for k in range(len(child_at) + 1):
+            at = child_at[k - 1] + 1 if k else (child_at[0] if child_at else i)
+            later = [j for j in range(i, at) if rest[j][0] == parent]
+            order = [c for j, c in enumerate(rest[:at]) if j not in later] + [resumed] + [rest[j] for j in later] + rest[at:]
+            order.insert(before_clone, entry)
+            yield child, k, [f"{pid} {text}\n" for pid, text in order]
+
+
+class CloneOrderBoundedTests(TraceFolder):
+    """Bug fix: in a run of ReadAccessesTests, strace printed a vfork child's exec before its shell's
+    clone returned, and the audit resolved the child's ./tool against the folder the shell had left.
+
+    Rule: whatever order strace prints a parent's clone return in among its child's calls, the audit
+    resolves the child's relative paths against the folder it started in and its own chdir calls.
+    Bound: one real trace of each command below, with every clone's return moved to every place
+    among its child's calls."""
+
+    def test_a_child_resolves_paths_in_its_own_folder_wherever_its_parents_clone_returns(self):
+        # The shell changes folder and then starts ./tool; the subshell changes folder itself and
+        # execs it. A command goes on after ./tool so that the shell does not exec it in place.
+        for command in ("cd sub && ./tool && cat ../sibling.txt", "(cd sub && exec ./tool); cat sibling.txt"):
+            lines = trace_log(self.dir, command).read_text().splitlines(keepends=True)
+            tool = {line.split()[0] for line in lines if re.match(r'^\d+\s+execve\("\./tool"', line)}
+            tried = set()
+            for child, k, order in clone_return_orders(lines):
+                log = pathlib.Path(self.dir, "reordered.log")
+                log.write_text("".join(order))
+                paths = {p for p, kind in check.read_accesses(log, self.dir, {command})[0] if kind == "exec"}
+                self.assertIn(f"{self.dir}/sub/tool", paths, (command, child, k))
+                self.assertNotIn(f"{self.dir}/tool", paths, (command, child, k))
+                if child in tool:
+                    tried.add(k)
+            # The return of the clone that started ./tool was tried before the child's first call
+            # and after its exec.
+            self.assertEqual(1, len(tool), command)
+            calls = [call for pid, call in check.join_split_lines(lines) if pid in tool]
+            after_exec = next(i for i, call in enumerate(calls) if call.startswith('execve("./tool"')) + 1
+            self.assertLessEqual({0, after_exec}, tried, command)
 
 
 class UndeclaredFilesTests(unittest.TestCase):
@@ -453,10 +522,16 @@ class CacheOrderTests(unittest.TestCase):
         Node follows a linked .yarn folder back to this checkout, and Yarn's resolution then mixes
         the two. The copy shares no git state, so this checkout's files and index stay as they are."""
         copy = pathlib.Path(folder, "checkout")
-        git = lambda *args: subprocess.run(["git", *args], cwd=check.ROOT, text=True, capture_output=True, check=True).stdout
-        subprocess.run(["git", "clone", "--quiet", "--shared", "--no-checkout", str(check.ROOT), str(copy)], check=True, capture_output=True)
-        subprocess.run(["git", "checkout", "--quiet", git("rev-parse", "HEAD").strip(), "--", ".", ":!.yarn/cache"],
-                       cwd=copy, check=True, capture_output=True)
+
+        def git(*args, cwd=check.ROOT):
+            # A failure names git's own message, which a CalledProcessError's text leaves out.
+            done = subprocess.run(["git", *args], cwd=cwd, text=True, capture_output=True)
+            if done.returncode != 0:
+                raise AssertionError(f"git {' '.join(args)} exited {done.returncode}: {done.stderr}")
+            return done.stdout
+
+        git("clone", "--quiet", "--shared", "--no-checkout", str(check.ROOT), str(copy))
+        git("checkout", "--quiet", git("rev-parse", "HEAD").strip(), "--", ".", ":!.yarn/cache", cwd=copy)
         for name in (git("diff", "--name-only", "HEAD") + git("ls-files", "--others", "--exclude-standard")).splitlines():
             if name.startswith(".yarn/"):
                 continue
