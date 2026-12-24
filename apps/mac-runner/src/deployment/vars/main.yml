@@ -79,9 +79,13 @@ macos_boot_probe: sysctl -n kern.boottime
 macos_poll_delay: 30
 # Seconds the Mac gets to finish starting after a restart before the play uses it again.
 macos_post_reboot_delay: 60
-# The install of a macOS update (tasks/macos-update.yml): the boot it started under and the
-# installer's exit status. Its output is never kept, because it consumes the password.
+# The install of a macOS update (tasks/macos-update.yml): the boot it started under, the
+# installer's wrapper and the installer's exit status. Its output is never kept, because it
+# consumes the password.
 macos_update_state: /var/log/mac-runner-softwareupdate.state
+# The name the installer's wrapper runs under ($0); with the state file after it, it tells the
+# wrapper from a later process that has the same pid.
+macos_update_wrapper: mac-runner-softwareupdate-wrapper
 macos_restart_command: shutdown -r now
 # Files in /etc/sudoers.d that devtools' nix-darwin writes itself; verify does not count them as a second
 # sudoers file of this deploy.

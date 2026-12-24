@@ -56,6 +56,10 @@ type Mode =
   | "resume-beside-another-installer"
   | "another-installer-before-start"
   | "another-installer-during-install"
+  | "stopped-before-wrapper"
+  | "wrapper-gone"
+  | "wrapper-pid-reused"
+  | "wrapper-lost-during-install"
 
 // A softwareupdate that behaves like the real one where it matters here: it takes the password on
 // stdin, keeps its arguments, and a successful install "restarts" the Mac by moving the boot time.
@@ -89,6 +93,7 @@ case "$1" in
     cat > "$d/stdin.txt"
     ${mode === "install-fails" ? 'echo "Install failed: authentication was refused"; exit 1' : ""}
     ${mode === "install-hangs" ? "sleep 60" : ""}
+    ${mode === "wrapper-lost-during-install" ? 'if ! test -e "$d/wrapper-lost"; then touch "$d/wrapper-lost"; kill -9 $PPID; exit 1; fi' : ""}
     ${mode === "another-installer-during-install" ? '"$d/other/softwareupdate" 60 </dev/null >/dev/null 2>&1 & echo $! > "$d/other.pid"' : ""}
     ${
       mode === "after-install-unreadable"
@@ -142,10 +147,7 @@ const prepare = (directory: string, mode: Mode) => {
   if (mode === "rc-written-late") {
     // The wrapper stays between the installer's end and writing its exit status for five seconds,
     // longer than a poll, while no softwareupdate runs.
-    const slowed = patched.replace(
-      "          rc=$?\n",
-      "          rc=$?; sleep 5\n",
-    )
+    const slowed = patched.replace("rc=$?; echo", "rc=$?; sleep 5; echo")
     if (slowed === patched)
       throw new Error("the wrapper's exit status step was not found")
     patched = slowed
@@ -188,9 +190,15 @@ const prepare = (directory: string, mode: Mode) => {
   return { bin, copy, vars }
 }
 
+/** The name and arguments the deploy's installer wrapper runs under (vars/main.yml, tasks/macos-update.yml). */
+const wrapperName = "mac-runner-softwareupdate-wrapper"
+
 const updateOnce = (
   mode: Mode,
-  { interruptAfterMs }: { interruptAfterMs?: number } = {},
+  {
+    interruptAfterMs,
+    runs = 1,
+  }: { interruptAfterMs?: number; runs?: number } = {},
 ) => {
   const directory = mkdtempSync(path.join(tmpdir(), "mac-runner-update-"))
   let earlierInstaller: ChildProcess | undefined
@@ -218,45 +226,75 @@ const updateOnce = (
       writeFileSync(path.join(directory, "other.pid"), `${other.pid}\n`)
     }
     // An earlier run stopped while its installer ran: the listing still shows the update and the
-    // state names this boot with no exit status. That installer, under softwareupdate's name, ends
-    // four seconds later and its wrapper writes the update away and appends rc=0, as the deploy's does.
+    // state names this boot and the wrapper, with no exit status. That installer, under
+    // softwareupdate's name, ends four seconds later and its wrapper, under the deploy's wrapper
+    // name and arguments, writes the update away and appends rc=0, as the deploy's does.
     if (mode === "resume-running") {
       writeFileSync(state, "boot=1000\n")
       earlierInstaller = spawn(
         "sh",
         [
           "-c",
-          `${JSON.stringify(path.join(directory, "other", "softwareupdate"))} 4; printf 'Software Update Tool\\n\\nFinding available software\\nNo new software available.\\n' > ${directory}/pending.txt; echo rc=0 >> ${state}`,
+          `${JSON.stringify(path.join(directory, "other", "softwareupdate"))} 4; printf 'Software Update Tool\\n\\nFinding available software\\nNo new software available.\\n' > ${directory}/pending.txt; echo rc=0 >> "$1"`,
+          wrapperName,
+          state,
         ],
         { detached: true, stdio: "ignore" },
       )
+      writeFileSync(state, `boot=1000\npid=${earlierInstaller.pid}\n`)
     }
+    // An earlier run stopped after it wrote the boot and before its wrapper started; or its wrapper
+    // was lost before it recorded an exit status, and no process has its pid; or another program now
+    // has the lost wrapper's pid (this test's own process). Nobody will write an exit status.
+    if (mode === "stopped-before-wrapper") writeFileSync(state, "boot=1000\n")
+    if (mode === "wrapper-gone") {
+      const gone = spawnSync("/usr/bin/true").pid
+      writeFileSync(state, `boot=1000\npid=${gone}\n`)
+    }
+    if (mode === "wrapper-pid-reused")
+      writeFileSync(state, `boot=1000\npid=${process.pid}\n`)
     // A state that exists and cannot be read as a file: the run must stop, not read "no install".
     if (mode === "state-unreadable") mkdirSync(state)
-    const run = spawnSync(
-      "ansible-playbook",
-      [
-        "--connection",
-        "local",
-        "--inventory",
-        "localhost,",
-        "--extra-vars",
-        `@${vars}`,
-        path.join(copy, "play.yml"),
-      ],
-      {
-        encoding: "utf8",
-        timeout: interruptAfterMs,
-        killSignal: "SIGINT",
-        env: {
-          ...process.env,
-          PATH: `${bin}:${process.env.PATH}`,
-          ANSIBLE_NOCOLOR: "1",
-          ANSIBLE_LOCAL_TEMP: path.join(directory, "local-tmp"),
-          ANSIBLE_REMOTE_TEMP: path.join(directory, "remote-tmp"),
+    // A wait the play cannot end would block the test, so every run has a deadline.
+    const play = () =>
+      spawnSync(
+        "ansible-playbook",
+        [
+          "--connection",
+          "local",
+          "--inventory",
+          "localhost,",
+          "--extra-vars",
+          `@${vars}`,
+          path.join(copy, "play.yml"),
+        ],
+        {
+          encoding: "utf8",
+          timeout: interruptAfterMs ?? 90_000,
+          killSignal: "SIGINT",
+          env: {
+            ...process.env,
+            PATH: `${bin}:${process.env.PATH}`,
+            ANSIBLE_NOCOLOR: "1",
+            ANSIBLE_LOCAL_TEMP: path.join(directory, "local-tmp"),
+            ANSIBLE_REMOTE_TEMP: path.join(directory, "remote-tmp"),
+          },
         },
-      },
-    )
+      )
+    const earlier: Array<{
+      status: number | null
+      output: string
+      boot: string
+    }> = []
+    let run = play()
+    for (let next = 1; next < runs; next++) {
+      earlier.push({
+        status: run.status,
+        output: `${run.stdout}${run.stderr}`,
+        boot: readFileSync(path.join(directory, "boot"), "utf8").trim(),
+      })
+      run = play()
+    }
     // Where the canary may be found: what the installer received as its stdin is the one allowed place.
     const argv = existsSync(path.join(directory, "argv.txt"))
       ? readFileSync(path.join(directory, "argv.txt"), "utf8")
@@ -269,12 +307,17 @@ const updateOnce = (
       .filter((file) => statSync(file).isFile())
       .map((file) => readFileSync(file, "utf8"))
       .join("\n")
-    const leaked = [run.stdout, run.stderr, argv, everythingElse].some((text) =>
-      (text ?? "").includes(canary),
-    )
+    const leaked = [
+      run.stdout,
+      run.stderr,
+      argv,
+      everythingElse,
+      ...earlier.map((one) => one.output),
+    ].some((text) => (text ?? "").includes(canary))
     const interrupted =
       (run.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT"
     return {
+      earlier,
       status: run.status,
       interrupted,
       output: `${run.stdout}${run.stderr}`,
@@ -479,6 +522,61 @@ suite("the macOS update task and the admin password", () => {
       boot: "1000",
       stateLeft: true,
       leaked: false,
+    })
+  })
+
+  // Intent: the review finding that an install nobody can finish must not hold every later deploy of
+  // the boot: a state whose wrapper never started, is gone, or whose pid another program now has,
+  // is not waited for; the listing decides again and the pending update is installed.
+  it.each([
+    "stopped-before-wrapper",
+    "wrapper-gone",
+    "wrapper-pid-reused",
+  ] as const)(
+    "installs again after an earlier run left an install nobody can finish (%s)",
+    (mode) => {
+      const result = updateOnce(mode)
+      expect({
+        status: result.status,
+        installed: result.argv.includes("macOS Tahoe 27.4-27E100"),
+        boot: result.boot,
+        stateLeft: result.stateLeft,
+        leaked: result.leaked,
+        why: result.status === 0 ? "" : result.output,
+      }).toEqual({
+        status: 0,
+        installed: true,
+        boot: "2000",
+        stateLeft: false,
+        leaked: false,
+        why: "",
+      })
+    },
+  )
+
+  // Intent: the same finding: a wrapper lost during the install ends the wait with an unknown
+  // result, which is never read as a success, so the Mac is not restarted; the next deploy
+  // installs again and restarts after that install's own exit status 0.
+  it("stops without a restart when the wrapper is lost during the install, and the next deploy installs again", () => {
+    const result = updateOnce("wrapper-lost-during-install", { runs: 2 })
+    expect({
+      first: result.earlier.map((run) => ({
+        failed: run.status !== 0,
+        unknown: run.output.includes("so the result is unknown"),
+        boot: run.boot,
+      })),
+      status: result.status,
+      boot: result.boot,
+      stateLeft: result.stateLeft,
+      leaked: result.leaked,
+      why: result.status === 0 ? "" : result.output,
+    }).toEqual({
+      first: [{ failed: true, unknown: true, boot: "1000" }],
+      status: 0,
+      boot: "2000",
+      stateLeft: false,
+      leaked: false,
+      why: "",
     })
   })
 
