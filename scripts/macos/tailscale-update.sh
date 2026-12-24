@@ -88,8 +88,14 @@ update_app() {
     else
       installed="$(defaults read "$app/Contents/Info" CFBundleShortVersionString)" || return 1
       info="$("$brew_bin" info --cask --json=v2 tailscale-app)" || return 1
-      candidate="$(printf '%s' "$info" | jq -er '.casks[0].version')" || return 1
-      receipt="$(printf '%s' "$info" | jq -er '.casks[0].installed')" || return 1
+      candidate="$(printf '%s' "$info" | jq -er '.casks[0].version')" || {
+        echo "Homebrew's Tailscale cask answer has no version; the update was not checked." >&2
+        return 1
+      }
+      receipt="$(printf '%s' "$info" | jq -er '.casks[0].installed')" || {
+        echo "Homebrew's Tailscale cask answer has no installed receipt; the update was not checked." >&2
+        return 1
+      }
       app_older="$(newer "$candidate" "$installed")" || return 1
       receipt_older="$(newer "$candidate" "$receipt")" || return 1
       if [ "$app_older" = yes ] && [ "$receipt_older" = yes ]; then
@@ -146,7 +152,10 @@ if [ -x "$app/Contents/MacOS/Tailscale" ]; then
   echo "Installed Tailscale app: $app_version"
   # The status call waits forever when no daemon answers, and a hung deploy is worse than a missing reading.
   if status="$(/usr/bin/perl -e 'alarm shift; exec @ARGV' "${TAILSCALE_STATUS_TIMEOUT:-20}" "$app/Contents/MacOS/Tailscale" status --json 2>/dev/null)"; then
-    printf '%s' "$status" | jq -er 'select((.Version | type) == "string" and (.BackendState | type) == "string") | "Running daemon: \(.Version), state: \(.BackendState)"'
+    printf '%s' "$status" | jq -er 'select((.Version | type) == "string" and (.BackendState | type) == "string") | "Running daemon: \(.Version), state: \(.BackendState)"' || {
+      echo 'The running Tailscale daemon did not report a version and state.' >&2
+      exit 1
+    }
   else
     echo 'Unable to read the running Tailscale daemon.' >&2
   fi

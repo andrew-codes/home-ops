@@ -6,8 +6,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 . "$root/packages/test-leftovers/leftovers.sh"
 
-# The version comparison runs with no Ruby, so this check runs wherever bash does.
-# Expected values are typed from the Ruby comparison the updater used before, which gives the same answer for each.
+# The version comparison needs only bash, so this check runs wherever bash does.
 newer_src="$(mktemp)"
 awk '/^newer\(\) \{/{f=1} f{print} f&&/^\}/{exit}' "$root/scripts/macos/tailscale-update.sh" > "$newer_src"
 # shellcheck source=/dev/null
@@ -71,7 +70,7 @@ case "$*" in
   'info --formula --json=v2 tailscale')
     [ "${CLI_ERROR:-no}" = no ] || exit 7
     case "$CLI" in absent) installed='[]'; outdated=false ;; current) installed='[{"version":"1.106.7"}]'; outdated=false ;; outdated) installed='[{"version":"1.104.7"}]'; outdated=true ;; esac
-    printf '{"formulae":[{"name":"tailscale","installed":%s,"outdated":%s,"dependencies":[]}]}\n' "$installed" "$outdated" ;;
+    if [ -n "${FORMULA_JSON:-}" ]; then printf '%s\n' "$FORMULA_JSON"; else printf '{"formulae":[{"name":"tailscale","installed":%s,"outdated":%s,"dependencies":[]}]}\n' "$installed" "$outdated"; fi ;;
   'list --cask tailscale-app') [ "$CASK" = yes ] ;;
   'info --cask --json=v2 tailscale-app') [ "${CASK_ERROR:-no}" = no ] || exit 7; if [ -n "${CASK_JSON:-}" ]; then printf '%s\n' "$CASK_JSON"; else printf '{"casks":[{"token":"tailscale-app","version":"%s","installed":"%s"}]}\n' "$CANDIDATE" "$RECEIPT"; fi ;;
   'upgrade --cask --greedy --skip-cask-deps tailscale-app'|'install --cask --skip-cask-deps tailscale-app'|'upgrade --formula --force-bottle tailscale') echo "$*" >> "$WORK/actions" ;;
@@ -214,21 +213,47 @@ for machine in andrew-mbp dorri-mbp; do
   [ "$result" -eq 9 ]
   [ "$(cat "$work/later")" = later-setup-ran ]
 done
-# A cask answer that is not JSON, or lacks the version, stops the update before any change, as the Ruby reads did.
+# A cask answer that is not JSON, or lacks the version, stops the update before any change and says why.
+mkdir -p "$work/Tailscale.app/Contents/MacOS"
+cat > "$work/Tailscale.app/Contents/MacOS/Tailscale" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$STATUS_JSON"
+STUB
+chmod +x "$work/Tailscale.app/Contents/MacOS/Tailscale"
 printf '%s\n' 1.104.7 > "$work/app-version"
 export CLI=current CASK=yes RECEIPT=1.104.7
+unset CLI_ERROR
 rm -rf "$work/Tailscale.app/Contents/_MASReceipt"
 for bad_cask in 'not json' '{"casks":[{"token":"tailscale-app","installed":"1.104.7"}]}'; do
   : > "$work/actions"
-  if CASK_JSON="$bad_cask" bash "$work/update.sh" > /dev/null 2>&1; then exit 1; fi
+  if CASK_JSON="$bad_cask" bash "$work/update.sh" > "$work/cask-error" 2>&1; then exit 1; fi
+  grep -Fq "Homebrew's Tailscale cask answer has no version" "$work/cask-error"
   [ ! -s "$work/actions" ]
 done
-# With no jq on the PATH the updater must say so and stop before Homebrew runs.
+# With no jq on the PATH the updater must say so and stop before Homebrew runs. The stand-ins
+# need a bash beside them, or the brew stub never runs and an unguarded call would go unseen.
+nojq="$work/nojq"
+mkdir -p "$nojq"
+for tool in brew defaults curl mas; do ln -s "$work/bin/$tool" "$nojq/$tool"; done
+ln -s "$(command -v bash)" "$nojq/bash"
 : > "$work/brew-actions"
 no_jq_out="$work/no-jq-out"
-if env PATH="$work/bin" "$(command -v bash)" "$work/update.sh" > "$no_jq_out" 2>&1; then exit 1; fi
+if env PATH="$nojq" "$nojq/bash" "$work/update.sh" > "$no_jq_out" 2>&1; then exit 1; fi
 grep -Fq 'jq is not installed; the Tailscale update was not checked.' "$no_jq_out"
 [ ! -s "$work/brew-actions" ]
+# The formula answer must have the shape the updater reads, or the update stops with a message.
+export CASK=no CLI=absent
+export FORMULA_JSON='{"formulae":[{"name":"tailscale","installed":[],"outdated":"no","dependencies":[]}]}'
+if bash "$work/update.sh" > "$work/formula-error" 2>&1; then exit 1; fi
+grep -Fq 'Invalid Tailscale CLI formula state' "$work/formula-error"
+unset FORMULA_JSON
+# The daemon's status is read into one line; a status without a version and state stops with a message.
+export CLI=current CASK=yes RECEIPT=1.106.7
+printf '%s\n' 1.106.7 > "$work/app-version"
+STATUS_JSON='{"Version":"1.106.7","BackendState":"Running"}' bash "$work/update.sh" > "$work/status-ok" 2>&1
+grep -Fq 'Running daemon: 1.106.7, state: Running' "$work/status-ok"
+if STATUS_JSON='{"Version":"1.106.7"}' bash "$work/update.sh" > "$work/status-error" 2>&1; then exit 1; fi
+grep -Fq 'The running Tailscale daemon did not report a version and state.' "$work/status-error"
 # A daemon that never answers must not hang the deploy (hosted macOS run showed the status call blocking).
 mkdir -p "$work/Tailscale.app/Contents/MacOS"
 printf "#!/usr/bin/env bash\nexec sleep 30\n" > "$work/Tailscale.app/Contents/MacOS/Tailscale"
