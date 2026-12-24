@@ -8,46 +8,33 @@
 # module's, which waits out the offline period.
 #
 # A run that stops after the installer has cleared the pending list would otherwise see nothing to
-# do, so one state file (macos_update_state) records the install: "boot=" the boot it started under,
-# written before the installer starts, then "pid=" the installer's wrapper, written by the wrapper
-# as it starts, and "rc=" the installer's exit status, appended by the wrapper when it ends. A state
-# of this boot is an install outstanding until the Mac has started again: without rc and with its
-# wrapper still running it is waited for; rc=0 is installed and needs only the restart, which needs
-# no password; another rc failed. A state of this boot whose wrapper is gone without an rc (the run
-# stopped before the wrapper started, or the wrapper was lost) has an unknown result, never read as
-# a success. Those, and a state of an earlier boot, finished by its restart, are removed, and the
-# listing decides again: a pending update is installed again.
+# do, so one state file (macos_update_state) records the install: "boot=" the boot it started under
+# and "pid=" the installer's wrapper, published together by the start task once the wrapper runs
+# and before the wrapper starts the installer, then "rc=" the installer's exit status, appended by
+# the wrapper when it ends. A state of this boot is an install outstanding until the Mac has started
+# again: without rc and with its wrapper still running it is waited for; rc=0 is installed and
+# needs only the restart, which needs no password; another rc failed. A state of this boot whose
+# wrapper is gone without an rc has an unknown result: never read as a success, and kept until a
+# restart unless the listing, read once no installer runs, still shows the update, which is then
+# installed again. A failed state, and a state of an earlier boot, finished by its restart, are
+# removed, and the listing decides again.
 #
 # The order rules: across interruptions and retries no deploy starts its installer while one it
-# started earlier still runs, or while any softwareupdate runs when it looks; and the Mac restarts
-# only after this boot's install reported exit status 0, with no softwareupdate running when it
-# looks. An install that is waited for is always one whose wrapper still runs.
-- name: List the software updates
-  ansible.builtin.shell: softwareupdate -l 2>&1
-  register: macos_list
-  changed_when: false
-  failed_when: false
-  check_mode: false
-
-- name: Read the listing
-  ansible.builtin.include_tasks: interpret-updates.yml
-  vars:
-    listing_out: "{{ macos_list.stdout }}"
-    listing_rc: "{{ macos_list.rc }}"
-
-- name: Refuse a listing that cannot be read
-  ansible.builtin.assert:
-    that: listing_valid | bool
-    fail_msg: "softwareupdate -l failed or listed an entry whose version could not be read. Run it on the Mac to see why."
-    quiet: true
-
+# started earlier still runs, or while any softwareupdate runs when it looks; the Mac restarts only
+# after this boot's install reported exit status 0, with no softwareupdate running when it looks;
+# an install that is waited for is always one whose wrapper still runs; and no deploy ends in
+# success while an install of this boot may have succeeded without the restart that follows it.
 - name: Read the boot and the install state of an earlier run
   ansible.builtin.shell: |
-    # An unreadable boot time or state stops the run: it is never read as "none".
+    # A boot time that cannot be read, or reads empty, stops the run before the state is used or
+    # changed: it decides which boot an install belongs to. An unreadable state stops it too: it is
+    # never read as "none".
     set -e
+    now=$({{ macos_boot_probe }}) || { echo "The Mac's boot time cannot be read ({{ macos_boot_probe }} failed)." >&2; exit 1; }
+    test -n "$now" || { echo "The Mac's boot time read empty ({{ macos_boot_probe }} printed nothing)." >&2; exit 1; }
+    echo "now=$now"
     # The wrapper is looked for before the state is read: it appends rc before it ends, so a wrapper
     # seen gone has written every line it will write.
-    echo "now=$({{ macos_boot_probe }})"
     if test -e {{ macos_update_state | quote }}; then
       pid=$(sed -n 's/^pid=//p' {{ macos_update_state | quote }} | head -n 1)
       if test -n "$pid" && ps -p "$pid" -o command= | grep -qF -- {{ (macos_update_wrapper ~ ' ' ~ macos_update_state) | quote }}; then echo wrapper=running; fi
@@ -70,13 +57,74 @@
     macos_state_found: "{{ 'state' in state_lines }}"
     macos_running: "{{ this_boot | bool and state_rc == '' and 'wrapper=running' in state_lines }}"
     macos_installed: "{{ this_boot | bool and state_rc == '0' }}"
+    macos_unknown: "{{ this_boot | bool and state_rc == '' and 'wrapper=running' not in state_lines }}"
+
+# An install whose wrapper is gone may still have its installer running, which can still clear the
+# listing. The listing is read only once none runs, so a pending update it shows means that install
+# did not succeed.
+- name: Look for an installer an install of unknown result may have left running
+  ansible.builtin.command: pgrep -x softwareupdate
+  register: macos_installer_left
+  failed_when: false
+  changed_when: false
+  when: macos_unknown | bool
+
+- name: Refuse to go on while that installer may still run
+  ansible.builtin.assert:
+    that: macos_installer_left.rc == 1
+    fail_msg: "An earlier install of this boot ended without recording its result, and a softwareupdate is running, or pgrep could not tell. Let it finish, then deploy again."
+    quiet: true
+  when: macos_unknown | bool
+
+- name: List the software updates
+  ansible.builtin.shell: softwareupdate -l 2>&1
+  register: macos_list
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the listing
+  ansible.builtin.include_tasks: interpret-updates.yml
+  vars:
+    listing_out: "{{ macos_list.stdout }}"
+    listing_rc: "{{ macos_list.rc }}"
+
+- name: Refuse a listing that cannot be read
+  ansible.builtin.assert:
+    that: listing_valid | bool
+    fail_msg: "softwareupdate -l failed or listed an entry whose version could not be read. Run it on the Mac to see why."
+    quiet: true
+
+- name: Stop on an install whose result is unknown and that may need its restart
+  ansible.builtin.fail:
+    msg: >-
+      An earlier install of this boot ended without recording whether it succeeded, and no update is
+      listed now, so it may still need its restart. Restart the Mac (sudo shutdown -r now), then deploy
+      again; the state of an earlier boot is then removed.
+  when: macos_unknown | bool and listing_pending | length == 0
 
 - name: Decide whether to install
   ansible.builtin.set_fact:
     macos_install_start: "{{ listing_pending | length > 0 and not (macos_running | bool) and not (macos_installed | bool) }}"
 
+# pgrep exits 1 only when it found none.
+- name: Look for an installer that is already running
+  ansible.builtin.command: pgrep -x softwareupdate
+  register: macos_installer_running
+  failed_when: false
+  changed_when: false
+  when: macos_install_start | bool
+
+- name: Refuse to start beside another installer
+  ansible.builtin.assert:
+    that: macos_installer_running.rc == 1
+    fail_msg: "A softwareupdate that this deploy did not start is running, or pgrep could not tell. Let it finish, then deploy again."
+    quiet: true
+  when: macos_install_start | bool
+
 # An earlier boot's state is finished by its restart; a failed install of this boot, or one whose
-# wrapper is gone without a result, is started again below, or has nothing left to install.
+# wrapper is gone without a result while the update is still listed, is started again below, or has
+# nothing left to install. This comes after the looks, so no installer it recorded still runs.
 - name: Forget a state that holds no outstanding install
   ansible.builtin.file:
     path: "{{ macos_update_state }}"
@@ -86,21 +134,6 @@
 - name: Install the pending macOS 27 updates
   when: macos_install_start | bool or macos_running | bool or macos_installed | bool
   block:
-    # pgrep exits 1 only when it found none.
-    - name: Look for an installer that is already running
-      ansible.builtin.command: pgrep -x softwareupdate
-      register: macos_installer_running
-      failed_when: false
-      changed_when: false
-      when: macos_install_start | bool
-
-    - name: Refuse to start beside another installer
-      ansible.builtin.assert:
-        that: macos_installer_running.rc == 1
-        fail_msg: "A softwareupdate that this deploy did not start is running, or pgrep could not tell. Let it finish, then deploy again."
-        quiet: true
-      when: macos_install_start | bool
-
     - name: Require the admin password
       ansible.builtin.assert:
         that:
@@ -112,17 +145,27 @@
       no_log: true
       when: macos_install_start | bool
 
-    # The state names this boot before the installer starts, and its wrapper before the wrapper
-    # starts the installer, so a run stopped at any later point resumes this install instead of
-    # starting a second one. The wrapper is its own shell, so $$ is its pid, and its command line
-    # holds macos_update_wrapper followed by the state file, which tells it from a later process
-    # with the same pid.
+    # The wrapper starts the installer only once the state names it, and the start task publishes
+    # the state, whole and at once, only once the wrapper runs and before it returns: no reader sees
+    # an install that is starting as one whose wrapper is gone, and a wrapper whose start task
+    # stopped before naming it gives up without installing. ln does not replace a state that is
+    # there, so a start task that goes on after a later deploy published its own never takes that
+    # install over. The wrapper is the background job, so $! is its pid, and its command line holds
+    # macos_update_wrapper followed by the state file, which tells it from a later process with the
+    # same pid.
     - name: Start the install
       ansible.builtin.shell: |
-        echo boot={{ macos_boot_now | quote }} > {{ macos_update_state | quote }} || exit 1
         exec 3<&0
-        /bin/sh -c 'state=$1; shift; echo "pid=$$" >> "$state" || exit 1
+        /bin/sh -c 'state=$1; shift; n=0
+          until test "$(sed -n "s/^pid=//p" "$state" 2>/dev/null | head -n 1)" = "$$"; do
+            n=$((n + 1)); test "$n" -le 100 || exit 1; sleep 0.1
+          done
           "$@" <&3 >/dev/null 2>&1; rc=$?; echo "rc=$rc" >> "$state"' {{ macos_update_wrapper | quote }} {{ macos_update_state | quote }} softwareupdate --install {{ listing_pending | map('quote') | join(' ') }} --agree-to-license --user {{ admin_username | quote }} --stdinpass </dev/null >/dev/null 2>&1 &
+        new={{ macos_update_state | quote }}.$$
+        printf 'boot=%s\npid=%s\n' {{ macos_boot_now | quote }} "$!" > "$new" || exit 1
+        ln "$new" {{ macos_update_state | quote }}; published=$?
+        rm -f "$new"
+        exit "$published"
       args:
         stdin: "{{ admin_password }}"
       vars:
@@ -162,7 +205,8 @@
           else ('its wrapper ended without recording an exit status, so the result is unknown' if install_result == 'lost'
           else 'exit status ' ~ install_result) }}). Its output is withheld because it handles the password; run
           softwareupdate -l on the Mac to see where it stands. The next deploy starts an install that failed, or
-          whose result is unknown, again while the update is listed.
+          whose result is unknown, again while the update is listed; one of unknown result with no update listed
+          stops it until the Mac has restarted.
         quiet: true
 
     # An installer that started while this one ran would be cut off by the restart. The next deploy

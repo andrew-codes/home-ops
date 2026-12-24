@@ -56,10 +56,16 @@ type Mode =
   | "resume-beside-another-installer"
   | "another-installer-before-start"
   | "another-installer-during-install"
-  | "stopped-before-wrapper"
+  | "state-names-no-wrapper"
   | "wrapper-gone"
   | "wrapper-pid-reused"
   | "wrapper-lost-during-install"
+  | "wrapper-starts-late"
+  | "starter-stopped-before-naming"
+  | "update-gone-before-rc"
+  | "orphan-ends-after-listing"
+  | "boot-probe-fails"
+  | "boot-probe-empty"
 
 // A softwareupdate that behaves like the real one where it matters here: it takes the password on
 // stdin, keeps its arguments, and a successful install "restarts" the Mac by moving the boot time.
@@ -86,14 +92,17 @@ d=${JSON.stringify(directory)}
 case "$1" in
   -l)
     ${mode === "listing-fails" ? 'echo "Software Update Tool: could not reach the update server"; exit 1' : 'cat "$d/pending.txt"'}
+    ${mode === "orphan-ends-after-listing" ? 'if grep -q "Label:" "$d/pending.txt"; then kill "$(cat "$d/other.pid")"; n=0; until grep -q "No new software" "$d/pending.txt" || test "$n" -ge 100; do n=$((n + 1)); sleep 0.05; done; fi' : ""}
     ;;
   --install)
     echo $$ > "$d/installer.pid"
+    echo $$ >> "$d/installs.log"
     echo "$@" > "$d/argv.txt"
     cat > "$d/stdin.txt"
     ${mode === "install-fails" ? 'echo "Install failed: authentication was refused"; exit 1' : ""}
     ${mode === "install-hangs" ? "sleep 60" : ""}
     ${mode === "wrapper-lost-during-install" ? 'if ! test -e "$d/wrapper-lost"; then touch "$d/wrapper-lost"; kill -9 $PPID; exit 1; fi' : ""}
+    ${mode === "update-gone-before-rc" ? `if ! test -e "$d/wrapper-lost"; then touch "$d/wrapper-lost"; printf 'Software Update Tool\\n\\nFinding available software\\nNo new software available.\\n' > "$d/pending.txt"; kill -9 $PPID; exit 0; fi` : ""}
     ${mode === "another-installer-during-install" ? '"$d/other/softwareupdate" 60 </dev/null >/dev/null 2>&1 & echo $! > "$d/other.pid"' : ""}
     ${
       mode === "after-install-unreadable"
@@ -173,6 +182,30 @@ const prepare = (directory: string, mode: Mode) => {
       throw new Error("the wrapper's exit status step was not found")
     patched = slowed
   }
+  // The wrapper is slow to start: three seconds pass between its fork and its first step.
+  if (mode === "wrapper-starts-late") {
+    // A replacement function, because a replacement string reads "$" specially.
+    const late = patched.replace(
+      "state=$1; shift;",
+      () => "state=$1; shift; sleep 3;",
+    )
+    if (late === patched)
+      throw new Error("the wrapper's first step was not found")
+    patched = late
+  }
+  // The first run's start shell is stopped after it forked the wrapper and before it published
+  // the state that names it.
+  if (mode === "starter-stopped-before-naming") {
+    const marker = JSON.stringify(path.join(directory, "starter-stopped"))
+    const stopped = patched.replace(
+      "new={{ macos_update_state | quote }}.$$",
+      () =>
+        `if ! test -e ${marker}; then touch ${marker}; kill -9 $$; fi; new={{ macos_update_state | quote }}.$$`,
+    )
+    if (stopped === patched)
+      throw new Error("the start task's publication step was not found")
+    patched = stopped
+  }
   if (patched.includes("ansible.builtin.reboot"))
     throw new Error("the restart task was not replaced")
   writeFileSync(updateTasks, patched)
@@ -202,7 +235,13 @@ const prepare = (directory: string, mode: Mode) => {
       macos_update_state: `${directory}/update.state`,
       macos_restart_command: `echo 2000 > ${directory}/boot`,
       macos_post_reboot_delay: 0,
-      macos_boot_probe: `cat ${directory}/boot`,
+      // A boot time that cannot be read (the probe fails) or reads empty.
+      macos_boot_probe:
+        mode === "boot-probe-fails"
+          ? "false"
+          : mode === "boot-probe-empty"
+            ? "true"
+            : `cat ${directory}/boot`,
       macos_poll_delay: 1,
       stand_in_path: `${bin}:${process.env.PATH}`,
     }),
@@ -213,6 +252,15 @@ const prepare = (directory: string, mode: Mode) => {
 
 /** The name and arguments the deploy's installer wrapper runs under (vars/main.yml, tasks/macos-update.yml). */
 const wrapperName = "mac-runner-softwareupdate-wrapper"
+
+// updateOnce runs the play synchronously, so it waits with a blocking sleep between looks.
+const waitUntil = (done: () => boolean, what: string) => {
+  for (let tries = 0; tries < 200; tries++) {
+    if (done()) return
+    spawnSync("sleep", ["0.1"])
+  }
+  throw new Error(`${what} did not happen within 20 seconds`)
+}
 
 const updateOnce = (
   mode: Mode,
@@ -235,6 +283,9 @@ const updateOnce = (
       writeFileSync(state, "boot=1000\nrc=0\n")
     if (mode === "failed-earlier") writeFileSync(state, "boot=1000\nrc=1\n")
     if (mode === "finished-earlier") writeFileSync(state, "boot=900\nrc=0\n")
+    // This boot's install succeeded and needs its restart, and the boot time cannot be read now.
+    if (mode === "boot-probe-fails" || mode === "boot-probe-empty")
+      writeFileSync(state, "boot=1000\nrc=0\n")
     if (
       mode === "resume-beside-another-installer" ||
       mode === "another-installer-before-start"
@@ -264,16 +315,40 @@ const updateOnce = (
       )
       writeFileSync(state, `boot=1000\npid=${earlierInstaller.pid}\n`)
     }
-    // An earlier run stopped after it wrote the boot and before its wrapper started; or its wrapper
-    // was lost before it recorded an exit status, and no process has its pid; or another program now
-    // has the lost wrapper's pid (this test's own process). Nobody will write an exit status.
-    if (mode === "stopped-before-wrapper") writeFileSync(state, "boot=1000\n")
+    // An earlier run left a state of this boot that names no wrapper; or its wrapper was lost before
+    // it recorded an exit status, and no process has its pid; or another program now has the lost
+    // wrapper's pid (this test's own process). Nobody will write an exit status.
+    if (mode === "state-names-no-wrapper") writeFileSync(state, "boot=1000\n")
     if (mode === "wrapper-gone") {
       const gone = spawnSync("/usr/bin/true").pid
       writeFileSync(state, `boot=1000\npid=${gone}\n`)
     }
     if (mode === "wrapper-pid-reused")
       writeFileSync(state, `boot=1000\npid=${process.pid}\n`)
+    // An earlier run's wrapper is gone without an exit status, and the installer it started still
+    // runs under softwareupdate's name. When that installer ends it writes the update away.
+    const orphanPid = path.join(directory, "other.pid")
+    const pendingFile = path.join(directory, "pending.txt")
+    if (mode === "orphan-ends-after-listing") {
+      const gone = spawnSync("/usr/bin/true").pid
+      writeFileSync(state, `boot=1000\npid=${gone}\n`)
+      earlierInstaller = spawn(
+        "sh",
+        [
+          "-c",
+          `"$1" 60 & echo $! > "$2"; wait; printf 'Software Update Tool\\n\\nFinding available software\\nNo new software available.\\n' > "$3"`,
+          "orphan",
+          path.join(directory, "other", "softwareupdate"),
+          orphanPid,
+          pendingFile,
+        ],
+        { detached: true, stdio: "ignore" },
+      )
+      waitUntil(
+        () => existsSync(orphanPid) && statSync(orphanPid).size > 0,
+        "the orphaned installer's start",
+      )
+    }
     // A state that exists and cannot be read as a file: the run must stop, not read "no install".
     if (mode === "state-unreadable") mkdirSync(state)
     // A wait the play cannot end would block the test, so every run has a deadline.
@@ -314,8 +389,28 @@ const updateOnce = (
         output: `${run.stdout}${run.stderr}`,
         boot: readFileSync(path.join(directory, "boot"), "utf8").trim(),
       })
+      // The orphaned installer ends between the runs, unless the first run's listing outlived it.
+      if (mode === "orphan-ends-after-listing") {
+        if (readFileSync(pendingFile, "utf8").includes("Label:"))
+          process.kill(
+            Number(readFileSync(orphanPid, "utf8").trim()),
+            "SIGTERM",
+          )
+        waitUntil(
+          () => readFileSync(pendingFile, "utf8").includes("No new software"),
+          "the orphaned installer's end",
+        )
+      }
       run = play()
     }
+    // A wrapper whose start shell never named it gives up within ten seconds; an install it ran
+    // would be counted below.
+    if (mode === "starter-stopped-before-naming")
+      waitUntil(
+        () =>
+          spawnSync("pgrep", ["-f", `${wrapperName} ${state}`]).status === 1,
+        "the end of every wrapper",
+      )
     // Where the canary may be found: what the installer received as its stdin is the one allowed place.
     const argv = existsSync(path.join(directory, "argv.txt"))
       ? readFileSync(path.join(directory, "argv.txt"), "utf8")
@@ -346,6 +441,15 @@ const updateOnce = (
       leaked,
       boot: readFileSync(path.join(directory, "boot"), "utf8").trim(),
       stateLeft: existsSync(state),
+      stateText:
+        existsSync(state) && statSync(state).isFile()
+          ? readFileSync(state, "utf8")
+          : null,
+      installs: existsSync(path.join(directory, "installs.log"))
+        ? readFileSync(path.join(directory, "installs.log"), "utf8")
+            .trim()
+            .split("\n").length
+        : 0,
     }
   } finally {
     if (earlierInstaller?.pid) {
@@ -546,10 +650,11 @@ suite("the macOS update task and the admin password", () => {
   })
 
   // Intent: the review finding that an install nobody can finish must not hold every later deploy of
-  // the boot: a state whose wrapper never started, is gone, or whose pid another program now has,
-  // is not waited for; the listing decides again and the pending update is installed.
+  // the boot: a state that names no wrapper, whose wrapper is gone, or whose pid another program now
+  // has, is not waited for; with no installer running, the listing decides again and the pending
+  // update is installed.
   it.each([
-    "stopped-before-wrapper",
+    "state-names-no-wrapper",
     "wrapper-gone",
     "wrapper-pid-reused",
   ] as const)(
@@ -599,6 +704,134 @@ suite("the macOS update task and the admin password", () => {
       why: "",
     })
   })
+
+  // Intent: the review finding that the start task could return before its wrapper named itself,
+  // so the first wait read a live install as lost: the state names the wrapper before the start
+  // task returns, however late the wrapper starts.
+  it("waits for an install whose wrapper starts late", () => {
+    const result = updateOnce("wrapper-starts-late")
+    expect({
+      status: result.status,
+      boot: result.boot,
+      installs: result.installs,
+      stateLeft: result.stateLeft,
+      leaked: result.leaked,
+      why: result.status === 0 ? "" : result.output,
+    }).toEqual({
+      status: 0,
+      boot: "2000",
+      installs: 1,
+      stateLeft: false,
+      leaked: false,
+      why: "",
+    })
+  })
+
+  // Intent: the same finding: a retry must not start a second install beside one that is starting.
+  // A start task stopped after it forked its wrapper and before it named it leaves no state, and
+  // that wrapper never installs, so the next deploy's install is the only one.
+  it("installs once when a start task stopped before naming its wrapper", () => {
+    const result = updateOnce("starter-stopped-before-naming", { runs: 2 })
+    expect({
+      first: result.earlier.map((run) => ({
+        failed: run.status !== 0,
+        boot: run.boot,
+      })),
+      status: result.status,
+      boot: result.boot,
+      installs: result.installs,
+      stateLeft: result.stateLeft,
+      leaked: result.leaked,
+      why: result.status === 0 ? "" : result.output,
+    }).toEqual({
+      first: [{ failed: true, boot: "1000" }],
+      status: 0,
+      boot: "2000",
+      installs: 1,
+      stateLeft: false,
+      leaked: false,
+      why: "",
+    })
+  })
+
+  // Intent: the review finding that a retry read an empty listing as the end of an install of
+  // unknown result: that install may have succeeded and still need its restart, so the deploy stops
+  // with that diagnosis, keeps the state and installs nothing more.
+  it("stops, keeping the state, when the update is gone after an install whose result is unknown", () => {
+    const result = updateOnce("update-gone-before-rc", { runs: 2 })
+    expect({
+      first: result.earlier.map((run) => ({
+        failed: run.status !== 0,
+        unknown: run.output.includes("so the result is unknown"),
+        boot: run.boot,
+      })),
+      succeeded: result.status === 0,
+      restartNamed: result.output.includes("may still need its restart"),
+      boot: result.boot,
+      installs: result.installs,
+      stateLeft: result.stateLeft,
+      leaked: result.leaked,
+    }).toEqual({
+      first: [{ failed: true, unknown: true, boot: "1000" }],
+      succeeded: false,
+      restartNamed: true,
+      boot: "1000",
+      installs: 1,
+      stateLeft: true,
+      leaked: false,
+    })
+  })
+
+  // Intent: the same finding: an installer that an install of unknown result left running may still
+  // clear the listing, so the deploy lets it end before it reads the listing, and then stops for the
+  // restart that install may need.
+  it("lets an installer an earlier install left running end before it reads the listing", () => {
+    const result = updateOnce("orphan-ends-after-listing", { runs: 2 })
+    expect({
+      first: result.earlier.map((run) => ({
+        failed: run.status !== 0,
+        refused: run.output.includes(
+          "ended without recording its result, and a softwareupdate is running",
+        ),
+        boot: run.boot,
+      })),
+      succeeded: result.status === 0,
+      restartNamed: result.output.includes("may still need its restart"),
+      boot: result.boot,
+      installs: result.installs,
+      stateLeft: result.stateLeft,
+    }).toEqual({
+      first: [{ failed: true, refused: true, boot: "1000" }],
+      succeeded: false,
+      restartNamed: true,
+      boot: "1000",
+      installs: 0,
+      stateLeft: true,
+    })
+  })
+
+  // Intent: the review finding that a failed boot probe read as an empty boot let the deploy drop
+  // the record of an install that needs its restart: the deploy stops, names the boot time, and
+  // leaves the state as it was.
+  it.each(["boot-probe-fails", "boot-probe-empty"] as const)(
+    "stops without changing the install state when the boot time cannot be read (%s)",
+    (mode) => {
+      const result = updateOnce(mode)
+      expect({
+        failed: result.status !== 0,
+        bootNamed: result.output.includes("The Mac's boot time"),
+        stateText: result.stateText,
+        boot: result.boot,
+        installs: result.installs,
+      }).toEqual({
+        failed: true,
+        bootNamed: true,
+        stateText: "boot=1000\nrc=0\n",
+        boot: "1000",
+        installs: 0,
+      })
+    },
+  )
 
   it("does not restart for an install state of an earlier boot", () => {
     const result = updateOnce("finished-earlier")
