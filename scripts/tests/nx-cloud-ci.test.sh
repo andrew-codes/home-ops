@@ -112,14 +112,15 @@ check "the read-write secret is read only where the token is set" "NX_CLOUD_ACCE
 check "the token goes only to steps that run test targets" "firstmate-vm Python tests,pve and windows-dev tests,all other tests" \
   '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | .name | sub("^Run "; "")] | join(",")' tests_json
 # Intent: only tests whose reads the trace check can see completely are cached. scripts:test reads
-# the whole repository through a scratch clone, and windows-dev's tests time out under the trace.
+# the whole repository through a scratch clone, and windows-dev's tests and pve's bounded
+# storage-guard check take too long under the trace.
 check "http-heartbeat's tests, cleanup and coverage all use its own folder" "0" \
   '[.. | strings | select(test("mqtt-heartbeat"))] | length' http_heartbeat_json
 
 check "no resolved target caches unless it is a test target" "" \
   '[.[] | select(.cache == true) | select(.name != "test" and (.name | startswith("test/") | not)) | "\(.project):\(.name)"] | join(",")' resolved_json
-check "scripts:test and windows-dev:test resolve to uncached" "scripts:test:false,windows-dev:test:false" \
-  '[.[] | select((.project == "scripts" or .project == "windows-dev") and .name == "test") | "\(.project):\(.name):\(.cache)"] | sort | join(",")' resolved_json
+check "scripts:test, windows-dev:test and pve:test/bounded resolve to uncached" "pve:test/bounded:false,scripts:test:false,windows-dev:test:false" \
+  '[.[] | select(((.project == "scripts" or .project == "windows-dev") and .name == "test") or (.project == "pve" and .name == "test/bounded")) | "\(.project):\(.name):\(.cache)"] | sort | join(",")' resolved_json
 
 # Intent: a run with an empty token (Dependabot, forks) runs every test with no cache of either kind.
 # Every cacheable call keeps the skip flag and its task dependencies' normal run (excluded only
@@ -128,8 +129,8 @@ check "each token step skips the cache when the token is empty and every cacheab
   '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | .run as $r | ($r | contains("[ -n \"$NX_CLOUD_ACCESS_TOKEN\" ] || skip=\"--skip-nx-cache\"")) and (([$r | split("\n")[] | select(test("yarn nx run") and (test("^ *env -u NX_CLOUD_ACCESS_TOKEN ") | not))] | length) >= 1) and (([$r | split("\n")[] | select(test("yarn nx run") and (test("^ *env -u NX_CLOUD_ACCESS_TOKEN ") | not) and (test("--excludeTaskDependencies [$]skip") | not))] | length) == 0)] | all' tests_json
 check "every token step audits only when it has a token, and the audit mode is part of the cache key" "true" \
   '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | (.env.AUDIT_TEST_INPUTS == null) and (.run | contains("[ -z \"$NX_CLOUD_ACCESS_TOKEN\" ] || export AUDIT_TEST_INPUTS=1"))] | all' tests_json
-check "windows-dev's tests run cloud-free beside pve's and both results count" "true" \
-  '[.jobs.pve_windows_dev.steps[] | select(.name == "Run pve and windows-dev tests") | .run | (contains("env -u NX_CLOUD_ACCESS_TOKEN -u AUDIT_TEST_INPUTS NX_NO_CLOUD=true yarn nx run windows-dev:test")) and contains("wait \"$windows_dev\" || status=1") and contains("pve:test --excludeTaskDependencies $skip || status=1")] | first' tests_json
+check "windows-dev's tests and pve's bounded check run cloud-free beside pve's tests and every result counts" "true" \
+  '[.jobs.pve_windows_dev.steps[] | select(.name == "Run pve and windows-dev tests") | .run | (contains("env -u NX_CLOUD_ACCESS_TOKEN -u AUDIT_TEST_INPUTS NX_NO_CLOUD=true yarn nx run windows-dev:test")) and contains("wait \"$windows_dev\" || status=1") and contains("env -u NX_CLOUD_ACCESS_TOKEN -u AUDIT_TEST_INPUTS NX_NO_CLOUD=true yarn nx run pve:test/bounded") and contains("wait \"$pve_bounded\" || status=1") and contains("pve:test --excludeTaskDependencies $skip || status=1")] | first' tests_json
 # Intent: an empty token runs every test again, even where a cache holds its pass. The token steps'
 # own skip line runs here against a cache that an ordinary run has just filled; the run between
 # them shows the cache would otherwise replay the pass.
