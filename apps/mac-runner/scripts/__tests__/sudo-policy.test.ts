@@ -67,6 +67,11 @@ type Policy = {
   files?: Record<string, string>
   // Links in the policy's folder, by name, to a folder of it.
   links?: Record<string, string>
+  // A drop-in removed from the live policy after the script has copied and judged it, as when
+  // nix-darwin's activation rewrites the folder while verify runs.
+  removedAfterCopy?: string
+  // A drop-in whose copy goes missing at the same moment, before the scan reads it.
+  removedFromCopy?: string
 }
 
 const copiesLeft = () =>
@@ -76,6 +81,8 @@ const judge = ({
   sudoers = (root) => macosSudoers(path.join(root, "sudoers.d")),
   files = {},
   links = {},
+  removedAfterCopy,
+  removedFromCopy,
 }: Policy) => {
   const root = realpathSync(mkdtempSync("/tmp/sudo-policy-test-"))
   try {
@@ -98,16 +105,41 @@ const judge = ({
       createHash("sha256")
         .update(
           [main, ...dropIns]
+            .filter((file) => path.basename(file) !== removedAfterCopy)
             .map((file) => `${file}\n${readFileSync(file, "utf8")}`)
             .join("\n"),
         )
         .digest("hex")
     const before = digest()
     const copiesBefore = copiesLeft()
+    // The script's first sort starts once the copy is made, beside visudo's check of the copy and
+    // before the scan, so the files go then.
+    const bin = path.join(root, "bin")
+    mkdirSync(bin)
+    // The copy lives under the script's own /tmp/mac-runner-sudoers.* folder, at the live path.
+    const removed = [
+      ...(removedAfterCopy === undefined
+        ? []
+        : [`'${path.join(root, "sudoers.d", removedAfterCopy)}'`]),
+      ...(removedFromCopy === undefined
+        ? []
+        : [
+            `/tmp/mac-runner-sudoers.*/root'${path.join(root, "sudoers.d", removedFromCopy)}'`,
+          ]),
+    ]
+    if (removed.length > 0)
+      writeFileSync(
+        path.join(bin, "sort"),
+        `#!/bin/sh\nrm -f ${removed.join(" ")}\nexec /usr/bin/sort "$@"\n`,
+        { mode: 0o755 },
+      )
     const run = spawnSync(
       "/bin/sh",
       [script, path.join(root, "sudoers.d", "90-mac-runner-admin"), main],
-      { encoding: "utf8" },
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      },
     )
     return {
       rc: run.status,
@@ -146,6 +178,37 @@ suite("the sudo policy without the deploy's file", () => {
       "remaining-parses=yes",
       `skip=${result.root}/sudoers.d/91-extra:1`,
     ])
+  })
+
+  // Intent: the review finding that the scan must judge the copy visudo validated: a file that
+  // leaves the live policy after the copy was judged is still scanned in the copy, and the file
+  // after it in the policy does not hide what it held.
+  it("scans the copy it judged, not the live files, which may have changed since", () => {
+    const result = judge({
+      files: { "05-extra": deployRule },
+      removedAfterCopy: "05-extra",
+    })
+    expect({ rc: result.rc, lines: result.lines }).toEqual({
+      rc: 0,
+      lines: [
+        "deploy-file-read=yes",
+        "remaining-parses=yes",
+        `skip=${result.root}/sudoers.d/05-extra:1`,
+      ],
+    })
+  })
+
+  // Intent: the same finding: a copy the scan cannot read stops the script, even when the file
+  // after it in the policy scans.
+  it("fails when a copy it judged cannot be read for the scan", () => {
+    const result = judge({
+      files: { "05-extra": deployRule },
+      removedFromCopy: "05-extra",
+    })
+    expect(result.rc).not.toBe(0)
+    expect(result.lines).not.toContain(
+      `skip=${result.root}/sudoers.d/05-extra:1`,
+    )
   })
 
   it("names an exempt group in /etc/sudoers and authentication switched off in nix-darwin's file", () => {

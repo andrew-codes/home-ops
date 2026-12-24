@@ -7,6 +7,7 @@
 #                             other files, at their copies
 #   skip=<file>:<line>        each line left in the copy that lets a user skip the password: a
 #                             NOPASSWD tag, !authenticate or exempt_group
+# It exits non-zero when it cannot read a file of the policy or of its copy.
 # PAM (/etc/pam.d/sudo) is not read: a module there could still let sudo pass without the
 # password.
 set -u
@@ -65,10 +66,12 @@ else
   echo remaining-parses=no
 fi
 
-# A comment line starts with # (an include directive is not one).
+# The copies visudo judged above are scanned, not the live files, which may have changed since;
+# each line is named by its live file. A copy that cannot be read stops the script. A comment line
+# starts with # (an include directive is not one).
 while IFS= read -r file; do
   awk -v file="$file" '
     /^[ \t]*#/ && !/^[ \t]*#include/ { next }
     /NOPASSWD|![ \t]*authenticate|exempt_group/ { print "skip=" file ":" NR }
-  ' "$file"
+  ' "$mirror$file" || exit 1
 done < "$copy/kept"
