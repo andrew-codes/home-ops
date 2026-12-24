@@ -29,6 +29,9 @@ tests:
   - name: a new CVE on a listed image fires before its date
     interval: 1m
     input_series:
+      # The listed CVE on the same image must be present, or the pause is not active in this test.
+      - series: 'trivy_vulnerability_id{image_registry="index.docker.io",image_repository="homeassistant/home-assistant",image_tag="2026.12.3",severity="Critical",fixed_version="8.1.4-r0",vuln_id="CVE-2026-135736"}'
+        values: '1x15'
       - series: 'trivy_vulnerability_id{image_registry="index.docker.io",image_repository="homeassistant/home-assistant",image_tag="2026.12.3",severity="Critical",fixed_version="3.6.8-r0",vuln_id="CVE-2026-115490"}'
         values: '1x15'
     alert_rule_test:
@@ -49,6 +52,9 @@ tests:
   - name: a listed CVE on another image fires before its date
     interval: 1m
     input_series:
+      # The listed kube-apiserver pair must be present, or the pause is not active in this test.
+      - series: 'trivy_vulnerability_id{image_registry="registry.k8s.io",image_repository="kube-apiserver",image_tag="v1.32.13",severity="Critical",fixed_version="1.79.3",vuln_id="CVE-2026-33186"}'
+        values: '1x15'
       - series: 'trivy_vulnerability_id{image_registry="registry.k8s.io",image_repository="sig-storage/csi-attacher",image_tag="v4.11.0",severity="Critical",fixed_version="1.79.3",vuln_id="CVE-2026-33186"}'
         values: '1x15'
     alert_rule_test:

@@ -106,10 +106,15 @@ if before:
         for cve in all_cves:
             if (registry, repository, tag, cve) in listed:
                 continue
+            # The owning image's listed pair is in the input, so its pause is active in this test.
+            owner = next(p for p in PAIRS if p[3] == cve and p[:3] != (registry, repository, tag))
             tests.append({
                 "name": f"{repository}:{tag} {cve} fires: another image's pause does not cover it",
                 "interval": "1m",
-                "input_series": [{"series": series(registry, repository, tag, fixed, cve), "values": "1x15"}],
+                "input_series": [
+                    {"series": series(registry, repository, tag, fixed, cve), "values": "1x15"},
+                    {"series": series(*owner[:4], owner[4]), "values": "1x15"},
+                ],
                 "alert_rule_test": [{
                     "eval_time": "6m",
                     "alertname": "CriticalImageFinding",
