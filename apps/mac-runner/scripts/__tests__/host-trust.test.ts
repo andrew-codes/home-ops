@@ -185,7 +185,7 @@ jest.setTimeout(120_000)
 // kept in the operator's known hosts: a deploy that meets no file of its own holds the Mac to that
 // key from its first connection, so an impostor at the address gets no login.
 ;(available ? test : test.skip)(
-  "the key earlier deploys kept for the Mac moves into its own file before any login",
+  "the key earlier deploys kept for the Mac is copied into its own file before any login",
   () =>
     withLab(
       "mac-runner-adopt-",
@@ -226,11 +226,11 @@ jest.setTimeout(120_000)
     ),
 )
 
-// Intent: the review finding that moving to the per-address file must not weaken trust: a key the
+// Intent: the review finding that switching to the per-address file must not weaken trust: a key the
 // operator's known hosts revokes for the Mac is neither adopted nor learned at first sight, whether
 // a trusted record names it too or the revocation is the only record.
 ;(available ? test : test.skip)(
-  "a key the earlier known hosts revokes for the Mac is never trusted after the move",
+  "a key the earlier known hosts revokes for the Mac is never trusted after the copy",
   () =>
     withLab(
       "mac-runner-revoked-",

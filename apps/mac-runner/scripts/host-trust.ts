@@ -154,8 +154,8 @@ const holdsKey = async (ip: string, file: string): Promise<boolean> =>
  * Makes sure `file` holds the Mac's key before any login. An existing `file` must already hold a
  * key for the Mac that it does not revoke: one that is empty, unreadable or names only other hosts
  * or revoked keys stops the deploy, so a key once kept is never learned again. Without `file`, the
- * Mac's records in `earlierFile`, which earlier deploys verified, move into it with their
- * revocations, so the move never trusts a key that store refused. Only when no such key is held
+ * Mac's records in `earlierFile`, which earlier deploys verified, are copied into it with their
+ * revocations, so the copy never trusts a key that store refused. Only when no such key is held
  * does one connection that accepts a new key and offers no way to sign in end at authentication
  * with the key the Mac presented written to `file`; ssh refuses a revoked key there as well. Throws
  * when `file` holds no key for the Mac afterwards, so no password goes over a connection whose key
