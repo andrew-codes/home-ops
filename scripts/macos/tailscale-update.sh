@@ -5,7 +5,11 @@ app=/Applications/Tailscale.app
 brew_bin=/opt/homebrew/bin/brew
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
 
-"$brew_bin" update --quiet
+brew_ready=yes
+if ! "$brew_bin" update --quiet; then
+  echo 'Homebrew refresh failed; Homebrew Tailscale updates were not checked.' >&2
+  brew_ready=no
+fi
 
 # A cask receipt can lag the app's own updater, so compare the actual app too.
 newer() {
@@ -26,11 +30,11 @@ update_app() {
     else
       mas_bin="$1"
       installed="$(defaults read "$app/Contents/Info" CFBundleShortVersionString)" || return 1
-      store_info="$("$mas_bin" lookup 1475387142)" || {
+      store_info="$(curl --fail --silent --show-error --location 'https://itunes.apple.com/lookup?id=1475387142&entity=macSoftware')" || {
         echo 'The App Store lookup failed; the update was not checked.' >&2
         return 1
       }
-      candidate="$(printf '%s\n' "$store_info" | /usr/bin/ruby -e 'line = STDIN.gets.to_s; match = /\ATailscale (\d+(?:\.\d+)*) \[.+\]\s*\z/.match(line); abort "Tailscale App Store version unavailable" unless match; puts match[1]')" || return 1
+      candidate="$(printf '%s\n' "$store_info" | /usr/bin/ruby -rjson -e 'j = JSON.parse(STDIN.read); apps = j.fetch("results"); abort "Tailscale App Store version unavailable" unless j.fetch("resultCount") == 1 && apps.length == 1 && apps[0].fetch("trackId") == 1475387142 && apps[0].fetch("bundleId") == "io.tailscale.ipn.macos"; puts apps[0].fetch("version")')" || return 1
       store_newer="$(newer "$candidate" "$installed")" || return 1
       if [ "$store_newer" = yes ]; then
         echo "Updating Tailscale through the App Store from $installed to $candidate."
@@ -45,6 +49,8 @@ update_app() {
         echo "Tailscale app $installed is at least as new as App Store $candidate."
       fi
     fi
+  elif [ "$brew_ready" = no ]; then
+    return 1
   elif "$brew_bin" list --cask tailscale-app >/dev/null 2>&1; then
     if [ ! -d "$app" ]; then
       echo 'Tailscale cask is registered but its app is missing; refusing to replace it.' >&2
@@ -76,29 +82,32 @@ update_app() {
 }
 
 result=0
+[ "$brew_ready" = yes ] || result=1
 update_app "$@" || result=$?
 
-formula_info="$("$brew_bin" info --formula --json=v2 tailscale)"
-formula_state="$(printf '%s' "$formula_info" | /usr/bin/ruby -rjson -e '
-  f = JSON.parse(STDIN.read).fetch("formulae").fetch(0)
-  installed = f.fetch("installed")
-  outdated = f.fetch("outdated")
-  abort "Invalid formula state" unless [true, false].include?(outdated) && installed.is_a?(Array)
-  puts installed.empty? ? "absent" : (outdated ? "outdated" : "current")
-  puts f.fetch("dependencies").length
-')"
-formula_status="$(printf '%s\n' "$formula_state" | sed -n '1p')"
-formula_dependencies="$(printf '%s\n' "$formula_state" | sed -n '2p')"
-if [ "$formula_status" = outdated ]; then
-  if [ "$formula_dependencies" != 0 ]; then
-    echo 'The Tailscale CLI now has dependencies; refusing to upgrade unrelated packages.' >&2
-    result=1
-  else
-    echo 'Upgrading the separate Tailscale CLI formula from a bottle.'
-    "$brew_bin" upgrade --formula --force-bottle tailscale
+if [ "$brew_ready" = yes ]; then
+  formula_info="$("$brew_bin" info --formula --json=v2 tailscale)"
+  formula_state="$(printf '%s' "$formula_info" | /usr/bin/ruby -rjson -e '
+    f = JSON.parse(STDIN.read).fetch("formulae").fetch(0)
+    installed = f.fetch("installed")
+    outdated = f.fetch("outdated")
+    abort "Invalid formula state" unless [true, false].include?(outdated) && installed.is_a?(Array)
+    puts installed.empty? ? "absent" : (outdated ? "outdated" : "current")
+    puts f.fetch("dependencies").length
+  ')"
+  formula_status="$(printf '%s\n' "$formula_state" | sed -n '1p')"
+  formula_dependencies="$(printf '%s\n' "$formula_state" | sed -n '2p')"
+  if [ "$formula_status" = outdated ]; then
+    if [ "$formula_dependencies" != 0 ]; then
+      echo 'The Tailscale CLI now has dependencies; refusing to upgrade unrelated packages.' >&2
+      result=1
+    else
+      echo 'Upgrading the separate Tailscale CLI formula from a bottle.'
+      "$brew_bin" upgrade --formula --force-bottle tailscale
+    fi
+  elif [ "$formula_status" = current ]; then
+    echo 'The separate Tailscale CLI formula is current.'
   fi
-elif [ "$formula_status" = current ]; then
-  echo 'The separate Tailscale CLI formula is current.'
 fi
 
 if [ -x "$app/Contents/MacOS/Tailscale" ]; then
