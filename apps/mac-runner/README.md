@@ -23,11 +23,14 @@ Infinitary is installed by devtools' cask in `/Applications`. The deploy does no
 ## Commands
 
 ```bash
+# Without the password: passwordless sudo is in place and no macOS update is pending.
 nx run mac-runner:deploy
+# With the password: the app's Secrets starts this in the checkout's top folder, MAC_RUNNER_PASSWORD set.
+apps/mac-runner/scripts/deploy.sh --host=<ipv4> --user=<name> --sshPublicKeysFile=<file of keys>
 nx run mac-runner:verify
 ```
 
-Both read the Mac's address, the admin account and the operator keys the way the other computers do:
+All three read the Mac's address, the admin account and the operator keys the way the other computers do:
 
 | Value         | Option                               | 1Password fallback                             |
 | ------------- | ------------------------------------ | ---------------------------------------------- |
