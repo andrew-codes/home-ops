@@ -114,9 +114,10 @@ function New-Object { param($ComObject)
   $record = [pscustomobject]@{}
   $record | Add-Member ScriptMethod StringData { param($index) $env:STUB_MSI_VERSION }
   $view = [pscustomobject]@{ Record = $record }
-  $view | Add-Member ScriptMethod Execute { }
+  # The real View methods return output too; a caller that does not discard it gets an array, as on a real MSI.
+  $view | Add-Member ScriptMethod Execute { 'execute-output' }
   $view | Add-Member ScriptMethod Fetch { $this.Record }
-  $view | Add-Member ScriptMethod Close { }
+  $view | Add-Member ScriptMethod Close { 'close-output' }
   $database = [pscustomobject]@{ View = $view }
   $database | Add-Member ScriptMethod OpenView { param($query) $this.View }
   $installer = [pscustomobject]@{ Database = $database }
