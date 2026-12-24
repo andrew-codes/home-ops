@@ -5,7 +5,11 @@
 #
 # - the vault is a stand-in `op` on PATH that keeps the control4-licenses item in
 #   a file in the test's temp directory, so the value the script writes is the
-#   value the generator then reads back;
+#   value the generator then reads back. It refuses a read of any other item.
+#   Intent (a bug fix): the rotation seals the control4-licenses Secret alone, so
+#   an item elsewhere in the vault, such as the runner App's, cannot stop it
+#   after the new password is written and leave the vault and the deployed
+#   password apart;
 # - the script runs in a scratch clone of this repository, with a scratch bare
 #   repository as its remote;
 # - the seal generator and kubeseal are the real ones. The scratch clone seals
@@ -80,8 +84,8 @@ case "$1" in
     case "$ref" in
       op://home-ops/control4-licenses/owner-password) label=owner-password ;;
       op://home-ops/control4-licenses/lease-private-key) label=lease-private-key ;;
-      *s3-url) printf '%s' 'https://s3.example.invalid'; exit 0 ;;
-      *) printf '%s' 'dummy-value'; exit 0 ;;
+      op://home-ops/control4-licenses/*) printf '%s' 'dummy-value'; exit 0 ;;
+      *) echo "[ERROR] $ref is outside the control4-licenses item" >&2; exit 1 ;;
     esac
     node -e 'const i=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(i.fields.find((f)=>f.label===process.argv[2]).value)' \
       "$VAULT_DIR/item.json" "$label"
@@ -90,6 +94,17 @@ case "$1" in
     case "$2" in
       get) cat "$VAULT_DIR/item.json" ;;
       edit)
+        if [ -e "$VAULT_DIR/create-unrelated" ]; then
+          mkdir -p infrastructure/extra
+          printf 'created after the clean-tree check\n' > infrastructure/extra/unrelated.yaml
+        fi
+        if [ -e "$VAULT_DIR/change-tracked" ]; then
+          printf '\n# concurrent edit\n' >> infrastructure/production/tailscale-operator/kustomization.yaml
+        fi
+        if [ -e "$VAULT_DIR/stage-tracked" ]; then
+          printf '\n# concurrently staged edit\n' >> infrastructure/production/tailscale-operator/kustomization.yaml
+          git add infrastructure/production/tailscale-operator/kustomization.yaml
+        fi
         if [ -e "$VAULT_DIR/ignore-edit" ]; then cat >/dev/null; echo "edited"; exit 0; fi
         cat >"$VAULT_DIR/item.json.tmp" && mv "$VAULT_DIR/item.json.tmp" "$VAULT_DIR/item.json"
         echo "edited"
@@ -120,6 +135,10 @@ owner_line() { git -C "$WORK/repo" show "$1:$SEALED" | grep -E '^    owner-passw
 lease_line() { git -C "$WORK/repo" show "$1:$SEALED" | grep -E '^    lease-private-key: '; }
 other_lines() {
   git -C "$WORK/repo" show "$1:$SEALED" | grep -v -E '^    (owner-password|lease-private-key): '
+}
+unrelated_edit_staged() {
+  [ "$(git -C "$WORK/repo" diff --cached --name-only -- infrastructure/production/tailscale-operator/kustomization.yaml)" = "infrastructure/production/tailscale-operator/kustomization.yaml" ] \
+    && git -C "$WORK/repo" show :infrastructure/production/tailscale-operator/kustomization.yaml | grep -q '# concurrently staged edit'
 }
 only_sealed_and_deployment_changed() {
   [ "$(git -C "$WORK/repo" show --name-only --format= HEAD | sort | tr '\n' ' ')" = "$(printf '%s\n' "$DEPLOYMENT" "$SEALED" | sort | tr '\n' ' ')" ]
@@ -155,6 +174,12 @@ sealed_owner_is_new() {
   git -C "$WORK/repo" show "HEAD:$SEALED" >"$WORK/committed-sealed.yaml" \
     && [ "$(sealed_owner_value)" = "$NEW_PASSWORD" ]
 }
+# Every op read the runs made was of a control4-licenses field, and the
+# rotation read the owner password back through the generator.
+reads_only_control4_licenses() {
+  grep -q '^read .*op://home-ops/control4-licenses/owner-password$' "$VAULT_DIR/argv.log" \
+    && ! grep '^read ' "$VAULT_DIR/argv.log" | grep -qv ' op://home-ops/control4-licenses/'
+}
 token_cleared() {
   grep -q '^token-unset$' "$VAULT_DIR/env.log" && ! grep -q '^token-set$' "$VAULT_DIR/env.log"
 }
@@ -179,6 +204,8 @@ rm -rf "$WORK/repo/.yarn"
 cp -al "$REPO_ROOT/.yarn" "$WORK/repo/.yarn" 2>/dev/null \
   || { rm -rf "$WORK/repo/.yarn"; cp -a "$REPO_ROOT/.yarn" "$WORK/repo/.yarn"; }
 cp "$REPO_ROOT/scripts/bin/rotate-control4-owner-password.sh" "$WORK/repo/scripts/bin/"
+cp "$REPO_ROOT/tools/nx-secrets-generators/src/generators/"{secrets-seal.ts,kustomization-resource.js,kustomization-resource.d.ts} \
+  "$WORK/repo/tools/nx-secrets-generators/src/generators/"
 # The install is this machine's, not the repository's: its platform's packages
 # are untracked here, so the scratch clone commits them to start clean. The
 # deployment is copied from the working copy, which has the annotation this
@@ -188,7 +215,10 @@ cp "$REPO_ROOT/$DEPLOYMENT" "$WORK/repo/$DEPLOYMENT"
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$WORK/recovery.key" \
   -out "$WORK/repo/$PUBLIC_KEY" -subj /CN=rotate-test -days 1 >/dev/null 2>&1
 git -C "$WORK/repo" checkout -q -B "$BRANCH"
-git -C "$WORK/repo" add -A .yarn .pnp.cjs .pnp.loader.mjs scripts/bin "$DEPLOYMENT" "$PUBLIC_KEY"
+git -C "$WORK/repo" add -A .yarn .pnp.cjs .pnp.loader.mjs scripts/bin "$DEPLOYMENT" "$PUBLIC_KEY" \
+  tools/nx-secrets-generators/src/generators/secrets-seal.ts \
+  tools/nx-secrets-generators/src/generators/kustomization-resource.js \
+  tools/nx-secrets-generators/src/generators/kustomization-resource.d.ts
 git -C "$WORK/repo" commit -q -m "test: install and scripts under test"
 git clone -q --bare "$WORK/repo" "$WORK/origin.git"
 git -C "$WORK/repo" remote set-url origin "$WORK/origin.git"
@@ -234,6 +264,44 @@ check "HEAD off the branch tip is refused" test "$notip_status" -ne 0
 check "a refused run writes nothing to the vault after an off-tip HEAD" test "$(item_hash)" = "$before"
 git -C "$WORK/repo" reset -q --hard "origin/$BRANCH"
 
+# An unregistered seal cannot deploy, so the vault must remain unchanged.
+index="infrastructure/production/secrets/kustomization.yaml"
+tip_registered="$(git -C "$WORK/repo" rev-parse HEAD)"
+sed '/^  - control4-licenses-sealed\.yaml$/d' "$WORK/repo/$index" >"$WORK/unregistered-index.yaml"
+cp "$WORK/unregistered-index.yaml" "$WORK/repo/$index"
+git -C "$WORK/repo" add "$index"
+git -C "$WORK/repo" commit -q -m 'test: remove seal registration'
+git clone -q --bare "$WORK/repo" "$WORK/unregistered.git"
+git -C "$WORK/repo" remote set-url origin "$WORK/unregistered.git"
+cp "$VAULT_DIR/item.json" "$WORK/vault-before-unregistered.json"
+(cd "$WORK/repo" && "${RUN[@]}") >"$WORK/unregistered.out" 2>&1
+unregistered_status=$?
+check "an unregistered seal is refused" test "$unregistered_status" -ne 0
+check "an unregistered seal leaves the vault unchanged" test "$(item_hash)" = "$before"
+check "an unregistered seal leaves the kustomization unchanged" cmp "$WORK/unregistered-index.yaml" "$WORK/repo/$index"
+cp "$WORK/vault-before-unregistered.json" "$VAULT_DIR/item.json"
+git -C "$WORK/repo" reset -q --hard "$tip_registered"
+git -C "$WORK/repo" remote set-url origin "$WORK/origin.git"
+git -C "$WORK/repo" fetch -q origin
+
+# A registered seal in a list the generator rejects must also leave the vault alone.
+awk 'NR == 1 { printf "resources: ["; next } { sub(/^  - /, ""); printf "%s%s", sep, $0; sep = ", " } END { print "]" }' \
+  "$WORK/repo/$index" >"$WORK/flow-index.yaml"
+cp "$WORK/flow-index.yaml" "$WORK/repo/$index"
+git -C "$WORK/repo" add "$index"
+git -C "$WORK/repo" commit -q -m 'test: use flow-style seal registration'
+git clone -q --bare "$WORK/repo" "$WORK/flow.git"
+git -C "$WORK/repo" remote set-url origin "$WORK/flow.git"
+(cd "$WORK/repo" && "${RUN[@]}") >"$WORK/flow.out" 2>&1
+flow_status=$?
+check "a flow-style registration is refused" test "$flow_status" -ne 0
+check "a flow-style registration leaves the vault unchanged" test "$(item_hash)" = "$before"
+check "a flow-style registration leaves the kustomization unchanged" cmp "$WORK/flow-index.yaml" "$WORK/repo/$index"
+cp "$WORK/vault-before-unregistered.json" "$VAULT_DIR/item.json"
+git -C "$WORK/repo" reset -q --hard "$tip_registered"
+git -C "$WORK/repo" remote set-url origin "$WORK/origin.git"
+git -C "$WORK/repo" fetch -q origin
+
 # 2b. A generator that does not run is refused before the vault write, and so is
 #     a vault that does not keep the new value.
 mkdir -p "$WORK/badbin"
@@ -258,17 +326,33 @@ printf '#!/bin/sh\n[ ! -e "%s/fail-commit" ]\n' "$WORK" >"$hooks/pre-commit"
 chmod +x "$hooks/pre-commit"
 git -C "$WORK/repo" config core.hooksPath "$hooks"
 tip_before="$(git -C "$WORK/repo" rev-parse HEAD)"
-touch "$WORK/fail-commit"
+touch "$WORK/fail-commit" "$VAULT_DIR/create-unrelated"
 (cd "$WORK/repo" && "${RUN[@]}") >"$WORK/commit-fail.out" 2>&1
 commit_fail_status=$?
-rm -f "$WORK/fail-commit"
+rm -f "$WORK/fail-commit" "$VAULT_DIR/create-unrelated"
+check "a failed rotation preserves a concurrently created infrastructure file" test -f "$WORK/repo/infrastructure/extra/unrelated.yaml"
+rm -rf "$WORK/repo/infrastructure/extra"
 check "a failed commit is refused" test "$commit_fail_status" -ne 0
 check "a failed commit makes no commit" test "$(git -C "$WORK/repo" rev-parse HEAD)" = "$tip_before"
 check "a failed commit leaves the tree as it was" test -z "$(git -C "$WORK/repo" status --porcelain)"
 
-# 4. The rotation itself.
+# 4. A tracked edit made after the initial check is preserved on failure.
+touch "$VAULT_DIR/change-tracked"
+(cd "$WORK/repo" && "${RUN[@]}") >"$WORK/tracked-race.out" 2>&1
+tracked_race_status=$?
+rm -f "$VAULT_DIR/change-tracked"
+check "a concurrent tracked edit stops the rotation" test "$tracked_race_status" -ne 0
+check "a failed rotation preserves a concurrently edited tracked file" \
+  grep -q '# concurrent edit' "$WORK/repo/infrastructure/production/tailscale-operator/kustomization.yaml"
+git -C "$WORK/repo" restore -- infrastructure/production/tailscale-operator/kustomization.yaml
+
+# 5. The rotation itself.
+touch "$VAULT_DIR/create-unrelated" "$VAULT_DIR/stage-tracked"
 (cd "$WORK/repo" && "${RUN[@]}") >"$WORK/run.out" 2>&1
 run_status=$?
+rm -f "$VAULT_DIR/create-unrelated" "$VAULT_DIR/stage-tracked"
+check "a successful rotation preserves a concurrently created infrastructure file" test -f "$WORK/repo/infrastructure/extra/unrelated.yaml"
+rm -rf "$WORK/repo/infrastructure/extra"
 check "the rotation exits 0" test "$run_status" -eq 0
 [ "$run_status" -eq 0 ] || tail -20 "$WORK/run.out" | sed 's/^/      /'
 
@@ -281,16 +365,18 @@ check "the new password is in no op argument" absent_in "$NEW_PASSWORD" "$VAULT_
 check "the new password is in no script output" absent_in "$NEW_PASSWORD" "$WORK/run.out"
 check "the old password is in no script output" absent_in "$OLD_PASSWORD" "$WORK/run.out"
 check "the service account token is unset for every op call" token_cleared
+check "the rotation reads no 1Password item but control4-licenses" reads_only_control4_licenses
 
-# 5. One commit, touching only the Control4 sealed file and the deployment,
+# 6. One commit, touching only the Control4 sealed file and the deployment,
 #    pushed to the branch.
 check "the commit changes only the Control4 sealed file and the deployment" only_sealed_and_deployment_changed
+check "a concurrently staged edit remains staged" unrelated_edit_staged
 check "the commit's subject is a conventional one" conventional_subject
 check "the push moved the remote branch to the commit" pushed_to_branch
 check "the sealed file holds no plaintext of the new password" \
   absent_in "$NEW_PASSWORD" "$WORK/repo/$SEALED"
 
-# 6. The sealed owner password decrypts to the vault's new value, and only the
+# 7. The sealed owner password decrypts to the vault's new value, and only the
 #    owner-password ciphertext changed.
 check "the sealed owner password decrypts to the new vault value" sealed_owner_is_new
 check "the owner-password ciphertext changed" changed_owner

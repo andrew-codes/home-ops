@@ -2921,6 +2921,7 @@ __metadata:
     ts-jest: "npm:^29.2.5"
     tslib: "npm:^2.3.0"
     typescript: "npm:^5.7.3"
+    yaml: "npm:^2.8.3"
   languageName: unknown
   linkType: soft
 

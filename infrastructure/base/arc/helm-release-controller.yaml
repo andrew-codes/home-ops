@@ -1,0 +1,45 @@
+# The Actions Runner Controller: watches the runner scale sets and creates a pod
+# for each job they are assigned. It runs no job itself.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: arc
+  namespace: arc-systems
+spec:
+  interval: 1h
+  chart:
+    spec:
+      chart: gha-runner-scale-set-controller
+      version: 0.15.1
+      sourceRef:
+        kind: HelmRepository
+        name: actions-runner-controller
+        namespace: default
+  install:
+    crds: CreateReplace
+    remediation:
+      retries: 3
+  upgrade:
+    crds: CreateReplace
+    remediation:
+      retries: 3
+  values:
+    # The runner scale set names this service account in its role binding.
+    fullnameOverride: arc-controller
+    metrics:
+      controllerManagerAddr: "0"
+      listenerAddr: ":8080"
+      listenerEndpoint: /metrics
+    flags:
+      logLevel: info
+      # Every scale set lives in arc-runners, so the controller gets Roles there
+      # and in its own namespace instead of a ClusterRole that watches pods
+      # cluster-wide. A scale set in another namespace needs this changed.
+      watchSingleNamespace: arc-runners
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi

@@ -1,0 +1,15 @@
+# Bound the combined resources of five runner pods independently of maxRunners.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: runners
+  namespace: arc-runners
+spec:
+  hard:
+    pods: "5"
+    requests.cpu: "2500m"
+    requests.memory: 5Gi
+    requests.ephemeral-storage: 5Gi
+    limits.cpu: "10"
+    limits.memory: 20Gi
+    limits.ephemeral-storage: 25Gi

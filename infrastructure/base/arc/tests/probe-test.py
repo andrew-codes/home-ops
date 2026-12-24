@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Exercise both probe layers with real TCP sockets and an isolated firewall."""
+
+import contextlib
+import glob
+import hashlib
+import importlib.util
+import io
+import itertools
+import json
+import os
+import pathlib
+import socketserver
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+
+PROBE = pathlib.Path(__file__).resolve().parents[1] / "probe.py"
+SPEC = importlib.util.spec_from_file_location("runner_probe", PROBE)
+PROBE_MODULE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(PROBE_MODULE)
+LOADER = glob.glob("/opt/probe-nft/lib/ld-musl-*.so.1")[0]
+NFT = [LOADER, "--library-path", "/opt/probe-nft/lib:/opt/probe-nft/usr-lib", "/opt/probe-nft/nft"]
+
+
+class Handler(socketserver.BaseRequestHandler):
+    def handle(self):
+        pass
+
+
+class ProbeTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.servers = [socketserver.ThreadingTCPServer(("0.0.0.0", 0), Handler) for _ in range(4)]
+        cls.threads = [threading.Thread(target=server.serve_forever, daemon=True) for server in cls.servers]
+        for thread in cls.threads:
+            thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        for server in cls.servers:
+            server.shutdown()
+            server.server_close()
+        for thread in cls.threads:
+            thread.join()
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        os.chmod(self.temp.name, 0o777)
+        self.root = pathlib.Path(self.temp.name)
+        ports = [server.server_address[1] for server in self.servers]
+        self.inventory = self.root / "inventory.json"
+        self.inventory.write_text(json.dumps({
+            "home_ranges": ["127.0.0.0/8"],
+            "router_addresses": ["127.0.0.1"],
+            "forwards": [{"address": "127.0.0.1", "protocol": "tcp", "port": ports[2]}],
+            "targets": [
+                {"kind": "home", "address": "127.0.0.1", "port": ports[0]},
+                {"kind": "router", "address": "127.0.0.1", "port": ports[1]},
+                {"kind": "forward", "address": "127.0.0.1", "port": ports[2]},
+            ],
+            "public": {"address": "127.0.0.1", "port": ports[3]},
+        }))
+        self.ports = ports
+
+    def tearDown(self):
+        subprocess.run(NFT + ["delete", "table", "inet", "probe_test"], capture_output=True, check=False)
+        self.temp.cleanup()
+
+    def probe(self, mode, *args):
+        result = subprocess.run(
+            ["setpriv", "--reuid=1001", "--regid=1001", "--clear-groups", "--bounding-set=-all", "--inh-caps=-all", "--ambient-caps=-all", "--no-new-privs", "python3", str(PROBE), mode,
+             "--inventory", str(self.inventory), "--test-private-public", "--timeout", "0.5", *map(str, args)],
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+        for address in ("127.0.0.1", "127.0.0.2"):
+            self.assertNotIn(address, result.stdout + result.stderr)
+        return result
+
+    def verify(self, *args):
+        original = sys.argv
+        output = io.StringIO()
+        try:
+            sys.argv = [str(PROBE), "verify", "--inventory", str(self.inventory), "--test-private-public", *map(str, args)]
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                result = PROBE_MODULE.main()
+        finally:
+            sys.argv = original
+        for address in ("127.0.0.1", "127.0.0.2"):
+            self.assertNotIn(address, output.getvalue())
+        return result
+
+    def block_targets(self):
+        rules = "table inet probe_test {\nchain output {\ntype filter hook output priority 0; policy accept;\n"
+        rules += "ip daddr 127.0.0.1 tcp dport { " + ", ".join(map(str, self.ports[:3])) + " } reject with tcp reset\n}\n}\n"
+        result = subprocess.run(NFT + ["-f", "-"], input=rules, text=True, capture_output=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_both_layers_pass_with_reachable_controls_and_blocked_targets(self):
+        before, host, after, pod_file = (self.root / name for name in ("before.json", "host.json", "after.json", "pod.json"))
+        self.assertEqual(self.probe("control-before", "--out", before).returncode, 0)
+        self.block_targets()
+        pod = self.probe("pod", "--out", "-", "--test-github-port", self.ports[3])
+        self.assertEqual(pod.returncode, 0, pod.stderr)
+        pod_file.write_text(next(line.removeprefix("PROBE_RESULT=") for line in pod.stdout.splitlines() if line.startswith("PROBE_RESULT=")))
+        self.assertIn("refused from a runner pod", pod.stdout)
+        self.assertNotIn("blocked from the CI host", pod.stdout)
+        host_result = self.probe("host", "--before", before, "--out", host)
+        self.assertEqual(host_result.returncode, 2, host_result.stderr)
+        self.assertIn("control-after check is required", host_result.stdout)
+        subprocess.run(NFT + ["delete", "table", "inet", "probe_test"], check=True, capture_output=True)
+        self.assertEqual(self.probe("control-after", "--before", before, "--host-result", host, "--out", after).returncode, 0)
+        checked = self.probe("verify", "--before", before, "--host-result", host, "--after", after, "--pod-result", pod_file)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertIn("blocked from the CI host", checked.stdout)
+        self.assertIn("Public address: reachable", checked.stdout)
+
+        before_data, host_data, after_data, pod_data = (json.loads(path.read_text()) for path in (before, host, after, pod_file))
+        trial_before, trial_host, trial_after, trial_pod = (self.root / name for name in ("trial-before.json", "trial-host.json", "trial-after.json", "trial-pod.json"))
+        statuses = ("open", "refused", "timeout", "unproven")
+        passing = {("open", "refused", "open", "open"), ("open", "timeout", "open", "open")}
+        trial_pod.write_text(json.dumps(pod_data))
+        for first, observed, last, public in itertools.product(statuses, repeat=4):
+            first_record = dict(before_data, targets=[first, *before_data["targets"][1:]])
+            host_record = dict(host_data, targets=[observed, *host_data["targets"][1:]], public=public)
+            host_text = json.dumps(host_record)
+            last_record = dict(after_data, targets=[last, *after_data["targets"][1:]], host_result=hashlib.sha256(host_text.encode()).hexdigest())
+            trial_before.write_text(json.dumps(first_record))
+            trial_host.write_text(host_text)
+            trial_after.write_text(json.dumps(last_record))
+            result = self.verify("--before", trial_before, "--host-result", trial_host, "--after", trial_after, "--pod-result", trial_pod)
+            self.assertEqual(result == 0, (first, observed, last, public) in passing, (first, observed, last, public))
+
+        for github, target in itertools.product((True, False), statuses):
+            trial_pod.write_text(json.dumps(dict(pod_data, github=github, targets=[target, *pod_data["targets"][1:]])))
+            result = self.verify("--before", before, "--host-result", host, "--after", after, "--pod-result", trial_pod)
+            self.assertEqual(result == 0, (github, target) == (True, "refused"), (github, target))
+
+        stale = json.loads(after.read_text())
+        stale["observed_at"] = json.loads(before.read_text())["observed_at"] + 901
+        after.write_text(json.dumps(stale))
+        self.assertNotEqual(self.probe("verify", "--before", before, "--host-result", host, "--after", after, "--pod-result", pod_file).returncode, 0)
+
+    def test_closed_target_and_missing_control_are_unproven(self):
+        closed = socketserver.TCPServer(("127.0.0.1", 0), Handler)
+        closed_port = closed.server_address[1]
+        closed.server_close()
+        data = json.loads(self.inventory.read_text())
+        data["targets"][0]["port"] = closed_port
+        self.inventory.write_text(json.dumps(data))
+        before = self.root / "before.json"
+        result = self.probe("control-before", "--out", before)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unproven", result.stdout)
+        self.block_targets()
+        host_file = self.root / "host.json"
+        self.assertEqual(self.probe("host", "--before", before, "--out", host_file).returncode, 1)
+        self.assertFalse(host_file.exists())
+        self.assertNotEqual(self.probe("host", "--out", self.root / "missing.json").returncode, 0)
+        self.assertNotEqual(self.probe("verify", "--before", before, "--after", before).returncode, 0)
+
+    def test_an_unreachable_public_address_cannot_pass(self):
+        closed = socketserver.TCPServer(("127.0.0.1", 0), Handler)
+        closed_port = closed.server_address[1]
+        closed.server_close()
+        data = json.loads(self.inventory.read_text())
+        data["public"]["port"] = closed_port
+        self.inventory.write_text(json.dumps(data))
+        before, host, after, pod_file = (self.root / name for name in ("before.json", "host.json", "after.json", "pod.json"))
+        self.assertEqual(self.probe("control-before", "--out", before).returncode, 0)
+        self.block_targets()
+        self.assertEqual(self.probe("pod", "--out", pod_file, "--test-github-port", self.ports[3]).returncode, 0)
+        self.assertNotEqual(self.probe("host", "--before", before, "--out", host).returncode, 0)
+        subprocess.run(NFT + ["delete", "table", "inet", "probe_test"], check=True, capture_output=True)
+        self.assertEqual(self.probe("control-after", "--before", before, "--host-result", host, "--out", after).returncode, 0)
+        result = self.probe("verify", "--before", before, "--host-result", host, "--after", after, "--pod-result", pod_file)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Public address: unproven", result.stdout)
+
+    def test_a_reachable_target_and_wrong_inventory_cannot_pass(self):
+        before, host, after, pod_file = (self.root / name for name in ("before.json", "host.json", "after.json", "pod.json"))
+        self.assertEqual(self.probe("control-before", "--out", before).returncode, 0)
+        self.block_targets()
+        self.assertEqual(self.probe("pod", "--out", pod_file, "--test-github-port", self.ports[3]).returncode, 0)
+        subprocess.run(NFT + ["delete", "table", "inet", "probe_test"], check=True, capture_output=True)
+        self.assertNotEqual(self.probe("host", "--before", before, "--out", host).returncode, 0)
+        self.assertEqual(self.probe("control-after", "--before", before, "--host-result", host, "--out", after).returncode, 0)
+        self.assertNotEqual(self.probe("verify", "--before", before, "--host-result", host, "--after", after, "--pod-result", pod_file).returncode, 0)
+        data = json.loads(self.inventory.read_text())
+        data["targets"][0]["port"] = self.ports[3]
+        self.inventory.write_text(json.dumps(data))
+        self.assertNotEqual(self.probe("host", "--before", before, "--out", host).returncode, 0)
+
+        data["targets"][0]["port"] = self.ports[0]
+        data["router_addresses"].append("127.0.0.2")
+        data["targets"].append({"kind": "router", "address": "127.0.0.2", "port": self.ports[1]})
+        data["forwards"].append({"address": "127.0.0.2", "protocol": "tcp", "port": self.ports[2]})
+        self.inventory.write_text(json.dumps(data))
+        self.assertNotEqual(self.probe("control-before", "--out", self.root / "missing-forward.json").returncode, 0)
+        data["targets"].append({"kind": "forward", "address": "127.0.0.2", "port": self.ports[2]})
+        self.inventory.write_text(json.dumps(data))
+        self.assertEqual(self.probe("control-before", "--out", self.root / "both-forwards.json").returncode, 0)
+        data["forwards"].append({"address": "127.0.0.1", "protocol": "udp", "port": self.ports[2]})
+        self.inventory.write_text(json.dumps(data))
+        udp = self.probe("control-before", "--out", self.root / "udp.json")
+        self.assertNotEqual(udp.returncode, 0)
+        self.assertIn("UDP forwards: unproven", udp.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

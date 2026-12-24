@@ -2,13 +2,16 @@ import { sealedOnePasswordConfiguration } from "@ha/configuration-1password"
 import { Tree } from "@nx/devkit"
 import { isEmpty, merge } from "lodash"
 import { spawnSync } from "node:child_process"
+import { createHash, createPrivateKey, createPublicKey } from "node:crypto"
 import path from "node:path"
 import { env } from "node:process"
+import { withKustomizationResource } from "./kustomization-resource"
 import { SecretsGeneratorSchema } from "./schema"
 
 // kubeseal (strict scope) refuses a secret without a namespace.
 const DEFAULT_NAMESPACE = "default"
 const DEFAULT_DIRECTORY = "secrets"
+const ARC_APP_SECRET = "arc-github-app"
 
 // Where a sealed secret is written and which namespace it is sealed for, under
 // ./infrastructure/<env>. A SealedSecret in a namespace that does not exist yet
@@ -18,6 +21,10 @@ const DEFAULT_DIRECTORY = "secrets"
 // existing kustomization.yaml.
 const SECRET_TARGETS: Record<string, { namespace: string; directory: string }> =
   {
+    [ARC_APP_SECRET]: {
+      namespace: "arc-runners",
+      directory: "arc",
+    },
     "tailscale-operator-oauth": {
       namespace: "tailscale",
       directory: "tailscale-operator",
@@ -161,6 +168,88 @@ const dockerConfig = (kv: Record<string, string>) => {
   })
 }
 
+// 1Password keeps a text field on one line, so a key file pasted into one reads
+// back with a space where each line break was. The listener reads the key with
+// golang-jwt's ParseRSAPrivateKeyFromPEM, which needs the line breaks and an
+// RSA key, so the key is rebuilt from its header, base64 body and footer. It is
+// then parsed, so a key that is cut short, is not PEM or is not an RSA private
+// key stops the run here instead of failing the listener's sign-in later. A
+// readable RSA key that is not one of the App's still seals: only GitHub knows
+// the App's keys, so the fingerprint printed is the one GitHub lists under the
+// App's key pairs.
+export const cleanGithubAppPrivateKey = (value: string) => {
+  const field = `${ARC_APP_SECRET}/github_app_private_key`
+  const pem =
+    /^-----BEGIN ([A-Z0-9 ]+)-----([A-Za-z0-9+/=\s]+)-----END \1-----$/.exec(
+      value.replace(/\\n/g, "\n").trim(),
+    )
+  if (!pem) {
+    throw new SecretValueError(`${field} is not a PEM private key.`)
+  }
+  const lines = pem[2].replace(/\s/g, "").match(/.{1,64}/g) ?? []
+  const key = `-----BEGIN ${pem[1]}-----\n${lines.join("\n")}\n-----END ${pem[1]}-----\n`
+  let publicKey: Buffer
+  try {
+    const privateKey = createPrivateKey(key)
+    if (privateKey.asymmetricKeyType !== "rsa") {
+      throw new Error("not an RSA key")
+    }
+    publicKey = createPublicKey(privateKey).export({
+      type: "spki",
+      format: "der",
+    })
+  } catch {
+    throw new SecretValueError(
+      `${field} could not be read as an RSA private key.`,
+    )
+  }
+  return {
+    key,
+    fingerprint: `SHA256:${createHash("sha256").update(publicKey).digest("base64")}`,
+  }
+}
+
+// A blank GitHub App field still seals, and the runner scale set's listener
+// then cannot sign in, so no job is picked up. Each value is checked as it will
+// be sealed, with a literal `\n` read as the newline it becomes in the seal loop,
+// so a value of only escaped newlines is refused too. The controller reads the
+// installation ID with Go's strconv.ParseInt(value, 10, 64) and needs it above
+// 0, and it uses both IDs as they are, so whitespace around them is dropped.
+const MAX_INT64 = 2n ** 63n - 1n
+const githubAppValues = (kv: Record<string, string>) => {
+  const values: Record<string, string> = {}
+  for (const field of [
+    "github_app_id",
+    "github_app_installation_id",
+    "github_app_private_key",
+  ]) {
+    values[field] = kv[field]?.replace(/\\n/g, "\n").trim() ?? ""
+    if (!values[field]) {
+      throw new SecretValueError(`${ARC_APP_SECRET}/${field} is blank`)
+    }
+  }
+  const installationId = values.github_app_installation_id
+  if (
+    !/^[0-9]+$/.test(installationId) ||
+    BigInt(installationId) < 1n ||
+    BigInt(installationId) > MAX_INT64
+  ) {
+    throw new SecretValueError(
+      `${ARC_APP_SECRET}/github_app_installation_id is not a whole number from 1 to ${MAX_INT64}.`,
+    )
+  }
+  const { key, fingerprint } = cleanGithubAppPrivateKey(
+    kv.github_app_private_key,
+  )
+  console.info(`Sealing ${ARC_APP_SECRET} with the App key ${fingerprint}.`)
+  return {
+    ...kv,
+    github_app_id: values.github_app_id,
+    github_app_installation_id: installationId,
+    github_app_private_key: key,
+  }
+}
+
 const secretManifest = (
   name: string,
   namespace: string,
@@ -205,8 +294,16 @@ const seal = (
 // A registered name belongs to the Kubernetes Secret named by its first path
 // segment. Naming one is how a run reads none of the other secrets, so an
 // unknown name is refused before anything is read.
-const namesToSeal = (secret: string | undefined) => {
-  const registered = sealedOnePasswordConfiguration.getNames()
+const namesToSeal = (secret: string | undefined, sealingEnv: string) => {
+  // The CI cluster's seal holds only the App, and a production seal never
+  // includes it, so neither key can open the other cluster's secrets.
+  const registered = sealedOnePasswordConfiguration
+    .getNames()
+    .filter((name) =>
+      sealingEnv === "ci"
+        ? name.split("/")[0] === ARC_APP_SECRET
+        : name.split("/")[0] !== ARC_APP_SECRET,
+    )
   if (secret === undefined) {
     return registered
   }
@@ -229,41 +326,39 @@ const targetOf = (k8sName: string) => {
 }
 
 // Adds a resource to the resources list of an existing kustomization.yaml, and
-// leaves the file as is when the resource is already listed.
+// leaves the file as is when the resource is already listed. The owner password
+// rotation checks its list with the same rule before it writes to 1Password.
 const addKustomizationResource = (
   tree: Tree,
   kustomizationPath: string,
   resource: string,
 ) => {
-  const current = tree.read(kustomizationPath)?.toString()
-  if (current === undefined) {
-    throw new Error(
-      `${kustomizationPath} does not exist, so ${resource} cannot be added to it.`,
-    )
+  const updated = withKustomizationResource(
+    kustomizationPath,
+    tree.read(kustomizationPath)?.toString(),
+    resource,
+  )
+  if (updated !== undefined) {
+    tree.write(kustomizationPath, updated)
   }
-  const entry = `  - ${resource}`
-  if (current.split("\n").some((line) => line.trim() === entry.trim())) {
-    return
-  }
-  const resourcesBlock = /^resources:[ \t]*\n(?:[ \t]+- .*(?:\n|$))*/m
-  const match = resourcesBlock.exec(current)
-  if (!match) {
-    throw new Error(`${kustomizationPath} has no resources list.`)
-  }
-  const block = match[0].endsWith("\n") ? match[0] : `${match[0]}\n`
-  tree.write(kustomizationPath, current.replace(match[0], `${block}${entry}\n`))
 }
 
 export async function secretsSealGenerator(
   tree: Tree,
   options: SecretsGeneratorSchema,
 ) {
+  if (options.env !== "production" && options.env !== "ci") {
+    throw new Error(`Unknown sealing environment: ${options.env}.`)
+  }
   env.ENV = options.env
   const onlySecret =
     options.target === "trivy-regcred" ? "regcred" : options.secret
+  // CI seals only the App, into its own directory. Like a run of one Secret it
+  // has nothing else to carry on with, and it has no shared secrets list.
+  const sealsOne = onlySecret !== undefined || options.env === "ci"
 
   let secrets: Record<string, Record<string, string>> = {}
-  for (const name of namesToSeal(onlySecret)) {
+  for (const name of namesToSeal(onlySecret, options.env)) {
     const k8sSecretName = name.split("/").shift()
     const k8sKeyName = name.split("/").pop()
     if (!k8sSecretName || !k8sKeyName) {
@@ -310,7 +405,9 @@ export async function secretsSealGenerator(
           const secretValues =
             k8sName === "velero"
               ? withVeleroCloudCredentials(kv, onlySecret === undefined)
-              : kv
+              : k8sName === ARC_APP_SECRET
+                ? githubAppValues(kv)
+                : kv
           manifest = secretManifest(
             k8sName,
             namespace,
@@ -341,7 +438,7 @@ export async function secretsSealGenerator(
         tree.write(sealedPath, sealedSecret)
         // A full run rewrites the shared directory's list below. A run of one
         // Secret must keep the other entries, so it only adds its own.
-        if (directory !== DEFAULT_DIRECTORY || onlySecret !== undefined) {
+        if (directory !== DEFAULT_DIRECTORY || sealsOne) {
           addKustomizationResource(
             tree,
             path.join(infrastructureDir, directory, "kustomization.yaml"),
@@ -353,7 +450,7 @@ export async function secretsSealGenerator(
         // would read as sealed.
         if (
           k8sName === "regcred" ||
-          onlySecret !== undefined ||
+          sealsOne ||
           error instanceof SecretValueError ||
           error instanceof SealError
         ) {
@@ -364,7 +461,7 @@ export async function secretsSealGenerator(
     }
   }
 
-  if (onlySecret !== undefined) {
+  if (sealsOne) {
     return
   }
 

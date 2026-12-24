@@ -96,6 +96,14 @@ const sealedSecretNames = [
   "alertmanager-receivers/healthchecks-ping-url",
   "alertmanager-receivers/jira-user",
   "alertmanager-receivers/jira-api-token",
+  // The GitHub App that registers the Actions runner scale set for
+  // andrew-codes/control4-drivers (infrastructure/base/arc). The key names are the
+  // ones the scale set chart reads from its config Secret. Sealed into the
+  // arc-runners namespace, see
+  // tools/nx-secrets-generators/src/generators/secrets-seal.ts.
+  "arc-github-app/github_app_id",
+  "arc-github-app/github_app_installation_id",
+  "arc-github-app/github_app_private_key",
   // The OAuth client of the Tailscale Kubernetes operator
   // (infrastructure/base/tailscale-operator). Sealed into the tailscale namespace,
   // see tools/nx-secrets-generators/src/generators/secrets-seal.ts.

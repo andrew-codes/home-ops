@@ -1,0 +1,57 @@
+# The egress rules of every runner pod, loaded into the pod's own network
+# namespace by its first init container (runner-egress.sh) before the runner
+# starts. A job's code can open no connection to a home, cluster or other
+# non-public address: not the home network's devices and services, the node,
+# other pods, Services or the tailnet. The pod's nameservers, the cluster DNS
+# Service, are the one exception, on port 53 only.
+#
+# Public IPv4 addresses stay open for the jobs' changing download hosts.
+# The separate CI router zone must also refuse its own public addresses and
+# forwarded ports, which these pod rules cannot identify.
+#
+# The runner container has neither NET_ADMIN nor NET_RAW, so not even root in it
+# (the image's passwordless sudo) can change these rules or send packets past
+# them. The rules last as long as the pod's network namespace.
+#
+# Refused IPv4 ranges: 0.0.0.0/8 (this network), 10.0.0.0/8, 172.16.0.0/12 and
+# 192.168.0.0/16 (private: the home network, the pod and Service ranges and the
+# node), 100.64.0.0/10 (shared address space: the tailnet), 127.0.0.0/8 (loopback
+# anywhere but lo), 169.254.0.0/16 (link-local: cloud metadata), 192.0.0.0/24
+# (IETF protocol assignments), 198.18.0.0/15 (benchmarking) and 224.0.0.0/3
+# (multicast, reserved and broadcast). Every IPv6 address is refused except
+# through lo: the pod network is IPv4 only.
+#
+# The first two lines make the load atomic and safe on a first load.
+table inet runner_egress
+delete table inet runner_egress
+table inet runner_egress {
+  # Filled from the pod's /etc/resolv.conf by runner-egress.sh, in the same load.
+  set nameservers {
+    type ipv4_addr
+  }
+  set refused {
+    type ipv4_addr
+    flags interval
+    elements = {
+      0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16,
+      172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3,
+    }
+  }
+  chain output {
+    type filter hook output priority filter; policy accept;
+    # The pod's own addresses, the pod IP included, are reached through lo.
+    oifname "lo" accept
+    ip daddr @nameservers udp dport 53 accept
+    ip daddr @nameservers tcp dport 53 accept
+    ip daddr @refused jump refuse
+    meta nfproto ipv6 jump refuse
+  }
+  # A rejection, not a drop, so a refused connection fails at once instead of
+  # waiting out its timeout. TCP gets a reset: the kernel holds an ICMP error
+  # that arrives while the connecting socket is busy until the SYN is resent a
+  # second later, but it handles a reset as soon as the socket is free.
+  chain refuse {
+    meta l4proto tcp reject with tcp reset
+    reject with icmpx type admin-prohibited
+  }
+}

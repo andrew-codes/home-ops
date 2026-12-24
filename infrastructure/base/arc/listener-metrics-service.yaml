@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: control4-drivers-listener-metrics
+  namespace: arc-systems
+spec:
+  type: NodePort
+  selector:
+    home-ops.andrew.codes/listener: control4-drivers-linux
+  ports:
+    - name: metrics
+      port: 8080
+      targetPort: 8080
+      nodePort: 30080
+      protocol: TCP

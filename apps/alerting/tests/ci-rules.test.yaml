@@ -1,0 +1,70 @@
+# HOO-706: each CI scrape alerts after five minutes down and clears on recovery.
+rule_files:
+  - ci-rules.yaml
+  - base-rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - name: CI VM outage and recovery
+    interval: 1m
+    input_series:
+      - series: 'up{job="ci-node",instance="192.168.50.10:9100"}'
+        values: "0x8 1x4"
+      - series: 'up{job="ci-listener",instance="192.168.50.10:30080"}'
+        values: "1x13"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CIVMDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: CIVMDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              incident: "true"
+              job: ci-node
+              instance: "192.168.50.10:9100"
+            exp_annotations:
+              summary: CI VM metrics are unreachable
+              description: The CI VM node exporter has been unreachable for five minutes; the VM or its metrics path may be down.
+      - eval_time: 5m
+        alertname: CIRunnerListenerDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: TargetDown
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: CIVMDown
+        exp_alerts: []
+  - name: listener outage and recovery
+    interval: 1m
+    input_series:
+      - series: 'up{job="ci-node",instance="192.168.50.10:9100"}'
+        values: "1x13"
+      - series: 'up{job="ci-listener",instance="192.168.50.10:30080"}'
+        values: "0x8 1x4"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CIRunnerListenerDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: CIRunnerListenerDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              incident: "true"
+              job: ci-listener
+              instance: "192.168.50.10:30080"
+            exp_annotations:
+              summary: CI runner listener metrics are unreachable
+              description: The runner listener has been unreachable for five minutes; runner jobs may not start.
+      - eval_time: 5m
+        alertname: CIVMDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: TargetDown
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: CIRunnerListenerDown
+        exp_alerts: []

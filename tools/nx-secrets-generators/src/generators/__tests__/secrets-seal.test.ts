@@ -1,10 +1,12 @@
 import { sealedOnePasswordConfiguration } from "@ha/configuration-1password"
 import { spawnSync } from "node:child_process"
+import { createPublicKey, generateKeyPairSync } from "node:crypto"
 import { Tree } from "@nx/devkit"
 import { createTreeWithEmptyWorkspace } from "@nx/devkit/testing"
 import { uniq } from "lodash"
 import {
   chmodSync,
+  existsSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -13,10 +15,54 @@ import {
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { SecretsGeneratorSchema } from "../schema"
-import { secretsSealGenerator } from "../secrets-seal"
+import { cleanGithubAppPrivateKey, secretsSealGenerator } from "../secrets-seal"
 
 // Fields a test blanks in the fake vault.
 const mockBlank = new Set<string>()
+// Fields a test removes from the fake vault, which `op read` reports as an error.
+const mockMissing = new Set<string>()
+// Values a test puts in the fake vault in place of the dummy ones.
+const mockValues = new Map<string, string>()
+// The generator parses the App key before sealing it, so the fake vault holds a
+// real one. The fixtures are throwaway RSA keys made for these tests, which
+// belong to no App: three in the PKCS#1 form GitHub downloads and one in the
+// PKCS#8 form `openssl pkey` converts a key to. Each fingerprint is the base64
+// SHA-256 of the public key's DER, worked out once with
+// `openssl pkey -in <file> -pubout -outform DER | openssl dgst -sha256 -binary`.
+const appKeyFixture = (name: string, fingerprint: string) => ({
+  privateKey: readFileSync(
+    path.join(__dirname, "fixtures", `github-app-${name}.pem`),
+    "utf8",
+  ),
+  fingerprint: `SHA256:${fingerprint}`,
+})
+const appKeys = [
+  appKeyFixture(
+    "rsa-1024-pkcs1",
+    "C8RFMQ7QEWkASB3fh/ArYaE43g3shbFjOE478tZmyPg=",
+  ),
+  appKeyFixture(
+    "rsa-2048-pkcs1",
+    "hSFgWh0+DYyaOvyxbH7eEmrz1K4L632aCBtEV5mNlQc=",
+  ),
+  appKeyFixture(
+    "rsa-3072-pkcs1",
+    "QnxQ7QmYmzBPDRzlJYOEpRjZcKj+uaSY0BytYJz7uWA=",
+  ),
+  appKeyFixture(
+    "rsa-2048-pkcs8",
+    "qxA1nQX5N+mGGhKQYZQf96u93UTeyevDtZaq+13+HS0=",
+  ),
+]
+const mockAppKey = appKeys[1]
+// Fields whose shape the generator checks hold values of the shape GitHub and
+// Backblaze give out; every other field holds a dummy value.
+const mockShapedValues: Record<string, string> = {
+  "arc-github-app/github_app_id": "1047213",
+  "arc-github-app/github_app_installation_id": "58201946",
+  "arc-github-app/github_app_private_key": mockAppKey.privateKey,
+  "velero/s3-url": "https://s3.us-west-000.backblazeb2.com",
+}
 
 jest.mock("@ha/configuration-1password", () => {
   const names = [
@@ -28,6 +74,9 @@ jest.mock("@ha/configuration-1password", () => {
     "regcred/username",
     "tailscale-operator-oauth/client-id",
     "tailscale-operator-oauth/client-secret",
+    "arc-github-app/github_app_id",
+    "arc-github-app/github_app_installation_id",
+    "arc-github-app/github_app_private_key",
     "cloudflare-dns/api-token",
     "truenas/csi-api-key",
     "velero/bucket",
@@ -40,12 +89,18 @@ jest.mock("@ha/configuration-1password", () => {
   return {
     sealedOnePasswordConfiguration: {
       getNames: () => names,
-      get: async (name: string) =>
-        mockBlank.has(name)
+      get: async (name: string) => {
+        if (mockMissing.has(name)) {
+          throw new Error(`"${name}" isn't a field in the item`)
+        }
+        if (mockValues.has(name)) {
+          return mockValues.get(name)
+        }
+        return mockBlank.has(name)
           ? ""
-          : name === "velero/s3-url"
-            ? "https://s3.us-west-000.backblazeb2.com"
-            : `dummy-value-of-${name.replace("/", "-")}`,
+          : (mockShapedValues[name] ??
+              `dummy-value-of-${name.replace("/", "-")}`)
+      },
       set: jest.fn(),
     },
   }
@@ -60,6 +115,12 @@ const writeTruenasCsiKustomization = (tree: Tree, env: string) => {
     `infrastructure/${env}/velero/kustomization.yaml`,
     "resources:\n  - ../../base/velero\n",
   )
+  if (env === "ci") {
+    tree.write(
+      `infrastructure/${env}/arc/kustomization.yaml`,
+      "resources:\n  - ../../base/arc\n",
+    )
+  }
 }
 
 // Secrets sealed for another namespace are appended to the Kustomization that
@@ -98,6 +159,22 @@ const useKubesealStandIn = (script: string) => {
     process.env.PATH = oldPath
     rmSync(bin, { recursive: true, force: true })
   })
+}
+
+// Every run that seals the App prints its key's fingerprint.
+let consoleInfo: jest.SpyInstance
+beforeEach(() => {
+  consoleInfo = jest.spyOn(console, "info").mockImplementation(() => undefined)
+})
+afterEach(() => consoleInfo.mockRestore())
+
+// mulberry32, a small seeded generator, so a property test makes the same cases
+// on every run.
+const seededRandom = (seed: number) => () => {
+  seed = (seed + 0x6d2b79f5) | 0
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296
 }
 
 const fakeSealedSecret = `printf 'apiVersion: bitnami.com/v1alpha1\\nkind: SealedSecret\\n'\n`
@@ -238,6 +315,63 @@ ${fakeSealedSecret}`)
   })
 })
 
+// Intent: an unusable list stops only a seal of one named Secret, which the
+// naming-one-Secret tests own. A seal of every Secret still writes each sealed file, and
+// a dedicated directory's list it cannot add to is logged and left as it was,
+// so one directory's list keeps no other Secret from being sealed.
+describe("secrets-seal generator sealing every Secret with a dedicated directory's list it cannot add to", () => {
+  useKubesealStandIn(`cat >/dev/null\n${fakeSealedSecret}`)
+  let consoleError: jest.SpyInstance
+  beforeEach(() => {
+    consoleError = jest
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined)
+  })
+  afterEach(() => consoleError.mockRestore())
+
+  const env = "production"
+  const targetList = `infrastructure/${env}/tailscale-operator/kustomization.yaml`
+  const targetSealed = `infrastructure/${env}/tailscale-operator/tailscale-operator-oauth-sealed.yaml`
+
+  test.each([
+    {
+      state: "missing",
+      list: undefined,
+      message: `${targetList} does not exist, so tailscale-operator-oauth-sealed.yaml cannot be added to it.`,
+    },
+    {
+      state: "with no resources key",
+      list: "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n",
+      message: `${targetList} has no resources list.`,
+    },
+  ])(
+    "writes the tailscale-operator-oauth seal with the tailscale list $state, logs the list's error and leaves the list as it was.",
+    async ({ list, message }) => {
+      const tree = createTreeWithEmptyWorkspace()
+      writeIssuersKustomization(tree, env)
+      if (list === undefined) {
+        tree.delete(targetList)
+      } else {
+        tree.write(targetList, list)
+      }
+      tree.write(targetSealed, "the earlier tailscale-operator-oauth seal\n")
+
+      await secretsSealGenerator(tree, { env })
+
+      expect(tree.read(targetSealed)?.toString()).toBe(
+        "apiVersion: bitnami.com/v1alpha1\nkind: SealedSecret\n",
+      )
+      expect(tree.read(targetList)?.toString()).toBe(list)
+      expect(consoleError.mock.calls).toEqual([
+        [
+          "Error creating secret for tailscale-operator-oauth:",
+          new Error(message),
+        ],
+      ])
+    },
+  )
+})
+
 // Intent: a regcred missing its server, username or password is refused, as
 // `kubectl create secret docker-registry` refused it, and nothing is written.
 describe("secrets-seal generator with a registry credential field missing", () => {
@@ -260,6 +394,351 @@ describe("secrets-seal generator with a registry credential field missing", () =
       ).toBe(false)
     },
   )
+})
+
+// A GitHub App field that cannot be read, is blank once its escaped
+// newlines are read, holds an installation ID the controller cannot parse as a
+// positive 64-bit integer, or holds a private key that cannot be read as an RSA
+// private key, stops the run. A working runner Secret is then never replaced by
+// one with a blank field, an ID the controller refuses or a key the listener
+// cannot read, and a run that sealed nothing does not exit as if it had. These
+// checks cannot tell whether a readable RSA key is one of the App's.
+describe("secrets-seal generator with a GitHub App field it cannot use", () => {
+  useKubesealStandIn(`cat >/dev/null\n${fakeSealedSecret}`)
+  afterEach(() => {
+    mockMissing.clear()
+    mockValues.clear()
+  })
+
+  const arcSealed = "infrastructure/ci/arc/arc-github-app-sealed.yaml"
+  const workspace = () => {
+    const tree = createTreeWithEmptyWorkspace()
+    writeIssuersKustomization(tree, "ci")
+    tree.write(
+      "infrastructure/ci/tailscale-operator/kustomization.yaml",
+      "resources:\n  - ../../base/tailscale-operator\n",
+    )
+    return tree
+  }
+
+  test.each([
+    ["github_app_id", ""],
+    ["github_app_installation_id", " "],
+    ["github_app_private_key", "\\n\\n"],
+  ])("writes no App seal when %s is %j.", async (field, value) => {
+    mockValues.set(`arc-github-app/${field}`, value)
+    const tree = workspace()
+
+    await expect(secretsSealGenerator(tree, { env: "ci" })).rejects.toThrow(
+      `arc-github-app/${field} is blank`,
+    )
+    expect(tree.exists(arcSealed)).toBe(false)
+  })
+
+  test.each([
+    ["0"],
+    ["-58201946"],
+    ["58201946a"],
+    ["5.8e7"],
+    ["9223372036854775808"],
+  ])(
+    "writes no App seal when github_app_installation_id is %j.",
+    async (value) => {
+      mockValues.set("arc-github-app/github_app_installation_id", value)
+      const tree = workspace()
+
+      const thrown = await secretsSealGenerator(tree, {
+        env: "ci",
+      }).catch((error: Error) => error.message)
+      expect(thrown).toBe(
+        "arc-github-app/github_app_installation_id is not a whole number from 1 to 9223372036854775807.",
+      )
+      expect(tree.exists(arcSealed)).toBe(false)
+    },
+  )
+
+  test.each([
+    [
+      "cut short",
+      mockAppKey.privateKey.slice(0, 400) + mockAppKey.privateKey.slice(-200),
+      "could not be read as an RSA private key.",
+    ],
+    [
+      "a public key",
+      createPublicKey(mockAppKey.privateKey)
+        .export({ type: "spki", format: "pem" })
+        .toString(),
+      "could not be read as an RSA private key.",
+    ],
+    [
+      "an EC key",
+      generateKeyPairSync("ec", {
+        namedCurve: "P-256",
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+        publicKeyEncoding: { type: "spki", format: "pem" },
+      }).privateKey,
+      "could not be read as an RSA private key.",
+    ],
+    ["the key file's name", "private-key.pem", "is not a PEM private key."],
+  ])(
+    "writes no App seal when the private key is %s, and keeps the key out of the error.",
+    async (_, value, reason) => {
+      mockValues.set("arc-github-app/github_app_private_key", value)
+      const tree = workspace()
+
+      const thrown = await secretsSealGenerator(tree, {
+        env: "ci",
+      }).catch((error: Error) => error.message)
+      expect(thrown).toBe(`arc-github-app/github_app_private_key ${reason}`)
+      expect(tree.exists(arcSealed)).toBe(false)
+    },
+  )
+
+  test("stops when an App field cannot be read from 1Password.", async () => {
+    mockMissing.add("arc-github-app/github_app_private_key")
+    const tree = workspace()
+
+    await expect(secretsSealGenerator(tree, { env: "ci" })).rejects.toThrow(
+      `"arc-github-app/github_app_private_key" isn't a field in the item`,
+    )
+    expect(tree.exists(arcSealed)).toBe(false)
+  })
+})
+
+// 1Password can return the App key on one line, with a space for each line break, and the
+// listener cannot read a key like that. The generator seals the key as GitHub
+// gave it out, and prints only its public fingerprint, which GitHub lists
+// beside the App's keys. The controller uses both IDs as they are, so an ID
+// pasted with a space or line break around it is sealed without them.
+describe("secrets-seal generator with the GitHub App fields as 1Password gives them back", () => {
+  let capture: string
+  // Keeps the App's Secret as kubeseal was handed it.
+  useKubesealStandIn(`input="$(cat)"
+case "$input" in
+  *'"name":"arc-github-app"'*) printf '%s' "$input" >"$SEAL_CAPTURE" ;;
+esac
+${fakeSealedSecret}`)
+
+  beforeEach(() => {
+    capture = path.join(mkdtempSync(path.join(tmpdir(), "seal-")), "arc.json")
+    process.env.SEAL_CAPTURE = capture
+  })
+
+  afterEach(() => {
+    delete process.env.SEAL_CAPTURE
+    rmSync(path.dirname(capture), { recursive: true, force: true })
+    mockValues.clear()
+  })
+
+  // Runs a seal with the given App fields in the fake vault. Gives back the
+  // error the run stopped with and the App Secret's values as kubeseal was
+  // handed them, each read on its own, so either can be missing.
+  const runSeal = async (fields: Record<string, string>) => {
+    for (const [field, value] of Object.entries(fields)) {
+      mockValues.set(`arc-github-app/${field}`, value)
+    }
+    rmSync(capture, { force: true })
+    const tree = createTreeWithEmptyWorkspace()
+    writeIssuersKustomization(tree, "ci")
+    tree.write(
+      "infrastructure/ci/tailscale-operator/kustomization.yaml",
+      "resources:\n  - ../../base/tailscale-operator\n",
+    )
+    const thrown = await secretsSealGenerator(tree, {
+      env: "ci",
+    }).then(
+      () => undefined,
+      (error: Error) => error.message,
+    )
+    const handed: Record<string, string> | undefined = existsSync(capture)
+      ? Object.fromEntries(
+          Object.entries(
+            JSON.parse(readFileSync(capture, "utf8")).data as Record<
+              string,
+              string
+            >,
+          ).map(([key, value]) => [
+            key,
+            Buffer.from(value, "base64").toString(),
+          ]),
+        )
+      : undefined
+    return { thrown, handed }
+  }
+
+  // Seals with the given App fields and returns the App Secret's values as
+  // kubeseal was handed them.
+  const sealApp = async (fields: Record<string, string>) => {
+    const { thrown, handed } = await runSeal(fields)
+    expect(thrown).toBeUndefined()
+    return handed ?? {}
+  }
+
+  test.each([
+    ["as the downloaded file", mockAppKey.privateKey],
+    [
+      "on one line, with a space for each line break",
+      mockAppKey.privateKey.trim().replace(/\n/g, " "),
+    ],
+    [
+      "with each line break written as \\n",
+      mockAppKey.privateKey.replace(/\n/g, "\\n"),
+    ],
+  ])(
+    "seals the key GitHub gave out when 1Password holds it %s.",
+    async (_, value) => {
+      const sealed = await sealApp({ github_app_private_key: value })
+      expect(sealed.github_app_private_key).toBe(mockAppKey.privateKey)
+    },
+  )
+
+  test("seals both IDs without the whitespace pasted around them.", async () => {
+    const sealed = await sealApp({
+      github_app_id: " 1047213\n",
+      github_app_installation_id: "58201946 ",
+    })
+
+    expect(sealed.github_app_id).toBe("1047213")
+    expect(sealed.github_app_installation_id).toBe("58201946")
+  })
+
+  test("prints the key's public fingerprint and nothing of the private key.", async () => {
+    await sealApp({
+      github_app_private_key: mockAppKey.privateKey.trim().replace(/\n/g, " "),
+    })
+
+    expect(consoleInfo).toHaveBeenCalledWith(
+      `Sealing arc-github-app with the App key ${mockAppKey.fingerprint}.`,
+    )
+    const body = mockAppKey.privateKey.split("\n")[1]
+    expect(consoleInfo.mock.calls.flat().join("\n")).not.toContain(body)
+  })
+
+  // The rule: the controller reads the installation ID with Go's
+  // strconv.ParseInt(value, 10, 64) and needs it above 0, so kubeseal is handed
+  // an installation ID exactly when, without the whitespace or written \n around
+  // it, it is only the digits 0-9 and its value is from 1 to 2^63 - 1, and every
+  // other ID stops the run. A bounded check: the real generator runs on every
+  // case below, what kubeseal was handed is read apart from the error, and the
+  // expected answer is worked out from the rule by hand.
+  test("seals an installation ID exactly when it is a whole number from 1 to 2^63 - 1, in every bounded case.", async () => {
+    const maxId = "9223372036854775807"
+    const blanks = [" ", "\n", "\\n"]
+    // The pieces each case is made of; the answer is worked out on the pieces,
+    // so a written \n is one piece and never a backslash beside an n.
+    const pieces = ["0", "1", "9", "-", "+", ".", "e", ...blanks]
+    const cases: string[][] = [[]]
+    for (const first of pieces) {
+      cases.push([first])
+      for (const second of pieces) {
+        cases.push([first, second])
+      }
+    }
+    for (const value of ["0", "1", "2", "9223372036854775806", maxId]) {
+      cases.push([value])
+    }
+    for (const value of ["1", maxId, "9223372036854775808"]) {
+      for (const zeros of ["", "0"]) {
+        for (const before of ["", " ", "\\n"]) {
+          for (const after of ["", "\n", "\\n"]) {
+            cases.push([before, zeros, value, after].filter(Boolean))
+          }
+        }
+      }
+    }
+
+    const expectedSeal = (parts: string[]) => {
+      let start = 0
+      let end = parts.length
+      while (start < end && blanks.includes(parts[start])) start++
+      while (end > start && blanks.includes(parts[end - 1])) end--
+      const id = parts.slice(start, end).join("")
+      if (id === "" || [...id].some((c) => !"0123456789".includes(c))) {
+        return undefined
+      }
+      const digits = id.replace(/^0+/, "")
+      const inRange =
+        digits !== "" &&
+        (digits.length < maxId.length ||
+          (digits.length === maxId.length && digits <= maxId))
+      return inRange ? id : undefined
+    }
+
+    const results: { value: string; handed?: string; thrown?: string }[] = []
+    for (const parts of cases) {
+      const value = parts.join("")
+      const { thrown, handed } = await runSeal({
+        github_app_installation_id: value,
+      })
+      results.push({
+        value,
+        handed: handed?.github_app_installation_id,
+        thrown,
+      })
+    }
+
+    expect(results).toEqual(
+      cases.map((parts) => {
+        const handed = expectedSeal(parts)
+        return {
+          value: parts.join(""),
+          handed,
+          thrown: handed
+            ? undefined
+            : `arc-github-app/github_app_installation_id ${
+                parts.every((part) => blanks.includes(part))
+                  ? "is blank"
+                  : `is not a whole number from 1 to ${maxId}.`
+              }`,
+        }
+      }),
+    )
+  }, 60_000)
+})
+
+// The rule: whatever 1Password or a paste does to the line breaks of a GitHub
+// App key, the generator seals exactly the key GitHub gave out, with that key's
+// fingerprint. 1Password gave the real key back on one line. A property test
+// with a fixed seed over the fixed fixture keys, so a failing case can be made
+// again: each case takes one of the keys and puts one of these forms in place of
+// each line break and at each end.
+describe("cleanGithubAppPrivateKey with a key whose line breaks 1Password changed", () => {
+  const lineBreaks = ["\n", " ", "\\n", "\r\n", "  "]
+  const ends = ["", " ", "\n", "\\n", "\r\n"]
+
+  test("gives back the key GitHub gave out and its fingerprint in 300 cases from seed 6123.", () => {
+    const random = seededRandom(6123)
+    const pick = <T>(items: T[]) => items[Math.floor(random() * items.length)]
+    const cases = Array.from({ length: 300 }, () => {
+      const key = pick(appKeys)
+      const value =
+        pick(ends) +
+        key.privateKey
+          .trimEnd()
+          .split("\n")
+          .map((line, n) => (n === 0 ? line : pick(lineBreaks) + line))
+          .join("") +
+        pick(ends)
+      return { key, value }
+    })
+
+    expect(
+      cases.map(({ value }) => {
+        // A refused key becomes its error, so a failure shows the case with it.
+        try {
+          return { value, ...cleanGithubAppPrivateKey(value) }
+        } catch (error) {
+          return { value, thrown: (error as Error).message }
+        }
+      }),
+    ).toEqual(
+      cases.map(({ key, value }) => ({
+        value,
+        key: key.privateKey,
+        fingerprint: key.fingerprint,
+      })),
+    )
+  })
 })
 
 // Runs the real kubeseal with the repo's public sealing keys and dummy values,
@@ -452,5 +931,121 @@ resources:
     expect(
       tree.exists(`infrastructure/${env}/secrets/velero-sealed.yaml`),
     ).toBe(false)
+  })
+})
+
+// HOO-706: production must never read the runner App, and CI must read only it.
+describe("sealing environment isolation", () => {
+  useKubesealStandIn(`cat >/dev/null\n${fakeSealedSecret}`)
+
+  test.each([
+    ["production", "arc-github-app"],
+    ["ci", "regcred"],
+    ["ci", "dummy-app"],
+    ["ci", "velero"],
+    ["ci", "tailscale-operator-oauth"],
+    ["ci", "cloudflare-dns"],
+    ["ci", "truenas"],
+    ["ci", "velero-repo-credentials"],
+  ])("refuses %s sealing of %s before reading a field", async (env, secret) => {
+    const tree = createTreeWithEmptyWorkspace()
+    const before = tree.listChanges()
+    const get = jest.spyOn(sealedOnePasswordConfiguration, "get")
+    try {
+      await expect(secretsSealGenerator(tree, { env, secret })).rejects.toThrow(
+        `No registered field belongs to a Secret named "${secret}".`,
+      )
+      expect(get).not.toHaveBeenCalled()
+      expect(tree.listChanges()).toEqual(before)
+    } finally {
+      get.mockRestore()
+    }
+  })
+
+  test("production's all-secrets run does not read or write the App", async () => {
+    const tree = createTreeWithEmptyWorkspace()
+    writeIssuersKustomization(tree, "production")
+    tree.write(
+      "infrastructure/production/tailscale-operator/kustomization.yaml",
+      "resources:\n  - ../../base/tailscale-operator\n",
+    )
+    const get = jest.spyOn(sealedOnePasswordConfiguration, "get")
+    try {
+      await secretsSealGenerator(tree, { env: "production" })
+      for (const name of [
+        "arc-github-app/github_app_id",
+        "arc-github-app/github_app_installation_id",
+        "arc-github-app/github_app_private_key",
+      ]) {
+        expect(get.mock.calls.map(([field]) => field)).not.toContain(name)
+      }
+      expect(
+        tree.exists("infrastructure/production/arc/arc-github-app-sealed.yaml"),
+      ).toBe(false)
+    } finally {
+      get.mockRestore()
+    }
+  })
+
+  test("CI's all-secrets run reads only the three App fields and lists its seal", async () => {
+    const tree = createTreeWithEmptyWorkspace()
+    tree.write(
+      "infrastructure/ci/arc/kustomization.yaml",
+      "resources:\n  - ../../base/arc\n",
+    )
+    const get = jest.spyOn(sealedOnePasswordConfiguration, "get")
+    try {
+      await secretsSealGenerator(tree, { env: "ci" })
+      expect(get.mock.calls.map(([name]) => name)).toEqual([
+        "arc-github-app/github_app_id",
+        "arc-github-app/github_app_installation_id",
+        "arc-github-app/github_app_private_key",
+      ])
+      expect(
+        tree.read("infrastructure/ci/arc/kustomization.yaml")?.toString(),
+      ).toEqual(
+        "resources:\n  - ../../base/arc\n  - arc-github-app-sealed.yaml\n",
+      )
+      expect(
+        tree.exists("infrastructure/ci/arc/arc-github-app-sealed.yaml"),
+      ).toBe(true)
+      expect(tree.exists("infrastructure/ci/secrets/kustomization.yaml")).toBe(
+        false,
+      )
+    } finally {
+      get.mockRestore()
+    }
+  })
+
+  test.each([undefined, "arc-github-app"])(
+    "CI sealing fails without an App kustomization for target %s",
+    async (secret) => {
+      const tree = createTreeWithEmptyWorkspace()
+      await expect(
+        secretsSealGenerator(tree, { env: "ci", secret }),
+      ).rejects.toThrow(
+        "infrastructure/ci/arc/kustomization.yaml does not exist",
+      )
+      // Nx writes no file when a generator throws, so the in-memory sealed file
+      // is never saved; only the shared list's absence is the CI rule here.
+      expect(tree.exists("infrastructure/ci/secrets/kustomization.yaml")).toBe(
+        false,
+      )
+    },
+  )
+
+  test("rejects an unknown environment before reading any field", async () => {
+    const tree = createTreeWithEmptyWorkspace()
+    const before = tree.listChanges()
+    const get = jest.spyOn(sealedOnePasswordConfiguration, "get")
+    try {
+      await expect(
+        secretsSealGenerator(tree, { env: "staging" }),
+      ).rejects.toThrow("Unknown sealing environment: staging.")
+      expect(get).not.toHaveBeenCalled()
+      expect(tree.listChanges()).toEqual(before)
+    } finally {
+      get.mockRestore()
+    }
   })
 })
