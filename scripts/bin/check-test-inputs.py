@@ -71,6 +71,7 @@ ALLOWED_TOOLS = {
     "systemctl", "systemd-escape", "sudo", "visudo", "gcc", "ld", "collect2", "objdump", "dbus-launch", "dbus-send",
     "unzip", "sftp", "capsh", "dmidecode", "ethtool", "getopt", "lsb_release", "lsblk", "lspci", "sg_inq", "udevadm",
     "ping", "sysctl", "apt-get", "mount", "umount", "chroot", "cksum", "shasum", "systemd-analyze", "locale-check",
+    "ldconfig", "rpm", "ifconfig",
 }
 
 # Where installed packages live; yarn.lock and the tool versions stand for them.

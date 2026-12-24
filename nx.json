@@ -22,6 +22,7 @@
     "testTools": [
       { "runtime": "node --version 2>&1 || echo missing" },
       { "runtime": "python3 --version 2>&1 || echo missing" },
+      { "runtime": "python --version 2>&1 || echo missing" },
       { "runtime": "bash --version 2>&1 || echo missing" },
       { "runtime": "jq --version 2>&1 || echo missing" },
       { "runtime": "docker version 2>&1 || echo missing" },
