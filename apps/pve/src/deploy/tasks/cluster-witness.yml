@@ -1,0 +1,69 @@
+---
+# The PBS VM that will hold the third vote is the machine the operator verified: each node completes
+# an SSH key exchange with it and OpenSSH checks the server's signature against the host key saved for
+# it (cluster_pbs_host_key). ssh-keyscan would only copy the key text the endpoint advertises, which
+# any machine can do. No credential is offered: authentication is switched off, so a verified endpoint
+# ends in "Permission denied" after the log shows the server's host key and OpenSSH matching it, and a wrong one in "Host key verification failed". A denied connection ends the same way without those lines.
+# The vote itself, corosync-qnetd on that VM, is set up in the later join step, so its port is
+# not tested here. Changes nothing.
+- name: Require the address and the verified host key of the PBS VM
+  ansible.builtin.assert:
+    that:
+      - cluster_qdevice_host is defined and cluster_qdevice_host | trim | length > 0
+      - cluster_pbs_host_key is defined and cluster_pbs_host_key | trim | length > 0
+    fail_msg: The third vote is the PBS VM, but its address (pbs/ip) or its verified host key (pbs/ssh-host-key) is empty. Nothing was changed.
+    quiet: true
+  run_once: true
+
+- name: Key exchange with the PBS VM from each node under the verified host key, with no credential offered
+  ansible.builtin.command:
+    argv:
+      - "{{ cluster_witness_ssh | default('ssh') }}"
+      - -F
+      - /dev/null
+      - -p
+      - "{{ cluster_pbs_ssh_port | default(22) }}"
+      - -o
+      - BatchMode=yes
+      - -o
+      - ConnectTimeout=5
+      - -o
+      - StrictHostKeyChecking=yes
+      - -o
+      - UserKnownHostsFile=/dev/null
+      - -o
+      - GlobalKnownHostsFile=/dev/null
+      - -o
+      - VerifyHostKeyDNS=no
+      - -o
+      - "HostKeyAlgorithms={{ cluster_pbs_host_key.split(' ') | first }}"
+      - -o
+      - "KnownHostsCommand=/bin/echo %H {{ cluster_pbs_host_key.split(' ')[0] }} {{ cluster_pbs_host_key.split(' ')[1] }}"
+      - -o
+      - PreferredAuthentications=none
+      - -o
+      - PubkeyAuthentication=no
+      - -o
+      - IdentityAgent=none
+      - -o
+      - LogLevel=DEBUG1
+      - "root@{{ cluster_qdevice_host }}"
+      - "true"
+  delegate_to: "{{ item }}"
+  # ConnectTimeout bounds only the TCP connect; this bounds the whole attempt, key exchange included.
+  timeout: 30
+  environment: "{{ hostvars[item].cluster_environment | default({}) }}"
+  loop:
+    - "{{ cluster_first_host }}"
+    - "{{ cluster_new_host }}"
+  register: cluster_witness_keys
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  run_once: true
+
+- name: Keep what it showed
+  ansible.builtin.set_fact:
+    cluster_witness:
+      keys_agree: "{{ cluster_witness_keys.results | pve_pinned_handshake(cluster_pbs_host_key, [cluster_first_host, cluster_new_host]) }}"
+  run_once: true

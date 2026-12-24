@@ -1,0 +1,44 @@
+---
+# Settings of cluster.yml that are not secrets. scripts/cluster.ts passes the addresses
+# and secrets from 1Password and the per-run choices (the cluster name).
+
+# The cluster's name cannot be changed after pvecm create.
+cluster_name: home
+
+# What the second node needs to reach on the first, and the first on the second: the SSH
+# and API ports, and corosync's knet links (UDP 5405 to 5412).
+cluster_tcp_ports: [22, 8006]
+cluster_udp_ports: "5405-5412"
+# How long the receiver listens, in seconds. The listener's async window in tasks/cluster-reach.yml (30) must outlast it.
+cluster_udp_listen_seconds: 15
+
+# Where each node is reached by the other: the address in its 1Password item.
+cluster_first_address: "{{ cluster_first_host }}"
+cluster_new_address: "{{ cluster_new_host }}"
+# Where the probes of tasks/cluster-reach.yml send to; only the tests differ from the addresses above.
+cluster_first_reach: "{{ cluster_first_address }}"
+cluster_new_reach: "{{ cluster_new_address }}"
+cluster_api_host: "{{ cluster_first_address }}"
+cluster_api_port: 8006
+
+# The management bridge both nodes take their address on.
+cluster_bridge: vmbr0
+cluster_thin_pool: pve/data
+# The certificate pveproxy serves: a custom one, when installed, replaces the node's own.
+cluster_cert_files:
+  - /etc/pve/local/pveproxy-ssl.pem
+  - /etc/pve/local/pve-ssl.pem
+
+cluster_restrict_local_lvm: false
+
+# Where the tasks read from and write to. Only the tests change these, to point at fake files.
+# cluster_environment and cluster_facts_args are host variables with no default here: a play's
+# vars_files would override the inventory's value.
+cluster_helper_python: /usr/bin/python3
+
+# What the node-reading task runs; cluster_facts_args is a host variable (see above).
+cluster_facts_argv: >-
+  {{ [cluster_helper_python, '-c', lookup('ansible.builtin.file', 'files/pve-cluster-facts.py'),
+      '--bridge', cluster_bridge, '--thin-pool', cluster_thin_pool]
+     + (cluster_cert_files | map('regex_replace', '^', '--cert=') | list)
+     + (cluster_facts_args | default([])) }}

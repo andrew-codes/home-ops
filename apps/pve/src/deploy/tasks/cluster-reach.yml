@@ -1,0 +1,199 @@
+---
+# Whether the ports of the cluster get through from one node to the other: the SSH and API
+# ports over TCP, and corosync's UDP ports. `direction` names the sender and the receiver.
+# UDP has no handshake, so the receiver listens for a token for a few seconds while the
+# sender sends it. Appends the result to cluster_reach. Changes nothing.
+- name: Probe one direction
+  run_once: true
+  vars:
+    # The job's file is removed only on a terminal answer that is not a failure: Ansible reports a
+    # job it cannot find as finished, and a receiver lost mid-poll has no answer at all.
+    cluster_listener_over: "{{ cluster_udp_ended.finished | default(false) and not (cluster_udp_ended.failed | default(false)) and not (cluster_udp_ended.unreachable | default(false)) }}"
+  block:
+    - name: Start the UDP listener on the receiver
+      ansible.builtin.command:
+        argv:
+          - "{{ cluster_helper_python }}"
+          - -c
+          - "{{ lookup('ansible.builtin.file', 'files/pve-udp-probe.py') }}"
+          - listen
+          - --ports
+          - "{{ cluster_udp_ports }}"
+          - --token
+          - "{{ cluster_probe_token }}"
+          - --bind
+          - "{{ cluster_new_reach if direction.to == cluster_new_host else cluster_first_reach }}"
+          - --seconds
+          - "{{ cluster_udp_listen_seconds }}"
+      delegate_to: "{{ direction.to }}"
+      async: 30
+      poll: 0
+      register: cluster_udp_listener
+      # A receiver lost while the listener starts leaves a job that may not be named: the
+      # cleanup below says so instead of Ansible skipping it for an unreachable host.
+      ignore_unreachable: true
+      changed_when: false
+      check_mode: false
+
+    - name: Test TCP from the sender
+      ansible.builtin.wait_for:
+        host: "{{ cluster_new_reach if direction.to == cluster_new_host else cluster_first_reach }}"
+        port: "{{ item }}"
+        timeout: 5
+      delegate_to: "{{ direction.from }}"
+      loop: "{{ cluster_tcp_ports }}"
+      register: cluster_tcp_results
+      # ignore_errors keeps result.failed true for a closed port; failed_when: false would reset it.
+      # An unreachable sender must not skip the cleanup below, which Ansible does for a host it
+      # has marked unreachable: it is reported after the cleanup instead.
+      ignore_errors: true
+      ignore_unreachable: true
+      changed_when: false
+      check_mode: false
+
+    - name: Send the token from the sender
+      ansible.builtin.command:
+        argv:
+          - "{{ cluster_helper_python }}"
+          - -c
+          - "{{ lookup('ansible.builtin.file', 'files/pve-udp-probe.py') }}"
+          - send
+          - --host
+          - "{{ cluster_new_reach if direction.to == cluster_new_host else cluster_first_reach }}"
+          - --ports
+          - "{{ cluster_udp_ports }}"
+          - --token
+          - "{{ cluster_probe_token }}"
+      delegate_to: "{{ direction.from }}"
+      register: cluster_udp_sent
+      ignore_unreachable: true
+      changed_when: false
+      check_mode: false
+
+    - name: Collect what the receiver heard
+      ansible.builtin.async_status:
+        jid: "{{ cluster_udp_listener.ansible_job_id }}"
+      delegate_to: "{{ direction.to }}"
+      register: cluster_udp_heard
+      # A job that Ansible cannot find answers finished and failed together, and a lost receiver
+      # answers neither: only a finished job that did not fail is a result.
+      until: cluster_udp_heard.finished | default(false) or cluster_udp_heard.failed | default(false) or cluster_udp_heard.unreachable | default(false)
+      retries: 30
+      delay: 1
+      ignore_errors: true
+      ignore_unreachable: true
+      changed_when: false
+
+    - name: Refuse a listener result that was not confirmed
+      ansible.builtin.fail:
+        msg: >-
+          The result of the UDP listener {{ cluster_udp_listener.ansible_job_id | default('(unnamed)') }} on {{ direction.to }} could not be read
+          ({{ 'the receiver was lost' if cluster_udp_heard.unreachable | default(false) else 'its job was missing or failed' }}), so nothing was proven about the UDP ports from {{ direction.from }}.
+      when: >-
+        cluster_udp_listener.ansible_job_id is not defined
+        or cluster_udp_heard.unreachable | default(false)
+        or cluster_udp_heard.failed | default(false)
+        or not (cluster_udp_heard.finished | default(false))
+
+    # A port that is already bound cannot be probed. It is excused only when corosync is the
+    # process that holds it on the receiver's own address and corosync shows its link from that address to this very
+    # sender connected on the port the link number gives.
+    - name: Ask which process holds the busy UDP ports
+      ansible.builtin.command: ss -H -lunp
+      delegate_to: "{{ direction.to }}"
+      environment: "{{ hostvars[direction.to].cluster_environment | default({}) }}"
+      register: cluster_udp_holder
+      # A receiver lost here must not skip the cleanup below, as for the listener's start.
+      ignore_unreachable: true
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: (cluster_udp_heard.stdout | from_json).busy | length > 0
+
+    - name: Ask corosync about the link when a UDP port was busy
+      ansible.builtin.command: corosync-cfgtool -n
+      delegate_to: "{{ direction.to }}"
+      environment: "{{ hostvars[direction.to].cluster_environment | default({}) }}"
+      register: cluster_link
+      # A receiver lost here must not skip the cleanup below, as for the listener's start.
+      ignore_unreachable: true
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: (cluster_udp_heard.stdout | from_json).busy | length > 0
+
+    - name: Keep the result
+      ansible.builtin.set_fact:
+        cluster_reach: >-
+          {%- set tcp = {} -%}
+          {%- for result in cluster_tcp_results.results -%}
+          {%- set _ = tcp.update({result.item | string: not (result.failed | default(true)) and not (result.unreachable | default(false))}) -%}
+          {%- endfor -%}
+          {%- set heard = cluster_udp_heard.stdout | from_json -%}
+          {{ (cluster_reach | default({})) | combine({
+            direction.from ~ ' to ' ~ direction.to: {
+              'tcp': tcp,
+              'udp': {'expected': cluster_udp_ports | pve_udp_expected, 'received': heard.received, 'busy': heard.busy, 'errors': heard.errors | default([]), 'held_by_corosync': (cluster_udp_holder.stdout | pve_udp_held_by_corosync(heard.busy, cluster_new_address if direction.to == cluster_new_host else cluster_first_address)) if cluster_udp_holder is not skipped and cluster_udp_holder.rc | default(1) == 0 else [], 'linked_ports': (cluster_link.stdout | pve_link_ports(cluster_new_address if direction.from == cluster_new_host else cluster_first_address, cluster_new_address if direction.to == cluster_new_host else cluster_first_address, ((hostvars[direction.to].cluster_facts | default({})).corosync | default({})).runtime_link_ports | default({}, true))) if cluster_link is not skipped and cluster_link.rc | default(1) == 0 else []},
+            }
+          }) }}
+
+  # async_status only reads a job's result file; cleanup removes it, on success and failure.
+  # The listener may still be running after an early sender failure and writes its result file
+  # when it ends, so cleanup comes only once it has finished, and a file that could not be
+  # removed fails the play instead of staying behind unreported.
+  always:
+    - name: Wait for the listener to end
+      ansible.builtin.async_status:
+        jid: "{{ cluster_udp_listener.ansible_job_id }}"
+      delegate_to: "{{ direction.to }}"
+      register: cluster_udp_ended
+      until: cluster_udp_ended.finished | default(false) or cluster_udp_ended.failed | default(false) or cluster_udp_ended.unreachable | default(false)
+      retries: 30
+      delay: 1
+      when: cluster_udp_listener.ansible_job_id is defined
+      changed_when: false
+      ignore_errors: true
+      ignore_unreachable: true
+      check_mode: false
+
+    - name: Remove the listener's job file from the receiver
+      ansible.builtin.async_status:
+        jid: "{{ cluster_udp_listener.ansible_job_id }}"
+        mode: cleanup
+      delegate_to: "{{ direction.to }}"
+      register: cluster_udp_cleaned
+      when: cluster_udp_listener.ansible_job_id is defined and cluster_listener_over | bool
+      changed_when: false
+      ignore_errors: true
+      ignore_unreachable: true
+      check_mode: false
+
+    # The job file is named when the launch answered; when the receiver was lost before it
+    # did, the listener is named by its token and the async directory to look in.
+    - name: Fail when the listener's job file may be left on the receiver
+      ansible.builtin.fail:
+        msg: >-
+          {% if cluster_udp_listener.ansible_job_id is defined and cluster_listener_over | bool %}The UDP listener's job file {{ cluster_udp_listener.ansible_job_id }} may still be on {{ direction.to }}
+          (its removal failed). The listener has ended, so remove it from the async directory of root there.
+          {% elif cluster_udp_listener.ansible_job_id is defined %}The UDP listener's job file {{ cluster_udp_listener.ansible_job_id }} may still be on {{ direction.to }}
+          and the listener's end was not confirmed. The listener ends itself within {{ cluster_udp_listen_seconds }} seconds of its start; do not remove the job file before then.
+          Once the listener has ended, remove the file from the async directory of root there.
+          {% else %}{{ direction.to }} was lost while the UDP listener was started, so the job's name is unknown and the listener's end was not confirmed.
+          The listener ends itself within {{ cluster_udp_listen_seconds }} seconds of its start; do not remove its job file before then.
+          Once the listener has ended, remove its job file, a file named by a number in the .ansible_async directory of root on {{ direction.to }}, started for the token {{ cluster_probe_token }}.{% endif %}
+      when: >-
+        cluster_udp_listener.ansible_job_id is not defined
+        or not (cluster_listener_over | bool)
+        or cluster_udp_cleaned is failed
+        or cluster_udp_cleaned is unreachable
+
+    # Last in the always, after the cleanup: a sender or receiver that could not be reached proved nothing
+    # about the ports, and Ansible stops the block at it without a message of its own.
+    - name: Fail when the sender or the receiver could not be reached
+      ansible.builtin.fail:
+        msg: "{{ direction.to if (cluster_udp_holder.unreachable | default(false) or cluster_link.unreachable | default(false)) else direction.from }} could not be reached while the ports from {{ direction.from }} to {{ direction.to }} were probed, so nothing was proven about them. The listener's job file on {{ direction.to }} was cleaned up."
+      when: >-
+        cluster_udp_sent.unreachable | default(false)
+        or cluster_udp_holder.unreachable | default(false)
+        or cluster_link.unreachable | default(false)
+        or (cluster_tcp_results.results | default([]) | selectattr('unreachable', 'defined') | list | length > 0)

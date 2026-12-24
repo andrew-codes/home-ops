@@ -33,6 +33,7 @@ const withOperatorIdentity = async <T>(
   host: string,
   rootPassword: string,
   use: (login: OperatorLogin, keys: string[]) => Promise<T>,
+  hostKey?: string,
 ): Promise<T> => {
   const keys = parseSshPublicKeys(operatorKeysField, operatorKeys)
   return withSshPublicKeyIdentities(
@@ -50,7 +51,7 @@ const withOperatorIdentity = async <T>(
           }
       return use(login, keys)
     },
-    { destination: `root@${host}` },
+    { destination: `root@${host}`, hostKey },
   )
 }
 

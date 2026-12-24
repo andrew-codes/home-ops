@@ -604,7 +604,33 @@ const openConnection = async (
   return { close }
 }
 
-type Isolation = { destination: string; sshCommand?: string }
+const hostOf = (destination: string): string =>
+  destination.slice(destination.lastIndexOf("@") + 1)
+
+/** One public host key line: its type and base64 blob, any comment dropped. */
+const parseHostKey = (text: string): string => {
+  const match =
+    /^(ssh-(?:ed25519|rsa)|ecdsa-sha2-nistp\d+)\s+([A-Za-z0-9+/]+={0,2})(?:\s.*)?$/.exec(
+      text.trim(),
+    )
+  if (!match) {
+    throw new Error(
+      "The host key is not one public key line (ssh-ed25519 AAAA...).",
+    )
+  }
+  return `${match[1]} ${match[2]}`
+}
+
+type Isolation = {
+  destination: string
+  sshCommand?: string
+  /**
+   * The verified public host key (`ssh-ed25519 AAAA...`) of the destination. With it every
+   * connection of the deploy, the probe, the shared master and Ansible's own, refuses any
+   * other key, and a node whose key changed is refused until the new key is verified.
+   */
+  hostKey?: string
+}
 
 /**
  * Hands `use` a way to pick the operator key to deploy with.
@@ -638,7 +664,7 @@ const withSshPublicKeyIdentities = async <T>(
       login: (sshCommonArgs: string) => Promise<boolean>,
     ) => Promise<SshIdentity>,
   ) => Promise<T>,
-  { destination, sshCommand = "ssh" }: Isolation,
+  { destination, sshCommand = "ssh", hostKey }: Isolation,
 ): Promise<T> => {
   const directory = await mkdtemp(join(tmpdir(), "operator-keys-"))
   // Kept short and under /tmp: a unix socket path is limited to about 104 bytes
@@ -664,11 +690,36 @@ const withSshPublicKeyIdentities = async <T>(
       await writeFile(keyPath, `${key}\n`, { mode: 0o600 })
       identityFiles.push(keyPath)
     }
+    // ssh keeps the first value of an option, so these lead every option list below and
+    // outrank the "no" that the probe, the master and Ansible add after them.
+    let pinArgs: string[] = []
+    if (hostKey !== undefined) {
+      const key = parseHostKey(hostKey)
+      const knownHosts = join(directory, "known_hosts")
+      await writeFile(knownHosts, `${hostOf(destination)} ${key}\n`, {
+        mode: 0o600,
+      })
+      pinArgs = [
+        "-o",
+        "StrictHostKeyChecking=yes",
+        "-o",
+        `UserKnownHostsFile=${knownHosts}`,
+        "-o",
+        "GlobalKnownHostsFile=/dev/null",
+        // A configured KnownHostsCommand adds trusted keys on top of the pin file.
+        "-o",
+        "KnownHostsCommand=none",
+        "-o",
+        "VerifyHostKeyDNS=no",
+      ]
+    }
+    const pinned = pinArgs.join(" ")
     const configured = await configuredFor(sshCommand, destination)
     const passwordMethods = preferredAuthentications
       .split(",")
       .filter((method) => method !== "publickey")
     const varsFor = (sshCommonArgs: string): Record<string, string> => ({
+      ...(hostKey !== undefined ? { ansible_host_key_checking: "true" } : {}),
       ansible_ssh_common_args: sshCommonArgs,
       ansible_ssh_executable: sshCommand,
       ansible_ssh_args: "-C -o ControlMaster=auto -o ControlPersist=60s",
@@ -693,6 +744,7 @@ const withSshPublicKeyIdentities = async <T>(
         }
       })
       return [
+        ...pinArgs,
         "-o",
         "IdentitiesOnly=yes",
         "-o",
@@ -732,7 +784,8 @@ const withSshPublicKeyIdentities = async <T>(
         await stop()
       }
       if (passwordMethods.length > 0) {
-        const sshCommonArgs = `-o PubkeyAuthentication=no -o PreferredAuthentications=${passwordMethods.join(",")} -o ControlPath=${controlPath}`
+        const sshCommonArgs =
+          `${pinned} -o PubkeyAuthentication=no -o PreferredAuthentications=${passwordMethods.join(",")} -o ControlPath=${controlPath}`.trim()
         return {
           sshCommonArgs,
           ansibleVars: varsFor(sshCommonArgs),
@@ -760,6 +813,7 @@ const withSshPublicKeyIdentities = async <T>(
 }
 
 export {
+  parseHostKey,
   probeSshLogin,
   ansibleKeyList,
   encodeSshPublicKeysForPowerShell,

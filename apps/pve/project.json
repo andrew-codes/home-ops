@@ -17,7 +17,8 @@
           "ansible-playbook --syntax-check src/deploy/storage-guard.yml",
           "ansible-playbook --syntax-check src/deploy/metrics.yml",
           "ansible-playbook --syntax-check src/deploy/observability.yml",
-          "ansible-playbook --syntax-check src/deploy/guest-observability.yml"
+          "ansible-playbook --syntax-check src/deploy/guest-observability.yml",
+          "ansible-playbook --syntax-check src/deploy/cluster.yml -i a,b, -e cluster_first_host=a -e cluster_new_host=b"
         ],
         "parallel": false,
         "cwd": "{projectRoot}"
@@ -107,6 +108,15 @@
       "options": {
         "module": "scripts/deploy-storage-guard.ts",
         "cwd": "{projectRoot}"
+      }
+    },
+    "cluster-check": {
+      "executor": "@ha/nx-executors:invoke",
+      "dependsOn": ["^prepare", "prepare"],
+      "options": {
+        "module": "scripts/cluster.ts",
+        "cwd": "{projectRoot}",
+        "mode": "check"
       }
     }
   },

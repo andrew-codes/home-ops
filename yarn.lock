@@ -2823,6 +2823,7 @@ __metadata:
     "@ha/logger": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
     "@ha/ssh-public-keys": "workspace:^0.0.1"
+    "@ha/unifi-client": "workspace:^0.1.0"
     "@types/jest": "npm:^29.5.14"
     "@types/node": "npm:^18.19.76"
     jest: "npm:^29.7.0"
