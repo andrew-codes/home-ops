@@ -225,6 +225,12 @@ class ExecModeTests(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertIn("starts perl", result.stderr)
 
+    def test_a_library_lookup_through_the_images_ldconfig_passes(self):
+        # Hosted cold run: tests on the runner started ldconfig, and the audit failed them. Python's
+        # library lookup runs /sbin/ldconfig -p, a tool of the image that ImageVersion stands for.
+        result = self.run_task("python3 -c 'import ctypes.util; ctypes.util.find_library(\"c\")'")
+        self.assertEqual(0, result.returncode, result.stderr)
+
     def run_with_docker(self, command, name="docker", target=("string-utils", "test")):
         """Runs the task with a program by that name ahead on PATH that starts nothing.
 
