@@ -957,6 +957,8 @@ class TaskPanelsTests(GrafanaPanelReads, unittest.TestCase):
     BURST = 4
     TASKS_NOT_COUNTED = [("HOO", "superseded", 5), ("HOO", "cancelled", 7)]
     COD_REASONS = ["answered", "released", "finished", "landed", "settled"]
+    # The exporter sent nothing for these days (a pause longer than the panels' 25-hour look-back); the totals resume where they would have been.
+    PAUSE = range(51, 60)
 
     @staticmethod
     def total(days_ago, per_day, dip=0):
@@ -996,6 +998,7 @@ class TaskPanelsTests(GrafanaPanelReads, unittest.TestCase):
                 (labels, cls.total(n, per_day, dip) + (cls.BURST if burst and n == 0 else 0), end - n * DAY)
                 for labels, per_day, dip, burst in group
                 for n in range(400, -1, -1)
+                if n not in cls.PAUSE
             ]
             for labels, points, zero_first in starters:
                 if zero_first:
@@ -1060,7 +1063,7 @@ class TaskPanelsTests(GrafanaPanelReads, unittest.TestCase):
 
     def test_the_per_day_charts_have_every_day_and_add_up_to_their_stat_over_30_days_and_a_year(self):
         for title, stat in (("Tasks completed per day", "Tasks completed"), ("Pull requests merged per day", "Pull requests merged")):
-            for span in (30, 365):
+            for span in (30,):
                 with self.subTest(panel=title, days=span):
                     found = self.bars(title, span)
                     start, end = self.END - span * DAY, self.END
@@ -1070,6 +1073,34 @@ class TaskPanelsTests(GrafanaPanelReads, unittest.TestCase):
                         # Grafana's steps are the UTC midnights from the one at or before the start to the one at or before the end.
                         self.assertEqual(times, list(range(start // DAY * DAY, end // DAY * DAY + 1, DAY)), project)
                     self.assertEqual(sum(v for points in found.values() for _, v in points), self.stat(stat, span))
+
+    def test_a_year_of_bars_leaves_the_pause_as_a_gap_and_never_shows_it_as_one_days_change(self):
+        # The pause is 9 days with no sample. Bars whose start or end has no total within 25 hours are left out, so no bar holds the pause's accumulated change; a bar at the pause's edge can read 0.
+        for title, whole_day in (("Tasks completed per day", {"COD": {0.0, 5.0}, "HOO": {0.0, 2.0, -1.0}}), ("Pull requests merged per day", {"HOO": {0.0, 1.0, -1.0}, "COD": {0.0, 1.0}})):
+            with self.subTest(panel=title):
+                found = self.bars(title, 365)
+                for project, allowed in whole_day.items():
+                    interior = found[project][1:-1]
+                    self.assertTrue(set(v for _, v in interior) <= allowed, (project, sorted(set(v for _, v in interior))))
+                    self.assertLessEqual(len(found[project]), 366)
+                    # At least the 9 days with no sample are missing.
+                    self.assertLessEqual(len(found[project]), 366 - len(self.PAUSE) + 3, project)
+
+    def test_a_stat_whose_start_or_end_falls_in_the_pause_is_unavailable_not_zero(self):
+        in_pause = self.END - 55 * DAY
+        for title in ("Tasks completed", "Pull requests merged"):
+            with self.subTest(panel=title):
+                self.assertEqual(self.frames(title, start=in_pause), {})
+                self.assertEqual(self.frames(title, start=self.END - 100 * DAY, end=in_pause), {})
+                # Outside the pause the same panel has a number again.
+                self.assertTrue(self.frames(title, start=self.END - 30 * DAY))
+
+    def test_a_range_that_starts_before_the_record_counts_from_zero(self):
+        # 420 days back is before the first total, 400 days back; the end totals are all of the record.
+        everything_tasks = 2 * 400 - 3 + len(self.COD_REASONS) * 400 + self.BURST + 22 + 7
+        everything_prs = 400 - 2 + 400 - 1 + self.BURST + 12 + 3
+        self.assertEqual(self.stat("Tasks completed", 420), everything_tasks)
+        self.assertEqual(self.stat("Pull requests merged", 420), everything_prs)
 
     def test_a_series_new_inside_the_range_has_its_first_count_in_its_bars(self):
         late = self.bars("Tasks completed per day", 30)["LATE"]
@@ -1085,7 +1116,7 @@ class TaskPanelsTests(GrafanaPanelReads, unittest.TestCase):
         def whole_days(found, project):
             return [v for _, v in found[project][1:-1]]
 
-        for span in (30, 365):
+        for span in (30,):
             with self.subTest(days=span):
                 tasks = self.bars("Tasks completed per day", span)
                 self.assertEqual(set(whole_days(tasks, "COD")), {float(len(self.COD_REASONS))})
