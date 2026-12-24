@@ -173,7 +173,7 @@ Stop the runner on the Mac and unplug it or turn it off first. While a port stil
 
 The router refused a match on listed addresses that did not name its `matching_target_type` when `ci-apply` ran, so every address and domain match here names it. That a domain match is given the same way (`SPECIFIC`), and that the router refuses a return rule towards Gateway or External, is taken from public UniFi clients, not seen on this router.
 
-Not proven against a live UDM: that the router takes each policy as written, the domain list (`web_domains`) included, the field names of a gateway network with DHCP, that moving the network into the `Runners` zone is a zone update, that the router answers DHCP and DNS for a zone with no policy for them beyond rule 2, and the exact text `nc` prints on the Mac. The tests use an in-memory controller. The installed network has not been exercised either. Run the probe, then the plan, read both, and run `runner-verify` after the apply. A rejected field stops with the controller's message.
+Not proven against a live UDM: that the router takes each policy as written, the domain list (`web_domains`) included, that its own Gateway and External rules let the replies to DNS and HTTPS back into the runner network, the field names of a gateway network with DHCP, that moving the network into the `Runners` zone is a zone update, that the router answers DHCP and DNS for a zone with no policy for them beyond rule 2, and the exact text `nc` prints on the Mac. The tests use an in-memory controller. The installed network has not been exercised either. Run the probe, then the plan, read both, and run `runner-verify` after the apply. A rejected field stops with the controller's message.
 
 ### After the apply: what is observed, and by whom
 
