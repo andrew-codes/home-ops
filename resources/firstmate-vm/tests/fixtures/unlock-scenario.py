@@ -56,6 +56,14 @@ def locked():
                              "org.freedesktop.Secret.Collection", "Locked")
 
 
+def lock_state():
+    """The keyring's state for a wrong answer, whose cause can also keep the state from being read."""
+    try:
+        return "locked" if locked() else "open"
+    except AssertionError as error:
+        return f"not read: {error}"
+
+
 def make_keyring(label, password):
     done = as_tester(["/usr/bin/python3", "/make-keyring.py", label], password)
     assert done.returncode == 0, done.stderr.decode()
@@ -228,7 +236,7 @@ for number in range(CASES):
         command = f"{command}; touch /tmp/marks/fuzz"
     answer = ssh(command=[command])
     if answer["status"] != 1 or answer["stdout"] != "Still locked: no password arrived.\n":
-        wrong.append({"command": command, **answer})
+        wrong.append({"command": command, **answer, "keyring": lock_state()})
 report["commands"] = {"cases": CASES, "wrong": wrong}
 report["marks"] = sorted(path.name for path in MARK.iterdir())
 report["locked_after_requests"] = locked()
