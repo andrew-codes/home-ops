@@ -229,9 +229,10 @@ Prove the whole path with a canary after a change to the driver, the node or Tru
 2. On TrueNAS, check that the zvol `fast/k8s/pvc-<uid>` exists with the right size, and that its target allows only the node IQN.
 3. Check on the node that `iscsiadm -m session` shows the session, and inside the pod that the mount works and the ownership is right.
 4. Expand the PVC online, then take a `VolumeSnapshot` and restore a clone from it.
-5. Restart the pod, and check that the volume comes back. Do not restart the node here: it is the only node, and that stops every service.
+5. Restart the pod, and check that the volume comes back. After a change to the node or its iSCSI setup, also restart the node in a planned window and check the volume again: it is the only node, so the restart stops every service.
 6. Delete the PVC. The zvol must stay, because of `Retain`: check it on TrueNAS.
-7. Set the reclaim policy of the claim's PV, which is already released by step 6, and of the restored clone's PV, to `Delete`. Then delete the restored clone's PVC. The driver removes both zvols and their targets itself, which also tests the delete path that `Retain` never reaches. Check on TrueNAS that the canary zvols are gone.
+7. Delete the restored clone first, so the source is never deleted while the clone still depends on its snapshot. Set the reclaim policy of the clone's PV to `Delete`, then delete its PVC. The driver removes its zvol and target. Check on TrueNAS that the clone's zvol is gone and that no iSCSI extent or target for it remains. The order matters: the driver deletes a source recursively, which in TrueNAS 27.0 also destroys its clones, so an idle clone would go with the source unnoticed.
+8. Set the reclaim policy of the source PV, which step 6 released, to `Delete`, so the driver deletes its zvol and target. Check on TrueNAS that they are gone. The `VolumeSnapshot` and its `VolumeSnapshotContent` stay, because the snapshot class has `Retain`: delete the `VolumeSnapshotContent` object, and remove the ZFS snapshot by hand on TrueNAS.
 
 The controller and node pods crash-loop while TrueNAS is unreachable, and they recover on their own when it answers.
 
@@ -360,7 +361,7 @@ fi
 echo "PASS: the volumes rode out the outage"
 ```
 
-Afterwards delete the namespace and remove the canary zvol and its target on TrueNAS by hand, as in step 6 above (`Retain` keeps it). If the test fails, the session or the disk did not get its value: run `yarn nx run resource-k8s:iscsi/verify`, which names the one that is wrong.
+Afterwards set the reclaim policy of its PV to `Delete` as in step 8 of the first run, then delete the namespace, so the driver removes the zvol and its target. Check on TrueNAS that they are gone. If the test fails, the session or the disk did not get its value: run `yarn nx run resource-k8s:iscsi/verify`, which names the one that is wrong.
 
 ## Moving iSCSI to the storage network
 
