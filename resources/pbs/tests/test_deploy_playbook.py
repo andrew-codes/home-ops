@@ -224,19 +224,45 @@ class SecretTaskTests(unittest.TestCase):
         remove["ansible.builtin.lineinfile"] = {**remove["ansible.builtin.lineinfile"], "path": conf}
         return [look, remove]
 
-    # Review finding key cleanup: the grant for the Qdevice setup is limited to the two nodes, carries the marker
-    # that the revoke removes it by, and has its own expiry timer.
-    def test_the_cluster_key_grant_is_limited_marked_and_expires_by_itself(self):
-        for name in ("systemctl", "systemd-run"):
-            stub = self.root / "bin" / name
-            stub.write_text(f"#!{sys.executable}\nimport json, os, sys\nopen(os.environ['PBM_CALLS'], 'a').write(json.dumps(['{name}'] + sys.argv[1:]) + '\\n')\n")
-            stub.chmod(0o755)
+    SWEEP = ROOT / "scripts" / "files" / "pbs-cluster-grant-sweep.sh"
+    GRANT_LINE = 'from="192.0.2.5,192.0.2.6",no-port-forwarding ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDStandIn home-ops-cluster-setup\n'
+    OPERATOR_LINE = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOperatorStandIn andrew-mbp\n"
+
+    def sweep(self, deadline):
+        """Runs the sweep script that the timer runs, on a copy of authorized_keys that holds the grant."""
+        keys = self.root / "sweep_keys"
+        keys.write_text(self.OPERATOR_LINE + self.GRANT_LINE)
+        file = self.root / "sweep_deadline"
+        file.unlink(missing_ok=True)
+        if deadline is not None:
+            file.write_text(deadline)
+        done = subprocess.run(["/bin/sh", str(self.SWEEP), str(keys), str(file), "home-ops-cluster-setup"], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return keys.read_text()
+
+    # Review finding grant-lifetime: the grant stops working by itself whatever interrupted the deploy or
+    # restarted the VM, because the sweep treats a deadline that is missing, unreadable or passed as over.
+    def test_the_sweep_removes_the_grant_unless_its_deadline_is_still_ahead(self):
+        self.assertEqual(self.sweep("4102444800\n"), self.OPERATOR_LINE + self.GRANT_LINE)
+        for deadline in ("1\n", "", "not a time\n", None):
+            with self.subTest(deadline=deadline):
+                self.assertEqual(self.sweep(deadline), self.OPERATOR_LINE)
+
+    def test_the_deadline_and_sweep_are_in_place_before_the_grant_is_written(self):
+        names = [task.get("name") for task in self.play["tasks"] if task.get("tags") == ["qdevice"]]
+        grant = names.index("Authorize the cluster root key for root, for the setup")
+        for before in ("Install the sweep of the cluster setup grant", "Install the sweep's service and timer", "Set the deadline of the grant", "Start the sweep, which also runs after every restart"):
+            self.assertLess(names.index(before), grant, before)
+        timer = (ROOT / "scripts" / "files" / "pbs-cluster-grant-sweep.timer").read_text()
+        self.assertIn("OnBootSec=", timer)
+        self.assertIn("WantedBy=timers.target", timer)
+
+    def test_the_cluster_key_grant_is_limited_and_marked(self):
         authorized = self.root / "authorized_keys"
         grant = dict(self.tasks["Authorize the cluster root key for root, for the setup"])
         grant["ansible.posix.authorized_key"] = {**grant["ansible.posix.authorized_key"], "user": os.environ.get("USER", "root"), "path": str(authorized)}
-        names = ("Forget an earlier expiry of the setup grant", "Remove the setup grant by itself after the setup window")
         result = self.run_tasks(
-            [grant, self.tasks[names[0]], self.tasks[names[1]]],
+            [grant],
             pbs_qdevice_enabled=True,
             pbs_qdevice_nodes=["192.0.2.5", "192.0.2.6"],
             pbs_cluster_root_key="ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDStandIn root@pve-next",
@@ -245,13 +271,6 @@ class SecretTaskTests(unittest.TestCase):
         line = authorized.read_text().strip()
         self.assertTrue(line.startswith('from="192.0.2.5,192.0.2.6",no-port-forwarding'), line)
         self.assertTrue(line.endswith("AAAAB3NzaC1yc2EAAAADAQABAAABgQDStandIn home-ops-cluster-setup"), line)
-        self.assertEqual(
-            self.calls(),
-            [
-                ["systemctl", "stop", "home-ops-cluster-key-expiry.timer"],
-                ["systemd-run", "--unit=home-ops-cluster-key-expiry", "--on-active=4h", "/bin/sed", "-i", "/home-ops-cluster-setup/d", "/root/.ssh/authorized_keys"],
-            ],
-        )
 
     def test_a_witness_preparation_leaves_an_existing_ups_monitor_on_and_a_plain_deploy_removes_it(self):
         # Review finding: preparing the third vote without PBS_ENABLE_NUT must not take down a UPS monitor.

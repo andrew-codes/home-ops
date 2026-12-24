@@ -30,7 +30,9 @@ def pve_cluster_problems(first, new, settings):
     `name`, the two 1Password addresses `first_host` and `new_host`, the UniFi `reservations`
     (a dict from address to {"mac": ...} for every address the router reserves), the `reach`
     results, whether pve-next's root password `api_login` worked, and the two switches
-    `resume` (the join already ran; only what follows it is repeated) and `restrict_local_lvm`.
+    `restrict_local_lvm`. A new node that already has a corosync.conf is a join that ran before: it
+    is accepted only as a member of exactly this two-node cluster, and then only what follows the
+    join is repeated.
     """
     problems = []
     name = settings["name"]
@@ -43,14 +45,12 @@ def pve_cluster_problems(first, new, settings):
 
     first_identity = _identity(first["hostname"], settings["first_host"])
     new_identity = _identity(new["hostname"], settings["new_host"])
-    resume = bool(settings.get("resume"))
+    resume = bool(new["corosync"]["present"])
     if new["guests"]:
         problems.append(
             "The new node holds %d guest(s) (%s). Joining replaces its /etc/pve with the cluster's, so a node with guests would lose their configuration. Move or delete them first."
             % (len(new["guests"]), ", ".join("%s %s" % (guest["type"], guest["id"]) for guest in new["guests"]))
         )
-    if new["corosync"]["present"] and not resume:
-        problems.append("The new node already has a corosync.conf, so it is in a cluster or was in one. Remove that cluster configuration first (see the README's rollback).")
     if first["hostname"].lower() == new["hostname"].lower():
         problems.append('Both nodes report the name "%s". Each node of a cluster needs its own name.' % first["hostname"])
 
@@ -69,10 +69,8 @@ def pve_cluster_problems(first, new, settings):
             )
     if resume:
         if not first["corosync"]["present"]:
-            problems.append("The join is to be resumed but pve-next is in no cluster.")
-        if not new["corosync"]["present"]:
-            problems.append("The join is to be resumed but the new node is in no cluster.")
-        elif new["corosync"]["cluster_name"] != name or _members(new) != {first_identity, new_identity}:
+            problems.append("The new node already has a corosync.conf but pve-next is in no cluster, so it is in a cluster or was in one. Remove that cluster configuration first (see the README's rollback).")
+        if new["corosync"]["cluster_name"] != name or _members(new) != {first_identity, new_identity}:
             problems.append("The new node's cluster is not the two-node cluster \"%s\" of pve-next and this node." % name)
 
     if abs(first["epoch"] - new["epoch"]) > CLOCK_TOLERANCE_SECONDS:
@@ -87,6 +85,7 @@ def pve_cluster_problems(first, new, settings):
             settings.get("corosync_hosts", []),
             settings.get("directions", []),
             settings.get("tcp_ports", []),
+            settings.get("single_member", []),
         )
     )
 
@@ -179,11 +178,14 @@ def _address_problems(label, bridge, host, reservations):
     return problems
 
 
-def pve_reach_problems(reach, corosync_hosts=(), directions=(), tcp_ports=()):
+def pve_reach_problems(reach, corosync_hosts=(), directions=(), tcp_ports=(), single_member=()):
     """The ports that did not get through, or were not probed. `reach` maps "a to b" to {"tcp": {port: bool}, "udp": {...}}.
 
     Every named direction and TCP port must have been probed. A UDP port the receiver had already
-    bound counts only when corosync's own view shows that link connected (`linked`).
+    bound counts only when corosync itself holds that socket and corosync shows a connected link to
+    this sender on that very port (`linked_ports`). A receiver that is a one-node cluster
+    (`single_member`) has no link yet, so a port corosync holds there is excused without one and
+    reported as unproven (`pve_reach_unproven`).
     """
     problems = []
     for direction in directions:
@@ -202,23 +204,30 @@ def pve_reach_problems(reach, corosync_hosts=(), directions=(), tcp_ports=()):
             continue
         if udp.get("errors"):
             problems.append("UDP %s could not be listened on at %s for a reason other than being in use." % (_ranges(udp["errors"]), direction.split(" to ")[-1]))
-        # A busy port is excused only when corosync holds it and its link to this sender is connected.
-        exempt = [port for port in udp["busy"] if port in udp.get("held_by_corosync", [])] if udp.get("linked") else []
+        receiver = direction.split(" to ")[-1]
+        held = [port for port in udp["busy"] if port in udp.get("held_by_corosync", [])]
+        exempt = held if receiver in single_member else [port for port in held if port in udp.get("linked_ports", [])]
         missing = [port for port in udp["expected"] if port not in udp["received"] and port not in exempt and port not in udp.get("errors", [])]
         if missing:
             problems.append("UDP %s does not reach from %s." % (_ranges(missing), direction))
     return problems
 
 
-def pve_reach_unproven(reach, corosync_hosts=()):
-    """The UDP ports that were busy and are judged by corosync's link state: no probe packet was shown to arrive."""
+def pve_reach_unproven(reach, corosync_hosts=(), single_member=()):
+    """The busy UDP ports that were excused without a probe packet, each with what excused it."""
     lines = []
     for direction, result in sorted(reach.items()):
         udp = result.get("udp")
-        if udp is not None and udp["busy"] and udp.get("linked"):
-            missing = [port for port in udp["busy"] if port not in udp["received"] and port in udp.get("held_by_corosync", [])]
-            if missing:
-                lines.append("UDP %s into %s is held by corosync and was not probed; corosync shows the link connected." % (_ranges(missing), direction.split(" to ")[-1]))
+        if udp is None:
+            continue
+        receiver = direction.split(" to ")[-1]
+        held = [port for port in udp["busy"] if port not in udp["received"] and port in udp.get("held_by_corosync", [])]
+        if receiver in single_member and held:
+            lines.append("UDP %s into %s is held by corosync of a cluster of one node, so no link to prove it exists yet; the join proves it." % (_ranges(held), receiver))
+            continue
+        linked = [port for port in held if port in udp.get("linked_ports", [])]
+        if linked:
+            lines.append("UDP %s into %s is held by corosync and was not probed; corosync shows the link on that port connected." % (_ranges(linked), receiver))
     return lines
 
 
@@ -255,6 +264,12 @@ def pve_udp_held_by_corosync(text, ports):
     return sorted(held)
 
 
+def pve_all_reached(results, expected):
+    """True when `results` hold exactly `expected` probes and none of them failed or was unreachable."""
+    results = list(results or [])
+    return len(results) == expected and not any(r.get("failed") or r.get("unreachable") for r in results)
+
+
 def pve_qdevice_endpoints(outputs, endpoint):
     """For each node's `corosync-qdevice-tool -s` output: {"state": "none"|"ours"|"other", "connected": bool}.
 
@@ -271,16 +286,41 @@ def pve_qdevice_endpoints(outputs, endpoint):
     return results
 
 
-def pve_link_connected(text, peer=None):
-    """True when `corosync-cfgtool -n` lists knet links and every one of them is connected.
+def pve_qdevice_plan(config, outputs, host, port):
+    """What to do about the third vote, from the cluster's configuration and each node's own health.
 
-    With `peer`, only the links to that address count, and at least one must exist: a connected
-    link to another node says nothing about this one.
+    `config` is /etc/pve/corosync.conf, `outputs` each node's `corosync-qdevice-tool -s`, `host` and
+    `port` the PBS VM's qnetd endpoint. Returns {"action": "setup"|"keep"|"refuse", "reason": ...}:
+    setup when neither the configuration nor any node has a Qdevice, keep when the configuration
+    names the PBS VM and every node is connected to it, and refuse every state between those, so a
+    flag on one node or a half-written configuration never decides.
     """
-    links = [line for line in (text or "").splitlines() if line.strip().startswith("LINK:")]
-    if peer is not None:
-        links = [line for line in links if "->%s)" % peer in line]
-    return bool(links) and all(re.search(r"\bconnected\b", line) and "disconnected" not in line for line in links)
+    match = re.search(r"(?ms)^\s*device\s*\{.*?^\s*host:\s*(\S+)\s*$", config or "")
+    configured = match.group(1) if match else None
+    states = pve_qdevice_endpoints(outputs, "%s:%s" % (host, port))
+    if configured is None and all(state["state"] == "none" for state in states):
+        return {"action": "setup", "reason": "no Qdevice in the cluster configuration or on a node"}
+    if configured == host and all(state["state"] == "ours" and state["connected"] for state in states):
+        return {"action": "keep", "reason": "the configuration names the PBS VM and every node is connected to it"}
+    return {
+        "action": "refuse",
+        "reason": "the cluster configuration names %s as its Qdevice host and the nodes show %s; remove it with pvecm qdevice remove and set it up again"
+        % (configured or "none", ", ".join("%s%s" % (state["state"], " connected" if state["connected"] else "") for state in states)),
+    }
+
+
+def pve_link_ports(text, peer):
+    """The ports of the connected knet links to `peer` in `corosync-cfgtool -n` output.
+
+    A link line reads `LINK: 0 udp (local->peer:5405) enabled connected mtu: 1397`; one without
+    a port, or not connected, names no port.
+    """
+    ports = []
+    for line in (text or "").splitlines():
+        match = re.search(r"\bLINK:.*\(\S+->%s:(\d+)\)" % re.escape(peer), line)
+        if match and re.search(r"\bconnected\b", line) and "disconnected" not in line:
+            ports.append(int(match.group(1)))
+    return sorted(set(ports))
 
 
 def _ranges(ports):
@@ -476,8 +516,10 @@ class FilterModule:
             "pve_cluster_problems": pve_cluster_problems,
             "pve_udp_expected": pve_udp_expected,
             "pve_reach_unproven": pve_reach_unproven,
-            "pve_link_connected": pve_link_connected,
+            "pve_link_ports": pve_link_ports,
+            "pve_all_reached": pve_all_reached,
             "pve_qdevice_endpoints": pve_qdevice_endpoints,
+            "pve_qdevice_plan": pve_qdevice_plan,
             "pve_udp_held_by_corosync": pve_udp_held_by_corosync,
             "pve_host_keys_match": pve_host_keys_match,
             "pve_join_result": pve_join_result,

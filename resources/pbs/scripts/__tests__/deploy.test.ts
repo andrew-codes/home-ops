@@ -33,6 +33,7 @@ const values: Record<string, string> = {
   "pve-next/host": "10.2.0.5",
   "pve-next/ssh-host-key":
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFirstStandInHostKey",
+  "pbs/ssh-host-key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPbsStandInHostKey",
   "pve-node-2/host": "10.2.0.6",
   "nut/monitor-username": "monitor",
   "nut/monitor-password": NUT_PASSWORD,
@@ -188,6 +189,46 @@ describe("deploy", () => {
     expect(sshCalls[0].knownHosts).toBe(
       "10.2.0.5 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFirstStandInHostKey\n",
     )
+  })
+
+  // Review finding peer-trust: the deploy hands the PBS VM its root password and the cluster key, so
+  // under PBS_QDEVICE=1 it logs in only under the PBS VM's saved host key.
+  it("logs in to the PBS VM only under its saved host key when PBS_QDEVICE=1", async () => {
+    process.env.PBS_QDEVICE = "1"
+    let pinned = ""
+    ;(runPlaybook as jest.Mock).mockImplementation(async (_p, _h, vars) => {
+      const file = /UserKnownHostsFile=(\S+)/.exec(
+        vars.ansible_ssh_common_args,
+      )![1]
+      pinned = fs.readFileSync(file, "utf8")
+    })
+
+    await deploy(configurationApi())
+
+    const [, , vars] = (runPlaybook as jest.Mock).mock.calls[0]
+    expect(vars.ansible_ssh_common_args).toContain("StrictHostKeyChecking=yes")
+    expect(vars.ansible_ssh_common_args).toContain(
+      "GlobalKnownHostsFile=/dev/null",
+    )
+    expect(vars.ansible_host_key_checking).toBe(true)
+    expect(pinned).toBe(
+      "10.2.0.50 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPbsStandInHostKey\n",
+    )
+  })
+
+  it("refuses a blank PBS host key before the PBS VM is contacted", async () => {
+    process.env.PBS_QDEVICE = "1"
+
+    await expect(
+      deploy(
+        Object.assign(configurationApi(), {
+          get: jest.fn(async (name: string) =>
+            name === "pbs/ssh-host-key" ? " " : values[name],
+          ),
+        }) as unknown as ConfigurationApi<Configuration>,
+      ),
+    ).rejects.toThrow(/pbs\/ssh-host-key/)
+    expect(runPlaybook).not.toHaveBeenCalled()
   })
 
   it("refuses a blank pve-next host key before logging in", async () => {

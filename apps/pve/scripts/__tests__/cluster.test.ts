@@ -18,6 +18,7 @@ jest.mock("@ha/unifi-client", () => ({
   createHttpsTransport: jest.fn(() => ({})),
   withUnifiSession: jest.fn(),
   listKnownClients: jest.fn(),
+  trustedFingerprint: jest.requireActual("@ha/unifi-client").trustedFingerprint,
 }))
 
 // Intent: HOO-529 part form-cluster. pve:cluster-check and pve:cluster-join read both nodes from
@@ -44,6 +45,7 @@ const values: Record<string, string> = {
   "pbs/username": "root",
   "pbs/password": "pbs login password",
   "unifi/ip": "192.0.2.1",
+  "unifi/tls-fingerprint": "aa".repeat(32),
   "unifi/username": "captain",
   "unifi/password": "unifi password",
 }
@@ -100,7 +102,7 @@ beforeEach(() => {
       fixed_ip: "192.0.2.99",
     },
   ])
-  process.env = { ...originalEnv, UNIFI_TLS_FINGERPRINT: "AA:BB" }
+  process.env = { ...originalEnv, UNIFI_TLS_FINGERPRINT: "aa".repeat(32) }
   for (const name of Object.keys(process.env)) {
     if (name.startsWith("PVE_")) delete process.env[name]
   }
@@ -167,7 +169,6 @@ describe("cluster", () => {
       cluster_third_vote: "qdevice",
       cluster_qdevice_host: "192.0.2.21",
       cluster_restrict_local_lvm: false,
-      cluster_resume: false,
     })
   })
 
@@ -358,14 +359,12 @@ describe("cluster", () => {
   it("passes the settings of the captain's environment", async () => {
     process.env.PVE_CLUSTER_NAME = "lab"
     process.env.PVE_CLUSTER_RESTRICT_LOCAL_LVM = "confirmed"
-    process.env.PVE_CLUSTER_RESUME = "after-join"
 
     await cluster(configuration(), undefined, { mode: "join" })
 
     expect(run.mock.calls[0][2]).toMatchObject({
       cluster_name: "lab",
       cluster_restrict_local_lvm: true,
-      cluster_resume: true,
     })
   })
 
@@ -382,12 +381,6 @@ describe("cluster", () => {
       { PVE_CLUSTER_THIRD_VOTE: "none" },
       { mode: "check" },
       /PVE_CLUSTER_THIRD_VOTE/,
-    ],
-    [
-      "a resume mode that does not exist",
-      { PVE_CLUSTER_RESUME: "yes" },
-      { mode: "check" },
-      /PVE_CLUSTER_RESUME/,
     ],
     [
       "a node item that names another",

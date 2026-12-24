@@ -86,7 +86,7 @@
 - name: Keep what it showed
   ansible.builtin.set_fact:
     cluster_witness:
-      tcp: "{{ cluster_witness_tcp.results | rejectattr('failed') | list | length == 2 }}"
+      tcp: "{{ cluster_witness_tcp.results | pve_all_reached(2) }}"
       login: "{{ cluster_witness_login.rc == 0 }}"
       keys_agree: "{{ cluster_witness_keys.results | map(attribute='stdout') | list | pve_host_keys_match(cluster_pbs_host_key) and (cluster_witness_keys.results | map(attribute='rc') | select('equalto', 0) | list | length == 2) }}"
       endpoints: "{{ cluster_witness_state.results | map(attribute='stdout') | list | pve_qdevice_endpoints(cluster_qdevice_host ~ ':' ~ cluster_qdevice_endpoint_port) }}"

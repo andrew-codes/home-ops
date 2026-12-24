@@ -15,18 +15,17 @@
   environment: "{{ cluster_environment | default({}) }}"
 
   tasks:
-    # The grant also expires by itself on the PBS VM (resources/pbs), so the timer that would
-    # remove it later is stopped here: status 5 is a timer that is no longer loaded.
-    - name: Stop the grant's own expiry timer
-      ansible.builtin.command: systemctl stop {{ cluster_setup_grant_timer }}.timer
-      register: cluster_grant_timer
-      changed_when: false
-      failed_when: cluster_grant_timer.rc not in [0, 5]
-
     - name: Remove every line that carries the grant's marker
       ansible.builtin.lineinfile:
         path: "{{ cluster_pbs_authorized_keys }}"
         regexp: "{{ cluster_setup_grant_marker | regex_escape }}"
+        state: absent
+
+    # The sweep on the PBS VM reads the deadline; without it, it removes a grant at once, so
+    # removing it is a second way to the same end.
+    - name: Remove the deadline of the grant
+      ansible.builtin.file:
+        path: "{{ cluster_setup_grant_deadline }}"
         state: absent
 
     # A missing file holds no grant. grep ends with status 1 when nothing matches, which is the

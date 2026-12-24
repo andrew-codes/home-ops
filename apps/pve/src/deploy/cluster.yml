@@ -127,6 +127,7 @@
     ansible_python_interpreter: "{{ ansible_playbook_python }}"
     cluster_first_facts: "{{ hostvars[cluster_first_host].cluster_facts }}"
     cluster_new_facts: "{{ hostvars[cluster_new_host].cluster_facts }}"
+    cluster_single_member: "{{ ([cluster_first_host] if cluster_first_facts.corosync.present and cluster_first_facts.corosync.nodes | length == 1 else []) + ([cluster_new_host] if cluster_new_facts.corosync.present and cluster_new_facts.corosync.nodes | length == 1 else []) }}"
     cluster_corosync_hosts: "{{ ([cluster_first_host] if cluster_first_facts.corosync.present else []) + ([cluster_new_host] if cluster_new_facts.corosync.present else []) }}"
 
   tasks:
@@ -178,6 +179,7 @@
             'corosync_hosts': cluster_corosync_hosts,
             'directions': [cluster_first_host ~ ' to ' ~ cluster_new_host, cluster_new_host ~ ' to ' ~ cluster_first_host],
             'tcp_ports': cluster_tcp_ports,
+            'single_member': cluster_single_member,
             'witness': hostvars[cluster_first_host].cluster_witness | default(none),
             'peer_certs': {cluster_first_address: (hostvars[cluster_first_host].cluster_peer_cert.stdout | default('{}') | from_json).peer_ok | default(false), cluster_new_address: (hostvars[cluster_new_host].cluster_peer_cert.stdout | default('{}') | from_json).peer_ok | default(false)},
             'expected_names': ({cluster_first_address: cluster_first_name, cluster_new_address: cluster_new_name} if cluster_first_name is defined and cluster_new_name is defined else none),
@@ -185,7 +187,6 @@
             'api_peer': (cluster_api_login.stdout | default('{}') | from_json).peer_ok | default(false),
             'api_login': (cluster_api_login.stdout | default('{}') | from_json).status | default(0) == 200 and (cluster_api_login.stdout | default('{}') | from_json).ticket | default(false),
             'storages': ({'first': hostvars[cluster_first_host].cluster_storage_read.stdout | default(''), 'new': hostvars[cluster_new_host].cluster_storage_read.stdout | default('')} if cluster_restrict_local_lvm | bool else none),
-            'resume': cluster_resume | bool,
             'restrict_local_lvm': cluster_restrict_local_lvm | bool,
           }) }}
 
@@ -207,10 +208,17 @@
         msg: >-
           Every check passed: the nodes can form the cluster {{ cluster_name }}.
           {{ 'pve-next is already a member.' if cluster_first_facts.corosync.present else 'pve-next is standalone.' }}
-          {{ hostvars[cluster_first_host].cluster_reach | pve_reach_unproven(cluster_corosync_hosts) | join(' ') }}
+          {{ hostvars[cluster_first_host].cluster_reach | pve_reach_unproven(cluster_corosync_hosts, cluster_single_member) | join(' ') }}
 
-- name: Create the cluster on pve-next
-  hosts: "{{ cluster_first_host }}"
+# One supervised sequence. Each stage reads the state the nodes are in and acts only when
+# that state is the one before it, so a run that stopped part-way is repeated as it is: a node
+# that already has a corosync.conf is never created or joined again, and what follows the
+# join is idempotent. any_errors_fatal stops every node at the first failure, so no stage
+# starts on a predecessor that did not finish. The judge above refuses any state that is not
+# nothing formed, pve-next alone, or exactly the two nodes of this cluster.
+- name: Form the cluster
+  hosts: all
+  any_errors_fatal: true
   become: no
   gather_facts: no
   connection: ssh
@@ -222,40 +230,14 @@
   environment: "{{ cluster_environment | default({}) }}"
 
   tasks:
-    - name: Create the cluster
+    - name: Create the cluster on pve-next
       ansible.builtin.import_tasks: tasks/cluster-create.yml
-      when: cluster_mode == 'join' and cluster_cleared | bool
+      when: cluster_mode == 'join' and cluster_cleared | bool and inventory_hostname == cluster_first_host
 
-- name: Join the new node
-  hosts: "{{ cluster_new_host }}"
-  become: no
-  gather_facts: no
-  connection: ssh
-  remote_user: root
-  vars_files:
-    - vars/cluster.yml
-  vars:
-    cluster_cleared: "{{ hostvars['localhost'].cluster_problems | default(['unjudged']) | length == 0 }}"
-  environment: "{{ cluster_environment | default({}) }}"
-
-  tasks:
-    - name: Join the cluster
+    - name: Join the new node
       ansible.builtin.import_tasks: tasks/cluster-join.yml
-      when: cluster_mode == 'join' and cluster_cleared | bool and hostvars[cluster_first_host].cluster_created | default(false) | bool
+      when: cluster_mode == 'join' and cluster_cleared | bool and inventory_hostname == cluster_new_host
 
-- name: Finish the cluster
-  hosts: "{{ cluster_first_host }}"
-  become: no
-  gather_facts: no
-  connection: ssh
-  remote_user: root
-  vars_files:
-    - vars/cluster.yml
-  vars:
-    cluster_cleared: "{{ hostvars['localhost'].cluster_problems | default(['unjudged']) | length == 0 }}"
-  environment: "{{ cluster_environment | default({}) }}"
-
-  tasks:
     - name: Operator keys, storages and the third vote
       ansible.builtin.import_tasks: tasks/cluster-after.yml
-      when: cluster_mode == 'join' and cluster_cleared | bool and hostvars[cluster_new_host].cluster_joined | default(false) | bool
+      when: cluster_mode == 'join' and cluster_cleared | bool and inventory_hostname == cluster_first_host

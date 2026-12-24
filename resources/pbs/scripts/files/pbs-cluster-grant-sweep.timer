@@ -1,0 +1,12 @@
+# Managed by resources/pbs (scripts/deploy.yml). Edits are overwritten.
+[Unit]
+Description=Sweep the cluster setup grant
+
+[Timer]
+# A restart sweeps a minute after boot; the timer lives in /etc, so the sweep outlasts it.
+OnBootSec=1min
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

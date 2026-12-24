@@ -196,6 +196,9 @@ const secretNames = [
   // deploy runs without it.
   "firstmate-vm/truenas",
   "unifi/ip",
+  // The SHA-256 fingerprint of the controller's certificate, copied from the controller's own
+  // certificate page. The reservation reads trust a controller only if it serves this one.
+  "unifi/tls-fingerprint",
   // The Tailscale address of the home gateway (the tailnet-only entry point for
   // ha, grafana, zwave, ps, nas, synology and homebox). apps/pihole writes it
   // into Pi-hole's dns.hosts. Absent until the gateway exists.

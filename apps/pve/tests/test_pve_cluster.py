@@ -101,7 +101,6 @@ def settings(**override):
         "api_peer": True,
         "peer_certs": None,
         "api_login": True,
-        "resume": False,
         "restrict_local_lvm": False,
     }
     base.update(override)
@@ -134,19 +133,18 @@ class ClusterProblemTests(unittest.TestCase):
         (problem,) = self.problems(new=busy)
         self.assertIn("holds 1 guest(s) (lxc 100)", problem)
 
-    def test_a_corosync_conf_on_the_new_node_is_refused_unless_resuming_after_a_join_it_is_in(self):
+    def test_a_corosync_conf_on_the_new_node_is_accepted_only_as_a_member_of_this_two_node_cluster(self):
         in_cluster = {"present": True, "cluster_name": "home", "config_version": 2, "nodes": [{"name": "node-a", "address": "192.0.2.5", "votes": 1}, {"name": "node-b", "address": "192.0.2.6", "votes": 1}]}
         first = facts("node-a", "192.0.2.5", corosync=in_cluster)
         new = facts("node-b", "192.0.2.6", corosync=in_cluster, bridge={"method": "dhcp", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"})
-        refused = self.problems(first, new)
-        self.assertIn("already has a corosync.conf", refused[0])
-        self.assertIn("pve-next's cluster lists", refused[1])
-        self.assertEqual(self.problems(first, new, resume=True), [])
+        self.assertEqual(self.problems(first, new), [])
+        alone = self.problems(new=new)
+        self.assertIn("already has a corosync.conf but pve-next is in no cluster", alone[0])
 
-    def test_a_new_node_in_another_cluster_is_refused_even_when_resuming(self):
+    def test_a_new_node_in_another_cluster_is_refused(self):
         foreign = {"present": True, "cluster_name": "other", "config_version": 1, "nodes": [{"name": "node-b", "address": "192.0.2.6", "votes": 1}]}
         new = facts("node-b", "192.0.2.6", corosync=foreign, bridge={"method": "dhcp", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"})
-        problems = self.problems(new=new, resume=True)
+        problems = self.problems(new=new)
         self.assertIn("pve-next is in no cluster", problems[0])
         self.assertIn("not the two-node cluster", problems[1])
 
@@ -181,22 +179,46 @@ class ClusterProblemTests(unittest.TestCase):
             ["TCP 8006 does not reach from a to b.", "UDP 5407, 5410 does not reach from a to b.", "UDP 5405 does not reach from b to a."],
         )
 
-    # Review finding udp-fail-open: a bound port counts only when corosync shows that link connected.
-    def test_a_bound_udp_port_counts_only_when_corosync_holds_it_and_shows_its_link_connected(self):
-        busy = {"expected": [5405], "received": [], "busy": [5405], "errors": [], "held_by_corosync": [5405]}
-        self.assertEqual(self.problems(reach={"b to a": {"tcp": {}, "udp": {**busy, "linked": True}}}), [])
+    # Review finding udp-exemption: a bound port counts only when corosync holds that very socket and
+    # shows its link to this sender connected on that very port.
+    def test_a_bound_udp_port_counts_only_when_corosync_holds_it_and_shows_its_link_connected_on_that_port(self):
+        busy = {"expected": [5405, 5406], "received": [5406], "busy": [5405], "errors": [], "held_by_corosync": [5405], "linked_ports": [5405]}
+        self.assertEqual(self.problems(reach={"b to a": {"tcp": {}, "udp": busy}}), [])
         # An unrelated listener on the port is no excuse, however healthy the link is.
         self.assertEqual(
-            self.problems(reach={"b to a": {"tcp": {}, "udp": {**busy, "held_by_corosync": [], "linked": True}}}),
+            self.problems(reach={"b to a": {"tcp": {}, "udp": {**busy, "held_by_corosync": []}}}),
+            ["UDP 5405 does not reach from b to a."],
+        )
+        # A connected link on another port says nothing about this busy port.
+        self.assertEqual(
+            self.problems(reach={"b to a": {"tcp": {}, "udp": {**busy, "linked_ports": [5406]}}}),
             ["UDP 5405 does not reach from b to a."],
         )
         self.assertEqual(
-            self.problems(reach={"b to a": {"tcp": {}, "udp": {**busy, "linked": False}}}),
+            self.problems(reach={"b to a": {"tcp": {}, "udp": {**busy, "linked_ports": []}}}),
             ["UDP 5405 does not reach from b to a."],
         )
 
+    # Review finding udp-exemption: a receiver that is a cluster of one node has no link to show, so
+    # the port corosync holds is excused for it alone, and only if corosync holds it.
+    def test_a_one_node_cluster_excuses_the_port_corosync_holds_and_reports_it_unproven(self):
+        busy = {"expected": [5405], "received": [], "busy": [5405], "errors": [], "held_by_corosync": [5405], "linked_ports": []}
+        self.assertEqual(self.problems(reach={"b to a": {"tcp": {}, "udp": busy}}, single_member=["a"]), [])
+        self.assertEqual(
+            self.problems(reach={"b to a": {"tcp": {}, "udp": busy}}, single_member=["b"]),
+            ["UDP 5405 does not reach from b to a."],
+        )
+        self.assertEqual(
+            self.problems(reach={"b to a": {"tcp": {}, "udp": {**busy, "held_by_corosync": []}}}, single_member=["a"]),
+            ["UDP 5405 does not reach from b to a."],
+        )
+        self.assertEqual(
+            CLUSTER.pve_reach_unproven({"b to a": {"udp": busy, "tcp": {}}}, [], ["a"]),
+            ["UDP 5405 into a is held by corosync of a cluster of one node, so no link to prove it exists yet; the join proves it."],
+        )
+
     def test_a_listener_that_could_not_bind_for_another_reason_than_use_is_a_problem(self):
-        reach = {"b to a": {"tcp": {}, "udp": {"expected": [5405], "received": [], "busy": [], "errors": [5405], "linked": True}}}
+        reach = {"b to a": {"tcp": {}, "udp": {"expected": [5405], "received": [], "busy": [], "errors": [5405], "linked_ports": [5405]}}}
         (problem,) = self.problems(reach=reach)
         self.assertIn("UDP 5405 could not be listened on at a", problem)
 
@@ -206,21 +228,16 @@ class ClusterProblemTests(unittest.TestCase):
         problems = self.problems(reach={"a to b": both}, directions=["a to b", "b to a"], tcp_ports=[22, 8006])
         self.assertEqual(problems, ["The ports from b to a were not probed.", "TCP 8006 from a to b was not probed."])
 
-    def test_link_state_of_corosync_cfgtool_judges_every_link(self):
-        connected = "Local node ID 1, transport knet\nnodeid: 2 reachable\n   LINK: 0 udp (192.0.2.5->192.0.2.6) enabled connected mtu: 1397\n"
-        self.assertTrue(CLUSTER.pve_link_connected(connected))
-        self.assertFalse(CLUSTER.pve_link_connected(connected.replace("connected", "disconnected")))
-        self.assertFalse(CLUSTER.pve_link_connected("nodeid: 2 reachable\n"))
-
-    # Review finding udp-cluster-host-exemption: a link to another node says nothing about this sender.
-    def test_only_the_link_to_the_sender_counts_and_only_corosyncs_own_port_is_held_by_corosync(self):
+    def test_link_state_of_corosync_cfgtool_names_the_ports_of_connected_links_to_the_sender(self):
         two = (
-            "nodeid: 2 reachable\n   LINK: 0 udp (192.0.2.5->192.0.2.6) enabled connected mtu: 1397\n"
-            "nodeid: 3 reachable\n   LINK: 0 udp (192.0.2.5->192.0.2.7) enabled disconnected mtu: 1397\n"
+            "nodeid: 2 reachable\n   LINK: 0 udp (192.0.2.5->192.0.2.6:5405) enabled connected mtu: 1397\n"
+            "   LINK: 1 udp (192.0.2.5->192.0.2.6:5406) enabled disconnected mtu: 1397\n"
+            "nodeid: 3 reachable\n   LINK: 0 udp (192.0.2.5->192.0.2.7:5405) enabled disconnected mtu: 1397\n"
         )
-        self.assertTrue(CLUSTER.pve_link_connected(two, "192.0.2.6"))
-        self.assertFalse(CLUSTER.pve_link_connected(two, "192.0.2.7"))
-        self.assertFalse(CLUSTER.pve_link_connected(two, "192.0.2.8"))
+        self.assertEqual(CLUSTER.pve_link_ports(two, "192.0.2.6"), [5405])
+        self.assertEqual(CLUSTER.pve_link_ports(two, "192.0.2.7"), [])
+        self.assertEqual(CLUSTER.pve_link_ports(two, "192.0.2.8"), [])
+        self.assertEqual(CLUSTER.pve_link_ports("nodeid: 2 reachable\n", "192.0.2.6"), [])
         sockets = (
             'UNCONN 0 0 192.0.2.5:5405 0.0.0.0:* users:(("corosync",pid=811,fd=21))\n'
             'UNCONN 0 0 0.0.0.0:5406 0.0.0.0:* users:(("nc",pid=912,fd=3))\n'
@@ -228,7 +245,7 @@ class ClusterProblemTests(unittest.TestCase):
         self.assertEqual(CLUSTER.pve_udp_held_by_corosync(sockets, [5405, 5406, 5407]), [5405])
 
     # Review finding resume-topology: the same short name at another address is another cluster.
-    def test_a_resume_needs_exactly_the_two_named_nodes_at_their_addresses(self):
+    def test_a_node_already_joined_needs_exactly_the_two_named_nodes_at_their_addresses(self):
         def cluster(*members):
             return {"present": True, "cluster_name": "home", "config_version": 2, "nodes": [{"name": n, "address": a, "votes": 1} for n, a in members]}
 
@@ -239,10 +256,10 @@ class ClusterProblemTests(unittest.TestCase):
             cluster(("node-a", "192.0.2.5"), ("node-b", "192.0.2.6"), ("node-c", "192.0.2.9")),
             cluster(("node-a", "192.0.2.5")),
         ):
-            problems = self.problems(first=facts("node-a", "192.0.2.5", corosync=wrong), new=new, resume=True)
+            problems = self.problems(first=facts("node-a", "192.0.2.5", corosync=wrong), new=new)
             self.assertTrue(any("pve-next's cluster lists" in problem for problem in problems), problems)
         stranger = facts("node-b", "192.0.2.6", corosync=cluster(("node-a", "192.0.2.5"), ("node-b", "192.0.2.77")), bridge={"method": "dhcp", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"})
-        problems = self.problems(first=facts("node-a", "192.0.2.5", corosync=both), new=stranger, resume=True)
+        problems = self.problems(first=facts("node-a", "192.0.2.5", corosync=both), new=stranger)
         self.assertEqual(len(problems), 1)
         self.assertIn("not the two-node cluster", problems[0])
 
@@ -274,15 +291,41 @@ class ClusterProblemTests(unittest.TestCase):
         (problem,) = self.problems(peer_certs={"192.0.2.5": True, "192.0.2.6": False})
         self.assertIn("The new node's API certificate, seen from the other node", problem)
 
-    # Review finding udp-fail-open: a busy port on a cluster node is reported, not hidden.
+    # Review finding udp-exemption: a busy port on a cluster node is reported, not hidden.
     def test_a_busy_udp_port_judged_by_the_link_state_is_reported_as_not_probed(self):
-        reach = {"a to b": {"udp": {"expected": [5405, 5406], "received": [5406], "busy": [5405], "held_by_corosync": [5405], "linked": True}, "tcp": {}}}
+        reach = {"a to b": {"udp": {"expected": [5405, 5406], "received": [5406], "busy": [5405], "held_by_corosync": [5405], "linked_ports": [5405]}, "tcp": {}}}
         self.assertEqual(
             CLUSTER.pve_reach_unproven(reach, ["b"]),
-            ["UDP 5405 into b is held by corosync and was not probed; corosync shows the link connected."],
+            ["UDP 5405 into b is held by corosync and was not probed; corosync shows the link on that port connected."],
         )
-        reach["a to b"]["udp"]["linked"] = False
+        reach["a to b"]["udp"]["linked_ports"] = []
         self.assertEqual(CLUSTER.pve_reach_unproven(reach, ["b"]), [])
+
+    # Review finding break-evidence: the PBS port counts as open only when both nodes' probes ran and passed.
+    def test_the_witness_port_is_open_only_when_both_nodes_reached_it(self):
+        ok, closed = {"failed": False}, {"failed": True}
+        self.assertTrue(CLUSTER.pve_all_reached([ok, ok], 2))
+        self.assertFalse(CLUSTER.pve_all_reached([ok, closed], 2))
+        self.assertFalse(CLUSTER.pve_all_reached([closed, ok], 2))
+        self.assertFalse(CLUSTER.pve_all_reached([ok, {"unreachable": True}], 2))
+        self.assertFalse(CLUSTER.pve_all_reached([ok], 2))
+        self.assertFalse(CLUSTER.pve_all_reached([], 2))
+
+    # Review finding witness-readiness: setup is decided from the configuration and from each node's own state.
+    def test_the_qdevice_is_set_up_kept_or_refused_from_configuration_and_both_nodes(self):
+        conf = "quorum {\n  provider: corosync_votequorum\n  device {\n    model: net\n    net {\n      host: 192.0.2.50\n    }\n  }\n}\n"
+        ours = "QNetd host:\t192.0.2.50:5403\nState:\t\tConnected\n"
+        down = "QNetd host:\t192.0.2.50:5403\nState:\t\tDisconnected\n"
+        plan = lambda config, *nodes: CLUSTER.pve_qdevice_plan(config, list(nodes), "192.0.2.50", 5403)["action"]
+        bare = "quorum {\n  provider: corosync_votequorum\n}\n"
+        self.assertEqual(plan(bare, "", ""), "setup")
+        self.assertEqual(plan(conf, ours, ours), "keep")
+        # One flag or one node is not enough in either direction.
+        self.assertEqual(plan(bare, ours, ours), "refuse")
+        self.assertEqual(plan(conf, ours, ""), "refuse")
+        self.assertEqual(plan(conf, ours, down), "refuse")
+        self.assertEqual(plan(conf, "", ""), "refuse")
+        self.assertEqual(plan(conf.replace("192.0.2.50", "192.0.2.99"), ours, ours), "refuse")
 
     # Review finding storage-resume: the kept snapshot decides what is put back and what conflicts.
     def test_the_new_nodes_kept_storages_are_restored_or_refused_by_name_and_path(self):

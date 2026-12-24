@@ -44,7 +44,7 @@ const choice = <T extends string>(
  * PVE_CLUSTER_NAME (home) cannot be renamed afterwards. PVE_CLUSTER_THIRD_VOTE is qdevice
  * (the PBS VM, the default) or two-votes (pve-next holds two). PVE_CLUSTER_RESTRICT_LOCAL_LVM=confirmed
  * restricts local-lvm to pve-next when the new node has no LVM-thin pool pve/data.
- * PVE_CLUSTER_RESUME=after-join repeats only what follows a join that already happened.
+ * A run that stopped part-way is repeated the same way: the nodes' own state decides what remains.
  * The passwords reach ansible-playbook in its environment (runPlaybook's secretVars), never
  * on a command line.
  */
@@ -69,10 +69,6 @@ const run = async (
     THIRD_VOTES,
     "qdevice",
   )
-  const resume = process.env.PVE_CLUSTER_RESUME
-  if (resume !== undefined && resume !== "after-join") {
-    throw new Error("PVE_CLUSTER_RESUME must be after-join or unset.")
-  }
 
   const operatorKeys = await configurationApi.get("proxmox-ssh-key/public")
   const qdeviceHost =
@@ -247,7 +243,6 @@ const run = async (
             cluster_first_name: defaultNode,
             cluster_new_name: second.vars.pve_node_name,
             cluster_third_vote: thirdVote,
-            cluster_resume: resume === "after-join",
             cluster_restrict_local_lvm:
               process.env.PVE_CLUSTER_RESTRICT_LOCAL_LVM === "confirmed",
             cluster_reservations: reservations,

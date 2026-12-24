@@ -31,7 +31,6 @@ cluster_cert_files:
 # passes it from PVE_CLUSTER_THIRD_VOTE.
 cluster_third_vote: qdevice
 
-cluster_resume: false
 cluster_restrict_local_lvm: false
 
 # The storages the new node must show as active after the join, and the key file it must read.
@@ -65,9 +64,10 @@ cluster_known_hosts_file: /root/.ssh/known_hosts
 
 # Where the new node keeps its own storages across a join, which replaces /etc/pve. Only the tests change it.
 cluster_own_storages_file: /root/.pve-cluster-own-storages.json
+cluster_local_lvm_before_file: /root/.pve-cluster-local-lvm-before.json
 
 # The comment that marks the cluster root key's line on the PBS VM (resources/pbs writes it, with
 # a timer of the name below that removes it again), and the file that line is in.
 cluster_setup_grant_marker: home-ops-cluster-setup
-cluster_setup_grant_timer: home-ops-cluster-key-expiry
+cluster_setup_grant_deadline: /var/lib/pbs-cluster-grant/deadline
 cluster_pbs_authorized_keys: /root/.ssh/authorized_keys

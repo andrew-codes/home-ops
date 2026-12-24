@@ -18,9 +18,8 @@
     # node addresses and the cluster root key only when PBS_QDEVICE=1. See README.md#cluster-qdevice.
     pbs_qdevice_enabled: false
     pbs_qdevice_port: 5403
-    # Marker and timer name that apps/pve/src/deploy/vars/cluster.yml revokes the grant by.
+    # Marker that apps/pve/src/deploy/vars/cluster.yml revokes the grant by.
     pbs_cluster_grant_marker: home-ops-cluster-setup
-    pbs_cluster_grant_timer: home-ops-cluster-key-expiry
     pbs_cluster_grant_hours: 4
     nut_server_port: 3493
     nut_ups_name: ups
@@ -696,9 +695,52 @@
       when: pbs_qdevice_enabled | bool
       tags: [qdevice]
 
-    # The grant is for `pvecm qdevice setup` only: it is limited to the two nodes' addresses, carries
-    # a marker that apps/pve's cluster-revoke.yml removes it by, and ends by itself after the timer
-    # below, so a run that never reaches its cleanup cannot leave root access behind for good.
+    # The grant is for `pvecm qdevice setup` only: it is limited to the two nodes' addresses and carries
+    # a marker that apps/pve's cluster-revoke.yml removes it by. A sweep timer that lives in /etc and
+    # a deadline file are set up before the grant is written, so a deploy interrupted at any point,
+    # or a restart of this VM, cannot leave the grant standing: the sweep removes it once the
+    # deadline has passed or is missing.
+    - name: Install the sweep of the cluster setup grant
+      ansible.builtin.copy:
+        src: pbs-cluster-grant-sweep.sh
+        dest: /usr/local/sbin/pbs-cluster-grant-sweep.sh
+        owner: root
+        group: root
+        mode: "0755"
+      when: pbs_qdevice_enabled | bool
+      tags: [qdevice]
+
+    - name: Install the sweep's service and timer
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - pbs-cluster-grant-sweep.service
+        - pbs-cluster-grant-sweep.timer
+      when: pbs_qdevice_enabled | bool
+      tags: [qdevice]
+
+    - name: Set the deadline of the grant
+      ansible.builtin.shell: |
+        set -e
+        mkdir -p -m 0700 /var/lib/pbs-cluster-grant
+        echo $(( $(date +%s) + {{ pbs_cluster_grant_hours | int * 3600 }} )) > /var/lib/pbs-cluster-grant/deadline
+      changed_when: true
+      when: pbs_qdevice_enabled | bool
+      tags: [qdevice]
+
+    - name: Start the sweep, which also runs after every restart
+      ansible.builtin.systemd:
+        name: pbs-cluster-grant-sweep.timer
+        state: started
+        enabled: true
+        daemon_reload: true
+      when: pbs_qdevice_enabled | bool
+      tags: [qdevice]
+
     - name: Authorize the cluster root key for root, for the setup
       ansible.posix.authorized_key:
         user: root
@@ -706,27 +748,6 @@
         key_options: 'from="{{ pbs_qdevice_nodes | join(",") }}",no-port-forwarding,no-agent-forwarding,no-X11-forwarding'
         comment: "{{ pbs_cluster_grant_marker }}"
         state: present
-      when: pbs_qdevice_enabled | bool
-      tags: [qdevice]
-
-    - name: Forget an earlier expiry of the setup grant
-      ansible.builtin.command: systemctl stop {{ pbs_cluster_grant_timer }}.timer
-      register: pbs_grant_timer_stop
-      changed_when: false
-      failed_when: pbs_grant_timer_stop.rc not in [0, 5]
-      when: pbs_qdevice_enabled | bool
-      tags: [qdevice]
-
-    - name: Remove the setup grant by itself after the setup window
-      ansible.builtin.command:
-        argv:
-          - systemd-run
-          - "--unit={{ pbs_cluster_grant_timer }}"
-          - "--on-active={{ pbs_cluster_grant_hours }}h"
-          - /bin/sed
-          - -i
-          - "/{{ pbs_cluster_grant_marker }}/d"
-          - /root/.ssh/authorized_keys
       when: pbs_qdevice_enabled | bool
       tags: [qdevice]
 

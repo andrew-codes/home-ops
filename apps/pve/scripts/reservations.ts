@@ -3,6 +3,7 @@ import type { Configuration } from "@ha/configuration-workspace"
 import {
   createHttpsTransport,
   listKnownClients,
+  trustedFingerprint,
   withUnifiSession,
 } from "@ha/unifi-client"
 
@@ -17,15 +18,14 @@ const readReservations = async (
   env: NodeJS.ProcessEnv,
 ): Promise<Record<string, { macs: string[] }>> => {
   const get = configurationApi.get as (name: string) => Promise<string>
-  if (!env.UNIFI_TLS_FINGERPRINT) {
-    throw new Error(
-      "UNIFI_TLS_FINGERPRINT is not set. The router's reservations are read only from a controller whose certificate is pinned: read the controller certificate's SHA-256 fingerprint without logging in (`openssl s_client -connect <controller>:443 </dev/null | openssl x509 -noout -fingerprint -sha256`), compare it with the one the controller's own certificate page shows, then set it. `nx run unifi:probe` logs in, so it is not for finding the first pin.",
-    )
-  }
+  const pin = trustedFingerprint(
+    await get("unifi/tls-fingerprint"),
+    env.UNIFI_TLS_FINGERPRINT,
+  )
   const transport = createHttpsTransport({
     host: (await get("unifi/ip")).trim(),
     port: env.UNIFI_PORT ? Number(env.UNIFI_PORT) : 443,
-    fingerprint: env.UNIFI_TLS_FINGERPRINT,
+    fingerprint: pin,
   })
   const clients = await withUnifiSession(
     transport,

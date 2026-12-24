@@ -1,6 +1,10 @@
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
-import { createHttpsTransport, withUnifiSession } from "@ha/unifi-client"
+import {
+  createHttpsTransport,
+  trustedFingerprint,
+  withUnifiSession,
+} from "@ha/unifi-client"
 
 import { run as runNodeAddress } from "../src/node-address/run"
 
@@ -59,12 +63,12 @@ const run = async (
     throw new Error(`The host field of ${item} is the address of pve-next.`)
   }
 
-  const fingerprintPin = process.env.UNIFI_TLS_FINGERPRINT
-  if (!fingerprintPin) {
-    throw new Error(
-      "UNIFI_TLS_FINGERPRINT is not set. A reservation is trusted only from a controller whose certificate is pinned: read the controller certificate's SHA-256 fingerprint without logging in (`openssl s_client -connect <controller>:443 </dev/null | openssl x509 -noout -fingerprint -sha256`), compare it with the one the controller's own certificate page shows, then set it. `nx run unifi:probe` logs in, so it is not for finding the first pin.",
-    )
-  }
+  const fingerprintPin = trustedFingerprint(
+    await (configurationApi.get as (name: string) => Promise<string>)(
+      "unifi/tls-fingerprint",
+    ),
+    process.env.UNIFI_TLS_FINGERPRINT,
+  )
   const transport = createHttpsTransport({
     host,
     port: process.env.UNIFI_PORT ? Number(process.env.UNIFI_PORT) : 443,

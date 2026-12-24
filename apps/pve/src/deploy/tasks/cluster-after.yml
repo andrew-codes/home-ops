@@ -42,34 +42,6 @@
   loop_control:
     label: "{{ item.split(' ')[0] }} {{ item.split(' ')[1][-12:] }}"
 
-- name: List the storages the new node must show as active
-  ansible.builtin.set_fact:
-    cluster_wanted_active: "{{ cluster_expected_storages + (hostvars[cluster_new_host].cluster_own_storages | default([]) | pve_storages_expected_active) }}"
-
-- name: Read the storages of the new node
-  ansible.builtin.command: "pvesh get /nodes/{{ hostvars[cluster_new_host].cluster_facts.hostname }}/storage --output-format json"
-  delegate_to: "{{ cluster_new_host }}"
-  environment: "{{ hostvars[cluster_new_host].cluster_environment | default({}) }}"
-  register: cluster_new_storages
-  until: >-
-    cluster_new_storages.rc == 0
-    and cluster_wanted_active | difference(cluster_new_storages.stdout | pve_active_storages) | length == 0
-  retries: 12
-  delay: 5
-  changed_when: false
-  failed_when: false
-  check_mode: false
-
-- name: Fail when a storage is not active on the new node
-  ansible.builtin.fail:
-    msg: >-
-      {% if cluster_new_storages.rc != 0 %}Reading the storages of the new node failed with status {{ cluster_new_storages.rc }}: {{ cluster_new_storages.stderr | default('') | truncate(300) }}
-      {% else %}The new node does not show {{ cluster_wanted_active | join(' and ') }} as active.{% endif %}
-      Read pvesh get /nodes/{{ hostvars[cluster_new_host].cluster_facts.hostname }}/storage on it.
-  when: >-
-    cluster_new_storages.rc != 0
-    or cluster_wanted_active | difference(cluster_new_storages.stdout | pve_active_storages) | length > 0
-
 - name: Stat the backup key on the new node
   ansible.builtin.stat:
     path: "{{ cluster_backup_key_file }}"
@@ -130,6 +102,36 @@
   loop_control:
     label: "{{ item.storage }}"
   when: cluster_storages_now is not skipped
+
+# Only after the node's own storages are back is it asked which must be active: a directory
+# storage that is not restored yet cannot be active, and the wait would fail for that reason.
+- name: List the storages the new node must show as active
+  ansible.builtin.set_fact:
+    cluster_wanted_active: "{{ cluster_expected_storages + (hostvars[cluster_new_host].cluster_own_storages | default([]) | pve_storages_expected_active) }}"
+
+- name: Read the storages of the new node
+  ansible.builtin.command: "pvesh get /nodes/{{ hostvars[cluster_new_host].cluster_facts.hostname }}/storage --output-format json"
+  delegate_to: "{{ cluster_new_host }}"
+  environment: "{{ hostvars[cluster_new_host].cluster_environment | default({}) }}"
+  register: cluster_new_storages
+  until: >-
+    cluster_new_storages.rc == 0
+    and cluster_wanted_active | difference(cluster_new_storages.stdout | pve_active_storages) | length == 0
+  retries: 12
+  delay: 5
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Fail when a storage is not active on the new node
+  ansible.builtin.fail:
+    msg: >-
+      {% if cluster_new_storages.rc != 0 %}Reading the storages of the new node failed with status {{ cluster_new_storages.rc }}: {{ cluster_new_storages.stderr | default('') | truncate(300) }}
+      {% else %}The new node does not show {{ cluster_wanted_active | join(' and ') }} as active.{% endif %}
+      Read pvesh get /nodes/{{ hostvars[cluster_new_host].cluster_facts.hostname }}/storage on it.
+  when: >-
+    cluster_new_storages.rc != 0
+    or cluster_wanted_active | difference(cluster_new_storages.stdout | pve_active_storages) | length > 0
 
 - name: The third vote on the PBS VM
   ansible.builtin.import_tasks: cluster-qdevice.yml

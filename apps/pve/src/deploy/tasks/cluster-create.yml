@@ -15,46 +15,6 @@
   environment: "{{ hostvars[cluster_new_host].cluster_environment | default({}) }}"
   when: cluster_restrict_local_lvm | bool and not hostvars[cluster_new_host].cluster_facts.thin_pool and not hostvars[cluster_new_host].cluster_facts.corosync.present
 
-# pvecm qdevice setup logs in to the PBS VM from pve-next. The one host key trusted for it is
-# the verified key the operator saved (cluster_pbs_host_key), never one read from the network:
-# a key already recorded for the PBS VM on pve-next is replaced by it, so a changed or stale
-# key cannot stand, and the login is then tried under strict checking.
-- name: Forget what pve-next recorded for the PBS VM
-  ansible.builtin.known_hosts:
-    path: "{{ cluster_known_hosts_file }}"
-    name: "{{ cluster_qdevice_host }}"
-    state: absent
-  when: cluster_third_vote == 'qdevice' and not (cluster_witness.configured | default(false))
-
-- name: Record the verified host key of the PBS VM on pve-next
-  ansible.builtin.known_hosts:
-    path: "{{ cluster_known_hosts_file }}"
-    name: "{{ cluster_qdevice_host }}"
-    key: "{{ cluster_qdevice_host }} {{ cluster_pbs_host_key }}"
-    state: present
-  when: cluster_third_vote == 'qdevice' and not (cluster_witness.configured | default(false))
-
-- name: Log in to the PBS VM from pve-next under strict host key checking
-  ansible.builtin.command:
-    argv:
-      [
-        ssh,
-        -o,
-        BatchMode=yes,
-        -o,
-        ConnectTimeout=10,
-        -o,
-        StrictHostKeyChecking=yes,
-        -o,
-        "UserKnownHostsFile={{ cluster_known_hosts_file }}",
-        -o,
-        GlobalKnownHostsFile=/dev/null,
-        "root@{{ cluster_qdevice_host }}",
-        "true",
-      ]
-  changed_when: false
-  when: cluster_third_vote == 'qdevice' and not (cluster_witness.configured | default(false))
-
 - name: Read the storage local-lvm
   ansible.builtin.command: pvesh get /storage/local-lvm --output-format json
   register: cluster_local_lvm
@@ -69,6 +29,17 @@
   ansible.builtin.fail:
     msg: "pvesh get /storage/local-lvm failed with status {{ cluster_local_lvm.rc }}, so the restriction to pve-next cannot be judged. Nothing was changed."
   when: cluster_local_lvm is not skipped and cluster_local_lvm.rc != 0
+
+# What local-lvm was restricted to before this run, kept once outside /etc/pve, so the rollback
+# puts back that value and not a guess. A kept file is never replaced: the second run of a
+# resumed join would otherwise record the restriction this run made.
+- name: Keep what local-lvm was restricted to before this run
+  ansible.builtin.copy:
+    content: "{{ cluster_local_lvm.stdout }}"
+    dest: "{{ cluster_local_lvm_before_file }}"
+    mode: "0600"
+    force: false
+  when: cluster_local_lvm is not skipped and (cluster_local_lvm.stdout | from_json).nodes | default('') != cluster_facts.hostname
 
 - name: Restrict local-lvm to pve-next
   ansible.builtin.command: "pvesm set local-lvm --nodes {{ cluster_facts.hostname }}"

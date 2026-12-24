@@ -35,7 +35,7 @@ Credentials come from the 1Password item `unifi` (`ip`, `username`, `password`),
 
 ### Pin the certificate
 
-The UDM serves a self-signed certificate. Without a pin the connection is accepted as it is, and each run logs a warning. Read the certificate's SHA-256 fingerprint without logging in, with `openssl s_client -connect <controller>:443 </dev/null | openssl x509 -noout -fingerprint -sha256`, compare it with the certificate page of the controller itself, and export it as `UNIFI_TLS_FINGERPRINT`: a changed certificate then stops the run. `nx run unifi:probe` logs in with the controller's credentials, so run it only with the pin already set; it does not find the first pin. A pin that is not 64 hex characters is rejected at start-up, not ignored.
+The UDM serves a self-signed certificate. The reservation commands (`node-address-apply` and the cluster check) trust it only by the SHA-256 fingerprint saved in 1Password, item `unifi`, field `tls-fingerprint`, copied from the certificate page of the controller itself; a fingerprint that the tool reads from the network is never a source. They refuse an empty or malformed field, and refuse a `UNIFI_TLS_FINGERPRINT` that differs from the saved one. The storage and runner commands accept `UNIFI_TLS_FINGERPRINT` alone: without it the connection is accepted as it is and each run logs a warning. Read the certificate's fingerprint without logging in, with `openssl s_client -connect <controller>:443 </dev/null | openssl x509 -noout -fingerprint -sha256`, and compare it with the certificate page of the controller itself before you save or export it: a changed certificate then stops the run. `nx run unifi:probe` logs in with the controller's credentials, so run it only with the pin already set; it does not find the first pin. A pin that is not 64 hex characters is rejected at start-up, not ignored.
 
 ## Two phases, and the cables
 
@@ -278,7 +278,7 @@ and does not follow a new DHCP lease. Each node keeps DHCP, so the router must h
 
 ```bash
 # Reads and prints the plan; writes only with UNIFI_NODE_ADDRESS=apply. The pin is required: see the controller certificate section above.
-UNIFI_TLS_FINGERPRINT=<pinned certificate> UNIFI_NODE_ADDRESS=apply OP_VAULT=home-ops nx run unifi:node-address-apply
+UNIFI_NODE_ADDRESS=apply OP_VAULT=home-ops nx run unifi:node-address-apply
 ```
 
 It reads the addresses from the `pve-next` item (`host`) and from `PVE_NODE`'s item (default `pve-node-2`: `hostname`, `host`)

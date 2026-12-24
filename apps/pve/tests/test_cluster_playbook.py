@@ -88,7 +88,7 @@ sys.stderr.write(answer.get("stderr", ""))
 sys.exit(answer.get("rc", 0))
 """
 
-COMMANDS = ("pveversion", "hostname", "qm", "pct", "lvs", "ip", "pvecm", "pvesh", "pvesm", "dpkg-query", "apt-get", "ssh", "ssh-keyscan", "corosync-qdevice-tool", "systemctl")
+COMMANDS = ("pveversion", "hostname", "qm", "pct", "lvs", "ip", "pvecm", "pvesh", "pvesm", "dpkg-query", "apt-get", "ssh", "ssh-keyscan", "corosync-qdevice-tool")
 
 STATUS_ONE = """Cluster information
 -------------------
@@ -133,6 +133,8 @@ totem {
 }
 """
 COROSYNC_TWO = COROSYNC_ONE.replace("}\n\nquorum", "}\n  node {\n    name: pve-second\n    nodeid: 2\n    quorum_votes: 1\n    ring0_addr: 192.0.2.6\n  }\n}\n\nquorum", 1).replace("config_version: 1", "config_version: 2")
+# What pvecm qdevice setup adds to the cluster's configuration; the stub commands cannot write it.
+COROSYNC_QDEVICE = COROSYNC_TWO.replace("quorum {\n", "quorum {\n  device {\n    model: net\n    net {\n      host: 192.0.2.50\n    }\n  }\n", 1)
 STORAGES = json.dumps([{"storage": "local", "active": 1}, {"storage": "nas-iso", "active": 1}, {"storage": "pbs-nas", "active": 1}])
 
 
@@ -388,7 +390,7 @@ class ClusterPlaybookTests(unittest.TestCase):
         first_run = self.run_play("join")
         self.assertEqual(first_run.returncode, 0, first_run.stdout + first_run.stderr)
         for role in ("first", "new"):
-            self.nodes[role]["corosync"].write_text(COROSYNC_TWO)
+            self.nodes[role]["corosync"].write_text(COROSYNC_QDEVICE)
         self.nodes["first"]["answers"]["pvecm status"] = {"stdout": STATUS_QDEVICE}
         self.nodes["new"]["answers"]["pvecm status"] = {"stdout": STATUS_QDEVICE}
         self.nodes["first"]["answers"]["corosync-qdevice-tool"] = {"stdout": qnetd("192.0.2.50")}
@@ -396,7 +398,7 @@ class ClusterPlaybookTests(unittest.TestCase):
         for role in ("first", "new"):
             self.nodes[role]["answers"]["dpkg-query"] = {"stdout": "install ok installed"}
             (self.nodes[role]["dir"] / "calls.jsonl").unlink()
-        result = self.run_play("join", cluster_resume=True)
+        result = self.run_play("join")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual([self.writes("first"), self.writes("new")], [[], []])
         self.assertEqual(self.keys_file.read_text().count(KEY), 1)
@@ -492,7 +494,8 @@ class ClusterPlaybookTests(unittest.TestCase):
 
     # HOO-612 finding async-cleanup-before-exit: Ansible skips an `always` for a host it marked unreachable, so a
     # sender lost after the listener started must still leave no job file and be named.
-    def test_a_sender_that_cannot_be_reached_after_the_listener_started_leaves_no_job_file_and_is_named(self):
+    def run_reach_with_a_lost_node(self, lost):
+        """cluster-reach.yml for a direction between pve-next (local) and a node that no connection reaches; returns the run."""
         (self.root / "files").symlink_to(DEPLOY / "files")
         node = self.nodes["first"]
         inventory = self.root / "reach-inventory.json"
@@ -503,7 +506,7 @@ class ClusterPlaybookTests(unittest.TestCase):
                        "ansible_ssh_common_args": "-o BatchMode=yes -o ConnectTimeout=3 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"},
         }}}))
         (self.root / "reach.yml").write_text(
-            "- hosts: first\n  gather_facts: false\n  vars:\n    direction: {from: sender, to: first}\n"
+            "- hosts: first\n  gather_facts: false\n  vars:\n    direction: {from: %s, to: %s}" % (("sender", "first") if lost == "sender" else ("first", "sender")) + "\n"
             f"  tasks:\n    - ansible.builtin.include_tasks: {DEPLOY / 'tasks' / 'cluster-reach.yml'}\n"
         )
         (self.root / "reach-vars.json").write_text(json.dumps({
@@ -516,9 +519,23 @@ class ClusterPlaybookTests(unittest.TestCase):
                    ANSIBLE_ASYNC_DIR=str(self.root / "async"))
         result = subprocess.run([ANSIBLE, "-i", str(inventory), "-e", f"@{self.root / 'reach-vars.json'}", str(self.root / "reach.yml")],
                                 env=env, capture_output=True, text=True, cwd=str(self.root), stdin=subprocess.DEVNULL)
+        return result
+
+    def test_a_sender_that_cannot_be_reached_after_the_listener_started_leaves_no_job_file_and_is_named(self):
+        result = self.run_reach_with_a_lost_node("sender")
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("sender could not be reached", result.stdout)
         self.assertEqual(list((self.root / "async").glob("*")), [])
+
+    # Review finding async-cleanup: a receiver lost while its listener is started leaves a job whose name may be
+    # unknown, so the failure names the token and the directory to look in instead of leaving it unnamed.
+    def test_a_receiver_lost_as_its_listener_starts_is_named_with_the_token_and_where_to_look(self):
+        result = self.run_reach_with_a_lost_node("receiver")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("sender was lost while the UDP listener was started, so the job's name is unknown", result.stdout)
+        self.assertIn("the token t", result.stdout)
+        self.assertIn(".ansible_async", result.stdout)
+
 
     def test_the_pbs_vm_must_take_the_key_and_answer_on_its_qnetd_port_before_anything_changes(self):
         trial = SSH_PBS + " true"
@@ -600,14 +617,16 @@ class ClusterPlaybookTests(unittest.TestCase):
         self.pbs_authorized = self.root / "pbs_authorized_keys"
         if authorized is not None:
             self.pbs_authorized.write_text(authorized)
-        return self.run_play("join", playbook="cluster-revoke.yml", limit="first", cluster_pbs_authorized_keys=str(self.pbs_authorized))
+        self.deadline = self.root / "grant-deadline"
+        self.deadline.write_text("4102444800\n")
+        return self.run_play("join", playbook="cluster-revoke.yml", limit="first", cluster_pbs_authorized_keys=str(self.pbs_authorized), cluster_setup_grant_deadline=str(self.deadline))
 
     # Review finding key cleanup: the grant is removed by its own play on the PBS VM, whatever state the nodes are in.
     def test_the_revoke_play_removes_only_the_grant_lines_and_reads_the_file_back(self):
         result = self.revoke(self.OTHER + self.GRANT + self.GRANT)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.pbs_authorized.read_text(), self.OTHER)
-        self.assertEqual([call for call in self.calls("first") if call[0] == "systemctl"], [["systemctl", "stop", "home-ops-cluster-key-expiry.timer"]])
+        self.assertFalse(self.deadline.exists())
         self.assertEqual(self.calls("new"), [])
 
     def test_the_revoke_play_passes_when_the_grant_is_already_gone_or_the_file_is_missing(self):
@@ -729,7 +748,7 @@ class ClusterPlaybookTests(unittest.TestCase):
         self.nodes["new"]["answers"]["pvesh get /nodes/pve-second/storage"] = {"stdout": STORAGES}
         self.nodes["first"]["answers"]["pvecm status"] = {"stdout": STATUS_TWO}
         self.nodes["new"]["answers"]["pvecm status"] = {"stdout": STATUS_TWO}
-        resumed = self.run_play("join", cluster_resume=True)
+        resumed = self.run_play("join")
         self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
         self.assertEqual([call[:2] for call in self.writes("first") + self.writes("new") if call[0] == "pvecm"], [["pvecm", "qdevice"]])
         self.assertEqual(self.keys_file.read_text().count(KEY), 1)
@@ -737,10 +756,40 @@ class ClusterPlaybookTests(unittest.TestCase):
     def test_a_resume_against_another_cluster_with_the_same_name_changes_nothing(self):
         for role in ("first", "new"):
             self.nodes[role]["corosync"].write_text(COROSYNC_TWO.replace("192.0.2.6", "192.0.2.99"))
-        result = self.run_play("join", cluster_resume=True)
+        result = self.run_play("join")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("cluster lists", result.stdout)
         self.assertEqual([self.writes("first"), self.writes("new")], [[], []])
+
+    # Review finding write-before-record: a command that did its write and then reported a failure (a timeout,
+    # a lost connection) is judged by the state it left, never run again because its success was not recorded.
+    def test_a_create_that_wrote_the_cluster_but_reported_failure_is_not_created_again(self):
+        self.nodes["first"]["answers"]["pvecm create"] = {"rc": 1, "stderr": "timeout"}
+        failed = self.run_play("join")
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertEqual(failing_task(failed.stdout), "Create the cluster")
+        self.nodes["first"]["corosync"].write_text(COROSYNC_ONE)
+        self.nodes["first"]["answers"]["pvecm status"] = {"stdout": STATUS_ONE}
+        del self.nodes["first"]["answers"]["pvecm create"]
+        rerun = self.run_play("join")
+        self.assertEqual(rerun.returncode, 0, rerun.stdout + rerun.stderr)
+        creates = [call for call in self.calls("first") if call[:2] == ["pvecm", "create"]]
+        self.assertEqual(len(creates), 1)
+        self.assertEqual(len([call for call in self.calls("new") if call[:2] == ["pvecm", "add"]]), 1)
+
+    def test_a_join_that_wrote_the_membership_but_reported_failure_is_not_joined_again(self):
+        self.nodes["new"]["answers"]["pvecm add"] = {"rc": 1, "stderr": "connection lost"}
+        failed = self.run_play("join")
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertEqual(failing_task(failed.stdout), "Fail when pvecm add did not succeed")
+        for role in ("first", "new"):
+            self.nodes[role]["corosync"].write_text(COROSYNC_TWO)
+            self.nodes[role]["answers"]["pvecm status"] = {"stdout": STATUS_TWO}
+        del self.nodes["new"]["answers"]["pvecm add"]
+        rerun = self.run_play("join")
+        self.assertEqual(rerun.returncode, 0, rerun.stdout + rerun.stderr)
+        self.assertEqual(len([call for call in self.calls("new") if call[:2] == ["pvecm", "add"]]), 1)
+        self.assertEqual(self.keys_file.read_text().count(KEY), 1)
 
     def test_a_pve_next_that_still_sees_one_node_after_the_join_gets_no_key_and_no_vote(self):
         join = self.nodes["new"]["answers"]["pvecm add"]
@@ -818,6 +867,8 @@ def _fix(test, stage):
         for node in (first, new):
             node["corosync-qdevice-tool"] = {"stdout": qnetd("192.0.2.50")}
             node["pvecm status"] = {"stdout": STATUS_QDEVICE}
+        for role in ("first", "new"):
+            test.nodes[role]["corosync"].write_text(COROSYNC_QDEVICE)
 
 
 def _order_test(stage):
@@ -854,7 +905,6 @@ def _order_test(stage):
             for role in ("first", "new"):
                 self.nodes[role]["corosync"].write_text(COROSYNC_TWO)
                 self.nodes[role]["answers"]["pvecm status"] = {"stdout": STATUS_TWO}
-            resumed = {"cluster_resume": True}
         if stage == "create":
             self.nodes["first"]["answers"]["pvecm create"] = {"after": {"pvecm status": {"stdout": STATUS_ONE}}}
         elif stage == "join":
@@ -864,7 +914,7 @@ def _order_test(stage):
             }
         _fix(self, stage)
         # Rule 2.
-        again = self.run_play("join", **resumed)
+        again = self.run_play("join")
         self.assertEqual(again.returncode, 0, stage + "\n" + again.stdout + again.stderr)
         everything = [call[:2] for call in self.calls("first") + self.calls("new")]
         # The command of the stage that failed ran twice: the failed attempt and its repetition.

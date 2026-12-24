@@ -30,6 +30,8 @@ const getAndrewSshPublicKey = async (): Promise<string> => {
  * public key root has on pve-next, read over SSH with the operator's own login. That key is what
  * `pvecm qdevice setup` presents when it runs on pve-next.
  */
+const PUBLIC_KEY_LINE = /^(ssh-(ed25519|rsa) \S+|ecdsa-sha2-\S+ \S+)$/
+
 const getQdevice = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<{ nodes: string[]; rootKey: string }> => {
@@ -46,10 +48,7 @@ const getQdevice = async (
   // The login is made under strict checking against the host key verified at pve-next's console
   // and saved in 1Password, so the key read here is pve-next's and nothing in between.
   const hostKey = (await configurationApi.get("pve-next/ssh-host-key")).trim()
-  if (
-    !/^ssh-(ed25519|rsa) \S+$/.test(hostKey) &&
-    !/^ecdsa-sha2-\S+ \S+$/.test(hostKey)
-  ) {
+  if (!PUBLIC_KEY_LINE.test(hostKey)) {
     throw new Error(
       "The pve-next host key in 1Password is empty or not one public key line (ssh-ed25519 AAAA...). Read it at the console and save it before the Qdevice deploy.",
     )
@@ -134,38 +133,61 @@ const run = async (
   const qdevice =
     qdeviceMode !== undefined ? await getQdevice(configurationApi) : undefined
 
-  await runPlaybook(
-    path.join(__dirname, "deploy.yml"),
-    [ip],
-    {
-      ansible_user: username,
-      // The host is reached with its password, never a key.
-      ansible_ssh_common_args:
-        "-o PreferredAuthentications=password -o PubkeyAuthentication=no",
-      // Ansible hands the password to ssh through sshpass and a pipe. Its default
-      // since ansible-core 2.19, ssh's askpass helper, puts the password in a
-      // /dev/shm segment for every ssh command, and a deploy ended by kill -9
-      // leaves that segment until the computer restarts.
-      ansible_ssh_password_mechanism: "sshpass",
-      pbs_backup_username: backupUsername,
-      observability_host: observabilityHost,
-      pbs_nut_enabled: nut !== undefined,
-      pbs_qdevice_enabled: qdevice !== undefined,
-      ...(qdevice && { pbs_qdevice_nodes: qdevice.nodes }),
-      ...(nut && {
-        nut_server_host: nut.serverHost,
-        nut_monitor_username: nut.monitorUsername,
-      }),
-    },
-    undefined,
-    {
-      ansible_password: password,
-      pbs_backup_password: backupPassword,
-      andrew_ssh_public_key: andrewSshPublicKey,
-      ...(nut && { nut_monitor_password: nut.monitorPassword }),
-      ...(qdevice && { pbs_cluster_root_key: qdevice.rootKey }),
-    },
-  )
+  // The qdevice deploy hands the PBS VM its root password and the cluster key, so it logs in
+  // only under the host key verified at the VM's console and saved in 1Password.
+  const pinDirectory = qdevice
+    ? await mkdtemp(path.join(tmpdir(), "pbs-pin-"))
+    : undefined
+  try {
+    let pinnedArgs = ""
+    if (pinDirectory) {
+      const pbsKey = (await configurationApi.get("pbs/ssh-host-key")).trim()
+      if (!PUBLIC_KEY_LINE.test(pbsKey)) {
+        throw new Error(
+          "The PBS VM host key in 1Password (pbs/ssh-host-key) is empty or not one public key line (ssh-ed25519 AAAA...). Read it at the VM's console and save it before the Qdevice deploy.",
+        )
+      }
+      const knownHosts = path.join(pinDirectory, "known_hosts")
+      await writeFile(knownHosts, `${ip} ${pbsKey}\n`, { mode: 0o600 })
+      pinnedArgs = ` -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${knownHosts} -o GlobalKnownHostsFile=/dev/null -o VerifyHostKeyDNS=no`
+    }
+    await runPlaybook(
+      path.join(__dirname, "deploy.yml"),
+      [ip],
+      {
+        ansible_user: username,
+        // The host is reached with its password, never a key.
+        ansible_ssh_common_args:
+          "-o PreferredAuthentications=password -o PubkeyAuthentication=no" +
+          pinnedArgs,
+        ...(qdevice && { ansible_host_key_checking: true }),
+        // Ansible hands the password to ssh through sshpass and a pipe. Its default
+        // since ansible-core 2.19, ssh's askpass helper, puts the password in a
+        // /dev/shm segment for every ssh command, and a deploy ended by kill -9
+        // leaves that segment until the computer restarts.
+        ansible_ssh_password_mechanism: "sshpass",
+        pbs_backup_username: backupUsername,
+        observability_host: observabilityHost,
+        pbs_nut_enabled: nut !== undefined,
+        pbs_qdevice_enabled: qdevice !== undefined,
+        ...(qdevice && { pbs_qdevice_nodes: qdevice.nodes }),
+        ...(nut && {
+          nut_server_host: nut.serverHost,
+          nut_monitor_username: nut.monitorUsername,
+        }),
+      },
+      undefined,
+      {
+        ansible_password: password,
+        pbs_backup_password: backupPassword,
+        andrew_ssh_public_key: andrewSshPublicKey,
+        ...(nut && { nut_monitor_password: nut.monitorPassword }),
+        ...(qdevice && { pbs_cluster_root_key: qdevice.rootKey }),
+      },
+    )
+  } finally {
+    if (pinDirectory) await rm(pinDirectory, { recursive: true, force: true })
+  }
 }
 
 export default run
