@@ -82,6 +82,72 @@ const watch = () => {
   return { violations, afterWrite }
 }
 
+/**
+ * What the first live apply left when the router refused its first policy: the
+ * network switched off, its zone holding it and no policy, on a router that
+ * also has a Hotspot zone.
+ */
+const leftByTheRefusedApply = (options: Options = {}) => {
+  const controller = fakeController(options)
+  controller.state.zones.push({
+    _id: "z-hot",
+    name: "Hotspot",
+    zone_key: "hotspot",
+    network_ids: [],
+  })
+  controller.state.networks.push({
+    _id: "net-ci",
+    name: "CI",
+    purpose: "corporate",
+    enabled: false,
+    vlan_enabled: true,
+    vlan: 50,
+    networkgroup: "LAN",
+    ip_subnet: "192.168.50.1/24",
+    dhcpd_enabled: false,
+    ipv6_interface_type: "none",
+  })
+  controller.state.zones.push({
+    _id: "z-ci",
+    name: "CI",
+    network_ids: ["net-ci"],
+  })
+  return controller
+}
+
+describe("from what the refused apply left", () => {
+  test("plan lists the 18 policies and writes nothing", async () => {
+    const controller = leftByTheRefusedApply()
+
+    const { ok, text } = await go(controller, "plan")
+
+    expect(ok).toBe(true)
+    expect(text).toContain("18 firewall policies to write")
+    expect(controller.state.writes).toEqual([])
+  })
+
+  test("apply writes every policy and verify passes", async () => {
+    const controller = leftByTheRefusedApply()
+
+    const applied = await apply(controller)
+    const verified = await go(controller, "verify")
+
+    expect(applied.text).not.toContain("STOP")
+    expect(applied.ok).toBe(true)
+    expect(ours(controller.state)).toHaveLength(18)
+    expect(verified.ok).toBe(true)
+  })
+
+  test("a refused write stops with the network off and says how to look", async () => {
+    // The first write switches the network off; the second is a policy.
+    const controller = leftByTheRefusedApply({ failWrite: 2 })
+
+    const { text } = await apply(controller)
+
+    expect(text).toContain("Run yarn nx run unifi:ci-plan to see")
+  })
+})
+
 describe("apply", () => {
   test("builds the network, its zone and the policies, with every allow enabled", async () => {
     const controller = fakeController()

@@ -146,6 +146,16 @@ interface PolicyContext {
 const policyName = (suffix: string): string => `${CI.policyPrefix}${suffix}`
 
 /**
+ * A match on addresses or CIDR ranges listed in the policy itself. The router
+ * refuses a specific match that does not say how it is given.
+ */
+const listed = (ips: string[]) => ({
+  matching_target: "IP",
+  matching_target_type: "SPECIFIC",
+  ips,
+})
+
+/**
  * The firewall policies of the CI network, in the order they must be
  * evaluated: the three allows in, private and storage addresses blocked before
  * the one allow out to the internet, then a block from CI to every other zone
@@ -170,7 +180,7 @@ const desiredPolicies = (context: PolicyContext): FirewallPolicyBody[] => {
     ...allow,
     name: policyName(name),
     protocol: "tcp",
-    source: anyEnd(context.internalZone, { matching_target: "IP", ips }),
+    source: anyEnd(context.internalZone, listed(ips)),
     destination: anyEnd(context.ciZone, {
       port_matching_type: "SPECIFIC",
       port: ports.join(","),
@@ -181,10 +191,7 @@ const desiredPolicies = (context: PolicyContext): FirewallPolicyBody[] => {
     name: policyName(name),
     protocol: "all",
     source: anyEnd(context.ciZone),
-    destination: anyEnd(context.externalZone, {
-      matching_target: "IP",
-      ips,
-    }),
+    destination: anyEnd(context.externalZone, listed(ips)),
   })
   return [
     inbound("ssh from the MacBook Pro", context.sources.macbook, [SSH_PORT]),
@@ -196,6 +203,10 @@ const desiredPolicies = (context: PolicyContext): FirewallPolicyBody[] => {
     toPrivate("block storage", [STORAGE_RANGE]),
     {
       ...allow,
+      // The router refuses a return rule towards External. Replies come back
+      // through its own External rule for established connections, which the
+      // blocks into CI leave to it by matching new ones only.
+      create_allow_respond: false,
       name: policyName("internet"),
       protocol: "all",
       source: anyEnd(context.ciZone),

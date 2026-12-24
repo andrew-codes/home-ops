@@ -15,6 +15,15 @@ const sshSources: SshSource[] = [
 
 type Controller = ReturnType<typeof fakeController>
 
+/**
+ * The router's refusals are held against CI's writes only: the Mac's policies
+ * are refused by the same rules, and apply could not write them here.
+ */
+const bothController = () =>
+  fakeController({
+    judged: (policy) => policy.name.startsWith("CI network - "),
+  })
+
 const runner = async (controller: Controller, mode: "apply" | "verify") => {
   const lines: string[] = []
   await runRunner(mode, {
@@ -64,7 +73,7 @@ const isolationFailures = (lines: string[]): string[] =>
 
 describe("the runner and CI networks together", () => {
   const alone = async () => {
-    const controller = fakeController()
+    const controller = bothController()
     await runner(controller, "apply")
     return runnerRules(controller.state)
   }
@@ -73,7 +82,7 @@ describe("the runner and CI networks together", () => {
     ["the runner network first", ["runner", "ci"]],
     ["the CI network first", ["ci", "runner", "ci"]],
   ])("leaves the Mac's rules as they are, %s", async (_name, order) => {
-    const controller = fakeController()
+    const controller = bothController()
 
     for (const step of order) {
       await (step === "ci" ? ci(controller) : runner(controller, "apply"))
@@ -85,7 +94,7 @@ describe("the runner and CI networks together", () => {
   })
 
   test("blocks a zone named CI that does not hold the CI network", async () => {
-    const controller = fakeController()
+    const controller = bothController()
     controller.state.zones.push({ _id: "z-other", name: "CI", network_ids: [] })
 
     await runner(controller, "apply")
@@ -103,14 +112,14 @@ describe("the runner and CI networks together", () => {
   })
 
   test("runner verify fails until the CI network blocks the two from each other", async () => {
-    const controller = fakeController()
+    const controller = bothController()
     await ci(controller)
 
     await runner(controller, "apply")
     const lines = await runner(controller, "verify")
 
     expect(isolationFailures(lines)).toEqual([
-      'FAIL - the CI network blocks "Runners" both ways (run nx run unifi:ci-apply if not)',
+      'FAIL - the CI network blocks "Runners" both ways (run yarn nx run unifi:ci-apply if not)',
     ])
   })
 })
