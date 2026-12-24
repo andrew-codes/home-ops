@@ -1160,6 +1160,11 @@ class TaskPanelsTests(GrafanaPanelReads, unittest.TestCase):
                 hidden = next(p["value"] for p in override["properties"] if p["id"] == "custom.hideFrom")
                 self.assertEqual(hidden, {"legend": True, "tooltip": True, "viz": False})
                 self.assertEqual(self.panel(title)["type"], "barchart")
+                # Intent: a day with no count is a blank slot, not a zero. A grid on the counts' axis and stacking group makes
+                # Grafana fill every missing count with 0; its own hidden axis keeps it out of that group.
+                placement = next(p["value"] for p in override["properties"] if p["id"] == "custom.axisPlacement")
+                self.assertEqual(placement, "hidden")
+                self.assertNotIn("stacking", self.panel(title)["fieldConfig"]["defaults"]["custom"])
 
     def test_a_stat_whose_start_or_end_falls_in_the_pause_is_unavailable_not_zero(self):
         in_pause = self.END - 55 * DAY

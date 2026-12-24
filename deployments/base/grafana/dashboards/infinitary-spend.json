@@ -1407,10 +1407,6 @@
             "mode": "palette-classic"
           },
           "custom": {
-            "stacking": {
-              "mode": "normal",
-              "group": "A"
-            },
             "fillOpacity": 80,
             "lineWidth": 1
           },
@@ -1438,6 +1434,10 @@
               {
                 "id": "custom.lineWidth",
                 "value": 0
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "hidden"
               }
             ]
           },
@@ -1541,10 +1541,6 @@
             "mode": "palette-classic"
           },
           "custom": {
-            "stacking": {
-              "mode": "normal",
-              "group": "A"
-            },
             "fillOpacity": 80,
             "lineWidth": 1
           },
@@ -1572,6 +1568,10 @@
               {
                 "id": "custom.lineWidth",
                 "value": 0
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "hidden"
               }
             ]
           },
