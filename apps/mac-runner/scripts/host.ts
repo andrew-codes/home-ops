@@ -2,6 +2,7 @@ import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import {
   parseSshPublicKeys,
+  probeSshLogin,
   withSshPublicKeyIdentities,
 } from "@ha/ssh-public-keys"
 import { readFile } from "node:fs/promises"
@@ -12,7 +13,6 @@ import {
   rememberHostKey,
   trustArgs,
 } from "./host-trust"
-import { canLogin } from "./ssh-probe"
 
 type Host = {
   ip: string
@@ -98,9 +98,7 @@ const connectHost = async <T>(
     keys,
     "publickey",
     async (select) => {
-      const identity = await select((args) =>
-        canLogin(destination, args, hostKeyArgs),
-      )
+      const identity = await select((args) => probeSshLogin(destination, args))
       if (!identity.found) {
         throw new Error(
           `SSH to ${destination} rejects every key in the operator list, the Mac does not answer, or its host key is not the one ${knownHostsFile} holds. Check that Remote Login is on and that one of the keys is in the account's authorized_keys; after a wipe, remove that file and the Mac's record in ${earlierKnownHostsFile} (README, "By-hand first steps, and after a wipe").`,

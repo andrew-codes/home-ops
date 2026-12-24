@@ -342,8 +342,8 @@ const acceptedFingerprint = (log: string): string | undefined => {
  * rejected key, no route or a locked agent read as "no". The login counts only
  * when the key the server accepted is the selected one, as ssh's own log shows by
  * fingerprint. It trusts every host key and writes no known_hosts entry, unless
- * `hostKeyArgs` (ssh `-o` options, the same a deploy gives
- * withSshPublicKeyIdentities) decide host key trust instead.
+ * host key options lead `sshCommonArgs`, as withSshPublicKeyIdentities puts them
+ * for `hostKey` or `hostKeyArgs`: ssh keeps the first value of an option.
  */
 const probeSshLogin = async (
   destination: string,
@@ -351,12 +351,7 @@ const probeSshLogin = async (
   {
     connectTimeoutSeconds = 5,
     sshCommand = "ssh",
-    hostKeyArgs,
-  }: {
-    connectTimeoutSeconds?: number
-    sshCommand?: string
-    hostKeyArgs?: ReadonlyArray<string>
-  } = {},
+  }: { connectTimeoutSeconds?: number; sshCommand?: string } = {},
 ): Promise<boolean> => {
   const selectedFile = identityFileOf(sshCommonArgs)
   if (selectedFile === undefined) {
@@ -375,8 +370,6 @@ const probeSshLogin = async (
   const probe = await run(
     sshCommand,
     [
-      // ssh keeps the first value it reads for an option, so the host key options lead.
-      ...(hostKeyArgs ?? []),
       ...args,
       "-v",
       "-o",
@@ -389,14 +382,10 @@ const probeSshLogin = async (
       "BatchMode=yes",
       "-o",
       `ConnectTimeout=${connectTimeoutSeconds}`,
-      ...(hostKeyArgs === undefined
-        ? [
-            "-o",
-            "StrictHostKeyChecking=no",
-            "-o",
-            "UserKnownHostsFile=/dev/null",
-          ]
-        : []),
+      "-o",
+      "StrictHostKeyChecking=no",
+      "-o",
+      "UserKnownHostsFile=/dev/null",
       destination,
       "exit",
     ],
