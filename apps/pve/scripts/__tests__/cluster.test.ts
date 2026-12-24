@@ -34,8 +34,15 @@ const values: Record<string, string> = {
   "pve-node-2/hostname": "node-b\n",
   "pve-node-2/host": "192.0.2.6",
   "pve-node-2/password": "node two root password",
+  "pve-next/ssh-host-key":
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFirstStandInHostKey pve-next",
+  "pve-node-2/ssh-host-key":
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISecondStandInHostKey",
+  "pbs/ssh-host-key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPbsStandInHostKey",
   "proxmox-ssh-key/public": `${KEY}\n`,
   "pbs/ip": "192.0.2.21",
+  "pbs/username": "root",
+  "pbs/password": "pbs login password",
   "unifi/ip": "192.0.2.1",
   "unifi/username": "captain",
   "unifi/password": "unifi password",
@@ -103,6 +110,49 @@ afterAll(() => {
 })
 
 describe("cluster", () => {
+  // HOO-612 choice "Pin three verified keys": each login is pinned to its machine's key, and a
+  // blank key stops the run before any login.
+  it("pins each node's login to its own verified host key and gives the play the PBS key", async () => {
+    await cluster(configuration(), undefined, { mode: "join" })
+
+    const pinned = jest
+      .mocked(withSshPublicKeyIdentities)
+      .mock.calls.map(([, , , isolation]) => [
+        isolation.destination,
+        isolation.hostKey,
+      ])
+    expect(pinned).toEqual([
+      [
+        "root@192.0.2.5",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFirstStandInHostKey",
+      ],
+      [
+        "root@192.0.2.6",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISecondStandInHostKey",
+      ],
+    ])
+    const vars = run.mock.calls.find(([name]) =>
+      String(name).endsWith("cluster.yml"),
+    )?.[2]
+    expect(vars?.cluster_pbs_host_key).toBe(
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPbsStandInHostKey",
+    )
+  })
+
+  it.each([
+    "pve-next/ssh-host-key",
+    "pve-node-2/ssh-host-key",
+    "pbs/ssh-host-key",
+  ])("refuses a blank %s before any login", async (name) => {
+    await expect(
+      cluster(configuration({ [name]: " \n" }), undefined, { mode: "check" }),
+    ).rejects.toThrow(
+      "host key in 1Password is empty or not one public key line",
+    )
+    expect(withSshPublicKeyIdentities).not.toHaveBeenCalled()
+    expect(run).not.toHaveBeenCalled()
+  })
+
   it("plays cluster.yml on pve-next and the new node with the mode, the name home and the PBS vote", async () => {
     await cluster(configuration(), undefined, { mode: "join" })
 
@@ -140,17 +190,24 @@ describe("cluster", () => {
     expect(vars.ansible_ssh_common_args).toBeUndefined()
   })
 
-  // Review finding key cleanup: a failed or interrupted run left the root key on the PBS VM.
-  it("takes the cluster root key away from the PBS VM after a join, also when the join fails", async () => {
+  // Review finding key cleanup: the grant is taken away on the PBS VM itself, with its own login and
+  // its pinned host key, so a run that cannot reach a node still takes it away.
+  it("takes the setup grant away from the PBS VM after a join, also when the join fails", async () => {
     await cluster(configuration(), undefined, { mode: "join" })
     expect(run.mock.calls.map((call) => call[0].split("/").pop())).toEqual([
       "cluster.yml",
       "cluster-revoke.yml",
     ])
-    expect(run.mock.calls[1][1]).toEqual(["192.0.2.5"])
-    expect(run.mock.calls[1][2]).toMatchObject({
-      cluster_qdevice_host: "192.0.2.21",
+    const [, hosts, vars, , secrets] = run.mock.calls[1]
+    expect(hosts).toEqual(["192.0.2.21"])
+    expect(vars).toMatchObject({
+      ansible_user: "root",
+      ansible_host_key_checking: "true",
     })
+    expect(String(vars.ansible_ssh_common_args)).toMatch(
+      /StrictHostKeyChecking=yes .*UserKnownHostsFile=\S+ -o GlobalKnownHostsFile=\/dev\/null/,
+    )
+    expect(secrets).toEqual({ ansible_password: "pbs login password" })
 
     run.mockReset()
     run.mockResolvedValue(undefined)
@@ -164,14 +221,24 @@ describe("cluster", () => {
     ])
   })
 
-  // Review finding key cleanup: the grant is taken away on every way out after the first login.
-  it("takes the key away when the router read fails after pve-next's login, and refuses a blank PBS address first", async () => {
+  it("takes the grant away when pve-next cannot be reached or a node's host key is blank, and refuses a blank PBS address or key first", async () => {
+    keyLogsIn = false
     jest
       .mocked(withUnifiSession)
       .mockRejectedValueOnce(new Error("router unreachable"))
     await expect(
       cluster(configuration(), undefined, { mode: "join" }),
-    ).rejects.toThrow("router unreachable")
+    ).rejects.toThrow()
+    expect(run.mock.calls.map((call) => call[0].split("/").pop())).toEqual([
+      "cluster-revoke.yml",
+    ])
+
+    run.mockClear()
+    await expect(
+      cluster(configuration({ "pve-node-2/ssh-host-key": "" }), undefined, {
+        mode: "join",
+      }),
+    ).rejects.toThrow("pve-node-2 host key")
     expect(run.mock.calls.map((call) => call[0].split("/").pop())).toEqual([
       "cluster-revoke.yml",
     ])
@@ -182,7 +249,55 @@ describe("cluster", () => {
         mode: "join",
       }),
     ).rejects.toThrow("pbs/ip item in 1Password is empty")
+    await expect(
+      cluster(configuration({ "pbs/ssh-host-key": "" }), undefined, {
+        mode: "join",
+      }),
+    ).rejects.toThrow("pbs host key")
     expect(run).not.toHaveBeenCalled()
+  })
+
+  it("fails the run when the grant cannot be taken away, and a signal waits for that one cleanup", async () => {
+    run.mockImplementation(async (playbook) => {
+      if (String(playbook).endsWith("cluster-revoke.yml")) {
+        throw new Error("PBS VM unreachable")
+      }
+    })
+    await expect(
+      cluster(configuration(), undefined, { mode: "join" }),
+    ).rejects.toThrow("PBS VM unreachable")
+    expect(
+      run.mock.calls.filter((call) => call[0].endsWith("cluster-revoke.yml")),
+    ).toHaveLength(1)
+
+    run.mockReset()
+    run.mockResolvedValue(undefined)
+    let finishRevoke: () => void = () => undefined
+    let revokeStarted: () => void = () => undefined
+    const started = new Promise<void>((resolve) => (revokeStarted = resolve))
+    const killed = jest.spyOn(process, "kill").mockImplementation(() => true)
+    run.mockImplementation(async (playbook) => {
+      if (String(playbook).endsWith("cluster.yml")) {
+        process.listeners("SIGTERM").forEach((listener) => listener("SIGTERM"))
+        process.listeners("SIGINT").forEach((listener) => listener("SIGINT"))
+      } else {
+        await new Promise<void>((resolve) => {
+          finishRevoke = resolve
+          revokeStarted()
+        })
+      }
+    })
+    const done = cluster(configuration(), undefined, { mode: "join" })
+    await started
+    expect(killed).not.toHaveBeenCalled()
+    finishRevoke()
+    await done
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(
+      run.mock.calls.filter((call) => call[0].endsWith("cluster-revoke.yml")),
+    ).toHaveLength(1)
+    expect(killed).toHaveBeenCalledTimes(2)
+    killed.mockRestore()
   })
 
   it("hands the play the name each node must answer to", async () => {
@@ -307,6 +422,8 @@ describe("cluster", () => {
     await expect(
       cluster(configuration(), undefined, { mode: "join" }),
     ).rejects.toThrow(/Deploy it first/)
-    expect(run).not.toHaveBeenCalled()
+    expect(run.mock.calls.map((call) => call[0].split("/").pop())).toEqual([
+      "cluster-revoke.yml",
+    ])
   })
 })

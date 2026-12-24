@@ -35,7 +35,9 @@
     # template keyed by it would hand the delegate the connection of the host that delegates.
     - name: Give each node its own ssh connection
       ansible.builtin.add_host:
-        args: "{{ {'name': item} | combine(cluster_ssh[item]) }}"
+        name: "{{ item }}"
+      # `args` sits beside the module, not inside it: inside, Ansible finds no `name`.
+      args: "{{ cluster_ssh[item] }}"
       loop: "{{ [cluster_first_host, cluster_new_host] }}"
       when: cluster_ssh is defined
       run_once: true

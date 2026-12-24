@@ -53,19 +53,19 @@ OP_VAULT=<vault-name> nx run pbs:deploy
 
 ### Configuration
 
-| Secret                               | 1Password location          | Needed when                     |
-| ------------------------------------ | --------------------------- | ------------------------------- |
-| `pbs/ip`                             | infra vault (`OP_VAULT`)    | always                          |
-| `pbs/username`                       | infra vault (`OP_VAULT`)    | always                          |
-| `pbs/password`                       | infra vault (`OP_VAULT`)    | always                          |
-| `pbs/backup-username`                | infra vault (`OP_VAULT`)    | always                          |
-| `pbs/backup-password`                | infra vault (`OP_VAULT`)    | always                          |
-| `k8s/ip`                             | infra vault (`OP_VAULT`)    | always (the observability node) |
-| `op://Private/andrew-mbp/public key` | `Private` vault, fixed item | always                          |
-| `truenas/ip`                         | infra vault (`OP_VAULT`)    | only with `PBS_ENABLE_NUT=1`    |
-| `nut/monitor-username`               | infra vault (`OP_VAULT`)    | only with `PBS_ENABLE_NUT=1`    |
-| `nut/monitor-password`               | infra vault (`OP_VAULT`)    | only with `PBS_ENABLE_NUT=1`    |
-| `pve-next/host`, `pve-node-2/host`   | infra vault (`OP_VAULT`)    | only with `PBS_QDEVICE=1`       |
+| Secret                                                      | 1Password location          | Needed when                     |
+| ----------------------------------------------------------- | --------------------------- | ------------------------------- |
+| `pbs/ip`                                                    | infra vault (`OP_VAULT`)    | always                          |
+| `pbs/username`                                              | infra vault (`OP_VAULT`)    | always                          |
+| `pbs/password`                                              | infra vault (`OP_VAULT`)    | always                          |
+| `pbs/backup-username`                                       | infra vault (`OP_VAULT`)    | always                          |
+| `pbs/backup-password`                                       | infra vault (`OP_VAULT`)    | always                          |
+| `k8s/ip`                                                    | infra vault (`OP_VAULT`)    | always (the observability node) |
+| `op://Private/andrew-mbp/public key`                        | `Private` vault, fixed item | always                          |
+| `truenas/ip`                                                | infra vault (`OP_VAULT`)    | only with `PBS_ENABLE_NUT=1`    |
+| `nut/monitor-username`                                      | infra vault (`OP_VAULT`)    | only with `PBS_ENABLE_NUT=1`    |
+| `nut/monitor-password`                                      | infra vault (`OP_VAULT`)    | only with `PBS_ENABLE_NUT=1`    |
+| `pve-next/host`, `pve-node-2/host`, `pve-next/ssh-host-key` | infra vault (`OP_VAULT`)    | only with `PBS_QDEVICE=1`       |
 
 All of these exist today, so a default deploy needs no new 1Password field.
 
@@ -220,7 +220,7 @@ PBS_QDEVICE=1 OP_VAULT=home-ops nx run pbs:deploy
 
 This is the whole PBS deploy, so give it the settings the host already has: with UPS monitoring on, add `PBS_ENABLE_NUT=1` ([NUT UPS monitoring](#nut-ups-monitoring)). A run with `PBS_QDEVICE=1` leaves an existing UPS monitor alone even without it.
 
-It installs `corosync-qnetd`, opens TCP 5403 in `ufw` to the two nodes' addresses only (not the LAN), and authorizes the cluster root key for `root`, which `pvecm qdevice setup` uses once from `pve-next`. The key is for setup only: every run of `nx run pve:cluster-join`, successful or not, takes it away again afterwards and checks that the login then fails. Run the deploy right before the join, and if a run was killed before it could clean up, run the join again. The addresses come from the `pve-next` and `PVE_NODE` (default `pve-node-2`) items' `host` fields. The cluster root key is `/root/.ssh/id_rsa.pub` of `pve-next`, read with `ssh root@<pve-next address>` and the SSH agent of the computer that runs the deploy; the deploy stops unless that file holds exactly one key. Without `PBS_QDEVICE=1` the play does not touch any of this, and never removes it: take a live Qdevice out with `pvecm qdevice remove` on the cluster first. The daemon holds no cluster data: removing it costs only the vote.
+It installs `corosync-qnetd`, opens TCP 5403 in `ufw` to the two nodes' addresses only (not the LAN), and authorizes the cluster root key for `root`, which `pvecm qdevice setup` uses once from `pve-next`. The key is for setup only. Its line in `/root/.ssh/authorized_keys` is limited to the two nodes' addresses (`from=`), carries the comment `home-ops-cluster-setup`, and a systemd timer (`home-ops-cluster-key-expiry`, four hours) removes it by itself. Every run of `nx run pve:cluster-join`, successful or not, takes it away again afterwards: it logs in to this host with the `pbs` login and the host key saved as `pbs/ssh-host-key`, removes the marked lines and reads the file back, so it works even when a node does not. Run the deploy right before the join, and if a run was killed before it could clean up, run the join again or remove the marked line at the console. The addresses come from the `pve-next` and `PVE_NODE` (default `pve-node-2`) items' `host` fields. The cluster root key is `/root/.ssh/id_rsa.pub` of `pve-next`, read with `ssh root@<pve-next address>` and the SSH agent of the computer that runs the deploy, under strict host key checking against the key saved as `pve-next/ssh-host-key`; the deploy stops unless that file holds exactly one key. Without `PBS_QDEVICE=1` the play does not touch any of this, and never removes it: take a live Qdevice out with `pvecm qdevice remove` on the cluster first. The daemon holds no cluster data: removing it costs only the vote.
 
 ## Manual steps - not run by this task
 

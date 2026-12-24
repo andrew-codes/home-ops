@@ -31,6 +31,8 @@ const values: Record<string, string> = {
   "k8s/ip": "10.2.0.10",
   "truenas/ip": "10.2.0.20",
   "pve-next/host": "10.2.0.5",
+  "pve-next/ssh-host-key":
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFirstStandInHostKey",
   "pve-node-2/host": "10.2.0.6",
   "nut/monitor-username": "monitor",
   "nut/monitor-password": NUT_PASSWORD,
@@ -51,8 +53,10 @@ const configurationApi = () =>
 const CLUSTER_KEY =
   "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7cluster0000000000000000000000000000000000 root@pve-next"
 let clusterKeyOutput = `${CLUSTER_KEY}\n`
+let sshCalls: { args: string[]; knownHosts: string }[] = []
 
 beforeEach(() => {
+  sshCalls = []
   clusterKeyOutput = `${CLUSTER_KEY}\n`
   delete process.env.PBS_ENABLE_NUT
   delete process.env.PBS_QDEVICE
@@ -63,10 +67,19 @@ beforeEach(() => {
       file === "op" &&
       args.join(" ") === "read --no-newline op://Private/andrew-mbp/public key"
         ? callback(null, { stdout: ANDREW_KEY, stderr: "" })
-        : file === "ssh" &&
-            args.join(" ") ===
-              "-o BatchMode=yes root@10.2.0.5 cat /root/.ssh/id_rsa.pub"
-          ? callback(null, { stdout: `${clusterKeyOutput}`, stderr: "" })
+        : file === "ssh" && args.includes("root@10.2.0.5")
+          ? (sshCalls.push({
+              args,
+              knownHosts: fs.readFileSync(
+                String(
+                  args
+                    .find((arg) => arg.startsWith("UserKnownHostsFile="))
+                    ?.slice("UserKnownHostsFile=".length),
+                ),
+                "utf8",
+              ),
+            }),
+            callback(null, { stdout: `${clusterKeyOutput}`, stderr: "" }))
           : callback(new Error(`unexpected ${file} ${args.join(" ")}`)),
   )
 })
@@ -156,6 +169,41 @@ describe("deploy", () => {
       pbs_qdevice_nodes: ["10.2.0.5", "10.2.0.6"],
     })
     expect(secretVars.pbs_cluster_root_key).toBe(CLUSTER_KEY)
+  })
+
+  // Review choice "Pin three verified keys": pve-next's root key is read under strict checking against
+  // the key saved in 1Password, and a blank saved key stops the deploy before any login.
+  it("reads pve-next's cluster key only under its saved host key", async () => {
+    process.env.PBS_QDEVICE = "1"
+
+    await deploy(configurationApi())
+
+    expect(sshCalls).toHaveLength(1)
+    expect(sshCalls[0].args).toEqual(
+      expect.arrayContaining([
+        "StrictHostKeyChecking=yes",
+        "GlobalKnownHostsFile=/dev/null",
+      ]),
+    )
+    expect(sshCalls[0].knownHosts).toBe(
+      "10.2.0.5 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFirstStandInHostKey\n",
+    )
+  })
+
+  it("refuses a blank pve-next host key before logging in", async () => {
+    process.env.PBS_QDEVICE = "1"
+
+    await expect(
+      deploy(
+        Object.assign(configurationApi(), {
+          get: jest.fn(async (name: string) =>
+            name === "pve-next/ssh-host-key" ? " " : values[name],
+          ),
+        }) as unknown as ConfigurationApi<Configuration>,
+      ),
+    ).rejects.toThrow(/host key in 1Password/)
+    expect(sshCalls).toEqual([])
+    expect(runPlaybook).not.toHaveBeenCalled()
   })
 
   it("refuses a PBS_QDEVICE value other than 1", async () => {

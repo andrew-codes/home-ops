@@ -1,72 +1,45 @@
 ---
-# Takes the cluster root key of pve-next away from the PBS VM and checks that the login no
-# longer works. scripts/cluster.ts runs it after every join run, successful or not, so the key
-# that pbs:deploy authorized for the Qdevice setup does not outlive the run. Nothing else is
-# changed on either machine.
+# Takes the setup-only grant away from the PBS VM and checks it is gone. scripts/cluster.ts runs
+# it against the PBS VM itself, logged in with the PBS VM's own password and its verified host key,
+# after every join run and when a run is interrupted, so it needs neither pve-next nor the new node
+# to work. It removes the lines that carry the grant's marker and nothing else, and then reads
+# the file back: any line left with the marker fails the play.
 
-- name: Revoke the cluster root key on the PBS VM
+- name: Take the cluster setup grant away from the PBS VM
   hosts: all
   become: no
   gather_facts: no
   connection: ssh
-  remote_user: root
   vars_files:
     - vars/cluster.yml
   environment: "{{ cluster_environment | default({}) }}"
 
   tasks:
-    - name: Require the address of the PBS VM
-      ansible.builtin.assert:
-        that: cluster_qdevice_host is defined and cluster_qdevice_host | trim | length > 0
-        fail_msg: cluster_qdevice_host is not set (pbs/ip).
-        quiet: true
+    # The grant also expires by itself on the PBS VM (resources/pbs), so the timer that would
+    # remove it later is stopped here: status 5 is a timer that is no longer loaded.
+    - name: Stop the grant's own expiry timer
+      ansible.builtin.command: systemctl stop {{ cluster_setup_grant_timer }}.timer
+      register: cluster_grant_timer
+      changed_when: false
+      failed_when: cluster_grant_timer.rc not in [0, 5]
 
-    - name: Read the cluster root key of pve-next
-      ansible.builtin.command: awk '{print $2}' /root/.ssh/id_rsa.pub
-      register: cluster_root_key_blob
+    - name: Remove every line that carries the grant's marker
+      ansible.builtin.lineinfile:
+        path: "{{ cluster_pbs_authorized_keys }}"
+        regexp: "{{ cluster_setup_grant_marker | regex_escape }}"
+        state: absent
+
+    # A missing file holds no grant. grep ends with status 1 when nothing matches, which is the
+    # answer wanted, so only the count it prints is read.
+    - name: Count the lines that still carry the marker
+      ansible.builtin.shell: |
+        if [ -e '{{ cluster_pbs_authorized_keys }}' ]; then grep -c -F -- '{{ cluster_setup_grant_marker }}' '{{ cluster_pbs_authorized_keys }}' || true; else echo 0; fi
+      register: cluster_grant_left
       changed_when: false
       check_mode: false
 
-    # An empty pattern would delete every line, so a key that was not read stops the play.
-    - name: Require the key that is to be removed
+    - name: Fail unless no line of the grant is left
       ansible.builtin.assert:
-        that: cluster_root_key_blob.stdout | trim | length > 20
-        fail_msg: The cluster root key of pve-next could not be read, so it cannot be taken away from the PBS VM.
+        that: cluster_grant_left.stdout | trim == '0'
+        fail_msg: "{{ cluster_grant_left.stdout | trim }} line(s) of the cluster setup grant are still in {{ cluster_pbs_authorized_keys }} on the PBS VM. Remove them by hand."
         quiet: true
-
-    # A refused login is a key that is already gone; a failure of any other kind (the PBS VM
-    # does not answer, sed fails) leaves the grant unproven and stops the play.
-    - name: Remove the key from the PBS VM
-      ansible.builtin.command:
-        argv:
-          - ssh
-          - -o
-          - BatchMode=yes
-          - -o
-          - ConnectTimeout=10
-          - -o
-          - StrictHostKeyChecking=accept-new
-          - "root@{{ cluster_qdevice_host }}"
-          - "sed -i '\\#{{ cluster_root_key_blob.stdout | trim }}#d' /root/.ssh/authorized_keys"
-      register: cluster_root_key_removed
-      changed_when: false
-      failed_when: >-
-        cluster_root_key_removed.rc != 0
-        and 'Permission denied' not in cluster_root_key_removed.stderr
-
-    - name: Check that the PBS VM no longer takes the key
-      ansible.builtin.command:
-        argv:
-          - ssh
-          - -o
-          - BatchMode=yes
-          - -o
-          - ConnectTimeout=10
-          - -o
-          - StrictHostKeyChecking=accept-new
-          - "root@{{ cluster_qdevice_host }}"
-          - "true"
-      register: cluster_root_key_gone
-      changed_when: false
-      # Permission denied is the key being gone; any other failure proves nothing.
-      failed_when: cluster_root_key_gone.rc == 0 or 'Permission denied' not in cluster_root_key_gone.stderr

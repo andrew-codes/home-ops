@@ -224,6 +224,35 @@ class SecretTaskTests(unittest.TestCase):
         remove["ansible.builtin.lineinfile"] = {**remove["ansible.builtin.lineinfile"], "path": conf}
         return [look, remove]
 
+    # Review finding key cleanup: the grant for the Qdevice setup is limited to the two nodes, carries the marker
+    # that the revoke removes it by, and has its own expiry timer.
+    def test_the_cluster_key_grant_is_limited_marked_and_expires_by_itself(self):
+        for name in ("systemctl", "systemd-run"):
+            stub = self.root / "bin" / name
+            stub.write_text(f"#!{sys.executable}\nimport json, os, sys\nopen(os.environ['PBM_CALLS'], 'a').write(json.dumps(['{name}'] + sys.argv[1:]) + '\\n')\n")
+            stub.chmod(0o755)
+        authorized = self.root / "authorized_keys"
+        grant = dict(self.tasks["Authorize the cluster root key for root, for the setup"])
+        grant["ansible.posix.authorized_key"] = {**grant["ansible.posix.authorized_key"], "user": os.environ.get("USER", "root"), "path": str(authorized)}
+        names = ("Forget an earlier expiry of the setup grant", "Remove the setup grant by itself after the setup window")
+        result = self.run_tasks(
+            [grant, self.tasks[names[0]], self.tasks[names[1]]],
+            pbs_qdevice_enabled=True,
+            pbs_qdevice_nodes=["192.0.2.5", "192.0.2.6"],
+            pbs_cluster_root_key="ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDStandIn root@pve-next",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        line = authorized.read_text().strip()
+        self.assertTrue(line.startswith('from="192.0.2.5,192.0.2.6",no-port-forwarding'), line)
+        self.assertTrue(line.endswith("AAAAB3NzaC1yc2EAAAADAQABAAABgQDStandIn home-ops-cluster-setup"), line)
+        self.assertEqual(
+            self.calls(),
+            [
+                ["systemctl", "stop", "home-ops-cluster-key-expiry.timer"],
+                ["systemd-run", "--unit=home-ops-cluster-key-expiry", "--on-active=4h", "/bin/sed", "-i", "/home-ops-cluster-setup/d", "/root/.ssh/authorized_keys"],
+            ],
+        )
+
     def test_a_witness_preparation_leaves_an_existing_ups_monitor_on_and_a_plain_deploy_removes_it(self):
         # Review finding: preparing the third vote without PBS_ENABLE_NUT must not take down a UPS monitor.
         conf = self.nut / "upsmon.conf"

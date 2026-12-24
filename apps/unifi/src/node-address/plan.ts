@@ -83,6 +83,19 @@ const buildPlan = (
       continue
     }
     const [client] = matches
+    // A write goes to a client by its ID, so an ID that is blank or shared by two records
+    // would move whichever record the controller resolves it to.
+    if (
+      typeof client._id !== "string" ||
+      client._id === "" ||
+      known.filter((other) => other._id === client._id).length !== 1
+    ) {
+      plan.checks.push({
+        ok: false,
+        name: `the client named ${label} has one usable ID`,
+      })
+      continue
+    }
     const twin = nodes.find(
       (other) =>
         other !== node &&

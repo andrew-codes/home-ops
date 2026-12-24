@@ -23,6 +23,8 @@ type PveNode = {
   vars: Record<string, unknown>
   /** The root password, exactly as saved, read only when the caller asks for it. */
   rootPassword: () => Promise<string>
+  /** The node's verified public host key, which the cluster commands pin. */
+  sshHostKey: () => Promise<string>
 }
 
 /** An explicitly blank PVE_NODE is a mistake, never a request for pve-next. */
@@ -72,6 +74,7 @@ const resolveNode = async (
       host: await get("pve-next/host"),
       vars: {},
       rootPassword: () => get("pve-next/password"),
+      sshHostKey: async () => (await get("pve-next/ssh-host-key")).trim(),
     }
   }
 
@@ -116,6 +119,7 @@ const resolveNode = async (
       pve_node_item: requested,
     },
     rootPassword: () => get(`${requested}/password`),
+    sshHostKey: async () => (await get(`${requested}/ssh-host-key`)).trim(),
   }
 }
 

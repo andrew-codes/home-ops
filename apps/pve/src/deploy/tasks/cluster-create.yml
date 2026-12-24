@@ -3,28 +3,38 @@
 # already in a cluster is never created again. pvecm create restarts pve-next's cluster
 # services (pve-cluster, corosync and the API daemons); its guests keep running.
 
-# pvecm qdevice setup logs in to the PBS VM from pve-next on first contact. Its host key is
-# trusted here, on the first connection from this node, before membership changes (on a run
-# that resumes too, until the Qdevice is set up), and then the login is repeated under strict
-# checking.
-- name: Trust the PBS VM's host key on pve-next and log in once
-  ansible.builtin.command:
-    argv:
-      [
-        ssh,
-        -o,
-        BatchMode=yes,
-        -o,
-        ConnectTimeout=10,
-        -o,
-        StrictHostKeyChecking=accept-new,
-        "root@{{ cluster_qdevice_host }}",
-        "true",
-      ]
-  changed_when: false
+# A join replaces the new node's storage.cfg. What a node without a thin pool had of its own, as
+# the judge validated it, is kept in a file outside /etc/pve before pve-next is written to, and
+# stays there until the join and its restoration are done.
+- name: Keep the new node's own storages before anything is written
+  ansible.builtin.copy:
+    content: "{{ hostvars[cluster_new_host].cluster_storage_read.stdout }}"
+    dest: "{{ cluster_own_storages_file }}"
+    mode: "0600"
+  delegate_to: "{{ cluster_new_host }}"
+  environment: "{{ hostvars[cluster_new_host].cluster_environment | default({}) }}"
+  when: cluster_restrict_local_lvm | bool and not hostvars[cluster_new_host].cluster_facts.thin_pool and not hostvars[cluster_new_host].cluster_facts.corosync.present
+
+# pvecm qdevice setup logs in to the PBS VM from pve-next. The one host key trusted for it is
+# the verified key the operator saved (cluster_pbs_host_key), never one read from the network:
+# a key already recorded for the PBS VM on pve-next is replaced by it, so a changed or stale
+# key cannot stand, and the login is then tried under strict checking.
+- name: Forget what pve-next recorded for the PBS VM
+  ansible.builtin.known_hosts:
+    path: "{{ cluster_known_hosts_file }}"
+    name: "{{ cluster_qdevice_host }}"
+    state: absent
   when: cluster_third_vote == 'qdevice' and not (cluster_witness.configured | default(false))
 
-- name: Log in to the PBS VM again under strict host key checking
+- name: Record the verified host key of the PBS VM on pve-next
+  ansible.builtin.known_hosts:
+    path: "{{ cluster_known_hosts_file }}"
+    name: "{{ cluster_qdevice_host }}"
+    key: "{{ cluster_qdevice_host }} {{ cluster_pbs_host_key }}"
+    state: present
+  when: cluster_third_vote == 'qdevice' and not (cluster_witness.configured | default(false))
+
+- name: Log in to the PBS VM from pve-next under strict host key checking
   ansible.builtin.command:
     argv:
       [
@@ -35,6 +45,10 @@
         ConnectTimeout=10,
         -o,
         StrictHostKeyChecking=yes,
+        -o,
+        "UserKnownHostsFile={{ cluster_known_hosts_file }}",
+        -o,
+        GlobalKnownHostsFile=/dev/null,
         "root@{{ cluster_qdevice_host }}",
         "true",
       ]

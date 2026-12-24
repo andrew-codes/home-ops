@@ -1,4 +1,6 @@
 import { execFile as execFileCb } from "child_process"
+import { mkdtemp, rm, writeFile } from "fs/promises"
+import { tmpdir } from "os"
 import path from "path"
 import { promisify } from "util"
 import { runPlaybook } from "@ha/ansible"
@@ -41,13 +43,40 @@ const getQdevice = async (
   if (first === second) {
     throw new Error(`The host field of ${item} is the address of pve-next.`)
   }
-  const { stdout } = await execFile("ssh", [
-    "-o",
-    "BatchMode=yes",
-    `root@${first}`,
-    "cat",
-    "/root/.ssh/id_rsa.pub",
-  ])
+  // The login is made under strict checking against the host key verified at pve-next's console
+  // and saved in 1Password, so the key read here is pve-next's and nothing in between.
+  const hostKey = (await configurationApi.get("pve-next/ssh-host-key")).trim()
+  if (
+    !/^ssh-(ed25519|rsa) \S+$/.test(hostKey) &&
+    !/^ecdsa-sha2-\S+ \S+$/.test(hostKey)
+  ) {
+    throw new Error(
+      "The pve-next host key in 1Password is empty or not one public key line (ssh-ed25519 AAAA...). Read it at the console and save it before the Qdevice deploy.",
+    )
+  }
+  const directory = await mkdtemp(path.join(tmpdir(), "pbs-qdevice-"))
+  let stdout: string
+  try {
+    const knownHosts = path.join(directory, "known_hosts")
+    await writeFile(knownHosts, `${first} ${hostKey}\n`, { mode: 0o600 })
+    ;({ stdout } = await execFile("ssh", [
+      "-o",
+      "BatchMode=yes",
+      "-o",
+      "StrictHostKeyChecking=yes",
+      "-o",
+      `UserKnownHostsFile=${knownHosts}`,
+      "-o",
+      "GlobalKnownHostsFile=/dev/null",
+      "-o",
+      "VerifyHostKeyDNS=no",
+      `root@${first}`,
+      "cat",
+      "/root/.ssh/id_rsa.pub",
+    ]))
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
   const keys = stdout.split("\n").filter((line) => line.trim() !== "")
   if (keys.length !== 1 || !/^ssh-\S+ \S+/.test(keys[0])) {
     throw new Error(

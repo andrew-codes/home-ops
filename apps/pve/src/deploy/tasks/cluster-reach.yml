@@ -35,7 +35,10 @@
       loop: "{{ cluster_tcp_ports }}"
       register: cluster_tcp_results
       # ignore_errors keeps result.failed true for a closed port; failed_when: false would reset it.
+      # An unreachable sender must not skip the cleanup below, which Ansible does for a host it
+      # has marked unreachable: it is reported after the cleanup instead.
       ignore_errors: true
+      ignore_unreachable: true
       changed_when: false
       check_mode: false
 
@@ -53,6 +56,8 @@
           - --token
           - "{{ cluster_probe_token }}"
       delegate_to: "{{ direction.from }}"
+      register: cluster_udp_sent
+      ignore_unreachable: true
       changed_when: false
       check_mode: false
 
@@ -66,8 +71,18 @@
       delay: 1
       changed_when: false
 
-    # A port that is already bound cannot be probed; on a node in a cluster it is corosync's, and
-    # only corosync's own view of the link shows packets arriving.
+    # A port that is already bound cannot be probed. It is excused only when corosync is the
+    # process that holds it and corosync shows the link to this very sender connected.
+    - name: Ask which process holds the busy UDP ports
+      ansible.builtin.command: ss -H -lunp
+      delegate_to: "{{ direction.to }}"
+      environment: "{{ hostvars[direction.to].cluster_environment | default({}) }}"
+      register: cluster_udp_holder
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: (cluster_udp_heard.stdout | from_json).busy | length > 0
+
     - name: Ask corosync about the link when a UDP port was busy
       ansible.builtin.command: corosync-cfgtool -n
       delegate_to: "{{ direction.to }}"
@@ -83,13 +98,13 @@
         cluster_reach: >-
           {%- set tcp = {} -%}
           {%- for result in cluster_tcp_results.results -%}
-          {%- set _ = tcp.update({result.item | string: not result.failed}) -%}
+          {%- set _ = tcp.update({result.item | string: not (result.failed | default(true)) and not (result.unreachable | default(false))}) -%}
           {%- endfor -%}
           {%- set heard = cluster_udp_heard.stdout | from_json -%}
           {{ (cluster_reach | default({})) | combine({
             direction.from ~ ' to ' ~ direction.to: {
               'tcp': tcp,
-              'udp': {'expected': cluster_udp_ports | pve_udp_expected, 'received': heard.received, 'busy': heard.busy, 'errors': heard.errors | default([]), 'linked': (cluster_link is not skipped and cluster_link.rc == 0 and cluster_link.stdout | pve_link_connected)},
+              'udp': {'expected': cluster_udp_ports | pve_udp_expected, 'received': heard.received, 'busy': heard.busy, 'errors': heard.errors | default([]), 'held_by_corosync': (cluster_udp_holder.stdout | pve_udp_held_by_corosync(heard.busy)) if cluster_udp_holder is not skipped and cluster_udp_holder.rc == 0 else [], 'linked': (cluster_link is not skipped and cluster_link.rc == 0 and cluster_link.stdout | pve_link_connected(cluster_new_address if direction.from == cluster_new_host else cluster_first_address))},
             }
           }) }}
 
@@ -132,3 +147,12 @@
         cluster_udp_listener.ansible_job_id is defined
         and (not (cluster_udp_ended.finished | default(false))
         or cluster_udp_cleaned is failed)
+
+    # Last in the always, after the cleanup: a sender that could not be reached proved nothing
+    # about the ports, and Ansible stops the block at it without a message of its own.
+    - name: Fail when the sender could not be reached
+      ansible.builtin.fail:
+        msg: "{{ direction.from }} could not be reached while its ports to {{ direction.to }} were probed, so nothing was proven about them. Its listener's job file on {{ direction.to }} was cleaned up."
+      when: >-
+        cluster_udp_sent.unreachable | default(false)
+        or (cluster_tcp_results.results | default([]) | selectattr('unreachable', 'defined') | list | length > 0)

@@ -182,9 +182,14 @@ class ClusterProblemTests(unittest.TestCase):
         )
 
     # Review finding udp-fail-open: a bound port counts only when corosync shows that link connected.
-    def test_a_bound_udp_port_counts_only_when_corosync_shows_its_link_connected(self):
-        busy = {"expected": [5405], "received": [], "busy": [5405], "errors": []}
+    def test_a_bound_udp_port_counts_only_when_corosync_holds_it_and_shows_its_link_connected(self):
+        busy = {"expected": [5405], "received": [], "busy": [5405], "errors": [], "held_by_corosync": [5405]}
         self.assertEqual(self.problems(reach={"b to a": {"tcp": {}, "udp": {**busy, "linked": True}}}), [])
+        # An unrelated listener on the port is no excuse, however healthy the link is.
+        self.assertEqual(
+            self.problems(reach={"b to a": {"tcp": {}, "udp": {**busy, "held_by_corosync": [], "linked": True}}}),
+            ["UDP 5405 does not reach from b to a."],
+        )
         self.assertEqual(
             self.problems(reach={"b to a": {"tcp": {}, "udp": {**busy, "linked": False}}}),
             ["UDP 5405 does not reach from b to a."],
@@ -206,6 +211,21 @@ class ClusterProblemTests(unittest.TestCase):
         self.assertTrue(CLUSTER.pve_link_connected(connected))
         self.assertFalse(CLUSTER.pve_link_connected(connected.replace("connected", "disconnected")))
         self.assertFalse(CLUSTER.pve_link_connected("nodeid: 2 reachable\n"))
+
+    # Review finding udp-cluster-host-exemption: a link to another node says nothing about this sender.
+    def test_only_the_link_to_the_sender_counts_and_only_corosyncs_own_port_is_held_by_corosync(self):
+        two = (
+            "nodeid: 2 reachable\n   LINK: 0 udp (192.0.2.5->192.0.2.6) enabled connected mtu: 1397\n"
+            "nodeid: 3 reachable\n   LINK: 0 udp (192.0.2.5->192.0.2.7) enabled disconnected mtu: 1397\n"
+        )
+        self.assertTrue(CLUSTER.pve_link_connected(two, "192.0.2.6"))
+        self.assertFalse(CLUSTER.pve_link_connected(two, "192.0.2.7"))
+        self.assertFalse(CLUSTER.pve_link_connected(two, "192.0.2.8"))
+        sockets = (
+            'UNCONN 0 0 192.0.2.5:5405 0.0.0.0:* users:(("corosync",pid=811,fd=21))\n'
+            'UNCONN 0 0 0.0.0.0:5406 0.0.0.0:* users:(("nc",pid=912,fd=3))\n'
+        )
+        self.assertEqual(CLUSTER.pve_udp_held_by_corosync(sockets, [5405, 5406, 5407]), [5405])
 
     # Review finding resume-topology: the same short name at another address is another cluster.
     def test_a_resume_needs_exactly_the_two_named_nodes_at_their_addresses(self):
@@ -256,7 +276,7 @@ class ClusterProblemTests(unittest.TestCase):
 
     # Review finding udp-fail-open: a busy port on a cluster node is reported, not hidden.
     def test_a_busy_udp_port_judged_by_the_link_state_is_reported_as_not_probed(self):
-        reach = {"a to b": {"udp": {"expected": [5405, 5406], "received": [5406], "busy": [5405], "linked": True}, "tcp": {}}}
+        reach = {"a to b": {"udp": {"expected": [5405, 5406], "received": [5406], "busy": [5405], "held_by_corosync": [5405], "linked": True}, "tcp": {}}}
         self.assertEqual(
             CLUSTER.pve_reach_unproven(reach, ["b"]),
             ["UDP 5405 into b is held by corosync and was not probed; corosync shows the link connected."],
@@ -291,6 +311,24 @@ class ClusterProblemTests(unittest.TestCase):
         self.assertIn("leaves the new node out", excluded)
         (content,) = CLUSTER.pve_storage_conflicts(own, [{**same[0], "content": "iso"}], "node-b")
         self.assertIn("not the new node's own", content)
+
+    # Review finding non-thin storage: every supported setting is put back, compared and read back; an unknown one is refused.
+    def test_an_own_storage_keeps_every_setting_it_had_and_one_that_cannot_be_kept_is_refused(self):
+        entry = {"storage": "scratch", "type": "dir", "path": "/scratch", "content": "images", "is_mountpoint": "1", "content-dirs": "images=photos", "disable": 1, "digest": "abc"}
+        self.assertEqual(
+            CLUSTER.pve_storage_add_args(entry, "node-b"),
+            ["pvesm", "add", "dir", "scratch", "--path", "/scratch", "--content", "images", "--content-dirs", "images=photos", "--is_mountpoint", "1", "--disable", "1", "--nodes", "node-b"],
+        )
+        self.assertEqual(CLUSTER.pve_storages_unrepresentable([entry]), [])
+        (refused,) = CLUSTER.pve_storages_unrepresentable([{**entry, "future-setting": "x"}])
+        self.assertIn("setting future-setting", refused)
+        back = {**entry, "nodes": "node-b"}
+        self.assertEqual(CLUSTER.pve_storages_back_problems([entry], [back], "node-b"), [])
+        (mount,) = CLUSTER.pve_storages_back_problems([entry], [{**back, "is_mountpoint": "0"}], "node-b")
+        self.assertIn("differing in is_mountpoint", mount)
+        (missing,) = CLUSTER.pve_storages_back_problems([entry], [], "node-b")
+        self.assertIn("storage scratch is not in the cluster after it was put back", missing)
+        self.assertEqual(CLUSTER.pve_storages_expected_active([entry, {**entry, "storage": "on", "disable": 0}]), ["on"])
 
     def test_the_storages_of_a_node_without_a_thin_pool_are_judged_before_anything_is_written(self):
         nothin = facts("node-b", "192.0.2.6", thin_pool=False, bridge={"method": "dhcp", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"})

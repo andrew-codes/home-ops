@@ -5,23 +5,10 @@
 # input of the helper, in a pipelined task with no_log, and from there to the standard input of
 # pvecm add: it is on no command line and in no file Ansible stages.
 
-# A join replaces the node's storage.cfg, so what a node without a thin pool had of its own is
-# read first, kept in a file outside /etc/pve, and put back after the join (cluster-after.yml).
-# A run that resumes after the join reads the file again, so it cannot skip the restoration.
-- name: Read the new node's own storages before the join
-  ansible.builtin.command: pvesh get /storage --output-format json
-  register: cluster_own_read
-  changed_when: false
-  check_mode: false
-  when: cluster_restrict_local_lvm | bool and not cluster_facts.thin_pool and not cluster_facts.corosync.present
-
-- name: Keep them in a file that the join does not replace
-  ansible.builtin.copy:
-    content: "{{ cluster_own_read.stdout }}"
-    dest: "{{ cluster_own_storages_file }}"
-    mode: "0600"
-  when: cluster_own_read is not skipped
-
+# A join replaces the node's storage.cfg, so what a node without a thin pool had of its own was
+# kept in a file outside /etc/pve before pve-next changed (cluster-create.yml) and is put back
+# after the join (cluster-after.yml). A run that resumes after the join reads the file again, so
+# it cannot skip the restoration.
 - name: Read the kept storages
   ansible.builtin.slurp:
     src: "{{ cluster_own_storages_file }}"

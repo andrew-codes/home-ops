@@ -19,7 +19,7 @@ const readReservations = async (
   const get = configurationApi.get as (name: string) => Promise<string>
   if (!env.UNIFI_TLS_FINGERPRINT) {
     throw new Error(
-      "UNIFI_TLS_FINGERPRINT is not set. The router's reservations are read only from a controller whose certificate is pinned: run `nx run unifi:probe` to see it, then set it.",
+      "UNIFI_TLS_FINGERPRINT is not set. The router's reservations are read only from a controller whose certificate is pinned: read the controller certificate's SHA-256 fingerprint without logging in (`openssl s_client -connect <controller>:443 </dev/null | openssl x509 -noout -fingerprint -sha256`), compare it with the one the controller's own certificate page shows, then set it. `nx run unifi:probe` logs in, so it is not for finding the first pin.",
     )
   }
   const transport = createHttpsTransport({

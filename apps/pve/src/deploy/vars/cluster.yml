@@ -58,6 +58,16 @@ cluster_join_timeout: 300
 # Where the nodes reach corosync-qnetd on the PBS VM; only the tests change the first.
 cluster_qdevice_reach: "{{ cluster_qdevice_host | default('') }}"
 cluster_qdevice_port: 5403
+# The port corosync-qdevice-tool reports for the QNetd host; the port above is only where the nodes test it.
+cluster_qdevice_endpoint_port: "{{ cluster_qdevice_port }}"
+# Where pve-next records the PBS VM's verified host key for pvecm qdevice setup.
+cluster_known_hosts_file: /root/.ssh/known_hosts
 
 # Where the new node keeps its own storages across a join, which replaces /etc/pve. Only the tests change it.
 cluster_own_storages_file: /root/.pve-cluster-own-storages.json
+
+# The comment that marks the cluster root key's line on the PBS VM (resources/pbs writes it, with
+# a timer of the name below that removes it again), and the file that line is in.
+cluster_setup_grant_marker: home-ops-cluster-setup
+cluster_setup_grant_timer: home-ops-cluster-key-expiry
+cluster_pbs_authorized_keys: /root/.ssh/authorized_keys

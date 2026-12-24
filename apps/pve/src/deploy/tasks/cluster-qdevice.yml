@@ -84,6 +84,6 @@
   loop: "{{ cluster_qdevice_state.results }}"
   loop_control:
     label: "{{ item.item }}"
-  when: item.rc != 0 or item.stdout is not search('(?m)^\\s*QNetd host:\\s*' ~ (cluster_qdevice_host | regex_escape) ~ ':') or item.stdout is not search('(?mi)^\\s*State:\\s*Connected')
+  when: item.rc != 0 or item.stdout is not search('(?m)^\\s*QNetd host:\\s*' ~ (cluster_qdevice_host | regex_escape) ~ ':' ~ cluster_qdevice_endpoint_port ~ '\\s*$') or item.stdout is not search('(?mi)^\\s*State:\\s*Connected')
 # The cluster root key stays on the PBS VM until scripts/cluster.ts has run cluster-revoke.yml,
 # which it does after every join run, whether it succeeded or not.

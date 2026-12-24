@@ -1,13 +1,15 @@
 ---
 # Before anything changes membership: the PBS VM the third vote needs is reachable from both
 # nodes (corosync-qnetd's TCP port) and pve-next can log in to it as root with its own key,
-# which pvecm qdevice setup does on first contact. A host key pve-next already trusts is
-# enforced; on first contact both nodes must see the same key, and cluster-create.yml (join
-# mode only) writes the trust. Changes nothing.
+# which pvecm qdevice setup does. The PBS VM is trusted only under the host key the operator
+# verified at its console (cluster_pbs_host_key): both nodes must see exactly that key, and the
+# login from pve-next is tried with it as the only known key. Changes nothing.
 - name: Require the address of the PBS VM
   ansible.builtin.assert:
-    that: cluster_qdevice_host is defined and cluster_qdevice_host | trim | length > 0
-    fail_msg: The third vote is the PBS VM, but its address (pbs/ip) is empty. Nothing was changed.
+    that:
+      - cluster_qdevice_host is defined and cluster_qdevice_host | trim | length > 0
+      - cluster_pbs_host_key is defined and cluster_pbs_host_key | trim | length > 0
+    fail_msg: The third vote is the PBS VM, but its address (pbs/ip) or its verified host key (pbs/ssh-host-key) is empty. Nothing was changed.
     quiet: true
   run_once: true
 
@@ -26,18 +28,8 @@
   check_mode: false
   run_once: true
 
-- name: Read whether pve-next already trusts a host key of the PBS VM
-  ansible.builtin.command: "ssh-keygen -F {{ cluster_qdevice_host }}"
-  delegate_to: "{{ cluster_first_host }}"
-  environment: "{{ hostvars[cluster_first_host].cluster_environment | default({}) }}"
-  register: cluster_witness_known
-  changed_when: false
-  failed_when: false
-  check_mode: false
-  run_once: true
-
 - name: Read the host key of the PBS VM as each node sees it
-  ansible.builtin.command: "ssh-keyscan -T 5 -t ed25519 {{ cluster_qdevice_host }}"
+  ansible.builtin.command: "ssh-keyscan -T 5 -t {{ cluster_pbs_host_key.split(' ') | first }} {{ cluster_qdevice_host }}"
   delegate_to: "{{ item }}"
   environment: "{{ hostvars[item].cluster_environment | default({}) }}"
   loop:
@@ -59,12 +51,15 @@
         -o,
         ConnectTimeout=10,
         -o,
-        "StrictHostKeyChecking={{ 'yes' if cluster_witness_known.rc == 0 else 'no' }}",
+        StrictHostKeyChecking=yes,
         -o,
-        "UserKnownHostsFile={{ '~/.ssh/known_hosts' if cluster_witness_known.rc == 0 else '/dev/null' }}",
+        UserKnownHostsFile=/dev/stdin,
+        -o,
+        GlobalKnownHostsFile=/dev/null,
         "root@{{ cluster_qdevice_host }}",
         "true",
       ]
+    stdin: "{{ cluster_qdevice_host }} {{ cluster_pbs_host_key }}"
   delegate_to: "{{ cluster_first_host }}"
   environment: "{{ hostvars[cluster_first_host].cluster_environment | default({}) }}"
   register: cluster_witness_login
@@ -73,11 +68,15 @@
   check_mode: false
   run_once: true
 
-# After the setup the root key is revoked (cluster-qdevice.yml), so a later run does not need it.
-- name: Read whether the Qdevice talks to the PBS VM already
+# The Qdevice of each node is read on that node: a witness that only pve-next talks to, or that
+# another address answers for, is not the PBS VM.
+- name: Read whether each node's Qdevice talks to the PBS VM already
   ansible.builtin.command: corosync-qdevice-tool -s
-  delegate_to: "{{ cluster_first_host }}"
-  environment: "{{ hostvars[cluster_first_host].cluster_environment | default({}) }}"
+  delegate_to: "{{ item }}"
+  environment: "{{ hostvars[item].cluster_environment | default({}) }}"
+  loop:
+    - "{{ cluster_first_host }}"
+    - "{{ cluster_new_host }}"
   register: cluster_witness_state
   changed_when: false
   failed_when: false
@@ -89,9 +88,7 @@
     cluster_witness:
       tcp: "{{ cluster_witness_tcp.results | rejectattr('failed') | list | length == 2 }}"
       login: "{{ cluster_witness_login.rc == 0 }}"
-      keys_agree: >-
-        {{ cluster_witness_keys.results | map(attribute='rc') | select('equalto', 0) | list | length == 2
-        and (cluster_witness_keys.results | map(attribute='stdout') | map('trim') | unique | list | length == 1)
-        and (cluster_witness_keys.results[0].stdout | trim | length > 0) }}
-      configured: "{{ cluster_witness_state.rc == 0 and cluster_witness_state.stdout is search('(?m)^\\s*QNetd host:\\s*' ~ (cluster_qdevice_host | regex_escape) ~ ':') }}"
+      keys_agree: "{{ cluster_witness_keys.results | map(attribute='stdout') | list | pve_host_keys_match(cluster_pbs_host_key) and (cluster_witness_keys.results | map(attribute='rc') | select('equalto', 0) | list | length == 2) }}"
+      endpoints: "{{ cluster_witness_state.results | map(attribute='stdout') | list | pve_qdevice_endpoints(cluster_qdevice_host ~ ':' ~ cluster_qdevice_endpoint_port) }}"
+      configured: "{{ cluster_witness_state.results | map(attribute='stdout') | list | pve_qdevice_endpoints(cluster_qdevice_host ~ ':' ~ cluster_qdevice_endpoint_port) | selectattr('state', 'equalto', 'ours') | list | length == 2 }}"
   run_once: true

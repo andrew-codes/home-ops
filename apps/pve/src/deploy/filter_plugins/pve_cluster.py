@@ -99,11 +99,7 @@ def pve_cluster_problems(first, new, settings):
             problems.append("The storages of a node could not be read, so the new node's own storages cannot be kept for the join.")
         else:
             own = json.loads(storages["new"])
-            for entry in own:
-                if entry["type"] != "dir":
-                    problems.append(
-                        "The new node has the storage %s of type %s, which cannot be put back after the join. Remove it first." % (entry["storage"], entry["type"])
-                    )
+            problems.extend(pve_storages_unrepresentable(own))
             problems.extend(pve_storage_conflicts(own, json.loads(storages["first"]), new["hostname"]))
 
     if not new["thin_pool"] and not settings.get("restrict_local_lvm"):
@@ -115,10 +111,18 @@ def pve_cluster_problems(first, new, settings):
     if witness is not None:
         if not witness["tcp"]:
             problems.append("The PBS VM's qnetd port does not answer from both nodes. Run pbs:deploy with PBS_QDEVICE=1 first.")
+        for state in witness.get("endpoints", []):
+            if state["state"] == "other":
+                problems.append("A node's Qdevice talks to another witness than the PBS VM. Remove it with pvecm qdevice remove first.")
+                break
+        if witness.get("endpoints") and any(state["state"] == "ours" for state in witness["endpoints"]) and not witness.get("configured"):
+            problems.append("The Qdevice is set up for the PBS VM on one node only. Remove it with pvecm qdevice remove and set it up again.")
+        if witness.get("configured") and not all(state["connected"] for state in witness["endpoints"]):
+            problems.append("The Qdevice is set up for the PBS VM but not connected on both nodes.")
         if not witness["login"] and not witness.get("configured"):
             problems.append("pve-next cannot log in to the PBS VM as root with its own key, which the Qdevice setup needs. Run pbs:deploy with PBS_QDEVICE=1 first.")
         if not witness.get("keys_agree", True):
-            problems.append("The two nodes see different SSH host keys at the PBS VM's address, so one of them is not talking to the PBS VM.")
+            problems.append("A node sees another SSH host key at the PBS VM's address than the one verified for it (pbs/ssh-host-key), so that node is not talking to the PBS VM.")
 
     expected = settings.get("expected_names")
     if expected is not None:
@@ -198,7 +202,8 @@ def pve_reach_problems(reach, corosync_hosts=(), directions=(), tcp_ports=()):
             continue
         if udp.get("errors"):
             problems.append("UDP %s could not be listened on at %s for a reason other than being in use." % (_ranges(udp["errors"]), direction.split(" to ")[-1]))
-        exempt = udp["busy"] if udp.get("linked") else []
+        # A busy port is excused only when corosync holds it and its link to this sender is connected.
+        exempt = [port for port in udp["busy"] if port in udp.get("held_by_corosync", [])] if udp.get("linked") else []
         missing = [port for port in udp["expected"] if port not in udp["received"] and port not in exempt and port not in udp.get("errors", [])]
         if missing:
             problems.append("UDP %s does not reach from %s." % (_ranges(missing), direction))
@@ -211,7 +216,7 @@ def pve_reach_unproven(reach, corosync_hosts=()):
     for direction, result in sorted(reach.items()):
         udp = result.get("udp")
         if udp is not None and udp["busy"] and udp.get("linked"):
-            missing = [port for port in udp["busy"] if port not in udp["received"]]
+            missing = [port for port in udp["busy"] if port not in udp["received"] and port in udp.get("held_by_corosync", [])]
             if missing:
                 lines.append("UDP %s into %s is held by corosync and was not probed; corosync shows the link connected." % (_ranges(missing), direction.split(" to ")[-1]))
     return lines
@@ -228,9 +233,53 @@ def pve_join_result(text, rc=None):
     return {"ok": False, "message": "The join helper returned nothing usable (status %s), so the state of the join is unknown." % rc}
 
 
-def pve_link_connected(text):
-    """True when `corosync-cfgtool -n` lists at least one knet link and every one of them is connected."""
+def pve_host_keys_match(scans, pinned):
+    """True when every scan of a host's keys holds exactly the pinned key (type and blob)."""
+    wanted = str(pinned).split()[:2]
+    if len(wanted) != 2 or not scans:
+        return False
+    for scan in scans:
+        keys = [line.split()[1:3] for line in str(scan).splitlines() if line.strip() and not line.startswith("#")]
+        if keys != [wanted]:
+            return False
+    return True
+
+
+def pve_udp_held_by_corosync(text, ports):
+    """The ports among `ports` that `ss -H -lunp` shows bound by the corosync process."""
+    held = set()
+    for line in (text or "").splitlines():
+        match = re.match(r"^\S+\s+\d+\s+\d+\s+\S*:(\d+)\s.*users:\(\(\"corosync\"", line.strip())
+        if match and int(match.group(1)) in {int(port) for port in ports}:
+            held.add(int(match.group(1)))
+    return sorted(held)
+
+
+def pve_qdevice_endpoints(outputs, endpoint):
+    """For each node's `corosync-qdevice-tool -s` output: {"state": "none"|"ours"|"other", "connected": bool}.
+
+    "ours" is a QNetd host line of exactly `endpoint` (address and port); "other" is any other one.
+    """
+    results = []
+    for text in outputs:
+        match = re.search(r"(?m)^\s*QNetd host:\s*(\S+)\s*$", text or "")
+        if not match:
+            results.append({"state": "none", "connected": False})
+            continue
+        connected = re.search(r"(?mi)^\s*State:\s*Connected\s*$", text) is not None
+        results.append({"state": "ours" if match.group(1) == endpoint else "other", "connected": connected})
+    return results
+
+
+def pve_link_connected(text, peer=None):
+    """True when `corosync-cfgtool -n` lists knet links and every one of them is connected.
+
+    With `peer`, only the links to that address count, and at least one must exist: a connected
+    link to another node says nothing about this one.
+    """
     links = [line for line in (text or "").splitlines() if line.strip().startswith("LINK:")]
+    if peer is not None:
+        links = [line for line in links if "->%s)" % peer in line]
     return bool(links) and all(re.search(r"\bconnected\b", line) and "disconnected" not in line for line in links)
 
 
@@ -304,11 +353,70 @@ def _content(entry):
     return set(filter(None, str(entry.get("content") or "").split(",")))
 
 
+# What a directory storage can carry that pvesm add takes back, in the option names pvesm uses.
+# A key of the entry that is in neither list is not known to be restorable, so it is refused.
+_STORAGE_OPTIONS = {
+    "path": "--path",
+    "content": "--content",
+    "content-dirs": "--content-dirs",
+    "is_mountpoint": "--is_mountpoint",
+    "disable": "--disable",
+    "shared": "--shared",
+    "mkdir": "--mkdir",
+    "preallocation": "--preallocation",
+    "prune-backups": "--prune-backups",
+    "max-protected-backups": "--max-protected-backups",
+    "snapshot-as-volume-chain": "--snapshot-as-volume-chain",
+}
+_STORAGE_IDENTITY = {"storage", "type", "nodes", "digest"}
+
+
+def _same(key, a, b):
+    if key == "content":
+        return _content({"content": a}) == _content({"content": b})
+    return _setting(a) == _setting(b)
+
+
+def _setting(value):
+    if value is True:
+        return "1"
+    if value is False:
+        return "0"
+    return str(value)
+
+
+def pve_storages_unrepresentable(own):
+    """What of the new node's own storages cannot be put back with every setting after the join."""
+    problems = []
+    for entry in own:
+        if entry["type"] != "dir":
+            problems.append(
+                "The new node has the storage %s of type %s, which cannot be put back after the join. Remove it first." % (entry["storage"], entry["type"])
+            )
+            continue
+        unknown = sorted(key for key in entry if key not in _STORAGE_OPTIONS and key not in _STORAGE_IDENTITY)
+        if unknown:
+            problems.append(
+                "The new node's storage %s has the setting %s, which the join cannot put back. Remove the setting or the storage first."
+                % (entry["storage"], ", ".join(unknown))
+            )
+    return problems
+
+
+def pve_storage_add_args(entry, new_hostname):
+    """The pvesm add arguments that recreate a directory storage with every setting it had, restricted to the new node."""
+    args = ["pvesm", "add", "dir", entry["storage"]]
+    for key, option in _STORAGE_OPTIONS.items():
+        if key in entry:
+            args += [option, _setting(entry[key])]
+    return args + ["--nodes", new_hostname]
+
+
 def pve_storage_conflicts(own, now, new_hostname=None):
     """A storage of the cluster that has the id of one the new node had but is another storage.
 
-    Another type, another directory path, other content or a restriction to nodes that leave the new
-    node out all make it another storage.
+    Another type, or another value of any setting the entry had, makes it another storage, and so
+    does a restriction to nodes that leave the new node out.
     """
     current = _by_name(now)
     problems = []
@@ -316,13 +424,18 @@ def pve_storage_conflicts(own, now, new_hostname=None):
         other = current.get(entry["storage"])
         if other is None:
             continue
-        differs = other.get("type") != entry["type"] or (entry["type"] == "dir" and other.get("path") != entry.get("path"))
-        if not differs and entry.get("content") is not None and _content(other) != _content(entry):
-            differs = True
-        if differs:
+        differing = [key for key in _STORAGE_OPTIONS if key in entry and (key not in other or not _same(key, other[key], entry[key]))]
+        if other.get("type") != entry["type"] or differing:
             problems.append(
-                "The cluster has a storage %s that is not the new node's own (%s %s against %s %s). Rename one of them and run the join again."
-                % (entry["storage"], other.get("type"), other.get("path", ""), entry["type"], entry.get("path", ""))
+                "The cluster has a storage %s that is not the new node's own (%s %s against %s %s%s). Rename one of them and run the join again."
+                % (
+                    entry["storage"],
+                    other.get("type"),
+                    other.get("path", ""),
+                    entry["type"],
+                    entry.get("path", ""),
+                    ", differing in " + ", ".join(differing) if differing else "",
+                )
             )
         elif new_hostname and other.get("nodes") and new_hostname not in str(other["nodes"]).split(","):
             problems.append(
@@ -330,6 +443,19 @@ def pve_storage_conflicts(own, now, new_hostname=None):
                 % (entry["storage"], other["nodes"])
             )
     return problems
+
+
+def pve_storages_back_problems(own, now, new_hostname):
+    """What the new node still shows differently from its own directory storages after they were put back."""
+    present = _by_name(now)
+    problems = pve_storage_conflicts(own, now, new_hostname)
+    problems += ["The storage %s is not in the cluster after it was put back." % e["storage"] for e in own if e["type"] == "dir" and e["storage"] not in present]
+    return problems
+
+
+def pve_storages_expected_active(own):
+    """The ids of the restored storages that the new node must show as active: those not disabled."""
+    return [entry["storage"] for entry in own if entry["type"] == "dir" and _setting(entry.get("disable", 0)) in ("0", "")]
 
 
 def pve_storages_to_restore(own, now):
@@ -351,12 +477,19 @@ class FilterModule:
             "pve_udp_expected": pve_udp_expected,
             "pve_reach_unproven": pve_reach_unproven,
             "pve_link_connected": pve_link_connected,
+            "pve_qdevice_endpoints": pve_qdevice_endpoints,
+            "pve_udp_held_by_corosync": pve_udp_held_by_corosync,
+            "pve_host_keys_match": pve_host_keys_match,
             "pve_join_result": pve_join_result,
             "pvecm_status": pvecm_status,
             "pve_version_lines": pve_version_lines,
             "pve_active_storages": pve_active_storages,
             "pve_storage_list_ok": pve_storage_list_ok,
             "pve_storage_conflicts": pve_storage_conflicts,
+            "pve_storages_unrepresentable": pve_storages_unrepresentable,
+            "pve_storages_back_problems": pve_storages_back_problems,
+            "pve_storage_add_args": pve_storage_add_args,
+            "pve_storages_expected_active": pve_storages_expected_active,
             "pve_storages_to_restore": pve_storages_to_restore,
             "pve_storages_lost": pve_storages_lost,
         }

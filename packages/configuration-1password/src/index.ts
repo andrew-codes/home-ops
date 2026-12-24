@@ -210,6 +210,9 @@ const secretNames = [
   "pbs/backup-username",
   "pbs/backup-password",
   "pbs/fingerprint",
+  // The verified public host key of the PBS VM (ssh-ed25519 AAAA...), read at its console
+  // (apps/pve README, "Forming the cluster"). The cluster commands refuse any other key.
+  "pbs/ssh-host-key",
   "andrew-mbp/public-key",
   "pve-nas-iso/username",
   "pve-nas-iso/password",
@@ -217,6 +220,8 @@ const secretNames = [
   // so the old host's proxmox/* and pve-nas-iso/* values stay what apps still read.
   "pve-next/host",
   "pve-next/password",
+  // The verified public host key of pve-next, read at its console, and of the second node below.
+  "pve-next/ssh-host-key",
   "proxmox-ssh-key/public",
   "pve-next-iso/share",
   "pve-next-iso/username",
@@ -227,6 +232,7 @@ const secretNames = [
   "pve-node-2/hostname",
   "pve-node-2/host",
   "pve-node-2/password",
+  "pve-node-2/ssh-host-key",
   // The windows-dev VM (resources/windows-dev). The address is the DHCP
   // reservation of the VM. The account is the local administrator the
   // unattended install creates. `public` is the operator's SSH public key

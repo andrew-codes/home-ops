@@ -18,6 +18,10 @@
     # node addresses and the cluster root key only when PBS_QDEVICE=1. See README.md#cluster-qdevice.
     pbs_qdevice_enabled: false
     pbs_qdevice_port: 5403
+    # Marker and timer name that apps/pve/src/deploy/vars/cluster.yml revokes the grant by.
+    pbs_cluster_grant_marker: home-ops-cluster-setup
+    pbs_cluster_grant_timer: home-ops-cluster-key-expiry
+    pbs_cluster_grant_hours: 4
     nut_server_port: 3493
     nut_ups_name: ups
     # Where VictoriaMetrics (InfluxDB write) and VictoriaLogs (syslog) are
@@ -692,11 +696,37 @@
       when: pbs_qdevice_enabled | bool
       tags: [qdevice]
 
+    # The grant is for `pvecm qdevice setup` only: it is limited to the two nodes' addresses, carries
+    # a marker that apps/pve's cluster-revoke.yml removes it by, and ends by itself after the timer
+    # below, so a run that never reaches its cleanup cannot leave root access behind for good.
     - name: Authorize the cluster root key for root, for the setup
       ansible.posix.authorized_key:
         user: root
         key: "{{ pbs_cluster_root_key }}"
+        key_options: 'from="{{ pbs_qdevice_nodes | join(",") }}",no-port-forwarding,no-agent-forwarding,no-X11-forwarding'
+        comment: "{{ pbs_cluster_grant_marker }}"
         state: present
+      when: pbs_qdevice_enabled | bool
+      tags: [qdevice]
+
+    - name: Forget an earlier expiry of the setup grant
+      ansible.builtin.command: systemctl stop {{ pbs_cluster_grant_timer }}.timer
+      register: pbs_grant_timer_stop
+      changed_when: false
+      failed_when: pbs_grant_timer_stop.rc not in [0, 5]
+      when: pbs_qdevice_enabled | bool
+      tags: [qdevice]
+
+    - name: Remove the setup grant by itself after the setup window
+      ansible.builtin.command:
+        argv:
+          - systemd-run
+          - "--unit={{ pbs_cluster_grant_timer }}"
+          - "--on-active={{ pbs_cluster_grant_hours }}h"
+          - /bin/sed
+          - -i
+          - "/{{ pbs_cluster_grant_marker }}/d"
+          - /root/.ssh/authorized_keys
       when: pbs_qdevice_enabled | bool
       tags: [qdevice]
 

@@ -1,0 +1,185 @@
+import { probeSshLogin, withSshPublicKeyIdentities } from "../index"
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process"
+import { promisify } from "node:util"
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import net from "node:net"
+import { tmpdir, userInfo } from "node:os"
+import { join } from "node:path"
+
+// Intent: the captain's choice on HOO-612 "Pin three verified keys; recheck a key when it
+// changes". A deploy connection to a node with a pinned host key logs in to that key only;
+// the same node under another key, a rebuilt machine, is refused until the new key is
+// verified. Real ssh against one unprivileged sshd.
+const SSHD = "/usr/sbin/sshd"
+const available =
+  spawnSync(SSHD, ["-V"]).error === undefined &&
+  spawnSync("ssh-keygen", ["-?"]).error === undefined
+
+const freePort = (): Promise<number> =>
+  new Promise((resolve) => {
+    const server = net.createServer()
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address() as net.AddressInfo
+      server.close(() => resolve(port))
+    })
+  })
+
+;(available ? test : test.skip)(
+  "a pinned host key is the only one the deploy's connection accepts",
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pinned-host-key-"))
+    const stops: Array<() => void> = [
+      () => rmSync(dir, { recursive: true, force: true }),
+    ]
+    try {
+      const keygen = (name: string, comment = name): string => {
+        execFileSync("ssh-keygen", [
+          "-q",
+          "-t",
+          "ed25519",
+          "-N",
+          "",
+          "-C",
+          comment,
+          "-f",
+          join(dir, name),
+        ])
+        return readFileSync(join(dir, `${name}.pub`), "utf8").trim()
+      }
+      const operator = keygen("operator")
+      const hostKey = keygen("host")
+      const otherHostKey = keygen("other")
+      const user = userInfo().username
+      const port = await freePort()
+      writeFileSync(join(dir, "auth"), `${operator}\n`)
+      writeFileSync(
+        join(dir, "sshd"),
+        [
+          `Port ${port}`,
+          "ListenAddress 127.0.0.1",
+          `HostKey ${join(dir, "host")}`,
+          `AuthorizedKeysFile ${join(dir, "auth")}`,
+          "PasswordAuthentication no",
+          "UsePAM no",
+          "StrictModes no",
+          `PidFile ${join(dir, "pid")}`,
+          "",
+        ].join("\n"),
+      )
+      const daemon = spawn(
+        SSHD,
+        ["-D", "-e", "-f", join(dir, "sshd"), "-E", join(dir, "log")],
+        {
+          stdio: "ignore",
+        },
+      )
+      stops.push(() => daemon.kill())
+      // HostKeyAlias keeps the lookup under the name the pin is written for, whatever the port.
+      const config = join(dir, "config")
+      writeFileSync(
+        config,
+        [
+          "Host node",
+          "  HostName 127.0.0.1",
+          `  Port ${port}`,
+          `  User ${user}`,
+          "  HostKeyAlias node",
+          "  LogLevel ERROR",
+          "",
+        ].join("\n"),
+      )
+      const socket = join(dir, "agent.sock")
+      const agent = spawn("ssh-agent", ["-D", "-a", socket], {
+        stdio: "ignore",
+      })
+      stops.push(() => agent.kill())
+      for (let wait = 0; !existsSync(socket); wait++) {
+        if (wait > 100) throw new Error("ssh-agent did not create its socket")
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+      execFileSync("ssh-add", [join(dir, "operator")], {
+        env: { ...process.env, SSH_AUTH_SOCK: socket },
+        stdio: "ignore",
+      })
+      writeFileSync(
+        config,
+        `${readFileSync(config, "utf8")}Host *\n  IdentityAgent ${socket}\n`,
+      )
+      const wrapper = join(dir, "ssh-wrapper")
+      writeFileSync(wrapper, `#!/bin/sh\nexec ssh -F ${config} "$@"\n`, {
+        mode: 0o755,
+      })
+      await new Promise((resolve) => setTimeout(resolve, 1500))
+
+      const attempt = (pinned: string) =>
+        withSshPublicKeyIdentities(
+          [operator],
+          "publickey",
+          async (select) => {
+            const identity = await select((args) =>
+              probeSshLogin(`${user}@node`, args, { sshCommand: wrapper }),
+            )
+            let output = ""
+            let refused = ""
+            try {
+              output = (
+                await promisify(execFile)(wrapper, [
+                  // Ansible's own option comes first when host key checking is left off.
+                  ...(identity.ansibleVars.ansible_host_key_checking === "true"
+                    ? []
+                    : ["-o", "StrictHostKeyChecking=no"]),
+                  ...identity.sshCommonArgs.split(" "),
+                  `${user}@node`,
+                  "echo",
+                  "reached",
+                ])
+              ).stdout
+            } catch (failure) {
+              refused = String(
+                (failure as { stderr?: Buffer }).stderr ?? failure,
+              )
+            }
+            return { identity, output: output.trim(), refused }
+          },
+          { destination: `${user}@node`, sshCommand: wrapper, hostKey: pinned },
+        )
+
+      const right = await attempt(hostKey)
+      expect(right.identity.found).toBe(true)
+      expect(right.identity.ansibleVars.ansible_host_key_checking).toBe("true")
+      expect(right.output).toBe("reached")
+
+      // The same node under another key: not logged in, and the deploy's options refuse it.
+      const changed = await attempt(otherHostKey)
+      expect(changed.identity.found).toBe(false)
+      expect(changed.output).toBe("")
+      expect(changed.refused).toContain("Host key verification failed")
+    } finally {
+      for (const stop of stops.reverse()) {
+        try {
+          stop()
+        } catch {
+          // an already ended process is fine
+        }
+      }
+    }
+  },
+  60_000,
+)
+
+test("a host key that is not one public key line is refused before any connection", async () => {
+  await expect(
+    withSshPublicKeyIdentities(
+      ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPbsHostKeyStandIn operator"],
+      "publickey",
+      async () => undefined,
+      { destination: "root@node", hostKey: "not a key" },
+    ),
+  ).rejects.toThrow("not one public key line")
+})

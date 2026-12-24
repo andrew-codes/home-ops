@@ -197,6 +197,27 @@ describe("node-address run", () => {
     expect(lines.some((line) => line.startsWith("FAIL"))).toBe(true)
   })
 
+  // HOO-612 finding reservation-readback-identity: two records that share the selected ID make the write ambiguous.
+  test("refuses before any write a node whose ID is shared by a second record", async () => {
+    const { ok, writes, lines } = await runWith(
+      [
+        { ...pveNext },
+        { ...nodeB, fixed_ip: "192.0.2.77" },
+        {
+          _id: nodeB._id,
+          mac: "AA:BB:CC:00:00:77",
+          name: "unrelated",
+          use_fixedip: false,
+        },
+      ],
+      { UNIFI_NODE_ADDRESS: "apply" },
+    )
+
+    expect(ok).toBe(false)
+    expect(writes).toEqual([])
+    expect(lines.some((line) => line.startsWith("FAIL"))).toBe(true)
+  })
+
   test("refuses an address outside every network of the controller", async () => {
     const fake = controller([{ ...pveNext }, { ...nodeB }])
     const lines: string[] = []
