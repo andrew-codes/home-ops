@@ -215,7 +215,7 @@ SMB share (the live `/config` of Home Assistant, not the stale copy on the Synol
 
 ## Tailscale
 
-`deploy` installs Tailscale from its own apt repository for Ubuntu 24.04 and joins the tailnet with the
+`deploy` installs or upgrades Tailscale from its own apt repository for Ubuntu 24.04 and joins the tailnet with the
 hostname `firstmate` ([`tasks/tailscale.yml`](src/deployment/tasks/tailscale.yml)).
 
 - **Repository and key** are the ones tailscale.com's Ubuntu 24.04 instructions use:
@@ -224,8 +224,8 @@ hostname `firstmate` ([`tasks/tailscale.yml`](src/deployment/tasks/tailscale.yml
   [`vars/main.yml`](src/deployment/vars/main.yml), like the Infinitary package, so a rotated key stops
   the deploy instead of being trusted unseen. To move the pin, change the checksum after checking the key
   against Tailscale's docs.
-- **Only the join is configured.** No Tailscale SSH (SSH keeps its own key-only rules), no subnet routes,
-  no exit node, and DNS and every other setting keep Tailscale's defaults. The daemon is enabled at boot.
+- **Automatic updates are enabled.** Tailscale can install stable updates and restart without a maintenance window.
+  No Tailscale SSH, subnet routes or exit node are enabled. The daemon is enabled at boot.
 - **The auth key** comes from 1Password through the configuration API, like the password. Add the field
   `tailscale-auth-key` to the `firstmate-vm` item (`op://home-ops/firstmate-vm/tailscale-auth-key`; the
   existing `tailscale/auth-key` is for the exit-node LXC and windows-dev and is not reused, so the two can
@@ -240,11 +240,27 @@ hostname `firstmate` ([`tasks/tailscale.yml`](src/deployment/tasks/tailscale.yml
   its standard input. It is not in Terraform or the cloud-init snippet. If you stop the run during the join,
   the guest can still finish joining.
 - **Idempotent.** When `tailscale status` says the node is `Running`, the join is skipped and the key is
-  not needed or read by the play, so a second deploy changes nothing and a revoked or expired key does no
-  harm. The field can be deleted after the first join. If the node is not connected and the field is
-  empty, the deploy stops with a message saying so.
+  not needed or read by the play. A revoked or expired key does no harm. A later deploy can still
+  upgrade the package or enable automatic updates. The field can be deleted after the first join. A fresh
+  node without an auth key cannot join. If the daemon status is unsettled or a node key already exists while
+  login is needed, the deploy stops rather than rejoining.
 - `verify` checks that Tailscale is installed, `tailscaled` is active, and the node is `Running` with the
   tailnet name `firstmate` (a name collision would make it `firstmate-1`, which fails the check).
+
+### Updating Tailscale without a full deploy
+
+The captain runs `OP_VAULT=home-ops nx run firstmate-vm:tailscale-update` from Andrew’s MacBook Pro.
+It refreshes the signed Noble repository, upgrades only Tailscale, starts the daemon if needed and enables
+automatic updates. It never joins a tailnet or reads an auth key. A current package is not reinstalled.
+The update can interrupt tailnet connections. Drain crews and obtain approval before the first live rollout.
+
+Before the window, check the non-tailnet path read-only. From Andrew’s MacBook Pro, use the configured LAN
+address in `firstmate-vm/ip`, the `firstmate-vm/username` value and the operator SSH identity.
+Set `VM_LAN_IP` and `VM_USER` to those values, then run `ssh "$VM_USER@$VM_LAN_IP" 'hostname; systemctl is-active tailscaled'`.
+Confirm that the address is the LAN address, not a Tailscale address, and that the output identifies the VM
+and reports `active`. Do not run the deploy as a connectivity test. If LAN SSH fails, use the Proxmox console
+as the fallback and resolve access before the rollout. After an approved update, read `tailscale version`,
+`tailscale status`, and `systemctl is-active tailscaled`, then check the first mate, a worker and a remote session.
 
 ### Using RDP and the console together
 

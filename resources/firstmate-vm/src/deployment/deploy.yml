@@ -28,6 +28,9 @@
     - name: Tailscale
       ansible.builtin.import_tasks: tasks/tailscale.yml
 
+    - name: Configure automatic Tailscale updates
+      ansible.builtin.import_tasks: tasks/tailscale-auto-update.yml
+
     - name: Home Assistant config share
       ansible.builtin.import_tasks: tasks/home-assistant-config.yml
 

@@ -28,6 +28,8 @@ WRAPPER = f"""- hosts: localhost
   gather_facts: false
   vars:
     tailscale_hostname: firstmate
+    tailscale_status_retries: 1
+    tailscale_status_delay: 0
   tasks:
     - ansible.builtin.import_tasks: {TASKS}
 """
@@ -36,7 +38,7 @@ STAND_IN = f"""#!{sys.executable}
 import json, os, pathlib, sys
 argv = sys.argv[1:]
 if argv[:1] == ["status"]:
-    sys.stdout.write(json.dumps({{"BackendState": os.environ["STATE"]}}))
+    sys.stdout.write(json.dumps({{"BackendState": os.environ["STATE"], "HaveNodeKey": os.environ["HAVE_NODE_KEY"] == "true"}}))
     sys.exit(0)
 source = next(a.split("file:", 1)[1] for a in argv if a.startswith("--auth-key=file:"))
 key = open(source).read().strip()
@@ -58,7 +60,7 @@ ENDINGS = {
 
 @unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
 class TailscaleJoinTests(unittest.TestCase):
-    def run_play(self, key=KEY, state="NeedsLogin", exit_code=0, says=""):
+    def run_play(self, key=KEY, state="NeedsLogin", exit_code=0, says="", have_node_key=False):
         """Returns ansible's exit code, all it printed at -vvv, what each `tailscale up`
         recorded, and the files holding the key afterwards."""
         with tempfile.TemporaryDirectory() as directory:
@@ -89,6 +91,7 @@ class TailscaleJoinTests(unittest.TestCase):
                          ANSIBLE_LOCAL_TEMP=str(machine / "local"),
                          ANSIBLE_REMOTE_TMP=str(machine / "remote"),
                          MACHINE=str(machine), RECORD=str(record), STATE=state, SAYS=says,
+                         HAVE_NODE_KEY=str(have_node_key).lower(),
                          EXIT_CODE=str(exit_code)))
             left = [p.name for p in machine.rglob("*")
                     if p.is_file() and KEY.encode() in p.read_bytes()]
@@ -110,6 +113,20 @@ class TailscaleJoinTests(unittest.TestCase):
     def test_a_connected_node_is_left_alone_and_needs_no_key(self):
         returncode, output, calls, _ = self.run_play(key="", state="Running")
         self.assertEqual(returncode, 0, output)
+        self.assertEqual(calls, [])
+
+    def test_an_unsettled_node_does_not_join(self):
+        # The Tailscale update plan requires an enrolled node not to be rejoined.
+        for state in ("Starting", "Stopped", "NoState"):
+            with self.subTest(state=state):
+                returncode, output, calls, _ = self.run_play(state=state)
+                self.assertNotEqual(returncode, 0, output)
+                self.assertEqual(calls, [])
+
+    def test_an_existing_node_key_is_not_rejoined_when_login_is_needed(self):
+        # The Tailscale update plan requires an enrolled node not to be rejoined.
+        returncode, output, calls, _ = self.run_play(state="NeedsLogin", have_node_key=True)
+        self.assertNotEqual(returncode, 0, output)
         self.assertEqual(calls, [])
 
     def test_an_unconnected_node_without_a_key_fails_without_joining(self):
