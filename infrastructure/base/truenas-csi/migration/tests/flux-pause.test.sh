@@ -8,7 +8,7 @@
 # Runs the real scripts against a kubectl that keeps the state of every unit in files and lets Flux finish a
 # full round after every single call. That is the fastest Flux. The slowest is a round that was already running
 # when the pause began, and ends with the last pod of the app: it has cases of its own below.
-# Touches no cluster. Needs bash and awk. Prints PASS or FAIL per case, exits 1 on any FAIL.
+# Touches no cluster. Needs bash, awk and perl. Prints PASS or FAIL per case, exits 1 on any FAIL.
 set -uo pipefail
 TESTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MIG="$(cd "$TESTS/.." && pwd)"
@@ -312,8 +312,11 @@ new_cluster() { # every app up with 1 replica, every volume on the old class and
 run() {
   local script="$1" rc
   shift
+# A background job, or one started by nohup, begins with SIGINT or SIGHUP ignored, and bash cannot trap a signal
+  # ignored at entry. perl resets them to the default before the script starts, however the test was launched.
   local cmd=(env "PATH=$WORK/bin:$PATH" "KUBECTL=$WORK/bin/kubectl" "MIGRATE_STATE_DIR=$WORK/state" STORAGE_LINKS_CABLED=confirmed
-    STORAGE_PORTAL=new:3260 OLD_PORTAL=old:3260 "$MIG/$script" "$@" --yes)
+    STORAGE_PORTAL=new:3260 OLD_PORTAL=old:3260
+    perl -e '$SIG{INT} = $SIG{HUP} = $SIG{TERM} = "DEFAULT"; exec @ARGV or die "exec: $!"' -- "$MIG/$script" "$@" --yes)
   set -m
   if [ "${READER:-}" = tee ]; then
     "${cmd[@]}" 2>&1 </dev/null | tee "$WORK/out" >/dev/null &
