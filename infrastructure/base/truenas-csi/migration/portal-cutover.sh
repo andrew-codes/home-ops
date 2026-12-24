@@ -391,6 +391,21 @@ recycle_unit() {
     }
     pvs="$pvs $pv"
   done
+  # A unit with no workload in git, whose claims no pod mounts and that is detached, has no session to move. A
+  # workload added later attaches through the storage portal. Waiting for a reattach would abort `recycle all`
+  # at this unit. A unit that has a workload is always recycled.
+  local unused=1
+  [ -z "$V_SCALE" ] && [ -z "$V_STOP_FIRST" ] || unused=0
+  for pvc in $V_PVCS; do
+    [ "$unused" = 1 ] || break
+    pv="$(pv_of_pvc "$pvc")"
+    no_pods_using "$pvc" && node_released "$pv" && no_attachment_for "$pv" || unused=0
+  done
+  if [ "$unused" = 1 ] && [ -n "$pvs" ]; then
+    RECYCLE_SKIPPED=1
+    skip "unit $unit has no pod and its volumes are detached: nothing to recycle"
+    return 0
+  fi
   # Already on the storage portal: nothing to do.
   local all_new=1
   for pv in $pvs; do
@@ -471,13 +486,14 @@ phase_recycle() {
   local u
   for u in "${units[@]}"; do
     note "unit $u"
+    RECYCLE_SKIPPED=0
     recycle_unit "$u" || {
       restore_unit
       ACTIVE_UNIT=""
       echo "FAIL: unit $u. Fix the cause and run the same command again." >&2
       exit 1
     }
-    pass "unit $u is on $STORAGE_PORTAL"
+    [ "$RECYCLE_SKIPPED" = 1 ] || pass "unit $u is on $STORAGE_PORTAL"
   done
   echo "PASS: recycled ${units[*]}. Next: portal-cutover.sh verify"
 }

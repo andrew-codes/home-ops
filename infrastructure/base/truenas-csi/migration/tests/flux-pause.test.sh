@@ -283,7 +283,7 @@ new_cluster() { # every app up with 1 replica, every volume on the old class and
   echo ok >"$WORK/state/portal-cutover/canary.ok"
   cp "$WORK/rows" "$SIM/rows"
   echo on >"$SIM/flux/kustomization_default"
-  local ks hr op w pvcs p
+  local ks hr op w pvcs p u
   while read -r ks hr op w pvcs; do
     echo on >"$SIM/flux/kustomization_$ks"
     [ "$hr" = - ] || echo on >"$SIM/flux/helmrelease_$hr"
@@ -295,6 +295,16 @@ new_cluster() { # every app up with 1 replica, every volume on the old class and
       echo old:3260 >"$SIM/attached/$p"
     done
   done <"$WORK/rows"
+  # A unit with no workload keeps its bound claims. They are detached, as the attach-detach controller leaves
+  # a volume no pod uses, so recycle must skip them and not wait for a reattach.
+  for u in "${VOLUME_ORDER[@]}" "${MADE_ON_ISCSI[@]}"; do
+    load_volume "$u"
+    for p in $V_PVCS; do
+      [ -f "$SIM/class/$p" ] && continue
+      echo "nfs " >"$SIM/class/$p"
+      echo "pv-$p" >"$SIM/volume/$p"
+    done
+  done
 }
 
 # run SCRIPT ARGS... in a process group of its own, as a terminal does, so an interrupt stays inside it.

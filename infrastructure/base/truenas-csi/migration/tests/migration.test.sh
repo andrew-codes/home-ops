@@ -294,6 +294,7 @@ args="$*"
 case "$args" in
   *"get sc"*provisioner*) echo csi.truenas.io ;;
   *"get volumeattachment"*) printf '%s' "${STUB_VA:-}" ;;
+  *"get pods"*"--field-selector"*) printf '%s' "${STUB_PODS:-}" ;;
   *"get pvc"*volumeName*) echo "pv-${args##*get pvc }" | awk '{print $1}' ;;
   *"get helmrelease"*iscsiPortal*) echo "${STUB_HR_PORTAL:-192.168.20.1:3260}" ;;
   *".spec.replicas"*) echo "${STUB_REPLICAS:-1}" ;;
@@ -397,6 +398,15 @@ sed -n 's/^INFO: unit \([^ ]*\)$/\1/p' "$WORK/pc13.out" | while read -r u; do
 done | sort >"$WORK/recycled"
 t "recycle all goes to its end" grep -q '^PASS: recycled ' "$WORK/pc13.out"
 t "recycle all reaches every truenas-iscsi volume in git, each one once" diff "$WORK/in-git" "$WORK/recycled"
+
+# A claim that no pod mounts and that is detached has nothing to move, so recycle skips it and goes on. A claim that a
+# pod mounts, or that is still attached, is recycled as before.
+STORAGE_LINKS_CABLED=confirmed pc recycle home-assistant-app-daemon-config --dry-run --yes >"$WORK/pc14.out" 2>&1
+t "recycle skips a claim that no pod mounts and that is detached, and says so" bash -c "grep -q '^SKIP: unit home-assistant-app-daemon-config' '$WORK/pc14.out' && ! grep -q 'is on ' '$WORK/pc14.out' && grep -q '^PASS: recycled home-assistant-app-daemon-config' '$WORK/pc14.out'"
+STUB_PODS="home-assistant-app-daemon-x|home-assistant-app-daemon-config," STORAGE_LINKS_CABLED=confirmed pc recycle home-assistant-app-daemon-config --dry-run --yes >"$WORK/pc15.out" 2>&1
+t "recycle does not skip a claim that a pod mounts" bash -c "! grep -q '^SKIP: unit' '$WORK/pc15.out' && grep -q '^PASS: recycled ' '$WORK/pc15.out'"
+STORAGE_LINKS_CABLED=confirmed STUB_VA="$(va home-assistant-app-daemon-config "$OLD")" pc recycle home-assistant-app-daemon-config --dry-run --yes >"$WORK/pc16.out" 2>&1
+t "recycle does not skip a claim that is still attached" bash -c "! grep -q '^SKIP: unit' '$WORK/pc16.out' && grep -q '^PASS: recycled ' '$WORK/pc16.out'"
 
 # A volume that was made on iSCSI has nothing to move from. A phase that starts anyway stops the app, so this is
 # not a dry run: the stub logs what the script would do to the cluster.
