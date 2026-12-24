@@ -450,7 +450,8 @@ sys.exit(answer.get("rc", 0))
 """
 
 
-CMAP_LINK_0 = "totem.interface.0.knet_transport (str) = udp\ntotem.interface.0.linknumber (u8) = 0\n"
+# Native `corosync-cmapctl runtime.config.totem.interface.` output of a daemon whose corosync.conf names only linknumber 0.
+CMAP_LINK_0 = "runtime.config.totem.interface.0.mcastport (u16) = 5405\n"
 
 
 class FactsScriptTests(unittest.TestCase):
@@ -518,7 +519,7 @@ class FactsScriptTests(unittest.TestCase):
 
     def test_a_node_in_a_cluster_reports_its_name_and_members(self):
         self.corosync.write_text(COROSYNC_TWO_NODES)
-        self.answers["corosync-cmapctl totem.interface."] = {"stdout": CMAP_LINK_0}
+        self.answers["corosync-cmapctl runtime.config.totem.interface."] = {"stdout": CMAP_LINK_0}
         self.assertEqual(
             self.read()["corosync"],
             {
@@ -543,17 +544,23 @@ class FactsScriptTests(unittest.TestCase):
     # HOO-612 finding udp-cluster-host-exemption: the running daemon's ports come from its cmap, not from the file.
     def test_the_running_corosync_reports_its_own_ports_apart_from_the_file(self):
         self.corosync.write_text(COROSYNC_TWO_NODES)
-        self.answers["corosync-cmapctl totem.interface."] = {
-            "stdout": CMAP_LINK_0 + "totem.interface.0.mcastport (u16) = 5500\ntotem.interface.1.knet_transport (str) = udp\n"
+        self.answers["corosync-cmapctl runtime.config.totem.interface."] = {
+            "stdout": "runtime.config.totem.interface.0.mcastport (u16) = 5500\nruntime.config.totem.interface.1.mcastport (u16) = 5406\n"
         }
         corosync = self.read()["corosync"]
         self.assertEqual(corosync["link_ports"], {"0": 5405})
         self.assertEqual(corosync["runtime_link_ports"], {"0": 5500, "1": 5406})
 
+    # HOO-612 finding corosync-running-port-key: a daemon whose config keys exist but has no runtime key reports nothing.
+    def test_the_parsed_config_copy_in_cmap_is_not_the_running_port(self):
+        self.corosync.write_text(COROSYNC_TWO_NODES)
+        self.answers["corosync-cmapctl runtime.config.totem.interface."] = {"stdout": "totem.interface.0.mcastport (u16) = 5405\ntotem.interface.0.linknumber (u8) = 0\n"}
+        self.assertIsNone(self.read()["corosync"]["runtime_link_ports"])
+
     def test_a_corosync_that_does_not_answer_has_no_runtime_ports(self):
         self.corosync.write_text(COROSYNC_TWO_NODES)
         for answer in ({"stdout": "", "rc": 0}, {"stdout": CMAP_LINK_0, "rc": 1}):
-            self.answers["corosync-cmapctl totem.interface."] = answer
+            self.answers["corosync-cmapctl runtime.config.totem.interface."] = answer
             self.assertIsNone(self.read()["corosync"]["runtime_link_ports"])
 
     def test_a_volume_group_without_a_thin_pool_is_not_one(self):

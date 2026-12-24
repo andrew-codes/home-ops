@@ -59,23 +59,20 @@ def corosync_conf(paths):
 
 
 def runtime_link_ports():
-    """The link number to UDP port table the running corosync holds, or None when it cannot be read.
+    """The link number to UDP port table the running corosync uses, or None when it cannot be read.
 
-    corosync.conf is only what the next start will read; the running daemon keeps its own copy in
-    cmap, where the part after `totem.interface.` is the link number. A node whose daemon is stopped
-    or answers nothing has no table, so its ports are not shown.
+    `totem.interface.N.*` in cmap is only the parsed corosync.conf, written for the keys the file
+    sets and refreshed when the file is reloaded. The port the daemon's knet links use is
+    `runtime.config.totem.interface.N.mcastport`, set for every link whether or not the file names
+    it, where N is the link number. A node whose daemon is stopped or answers nothing has no table.
     """
     try:
-        code, out = run(["corosync-cmapctl", "totem.interface."])
+        code, out = run(["corosync-cmapctl", "runtime.config.totem.interface."])
     except OSError:
         return None
     if code != 0:
         return None
-    ports = {}
-    for number, key, value in re.findall(r"^totem\.interface\.(\d+)\.(\w+)\s+\(\w+\)\s+=\s+(.*?)\s*$", out, re.M):
-        ports.setdefault(number, 5405 + int(number))
-        if key == "mcastport" and value.isdigit():
-            ports[number] = int(value)
+    ports = {number: int(value) for number, value in re.findall(r"^runtime\.config\.totem\.interface\.(\d+)\.mcastport\s+\(\w+\)\s+=\s+(\d+)\s*$", out, re.M)}
     return ports or None
 
 

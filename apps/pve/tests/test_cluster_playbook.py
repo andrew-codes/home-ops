@@ -228,7 +228,7 @@ class ClusterPlaybookTests(unittest.TestCase):
     # Every command the check may run on a node. Anything else, a write included, is a call the check must not make.
     READ_ONLY_CALLS = {
         ("pveversion",), ("hostname", "-s"), ("qm", "list"), ("pct", "list"), ("lvs",), ("ip",),
-        ("ss", "-H", "-lunp"), ("corosync-cfgtool", "-n"), ("corosync-cmapctl", "totem.interface."),
+        ("ss", "-H", "-lunp"), ("corosync-cfgtool", "-n"), ("corosync-cmapctl", "runtime.config.totem.interface."),
     }
 
     def node_files(self, role):
@@ -311,7 +311,7 @@ class ClusterPlaybookTests(unittest.TestCase):
             node["corosync"].write_text(conf)
             node["answers"]["pvecm status"] = {"stdout": "Quorate: Yes\n"}
             node["answers"]["ss -H -lunp"] = {"stdout": f'UNCONN 0 0 {held_on if role == "new" else local}:{self.udp_port} 0.0.0.0:* users:(("{holder}",pid=811,fd=21))\n'}
-            node["answers"]["corosync-cmapctl totem.interface."] = {"stdout": f"totem.interface.0.mcastport (u16) = {running}\n" if answers else "", "rc": 0 if answers else 1}
+            node["answers"]["corosync-cmapctl runtime.config.totem.interface."] = {"stdout": f"runtime.config.totem.interface.0.mcastport (u16) = {running}\n" if answers else "", "rc": 0 if answers else 1}
             node["answers"]["corosync-cfgtool -n"] = {"stdout": f"nodeid: 1 reachable\n   LINK: 0 udp ({local}->{peer}) enabled {'connected' if link_up else 'disconnected'} mtu: 1397\n"}
         self.taken = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.taken.bind(("127.0.0.1", self.udp_port))
