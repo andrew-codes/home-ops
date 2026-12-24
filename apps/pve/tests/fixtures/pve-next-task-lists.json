@@ -224,6 +224,8 @@
   "Record the ports of the host\tTAGS: [storage]",
   "Find the spare port and the bridge\tTAGS: [storage]",
   "Refuse a port that is not the free spare port\tTAGS: [storage]",
+  "Look at the storage interfaces file\tTAGS: [storage]",
+  "Refuse a storage path that holds something other than a regular file\tTAGS: [storage]",
   "Read the storage interfaces file\tTAGS: [storage]",
   "Work out what differs\tTAGS: [storage]",
   "Say what would change\tTAGS: [storage]",
