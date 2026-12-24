@@ -7,6 +7,7 @@ import contextlib
 import importlib.util
 import io
 import itertools
+import json
 import unittest.mock
 import os
 import pathlib
@@ -352,6 +353,35 @@ class CacheKeyTests(unittest.TestCase):
         # Docker 29 says "check if ... the daemon is running"; earlier clients "Is the docker daemon running?".
         self.assertRegex(answers[1], r"daemon (is )?running")
         self.assertNotEqual(answers[0], answers[1], answers)
+
+
+class LinkKeyTests(unittest.TestCase):
+    """The link key's command, run in a repository of its own, as Nx runs it from the top folder.
+
+    Review finding: a path or a link's text may hold whatever a printed list would separate them
+    with, and two different sets of links must still give two different keys."""
+
+    def key(self, links):
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run(["git", "init", "-q", folder], check=True)
+            for path, text in links:
+                os.symlink(text, os.path.join(folder, path))
+            subprocess.run(["git", "add", "--", *(path for path, _ in links)], cwd=folder, check=True)
+            return subprocess.run(
+                [sys.executable, str(check.ROOT / "scripts/bin/check-test-inputs.py"), "--links"],
+                cwd=folder, text=True, capture_output=True, check=True,
+            ).stdout
+
+    def test_links_whose_paths_or_text_hold_separators_give_different_keys(self):
+        for one, other in (
+            ([["a -> b", "c"]], [["a", "b -> c"]]),
+            ([["x", "y\nz -> w"]], [["x", "y"], ["z", "w"]]),
+        ):
+            with self.subTest(one=one, other=other):
+                first, second = self.key(one), self.key(other)
+                self.assertNotEqual(first, second)
+                self.assertEqual(one, json.loads(first))
+                self.assertEqual(other, json.loads(second))
 
 
 class CacheOrderTests(unittest.TestCase):

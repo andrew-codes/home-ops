@@ -16,8 +16,8 @@ runs no command and needs no audit, because the pass it replays was audited when
         (docker run or create, -v, --volume or --mount), outside the target's resolved inputs. The
         container's processes belong to the Docker daemon, not to the traced command, so what they
         read never reaches the trace: every tracked file under a mounted path counts as read, except
-        a tracked link, whose text the link key holds and which reaches only what the image and the
-        mounts hold, each mount judged on its own. A
+        a tracked link, whose text the link key holds; the files of each mount are judged on their
+        own. A
         container start fails when the audit cannot know every host folder it binds: an option the
         audit does not know or arguments the trace cut short, past which its mounts cannot be told
         apart from its image and command; a mount whose host folder it cannot tell; mounts taken
@@ -384,8 +384,12 @@ def tracked_files():
 
 
 def tracked_links():
-    """Each tracked path that is a link now, with the text it holds, one line each, as LINK_KEY prints them."""
-    return [f"{f} -> {os.readlink(ROOT / f)}" for f in sorted(tracked_files()) if (ROOT / f).is_symlink()]
+    """What LINK_KEY prints: each tracked path that is a link now, with the text it holds.
+
+    A path or a link's text may hold any character but NUL, newlines and quotes included, so the
+    sorted pairs are printed as JSON, whose strings escape them; joined text could print two
+    different sets of links alike."""
+    return json.dumps([[f, os.readlink(ROOT / f)] for f in sorted(tracked_files()) if (ROOT / f).is_symlink()])
 
 
 def traced(command, spec, env, cwd=None, capture=False):
@@ -445,9 +449,8 @@ def undeclared_mounts(reads, inputs, tracked):
             continue
         rel = os.path.relpath(real, ROOT)
         under = (lambda f: True) if rel == "." else (lambda f: f == rel or f.startswith(rel + "/"))
-        # A link's text is in the link key, which the target must hold. In the container a link
-        # reaches only what the image and the mounts hold, and each mount is judged here on its
-        # own; a link out of its mount dangles there.
+        # A link's text is in the link key, which the target must hold, and the files under each
+        # mount are judged here on their own.
         missing = sorted(
             f for f in tracked
             if under(f) and f not in inputs and not f.startswith(DEPENDENCY_STORES) and not (ROOT / f).is_symlink()
@@ -550,7 +553,7 @@ def exec_command(command, args=()):
 
 def main(argv):
     if argv == ["--links"]:
-        print("\n".join(tracked_links()))
+        print(tracked_links())
         return 0
     if len(argv) < 2 or argv[0] != "--exec":
         raise SystemExit("usage: check-test-inputs.py --exec '<command>' [arguments...] | --links")
