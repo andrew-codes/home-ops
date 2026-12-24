@@ -67,7 +67,9 @@ function Invoke-Step([string[]]$Keys, [string]$Existing) {
     }
     $script:Acl = $null
     Invoke-Expression ($text.Replace('\ssh\', '/ssh/').Replace('$env:ProgramData\', '$env:ProgramData/'))
-    $script:AclFile = $file
+    # The rewrite above joins with '/', so on Windows the shipped path is the temp root
+    # (backslashes) followed by '/ssh/...'; Join-Path would give backslashes throughout.
+    $script:AclFile = "$root/ssh/administrators_authorized_keys"
     $bytes = [IO.File]::ReadAllBytes($file)
     Remove-Item -Recurse -Force $root
     return , $bytes
