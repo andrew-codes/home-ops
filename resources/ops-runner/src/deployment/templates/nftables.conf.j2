@@ -1,0 +1,42 @@
+#!/usr/sbin/nft -f
+# Managed by Ansible (resources/ops-runner).
+table inet ops_runner
+delete table inet ops_runner
+table inet ops_runner {
+  # Filled by dnsmasq with the addresses it answers for the 1Password domains.
+  set onepassword4 { type ipv4_addr; }
+  set onepassword6 { type ipv6_addr; }
+
+  chain input {
+    type filter hook input priority 0; policy drop;
+    iif lo accept
+    ct state established,related accept
+    meta l4proto ipv6-icmp accept
+{% for source in ops_runner_ssh_sources %}
+    ip saddr {{ source }} tcp dport 22 accept
+{% endfor %}
+  }
+
+  chain forward {
+    type filter hook forward priority 0; policy drop;
+  }
+
+  chain output {
+    type filter hook output priority 0; policy drop;
+    oif lo accept
+    ct state established,related accept
+    meta l4proto ipv6-icmp accept
+    # SSH replies. Connection tracking starts when these rules first load, so a
+    # session already open, the deploy's own, is not yet "established".
+{% for source in ops_runner_ssh_sources %}
+    ip daddr {{ source }} tcp sport 22 accept
+{% endfor %}
+    meta skuid "dnsmasq" ip daddr {{ ops_runner_upstream_dns }} udp dport 53 accept
+    meta skuid "dnsmasq" ip daddr {{ ops_runner_upstream_dns }} tcp dport 53 accept
+    meta skuid "opsrunner" ip daddr @onepassword4 tcp dport 443 accept
+    meta skuid "opsrunner" ip6 daddr @onepassword6 tcp dport 443 accept
+    # Package and program updates. apt downloads as its own _apt account.
+    meta skuid { "root", "_apt" } tcp dport { 80, 443 } accept
+    udp dport 123 accept
+  }
+}

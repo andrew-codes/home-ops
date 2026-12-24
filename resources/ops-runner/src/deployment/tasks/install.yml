@@ -1,0 +1,179 @@
+---
+- name: Install the packages
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - dnsmasq
+      # The pinned Node.js loads it, and a minimal image has none.
+      - libatomic1
+      - nftables
+      - openssh-server
+      - unzip
+      - xz-utils
+    update_cache: true
+
+- name: Create the group of the SSH gateway
+  ansible.builtin.group:
+    name: opsclient
+    system: true
+
+- name: Create the service account, which nobody logs in to
+  ansible.builtin.user:
+    name: opsrunner
+    system: true
+    group: opsclient
+    home: /nonexistent
+    create_home: false
+    shell: /usr/sbin/nologin
+
+- name: Create the account the requesters' keys open
+  ansible.builtin.user:
+    name: opsclient
+    system: true
+    group: opsclient
+    home: /nonexistent
+    create_home: false
+    # sshd runs the forced command through the shell.
+    shell: /bin/sh
+
+- name: Create the program folders, which only root can write
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /opt/ops-runner
+    - /opt/ops-runner/app
+    - /opt/ops-runner/bin
+    - "/opt/ops-runner/node-{{ node_version }}"
+    - /opt/ops-runner/download
+    - /etc/ops-runner
+
+- name: Download the pinned programs
+  ansible.builtin.get_url:
+    url: "{{ item.url }}"
+    dest: "/opt/ops-runner/download/{{ item.url | basename }}"
+    checksum: "sha256:{{ item.sha256 }}"
+    mode: "0644"
+  loop:
+    - url: "https://nodejs.org/dist/v{{ node_version }}/node-v{{ node_version }}-linux-x64.tar.xz"
+      sha256: "{{ node_sha256 }}"
+    - url: "https://github.com/bitnami-labs/sealed-secrets/releases/download/v{{ kubeseal_version }}/kubeseal-{{ kubeseal_version }}-linux-amd64.tar.gz"
+      sha256: "{{ kubeseal_sha256 }}"
+    - url: "https://cache.agilebits.com/dist/1P/op2/pkg/v{{ op_version }}/op_linux_amd64_v{{ op_version }}.zip"
+      sha256: "{{ op_sha256 }}"
+
+- name: Unpack Node.js
+  ansible.builtin.unarchive:
+    src: "/opt/ops-runner/download/node-v{{ node_version }}-linux-x64.tar.xz"
+    dest: "/opt/ops-runner/node-{{ node_version }}"
+    remote_src: true
+    extra_opts: [--strip-components=1, --no-same-owner]
+    # Ansible cannot compare an archive whose top folder is stripped, so each
+    # version unpacks once into its own folder.
+    creates: "/opt/ops-runner/node-{{ node_version }}/bin/node"
+
+- name: Run the service with that Node.js
+  ansible.builtin.file:
+    src: "node-{{ node_version }}"
+    dest: /opt/ops-runner/node
+    state: link
+  notify: Restart the runner
+
+- name: Unpack kubeseal
+  ansible.builtin.unarchive:
+    src: "/opt/ops-runner/download/kubeseal-{{ kubeseal_version }}-linux-amd64.tar.gz"
+    dest: /opt/ops-runner/bin
+    remote_src: true
+    include: [kubeseal]
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Unpack the 1Password CLI
+  ansible.builtin.unarchive:
+    src: "/opt/ops-runner/download/op_linux_amd64_v{{ op_version }}.zip"
+    dest: /opt/ops-runner/bin
+    remote_src: true
+    include: [op]
+    owner: root
+    group: root
+    mode: "0755"
+  when: ops_runner_op_file == ""
+
+- name: Install the stand-in resolver of a disposable run
+  ansible.builtin.copy:
+    src: "{{ ops_runner_op_file }}"
+    dest: /opt/ops-runner/bin/op
+    owner: root
+    group: root
+    mode: "0755"
+  when: ops_runner_op_file != ""
+
+- name: Read which source files are installed
+  ansible.builtin.find:
+    paths: /opt/ops-runner/app
+    patterns: "*.mts"
+  register: installed_sources
+
+- name: Remove source files the artifact no longer has
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ installed_sources.files }}"
+  when: >-
+    (item.path | basename) not in
+    (query('fileglob', playbook_dir ~ '/../runner/*.mts') | map('basename') | list)
+  notify: Restart the runner
+
+- name: Install the service's source
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: /opt/ops-runner/app/
+    owner: root
+    group: root
+    mode: "0644"
+  with_fileglob:
+    - "{{ playbook_dir }}/../runner/*.mts"
+  notify: Restart the runner
+
+- name: Install the reviewed recipe and the sealing certificate
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "/etc/ops-runner/{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - src: "{{ ops_runner_recipe }}"
+      dest: recipe.json
+    - src: "{{ ops_runner_certificate }}"
+      dest: certificate.pem
+  notify: Restart the runner
+
+- name: Write the runner's policy
+  ansible.builtin.copy:
+    content: |
+      {{
+        {
+          'runner': ops_runner_runner_id,
+          'home': ops_runner_home_id,
+          'project': ops_runner_project_id,
+          'policyRevision': ops_runner_policy_revision | int,
+          'allowOnce': ops_runner_allow_once | bool,
+          'requesters': ops_runner_requesters | map(attribute='id') | list,
+          'recipe': '/etc/ops-runner/recipe.json',
+          'certificate': '/etc/ops-runner/certificate.pem',
+          'op': '/opt/ops-runner/bin/op',
+          'kubeseal': '/opt/ops-runner/bin/kubeseal',
+          'state': '/var/lib/ops-runner',
+          'runtime': '/run/ops-runner',
+          'clockSynced': ops_runner_clock_synced,
+        } | to_nice_json
+      }}
+    dest: /etc/ops-runner/config.json
+    owner: root
+    group: root
+    mode: "0644"

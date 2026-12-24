@@ -1,0 +1,42 @@
+---
+- name: Install the service's unit
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/templates/ops-runner.service"
+    dest: /etc/systemd/system/ops-runner.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the runner
+
+- name: Install the administrator's command
+  ansible.builtin.copy:
+    content: |
+      #!/bin/sh
+      # The runner's administrator commands, as the service account.
+      exec runuser -u opsrunner -- /opt/ops-runner/node/bin/node \
+        /opt/ops-runner/app/admin.mts /etc/ops-runner/config.json "$@"
+    dest: /usr/local/sbin/ops-runner-admin
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create the policy store's folder
+  ansible.builtin.file:
+    path: /var/lib/ops-runner
+    state: directory
+    owner: opsrunner
+    group: opsclient
+    mode: "0700"
+
+# Once only: the runner never replaces a lost store by itself.
+- name: Create the policy store and the runner's signing key
+  ansible.builtin.command: /usr/local/sbin/ops-runner-admin init
+  args:
+    creates: /var/lib/ops-runner/runner-key.pem
+
+- name: Start the service
+  ansible.builtin.systemd_service:
+    name: ops-runner
+    daemon_reload: true
+    enabled: "{{ ops_runner_serving | bool }}"
+    state: "{{ 'started' if ops_runner_serving | bool else 'stopped' }}"

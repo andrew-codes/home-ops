@@ -1,0 +1,11 @@
+# Managed by Ansible (resources/ops-runner).
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+AllowUsers {{ ansible_user }} opsclient
+
+Match User opsclient
+    AuthorizedKeysFile /etc/ops-runner/authorized_keys
+    DisableForwarding yes
+    PermitTTY no
+    PermitUserRC no

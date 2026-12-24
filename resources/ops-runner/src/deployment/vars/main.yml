@@ -1,0 +1,31 @@
+---
+# False until production enablement: the play then changes nothing.
+ops_runner_enabled: false
+# Starts the service. It also needs the 1Password token file, which only the
+# runner's administrator creates.
+ops_runner_serving: false
+
+ops_runner_requesters: []
+ops_runner_ssh_sources: []
+ops_runner_upstream_dns: ""
+ops_runner_resolver_domains:
+  - 1password.com
+
+ops_runner_runner_id: home-ops-runner
+ops_runner_home_id: unpaired
+ops_runner_project_id: home-ops
+ops_runner_policy_revision: 1
+ops_runner_allow_once: true
+ops_runner_clock_synced: /run/systemd/timesync/synchronized
+
+ops_runner_recipe: "{{ playbook_dir }}/../recipe.json"
+ops_runner_certificate: "{{ playbook_dir }}/../../../sealed-secrets/keys/production.pub"
+# A file to install as `op` instead of the pinned download, for disposable runs.
+ops_runner_op_file: ""
+
+node_version: "26.15.1"
+node_sha256: 382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae
+kubeseal_version: "0.36.0"
+kubeseal_sha256: c0e6f37dae3b8c7538b4d46fe1fb624ca58d9d823bd5dfdd7c8c4d3d626bf5f7
+op_version: "2.44.0"
+op_sha256: 1a4ee124f17d306bb280916be7cb51b0ff897944f776f2110d2d19b05b54824c

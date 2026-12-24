@@ -2751,6 +2751,27 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@ha/ops-runner@workspace:resources/ops-runner":
+  version: 0.0.0-use.local
+  resolution: "@ha/ops-runner@workspace:resources/ops-runner"
+  dependencies:
+    "@ha/ansible": "workspace:^0.0.1"
+    "@ha/configuration-1password": "workspace:^0.0.1"
+    "@ha/configuration-api": "workspace:^0.0.1"
+    "@ha/configuration-workspace": "workspace:^0.0.1"
+    "@ha/configure-jest": "workspace:^0.0.1"
+    "@ha/nx-executors": "workspace:^0.1.0"
+    "@ha/ssh-public-keys": "workspace:^0.0.1"
+    "@ha/terraform": "workspace:^0.0.1"
+    "@types/jest": "npm:^29.5.14"
+    "@types/node": "npm:22.19.21"
+    jest: "npm:^29.7.0"
+    nx: "npm:^24.1.1"
+    ts-jest: "npm:^29.2.5"
+    typescript: "npm:^5.7.3"
+  languageName: unknown
+  linkType: soft
+
 "@ha/pbs@workspace:resources/pbs":
   version: 0.0.0-use.local
   resolution: "@ha/pbs@workspace:resources/pbs"
@@ -5535,7 +5556,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@types/node@npm:*, @types/node@npm:^22.10.0":
+"@types/node@npm:*, @types/node@npm:22.19.21, @types/node@npm:^22.10.0":
   version: 22.19.21
   resolution: "@types/node@npm:22.19.21"
   dependencies:

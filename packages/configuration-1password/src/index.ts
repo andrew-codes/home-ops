@@ -294,6 +294,19 @@ const secretNames = [
   "backup/nas/ssh-key/private",
   "unifi/password",
   "unifi/username",
+  // The isolated ops runner (resources/ops-runner), which is disabled until its
+  // production enablement. `public` is the operator's SSH public key, and
+  // `ssh-sources` the comma-separated addresses that may reach its SSH port.
+  "ops-runner/ip",
+  "ops-runner/username",
+  "ops-runner/public",
+  "ops-runner/ssh-sources",
+  // The public key each requesting computer made for the runner. An empty field
+  // means that computer is not onboarded, and emptying one removes it.
+  "ops-runner/andrew-mbp-key",
+  "ops-runner/firstmate-key",
+  "ops-runner/windows-dev-key",
+  "ops-runner/mac-mini-key",
   ...sealedSecretNames,
 ] as const
 
