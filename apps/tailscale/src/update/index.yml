@@ -1,0 +1,84 @@
+---
+- hosts: all
+  become: yes
+  gather_facts: yes
+  remote_user: root
+  tasks:
+    - name: Require Ubuntu Noble
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'Ubuntu'
+          - ansible_facts.distribution_release == 'noble'
+        fail_msg: This target only updates the existing Ubuntu Noble exit node.
+
+    - name: Read the existing Tailscale package source
+      ansible.builtin.slurp:
+        src: /etc/apt/sources.list.d/tailscale.list
+      register: tailscale_source
+
+    - name: Require the signed stable Noble source
+      ansible.builtin.assert:
+        that:
+          - (tailscale_source.content | b64decode).splitlines() | reject('match', '^\\s*(#|$)') | list == ['deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/ubuntu noble main']
+        fail_msg: The existing Tailscale source is not the signed stable Noble source.
+
+    - name: Read the installed Tailscale version
+      ansible.builtin.command:
+        argv: [dpkg-query, -W, '-f=${db:Status-Status} ${Version}', tailscale]
+      register: installed_tailscale
+      changed_when: false
+      failed_when: installed_tailscale.rc != 0 or not installed_tailscale.stdout.startswith('installed ')
+
+    - name: Refresh package indexes
+      ansible.builtin.apt:
+        update_cache: yes
+
+    - name: Read versions from the stable Noble source
+      ansible.builtin.command:
+        argv:
+          - apt-cache
+          - -o
+          - Dir::Etc::sourcelist=/etc/apt/sources.list.d/tailscale.list
+          - -o
+          - Dir::Etc::sourceparts=-
+          - madison
+          - tailscale
+      register: stable_versions
+      changed_when: false
+
+    - name: Require a stable package candidate
+      ansible.builtin.assert:
+        that:
+          - stable_versions.stdout_lines | length > 0
+          - "'https://pkgs.tailscale.com/stable/ubuntu' in stable_versions.stdout_lines[0]"
+        fail_msg: No Tailscale package is available from the stable Noble source.
+
+    - name: Compare the installed and stable versions
+      ansible.builtin.import_tasks: compare.yml
+
+    - name: Upgrade only Tailscale when stable is newer
+      ansible.builtin.command:
+        argv:
+          - apt-get
+          - -o
+          - Dir::Etc::sourcelist=/etc/apt/sources.list.d/tailscale.list
+          - -o
+          - Dir::Etc::sourceparts=-
+          - --assume-yes
+          - --only-upgrade
+          - install
+          - "tailscale={{ stable_versions.stdout_lines[0].split('|')[1] | trim }}"
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+      when: needs_update.rc == 0
+
+    - name: Read Tailscale preferences
+      ansible.builtin.command:
+        argv: [tailscale, debug, prefs]
+      register: tailscale_prefs
+      changed_when: false
+
+    - name: Enable automatic Tailscale updates
+      ansible.builtin.command:
+        argv: [tailscale, set, '--auto-update=true']
+      when: (tailscale_prefs.stdout | from_json).AutoUpdate.Apply != true

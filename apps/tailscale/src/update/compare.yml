@@ -1,0 +1,12 @@
+---
+- name: Compare installed version with stable
+  ansible.builtin.command:
+    argv:
+      - dpkg
+      - --compare-versions
+      - "{{ installed_tailscale.stdout.split(' ')[1] }}"
+      - lt
+      - "{{ stable_versions.stdout_lines[0].split('|')[1] | trim }}"
+  register: needs_update
+  changed_when: false
+  failed_when: needs_update.rc not in [0, 1]

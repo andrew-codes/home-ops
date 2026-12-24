@@ -22,6 +22,19 @@ resolver (the LXC's OS resolver, `/etc/resolv.conf`).
 The `nx` commands on this page read 1Password. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the
 `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
+### Updating Tailscale on the existing exit node
+
+`nx run tailscale:update` updates only the installed Tailscale package from the signed Noble stable repository. It does not
+provision the container, run a system upgrade or join the tailnet again. It leaves a current or newer package in place and
+enables Tailscale's automatic updates on this device. Automatic updates can restart Tailscale without a planned window,
+briefly interrupting remote internet, DNS and subnet access.
+
+For a future approved rollout, run the target from Andrew's MacBook Pro over the LAN, with console recovery available. Use a
+separate window from the firstmate VM's update. Before and after, record the CLI and daemon versions and service health. After
+the update, check the exit-node dashboard and alerts in Grafana, then use a remote client through the exit node to verify DNS,
+internet egress and an advertised subnet route. Do not run provisioning against the existing container. The target reads
+`tailscale/ip` but does not read an auth key or alter forwarding, DNS or advertised routes.
+
 ### Changing the resolvers of the existing exit node
 
 Required for the critical alert to match the phone's path: until the live LXC's `/etc/resolv.conf` lists both Pi-holes, a
