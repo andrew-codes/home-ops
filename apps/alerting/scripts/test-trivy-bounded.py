@@ -5,8 +5,9 @@ from pathlib import Path
 
 exceptions = {
     "cluster-admin": {"AVD-KSV-0044", "AVD-KSV-0046"},
-    "admin": {"AVD-KSV-0041"},
-    "edit": {"AVD-KSV-0041"},
+    "admin": {"AVD-KSV-0041", "AVD-KSV-0046"},
+    "edit": {"AVD-KSV-0041", "AVD-KSV-0046"},
+    "view": {"AVD-KSV-0046"},
     "system:aggregate-to-edit": {"AVD-KSV-0041"},
     "kube-state-metrics": {"AVD-KSV-0041"},
     "secrets-unsealer": {"AVD-KSV-0041"},
@@ -20,12 +21,19 @@ exceptions = {
     "crd-controller-default": {"AVD-KSV-0041", "AVD-KSV-0046"},
     "flux-edit-default": {"AVD-KSV-0046"},
     "flux-view-default": {"AVD-KSV-0046"},
-    "vm-operator-victoria-metrics-operator": {
+    "vmoperator-victoria-metrics-operator": {
         "AVD-KSV-0041", "AVD-KSV-0045", "AVD-KSV-0046", "AVD-KSV-0050",
     },
+    "cert-manager-cainjector": {"AVD-KSV-0041", "AVD-KSV-0114"},
+    "cert-manager-controller-certificates": {"AVD-KSV-0041"},
+    "cert-manager-controller-challenges": {"AVD-KSV-0041"},
+    "cert-manager-controller-clusterissuers": {"AVD-KSV-0041"},
+    "cert-manager-controller-issuers": {"AVD-KSV-0041"},
+    "cert-manager-controller-orders": {"AVD-KSV-0041"},
+    "traefik-gateway": {"AVD-KSV-0041"},
     "trivy-operator": set(),
 }
-checks = ["AVD-KSV-0041", "AVD-KSV-0044", "AVD-KSV-0045", "AVD-KSV-0046", "AVD-KSV-0050"]
+checks = ["AVD-KSV-0041", "AVD-KSV-0044", "AVD-KSV-0045", "AVD-KSV-0046", "AVD-KSV-0050", "AVD-KSV-0114"]
 dashboard = "https://grafana.smith-simms.family/d/trivy-operator/trivy-operator"
 common = {"category": "security", "severity": "warning", "incident": "true"}
 tests = []
