@@ -15,7 +15,7 @@
     },
     "secret": {
       "type": "string",
-      "description": "Seal only the Kubernetes Secret of this name, reading only its registered 1Password fields. Without it, every registered secret is sealed."
+      "description": "Seal only the Kubernetes Secret of this name, reading only its registered 1Password fields. Without it, every Secret registered for the environment is sealed: production leaves out the runner App, and ci seals only it."
     },
     "target": {
       "type": "string",
