@@ -12,17 +12,21 @@ foreach ($name in 'Invoke-Step', 'Invoke-MachinePhase') {
 }
 . (Join-Path $PSScriptRoot '..' 'src' 'winget.ps1')
 
-function Write-Log { param($Message) }
+function Write-Log { param($Message) $script:Logs.Add($Message) }
 function Install-Rubylight { 'Present' }
 function Remove-Apollo { 'Absent' }
 function Install-LogiOptionsPlus { 'Present' }
 function Remove-VSCodeLeftovers { param($Scope) 'Absent' }
 function Uninstall-WingetPackage { param($Id, $Name) 'Absent' }
-function Test-WingetPackageInstalled { param($Id) return $script:Present }
+function Test-WingetPackageInstalled { param($Id) $script:PresenceQueries++; return $script:Present }
+function Get-TailscaleVersionOutput { return $script:InstalledVersion }
 function Invoke-Winget {
     param([string[]]$Arguments)
     $script:Calls.Add(($Arguments -join ' '))
-    return @{ ExitCode = $script:ExitCode; Output = 'winget result' }
+    if ($Arguments[0] -eq 'show') {
+        return @{ ExitCode = $script:ShowExit; Output = $script:AvailableVersion }
+    }
+    return @{ ExitCode = $script:ExitCode; Output = $script:WingetOutput }
 }
 function Assert-Equal {
     param($Expected, $Actual, $Label)
@@ -30,61 +34,82 @@ function Assert-Equal {
 }
 function Reset-Test {
     $script:Calls = [Collections.Generic.List[string]]::new()
+    $script:Logs = [Collections.Generic.List[string]]::new()
     $script:Changed = 0
     $script:Failures = [Collections.Generic.List[string]]::new()
     $script:Warnings = [Collections.Generic.List[string]]::new()
     $script:ExitCode = 0
-    $UnwantedPackages = @()
+    $script:WingetOutput = 'No applicable update found; package may be pinned.'
+    $script:ShowExit = 0
+    $script:InstalledVersion = "1.106.6`n  tailscale commit: abc123"
+    $script:AvailableVersion = "Found Tailscale [Tailscale.Tailscale]`nVersion: 1.106.6"
+    $script:PresenceQueries = 0
 }
 $UnwantedPackages = @()
 
-# The actual manifest bounds this check, with each package both present and absent.
+# The bounded check runs the real machine-phase routing for every configured package in both states.
 $allMachinePackages = $MachinePackages
 foreach ($package in $allMachinePackages) {
     foreach ($present in @($true, $false)) {
         Reset-Test
         $MachinePackages = @($package)
         $script:Present = $present
-        if ($present) { $script:ExitCode = $script:WingetNoApplicableUpdate }
+        # WinGet documents 0x8A15002B as UPDATE_NOT_APPLICABLE.
+        if ($present) { $script:ExitCode = -1978335189 }
         Invoke-MachinePhase
         Assert-Equal 0 $script:Failures.Count "$($package.Id) failures for present=$present"
-        $expected = if (-not $present -or $package.Id -eq 'Tailscale.Tailscale') { 1 } else { 0 }
-        Assert-Equal $expected $script:Calls.Count "$($package.Id) winget calls for present=$present"
-        if ($present -and $package.Id -eq 'Tailscale.Tailscale') {
-            Assert-Equal 'upgrade --id Tailscale.Tailscale --exact --source winget --scope machine --silent --accept-package-agreements --accept-source-agreements --disable-interactivity' $script:Calls[0] 'targeted upgrade arguments'
-        }
+        Assert-Equal 1 $script:PresenceQueries "$($package.Id) presence query count"
         if (-not $present) {
-            Assert-Equal 1 @($script:Calls | Where-Object { $_ -like "install --id $($package.Id) --exact *" }).Count "$($package.Id) installs when missing"
+            Assert-Equal 1 $script:Calls.Count "$($package.Id) installs once"
+            Assert-Equal 1 @($script:Calls | Where-Object { $_ -like "install --id $($package.Id) --exact *" }).Count "$($package.Id) install arguments"
+            Assert-Equal 1 $script:Changed "$($package.Id) fresh install reports a change"
+        }
+        elseif ($package.Id -eq 'Tailscale.Tailscale') {
+            Assert-Equal 2 $script:Calls.Count 'Tailscale checks available version after no update'
+            Assert-Equal 'upgrade --id Tailscale.Tailscale --exact --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity --scope machine' $script:Calls[0] 'targeted upgrade arguments'
+            Assert-Equal 'show --id Tailscale.Tailscale --exact --source winget --accept-source-agreements --disable-interactivity' $script:Calls[1] 'available version query'
+            Assert-Equal 0 $script:Changed 'current Tailscale reports no change'
+        }
+        else {
+            Assert-Equal 0 $script:Calls.Count "$($package.Id) remains install-only"
+            Assert-Equal 0 $script:Changed "$($package.Id) reports no change"
         }
     }
 }
-$MachinePackages = $allMachinePackages
-foreach ($present in @($true, $false)) {
-    Reset-Test
-    $script:Present = $present
-    if ($present) { $script:ExitCode = $script:WingetNoApplicableUpdate }
-    Invoke-MachinePhase
-    Assert-Equal 0 $script:Failures.Count "machine phase failures for present=$present"
-    if ($present) {
-        Assert-Equal 1 $script:Calls.Count 'only Tailscale invokes winget for installed packages'
-        Assert-Equal 'upgrade --id Tailscale.Tailscale --exact --source winget --scope machine --silent --accept-package-agreements --accept-source-agreements --disable-interactivity' $script:Calls[0] 'targeted upgrade arguments'
-        Assert-Equal 0 $script:Changed 'current Tailscale does not report a change'
-    }
-    else {
-        Assert-Equal $MachinePackages.Count $script:Calls.Count 'each missing package installs'
-        Assert-Equal $MachinePackages.Count $script:Changed 'missing packages report changes'
-        Assert-Equal 0 @($script:Calls | Where-Object { $_ -notlike 'install *' }).Count 'missing packages do not upgrade'
-    }
-}
-Reset-Test
-$script:Present = $true
-Invoke-MachinePhase
-Assert-Equal 1 $script:Changed 'successful Tailscale upgrade reports a change'
-Assert-Equal 0 $script:Failures.Count 'successful upgrade has no failures'
+$MachinePackages = @($allMachinePackages | Where-Object { $_.Id -eq 'Tailscale.Tailscale' })
 
-Reset-Test
-$script:Present = $true
-$script:ExitCode = 123
+foreach ($version in @('1.106.6', '1.106.7')) {
+    Reset-Test; $script:Present = $true; $script:ExitCode = -1978335189
+    $script:InstalledVersion = "$version`n  tailscale commit: abc123"
+    Invoke-MachinePhase
+    Assert-Equal 0 $script:Failures.Count "$version is current or newer"
+    Assert-Equal 0 $script:Changed "$version does not reinstall"
+}
+foreach ($version in @('1.104.6', 'unknown')) {
+    Reset-Test; $script:Present = $true; $script:ExitCode = -1978335189
+    $script:InstalledVersion = $version
+    Invoke-MachinePhase
+    Assert-Equal 1 $script:Failures.Count "$version cannot be reported current"
+    Assert-Equal $true ($script:Failures[0] -like '*No applicable update found; package may be pinned.*') 'winget diagnostic is retained'
+    Assert-Equal 0 $script:Changed 'blocked upgrade does not report a change'
+}
+Reset-Test; $script:Present = $true; $script:ExitCode = -1978335189; $script:ShowExit = 1
+Invoke-MachinePhase
+Assert-Equal 1 $script:Failures.Count 'unavailable stable version fails closed'
+
+foreach ($exit in @(0, 3010, 1641)) {
+    Reset-Test; $script:Present = $true; $script:ExitCode = $exit; $script:WingetOutput = 'Successfully installed'
+    Invoke-MachinePhase
+    Assert-Equal 1 $script:Changed "successful upgrade $exit reports a change"
+    Assert-Equal 0 $script:Failures.Count "successful upgrade $exit has no failures"
+    $notice = @($script:Logs | Where-Object { $_ -like '*reboot*' }).Count
+    Assert-Equal ([int]($exit -ne 0)) $notice "reboot notice for $exit"
+}
+Reset-Test; $script:Present = $true; $script:WingetOutput = 'Successfully installed. Restart the system to finish.'
+Invoke-MachinePhase
+Assert-Equal 1 @($script:Logs | Where-Object { $_ -like '*Restart the system to finish.*' }).Count 'successful installer reboot notice is retained'
+
+Reset-Test; $script:Present = $true; $script:ExitCode = 123
 Invoke-MachinePhase
 Assert-Equal 1 $script:Failures.Count 'upgrade errors fail the required step'
 Assert-Equal 0 $script:Changed 'failed upgrade does not report a change'

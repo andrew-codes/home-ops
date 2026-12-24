@@ -135,10 +135,30 @@ function Test-WingetSuccess {
     return $false
 }
 
+function Get-TailscaleVersionOutput {
+    $executable = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
+    if (-not (Test-Path -LiteralPath $executable)) { return '' }
+    $PSNativeCommandUseErrorActionPreference = $false
+    $output = & $executable version 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { return '' }
+    return $output
+}
+
+function Test-TailscaleAtLeastAvailableVersion {
+    param([Parameter(Mandatory = $true)][string]$Id)
+    $installedOutput = Get-TailscaleVersionOutput
+    if ($installedOutput -notmatch '(?m)^\s*(\d+\.\d+\.\d+(?:\.\d+)?)\s*$') { return $false }
+    try { $installed = [version]$Matches[1] } catch { return $false }
+
+    $available = Invoke-Winget @('show', '--id', $Id, '--exact', '--source', 'winget', '--accept-source-agreements', '--disable-interactivity')
+    if ($available.ExitCode -ne 0 -or $available.Output -notmatch '(?m)^\s*Version:\s*(\d+\.\d+\.\d+(?:\.\d+)?)\s*$') { return $false }
+    try { return $installed -ge [version]$Matches[1] } catch { return $false }
+}
+
 function Install-WingetPackage {
     <#
     .SYNOPSIS
-        Installs a package if it is not already present.
+        Installs a missing package, or upgrades Tailscale when requested.
     .OUTPUTS
         'Present' when nothing was done, 'Installed' on a successful install.
         Throws on failure so the caller decides whether that is fatal.
@@ -158,16 +178,20 @@ function Install-WingetPackage {
 
         # Picks one installer of a manifest that publishes several, e.g. inno
         # over a portable zip. Empty lets winget choose.
-        [string]$InstallerType = ''
+        [string]$InstallerType = '',
+
+        [switch]$UpgradeTailscale
     )
 
-    if (Test-WingetPackageInstalled -Id $Id) {
+    $installed = Test-WingetPackageInstalled -Id $Id
+    if ($installed -and -not $UpgradeTailscale) {
         Write-Log "  $Name ($Id): already installed"
         return 'Present'
     }
 
+    $verb = if ($installed) { 'upgrade' } else { 'install' }
     $arguments = @(
-        'install', '--id', $Id, '--exact',
+        $verb, '--id', $Id, '--exact',
         '--source', $Source,
         '--silent',
         '--accept-package-agreements',
@@ -183,8 +207,33 @@ function Install-WingetPackage {
         $arguments += @('--installer-type', $InstallerType)
     }
 
-    Write-Log "  $Name ($Id): installing from $Source..."
+    if ($verb -eq 'install') { Write-Log "  $Name ($Id): installing from $Source..." }
     $result = Invoke-Winget $arguments
+
+    if ($verb -eq 'upgrade') {
+        if ($result.ExitCode -eq $script:WingetNoApplicableUpdate) {
+            $current = $false
+            try { $current = Test-TailscaleAtLeastAvailableVersion -Id $Id } catch { $current = $false }
+            if ($current) {
+                Write-Log "  $Name ($Id): already current or newer"
+                return 'Present'
+            }
+            throw "winget could not upgrade $Name ($Id), and its installed version could not be confirmed current.`n$($result.Output)"
+        }
+        if ($result.ExitCode -ne 0 -and $script:WingetRebootRequiredCodes -notcontains $result.ExitCode) {
+            throw "winget upgrade of $Name ($Id) failed with exit code $($result.ExitCode).`n$($result.Output)"
+        }
+        if ($script:WingetRebootRequiredCodes -contains $result.ExitCode) {
+            Write-Log "  $Name ($Id): upgraded; the machine wants a reboot to finish"
+        }
+        elseif ($result.Output -match '(?i)\b(reboot|restart)\b') {
+            Write-Log "  $Name ($Id): upgraded; winget reported: $($result.Output)"
+        }
+        else {
+            Write-Log "  $Name ($Id): upgraded"
+        }
+        return 'Installed'
+    }
 
     if (-not (Test-WingetSuccess -ExitCode $result.ExitCode)) {
         # Name the source and the scope that were asked for: the likeliest
@@ -209,28 +258,6 @@ function Install-WingetPackage {
     else {
         Write-Log "  $Name ($Id): installed"
     }
-    return 'Installed'
-}
-
-function Install-OrUpdateTailscale {
-    $id = 'Tailscale.Tailscale'
-    if (-not (Test-WingetPackageInstalled -Id $id)) {
-        return Install-WingetPackage -Id $id -Name 'Tailscale' -Scope machine
-    }
-
-    $result = Invoke-Winget @(
-        'upgrade', '--id', $id, '--exact', '--source', 'winget',
-        '--scope', 'machine', '--silent', '--accept-package-agreements',
-        '--accept-source-agreements', '--disable-interactivity'
-    )
-    if ($result.ExitCode -eq $script:WingetNoApplicableUpdate) {
-        Write-Log '  Tailscale: already current'
-        return 'Present'
-    }
-    if ($result.ExitCode -ne 0 -and $script:WingetRebootRequiredCodes -notcontains $result.ExitCode) {
-        throw "winget upgrade of Tailscale ($id) failed with exit code $($result.ExitCode).`n$($result.Output)"
-    }
-    Write-Log '  Tailscale: upgraded'
     return 'Installed'
 }
 

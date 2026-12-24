@@ -189,9 +189,10 @@ process: machine-scope installers need it, and MSIX packages from the Store and
 the per-user MoonDeck Buddy installer must not have it or they land in the wrong
 hive.
 
-winget is preferred over Chocolatey throughout. Most entries install only when
-missing. Tailscale also checks for an available upgrade on each machine-phase
-run. A current installation is left in place; other packages remain install-only.
+winget is preferred over Chocolatey throughout. Other winget packages install only
+when missing. Tailscale also checks for an available upgrade on each machine-phase
+run. A current or newer installation is left in place. An upgrade can briefly
+interrupt the Tailscale connection.
 
 | Software                                                         | Source                            | Package                        |
 | ---------------------------------------------------------------- | --------------------------------- | ------------------------------ |
@@ -341,7 +342,7 @@ under Prerequisites for what it is and the one-time manual step it requires.
 `software.ps1` installs [FanControl](https://github.com/Rem0o/FanControl.Releases)
 (`Rem0o.FanControl`) with `--installer-type inno`: the manifest also publishes a
 portable zip, which winget could pick instead and which would land in a per-user
-folder. Like the other entries it is installed once and never upgraded by the
+folder. Unlike Tailscale, it is installed once and never upgraded by the
 deploy. [`src/fancontrol.ps1`](src/fancontrol.ps1) then manages the two profiles,
 so a rebuilt machine gets them back on the first deploy. It runs after the
 software install and before the metrics step, which needs the PawnIO driver
