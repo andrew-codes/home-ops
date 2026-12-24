@@ -1119,21 +1119,47 @@ class TaskPanelsTests(GrafanaPanelReads, unittest.TestCase):
                     every_step = set(range((self.END - 365 * DAY) // DAY * DAY, self.END // DAY * DAY + 1, DAY))
                     self.assertEqual(sorted(every_step - {t for t, _ in found[project]}), sorted(self.M - n * DAY for n in range(min(self.PAUSE), max(self.PAUSE) + 2)))
 
-    def test_the_charts_draw_every_day_of_the_range_as_a_slot_so_both_partial_days_and_the_pause_show(self):
-        # Intent: the captain chose to show both partial days and to leave unsupported days blank. A bar chart puts one
-        # category per joined row, so a day with no bar must still have a row: the grid query supplies one row per step.
+    def joined_slots(self, title, start, end):
+        """The rows the bar chart draws: the panel's own join (read from its saved transformation) over the count query and the grid query.
+        {slot: {project: value}}, with a project absent from a slot that has no bar for it."""
+        (join,) = self.panel(title)["transformations"]
+        self.assertEqual((join["id"], join["options"]), ("joinByField", {"byField": "Time", "mode": "outer"}))
+        counts, grid = self.frames(title, start=start, end=end), self.frames(title, start=start, end=end, ref="B")
+        slots = {t: {} for points in grid.values() for t, _ in points}
+        for project, points in counts.items():
+            for t, v in points:
+                slots.setdefault(t, {})[project] = v
+        return slots
+
+    def test_each_day_overlapping_the_range_is_one_slot_and_an_unsupported_day_is_an_empty_slot(self):
+        # Intent: the captain chose to show both partial days and leave unsupported days blank. A bar chart draws one
+        # category per joined row, so the rule is on the joined rows: one per overlapping day, no value where unsupported.
+        pause_days = [self.M - n * DAY for n in range(min(self.PAUSE), max(self.PAUSE) + 2)]
+        for title in ("Tasks completed per day", "Pull requests merged per day"):
+            with self.subTest(panel=title, case="a year with a nine-day pause"):
+                start = self.END - 365 * DAY
+                slots = self.joined_slots(title, start, self.END)
+                self.assertEqual(sorted(slots), list(range(start // DAY * DAY, self.END // DAY * DAY + 1, DAY)))
+                self.assertEqual(sorted(t for t, values in slots.items() if not values), sorted(pause_days))
+            with self.subTest(panel=title, case="a range from one midnight to the next"):
+                slots = self.joined_slots(title, self.M - DAY, self.M)
+                self.assertEqual(list(slots), [self.M - DAY])
+                self.assertTrue(slots[self.M - DAY], "the one day has its count")
+            with self.subTest(panel=title, case="a range inside the pause"):
+                inside = self.M - 54 * DAY
+                slots = self.joined_slots(title, inside, inside + 2 * DAY + 3600)
+                self.assertEqual(sorted(slots), [inside, inside + DAY, inside + 2 * DAY])
+                self.assertEqual(list(slots.values()), [{}, {}, {}])
+
+    def test_the_grid_stays_a_drawn_numeric_field_so_a_range_without_bars_is_empty_slots_not_an_error(self):
+        # Intent: a range with no supported day must show empty date slots; Grafana raises "No numeric fields found" when
+        # the grid is hidden from the visualization, since the count series are then all that is numeric.
         for title in ("Tasks completed per day", "Pull requests merged per day"):
             with self.subTest(panel=title):
-                panel = self.panel(title)
-                self.assertEqual(panel["type"], "barchart")
-                self.assertEqual([t["id"] for t in panel["transformations"]], ["joinByField", "filterFieldsByName"])
-                for span in (30, 365):
-                    start = self.END - span * DAY
-                    every_step = list(range(start // DAY * DAY, self.END // DAY * DAY + 1, DAY))
-                    (grid,) = self.frames(title, start=start, ref="B").values()
-                    self.assertEqual([t for t, _ in grid], every_step)
-                    self.assertEqual(every_step[0] <= start, True)
-                    self.assertTrue(all(t in every_step for points in self.bars(title, span).values() for t, _ in points))
+                (override,) = [o for o in self.panel(title)["fieldConfig"]["overrides"] if o["matcher"] == {"id": "byName", "options": "grid"}]
+                hidden = next(p["value"] for p in override["properties"] if p["id"] == "custom.hideFrom")
+                self.assertEqual(hidden, {"legend": True, "tooltip": True, "viz": False})
+                self.assertEqual(self.panel(title)["type"], "barchart")
 
     def test_a_stat_whose_start_or_end_falls_in_the_pause_is_unavailable_not_zero(self):
         in_pause = self.END - 55 * DAY
