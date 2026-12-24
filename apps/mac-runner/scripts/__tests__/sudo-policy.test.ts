@@ -67,6 +67,12 @@ type Policy = {
   files?: Record<string, string>
   // Links in the policy's folder, by name, to a folder of it.
   links?: Record<string, string>
+  // nix-darwin's file laid out as nix-darwin writes it on the Mac: the drop-in is a link to
+  // static/sudoers.d/<name>, static is a link to a folder in the store, and that entry is a
+  // link to the file itself, also in the store.
+  nixDarwinInStore?: boolean
+  // Files in a folder of the policy's own that is not the drop-in folder, by name.
+  elsewhere?: Record<string, string>
   // A drop-in removed from the live policy after the script has copied and judged it, as when
   // nix-darwin's activation rewrites the folder while verify runs.
   removedAfterCopy?: string
@@ -81,6 +87,8 @@ const judge = ({
   sudoers = (root) => macosSudoers(path.join(root, "sudoers.d")),
   files = {},
   links = {},
+  nixDarwinInStore = false,
+  elsewhere = {},
   removedAfterCopy,
   removedFromCopy,
 }: Policy) => {
@@ -96,9 +104,23 @@ const judge = ({
       ...files,
     }).map(([name, text]) => {
       const file = path.join(root, "sudoers.d", name)
+      if (nixDarwinInStore && name === "10-nix-darwin-extra-config") {
+        const stored = path.join(root, "store", `87bgpz51-etc-${name}`)
+        const staticDir = path.join(root, "store", "ddicl4hi-etc", "etc")
+        mkdirSync(path.join(staticDir, "sudoers.d"), { recursive: true })
+        writeFileSync(stored, text)
+        symlinkSync(stored, path.join(staticDir, "sudoers.d", name))
+        symlinkSync(staticDir, path.join(root, "static"))
+        symlinkSync(path.join(root, "static", "sudoers.d", name), file)
+        return stored
+      }
       writeFileSync(file, text)
       return file
     })
+    for (const [name, text] of Object.entries(elsewhere)) {
+      mkdirSync(path.join(root, "elsewhere"), { recursive: true })
+      writeFileSync(path.join(root, "elsewhere", name), text)
+    }
     for (const [name, target] of Object.entries(links))
       symlinkSync(path.join(root, target), path.join(root, name))
     const digest = () =>
@@ -169,6 +191,56 @@ suite("the sudo policy without the deploy's file", () => {
       policyUnchanged: true,
       copyRemoved: true,
     })
+  })
+
+  // Intent: the live proof on the Mac mini, where verify's sudoers row failed with
+  // remaining-parses=no: nix-darwin's drop-in is a link into the Nix store, and a copy kept at the
+  // link's end sat outside the folder the copied policy includes, so the copy never read it.
+  it("passes nix-darwin's file reached through its links into the store, as on the Mac", () => {
+    const result = judge({ nixDarwinInStore: true })
+    expect({
+      rc: result.rc,
+      lines: result.lines,
+      policyUnchanged: result.policyUnchanged,
+      copyRemoved: result.copyRemoved,
+    }).toEqual({
+      rc: 0,
+      lines: ["deploy-file-read=yes", "remaining-parses=yes"],
+      policyUnchanged: true,
+      copyRemoved: true,
+    })
+  })
+
+  // Intent: the same scenario's adverse case: a rule in a file the policy reaches through a link
+  // still makes the row fail, named by the drop-in sudo reads it as.
+  it("names authentication switched off in nix-darwin's file reached through its links", () => {
+    const result = judge({
+      nixDarwinInStore: true,
+      files: {
+        "10-nix-darwin-extra-config": `${nixDarwin}Defaults:andrew !authenticate\n`,
+      },
+    })
+    expect(result.lines).toEqual([
+      "deploy-file-read=yes",
+      "remaining-parses=yes",
+      `skip=${result.root}/sudoers.d/10-nix-darwin-extra-config:3`,
+    ])
+  })
+
+  // Intent: the same fix: an include of one file through a link keeps that file in the copy, named
+  // by the link the policy includes it by.
+  it("names a rule in a file included through a link", () => {
+    const result = judge({
+      sudoers: (root) =>
+        `${macosSudoers(path.join(root, "sudoers.d"))}#include ${path.join(root, "extra")}\n`,
+      elsewhere: { "91-extra": deployRule },
+      links: { extra: "elsewhere/91-extra" },
+    })
+    expect(result.lines).toEqual([
+      "deploy-file-read=yes",
+      "remaining-parses=yes",
+      `skip=${result.root}/extra:1`,
+    ])
   })
 
   it("names the same rule in another file", () => {

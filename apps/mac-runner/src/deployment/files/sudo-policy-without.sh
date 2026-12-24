@@ -11,7 +11,14 @@
 # PAM (/etc/pam.d/sudo) is not read: a module there could still let sudo pass without the
 # password.
 set -u
-target=$(realpath "$1") || exit 1
+# A file of the policy is known by its folder's real path and its own name, never by where a link
+# leads: nix-darwin's drop-in is a link into the Nix store, and a copy kept at the link's end
+# would sit outside the folder the copy's include names, so the copy would never read it.
+policy_path() {
+  folder=$(realpath "$(dirname "$1")") || return 1
+  printf '%s/%s\n' "${folder%/}" "$(basename "$1")"
+}
+target=$(policy_path "$1") || exit 1
 main=$(realpath "${2:-/etc/sudoers}") || exit 1
 copy=$(mktemp -d /tmp/mac-runner-sudoers.XXXXXX) || exit 1
 trap 'rm -rf "$copy"' EXIT
@@ -21,21 +28,21 @@ trap 'exit 1' HUP INT TERM
 mirror=$copy/root
 mkdir "$mirror" || exit 1
 
-# The files visudo parses, as it names them, each turned into its real path.
+# The files visudo parses, as it names them, each known by policy_path.
 parsed() {
   listing=$(/usr/sbin/visudo -c -f "$1" 2>/dev/null) || return 1
   printf '%s\n' "$listing" | sed -n 's/: parsed OK$//p' | while IFS= read -r file; do
-    realpath "$file" || echo "unresolved:$file"
+    policy_path "$file" || echo "unresolved:$file"
   done
 }
 
 parsed "$main" > "$copy/live" || exit 1
 if grep -qxF -- "$target" "$copy/live"; then echo deploy-file-read=yes; else echo deploy-file-read=no; fi
 
-# Each file but the target goes to the same real path under the mirror. An include directive is
-# turned into the real path of what it names, under the mirror, so a symlinked or relative path
-# cannot reach the live policy; a directory it names is made in the mirror even when only the
-# target was in it.
+# Each file but the target is copied, as a plain file, to its policy_path under the mirror. An
+# include directive is turned into the same path of what it names under the mirror (a folder's
+# whole real path), so a linked or relative path cannot reach the live policy; a folder it names
+# is made in the mirror even when only the target was in it.
 grep -vxF -- "$target" "$copy/live" > "$copy/kept"
 while IFS= read -r file; do
   dir=$(dirname "$file")
@@ -49,8 +56,13 @@ while IFS= read -r file; do
         named=${named#\"}
         named=${named%\"}
         case $named in /*) ;; *) named=$dir/$named ;; esac
-        real=$(realpath "$named" 2>/dev/null) || real=$named
-        case $directive in *dir) mkdir -p "$mirror$real" || exit 1 ;; esac
+        case $directive in
+          *dir)
+            real=$(realpath "$named" 2>/dev/null) || real=$named
+            mkdir -p "$mirror$real" || exit 1
+            ;;
+          *) real=$(policy_path "$named" 2>/dev/null) || real=$named ;;
+        esac
         printf '%s "%s"\n' "$directive" "$mirror$real"
         ;;
       *) printf '%s\n' "$line" ;;
