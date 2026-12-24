@@ -25,7 +25,6 @@ for t in curl jq python3; do
 done
 
 TOKEN="stream-test-token_0123456789"
-PORT=$((20000 + RANDOM % 20000))
 pass=0
 fail=0
 
@@ -39,9 +38,10 @@ start_mock() { # start_mock [flags...]
   stop_mock
   rm -rf "$WORK/state"
   mkdir -p "$WORK/state"
-  python3 "$MOCK" "$PORT" "$WORK/state" "$TOKEN" "$@" &
+  python3 "$MOCK" "$WORK/state" "$TOKEN" "$@" &
   MOCK_PID=$!
-  for _ in $(seq 1 50); do [ -e "$WORK/state/ready" ] && return 0; sleep 0.1; done
+  # -s, not -e: the file exists for a moment before the mock has written its port to it.
+  for _ in $(seq 1 50); do [ -s "$WORK/state/ready" ] && { PORT="$(cat "$WORK/state/ready")"; return 0; }; sleep 0.1; done
   echo "mock did not start"; exit 1
 }
 stop_mock() { [ -z "$MOCK_PID" ] || { kill "$MOCK_PID" 2>/dev/null; wait "$MOCK_PID" 2>/dev/null; MOCK_PID=""; }; }

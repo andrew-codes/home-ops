@@ -37,10 +37,12 @@ printf 'x' >"$CAP/Game room/photo.jpg"
 printf 'x' >"$CAP/Game room/@eaDir/photo.jpg/SYNOPHOTO_THUMB_M.jpg"
 chmod -R a+rX "$CAP"
 
-PORT=$((20000 + RANDOM % 20000))
-docker run -d --rm --name "$NAME" -p "127.0.0.1:$PORT:8080" \
+# Docker picks the host port: one picked here could already be held by another program,
+# and then the container does not start.
+docker run -d --rm --name "$NAME" -p 127.0.0.1::8080 \
   -v "$GALLERY/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$CAP:/captures:ro" -v "$GALLERY/site:/srv/site:ro" \
   "$IMAGE" >/dev/null || { echo "could not start caddy"; exit 1; }
+PORT="$(docker port "$NAME" 8080/tcp | sed 's/.*://')" || { echo "could not read the port Docker chose"; exit 1; }
 for _ in $(seq 1 50); do curl -fs "http://127.0.0.1:$PORT/health" >/dev/null 2>&1 && break; sleep 0.2; done
 
 get() { curl -s -o "$WORK/body" -w '%{http_code}' -H 'Accept: application/json' "http://127.0.0.1:$PORT$1"; }

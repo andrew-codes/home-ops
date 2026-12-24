@@ -7,9 +7,9 @@ details read. It checks the bearer token on API calls, enforces tus offsets and
 chunk rules, and appends one JSON line per request to the log file so a test can
 assert what was sent (including that the token never went anywhere unexpected).
 
-Usage: mock-stream-api.py PORT STATE_DIR TOKEN [fail-first-patch] [partial-first-patch] [encode-error] [evil-location]
-Writes STATE_DIR/ready once it is listening. Uploaded bytes land in STATE_DIR/<uid>.bin
-and the request log in STATE_DIR/requests.jsonl.
+Usage: mock-stream-api.py STATE_DIR TOKEN [fail-first-patch] [partial-first-patch] [encode-error] [evil-location]
+Listens on a free port of 127.0.0.1 and then writes that port to STATE_DIR/ready.
+Uploaded bytes land in STATE_DIR/<uid>.bin and the request log in STATE_DIR/requests.jsonl.
 """
 import base64
 import json
@@ -19,10 +19,9 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-PORT = int(sys.argv[1])
-STATE = sys.argv[2]
-TOKEN = sys.argv[3]
-FLAGS = set(sys.argv[4:])
+STATE = sys.argv[1]
+TOKEN = sys.argv[2]
+FLAGS = set(sys.argv[3:])
 ACCOUNT = "acct123"
 CUSTOMER = "customer-mock.cloudflarestream.com"
 lock = threading.Lock()
@@ -79,7 +78,7 @@ class Handler(BaseHTTPRequestHandler):
             uploads[uid] = {"length": int(self.headers["Upload-Length"]), "offset": 0, "meta": meta}
             open(os.path.join(STATE, uid + ".bin"), "wb").close()
             loc_host = "evil.example.net" if "evil-location" in FLAGS else "127.0.0.1"
-            return self.send(201, b"", {"Location": "http://%s:%d/upload/%s" % (loc_host, PORT, uid),
+            return self.send(201, b"", {"Location": "http://%s:%d/upload/%s" % (loc_host, self.server.server_port, uid),
                                         "stream-media-id": uid, "Tus-Resumable": "1.0.0"})
         m = re.fullmatch(r"/accounts/%s/stream/([0-9a-f]+)" % ACCOUNT, self.path)
         if m:
@@ -153,6 +152,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send(204, b"", {"Upload-Offset": str(up["offset"]), "Tus-Resumable": "1.0.0"})
 
 
-server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-open(os.path.join(STATE, "ready"), "w").close()
+server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+with open(os.path.join(STATE, "ready"), "w") as f:
+    f.write(str(server.server_port))
 server.serve_forever()
