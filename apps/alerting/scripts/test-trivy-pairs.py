@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
 # Checks every paused image and CVE pair of CriticalImageFinding (captain's alerts answer: pause, HOO-847 part 4).
 # PAIRS are typed from the live metric (trivy_vulnerability_id, Critical with a fixed version, read 2026-12-24),
-# not read from the rule, so a list edited in the rule and not reviewed fails here.
+# not read from the rule. The rule file given as the second argument must list exactly the PAIRS image and CVE
+# pairs, so a CVE added to the rule without a PAIRS entry fails here, before any case runs.
 # before: each listed pair is quiet, and each paused image still fires for a CVE that another paused image lists.
-# after: each listed pair fires. test-trivy-rules.sh runs this file with the dates replaced by a stand-in threshold.
+# after: each listed pair fires, and the cross-image cases still fire. test-trivy-rules.sh runs this file with the
+# dates replaced by a stand-in threshold.
+# usage: test-trivy-pairs.py before|after RULE_FILE
 import json
+import re
 import sys
 
 mode = sys.argv[1] if len(sys.argv) > 1 else ""
-if mode not in ("before", "after"):
-    raise SystemExit("usage: test-trivy-pairs.py before|after")
+if mode not in ("before", "after") or len(sys.argv) != 3:
+    raise SystemExit("usage: test-trivy-pairs.py before|after RULE_FILE")
 before = mode == "before"
+rule_path = sys.argv[2]
 
-# The four newer findings (CVE-2026-115490, CVE-2026-116375 and CVE-2026-123158 on Home Assistant, CVE-2026-123158
-# on kustomize-controller) come from the December 24 scans (Home Assistant 2026.12.2, 2026.12.3 and dev; kustomize v1.9.5),
+# The three newer findings (CVE-2026-123158 on Home Assistant, and on kustomize-controller) come from the December 24
+# scans (Home Assistant 2026.12.2, 2026.12.3 and dev; kustomize v1.9.5),
 # not from the live metric. They use the tag the other pairs of their image use, so each image keeps one tag here.
 PAIRS = [
     ("ghcr.io", "flannel-io/flannel", "v0.26.4", "CVE-2025-68121", "1.24.13, 1.25.7, 1.26.0-rc.3"),
@@ -27,8 +32,6 @@ PAIRS = [
     ("ghcr.io", "fluxcd/kustomize-controller", "v1.9.5", "CVE-2026-123158", "10.2_p1-r1"),
     ("index.docker.io", "homeassistant/home-assistant", "2026.12", "CVE-2026-135736", "8.1.4-r0"),
     ("index.docker.io", "homeassistant/home-assistant", "2026.12", "CVE-2026-58016", "2.88.4-r1"),
-    ("index.docker.io", "homeassistant/home-assistant", "2026.12", "CVE-2026-115490", "3.6.8-r0"),
-    ("index.docker.io", "homeassistant/home-assistant", "2026.12", "CVE-2026-116375", "3.6.8-r0"),
     ("index.docker.io", "homeassistant/home-assistant", "2026.12", "CVE-2026-123158", "10.3_p1-r2"),
     ("index.docker.io", "library/postgres", "18.3", "CVE-2025-68121", "1.24.13, 1.25.7, 1.26.0-rc.3"),
     ("index.docker.io", "library/postgres", "18.3", "CVE-2026-13221", "5.40.1-6+deb13u1"),
@@ -89,11 +92,24 @@ def firing(registry, repository, tag):
     }
 
 
+listed_pairs = {(repository, cve) for _, repository, _, cve, _ in PAIRS}
+rule_text = open(rule_path).read()
+rule_pairs = set()
+for repository, cves in re.findall(r'image_repository="([^"]+)", vuln_id=~"([^"]+)"', rule_text):
+    rule_pairs.update((repository, cve) for cve in cves.split("|"))
+if rule_pairs != listed_pairs:
+    only_rule = sorted(rule_pairs - listed_pairs)
+    only_pairs = sorted(listed_pairs - rule_pairs)
+    raise SystemExit(f"Rule and PAIRS differ. Only in rule: {only_rule}. Only in PAIRS: {only_pairs}")
+
 images = {}
 for registry, repository, tag, cve, fixed in PAIRS:
     images.setdefault((registry, repository, tag), fixed)
 listed = {(registry, repository, tag, cve) for registry, repository, tag, cve, _ in PAIRS}
-all_cves = sorted({cve for _, _, _, cve, _ in PAIRS})
+owner_of = {}
+for registry, repository, tag, cve, fixed in PAIRS:
+    owner_of.setdefault(cve, (registry, repository, tag, fixed))
+all_cves = sorted(owner_of)
 
 tests = []
 for registry, repository, tag, cve, fixed in PAIRS:
@@ -108,26 +124,30 @@ for registry, repository, tag, cve, fixed in PAIRS:
         }],
     })
 
-if before:
-    for (registry, repository, tag), fixed in images.items():
-        for cve in all_cves:
-            if (registry, repository, tag, cve) in listed:
-                continue
-            # The owning image's listed pair is in the input, so its pause is active in this test.
-            owner = next(p for p in PAIRS if p[3] == cve and p[:3] != (registry, repository, tag))
-            tests.append({
-                "name": f"{repository}:{tag} {cve} fires: another image's pause does not cover it",
-                "interval": "1m",
-                "input_series": [
-                    {"series": series(registry, repository, tag, fixed, cve), "values": "1x15"},
-                    {"series": series(owner[0], owner[1], owner[2], owner[4], owner[3]), "values": "1x15"},
-                ],
-                "alert_rule_test": [{
-                    "eval_time": "6m",
-                    "alertname": "CriticalImageFinding",
-                    "exp_alerts": [firing(registry, repository, tag)],
-                }],
-            })
+for (registry, repository, tag), fixed in images.items():
+    for cve in all_cves:
+        if (registry, repository, tag, cve) in listed:
+            continue
+        # The owning image's listed pair is in the input, so its pause is active in this test. After its date
+        # that owner fires too, so it is expected then.
+        owner = owner_of[cve]
+        owner_series = series(owner[0], owner[1], owner[2], owner[3], cve)
+        expected = [firing(registry, repository, tag)]
+        if not before:
+            expected.append(firing(owner[0], owner[1], owner[2]))
+        tests.append({
+            "name": f"{repository}:{tag} {cve} fires: another image's pause does not cover it ({'before' if before else 'after'})",
+            "interval": "1m",
+            "input_series": [
+                {"series": series(registry, repository, tag, fixed, cve), "values": "1x15"},
+                {"series": owner_series, "values": "1x15"},
+            ],
+            "alert_rule_test": [{
+                "eval_time": "6m" if before else "8m",
+                "alertname": "CriticalImageFinding",
+                "exp_alerts": expected,
+            }],
+        })
 
 rule_file = "trivy-rules.yaml" if before else "trivy-rules-after-date.yaml"
 json.dump({"rule_files": [rule_file], "evaluation_interval": "1m", "tests": tests}, sys.stdout)

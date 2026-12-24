@@ -7,25 +7,7 @@ evaluation_interval: 1m
 
 tests:
   # Intent: HOO-847 paused reviewed findings per image and CVE until a date (captain's alerts answer: pause).
-  # The series are real label sets from the live metric; the fixed versions are the metric's own.
-  - name: a listed control-plane CVE is quiet before its date
-    interval: 1m
-    input_series:
-      - series: 'trivy_vulnerability_id{image_registry="registry.k8s.io",image_repository="kube-apiserver",image_tag="v1.32.13",severity="Critical",fixed_version="1.79.3",vuln_id="CVE-2026-33186"}'
-        values: '1x15'
-    alert_rule_test:
-      - eval_time: 6m
-        alertname: CriticalImageFinding
-        exp_alerts: []
-  - name: a listed Home Assistant CVE is quiet before its date
-    interval: 1m
-    input_series:
-      - series: 'trivy_vulnerability_id{image_registry="index.docker.io",image_repository="homeassistant/home-assistant",image_tag="2026.12",severity="Critical",fixed_version="8.1.4-r0",vuln_id="CVE-2026-135736"}'
-        values: '1x15'
-    alert_rule_test:
-      - eval_time: 6m
-        alertname: CriticalImageFinding
-        exp_alerts: []
+  # Quiet-before-date for every listed pair is in test-trivy-pairs.py; these tests cover a new CVE and another image's CVE.
   - name: a new CVE on a listed image fires before its date
     interval: 1m
     input_series:

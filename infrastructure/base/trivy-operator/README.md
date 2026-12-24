@@ -45,7 +45,7 @@ OP_VAULT=home-ops yarn nx generate @ha/secrets:seal production --target=trivy-re
 
 The targeted generator reads the existing registry item and updates only the Trivy namespace's sealed credential and kustomization. A full production seal regenerates both namespace-scoped copies, including during sealing-key recovery. Never commit unsealed credentials.
 
-The chart's `.trivyignore.yaml` is the accepted-risk list, set in `helm-release.yaml` under `trivy.ignoreFile`. Add an entry only after review, with its reason and expiry; remove it when the risk no longer applies. Unfixed vulnerabilities remain visible in the dashboard and reports, but do not trigger the fixable-CVE alert.
+The chart's `.trivyignore.yaml` is the accepted-risk list, set in `helm-release.yaml` under `trivy.ignoreFile`. Add an entry only after review, with its reason and, when the risk ends on a known date, its expiry; remove it when the risk no longer applies. Unfixed vulnerabilities remain visible in the dashboard and reports, but do not trigger the fixable-CVE alert.
 
 One accepted finding is in that list: the example key in the PostgreSQL image (`secrets`, id `private-key`, path `/etc/ssl/private/ssl-cert-snakeoil.key`). Debian generates this key at image build, so every public copy of the image has the same key, and PostgreSQL runs with ssl off. The path must start with `/`. The entry has no expiry because no release removes the key from the image; it is reviewed again when the PostgreSQL image changes.
 
@@ -54,13 +54,14 @@ Reviewed vulnerabilities that are still fixable are paused in the alert, not in 
 - **Until 2027-01-31:** Home Assistant, Z-Wave JS UI and the NFS subdir provisioner.
 - **Until 2027-03-31:** kube-apiserver, kube-controller-manager, kube-scheduler, kube-proxy, etcd, CoreDNS, both Flannel images, Flux kustomize-controller and the PostgreSQL image.
 
-The alert lists the exact CVEs of each image from the live metric, and the four newer findings above from the December 24 scans. A new CVE on a paused image, or a listed CVE on another image, still alerts, and the findings come back when the date passes. Add a CVE to a group only after review, and set the group's date to the time the fix is due.
+The alert lists the exact CVEs of each image from the live metric, and the newer findings below from the December 24 scans. A new CVE on a paused image, or a listed CVE on another image, still alerts, and the findings come back when the date passes. Add a CVE to a group only after review, and set the group's date to the time the fix is due.
 
-Four newer findings are paused too, until their images' dates. They come from scans of the next image versions, reviewed on 24 December 2026:
+Three newer findings from the December 24 scans are paused until their images' dates, once reviewed. The scans are of Home Assistant 2026.12.2, 2026.12.3 and dev, and of the kustomize-controller v1.9.5 that the cluster runs:
 
-- **Home Assistant, CVE-2026-115490 and CVE-2026-116375** (package `mbedtls3`, 3.6.7-r0, fixed in 3.6.8-r0), paused until 31 January 2027. Every Home Assistant image scanned (2026.12.2, 2026.12.3 and dev) still carries them. Whether Home Assistant uses this library was not checked.
-- **Home Assistant, CVE-2026-123158** (package `openssh`, 10.3_p1-r1, fixed in 10.3_p1-r2), paused until 31 January 2027. Same images, same status; reachability was not checked.
-- **kustomize-controller, CVE-2026-123158** (package `openssh`, 10.2_p1-r0 in v1.9.5, fixed in 10.2_p1-r1), paused until 31 March 2027. The cluster runs v1.9.5. v1.10.3 carries openssh 10.3_p1-r2 with no finding, so the Flux upgrade clears it.
+- **Home Assistant, CVE-2026-123158** (package `openssh`, 10.3_p1-r1, fixed in 10.3_p1-r2), paused until 31 January 2027. The flaw is in `sshd`, and the image carries only the `openssh-client-*` and `openssh-keygen` packages, which the scan flags. An `openssh-server` package with the same version would be flagged too, so the server is not installed. The flaw is not reached.
+- **kustomize-controller, CVE-2026-123158** (package `openssh`, 10.2_p1-r0 in v1.9.5, fixed in 10.2_p1-r1), paused until 31 March 2027. The same reasoning applies: only client packages are flagged. v1.10.3 carries openssh 10.3_p1-r2 with no finding, so the Flux upgrade clears it.
+
+Two Home Assistant findings are not paused, because the review could not settle whether they are reached. CVE-2026-115490 and CVE-2026-116375 are flaws in `mbedtls3` (3.6.7-r0, fixed in 3.6.8-r0): one lets a TLS 1.3 client finish a handshake without key material, the other lets a TLS 1.3 HelloRetryRequest bypass SNI-based client authentication. The library is linked into `ffmpeg-libavformat` through `librist`. Whether a RIST stream from a camera or another source can reach a TLS 1.3 handshake in Home Assistant was not checked. They alert from the cluster's reports, and each stays until a build with mbedtls3 3.6.8-r0 or later is deployed. None of the scanned Home Assistant builds has that version yet.
 
 ## Checking the deployment
 
