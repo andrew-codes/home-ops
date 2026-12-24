@@ -19,16 +19,21 @@ Trivy's Critical RBAC checks flag some existing permissions that the installed c
 | Role | Checks | Why the permission exists |
 | --- | --- | --- |
 | `cluster-admin` | `AVD-KSV-0044`, `AVD-KSV-0046` | Kubernetes' built-in administrator role has broad permissions. |
-| `admin`, `edit`, `system:aggregate-to-edit` | `AVD-KSV-0041` | Kubernetes aggregates workload-management permissions into its standard roles. |
+| `admin`, `edit` | `AVD-KSV-0041`, `AVD-KSV-0046` | Kubernetes aggregates workload-management permissions, and the wildcard rules of installed charts, into its standard roles. |
+| `system:aggregate-to-edit` | `AVD-KSV-0041` | Kubernetes aggregates workload-management permissions into its standard roles. |
+| `view` | `AVD-KSV-0046` | Kubernetes aggregates the read rules of installed charts, some with wildcard resources, into its standard read role. |
 | `system:node`, `system:controller:legacy-service-account-token-cleaner`, `kube-state-metrics`, `secrets-unsealer` | `AVD-KSV-0041` | These existing roles read or manage Secrets for node, token cleanup, metrics or sealed-secret reconciliation. |
 | `system:kube-controller-manager` | `AVD-KSV-0041`, `AVD-KSV-0046` | The Kubernetes controller manager operates across resource types. |
 | `system:controller:namespace-controller`, `system:controller:generic-garbage-collector`, `system:controller:resourcequota-controller`, `system:controller:horizontal-pod-autoscaler` | `AVD-KSV-0046` | These built-in controllers discover or manage resources across API groups. |
 | `crd-controller-default` | `AVD-KSV-0041`, `AVD-KSV-0046` | Flux reconciles cluster resources and Secrets. |
 | `flux-edit-default`, `flux-view-default` | `AVD-KSV-0046` | Flux aggregates access to its custom resources. |
-| `vm-operator-victoria-metrics-operator` | `AVD-KSV-0041`, `AVD-KSV-0045`, `AVD-KSV-0046`, `AVD-KSV-0050` | The metrics operator reconciles monitoring resources and their RBAC. |
+| `vmoperator-victoria-metrics-operator` | `AVD-KSV-0041`, `AVD-KSV-0045`, `AVD-KSV-0046`, `AVD-KSV-0050` | The metrics operator reconciles monitoring resources and their RBAC. |
+| `cert-manager-cainjector` | `AVD-KSV-0041`, `AVD-KSV-0114` | cert-manager's CA injector reads CA Secrets and writes CA bundles into webhook configurations. |
+| `cert-manager-controller-certificates`, `cert-manager-controller-challenges`, `cert-manager-controller-clusterissuers`, `cert-manager-controller-issuers`, `cert-manager-controller-orders` | `AVD-KSV-0041` | cert-manager stores issued certificates and ACME account keys in Secrets. |
+| `traefik-gateway` | `AVD-KSV-0041` | Traefik reads the TLS certificate Secrets its Gateway listeners serve. |
 | `velero` namespace `Role/velero-server` | `AVD-KSV-0044`, `AVD-KSV-0112` | Velero needs broad access to back up and restore resources. |
 
-The list is based on the built-in roles observed in an isolated Kubernetes cluster and rendered Flux, Velero and VictoriaMetrics operator manifests. Other installed roles or configuration findings may need review after deployment. Do not add an entire role to the exceptions: record each reviewed check separately.
+The list matches the Critical RBAC findings the production cluster reported after deployment. Review new findings when a chart adds or changes roles. Do not add an entire role to the exceptions: record each reviewed check separately.
 
 ## Private images and accepted vulnerabilities
 

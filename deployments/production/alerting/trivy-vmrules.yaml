@@ -67,13 +67,17 @@ spec:
             max by (kind, role, check_id) (kube_trivy_cluster_rbac_check_success{severity="CRITICAL"} == 0)
             unless on (kind, role, check_id) (
               kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role=~"cluster-admin", check_id=~"AVD-KSV-0044|AVD-KSV-0046"}
-              or kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role=~"admin|edit|system:aggregate-to-edit", check_id="AVD-KSV-0041"}
+              or kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role=~"admin|edit", check_id=~"AVD-KSV-0041|AVD-KSV-0046"}
+              or kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role="system:aggregate-to-edit", check_id="AVD-KSV-0041"}
+              or kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role="view", check_id="AVD-KSV-0046"}
               or kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role=~"kube-state-metrics|secrets-unsealer|system:node|system:controller:legacy-service-account-token-cleaner", check_id="AVD-KSV-0041"}
               or kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role="system:kube-controller-manager", check_id=~"AVD-KSV-0041|AVD-KSV-0046"}
               or kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role=~"system:controller:namespace-controller|system:controller:generic-garbage-collector|system:controller:resourcequota-controller|system:controller:horizontal-pod-autoscaler", check_id="AVD-KSV-0046"}
               or kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role="crd-controller-default", check_id=~"AVD-KSV-0041|AVD-KSV-0046"}
               or kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role=~"flux-edit-default|flux-view-default", check_id="AVD-KSV-0046"}
-              or kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role="vm-operator-victoria-metrics-operator", check_id=~"AVD-KSV-0041|AVD-KSV-0045|AVD-KSV-0046|AVD-KSV-0050"}
+              or kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role="vmoperator-victoria-metrics-operator", check_id=~"AVD-KSV-0041|AVD-KSV-0045|AVD-KSV-0046|AVD-KSV-0050"}
+              or kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role="cert-manager-cainjector", check_id=~"AVD-KSV-0041|AVD-KSV-0114"}
+              or kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role=~"cert-manager-controller-certificates|cert-manager-controller-challenges|cert-manager-controller-clusterissuers|cert-manager-controller-issuers|cert-manager-controller-orders|traefik-gateway", check_id="AVD-KSV-0041"}
             )
           for: 5m
           keep_firing_for: 2h
