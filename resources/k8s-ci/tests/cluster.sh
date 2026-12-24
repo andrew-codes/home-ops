@@ -6,14 +6,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # As runPlaybook does for every project: the playbooks have to check host keys themselves.
 export ANSIBLE_HOST_KEY_CHECKING=False
+. ../../packages/test-leftovers/leftovers.sh
 name="k8s-ci-test-$$"
 work="$(mktemp -d)"
-cleanup() {
-  docker rm -f "$name" >/dev/null 2>&1 || true
-  docker volume rm "$name-rancher" "$name-kubelet" >/dev/null 2>&1 || true
-  rm -rf "$work"
-}
-trap cleanup EXIT
 
 docker build -q -t k8s-ci-test-guest - <tests/Dockerfile >/dev/null
 kubeconfig="$work/kube/config"
@@ -21,13 +16,13 @@ ssh-keygen -q -t ed25519 -N '' -C test -f "$work/key"
 
 # An empty machine, in place of the one before it.
 machine() {
-  docker rm -f "$name" >/dev/null 2>&1 || true
-  docker volume rm "$name-rancher" "$name-kubelet" >/dev/null 2>&1 || true
+  docker rm -fv "$name" >/dev/null 2>&1 || true
   rm -rf "$work/kube"
   # k3s cannot stack its overlay snapshots on the container's own overlay, hence the volumes.
+  # They have no name, so that they go with the container, also when this run is killed.
   docker run -d --name "$name" --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp \
     -v /lib/modules:/lib/modules:ro \
-    -v "$name-rancher:/var/lib/rancher" -v "$name-kubelet:/var/lib/kubelet" \
+    -v /var/lib/rancher -v /var/lib/kubelet \
     k8s-ci-test-guest >/dev/null
   ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name")"
   docker exec -i "$name" sh -c 'mkdir -m 700 -p /root/.ssh && cat >/root/.ssh/authorized_keys' <"$work/key.pub"

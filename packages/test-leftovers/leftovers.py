@@ -6,7 +6,9 @@ everything it makes carries that owner:
 
 - TMPDIR is a folder of the run's own, which holds what tempfile, os.tmpdir() and mktemp make.
 - The first `docker` on PATH labels each container, network and volume it makes. It also removes a container's
-  anonymous volumes with the container, since nothing links those to the run afterwards.
+  anonymous volumes with the container, since nothing links those to the run afterwards. A volume that
+  `docker run --volume name:/path` makes has a name but no label, so nothing removes it: leave the name out, or
+  make the volume with `docker volume create` first.
 
 A beginning run first removes whatever belongs to a process that has ended. A run that ends removes
 its own. Begin a run before anything makes a temporary folder or looks docker up:

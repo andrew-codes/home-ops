@@ -4,10 +4,11 @@
 # shared backend and no Proxmox.
 set -euo pipefail
 cd "$(dirname "$0")/../src/provision"
+. ../../../../packages/test-leftovers/leftovers.sh
 work="$(mktemp -d)"
 export TF_DATA_DIR="$work/data"
 server=""
-trap '[ -z "$server" ] || kill "$server"; rm -rf "$work"' EXIT
+trap '[ -z "$server" ] || kill "$server" || true; end_test_run' EXIT
 terraform init -backend=false -input=false >/dev/null
 terraform validate
 terraform test

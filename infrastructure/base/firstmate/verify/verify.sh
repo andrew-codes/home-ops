@@ -9,7 +9,8 @@
 #      lists, against an expected answer worked out from the rule.
 #   2. A server-side dry run of each change the policy must allow and each it
 #      must deny.
-# It deletes the cluster it made on exit, and never touches another cluster.
+# It deletes the cluster it made on exit, and when it begins, the cluster of a run
+# that was killed. It touches no other cluster.
 # Needs docker, kind, kubectl, curl, tar, jq and python3.
 #
 #   verify.sh                   run the checks
@@ -20,7 +21,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 base=$here/..
 readonly_base=$here/../../firstmate-readonly
-# A name of its own per run, so a run beside another never deletes that run's cluster.
+# A name of its own per run, which keeps the clusters and networks of two runs apart.
 cluster=fm-verify-$$
 node_image=kindest/node:v1.32.2
 flux_version=v2.9.5
