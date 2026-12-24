@@ -584,7 +584,10 @@ class AtMostOnceTests(unittest.TestCase):
         stack.start_store()
         if restart:
             docker("restart", stack.collector_name)
-            stack.wait_for(lambda: "Everything is ready" in docker("logs", stack.collector_name, "--since", "5s").stderr, "the Collector to restart")
+            # Logs since this start only: the first start's "ready" line is younger than a fixed window on a
+            # fast machine, and the Collector would not yet listen.
+            started = docker("inspect", "--format", "{{.State.StartedAt}}", stack.collector_name).stdout.strip()
+            stack.wait_for(lambda: "Everything is ready" in docker("logs", stack.collector_name, "--since", started).stderr, "the Collector to restart")
         later = [call("openai", "gpt-5", "firstmate", 0.25, 1, 1, 1, 1, served=True)]
         self.assertEqual(stack.send(later, now - 30), 200)
         stack.wait_for(lambda: stack.query('count_over_time({"infinitary.cost.usage", "infinitary.role"="firstmate"}[1h])') != {}, "the later batch")
@@ -629,9 +632,10 @@ class PackageInstallInGuestTests(unittest.TestCase):
     stand-in; the pinned package, its conffile handling and its binary are the real ones."""
 
     def test_the_pinned_package_installs_over_the_config_and_a_newer_one_that_rejects_it_is_stopped(self):
-        if docker("image", "inspect", GUEST_IMAGE, check=False).returncode != 0:
+        # The pinned package is amd64, which dpkg refuses in an arm64 guest, the default on Apple silicon.
+        if docker("image", "inspect", "--platform", "linux/amd64", GUEST_IMAGE, check=False).returncode != 0:
             docker(
-                "build", "--tag", GUEST_IMAGE, "-",
+                "build", "--platform", "linux/amd64", "--tag", GUEST_IMAGE, "-",
                 timeout=900,
                 stdin=f"FROM {UBUNTU}\nRUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "
                 "ansible-core python3-apt ca-certificates && rm -rf /var/lib/apt/lists/*\n",
@@ -640,7 +644,7 @@ class PackageInstallInGuestTests(unittest.TestCase):
             package = pathlib.Path(folder) / f"otelcol-contrib_{VARS['otelcol_version']}_linux_amd64.deb"
             shutil.copyfile(collector_package(), package)
             done = docker(
-                "run", "--rm", "--volume", f"{ROOT}:/repo:ro", "--volume", f"{folder}:/pkg:ro",
+                "run", "--rm", "--platform", "linux/amd64", "--volume", f"{ROOT}:/repo:ro", "--volume", f"{folder}:/pkg:ro",
                 "--env", "FIRSTMATE_TEST_GUEST=1", "--env", "PYTHONDONTWRITEBYTECODE=1", "--env", f"FIRSTMATE_TEST_DEB=file:///pkg/{package.name}",
                 "--workdir", "/repo/resources/firstmate-vm", GUEST_IMAGE,
                 "python3", "-m", "unittest", "tests.test_deploy.OtelCollectorPackageGuestTests", "-v",

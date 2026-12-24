@@ -133,6 +133,10 @@ def kill_group(group, signum):
         os.killpg(group, signum)
     except ProcessLookupError:
         pass
+    except PermissionError:
+        # macOS refuses a signal to a group that holds only its finished, unreaped leader, where
+        # Linux accepts it. Nothing is left in the group to signal.
+        pass
 
 
 class Runner:
