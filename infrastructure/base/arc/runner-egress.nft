@@ -5,15 +5,9 @@
 # other pods, Services or the tailnet. The pod's nameservers, the cluster DNS
 # Service, are the one exception, on port 53 only.
 #
-# Public IPv4 addresses stay open. The jobs download from GitHub, the npm and
-# Yarn registries, Ubuntu's mirrors, nodejs.org, the Go proxy and lua.org, whose
-# addresses change, and nothing in this cluster can filter by host name: Flannel
-# enforces no NetworkPolicy. The router's internet port addresses, the home's
-# own public address among them, are public too, but from inside the home they
-# reach the router's own console and SSH, which no outside client reaches. The
-# router itself rejects the node, and so every pod on it, at each of its
-# addresses but its home one (the cluster node policy, README.md "Router
-# policy"), and the home one is a private address, refused here.
+# Public IPv4 addresses stay open for the jobs' changing download hosts.
+# The separate CI router zone must also refuse its own public addresses and
+# forwarded ports, which these pod rules cannot identify.
 #
 # The runner container has neither NET_ADMIN nor NET_RAW, so not even root in it
 # (the image's passwordless sudo) can change these rules or send packets past

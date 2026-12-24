@@ -39,7 +39,7 @@ spec:
         # only a warning. Critical alerts open one by their severity (see the
         # routes in vmalertmanager.yaml).
         - alert: TargetDown
-          expr: up{job!~"kubernetes-nodes|kubernetes-apiservers|gaming-pc|pihole-host|exitnode-host|victoria-metrics-storage-link|vmalert-storage-link"} == 0
+          expr: up{job!~"kubernetes-nodes|kubernetes-apiservers|gaming-pc|pihole-host|exitnode-host|victoria-metrics-storage-link|vmalert-storage-link|ci-node|ci-listener"} == 0
           for: 5m
           labels:
             severity: warning

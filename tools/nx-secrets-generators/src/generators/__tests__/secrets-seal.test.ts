@@ -115,10 +115,12 @@ const writeTruenasCsiKustomization = (tree: Tree, env: string) => {
     `infrastructure/${env}/velero/kustomization.yaml`,
     "resources:\n  - ../../base/velero\n",
   )
-  tree.write(
-    `infrastructure/${env}/arc/kustomization.yaml`,
-    "resources:\n  - ../../base/arc\n",
-  )
+  if (env === "ci") {
+    tree.write(
+      `infrastructure/${env}/arc/kustomization.yaml`,
+      "resources:\n  - ../../base/arc\n",
+    )
+  }
 }
 
 // Secrets sealed for another namespace are appended to the Kustomization that
@@ -357,14 +359,6 @@ describe("secrets-seal generator asked to seal one Secret", () => {
       ],
       directory: "secrets",
     },
-    "arc-github-app": {
-      fields: [
-        "arc-github-app/github_app_id",
-        "arc-github-app/github_app_installation_id",
-        "arc-github-app/github_app_private_key",
-      ],
-      directory: "arc",
-    },
     velero: {
       fields: [
         "velero/bucket",
@@ -386,7 +380,6 @@ describe("secrets-seal generator asked to seal one Secret", () => {
   }
   const lists: Record<string, string> = {
     secrets: "resources:\n  - dummy-app-sealed.yaml\n  - regcred-sealed.yaml\n",
-    arc: "resources:\n  - ../../base/arc\n  - arc-github-app-sealed.yaml\n",
     velero:
       "resources:\n  - ../../base/velero\n  - velero-sealed.yaml\n  - velero-repo-credentials-sealed.yaml\n",
     "cert-manager-issuers":
@@ -566,7 +559,7 @@ describe("secrets-seal generator sealing every Secret with a dedicated directory
   })
   afterEach(() => consoleError.mockRestore())
 
-  const env = "production"
+  const env = "ci"
   const arcList = `infrastructure/${env}/arc/kustomization.yaml`
   const arcSealed = `infrastructure/${env}/arc/arc-github-app-sealed.yaml`
 
@@ -649,12 +642,12 @@ describe("secrets-seal generator with a GitHub App field it cannot use", () => {
     mockValues.clear()
   })
 
-  const arcSealed = "infrastructure/production/arc/arc-github-app-sealed.yaml"
+  const arcSealed = "infrastructure/ci/arc/arc-github-app-sealed.yaml"
   const workspace = () => {
     const tree = createTreeWithEmptyWorkspace()
-    writeIssuersKustomization(tree, "production")
+    writeIssuersKustomization(tree, "ci")
     tree.write(
-      "infrastructure/production/tailscale-operator/kustomization.yaml",
+      "infrastructure/ci/tailscale-operator/kustomization.yaml",
       "resources:\n  - ../../base/tailscale-operator\n",
     )
     return tree
@@ -668,9 +661,9 @@ describe("secrets-seal generator with a GitHub App field it cannot use", () => {
     mockValues.set(`arc-github-app/${field}`, value)
     const tree = workspace()
 
-    await expect(
-      secretsSealGenerator(tree, { env: "production" }),
-    ).rejects.toThrow(`arc-github-app/${field} is blank`)
+    await expect(secretsSealGenerator(tree, { env: "ci" })).rejects.toThrow(
+      `arc-github-app/${field} is blank`,
+    )
     expect(tree.exists(arcSealed)).toBe(false)
   })
 
@@ -687,7 +680,7 @@ describe("secrets-seal generator with a GitHub App field it cannot use", () => {
       const tree = workspace()
 
       const thrown = await secretsSealGenerator(tree, {
-        env: "production",
+        env: "ci",
       }).catch((error: Error) => error.message)
       expect(thrown).toBe(
         "arc-github-app/github_app_installation_id is not a whole number from 1 to 9223372036854775807.",
@@ -726,7 +719,7 @@ describe("secrets-seal generator with a GitHub App field it cannot use", () => {
       const tree = workspace()
 
       const thrown = await secretsSealGenerator(tree, {
-        env: "production",
+        env: "ci",
       }).catch((error: Error) => error.message)
       expect(thrown).toBe(`arc-github-app/github_app_private_key ${reason}`)
       expect(tree.exists(arcSealed)).toBe(false)
@@ -737,9 +730,7 @@ describe("secrets-seal generator with a GitHub App field it cannot use", () => {
     mockMissing.add("arc-github-app/github_app_private_key")
     const tree = workspace()
 
-    await expect(
-      secretsSealGenerator(tree, { env: "production" }),
-    ).rejects.toThrow(
+    await expect(secretsSealGenerator(tree, { env: "ci" })).rejects.toThrow(
       `"arc-github-app/github_app_private_key" isn't a field in the item`,
     )
     expect(tree.exists(arcSealed)).toBe(false)
@@ -781,13 +772,13 @@ ${fakeSealedSecret}`)
     }
     rmSync(capture, { force: true })
     const tree = createTreeWithEmptyWorkspace()
-    writeIssuersKustomization(tree, "production")
+    writeIssuersKustomization(tree, "ci")
     tree.write(
-      "infrastructure/production/tailscale-operator/kustomization.yaml",
+      "infrastructure/ci/tailscale-operator/kustomization.yaml",
       "resources:\n  - ../../base/tailscale-operator\n",
     )
     const thrown = await secretsSealGenerator(tree, {
-      env: "production",
+      env: "ci",
     }).then(
       () => undefined,
       (error: Error) => error.message,
@@ -1075,41 +1066,6 @@ resources:
     ).not.toContain("tailscale-operator-oauth")
   })
 
-  // The runner scale set reads this Secret from the arc-runners namespace, which
-  // the arc Kustomization creates, so it must not go into the shared secrets one.
-  test("seals the GitHub App of the runner scale set into the arc-runners namespace next to its Kustomization.", async () => {
-    const env = "production"
-    const tree = createTreeWithEmptyWorkspace()
-    writeIssuersKustomization(tree, env)
-    tree.write(
-      `infrastructure/${env}/tailscale-operator/kustomization.yaml`,
-      "resources:\n  - ../../base/tailscale-operator\n",
-    )
-    await secretsSealGenerator(tree, { env })
-
-    const sealed = tree
-      .read(`infrastructure/${env}/arc/arc-github-app-sealed.yaml`)
-      ?.toString()
-    expect(sealed).toMatch(/^ {2}name: arc-github-app$/m)
-    expect(sealed?.match(/^ {2,6}namespace: arc-runners$/gm)).toHaveLength(2)
-    for (const key of [
-      "github_app_id",
-      "github_app_installation_id",
-      "github_app_private_key",
-    ]) {
-      expect(sealed).toMatch(new RegExp(`^ {4}${key}: `, "m"))
-    }
-    expect(
-      tree.read(`infrastructure/${env}/arc/kustomization.yaml`)?.toString(),
-    ).toEqual(`resources:
-  - ../../base/arc
-  - arc-github-app-sealed.yaml
-`)
-    expect(
-      tree.exists(`infrastructure/${env}/secrets/arc-github-app-sealed.yaml`),
-    ).toBe(false)
-  })
-
   test("seals the Cloudflare DNS token into the cert-manager namespace next to the issuers.", async () => {
     const env = "production"
     const tree = createTreeWithEmptyWorkspace()
@@ -1208,5 +1164,101 @@ resources:
     expect(
       tree.exists(`infrastructure/${env}/secrets/velero-sealed.yaml`),
     ).toBe(false)
+  })
+})
+
+// HOO-706: production must never read the runner App, and CI must read only it.
+describe("sealing environment isolation", () => {
+  useKubesealStandIn(`cat >/dev/null\n${fakeSealedSecret}`)
+
+  test.each([
+    ["production", "arc-github-app"],
+    ["ci", "regcred"],
+    ["ci", "dummy-app"],
+    ["ci", "velero"],
+    ["ci", "tailscale-operator-oauth"],
+    ["ci", "cloudflare-dns"],
+    ["ci", "truenas"],
+    ["ci", "velero-repo-credentials"],
+  ])("refuses %s sealing of %s before reading a field", async (env, secret) => {
+    const tree = createTreeWithEmptyWorkspace()
+    const before = tree.listChanges()
+    const get = jest.spyOn(sealedOnePasswordConfiguration, "get")
+    try {
+      await expect(secretsSealGenerator(tree, { env, secret })).rejects.toThrow(
+        `No 1Password field is sealed into a Secret named ${secret}.`,
+      )
+      expect(get).not.toHaveBeenCalled()
+      expect(tree.listChanges()).toEqual(before)
+    } finally {
+      get.mockRestore()
+    }
+  })
+
+  test("production's all-secrets run does not read or write the App", async () => {
+    const tree = createTreeWithEmptyWorkspace()
+    writeIssuersKustomization(tree, "production")
+    tree.write(
+      "infrastructure/production/tailscale-operator/kustomization.yaml",
+      "resources:\n  - ../../base/tailscale-operator\n",
+    )
+    const get = jest.spyOn(sealedOnePasswordConfiguration, "get")
+    try {
+      await secretsSealGenerator(tree, { env: "production" })
+      for (const name of [
+        "arc-github-app/github_app_id",
+        "arc-github-app/github_app_installation_id",
+        "arc-github-app/github_app_private_key",
+      ]) {
+        expect(get.mock.calls.map(([field]) => field)).not.toContain(name)
+      }
+      expect(
+        tree.exists("infrastructure/production/arc/arc-github-app-sealed.yaml"),
+      ).toBe(false)
+    } finally {
+      get.mockRestore()
+    }
+  })
+
+  test("CI's all-secrets run reads only the three App fields and lists its seal", async () => {
+    const tree = createTreeWithEmptyWorkspace()
+    tree.write(
+      "infrastructure/ci/arc/kustomization.yaml",
+      "resources:\n  - ../../base/arc\n",
+    )
+    const get = jest.spyOn(sealedOnePasswordConfiguration, "get")
+    try {
+      await secretsSealGenerator(tree, { env: "ci" })
+      expect(get.mock.calls.map(([name]) => name)).toEqual([
+        "arc-github-app/github_app_id",
+        "arc-github-app/github_app_installation_id",
+        "arc-github-app/github_app_private_key",
+      ])
+      expect(
+        tree.read("infrastructure/ci/arc/kustomization.yaml")?.toString(),
+      ).toEqual(
+        "resources:\n  - ../../base/arc\n  - arc-github-app-sealed.yaml\n",
+      )
+      expect(
+        tree.exists("infrastructure/ci/arc/arc-github-app-sealed.yaml"),
+      ).toBe(true)
+    } finally {
+      get.mockRestore()
+    }
+  })
+
+  test("rejects an unknown environment before reading any field", async () => {
+    const tree = createTreeWithEmptyWorkspace()
+    const before = tree.listChanges()
+    const get = jest.spyOn(sealedOnePasswordConfiguration, "get")
+    try {
+      await expect(
+        secretsSealGenerator(tree, { env: "staging" }),
+      ).rejects.toThrow("Unknown sealing environment: staging.")
+      expect(get).not.toHaveBeenCalled()
+      expect(tree.listChanges()).toEqual(before)
+    } finally {
+      get.mockRestore()
+    }
   })
 })

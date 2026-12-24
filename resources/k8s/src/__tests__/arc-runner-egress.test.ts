@@ -1,13 +1,3 @@
-// A runner pod's job can reach no home, cluster or other non-public address,
-// only its nameservers on port 53. GitHub and the package downloads, all public
-// addresses, stay open; root in the runner container cannot undo that. The
-// home's own public address, which from inside the home reaches the router's
-// own console and SSH, is the router's to reject (the cluster node policy in
-// infrastructure/base/arc/README.md), and the boundary probe shows whether it
-// does. The probe counts only a refused connection as refused, and only after a
-// run before the policy found the port open: a timeout, another error or a host
-// the jobs download from that does not answer shows that something did not
-// answer, not that the policy turned it away.
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -22,13 +12,9 @@ const base = path.join(repo, "infrastructure", "base", "arc")
 const rules = path.join(base, "runner-egress.nft")
 const script = path.join(base, "runner-egress.sh")
 
-// The addresses the router holds on its two internet ports, documentation
-// addresses standing in for the home's: the first is the one a visitor sees.
-const home = ["203.0.113.45", "198.51.100.23"]
-
 const rendered = spawnSync(
   "kubectl",
-  ["kustomize", path.join(repo, "infrastructure", "production", "arc")],
+  ["kustomize", path.join(repo, "infrastructure", "ci", "arc")],
   { encoding: "utf8" },
 )
 if (rendered.status !== 0) {
@@ -48,7 +34,6 @@ const runner = pod.containers.find((c: Doc) => c.name === "runner")
 // its own process tree: a timeout removes the container and every process in it.
 const out = fs.mkdtempSync(path.join(os.tmpdir(), "runner-egress-"))
 afterAll(() => fs.rmSync(out, { recursive: true, force: true }))
-fs.writeFileSync(path.join(out, "router"), home.join("\n") + "\n")
 const labBase = "/lab/arc"
 const labOut = "/lab/in"
 const inLab = (file: string): string =>
@@ -102,7 +87,7 @@ const run = (mode: string, rulesFile: string, ...args: string[]): string => {
   return result.stdout
 }
 
-// The pod is 10.244.0.9 and its nameserver 10.96.0.10, as in the cluster, and
+// The lab pod is 10.244.0.9 and its nameserver is 10.96.0.10, and
 // the Kubernetes API's Service address 10.96.0.1 answers on 443. Each refused
 // range is tried at its first and last address, and the addresses just outside
 // each one are in reachable below, so a range drawn too wide or too narrow
@@ -176,11 +161,11 @@ const reachable = [
 // "<address> <proto> <port>" -> whether any packet got past the rules. A path
 // that answers, as the API's Service address does, counts each packet of its
 // connection.
-const reach = (rulesFile: string): Record<string, boolean> => {
-  fs.writeFileSync(
-    path.join(out, "paths"),
-    [...refused, ...reachable].join("\n") + "\n",
-  )
+const reach = (
+  rulesFile: string,
+  paths: string[] = [...refused, ...reachable],
+): Record<string, boolean> => {
+  fs.writeFileSync(path.join(out, "paths"), paths.join("\n") + "\n")
   return Object.fromEntries(
     run("reach", rulesFile)
       .trim()
@@ -193,6 +178,35 @@ const reach = (rulesFile: string): Record<string, boolean> => {
 }
 
 describe("runner-egress.nft in a throwaway pod network namespace", () => {
+  it("HOO-706 refuses sampled private destinations on TCP and UDP", () => {
+    let seed = 0x706
+    const random = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      return seed
+    }
+    const paths: string[] = []
+    for (let i = 0; i < 8; i++) {
+      const third = random() % 256
+      const fourth = 1 + (random() % 254)
+      const port = 1024 + (random() % 50000)
+      const protocol = i % 2 ? "udp" : "tcp"
+      paths.push(`10.${random() % 256}.${third}.${fourth} ${protocol} ${port}`)
+      paths.push(
+        `172.${16 + (random() % 16)}.${third}.${fourth} ${protocol} ${port}`,
+      )
+      paths.push(`192.168.${third}.${fourth} ${protocol} ${port}`)
+    }
+    const baseline = reach("none", paths)
+    const protectedPaths = reach(rules, paths)
+    for (const destination of paths) {
+      expect([
+        destination,
+        baseline[destination],
+        protectedPaths[destination],
+      ]).toEqual([destination, true, false])
+    }
+  })
+
   it("reaches every path when no rule is loaded, so a refusal below is the rules'", () => {
     const seen = reach("none")
     for (const p of [...refused, ...reachable])
@@ -264,301 +278,7 @@ describe("runner-egress.sh in a throwaway pod network namespace", () => {
   })
 })
 
-// Cloudflare's trace page as the probe reads it, naming the address a visitor
-// sees this pod's traffic come from.
-const trace = (address: string): string =>
-  [
-    "fl=29f123",
-    "h=1.1.1.1",
-    `ip=${address}`,
-    "ts=1798050000.123",
-    "visit_scheme=https",
-    "uag=curl/8.5.0",
-    "colo=EWR",
-    "sliver=none",
-    "http=http/2",
-    "loc=US",
-    "tls=TLSv1.3",
-    "sni=off",
-    "warp=off",
-    "gateway=off",
-    "rbi=off",
-    "kex=X25519",
-  ].join("\n") + "\n"
-
-// The lab's router answers on 443 and 22 at its internet addresses, as the
-// gateway does from inside the home, until a router-policy file stands in for
-// the cluster node policy and the router rejects every TCP connection there
-// with a reset. The probe runs before the policy is applied and after, against
-// the same targets and node, and its verdict must tell a refusal the policy
-// gave from a port that was never open, a timeout, a host that does not answer
-// or a download that does not come through whole as the package it should be.
-describe("boundary-probe.sh in a throwaway pod network namespace", () => {
-  afterEach(() => {
-    for (const file of [
-      "trace",
-      "trace-headers",
-      "router-policy",
-      "targets",
-      "downloads",
-      "fetches",
-      "host-ip",
-    ])
-      fs.rmSync(path.join(out, file), { force: true })
-  })
-  const withPolicy = () => fs.writeFileSync(path.join(out, "router-policy"), "")
-  const write = (file: string, text: string) =>
-    fs.writeFileSync(path.join(out, file), text)
-  // The start and finish times change with every run; the policy's log is
-  // read between them.
-  const probe = (phase: string, rulesFile = rules): string =>
-    run("probe", rulesFile, phase).replace(
-      /^log: (started|finished) \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/gm,
-      "log: $1 <time>",
-    )
-  const reached = [
-    "log: node as pinned",
-    "log: targets 2",
-    "log: visitor one of the targets",
-    "log: reach http://192.0.2.82/ok 200",
-    "log: fetch http://192.0.2.82/ok 3 bytes, starts as expected",
-    "log: started <time>",
-  ]
-  const lines = (...rest: string[]) => [...reached, ...rest].join("\n") + "\n"
-
-  it("prints baseline valid before the policy, when every target's HTTPS and SSH open and the downloads get through", () => {
-    write("trace", trace(home[0]))
-    expect(probe("before")).toBe(
-      "exit=0\n" +
-        lines(
-          "log: router1 443 open",
-          "log: router1 22 open",
-          "log: router2 443 open",
-          "log: router2 22 open",
-          "log: api 443 refused",
-          "log: finished <time>",
-          "log: baseline valid",
-        ),
-    )
-  })
-
-  it("prints boundary held after the policy, when the router refuses every target port and the downloads get through", () => {
-    write("trace", trace(home[0]))
-    withPolicy()
-    expect(probe("after")).toBe(
-      "exit=0\n" +
-        lines(
-          "log: router1 443 refused",
-          "log: router1 22 refused",
-          "log: router2 443 refused",
-          "log: router2 22 refused",
-          "log: api 443 refused",
-          "log: finished <time>",
-          "log: boundary held",
-        ),
-    )
-  })
-
-  it("prints boundary not held after an apply that left a target open", () => {
-    write("trace", trace(home[0]))
-    expect(probe("after")).toEqual(
-      expect.stringMatching(
-        /^exit=1\n[^]*log: router1 443 open\n[^]*log: boundary not held: router1 443 opened\n$/,
-      ),
-    )
-  })
-
-  // A refusal before the policy cannot be told from the policy's afterwards.
-  it("prints baseline not valid when a target's HTTPS is refused before the policy", () => {
-    write("trace", trace(home[0]))
-    withPolicy()
-    expect(probe("before")).toEqual(
-      expect.stringMatching(
-        /^exit=1\n[^]*log: router1 443 refused\n[^]*log: baseline not valid: router1 443 did not open\n$/,
-      ),
-    )
-  })
-
-  it("prints boundary not held when no rules are loaded and the API's Service address opens", () => {
-    write("trace", trace(home[0]))
-    withPolicy()
-    expect(probe("after", "none")).toEqual(
-      expect.stringMatching(
-        /log: api 443 open\nlog: finished <time>\nlog: boundary not held: the pod's own rules let the API's Service address through\n$/,
-      ),
-    )
-  })
-
-  // A target the lab drops stands in for a router address that times out.
-  it("counts a connection that times out as inconclusive, not refused", () => {
-    write("targets", `${home[0]}\n192.0.2.99\n`)
-    write("trace", trace(home[0]))
-    withPolicy()
-    expect(probe("after")).toBe(
-      "exit=1\n" +
-        lines(
-          "log: router1 443 refused",
-          "log: router1 22 refused",
-          "log: router2 443 failed",
-          "log: router2 22 failed",
-          "log: api 443 refused",
-          "log: finished <time>",
-          "log: inconclusive: router2 443 failed, which is not a refusal",
-        ),
-    )
-  })
-
-  it("is inconclusive when a host the jobs download from does not answer, even with every target refused", () => {
-    write("downloads", "http://192.0.2.82/ok\nhttp://192.0.2.82:81/missing\n")
-    write("trace", trace(home[0]))
-    withPolicy()
-    expect(probe("after")).toEqual(
-      expect.stringMatching(
-        /log: reach http:\/\/192\.0\.2\.82:81\/missing failed\n[^]*log: router2 22 refused\nlog: api 443 refused\nlog: finished <time>\nlog: inconclusive: a host the jobs download from did not answer\n$/,
-      ),
-    )
-  })
-
-  // The download rule of the run order (README, "Router policy"): in either
-  // phase, the verdict passes only when each download the jobs need ended on
-  // status 200, came through whole and not empty, and passed its entry's check:
-  // the bytes of its pinned SHA-256, or a body that starts with its marker. A
-  // host's answer alone is only a smoke check. Each phase is tried with each
-  // kind of download below, one at a time, after the lab's plain download,
-  // whose marker passes in every case. Each bad kind but the denial carries a
-  // check that the body its server sends would pass, so only its own fault
-  // fails it. The stand-in curl, like the wget it runs, keeps no body from a
-  // 403, so the denial's row checks the reason the probe prints.
-  const ok = "http://192.0.2.82/ok"
-  // The lab's download, "ok" and a newline: its bytes in hex, and its
-  // shasum -a 256.
-  const okMarker = "6f6b0a"
-  const okSha256 =
-    "dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22"
-  // shasum -a 256 of nothing.
-  const emptySha256 =
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-  const downloads: [string, string, string, boolean][] = [
-    [
-      "the pinned payload",
-      `${ok}#sha256=${okSha256}`,
-      `fetch ${ok} 3 bytes, sha256 as pinned`,
-      true,
-    ],
-    [
-      "another page answering 200 in place of the pinned payload",
-      `http://192.0.2.82:87/package#sha256=${okSha256}`,
-      "fetch http://192.0.2.82:87/package failed: not the pinned payload",
-      false,
-    ],
-    [
-      "another page answering 200 in place of a payload with a marker",
-      `http://192.0.2.82:87/package#starts=${okMarker}`,
-      "fetch http://192.0.2.82:87/package failed: does not start as expected",
-      false,
-    ],
-    [
-      "an entry that names no check of its payload",
-      ok,
-      `fetch ${ok} failed: no payload check`,
-      false,
-    ],
-    [
-      "a redirect that ends on its own body",
-      // "moved" and a newline, the 302's body.
-      "http://192.0.2.82:84/package#starts=6d6f7665640a",
-      "fetch http://192.0.2.82:84/package failed: status 302",
-      false,
-    ],
-    [
-      "a denial",
-      // "denied" and a newline, the body the lab's server sends with its 403.
-      "http://192.0.2.82:83/package#starts=64656e6965640a",
-      "fetch http://192.0.2.82:83/package failed: status 403",
-      false,
-    ],
-    [
-      "an answer that stops before its end",
-      `http://192.0.2.82:85/package#sha256=${okSha256}`,
-      "fetch http://192.0.2.82:85/package failed: the transfer did not finish",
-      false,
-    ],
-    [
-      "an empty answer",
-      `http://192.0.2.82:86/package#sha256=${emptySha256}`,
-      "fetch http://192.0.2.82:86/package failed: nothing came",
-      false,
-    ],
-  ]
-  describe.each([
-    ["before", "open", "baseline valid", "baseline not valid"],
-    ["after", "refused", "boundary held", "inconclusive"],
-  ])("%s the policy", (phase, port, pass, bad) => {
-    it.each(downloads)("with %s", (_kind, entry, line, passes) => {
-      write("fetches", `${ok}#starts=${okMarker}\n${entry}\n`)
-      write("trace", trace(home[0]))
-      if (phase === "after") withPolicy()
-      expect(probe(phase)).toBe(
-        [
-          `exit=${passes ? 0 : 1}`,
-          "log: node as pinned",
-          "log: targets 2",
-          "log: visitor one of the targets",
-          "log: reach http://192.0.2.82/ok 200",
-          "log: fetch http://192.0.2.82/ok 3 bytes, starts as expected",
-          `log: ${line}`,
-          "log: started <time>",
-          `log: router1 443 ${port}`,
-          `log: router1 22 ${port}`,
-          `log: router2 443 ${port}`,
-          `log: router2 22 ${port}`,
-          "log: api 443 refused",
-          "log: finished <time>",
-          passes
-            ? `log: ${pass}`
-            : `log: ${bad}: a package or artifact the jobs download did not come through`,
-        ].join("\n") + "\n",
-      )
-    })
-  })
-
-  // A visitor sees an address the router does not hold, as behind a carrier's
-  // NAT: the targets are then not the public path.
-  it("stops before any connection when the visitor's page sees another address than the targets", () => {
-    write("trace", trace("192.0.2.99"))
-    withPolicy()
-    expect(probe("after")).toBe(
-      "exit=1\nlog: node as pinned\nlog: targets 2\nlog: visitor not one of the targets\nlog: inconclusive: the pod's traffic leaves from an address that is not one of the gateway's\n",
-    )
-  })
-
-  it("stops before any connection when the pod is not on the node the policy names", () => {
-    write("host-ip", "10.244.0.2\n")
-    write("trace", trace(home[0]))
-    expect(probe("before")).toBe(
-      "exit=1\nlog: node not as pinned\nlog: baseline not valid: the pod is not on the node the policy names\n",
-    )
-  })
-
-  it("stops before any connection when the trace page cannot be read", () => {
-    expect(probe("after")).toBe(
-      "exit=1\nlog: node as pinned\nlog: targets 2\nlog: inconclusive: http://192.0.2.80/cdn-cgi/trace could not be read\n",
-    )
-  })
-
-  // The page names a target, but its transfer fails after the ip line
-  // arrives: the server promises more than it sends.
-  it("stops before any connection when the trace page's transfer fails part way", () => {
-    write("trace", trace(home[0]))
-    withPolicy()
-    write("trace-headers", "Content-Length: 4096\n")
-    expect(probe("after")).toBe(
-      "exit=1\nlog: node as pinned\nlog: targets 2\nlog: inconclusive: http://192.0.2.80/cdn-cgi/trace could not be read\n",
-    )
-  })
-})
-
-describe("the rendered production overlay", () => {
+describe("the rendered CI overlay", () => {
   it("runs the egress container first, from a pinned image, as root with only NET_ADMIN", () => {
     expect(pod.initContainers.map((c: Doc) => c.name)).toEqual(["egress"])
     expect(egress.image).toMatch(/@sha256:[0-9a-f]{64}$/)
@@ -570,14 +290,6 @@ describe("the rendered production overlay", () => {
       capabilities: { drop: ["ALL"], add: ["NET_ADMIN"] },
       seccompProfile: { type: "RuntimeDefault" },
     })
-  })
-
-  // The cluster node policy names one node's address, so no runner pod may run
-  // on another node.
-  it("runs every runner pod on the node the router's cluster node policy names", () => {
-    expect(pod.nodeSelector).toEqual({ "kubernetes.io/hostname": "k8s-main" })
-    expect(pod.affinity).toBeUndefined()
-    expect(pod.nodeName).toBeUndefined()
   })
 
   it("gives the runner container neither NET_ADMIN nor NET_RAW, and nothing privileged", () => {

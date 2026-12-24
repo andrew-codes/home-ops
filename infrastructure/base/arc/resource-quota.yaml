@@ -1,8 +1,4 @@
-# The ceiling on all runner pods together, whatever maxRunners says. It is two
-# pods of the size in helm-release-runner-set.yaml. Pods that have finished do
-# not count, so a new pod can start as the last one ends. The memory limit is the
-# figure that matters: the node had about 6.4Gi free at its busiest point in a
-# week, and 4.5Gi leaves room for the other workloads to grow.
+# Bound the combined resources of five runner pods independently of maxRunners.
 apiVersion: v1
 kind: ResourceQuota
 metadata:
@@ -10,10 +6,10 @@ metadata:
   namespace: arc-runners
 spec:
   hard:
-    pods: "2"
-    requests.cpu: "1"
-    requests.memory: 2Gi
-    requests.ephemeral-storage: 2Gi
-    limits.cpu: "4"
-    limits.memory: 4608Mi
-    limits.ephemeral-storage: 10Gi
+    pods: "5"
+    requests.cpu: "2500m"
+    requests.memory: 5Gi
+    requests.ephemeral-storage: 5Gi
+    limits.cpu: "10"
+    limits.memory: 20Gi
+    limits.ephemeral-storage: 25Gi

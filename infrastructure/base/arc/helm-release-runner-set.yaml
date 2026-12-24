@@ -37,18 +37,18 @@ spec:
   values:
     githubConfigUrl: https://github.com/andrew-codes/control4-drivers
     # The GitHub App's id, installation id and private key, sealed by
-    # `OP_VAULT=home-ops yarn nx g @ha/secrets:seal production --secret=arc-github-app`.
+    # `OP_VAULT=home-ops yarn nx g @ha/secrets:seal ci --secret=arc-github-app`.
     githubConfigSecret: arc-github-app
     runnerScaleSetName: control4-drivers-linux
     controllerServiceAccount:
       namespace: arc-systems
       name: arc-controller
     minRunners: 0
-    # A CI run has five Linux jobs (build, two license service shards, two driver
-    # shards). Two pods of the size below fit the node's memory headroom, so the
-    # other three wait for a free pod.
-    maxRunners: 2
+    maxRunners: 5
     listenerTemplate:
+      metadata:
+        labels:
+          home-ops.andrew.codes/listener: control4-drivers-linux
       spec:
         containers:
           - name: listener
@@ -61,22 +61,12 @@ spec:
                 memory: 128Mi
     template:
       spec:
-        # The router's cluster node policy (README, "Router policy") rejects
-        # this node's address only, so a runner pod on any other node would
-        # reach the router's own console and SSH. A pod waits for this node
-        # rather than run elsewhere; a move changes this, the policy and k8s/ip
-        # together (README, "Moving the cluster to another node").
-        nodeSelector:
-          kubernetes.io/hostname: k8s-main
-        priorityClassName: ci-runners
         restartPolicy: Never
         # Jobs run without Docker or Kubernetes container hooks, so nothing in
         # the pod talks to the Kubernetes API and it carries no API token.
         automountServiceAccountToken: false
-        # Loads runner-egress.nft into the pod's network namespace, which the
-        # runner container shares, and exits; the runner starts only once it has
-        # exited 0. Flannel's image carries nft, wget, awk and nc, and the node
-        # has already pulled it for the home guard.
+        # The runner starts only after the shared pod network namespace has the
+        # egress rules loaded.
         initContainers:
           - name: egress
             image: ghcr.io/flannel-io/flannel:v0.26.4@sha256:b4dcecb6192041d99f57999d70e101c22536c2b058b99f6d00497ca99c470f53
@@ -133,13 +123,6 @@ spec:
             securityContext:
               capabilities:
                 drop: [NET_ADMIN, NET_RAW]
-            # Sizing estimate, not a measured minimum: yarn install alone needed
-            # more than 1408Mi, and the runner's Listener, which shares this
-            # container, reached 169Mi as it started, about 1.54Gi together. The
-            # two were measured apart. Two pods of 2.25Gi stay inside the memory
-            # the node had free at the busiest point of a week. The disk limit
-            # counts the checkout, caches and the package installs, which the
-            # pod's own filesystem holds.
             resources:
               requests:
                 cpu: 500m
@@ -147,7 +130,7 @@ spec:
                 ephemeral-storage: 1Gi
               limits:
                 cpu: "2"
-                memory: 2304Mi
+                memory: 4Gi
                 ephemeral-storage: 5Gi
         volumes:
           - name: egress

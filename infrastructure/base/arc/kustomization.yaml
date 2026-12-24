@@ -3,8 +3,8 @@ kind: Kustomization
 resources:
   - namespace.yaml
   - helm-source.yaml
-  - priority-class.yaml
   - resource-quota.yaml
+  - listener-metrics-service.yaml
   - helm-release-controller.yaml
   - helm-release-runner-set.yaml
 # The runner pods' egress rules and the script that loads them. The values in

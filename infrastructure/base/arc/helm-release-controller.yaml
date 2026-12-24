@@ -26,6 +26,10 @@ spec:
   values:
     # The runner scale set names this service account in its role binding.
     fullnameOverride: arc-controller
+    metrics:
+      controllerManagerAddr: "0"
+      listenerAddr: ":8080"
+      listenerEndpoint: /metrics
     flags:
       logLevel: info
       # Every scale set lives in arc-runners, so the controller gets Roles there

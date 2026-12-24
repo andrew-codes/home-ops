@@ -293,8 +293,16 @@ const seal = (
 // A registered name belongs to the Kubernetes Secret named by its first path
 // segment. Naming one is how a run reads none of the other secrets, so an
 // unknown name is refused before anything is read.
-const namesToSeal = (secret: string | undefined) => {
-  const registered = sealedOnePasswordConfiguration.getNames()
+const namesToSeal = (secret: string | undefined, sealingEnv: string) => {
+  // The CI cluster's seal holds only the App, and a production seal never
+  // includes it, so neither key can open the other cluster's secrets.
+  const registered = sealedOnePasswordConfiguration
+    .getNames()
+    .filter((name) =>
+      sealingEnv === "ci"
+        ? name.split("/")[0] === ARC_APP_SECRET
+        : name.split("/")[0] !== ARC_APP_SECRET,
+    )
   if (secret === undefined) {
     return registered
   }
@@ -346,12 +354,15 @@ export async function secretsSealGenerator(
   tree: Tree,
   options: SecretsGeneratorSchema,
 ) {
+  if (options.env !== "production" && options.env !== "ci") {
+    throw new Error(`Unknown sealing environment: ${options.env}.`)
+  }
   env.ENV = options.env
   const onlySecret =
     options.target === "trivy-regcred" ? "regcred" : options.secret
 
   let secrets: Record<string, Record<string, string>> = {}
-  for (const name of namesToSeal(onlySecret)) {
+  for (const name of namesToSeal(onlySecret, options.env)) {
     const k8sSecretName = name.split("/").shift()
     const k8sKeyName = name.split("/").pop()
     if (!k8sSecretName || !k8sKeyName) {
