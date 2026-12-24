@@ -21,6 +21,11 @@ const complete = (): Record<string, string> => ({
 
 describe("node-address script", () => {
   const saved = { ...process.env }
+  beforeEach(() => {
+    delete process.env.PVE_NODE
+    delete process.env.UNIFI_TLS_FINGERPRINT
+    delete process.env.UNIFI_PORT
+  })
   afterEach(() => {
     process.env = { ...saved }
   })
@@ -66,6 +71,8 @@ describe("node-address script", () => {
 
   it("reports a controller it cannot reach as an error, not a pass", async () => {
     process.env.UNIFI_PORT = "1"
-    await expect(run(configuration(complete()))).rejects.toThrow()
+    await expect(run(configuration(complete()))).rejects.toThrow(
+      /ECONNREFUSED|connect/i,
+    )
   })
 })
