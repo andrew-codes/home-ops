@@ -98,7 +98,8 @@
         "^default",
         "testShared",
         "{workspaceRoot}/deployments/base/grafana/**/*",
-        "{workspaceRoot}/deployments/base/metrics/vmsingle.yaml"
+        "{workspaceRoot}/deployments/base/metrics/vmsingle.yaml",
+        "{workspaceRoot}/resources/k8s/src/deployment/tasks/kernel-limits.yml"
       ],
       "executor": "nx:run-commands",
       "options": {
